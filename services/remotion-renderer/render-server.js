@@ -12,7 +12,7 @@ const {createPrivateRenderTemp}=require('./private-render-temp');
 const {createAdmissionFence,authorized:authorizeDrain} = require('./remotion-admission-fence');
 const { authoritativeRenderPlan } = require('./authoritative-duration');
 const { verifyFirstFrame } = require('./first-frame-verify');
-const { classifyRenderFailure, runRenderAttempts } = require('./render-retry-policy');
+const { classifyRenderFailure, runRenderAttempts, isMemoryFailure } = require('./render-retry-policy');
 
 const housekeepingConfigured = require('./housekeeping-config').configureRenderer(__dirname);
 const app = express();
@@ -99,6 +99,28 @@ app.get('/internal/terminal-proof/:jobId',terminalProofLimiter,(req,res)=>{
     return res.status(proof.status).json(proof.body);
 });
 const admissionFence = createAdmissionFence();
+// #4403: baseline observation only; do not change live admission or existing cap.
+const renderCapacityObserver = require('./render-capacity-observer').createResourceMonitor(PROJECT_DIR);
+void renderCapacityObserver.sample();
+const renderCapacityTimer = setInterval(() => { void renderCapacityObserver.sample(); }, 5000);
+renderCapacityTimer.unref();
+// The trial is deliberately disabled until canonical claim/refill integration
+// and protected deployment acceptance. Legacy callers retain current behavior.
+const RESOURCE_CAPACITY_TRIAL = process.env.REMOTION_RESOURCE_CAPACITY_TRIAL === '1';
+const executionCapacity = require('./render-execution-capacity').createRenderExecutionCapacity({
+    enabled:RESOURCE_CAPACITY_TRIAL, configuredCap:MAX_CONCURRENT_REMOTION_RENDERS,
+    observe: options => renderCapacityObserver.snapshot({...options,fenced:admissionFence.snapshot().admissionClosed}),
+});
+app.get('/internal/render-capacity', (req,res)=>{
+    res.set('Cache-Control','private, no-store');
+    if(!isLocalRendererRequest(req)||!authorizeDrain(req.headers.authorization,process.env.REMOTION_ADMISSION_TOKEN))
+        return res.status(403).json({ok:false,error:'capacity_authorization_unavailable'});
+    const fence = admissionFence.snapshot();
+    const occupied = Math.max(countSlotHoldingRemotionJobs(), fence.activeAcceptedOperations);
+    return res.json({ok:true, mode:RESOURCE_CAPACITY_TRIAL?'execution_reservation_trial':'observation_only', execution:executionCapacity.snapshot(), active:countSlotHoldingRemotionJobs(),
+        preparing:countPreparingRemotionJobs(), queued:remotionRenderWaiters.length,
+        ...renderCapacityObserver.snapshot({configuredCap:MAX_CONCURRENT_REMOTION_RENDERS,occupied,fenced:fence.admissionClosed})});
+});
 // Controlled cutover can start the new listener closed before it accepts work.
 // The owner value is ephemeral, not a credential; the normal authenticated
 // end route releases the lease. Ordinary boots have no bootstrap owner.
@@ -202,6 +224,8 @@ app.get('/health', (req, res) => {
         watermarkLocalization: true,
         jobAssetsOutsidePublic: true,
         remotionMaxConcurrent: MAX_CONCURRENT_REMOTION_RENDERS,
+        remotionExecutionCapacity: executionCapacity.snapshot(),
+        remotionMemoryIncident: renderCapacityObserver.memoryStatus(),
         admissionFence: admissionFence.snapshot(),
         selectedPhotoAdmissionV1: true,
         selectedPhotoTerminalJournalV1: true,
@@ -312,6 +336,10 @@ const DEFAULT_R5_DONE_CALLBACK_TOKEN = "r5done_7kqp2nvm4w8x1c9h3z";
 
 function notifyStudioR5Done(job) {
     if(keyedTerminal.isPending(job.jobId))return;
+    if(RESOURCE_CAPACITY_TRIAL){
+        if(!job.capacityCallbackReady||job.capacityCallbackSent)return;
+        job.capacityCallbackSent=true;
+    }
     const url = String(process.env.STUDIO_R5_CALLBACK_URL || DEFAULT_R5_DONE_CALLBACK_URL).trim();
     const secret = String(process.env.STUDIO_R5_CALLBACK_SECRET || DEFAULT_R5_DONE_CALLBACK_TOKEN).trim();
     const target = `${url}${url.includes("?") ? "&" : "?"}k=${encodeURIComponent(secret)}`;
@@ -515,6 +543,7 @@ function probeMediaDurationSeconds(filePath, job) {
         const args = [
             '-v',
             'error',
+            ...(RESOURCE_CAPACITY_TRIAL?['-threads','1']:[]),
             '-show_entries',
             'format=duration',
             '-of',
@@ -1483,7 +1512,8 @@ function runRemotionRenderAttempt({ jobId, compositionId, filename, propsFilePat
                     `"${outputRelative}" ` +
                     `"--props=${propsRelative}" ` +
                     `--public-dir="${emptyPublicDir}" ` +
-                    `--overwrite${browserFlag}`;
+                    `--overwrite${browserFlag}` +
+                    (Number.isSafeInteger(job.frameWorkers) ? ` --concurrency=${job.frameWorkers}` : '');
 
                 job.status = 'rendering';
                 job.renderCommand = command;
@@ -1532,7 +1562,7 @@ function runRemotionRenderAttempt({ jobId, compositionId, filename, propsFilePat
                                 if (!coverPath) throw new Error('Cover path missing after MP4 encoding.');
                                 const videoPath = path.join(OUT_DIR, filename);
                                 const previewPath = path.join(OUT_DIR, filename.replace(/\.mp4$/i, '') + '-opening.jpg');
-                                job.firstFrameVerification = await verifyFirstFrame({videoPath, coverPath, previewPath});
+                                job.firstFrameVerification = await verifyFirstFrame({videoPath, coverPath, previewPath,bounded:RESOURCE_CAPACITY_TRIAL});
                                 job.firstFramePreviewUrl = job.renderUrl.replace(/\.mp4$/i, '-opening.jpg');
                                 appendLog(job, 'YouTube first encoded frame verified against the intended Studio cover.');
                             }
@@ -1590,6 +1620,15 @@ async function runRemotionRender(args) {
         if (job.status !== 'failed') {
             job.status = 'failed';
             job.error = error.message;
+            // Only the final classified child-exit failure is retry evidence.
+            // Operator cancellation and prepare failures never receive it.
+            if(error?.renderFailure?.code === 'resource_exhausted' || isMemoryFailure(error?.message)){
+                job.terminalRecoveryClass='memory_exhausted';
+            }
+            if(error?.renderFailure?.code === 'transient' && job.renderAttempts === 3 &&
+                !job.childPid && !job.holdsRemotionSlot) {
+                job.terminalRecoveryClass = 'transient_child_exit_retry_exhausted';
+            }
             job.nextRetryAt = null;
             job.updatedAt = nowIso();
             appendLog(job, job.error);
@@ -1697,6 +1736,7 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
     const releaseAdmission=admissionFence.admit();
     if(!releaseAdmission)return res.status(503).set('Retry-After','30').json({accepted:false,error:'Renderer admission temporarily fenced.'});
     let handedOff=false;
+    let releaseExecution=()=>{};
     try {
     await ensureDirectories();
 
@@ -1778,6 +1818,12 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
         logs: [],
     };
 
+    // Existing claim replays above return without consuming a new slot.
+    // This is synchronous and precedes durable renderer receipt creation.
+    const executionReservation=executionCapacity.reserve(jobId,{keyed:claim!==undefined});
+    if(!executionReservation.ok)return res.status(503).set('Retry-After','30').json({accepted:false,error:'render_capacity_deferred'});
+    releaseExecution=executionReservation.release;
+    job.frameWorkers=executionReservation.frameWorkers;
     let executionReceipt=null,executionAttempt=null;
     if(claim!==undefined){
         try{
@@ -1862,19 +1908,36 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
                 failedJob.updatedAt = nowIso();
             }
         }).finally(async()=>{
+            let terminalSettled=false;
+            // Record explicit memory failures before releasing the slot.
+            // Do not classify unknown process exits as out-of-memory.
+            if(job.status==='failed' && (job.terminalRecoveryClass==='memory_exhausted'||isMemoryFailure(job.error))){
+                job.terminalRecoveryClass='memory_exhausted';
+                renderCapacityObserver.memoryFailure();
+                console.error('4403_RENDER_MEMORY_EXHAUSTED',JSON.stringify({jobId:job.jobId,at:nowIso(),admissionCooldownSeconds:600}));
+            }
             try{
                 if(await keyedTerminal.settle(job))notifyStudioR5Done(job);
+                terminalSettled=true;
             }catch{
                 // Preserve uncertain state and suppress terminal callback. The
                 // claim remains fenced; never turn a journal failure into a
                 // new render or fabricate a provider failure.
                 appendLog(job,'Durable terminal receipt unverified; reconciliation required.');
-            }finally{releaseAdmission();}
+            }finally{
+                renderCapacityObserver.terminal(job.status, Date.now() - Date.parse(job.createdAt));
+                releaseExecution();
+                releaseAdmission();
+                if(RESOURCE_CAPACITY_TRIAL && terminalSettled && ['completed','failed'].includes(job.status)){
+                    job.capacityCallbackReady=true;
+                    notifyStudioR5Done(job);
+                }
+            }
         });
     });
     handedOff=true;
     } finally {
-        if(!handedOff)releaseAdmission();
+        if(!handedOff){releaseExecution();releaseAdmission();}
     }
 });
 

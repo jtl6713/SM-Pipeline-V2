@@ -759,6 +759,7 @@ import {
   item4PulseT1Python,
   readOpsQueueControls,
   studioLoadRenderQueueCandidates,
+  studioAdmitRenderQueue,
   item4PulseR4Python,
   item4PulseR5Python,
   item4PulseLetterPython,
@@ -12214,6 +12215,13 @@ export async function handleR5DoneCallback(request, env, ctx) {
       view: "R5 - Rendering Jobs to Poll",
     }).catch(() => []);
   const task = (async () => {
+    // The renderer sends terminal callbacks after releasing its execution
+    // reservation. Treat callback as a wake hint, never a job claim.
+    if(env.STUDIO_CONCURRENT_RENDER_TRIAL==="true" && byJob.length &&
+       ["completed","failed"].includes(body?.status)){
+      try{await studioAdmitRenderQueue(env,{limit:80});}
+      catch{console.warn("4403 render refill deferred");}
+    }
     try {
       if (pipelineStageBackend(env, "R5").mode === "python") {
         await item4PulseR5Python(env, {

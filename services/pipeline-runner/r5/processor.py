@@ -373,6 +373,20 @@ def _process_one_output(
             and (source_receipt(current) != source_receipt(output) or render_receipt(current) != render_receipt(output))):
         return {"processed": False, "reason": "stale_render_completion", "output_record_id": output["id"]}
     output = current
+    # Ordinary durable R4 claims must never enter the legacy unkeyed R5
+    # path, including after feature-flag rollback or a renderer restart.
+    from render.concurrent_claim import claim_marker
+    ordinary_marker = claim_marker(output)
+    # A settled historical receipt cannot own a later, independently
+    # authorized creative revision. All unresolved/malformed markers fence.
+    if ordinary_marker is not None and (ordinary_marker.get("state") != "settled"
+            or ordinary_marker.get("job_id") == expected_job_id):
+        from render.scoped_mix_4324 import marker as concurrent_scoped_marker
+        if expected_selected_identity is not None or concurrent_scoped_marker(output) is not None:
+            return {"processed": False, "reason": "canonical_render_claim_conflict", "output_record_id": output["id"]}
+        from render.concurrent_harvest import harvest
+        return harvest(client, output, RemotionClient(get_render_server_url(client)),
+                       dry_run=dry_run, expected_existing_job_id=expected_existing_job_id)
     if expected_existing_job_id is not None and (
             not _exact_existing_completion_allowed(output, expected_existing_job_id, expected_selected_identity)):
         return {"processed":False,"reason":"r5_exact_completion_precondition_changed",
@@ -634,10 +648,13 @@ def _process_one_output(
                         "error": str(exc), **preview}
         else:
             mp4_bytes = remotion.download_render(render_url)
-        from render.media_quality import MediaContractError, verify_rendered_media, RECEIPT_FIELD
+        from render.media_quality import MediaContractError, MediaProbeDeferred, verify_rendered_media, RECEIPT_FIELD
 
         try:
             media_receipt = verify_rendered_media(output, mp4_bytes, job_id=job_id)
+        except MediaProbeDeferred:
+            return {"processed": False, "reason": "r5_harvest_capacity_deferred",
+                    "detail": "render_media_probe_capacity", **preview}
         except MediaContractError as exc:
             current, stale_error = _current_or_stale(
                 client, output["id"], expected_job_id=expected_job_id,

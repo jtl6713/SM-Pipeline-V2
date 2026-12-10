@@ -1,0 +1,67 @@
+// #4403: coalesce cron and terminal wakeups, not an additional render queue.
+// Only a canonical saved R4 receipt may consume the next iteration.
+export const RENDER_REFILL_LEASE = "studio/state/render-refill-v1.json";
+const TTL = 10 * 60 * 1000;
+export function concurrentRenderTrial(env) {
+  return env?.STUDIO_CONCURRENT_RENDER_TRIAL === "true";
+}
+async function read(bucket) {
+  const obj=await bucket.get(RENDER_REFILL_LEASE);
+  if(!obj)return null;
+  const value=await obj.json();
+  if(!obj.etag || !value || typeof value.owner!=="string" ||
+     !Number.isSafeInteger(value.expires_at)) throw Error("render_refill_lease_unverified");
+  return {...value,etag:obj.etag};
+}
+async function write(bucket, old, value) {
+  return bucket.put(RENDER_REFILL_LEASE,JSON.stringify(value),{
+    onlyIf:old?{etagMatches:old.etag}:{etagDoesNotMatch:"*"},
+    httpMetadata:{contentType:"application/json"},
+  });
+}
+export async function withRenderRefill(bucket, run, {now=Date.now,owner=crypto.randomUUID()}={}) {
+  if(!bucket?.get||!bucket?.put)return {admitted:false,reason:"render_refill_lease_unavailable"};
+  let held=false;
+  try {
+    const old=await read(bucket);
+    if(old && old.expires_at>now())return {admitted:false,reason:"render_refill_coalesced"};
+    held=Boolean(await write(bucket,old,{owner,expires_at:now()+TTL}));
+    if(!held)return {admitted:false,reason:"render_refill_coalesced"};
+    const assertOwned=async()=>{
+      const current=await read(bucket);
+      if(!current||current.owner!==owner||current.expires_at<=now())
+        throw Error("render_refill_lease_lost");
+      // Renew only immediately before an admission, not on a timer.
+      if(!await write(bucket,current,{owner,expires_at:now()+TTL}))
+        throw Error("render_refill_lease_lost");
+    };
+    return await run(assertOwned);
+  }catch{
+    return {admitted:false,reason:"render_refill_unverified"};
+  }finally{
+    if(held)try{
+      const current=await read(bucket);
+      if(current?.owner===owner)await write(bucket,current,{owner,expires_at:0});
+    }catch{/* Let the wake lease expire; never delete a successor. */}
+  }
+}
+export async function fillRenderSlots({capacity,admitOne,assertOwned,maxStarts=3}) {
+  const starts=[],seen=new Set();
+  let last=null;
+  for(let i=0;i<Math.min(3,maxStarts);i++){
+    await assertOwned();
+    const slots=await capacity();
+    if(!Number.isSafeInteger(slots)||slots<1||slots>3){
+      last={admitted:false,reason:"render_capacity_unavailable"};break;
+    }
+    // Admission is sequential; the host must reserve each job atomically.
+    // Re-read capacity and fair order after every saved receipt.
+    last=await admitOne(assertOwned);
+    const job=last?.started?.details?.run?.job_id;
+    if(last?.admitted!==true||typeof job!=="string"||!job||seen.has(job))break;
+    seen.add(job);starts.push(last);
+  }
+  return starts.length
+    ? {...starts[0],admitted_count:starts.length,admissions:starts.map(x=>({head:x.head,job_id:x.started.details.run.job_id})),refill_stop:last?.reason||null}
+    : (last||{admitted:false,reason:"no_render_started"});
+}

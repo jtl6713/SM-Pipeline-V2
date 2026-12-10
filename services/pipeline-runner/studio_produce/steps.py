@@ -1677,6 +1677,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         for row in ctx["outputs"]
     )
     from studio_produce.selected_photo_render import assert_source_receipt
+    from render.concurrent_claim import producer_claim_route, rearm_verified_failure
     for output in ordered_outputs:
         fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
         assert_source_receipt(ctx["request"], fresh)
@@ -1686,13 +1687,47 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             complete_gallery(client, ctx["request"], ctx["parent"], fresh)
             continue
         meta = shared_plan.get(fresh["id"], {"role": "solo", "canonical_id": fresh["id"], "sibling_ids": []})
+        # Claim identity takes precedence over both a stale shared plan and
+        # legacy failed/queued labels. Never let a timeout handler erase a
+        # keyed attempt or launch a fresh one. Other independent outputs can
+        # still progress; the exact failed attempt is left for audited recovery.
+        claim_route = producer_claim_route(fresh)
+        if claim_route:
+            try:
+                if claim_route == "reconcile":
+                    result = process_r4(output_record_id=fresh["id"], test_run_id=test_run_id) or {}
+                    if result.get("processed"):
+                        started_r4 = True
+                        busy_rendering = True
+                elif claim_route == "terminal":
+                    recovered = rearm_verified_failure(client, fresh)
+                    if recovered.get("processed"):
+                        prelaunch_waits.append("canonical_failed_claim_rearmed")
+                elif claim_route == "harvest":
+                    process_r5(output_record_id=fresh["id"], test_run_id=test_run_id)
+                    harvested = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
+                    if _output_ready(harvested):
+                        if meta.get("role") == "canonical" and meta.get("sibling_ids"):
+                            propagate_render_result(client, harvested, meta["sibling_ids"])
+                        continue
+            except Exception as exc:
+                if not _is_transient_render_error(exc):
+                    raise
+                transient = True
+            remaining.append(fresh["id"])
+            prelaunch_waits.append("canonical_render_claim_" + claim_route)
+            continue
         if meta.get("role") == "sibling":
             canonical = client.get_record(PLATFORM_OUTPUTS_TABLE, meta["canonical_id"])
             if _output_ready(fresh):
                 continue
             if _output_ready(canonical):
-                propagate_render_result(client, canonical, [fresh["id"]])
-                continue
+                reused = propagate_render_result(client, canonical, [fresh["id"]]) or []
+                if fresh["id"] in reused:
+                    continue
+                # A held or changed sibling did not complete. Preserve its
+                # identity and yield rather than launching another render.
+                prelaunch_waits.append("shared_render_checkpoint_deferred")
             remaining.append(fresh["id"])
             continue
         if _output_ready(fresh):
@@ -1884,7 +1919,10 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             continue
         canonical = next((row for row in ctx["outputs"] if row.get("id") == meta.get("canonical_id")), None)
         if canonical and _output_ready(canonical):
-            propagate_render_result(client, canonical, [output["id"]])
+            reused = propagate_render_result(client, canonical, [output["id"]]) or []
+            if output["id"] not in reused:
+                remaining.append(output["id"])
+                prelaunch_waits.append("shared_render_checkpoint_deferred")
     ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in ctx["outputs"]]
     if all(_output_file_ready(row) for row in ctx["outputs"]):
         if exact_story and any(_output_missing_review_cover(row) for row in ctx["outputs"]):

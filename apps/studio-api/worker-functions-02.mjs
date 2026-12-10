@@ -1,6 +1,8 @@
 import { readFactoryRevisionProgressReceipt } from "./factory-revision-atomic.mjs";
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
-import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
+import { windowsOutageProductionPaused, windowsOutageState } from "./windows-outage-control.mjs";
+import { supabaseCircuitOpen as renderRefillCircuitOpen } from "./supabase-pipeline-reads.mjs";
+import { concurrentRenderTrial, withRenderRefill, fillRenderSlots } from "./render-refill.mjs";
 import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
 import { commitSelectedPhotoAcceptance, selectedPhotoReadyNotes } from "./selected-photo-acceptance-cas.mjs";
 import { selectedPhotoReviewFanout, safeUnapprovedSeed, reviewSeedFields } from "./selected-photo-fanout-review.mjs";
@@ -22,7 +24,7 @@ import { NYC_20261121_EXACT_HANDOFF, selectExactNycHandoffSlot, exactNycHandoffP
 import { vibeAutoReviewVerifiedSource } from "./vibe-auto-review.mjs";
 import { parseStoryFirstNotes, storyFirstReadiness, validateStoryFirstSelectedMedia } from "./idea-first-storyboard.mjs";
 import { reconcileApprovedStoryFirstSourcePlan } from "./story-first-production-plan-integrity.mjs";
-import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder } from "./r4-queue-admission.mjs";
+import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder, r4DeferredClaimCursorAllowed } from "./r4-queue-admission.mjs";
 import { storySeedRenderStatus } from "./story-render-admission.mjs";
 import { ideaProducerDirection, mergeIdeaProducerDirection } from "./idea-producer-direction.mjs";
 import { scriptedShortPublishableTitle, scriptedShortExplicitTitle } from "./scripted-short-title.mjs";
@@ -331,6 +333,7 @@ import {
   isRenderQueueWaitingStatus,
   isRenderQueueWaitingStampEligible,
   remotionHealthLooksBusy,
+  remotionExecutionSlots,
   sortRenderQueueCandidates,
 } from "./render-queue.mjs";
 import {
@@ -1126,6 +1129,22 @@ export async function studioGateR4ForPrivateDriveWatermark(env, options = {}) {
 /*__STUDIO_WORKER_END:studioGateR4ForPrivateDriveWatermark__*/
 
 export async function studioRemotionRenderBusy(env) {
+  if (concurrentRenderTrial(env)) {
+    // Canonical claim integration must be released before enabling this trial.
+    // Old Rendering labels are not physical slot owners. Shared-group holds
+    // remain independently supplied to assignRenderQueuePositions.
+    try {
+      const response=await fetch("https://render.chicagoshining.com/health",{
+        headers:{Accept:"application/json","Cache-Control":"no-cache"},signal:AbortSignal.timeout(4000)
+      });
+      if(response.ok){
+        const h=await response.json();
+        const available=remotionExecutionSlots(h);
+        if(available!==null)return {busy:available===0,available,activeCount:h.remotionActiveRenders??null,source:"execution_capacity"};
+      }
+    }catch{}
+    return {busy:true,available:0,activeCount:null,source:"health_unverified"};
+  }
   const active = (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env))
     ? await listSupabaseDeskHealOutputs(env, { kind: "render_active", limit: 8 }).catch(() => [])
     : await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
@@ -1143,7 +1162,8 @@ export async function studioRemotionRenderBusy(env) {
     });
     if (response.ok) {
       const payload = await response.json().catch(() => ({}));
-      if (remotionHealthLooksBusy(payload)) {
+      // Unverified health is never an idle capacity observation.
+      if (payload?.ok !== true || remotionHealthLooksBusy(payload)) {
         return {
           busy: true,
           activeCount: Number(payload.remotionActiveRenders || 0),
@@ -1151,9 +1171,12 @@ export async function studioRemotionRenderBusy(env) {
           queued: Number(payload.remotionQueuedRenders || 0),
         };
       }
+      if (Number.isSafeInteger(payload.remotionActiveRenders) && payload.remotionActiveRenders >= 0) {
+        return { busy: false, activeCount: payload.remotionActiveRenders, source: "health" };
+      }
     }
   } catch {}
-  return { busy: false, activeCount: 0, source: "none" };
+    return { busy: true, activeCount: null, source: "health_unverified" };
 }
 /*__STUDIO_WORKER_END:studioRemotionRenderBusy__*/
 
@@ -1352,6 +1375,21 @@ export function studioRenderAudioPreflight(row) {
 /*__STUDIO_WORKER_END:studioRenderAudioPreflight__*/
 
 export async function studioAdmitRenderQueue(env, options = {}) {
+  const trial=concurrentRenderTrial(env) && !options.testRunId;
+  if(trial){
+    if(windowsOutageProductionPaused()||windowsOutageState().active||renderRefillCircuitOpen()||
+       studioWriteSource(env)!=="supabase"||!studioSupabaseConfigured(env))
+      return {admitted:false,reason:"render_refill_governed_pause"};
+    // One cross-isolate wake owner; no DB reads while the renderer is full.
+    return withRenderRefill(env.STUDIO_MEDIA, assertOwned=>fillRenderSlots({
+      assertOwned, capacity:async()=>{
+        if(windowsOutageProductionPaused()||windowsOutageState().active||renderRefillCircuitOpen())return 0;
+        return (await studioRemotionRenderBusy(env)).available??0;
+      }, admitOne,
+    }));
+  }
+  return admitOne(async()=>{});
+  async function admitOne(assertOwned) {
   if (windowsOutageProductionPaused()) return { admitted: false, reason: "windows_outage_paused", waiting: null, started: null };
   const controls = options.controls || await readOpsQueueControls(env);
   const candidates = await studioLoadRenderQueueCandidates(env, {
@@ -1362,7 +1400,7 @@ export async function studioAdmitRenderQueue(env, options = {}) {
     return { admitted: false, reason: "no_candidates", waiting: 0, started: null, controls };
   }
   const activeHolds = (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env))
-    ? await listSupabaseDeskHealOutputs(env, { kind: "render_active", limit: 16 }).catch(() => [])
+    ? await listSupabaseDeskHealOutputs(env, { kind: "render_active", limit: 16 }).catch(error => { if(trial)throw error; return []; })
     : await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
       limit: 16,
       filterFormula: STUDIO_RENDER_QUEUE_ACTIVE_FORMULA,
@@ -1393,7 +1431,7 @@ export async function studioAdmitRenderQueue(env, options = {}) {
     controls,
   });
   let stampedWaiting = 0;
-  for (const row of candidates) {
+  for (const row of (trial ? candidates.slice(0,4) : candidates)) {
     if (!isRenderQueueWaitingStatus(f(row, "Render_Status"))) {
       const stamped = await studioStampRenderQueueWaiting(env, row).catch(() => null);
       if (stamped) stampedWaiting += 1;
@@ -1509,6 +1547,8 @@ export async function studioAdmitRenderQueue(env, options = {}) {
 
     let started;
     try {
+      await assertOwned();
+      if(trial && (windowsOutageProductionPaused()||windowsOutageState().active||renderRefillCircuitOpen()))return {admitted:false,reason:"render_refill_governed_pause"};
       started = await item4PulseR4Python(env, {
         outputRecordId: head.id,
         forceSlot: true,
@@ -1543,9 +1583,19 @@ export async function studioAdmitRenderQueue(env, options = {}) {
       continue;
     }
 
+    // Never try another launch in this same wake after ambiguity. On the
+    // next wake, rotate past this exact fenced owner; its claim/group
+    // remains intact and the host capacity check must pass again.
+    let deferredCursor=false;
+    if(trial && r4DeferredClaimCursorAllowed(started,head.id,manualPriority)){
+      try{
+        await assertOwned();
+        deferredCursor=Boolean(await env.STUDIO_MEDIA.put(cursorKey,head.id));
+      }catch{}
+    }
     return {
       admitted: false, reason: "r4_launch_not_confirmed", head: head.id,
-      waiting: total, started, skipped,
+      waiting: total, started, skipped, deferred_cursor:deferredCursor,
     };
   }
   return {
@@ -1553,6 +1603,7 @@ export async function studioAdmitRenderQueue(env, options = {}) {
     attempted: skipped.length, skipped,
     stamped_waiting: stampedWaiting,
   };
+  }
 }
 /*__STUDIO_WORKER_END:studioAdmitRenderQueue__*/
 

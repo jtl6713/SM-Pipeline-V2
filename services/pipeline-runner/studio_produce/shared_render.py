@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Any
 
-from render.fields import field, field_str
+from render.fields import field, field_str, parse_json_field
 from render.scoped_mix_4324 import isolated as scoped_mix_isolated
 from render.youtube_first_frame import youtube_first_frame_enabled_for_output
 from r5.processor import review_fields_after_successful_render
@@ -226,8 +226,36 @@ def _padding_clusters(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     return clusters
 
 
+def _durable_shared_owner(output: dict[str, Any]) -> bool:
+    """Keep the persisted owner, not a newly preferred platform, in its group.
+
+    Applies even after trial rollback. Selected-photo claims carry an explicit
+    shared group in their admission props; older independent jobs stay solo.
+    """
+    from render.concurrent_claim import claim_marker
+    ordinary = claim_marker(output)
+    if ordinary is not None:
+        if ordinary.get("state") != "settled":
+            return True
+        return bool(ordinary.get("job_id") and ordinary["job_id"] == field_str(output, "Remotion_Job_ID"))
+    props = parse_json_field(field(output, "Remotion_Props_JSON"))
+    selected = parse_json_field(field(output, "Studio_Selected_Photo_Render_Claim"))
+    admission = props.get("studio_selected_photo_admission_v1") if isinstance(props, dict) else None
+    return bool(isinstance(admission, dict) and isinstance(selected, dict)
+                and admission.get("shared_group_key") and admission.get("claim_id")
+                and admission["claim_id"] == selected.get("claim_id")
+                and selected.get("state") in {"claimed", "attached"})
+
+
 def has_unreconciled_renderer_job(output: dict[str, Any]) -> bool:
     """An admitted or ambiguous provider job must keep its own identity until R5."""
+    from render.concurrent_claim import claim_marker
+    claim = claim_marker(output)
+    if claim is not None and claim.get('state') != 'settled':
+        return True
+    selected = parse_json_field(field(output, "Studio_Selected_Photo_Render_Claim"))
+    if isinstance(selected, dict) and selected.get("state") == "claimed":
+        return True
     if not (field_str(output, "Remotion_Job_ID") or field_str(output, "Remotion_Status_URL")):
         return False
     return not (
@@ -305,7 +333,7 @@ def build_shared_render_plan(outputs: list[dict[str, Any]]) -> dict[str, dict[st
             continue
         # Never demote an already admitted job to a shared-render sibling.
         # Rebuild the plan after R5 harvests it, not before.
-        if has_unreconciled_renderer_job(row):
+        if has_unreconciled_renderer_job(row) and not _durable_shared_owner(row):
             plan[row["id"]] = {"role": "solo", "canonical_id": row["id"], "sibling_ids": []}
             continue
         if reservation_only_render_candidate(row):
@@ -332,9 +360,17 @@ def build_shared_render_plan(outputs: list[dict[str, Any]]) -> dict[str, dict[st
             row = group[0]
             plan[row["id"]] = {"role": "solo", "canonical_id": row["id"], "sibling_ids": []}
             continue
-        canonical = pick_canonical(group)
+        owners = [row for row in group if _durable_shared_owner(row)]
+        active_owners = [row for row in owners if has_unreconciled_renderer_job(row)]
+        canonical = pick_canonical(active_owners or owners or group)
         canonical_id = canonical["id"]
-        sibling_ids = [row["id"] for row in group if row["id"] != canonical_id]
+        # Never demote another independently admitted job, even if old data
+        # contains multiple owners. Only unowned siblings follow the leader.
+        other_owned = {row["id"] for row in group if row["id"] != canonical_id
+                       and has_unreconciled_renderer_job(row)}
+        for owner_id in other_owned:
+            plan[owner_id] = {"role": "solo", "canonical_id": owner_id, "sibling_ids": []}
+        sibling_ids = [row["id"] for row in group if row["id"] != canonical_id and row["id"] not in other_owned]
         plan[canonical_id] = {"role": "canonical", "canonical_id": canonical_id, "sibling_ids": sibling_ids}
         for sibling_id in sibling_ids:
             plan[sibling_id] = {"role": "sibling", "canonical_id": canonical_id, "sibling_ids": []}
@@ -421,6 +457,37 @@ def propagate_fields_from_source(source: dict[str, Any]) -> dict[str, Any]:
     return fields
 
 
+def _commit_durable_shared_render(client, source, target):
+    from render.concurrent_claim import snapshot, _group, _rest, claim_marker
+    from render.media_quality import committed_render_receipt_matches, render_contract
+    try:
+        src, dst = snapshot(source), snapshot(target)
+        group = _group(source)
+        job_id = field_str(source, "Remotion_Job_ID")
+        if (not group or group != _group(target) or render_contract(source) is None
+                or not committed_render_receipt_matches(source, job_id=job_id)):
+            return False
+        result = _rest(client, "rpc/studio_4403_share_render", "POST", {
+            "p_source_id": src["id"], "p_target_id": dst["id"],
+            "p_expected_source": src, "p_expected_target": dst, "p_group_key": group,
+        })
+        actual = result.get("output") if isinstance(result, dict) else None
+        provenance = (actual.get("error_messages") or {}).get("Studio_Shared_Render_Receipt_4403") if isinstance(actual, dict) else None
+        return bool(result.get("accepted") is True and isinstance(actual, dict)
+                    and actual.get("id") == dst["id"] and actual.get("render_status") == "Rendered"
+                    and actual.get("output_status") == "Ready for Review"
+                    and actual.get("publish_status") == dst.get("publish_status")
+                    and actual.get("final_file_url") == src.get("final_file_url")
+                    and actual.get("studio_preview_url") == src.get("studio_preview_url")
+                    and isinstance(provenance, dict) and provenance.get("source_output_id") == src["id"]
+                    and provenance.get("source_claim_id") == claim_marker(source).get("claim_id")
+                    and provenance.get("source_job_id") == job_id
+                    and provenance.get("publishing_authorized") is False)
+    except Exception:
+        # An ambiguous CAS must not fall back to a legacy PATCH.
+        return False
+
+
 def propagate_render_result(client, source: dict[str, Any], sibling_ids: list[str]) -> list[str]:
     if not sibling_ids or scoped_mix_isolated(source):
         return []
@@ -461,6 +528,26 @@ def propagate_render_result(client, source: dict[str, Any], sibling_ids: list[st
             raise RuntimeError("Shared render source identity unavailable")
         if scoped_mix_isolated(live_source):
             return updated
+        # A persisted owner can finish between plan construction and reuse.
+        # Never copy its old revision, unverified bytes or a newly held target.
+        from render.concurrent_claim import claim_marker
+        if claim_marker(source) is not None or claim_marker(live_source) is not None:
+            receipt = claim_marker(live_source) or {}
+            if (receipt.get("state") != "settled" or not receipt.get("job_id")
+                    or receipt["job_id"] != field_str(live_source, "Remotion_Job_ID")
+                    or field_str(live_source, "Render_Status") != "Rendered"
+                    or not field_str(live_source, "Studio_Media_Contract_Receipt_JSON")
+                    or not field_str(live_source, "Final_File_URL")
+                    or not field_str(live_source, "Studio_Preview_URL")
+                    or propagate_fields_from_source(live_source) != fields
+                    or field(target, "Do_Not_Publish") is True
+                    or any(field_str(target, key) for key in (
+                        "Publish_Hold_Reason", "Studio_Review_Hold_ID", "Studio_Render_Review_Hold_ID",
+                        "Studio_Review_Hold_Owner", "Studio_Render_Review_Hold_Owner"))):
+                continue
+            fresh_plan = build_shared_render_plan([live_source, target])
+            if fresh_plan.get(target["id"], {}).get("canonical_id") != live_source["id"]:
+                continue
         from studio_produce.selected_photo_render import current_render_identity, render_receipt, source_receipt
         from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
         target_identity = current_render_identity(client, target)
@@ -488,6 +575,10 @@ def propagate_render_result(client, source: dict[str, Any], sibling_ids: list[st
                 commit_shared_render(client, canonical, target, identity)
                 updated.append(sibling_id)
                 continue
+        if claim_marker(source) is not None or claim_marker(live_source) is not None:
+            if _commit_durable_shared_render(client, live_source, target):
+                updated.append(sibling_id)
+            continue
         client.update_record(PLATFORM_OUTPUTS_TABLE, sibling_id, fields, typecast=True)
         updated.append(sibling_id)
     return updated

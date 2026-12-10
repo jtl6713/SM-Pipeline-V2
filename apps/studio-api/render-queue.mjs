@@ -47,6 +47,7 @@ export function isRenderQueueWaitingStampEligible(record, field = (row, name) =>
   const status = String(field(record, "Render_Status") || "").trim();
   const output = String(field(record, "Output_Status") || "").trim();
   return status === RENDER_STATUS_READY &&
+    !unsettledOrdinaryRenderClaim(record, field) &&
     !String(field(record, "Test_Run_ID") || "").trim() &&
     !String(field(record, "Remotion_Job_ID") || "").trim() &&
     !String(field(record, "Final_File_URL") || "").trim() &&
@@ -65,6 +66,7 @@ export function completedRenderRecoveryFields(record, field = (row, name) => row
   const finalUrl = String(field(record, "Final_File_URL") || "").trim();
   const storage = String(field(record, "Final_File_Storage_Status") || "").trim();
   const jobId = String(field(record, "Remotion_Job_ID") || "").trim();
+  if (unsettledOrdinaryRenderClaim(record, field)) return null;
   const classicRender = ["Rendering", "Ready for Render", "Ready to Render", RENDER_STATUS_WAITING_QUEUE].includes(render);
   // Blank/Rendered + Final_File_URL (IG Reel 10501) never matched the classic
   // Remotion-job gate, so Pipeline kept the package under Rendering forever.
@@ -111,6 +113,9 @@ function exactRenderJson(value) {
 
 export function sharedRenderPropagateFields(source, field = (row, name) => row?.fields?.[name], target = null) {
   if (!source || !target || !isSharedRenderStrandCandidate(target, field)) return null;
+  // Durable artifacts may only be reused through the canonical two-row CAS.
+  const durable = field(source, "Studio_R4_Render_Claim_4403");
+  if (durable !== undefined && durable !== null && durable !== "") return null;
   if (!isSharedRenderEligible(source, field) || !isSharedRenderEligible(target, field)) return null;
   if (String(field(source, "Render_Status") || "") !== "Rendered") return null;
   const sourceParent = firstLinkedId(field(source, "Content_Item"));
@@ -165,7 +170,8 @@ export function sharedRenderPropagateFields(source, field = (row, name) => row?.
 }
 
 export function isSharedRenderStrandCandidate(record, field = (row, name) => row?.fields?.[name]) {
-  if (!isSharedRenderEligible(record, field)) return false;
+  if (!isSharedRenderEligible(record, field) || unsettledOrdinaryRenderClaim(record, field)) return false;
+  if (String(field(record, "Remotion_Status_URL") || "").trim()) return false;
   const output = String(field(record, "Output_Status") || "").trim();
   if (!["In Production", "Rendering"].includes(output)) return false;
   for (const key of ["Final_File_URL", "Remotion_Job_ID", "Test_Run_ID", "Published_At", "Scheduled_Post_Date", "Publish_Status"]) {
@@ -248,6 +254,16 @@ export function sharedRenderGroupKey(record, field = (row, name) => row?.fields?
   return `${contentId}|${composition}|9:16`;
 }
 
+// An ambiguous canonical claim must stay the group owner. The DB ledger
+// remains the final fence; this prevents the queue repeatedly choosing
+// a different sibling instead of reconciling the persisted owner.
+export function unsettledOrdinaryRenderClaim(record, field = (row, name) => row?.fields?.[name]) {
+  let value=field(record,"Studio_R4_Render_Claim_4403");
+  if(value===undefined||value===null||value==="")return false;
+  if(typeof value==="string"){try{value=JSON.parse(value);}catch{return true;}}
+  return !value || typeof value!=="object" || value.state!=="settled";
+}
+
 function platformRank(platform) {
   const index = CANONICAL_PLATFORM_ORDER.indexOf(String(platform || "").trim());
   return index >= 0 ? index : CANONICAL_PLATFORM_ORDER.length;
@@ -257,6 +273,8 @@ export function pickSharedRenderCanonical(records, field = (row, name) => row?.f
   const rows = [...(records || [])];
   if (!rows.length) return null;
   rows.sort((a, b) => {
+    const claimDelta=Number(unsettledOrdinaryRenderClaim(b,field))-Number(unsettledOrdinaryRenderClaim(a,field));
+    if(claimDelta)return claimDelta;
     const rankDelta = platformRank(field(a, "Platform")) - platformRank(field(b, "Platform"));
     if (rankDelta) return rankDelta;
     const aId = Number(field(a, "Output_ID") || 0);
@@ -313,6 +331,9 @@ export function collapseSharedRenderQueueCandidates(
         shared_group_key: key,
       });
     }
+    // Multiple unresolved owners indicate inconsistent historical evidence.
+    // Do not guess which claim to resume or choose a fresh sibling.
+    if(group.filter(row=>unsettledOrdinaryRenderClaim(row,field)).length>1)continue;
     // Canonical already holds Remotion (or a sibling does) — do not admit another.
     if (busyKeys.has(key)) continue;
     admitCandidates.push(canonical);
@@ -367,7 +388,22 @@ export function assignRenderQueuePositions(
   return { ordered: admitCandidates, total, byId, admitCandidates, siblingMeta };
 }
 
+// Health is a capacity hint, never canonical launch authority. An enabled
+// malformed trial contract must not fall back to optimistic legacy counts.
+export function remotionExecutionSlots(health) {
+  const c=health?.remotionExecutionCapacity;
+  if (!c || c.enabled === false) return null;
+  if (c.enabled !== true || health.ok !== true || c.version !== 1 ||
+      !Number.isSafeInteger(c.configured) || c.configured < 1 || c.configured > 3 ||
+      !Number.isSafeInteger(c.reserved) || c.reserved < 0 ||
+      !Number.isSafeInteger(c.available) || c.available < 0 ||
+      c.available > Math.max(0,c.configured-c.reserved)) return 0;
+  if (health.admissionFence?.admissionClosed === true) return 0;
+  return c.available;
+}
 export function remotionHealthLooksBusy(health, maxConcurrent = 1) {
+  const slots=remotionExecutionSlots(health);
+  if (slots !== null) return slots === 0;
   if (!health || typeof health !== "object") return false;
   const max = Math.max(1, Number(health.remotionMaxConcurrent || maxConcurrent) || 1);
   const inFlight = Number(health.remotionInFlightJobs);
