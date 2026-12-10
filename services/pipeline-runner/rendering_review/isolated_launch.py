@@ -114,6 +114,12 @@ def launch_review_render_once(
         _fail("remotion_capacity_unverified")
     if available_slots_from_health(health) < 1:
         _fail("remotion_slot_not_available")
+    # Review's outbox is durable, but its current renderer POST is unkeyed.
+    # Do not reserve an irreversible intent when a keyed job already owns
+    # host capacity. Renderer admission enforces exclusivity against races.
+    capacity = health.get("remotionExecutionCapacity")
+    if isinstance(capacity, dict) and capacity.get("enabled") is True and capacity.get("reserved") != 0:
+        _fail("remotion_legacy_exclusive_wait")
 
     # Durable, exact, atomic reservation before the irreversible /render POST.
     try:

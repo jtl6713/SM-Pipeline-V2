@@ -25,3 +25,9 @@ test('bounded host sampling coalesces concurrent reads and reports missing disk'
  assert.equal(reads,1);assert.deepEqual(a,b);assert.equal(a.cpuPercent,null);assert.equal(a.freeDiskBytes,null);
  t+=6000;cpu+=10;const c=await get('/host');assert.equal(c.cpuPercent,50);assert.equal(reads,2);
 });
+
+test('exclusive legacy renderer throttle is distinguishable from resource pressure',()=>{
+ const h={ok:true,remotionExecutionCapacity:{version:1,enabled:true,configured:3,reserved:1,available:0,exclusive:true,reason:'legacy_exclusive_execution'}};
+ assert.equal(summarizeHealth(h).capacity.reason,'legacy_exclusive_execution');
+ assert.equal(summarizeHealth(h).capacity.available,0);
+});

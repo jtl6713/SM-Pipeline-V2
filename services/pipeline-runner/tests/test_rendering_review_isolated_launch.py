@@ -158,10 +158,19 @@ class LaunchTests(unittest.TestCase):
     def test_valid_trial_slot_still_requires_durable_review_intent(self):
         args,ops,renderer=self.prep()
         renderer.get_health=lambda:{"ok":True,"remotionExecutionCapacity":
-            {"enabled":True,"version":1,"configured":3,"reserved":1,"available":1}}
+            {"enabled":True,"version":1,"configured":3,"reserved":0,"available":1}}
         self.assertTrue(self.launch(args,ops,renderer)["ok"])
         self.assertEqual(ops.reservations,1)
         self.assertEqual(renderer.posts,1)
+
+    def test_trial_review_defers_before_intent_while_keyed_job_owns_capacity(self):
+        args,ops,renderer=self.prep()
+        renderer.get_health=lambda:{"ok":True,"remotionExecutionCapacity":
+            {"enabled":True,"version":1,"configured":3,"reserved":1,"available":2}}
+        with self.assertRaisesRegex(ReviewLaunchUnverified,"legacy_exclusive_wait"):
+            self.launch(args,ops,renderer)
+        self.assertIsNone(ops.reserved)
+        self.assertEqual(renderer.posts,0)
 
     def test_remotion_timeout_never_causes_second_post(self):
         args,ops,renderer=self.prep()
