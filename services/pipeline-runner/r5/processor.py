@@ -747,6 +747,19 @@ def _process_one_output(
                                                      reserved_id=reservation["drive_id"])
             if drive_file.get("id") != reservation["drive_id"]:
                 return {"processed": False, "reason": "selected_photo_drive_receipt_unverified", **preview}
+        elif scoped and scoped_marker.get("source_identity") is not None:
+            from render.scoped_mix_4324 import reserve_story_artifact
+            try:
+                reservation = reserve_story_artifact(
+                    client, output, job_id=job_id, status_url=expected_status_url,
+                    folder_id=folder_id, filename=filename, content=mp4_bytes,
+                    allocate_id=drive.generate_file_id)
+                drive_file = drive.ensure_reserved_video(folder_id, filename, mp4_bytes,
+                                                         reserved_id=reservation["drive_id"])
+                if drive_file.get("id") != reservation["drive_id"]:
+                    raise RuntimeError("Scoped Story Drive ID changed")
+            except Exception:
+                return {"processed": False, "reason": "scoped_story_artifact_unverified", **preview}
         else:
             drive_file = drive.upload_file(folder_id, filename, mp4_bytes, "video/mp4")
         file_id = str(drive_file.get("id") or "")
