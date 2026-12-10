@@ -77,3 +77,9 @@ $rollback=Get-AdaptiveTwoLaunchEnv $false
 if($enabled.Count -ne 2 -or $enabled.REMOTION_MAX_CONCURRENT -ne '2' -or $enabled.REMOTION_RESOURCE_CAPACITY_TRIAL -ne '1'){throw 'adaptive trial settings invalid'}
 if($rollback.Count -ne 2 -or $rollback.REMOTION_MAX_CONCURRENT -ne '1' -or $rollback.REMOTION_RESOURCE_CAPACITY_TRIAL -ne '0'){throw 'adaptive rollback settings invalid'}
 Write-Output 'REMOTION4403_ADAPTIVE_LAUNCH_ROLLBACK_TESTS=2_PASS'
+
+$three=Get-AdaptiveTwoLaunchEnv $true 3
+$twoAgain=Get-AdaptiveTwoLaunchEnv $false 3
+if($three.REMOTION_MAX_CONCURRENT -ne '3' -or $three.REMOTION_RESOURCE_CAPACITY_TRIAL -ne '1'){throw 'adaptive three launch invalid'}
+if($twoAgain.REMOTION_MAX_CONCURRENT -ne '2' -or $twoAgain.REMOTION_RESOURCE_CAPACITY_TRIAL -ne '1'){throw 'adaptive three rollback invalid'}
+Write-Output 'REMOTION4403_ADAPTIVE_THREE_ROLLBACK_TESTS=2_PASS'

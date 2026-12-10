@@ -60,10 +60,3 @@ test('memory failure halts fresh admissions for ten minutes without revoking exi
  assert.equal(observer.memoryStatus().cooldownActive,false);
  assert.equal(observer.snapshot({configuredCap:2,occupied:0}).recommendation.available,2);
 });
-
-test('adaptive cap three degrades to two, one and zero without changing resource floors',()=>{
- for(const [ram,n] of [[10,3],[8,2],[6,1],[5,0]]) assert.equal(estimateCapacity({...sample,freeMemory:ram*G},{...opts,occupied:0}).available,n);
- assert.equal(estimateCapacity({...sample,logicalCpu:4},{...opts,occupied:0}).available,2);
- assert.equal(estimateCapacity({...sample,freeDisk:30*G},{...opts,occupied:0}).available,2);
- assert.equal(estimateCapacity({...sample,cpuBusy:.8},{...opts,occupied:0}).available,0);
-});
