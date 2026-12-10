@@ -26,3 +26,35 @@ $r=Fixture;$r.expires_utc=[DateTimeOffset]::UtcNow.AddSeconds(5).ToString('o');E
 $r=Fixture;$r.issued_utc=[DateTimeOffset]::UtcNow.AddSeconds(20).ToString('o');Expect-Block $r
 $r=Fixture;$r.expires_utc=[DateTimeOffset]::UtcNow.AddMinutes(10).ToString('o');Expect-Block $r
 Write-Output 'REMOTION4403_OWNER_REQUEST_TESTS=9_PASS'
+
+$identityFn=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-ExactRendererProcess'},$true)
+if(-not $identityFn){throw 'process validator missing'}
+. ([scriptblock]::Create($identityFn.Extent.Text))
+$node='C:\Program Files\nodejs\node.exe'
+function ProcessFixture {
+    [pscustomobject]@{ProcessId=1234;SessionId=0;Name='node.exe';ExecutablePath=$node;CommandLine=('"'+$node+'" render-server.js');CreationDate=[datetime]'2026-12-09T00:00:00Z'}
+}
+$r=Fixture
+$r.created_utc=(ProcessFixture).CreationDate.ToUniversalTime().ToString('o')
+function Expect-IdentityBlocked($p,$pattern) {
+    $blocked=$false
+    try{Assert-ExactRendererProcess $p $r $node}catch{
+        if($_.Exception.Message -notmatch $pattern){throw}
+        $blocked=$true
+    }
+    if(-not $blocked){throw 'unsafe process identity accepted'}
+}
+Assert-ExactRendererProcess (ProcessFixture) $r $node
+$p=ProcessFixture;$p.CommandLine+=' ';Assert-ExactRendererProcess $p $r $node
+$p=ProcessFixture;$p.CommandLine=('"'+$node+'"'+[char]9+'render-server.js');Assert-ExactRendererProcess $p $r $node
+$p=ProcessFixture;$p.CommandLine=$p.CommandLine.ToUpperInvariant();Assert-ExactRendererProcess $p $r $node
+$p=ProcessFixture;$p.CommandLine+=' --other';Expect-IdentityBlocked $p 'command arguments'
+$p=ProcessFixture;$p.CommandLine=('"'+$node+'" other.js render-server.js');Expect-IdentityBlocked $p 'command arguments'
+$p=ProcessFixture;$p.CommandLine+=[char]10;Expect-IdentityBlocked $p 'command arguments'
+$p=ProcessFixture;$p.CommandLine=('"'+$node+'" render-server.js.bak');Expect-IdentityBlocked $p 'command arguments'
+$p=ProcessFixture;$p.ExecutablePath='C:\other\node.exe';Expect-IdentityBlocked $p 'executable path'
+$p=ProcessFixture;$p.CreationDate=$p.CreationDate.AddTicks(1);Expect-IdentityBlocked $p 'creation timestamp'
+$p=ProcessFixture;$p.ProcessId=5678;Expect-IdentityBlocked $p 'PID mismatch'
+$p=ProcessFixture;$p.SessionId=1;Expect-IdentityBlocked $p 'session mismatch'
+$p=ProcessFixture;$p.Name='other.exe';Expect-IdentityBlocked $p 'process name'
+Write-Output 'REMOTION4403_OWNER_PROCESS_IDENTITY_TESTS=13_PASS'
