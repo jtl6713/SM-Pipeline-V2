@@ -1,0 +1,69 @@
+name: Issue 4403 exact failed cutover receipt (read only)
+on:
+  push:
+    branches: [issue-4403-exact-cutover-diagnostic]
+    paths: ['.github/workflows/issue4403-cutover-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  receipt:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/issue-4403-exact-cutover-diagnostic'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - name: Read only the original exact failed deployment receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          echo "::add-mask::$selected"
+          code=$(curl -sS --max-time 15 -o /tmp/receipt.json -w '%{http_code}' -H "Authorization: Bearer $selected" "$BASE/api/jobs/bc6bc56b-ce26-48c3-a201-d19150cfe18f" || true)
+          echo "exact_cutover_receipt_http=$code"
+          test "$code" = 200
+          python - <<'PY'
+          import json,re
+          data=json.load(open('/tmp/receipt.json'))
+          job=data.get('job',{})
+          assert data.get('ok') is True and job.get('id')=='bc6bc56b-ce26-48c3-a201-d19150cfe18f'
+          print('exact_cutover_status='+str(job.get('status') if job.get('status') in ('ok','failed','running') else 'unknown'))
+          log=str(job.get('log',''))
+          known=(
+              'completed_consumer_unsettled','failed_consumer_unsettled','completed_media_unverified',
+              'completed_directory_unverified','canonical_refs_unverified','canonical_identity_unverified',
+              'canonical_project_unverified','canonical_credential_missing','inventory_unverified',
+              'nonterminal_or_unverified_job','inventory_changed','legacy_archive_conflict',
+              'existing_archive_conflict','existing_archive_invalid','archive_snapshot_mismatch',
+              'archive_rollover_unverified','archive_file_unverified','archive_size','archive_readback_mismatch',
+              'archive_directory_unverified','archive_backup_unverified','archive_copy_unverified',
+              'fenced_health_not_idle','runtime_layout_unverified','durable_terminal_handoff_prepare_failed',
+              'expected_prior_renderer_unverified','active_jobs_not_drained','drain_unverified',
+              'drain_counter_unverified','runner_gate_not_acknowledged','renderer_gate_not_acknowledged',
+              'unexpected_admission_state','new_runtime_unverified','inactive_4403_capacity_unverified',
+              'exact_deploy_commit_unverified','independent_terminal_handoff_readback_failed',
+              'deploy_script_failed','source_hash_mismatch','consumer_job_map_unverified',
+              'ModuleNotFoundError','FileNotFoundError','HTTPError','URLError','TimeoutError',
+              'PermissionError','JSONDecodeError','RuntimeError','AttributeError','TypeError','KeyError',
+              'terminal handoff scope invalid','durable terminal handoff not verified before stop',
+              'new runtime terminal status handoff not verified','unexpected renderer runtime',
+              'local renderer admission fence not verified','public renderer admission fence not verified',
+              'runner workloads not drained','DEPLOYMENT FAILED','Automatic rollback starting',
+              'previous source restored and service health re-verified'
+          )
+          hits=[x for x in known if x in log]
+          print('exact_cutover_safe_error_codes='+json.dumps(hits))
+          for line in log.splitlines():
+              m=re.fullmatch(r'\s*REMOTION2846_HANDOFF_ERROR=([A-Za-z_]{1,100})\s*',line)
+              if m: print('handoff_failure_code='+m.group(1))
+          print('exact_cutover_log_present='+str(bool(log)).lower())
+          PY
