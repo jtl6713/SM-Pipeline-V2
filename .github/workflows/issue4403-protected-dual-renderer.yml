@@ -17,7 +17,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: production-pipeline-runner
+  group: ${{ github.event_name == 'pull_request' && format('4403-dual-ci-{0}', github.event.pull_request.number) || 'production-pipeline-runner' }}
   cancel-in-progress: false
 jobs:
   validate:
