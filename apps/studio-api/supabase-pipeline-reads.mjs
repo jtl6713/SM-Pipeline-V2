@@ -6915,7 +6915,7 @@ export function selectedPhotoPreapprovalPublishConflict(current, patch) {
     && claim.job_id === current.remotion_job_id
     && ["", "pending review", "review sent"].includes(String(current.review_status || "").trim().toLowerCase())
     && !current.production_approved_at && !current.published_at
-    && !current.platform_post_url && !current.platform_post_id && !current.platform_media_id
+    && !current.platform_post_url && !bag.Platform_Post_ID && !bag.Platform_Media_ID
     && !current.scheduled_post_date && !current.studio_scheduled_at && !current.youtube_scheduled_publish_at
     && !current.final_file_url && !current.studio_preview_url && !current.publish_asset_url
     && current.auto_publish_enabled !== true
@@ -6970,7 +6970,7 @@ export async function syncAirtableOutputRowToSupabase(env, record, options = {})
   if (body.publish_status === "Ready to Publish" || body.publish_retry_eligible === true) {
     const current = await supabaseRest(
       env,
-      `platform_outputs?airtable_record_id=eq.${encodeURIComponent(record.id)}&select=render_status,output_status,review_status,production_approved_at,published_at,platform_post_url,platform_post_id,platform_media_id,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,final_file_url,studio_preview_url,publish_asset_url,auto_publish_enabled,remotion_job_id,error_messages&limit=2`,
+      `platform_outputs?airtable_record_id=eq.${encodeURIComponent(record.id)}&select=render_status,output_status,review_status,production_approved_at,published_at,platform_post_url,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,final_file_url,studio_preview_url,publish_asset_url,auto_publish_enabled,remotion_job_id,error_messages&limit=2`,
     );
     if (!Array.isArray(current) || current.length !== 1) {
       throw new Error("Publish rearm canonical readback unavailable");
