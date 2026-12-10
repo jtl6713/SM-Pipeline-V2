@@ -110,9 +110,21 @@ jobs:
             $exe=(Get-Command node.exe -ErrorAction SilentlyContinue).Source
             @{pid=[int]$id;node=($p.Name -eq 'node.exe');commandLinePresent=([bool]$cmd);executablePresent=([bool]$p.ExecutablePath);creationDatePresent=([bool]$p.CreationDate);metadataReadable=$metadataReadable;ownerQueryStatus=$owner.ReturnValue;sameOwner=$sameOwner;sessionId=$p.SessionId;opsSessionId=(Get-Process -Id $PID).SessionId;nodePathMatches=([bool]($exe -and $p.ExecutablePath -eq $exe));scriptArg=($cmd -match '(?i)(^|[\\/\s"])render-server\.js([\s"]|$)');absoluteScript=($cmd.IndexOf((Join-Path $root 'render-server.js'),[StringComparison]::OrdinalIgnoreCase) -ge 0);parentShell=($parent.Name -in @('cmd.exe','powershell.exe','pwsh.exe'));parentStartupHelper=($parentCmd -match '_startup_helpers');parentRendererArg=($parentCmd -match 'render-server\.js');parentOps=($parentCmd -match 'ops-dashboard');parentPredates=([bool]($parent -and $parent.CreationDate -le $p.CreationDate))}
           })
-          $svc=@(Get-CimInstance Win32_Service -ErrorAction Stop|Where-Object {$_.ProcessId -in $ids -or $_.Name -match '(?i)remotion' -or $_.DisplayName -match '(?i)remotion'}|ForEach-Object {@{name=$_.Name;state=$_.State;startMode=$_.StartMode;matchesListener=($_.ProcessId -in $ids);systemAccount=($_.StartName -in @('LocalSystem','NT AUTHORITY\\SYSTEM','NT AUTHORITY\\LocalService','NT AUTHORITY\\NetworkService'))}})
-          $tasks=@(Get-ScheduledTask -ErrorAction SilentlyContinue|Where-Object {$_.TaskName -match '(?i)remotion'}|ForEach-Object {@{name=$_.TaskName;state=[string]$_.State;runLevel=[string]$_.Principal.RunLevel;systemAccount=($_.Principal.UserId -in @('SYSTEM','S-1-5-18','NT AUTHORITY\\SYSTEM'))}})
-          Write-Output ('REMOTION4403_MANAGER_AUDIT='+(@{services=$svc;tasks=$tasks}|ConvertTo-Json -Depth 5 -Compress))
+          $lineage=@(foreach($id in $ids){
+            $seen=@{}
+            $cursor=[int]$id
+            for($depth=0;$depth -lt 5 -and $cursor -gt 0 -and -not $seen.ContainsKey($cursor);$depth++){
+              $seen[$cursor]=$true
+              $p=Get-CimInstance Win32_Process -Filter "ProcessId=$cursor" -ErrorAction SilentlyContinue
+              if(-not $p){break}
+              @{pid=$cursor;parentPid=[int]$p.ParentProcessId;name=$p.Name;sessionId=$p.SessionId;metadataReadable=([bool]($p.ExecutablePath -and $p.CommandLine))}
+              $cursor=[int]$p.ParentProcessId
+            }
+          })
+          $lineageIds=@($lineage|ForEach-Object {$_.pid})
+          $svc=@(Get-CimInstance Win32_Service -ErrorAction Stop|Where-Object {$_.ProcessId -in $lineageIds -or $_.Name -match '(?i)remotion' -or $_.DisplayName -match '(?i)remotion'}|ForEach-Object {@{name=$_.Name;state=$_.State;startMode=$_.StartMode;matchesListener=($_.ProcessId -in $ids);matchesLineage=($_.ProcessId -in $lineageIds);systemAccount=($_.StartName -in @('LocalSystem','NT AUTHORITY\\SYSTEM','NT AUTHORITY\\LocalService','NT AUTHORITY\\NetworkService'))}})
+          $tasks=@(Get-ScheduledTask -ErrorAction SilentlyContinue|Where-Object {$_.TaskName -match '(?i)remotion|chicagoshining|chicago.shining|pipeline' -or @($_.Actions|Where-Object {([string]$_.Arguments) -match '(?i)remotion|chicagoshining|chicago.shining'}).Count -gt 0}|ForEach-Object {@{name=$_.TaskName;state=[string]$_.State;runLevel=[string]$_.Principal.RunLevel;systemAccount=($_.Principal.UserId -in @('SYSTEM','S-1-5-18','NT AUTHORITY\\SYSTEM'))}})
+          Write-Output ('REMOTION4403_MANAGER_AUDIT='+(@{services=$svc;tasks=$tasks;lineage=$lineage}|ConvertTo-Json -Depth 5 -Compress))
           Start-Sleep -Seconds 2
           $next=@(Get-NetTCPConnection -LocalPort 3333 -State Listen -ErrorAction Stop|Select-Object -ExpandProperty OwningProcess -Unique)
           $os=Get-CimInstance Win32_OperatingSystem
