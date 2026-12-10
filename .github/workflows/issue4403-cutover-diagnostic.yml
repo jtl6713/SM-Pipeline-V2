@@ -75,3 +75,58 @@ jobs:
               if m: print('handoff_failure_code='+m.group(1))
           print('exact_cutover_log_present='+str(bool(log)).lower())
           PY
+
+      - name: Read only current renderer service and exact listener identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          curl -fsS --max-time 25 -H "Authorization: Bearer $selected" "$BASE/api/status" -o /tmp/ops-current.json
+          jq -e '.ok==true and has("activeJobId") and .activeJobId==null' /tmp/ops-current.json >/dev/null
+          jq -c '{renderer:[.rows[]|select(.port==3333)|{localUp,localHealthOk,publicOk,publicStatus,localVersion,publicVersion}]}' /tmp/ops-current.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          command=r"""$ErrorActionPreference='Stop'
+          $root='D:\Content Creation\ChicagoShining Pipeline\Services\Remotion_Renderer'
+          $h=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 15
+          $m=Get-Content -LiteralPath (Join-Path $root '.smv2-deployment.json') -Raw|ConvertFrom-Json
+          $ids=@(Get-NetTCPConnection -LocalPort 3333 -State Listen -ErrorAction Stop|Select-Object -ExpandProperty OwningProcess -Unique)
+          $rows=@(foreach($id in $ids){
+            $p=Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction Stop
+            $parent=Get-CimInstance Win32_Process -Filter "ProcessId=$($p.ParentProcessId)" -ErrorAction SilentlyContinue
+            $cmd=[string]$p.CommandLine
+            $parentCmd=[string]$parent.CommandLine
+            $exe=(Get-Command node.exe -ErrorAction SilentlyContinue).Source
+            @{pid=[int]$id;node=($p.Name -eq 'node.exe');nodePathMatches=([bool]($exe -and $p.ExecutablePath -eq $exe));scriptArg=($cmd -match '(?i)(^|[\\/\s"])render-server\.js([\s"]|$)');absoluteScript=($cmd.IndexOf((Join-Path $root 'render-server.js'),[StringComparison]::OrdinalIgnoreCase) -ge 0);parentShell=($parent.Name -in @('cmd.exe','powershell.exe','pwsh.exe'));parentStartupHelper=($parentCmd -match '_startup_helpers');parentRendererArg=($parentCmd -match 'render-server\.js');parentOps=($parentCmd -match 'ops-dashboard');parentPredates=([bool]($parent -and $parent.CreationDate -le $p.CreationDate))}
+          })
+          Start-Sleep -Seconds 2
+          $next=@(Get-NetTCPConnection -LocalPort 3333 -State Listen -ErrorAction Stop|Select-Object -ExpandProperty OwningProcess -Unique)
+          $os=Get-CimInstance Win32_OperatingSystem
+          $me=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          $s=@{ok=$h.ok;version=$h.version;deployedCommit=$m.deployed_commit;maxConcurrent=$h.remotionMaxConcurrent;active=$h.remotionActiveRenders;queued=$h.remotionQueuedRenders;inFlight=$h.remotionInFlightJobs;admissionClosed=$h.admissionFence.admissionClosed;listeners=$rows;listenerStable=([string]($ids -join ',') -eq [string]($next -join ','));opsElevated=$me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator);freeKiB=[long]$os.FreePhysicalMemory;totalKiB=[long]$os.TotalVisibleMemorySize}
+          Write-Output ('REMOTION4403_LISTENER_AUDIT='+($s|ConvertTo-Json -Depth 5 -Compress))
+          """
+          Path('/tmp/audit-request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          code=$(curl -sS --max-time 25 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/audit-request.json || true)
+          test "$code" = 202
+          job=$(jq -er '.job.id' /tmp/start.json)
+          for i in $(seq 1 25); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/audit-status.json
+            state=$(jq -r '.job.status' /tmp/audit-status.json)
+            if [[ "$state" == ok ]]; then
+              jq -r '.job.log' /tmp/audit-status.json | grep '^REMOTION4403_LISTENER_AUDIT=' | tail -1
+              exit 0
+            fi
+            [[ "$state" != failed ]] || { echo listener_audit_failed; exit 1; }
+            sleep 2
+          done
+          exit 1
