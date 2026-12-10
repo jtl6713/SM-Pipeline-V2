@@ -26,7 +26,7 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue4403-adaptive-two-preflight.ps1'),[ref]$tokens,[ref]$errors)
           if($errors.Count){throw 'script_parse_failed'}
           $s=Get-Content '.github/scripts/issue4403-adaptive-two-preflight.ps1' -Raw
-          if($s.Length -gt 8000 -or $s -match '(?i)\b(Remove-Item|Set-Content|Add-Content|Out-File|New-Item|Stop-Process|Start-Process|Invoke-Expression|Copy-Item|Move-Item)\b|https://|-Method|/render["'']|/cleanup|/cancel|/publish'){throw 'scope_invalid'}
+          if($s.Length -gt 8000 -or $s -match '(?i)\b(Remove-Item|Set-Content|Add-Content|Out-File|New-Item|Stop-Process|Start-Process|Invoke-Expression|Copy-Item|Move-Item)\b|https://|-Method\b|/render["'']|/cleanup|/cancel|/publish'){throw 'scope_invalid'}
           if($s -notmatch '107ad3bae4af918f1269f2888d2233cb25f1da63' -or $s -notmatch '/internal/render-capacity' -or $s -notmatch 'activation_authorized=\$false'){throw 'exact_scope_missing'}
       - name: Read exact restart identity and capacity through existing Ops
         env:
