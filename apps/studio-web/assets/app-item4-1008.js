@@ -20061,7 +20061,11 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function phase6CreativeFingerprint() {
-    try { return JSON.stringify(collectCreativePayload()); } catch { return ""; }
+    try {
+      // The production review editor only submits audio. Hidden slide controls
+      // and inherited visual state must not invalidate an audio-only click.
+      return JSON.stringify(creativeWatchOnly() ? {audio: collectCreativeAudioMix()} : collectCreativePayload());
+    } catch { return ""; }
   }
 
   function phase6SavedRevisionNeedsRender(output = activeCreativeOutput) {
@@ -20520,7 +20524,21 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function phase6ConfirmDiscardUnsaved(action = "continue") {
-    if (!creativeEditorDirty) return true;
+    if ($("creativeRequestChanges")?.dataset.busy === "true") {
+      phase6Message("The remix submission is being verified. Please leave the editor open until Studio confirms whether it was accepted.", "error-text");
+      return false;
+    }
+    const current = phase6CreativeFingerprint();
+    if (!creativeEditorDirty && current === creativeSavedFingerprint) return true;
+    if (!activeCreativeOutputId || !creativeSavedFingerprint) return true;
+    if (creativeWatchOnly()) {
+      try {
+        const pending = JSON.parse(localStorage.getItem("studio-scoped-mix-"+activeCreativeOutputId) || "null");
+        if (pending && JSON.stringify(pending.audio) === JSON.stringify(collectCreativeAudioMix())) {
+          return window.confirm("Your requested mix is retained on this device, but Studio has not confirmed the submission. Close and retain it for later?");
+        }
+      } catch {}
+    }
     return window.confirm(`You have unsaved creative edits. Discard them and ${action}?`);
   }
 
@@ -20624,6 +20642,23 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function setCreativeBusy(busy) {
+    // Freeze the audio values during an in-flight receipt so the submitted
+    // draft and the saved fingerprint cannot diverge on a quick second edit.
+    if (creativeWatchOnly()) {
+      for (const id of ["creativeVoiceoverVolume","creativeVoiceoverVolumeRange","creativeMusicNormal","creativeMusicNormalRange","creativeMusicDucked","creativeMusicDuckedRange","creativeDuckingEnabled","creativeDuckFadeFrames"]) {
+        const control = $(id);
+        if (!control) continue;
+        if (busy && control.dataset.mixBusy !== "true") {
+          control.dataset.mixWasDisabled = String(control.disabled);
+          control.dataset.mixBusy = "true";
+          control.disabled = true;
+        } else if (!busy && control.dataset.mixBusy === "true") {
+          control.disabled = control.dataset.mixWasDisabled === "true";
+          delete control.dataset.mixWasDisabled;
+          delete control.dataset.mixBusy;
+        }
+      }
+    }
     ["saveCreativeEditor", "creativeRequestChanges", "creativeApprovePreview", "reloadCreativeEditor", "creativeUnlockTitles", "creativeScheduleCalendar", "creativeSaveSchedule", "creativePublishNow"].forEach((id) => {
       const button = $(id);
       if (button) {
@@ -20660,7 +20695,7 @@ function timedScriptAssetLabel(asset, index) {
     const normal = Math.max(0, Math.min(100, Number($("creativeMusicNormal")?.value || 0)));
     const ducked = Math.max(0, Math.min(100, Number($("creativeMusicDucked")?.value || 0)));
     const enabled = Boolean($("creativeDuckingEnabled")?.checked);
-    $("creativeAudioSummary").textContent = (creativeIsStoryTeaser() || (creativeSimpleVideoKind() && !creativeVoiceoverOn()))
+    $("creativeAudioSummary").textContent = (creativeSimpleVideoKind() && !creativeVoiceoverOn())
       ? `Music ${phase6FormatPercent(normal)}% · no voiceover`
       : (enabled
       ? `VO ${phase6FormatPercent(voice)}% · music ${phase6FormatPercent(normal)}% · ${phase6FormatPercent(ducked)}% under narration`
@@ -20677,6 +20712,13 @@ function timedScriptAssetLabel(asset, index) {
     n = Math.max(0, Math.min(maxValue, Math.round(n * 10) / 10));
     source.value = phase6FormatPercent(n);
     target.value = phase6FormatPercent(n);
+    if (sourceId.includes("MusicNormal") && $("creativeDuckingEnabled")?.checked) {
+      const ducked = phase6NumberFromInput("creativeMusicDucked", 0);
+      if (ducked > n) {
+        $("creativeMusicDucked").value = phase6FormatPercent(n);
+        $("creativeMusicDuckedRange").value = phase6FormatPercent(n);
+      }
+    }
     updateCreativeAudioSummary();
   }
 
@@ -22580,6 +22622,21 @@ function timedScriptAssetLabel(asset, index) {
     }
   }
 
+  function collectCreativeAudioMix() {
+    const normalPct = Math.max(0, Math.min(100, phase6NumberFromInput("creativeMusicNormal", 100)));
+    const duckedPct = Math.max(0, Math.min(100, phase6NumberFromInput("creativeMusicDucked", 8)));
+    const duckingEnabled = Boolean($("creativeDuckingEnabled").checked);
+    if (duckingEnabled && duckedPct > normalPct) throw new Error("Music during narration cannot be louder than normal music while ducking is enabled.");
+
+    return {
+      voiceover_volume: Math.max(0, Math.min(125, phase6NumberFromInput("creativeVoiceoverVolume", 100))) / 100,
+      normal_volume: normalPct / 100,
+      ducked_volume: duckedPct / 100,
+      ducking_enabled: duckingEnabled,
+      duck_fade_frames: Math.round(phase6NumberFromInput("creativeDuckFadeFrames", 6)),
+    };
+  }
+
   function collectCreativePayload() {
     const slides = syncCreativeSlidesFromDom().map((slide, index) => ({
       id: slide.id,
@@ -22622,11 +22679,6 @@ function timedScriptAssetLabel(asset, index) {
       transition: { type: slide.transition?.type || "fade", duration_frames: Number(slide.transition?.duration_frames ?? 12) },
     }));
 
-    const normalPct = Math.max(0, Math.min(100, phase6NumberFromInput("creativeMusicNormal", 100)));
-    const duckedPct = Math.max(0, Math.min(100, phase6NumberFromInput("creativeMusicDucked", 8)));
-    const duckingEnabled = Boolean($("creativeDuckingEnabled").checked);
-    if (duckingEnabled && duckedPct > normalPct) throw new Error("Music during narration cannot be louder than normal music while ducking is enabled.");
-
     return {
       ...(creativeFeatures?.visual_timeline_v1 ? {
         visual_timeline: {
@@ -22634,13 +22686,7 @@ function timedScriptAssetLabel(asset, index) {
           base_sequence_hash: creativeVisualTimeline?.sequence_hash || "",
         },
       } : {}),
-      audio: {
-        voiceover_volume: Math.max(0, Math.min(125, phase6NumberFromInput("creativeVoiceoverVolume", 100))) / 100,
-        normal_volume: normalPct / 100,
-        ducked_volume: duckedPct / 100,
-        ducking_enabled: duckingEnabled,
-        duck_fade_frames: Math.round(phase6NumberFromInput("creativeDuckFadeFrames", 6)),
-      },
+      audio: collectCreativeAudioMix(),
       voiceover_tail_seconds: 0,
       review_notes: $("creativeReviewNotes").value || "",
       creative_settings: {
@@ -24651,6 +24697,7 @@ function timedScriptAssetLabel(asset, index) {
     const outputId = activeCreativeOutputId;
     const rerender = $("creativeRequestChanges");
     if (mix && rerender?.dataset.busy === "true") return;
+    let scopedAccepted = false;
     try {
       const publishing = action === "approve_for_publishing" || (action === "approve" && creativeWatchOnly());
       phase6Message(publishing ? "Saving publish approval…" : (action === "approve" ? "Saving review approval…" : "Saving creative changes and starting render…"));
@@ -24658,8 +24705,10 @@ function timedScriptAssetLabel(asset, index) {
       if (mix && rerender) rerender.textContent = "Starting render…";
       if (!scopedMix && (!creativeWatchOnly() || mix)) await saveActiveCreative({ quiet: true, keepBusy: true });
       if (activeCreativeOutputId !== outputId) return;
-      const reviewBody = { action, notes: $("creativeReviewNotes").value || "", ...(scheduleOverride || collectCreativeSchedulePayload()) };
-      if (action === "apply_audio_mix" || action === "changes_requested" || scopedMix) {
+      const reviewBody = scopedMix
+        ? {action, audio: collectCreativeAudioMix()}
+        : { action, notes: $("creativeReviewNotes").value || "", ...(scheduleOverride || collectCreativeSchedulePayload()) };
+      if (!scopedMix && (action === "apply_audio_mix" || action === "changes_requested")) {
         const collected = collectCreativePayload();
         reviewBody.audio = collected.audio;
         reviewBody.notes = collected.review_notes || reviewBody.notes;
@@ -24667,11 +24716,6 @@ function timedScriptAssetLabel(asset, index) {
       if(scopedMix) {
         const key="studio-scoped-mix-"+outputId;
         if(!creativeFeatures?.scoped_mix_4324)throw Error("Selected-output audio rerender is not yet enabled on this release.");
-        if(creativeFeatures?.visual_timeline_v1 && creativeSavedFingerprint){
-          const before=JSON.parse(creativeSavedFingerprint), current=collectCreativePayload();
-          const visual=x=>JSON.stringify({slides:x.slides,visual_timeline:x.visual_timeline});
-          if(visual(before)!==visual(current))throw Error("This action changes audio mix only. Discard or save visual edits separately first.");
-        }
         const stored=localStorage.getItem(key);
         if(stored){
           const pending=JSON.parse(stored);
@@ -24693,11 +24737,19 @@ function timedScriptAssetLabel(asset, index) {
         timeoutMs: publishing ? 45000 : 30000,
         retries: 1,
       });
-      if(scopedMix && result.revision_id===reviewBody.revision_id)localStorage.removeItem("studio-scoped-mix-"+outputId);
+      if(scopedMix) {
+        if (result.accepted !== true || result.revision_id !== reviewBody.revision_id || result.output_record_id !== outputId)
+          throw Error("Studio did not confirm the exact remix receipt.");
+        scopedAccepted = true;
+        localStorage.removeItem("studio-scoped-mix-"+outputId);
+        phase6MarkSaved();
+        phase6Message("Mix saved. This output is queued for a new render and independent QA.", "success");
+      }
       const refreshed = await api(`/api/outputs/${encodeURIComponent(activeCreativeOutputId)}/creative`);
       populateCreativeEditor(refreshed);
       renderCreativeChangeProgress(refreshed.handoff || result.handoff || creativeHandoffStatus);
-      if (publishing && result.message) phase6Message(result.message, "success");
+      if (scopedAccepted) phase6Message(result.message || "Mix saved; rendering and QA continue automatically.", "success");
+      else if (publishing && result.message) phase6Message(result.message, "success");
       else if (refreshed?.handoff?.overall_status === "error") phase6Message(refreshed.handoff.message || result.message || "Review state needs attention.", "error-text");
       else phase6Message("");
       if (mix && phase6HandoffNeedsContinuation(result.handoff_state)) {
@@ -24706,7 +24758,15 @@ function timedScriptAssetLabel(asset, index) {
       }
       await loadOutputs();
     } catch (e) {
-      if(scopedMix){phase6Message(e.message+" Refresh the selected output to reconcile the exact receipt.", "error-text");setCreativeBusy(false);return;}
+      if(scopedMix) {
+        if (scopedAccepted) {
+          phase6Message("Your mix was saved. Refresh this output to see render progress. Do not submit again.", "success");
+        } else {
+          phase6Message("Remix not confirmed: "+e.message+" Your requested values are not a completed save. Refresh or reopen this output to recover the retained mix.", "error-text");
+        }
+        setCreativeBusy(false);
+        return;
+      }
       if (action !== "approve" && action !== "approve_for_publishing" && isTimeoutError(e) && activeCreativeOutputId) {
         phase6Message("The save/review request is still being processed. Studio is resuming the handoff automatically…", "success");
         continueCreativeHandoff({ handoff_state: "voice_prep_running", message: "Resuming after a slow save/review response…" })
