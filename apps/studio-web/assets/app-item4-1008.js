@@ -22548,7 +22548,53 @@ function timedScriptAssetLabel(asset, index) {
       $("creativeUnlockTitles").disabled = !output.do_not_publish || !titleLocked;
     }
     window.StudioVisualScriptEditor?.syncAvailability?.();
-    requestAnimationFrame(() => phase6MarkSaved());
+    // Snapshot loaded canonical values synchronously before a pending local
+    // audio draft is restored. A later animation-frame callback must not
+    // falsely mark an unsubmitted draft as saved.
+    phase6MarkSaved();
+  }
+
+  async function restorePendingScopedMix(outputId) {
+    if (!creativeWatchOnly()) return;
+    let pending;
+    try { pending = JSON.parse(localStorage.getItem("studio-scoped-mix-"+outputId) || "null"); }
+    catch { return; }
+    if (!pending?.revision_id || !pending.audio || activeCreativeOutputId !== outputId) return;
+    setCreativeBusy(true);
+    try {
+      const checked = await api(`/api/outputs/${encodeURIComponent(outputId)}/creative/review`, {
+        method: "POST", body: JSON.stringify({action:"check_audio_mix_single",revision_id:pending.revision_id}), retries:1,
+      });
+      if (activeCreativeOutputId !== outputId) return;
+      if (checked.receipt) {
+        if (checked.receipt.revision_id !== pending.revision_id || checked.receipt.output_record_id !== outputId)
+          throw Error("Remix receipt identity mismatch");
+        const refreshed = await api(`/api/outputs/${encodeURIComponent(outputId)}/creative`);
+        if (activeCreativeOutputId !== outputId) return;
+        localStorage.removeItem("studio-scoped-mix-"+outputId);
+        populateCreativeEditor(refreshed);
+        phase6Message("Your mix was saved. The current revision is "+checked.receipt.state+".", "success");
+        return;
+      }
+      for (const [field, ids] of Object.entries({
+        voiceover_volume:["creativeVoiceoverVolume","creativeVoiceoverVolumeRange"],
+        normal_volume:["creativeMusicNormal","creativeMusicNormalRange"],
+        ducked_volume:["creativeMusicDucked","creativeMusicDuckedRange"],
+      })) {
+        if (typeof pending.audio[field] !== "number") throw Error("Retained mix is invalid");
+        ids.forEach(id => { if ($(id)) $(id).value = phase6FormatPercent(pending.audio[field]*100); });
+      }
+      $("creativeDuckingEnabled").checked = pending.audio.ducking_enabled === true;
+      $("creativeDuckFadeFrames").value = pending.audio.duck_fade_frames;
+      creativeEditorDirty = true;
+      updateCreativeAudioSummary();
+      phase6UpdateSaveState();
+      phase6Message("Your earlier mix has not been accepted. The requested values have been restored from this device. Click Remix to submit them.", "error-text");
+    } catch (e) {
+      if (activeCreativeOutputId === outputId) phase6Message("Could not reconcile the retained mix. Refresh before submitting again.", "error-text");
+    } finally {
+      if (activeCreativeOutputId === outputId) setCreativeBusy(false);
+    }
   }
 
   async function openCreativeEditor(recordId) {
@@ -22595,6 +22641,7 @@ function timedScriptAssetLabel(asset, index) {
         if (handoff.overall_status === "error") phase6Message(handoff.message, "error-text");
         else phase6Message("");
       }
+      if (!resumable) await restorePendingScopedMix(recordId);
     } catch (e) {
       if (!profileActionIsCurrent(profileAtRequest, revisionAtRequest, recordId)) return;
       activeCreativeOutput = null;
@@ -24724,8 +24771,11 @@ function timedScriptAssetLabel(asset, index) {
             localStorage.removeItem(key);
             if(checked.receipt.state!=="completed")throw Error("Prior selected-output revision exists. Refresh the output to see its status.");
           }else{
-            if(JSON.stringify(pending.audio)!==JSON.stringify(reviewBody.audio))throw Error("Prior submission is unconfirmed. Restore its exact audio values to replay the same receipt safely.");
-            reviewBody.revision_id=pending.revision_id;
+            if(JSON.stringify(pending.audio)!==JSON.stringify(reviewBody.audio)) {
+              if (!pending.definitive_rejection) throw Error("Prior submission is unconfirmed. Restore its exact audio values to replay the same receipt safely.");
+              // A definitive rejection plus an exact negative receipt lookup
+              // permits a new intentional edit with a new nonce.
+            } else reviewBody.revision_id=pending.revision_id;
           }
         }
         reviewBody.revision_id ||= crypto.randomUUID();
@@ -24762,6 +24812,13 @@ function timedScriptAssetLabel(asset, index) {
         if (scopedAccepted) {
           phase6Message("Your mix was saved. Refresh this output to see render progress. Do not submit again.", "success");
         } else {
+          if ([400, 409, 422].includes(e.status)) {
+            try {
+              const key="studio-scoped-mix-"+outputId;
+              const pending=JSON.parse(localStorage.getItem(key)||"null");
+              if (pending) localStorage.setItem(key,JSON.stringify({...pending,definitive_rejection:true}));
+            } catch {}
+          }
           phase6Message("Remix not confirmed: "+e.message+" Your requested values are not a completed save. Refresh or reopen this output to recover the retained mix.", "error-text");
         }
         setCreativeBusy(false);
