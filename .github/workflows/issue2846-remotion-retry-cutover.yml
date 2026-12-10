@@ -1,6 +1,9 @@
 name: Issue 4403 protected inactive concurrent renderer release
 # Exact observed interrupted-recovery runtime and terminal inventory.
 # Owner-approved release is inactive; admission flags remain off.
+# Dec 10 protected release requalification: #11709 original job finalized; exact
+# Worker lifecycle correction deployed and verified before a fresh reviewed cutover.
+# Keep all existing checks, fenced terminal inventory, rollback and cap-one defaults.
 on:
   pull_request:
     paths: ['repair/scripts/issue2846-remotion-retry-cutover.py','repair/scripts/issue2846-remotion-retry-cutover.ps1','.github/workflows/issue2846-remotion-retry-cutover.yml']
