@@ -110,6 +110,33 @@ jobs:
           done
           echo "Exact Runner deployment not verified; refusing Worker deployment." >&2
           exit 1
+      - name: Require verified concurrent claim Runner before dual Worker release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only the explicit activation release requires same-commit deployment.
+          # Later unrelated Worker releases retain the runtime handshake.
+          git fetch --quiet --depth=1 origin "$BEFORE_SHA"
+          if ! git diff "$BEFORE_SHA" HEAD -- deploy/cloudflare-worker-production.txt | grep -F '+2026-12-10 CT — #4403 coordinated dual dispatch activation' >/dev/null; then exit 0; fi
+          for attempt in $(seq 1 100); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" --jq '[.statuses[] | select(.context=="production/pipeline-runner")][0].state // "pending"')
+            if [[ "$state" == "failure" || "$state" == "error" ]]; then exit 1; fi
+            if [[ "$state" == "success" ]]; then
+              curl -fsS --max-time 20 -H 'Cache-Control: no-cache' 'https://pipeline.chicagoshining.com/health' -o /tmp/4403-runner-health.json
+              jq -e '.ok==true and .studio_concurrent_render_trial==true and .studio_concurrent_render_claim_protocol==1 and .studio_write_source=="supabase" and .studio_phase6_write_source=="supabase" and .studio_runner_output_read_source=="supabase" and .studio_runner_content_read_source=="supabase" and .supabase_pipeline_writes==true and .workload_governor_enabled==true and .recovery_read_only==false and .recovery_producer_only_enabled==false' /tmp/4403-runner-health.json >/dev/null
+              curl -fsS --max-time 20 -H 'Cache-Control: no-cache' 'https://render.chicagoshining.com/health' -o /tmp/4403-renderer-health.json
+              jq -e '.ok==true and .remotionMaxConcurrent==2 and .remotionExecutionCapacity.enabled==true and .remotionExecutionCapacity.configured==2 and .admissionFence.admissionClosed==false' /tmp/4403-renderer-health.json >/dev/null
+              echo "4403_runner_and_renderer_verified=$GITHUB_SHA"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo '4403 exact Runner deployment not verified; refusing Worker activation' >&2
+          exit 1
       - name: Fail closed unless active runner exposes shared Worker admission broker
         shell: bash
         run: |

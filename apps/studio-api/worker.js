@@ -1520,7 +1520,8 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1224-fb-story-rts-cdn-arm-975a",
+          // Previous release: 0.10.1224-fb-story-rts-cdn-arm-975a
+          version: "0.10.1225-concurrent-dispatch-4403",
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
           scoped_mix_4324_enabled: scopedMixEnabled(env),
