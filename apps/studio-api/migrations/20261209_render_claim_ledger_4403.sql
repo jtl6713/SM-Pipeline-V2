@@ -511,6 +511,7 @@ BEGIN
  IF outcome IS NULL OR reason IS NULL OR NOT (
  (outcome='technical_verified' AND reason='independent_preview_sha256_match')
  OR (outcome='failure_observed' AND reason='renderer_terminal_failed')
+ OR (outcome='failure_observed' AND reason='renderer_memory_exhausted' AND c.terminal_proof->>'recovery_class'='memory_exhausted')
  OR (outcome='superseded' AND reason='output_revision_changed')
  OR (outcome='needs_review' AND reason IN ('canonical_artifact_conflict','encoded_receipt_conflict','preview_bytes_conflict',
  'preview_verification_unavailable','preview_over_budget','terminal_receipt_conflict','output_state_changed'))

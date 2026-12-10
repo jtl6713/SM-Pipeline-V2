@@ -129,7 +129,7 @@ def validate_terminal_proof(binding, proof, expected_status):
                 {"ok", "schema", "claim_id", "job_id", "filename", "status", "artifact", "recovery_class"},
             )
             or ("recovery_class" in proof and (expected_status != "failed"
-                or proof["recovery_class"] != "transient_child_exit_retry_exhausted"))
+                or proof["recovery_class"] not in {"transient_child_exit_retry_exhausted","memory_exhausted"}))
             or proof.get("ok") is not True
             or proof.get("schema") != "studio.selected-photo-terminal.1"
             or proof.get("claim_id") != binding["claim_id"]

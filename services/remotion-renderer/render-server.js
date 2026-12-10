@@ -12,7 +12,7 @@ const {createPrivateRenderTemp}=require('./private-render-temp');
 const {createAdmissionFence,authorized:authorizeDrain} = require('./remotion-admission-fence');
 const { authoritativeRenderPlan } = require('./authoritative-duration');
 const { verifyFirstFrame } = require('./first-frame-verify');
-const { classifyRenderFailure, runRenderAttempts } = require('./render-retry-policy');
+const { classifyRenderFailure, runRenderAttempts, isMemoryFailure } = require('./render-retry-policy');
 
 const housekeepingConfigured = require('./housekeeping-config').configureRenderer(__dirname);
 const app = express();
@@ -225,6 +225,7 @@ app.get('/health', (req, res) => {
         jobAssetsOutsidePublic: true,
         remotionMaxConcurrent: MAX_CONCURRENT_REMOTION_RENDERS,
         remotionExecutionCapacity: executionCapacity.snapshot(),
+        remotionMemoryIncident: renderCapacityObserver.memoryStatus(),
         admissionFence: admissionFence.snapshot(),
         selectedPhotoAdmissionV1: true,
         selectedPhotoTerminalJournalV1: true,
@@ -1621,6 +1622,9 @@ async function runRemotionRender(args) {
             job.error = error.message;
             // Only the final classified child-exit failure is retry evidence.
             // Operator cancellation and prepare failures never receive it.
+            if(error?.renderFailure?.code === 'resource_exhausted' || isMemoryFailure(error?.message)){
+                job.terminalRecoveryClass='memory_exhausted';
+            }
             if(error?.renderFailure?.code === 'transient' && job.renderAttempts === 3 &&
                 !job.childPid && !job.holdsRemotionSlot) {
                 job.terminalRecoveryClass = 'transient_child_exit_retry_exhausted';
@@ -1905,6 +1909,13 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
             }
         }).finally(async()=>{
             let terminalSettled=false;
+            // Record explicit memory failures before releasing the slot.
+            // Do not classify unknown process exits as out-of-memory.
+            if(job.status==='failed' && (job.terminalRecoveryClass==='memory_exhausted'||isMemoryFailure(job.error))){
+                job.terminalRecoveryClass='memory_exhausted';
+                renderCapacityObserver.memoryFailure();
+                console.error('4403_RENDER_MEMORY_EXHAUSTED',JSON.stringify({jobId:job.jobId,at:nowIso(),admissionCooldownSeconds:600}));
+            }
             try{
                 if(await keyedTerminal.settle(job))notifyStudioR5Done(job);
                 terminalSettled=true;

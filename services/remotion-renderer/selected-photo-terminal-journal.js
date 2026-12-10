@@ -70,7 +70,7 @@ function createTerminalJournal(root){
   // Optional extension; pre-extension receipts remain valid but cannot
   // authorize an automatic new attempt. No raw diagnostic is persisted.
   if(receipt.recoveryClass!==undefined)need(receipt.status==='failed'&&
-    receipt.recoveryClass==='transient_child_exit_retry_exhausted');
+    ['transient_child_exit_retry_exhausted','memory_exhausted'].includes(receipt.recoveryClass));
   return receipt;
  }
  function read(jobId){
@@ -96,7 +96,8 @@ function createTerminalJournal(root){
   need(job.status===status&&!job.childPid&&!job.holdsRemotionSlot);
   const value=validate({schema:1,claim,jobId:job.jobId,filename:a.filename,admissionDigest:a.digest,
    status,createdAt:job.createdAt,updatedAt:job.updatedAt,completedAt:completed?job.completedAt:null,artifact,
-   ...(!completed&&job.terminalRecoveryClass==='transient_child_exit_retry_exhausted'&&job.renderAttempts===3
+   ...(!completed&&(job.terminalRecoveryClass==='memory_exhausted'||
+      (job.terminalRecoveryClass==='transient_child_exit_retry_exhausted'&&job.renderAttempts===3))
       ?{recoveryClass:job.terminalRecoveryClass}:{})},job.jobId);
   const file=fileFor(job.jobId,true);
   if(!file.startsWith(dir+path.sep))throw Error('terminal_journal_unverified');

@@ -54,7 +54,7 @@ function estimateCapacity(sample, {
 }
 function createResourceMonitor(projectDir, {host = os, statfs = fs.statfs, now = () => performance.now()} = {}) {
     let latest = null, previous = null, pending = false;
-    let completed = 0, failed = 0;
+    let completed = 0, failed = 0, memoryFailures = 0, lastMemoryFailureAt = null, memoryCooldownUntil = 0;
     const recent = [];
     async function sample() {
         if (pending) return;
@@ -76,6 +76,14 @@ function createResourceMonitor(projectDir, {host = os, statfs = fs.statfs, now =
             previous = null;
         } finally { pending = false; }
     }
+    function memoryFailure() {
+        memoryFailures++;
+        lastMemoryFailureAt = new Date().toISOString();
+        memoryCooldownUntil = now() + 10*60*1000;
+    }
+    function memoryStatus() {
+        return {failures:memoryFailures,lastFailureAt:lastMemoryFailureAt,cooldownActive:now()<memoryCooldownUntil};
+    }
     function terminal(status, durationMs) {
         if (status === 'completed') completed++;
         else if (status === 'failed') failed++;
@@ -86,10 +94,17 @@ function createResourceMonitor(projectDir, {host = os, statfs = fs.statfs, now =
         }
     }
     function snapshot(options) {
+        const recommendation=estimateCapacity(latest, {...options, now: now()});
+        if(memoryStatus().cooldownActive && !options?.fenced) {
+            recommendation.available=0;
+            recommendation.effectiveCap=recommendation.occupied;
+            recommendation.reason='memory_failure_cooldown';
+            recommendation.frameWorkers=null;
+        }
         return {sample: latest ? {...latest} : null,
-            recommendation: estimateCapacity(latest, {...options, now: now()}),
+            recommendation, memory:memoryStatus(),
             processLifetime: {completed, failed, recent: recent.map(x => ({...x}))}};
     }
-    return {sample, terminal, snapshot};
+    return {sample, terminal, snapshot, memoryFailure, memoryStatus};
 }
 module.exports = {cpuBusy, estimateCapacity, createResourceMonitor};

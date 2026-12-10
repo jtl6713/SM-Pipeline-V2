@@ -14,6 +14,8 @@ class RecoveryEvidenceTest(unittest.TestCase):
         self.assertEqual(validate_terminal_proof(binding,proof,"failed"),proof)
         qualified={**proof,"recovery_class":"transient_child_exit_retry_exhausted"}
         self.assertEqual(validate_terminal_proof(binding,qualified,"failed"),qualified)
+        memory={**proof,"recovery_class":"memory_exhausted"}
+        self.assertEqual(validate_terminal_proof(binding,memory,"failed"),memory)
         for value in (None,"unknown","invalid_input","resource_exhausted",True):
             with self.assertRaises(RuntimeError):
                 validate_terminal_proof(binding,{**proof,"recovery_class":value},"failed")

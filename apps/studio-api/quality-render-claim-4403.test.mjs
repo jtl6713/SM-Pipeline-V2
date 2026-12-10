@@ -104,3 +104,12 @@ test("lost marker is unverified, not proof of a superseding revision",async()=>{
  const {c,o}=sample();delete o.error_messages.Studio_R4_Render_Claim_4403;
  assert.equal((await inspectSettledRenderClaim(c,o)).reason,"terminal_receipt_conflict");
 });
+
+test('explicit memory failure is an actionable QA reason, not an automatic retry',async()=>{
+ const {c,o}=sample();
+ c.terminal_proof.status="failed";c.terminal_proof.artifact=null;c.terminal_proof.recovery_class="memory_exhausted";
+ o.render_status="Failed";
+ const q=await inspectSettledRenderClaim(c,o,async()=>{throw Error("failed jobs have no artifact")});
+ assert.equal(q.status,"failure_observed");assert.equal(q.reason,"renderer_memory_exhausted");
+ assert.equal(q.publishing_authorized,false);
+});

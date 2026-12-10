@@ -4,7 +4,7 @@ const os=require('node:os');
 const fs=require('node:fs/promises');
 const count=v=>Number.isSafeInteger(v)&&v>=0?v:null;
 const finite=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:null;
-const reasonCodes=new Set(['capacity_available','configured_capacity','cpu_pressure','memory_pressure','disk_pressure','cpu_budget','telemetry_unavailable_or_stale','admission_fenced','capacity_unverified','legacy_exclusive_execution']);
+const reasonCodes=new Set(['capacity_available','configured_capacity','cpu_pressure','memory_pressure','disk_pressure','cpu_budget','telemetry_unavailable_or_stale','admission_fenced','capacity_unverified','legacy_exclusive_execution','memory_failure_cooldown']);
 function cpuTotals(host){
   return host.cpus().reduce((a,c)=>{for(const [key,v] of Object.entries(c.times)){a.total+=v;if(key==='idle')a.idle+=v;}return a;},{total:0,idle:0});
 }

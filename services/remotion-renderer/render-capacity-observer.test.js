@@ -45,3 +45,18 @@ test('a second reservation cannot spend memory or disk already reserved since th
     assert.equal(estimateCapacity({...sample,freeMemory:6*G},{...opts,occupied:1}).available,0);
     assert.equal(estimateCapacity({...sample,freeDisk:25*G},{...opts,occupied:1}).available,0);
 });
+
+test('memory failure halts fresh admissions for ten minutes without revoking existing work',async()=>{
+ let ticks=10,clock=0;
+ const host={cpus:()=>[{times:{user:ticks,idle:ticks*4}}],availableParallelism:()=>8,totalmem:()=>32*G,freemem:()=>24*G};
+ const observer=createResourceMonitor('.',{host,now:()=>clock,statfs:async()=>({bavail:200,blocks:400,bsize:G})});
+ await observer.sample();ticks=20;clock=100;await observer.sample();
+ observer.memoryFailure();
+ assert.equal(observer.snapshot({configuredCap:2,occupied:1}).recommendation.reason,'memory_failure_cooldown');
+ assert.equal(observer.snapshot({configuredCap:2,occupied:1}).recommendation.available,0);
+ assert.equal(observer.snapshot({configuredCap:2,occupied:1}).recommendation.effectiveCap,1);
+ assert.equal(observer.memoryStatus().failures,1);
+ clock+=600001;ticks=30;await observer.sample();
+ assert.equal(observer.memoryStatus().cooldownActive,false);
+ assert.equal(observer.snapshot({configuredCap:2,occupied:0}).recommendation.available,2);
+});

@@ -24,7 +24,7 @@ export async function inspectSettledRenderClaim(c,o,readPreview){
      t.claim_id!==c.claim_id||t.job_id!==c.job_id||t.filename!==c.render_url?.split("/").at(-1))
     return fail("terminal_receipt_conflict");
   if(t.status==="failed")return o.render_status==="Failed"&&t.artifact===null
-    ?result("failure_observed","renderer_terminal_failed"):fail("output_state_changed");
+    ?result("failure_observed",t.recovery_class==="memory_exhausted"?"renderer_memory_exhausted":"renderer_terminal_failed"):fail("output_state_changed");
   if(t.status!=="completed"||o.render_status!=="Rendered")return fail("output_state_changed");
   const a=obj(t.artifact),p=obj(bag.Studio_Media_Contract_Receipt_JSON),r=obj(c.artifact_reservation);
   if(!a||!sha(a.sha256)||!Number.isSafeInteger(a.size_bytes)||a.size_bytes<=1000||!r||
