@@ -1,4 +1,4 @@
-param([string]$Commit,[string]$DeployScript,[string]$HandoffScript)
+param([string]$Commit,[string]$DeployScript,[string]$HandoffScript,[switch]$OwnerAssistedStop)
 $ErrorActionPreference='Stop'
 $base='D:\Content Creation\ChicagoShining Pipeline'
 $root=Join-Path $base 'Services\pipeline-runner\service'
@@ -33,21 +33,28 @@ try{
   $listenerIds=@(Get-NetTCPConnection -LocalPort 3333 -State Listen -ErrorAction Stop|Select-Object -ExpandProperty OwningProcess -Unique)
   if($listenerIds.Count -ne 1){throw 'remotion_listener_identity_unverified'}
   $listener=Get-CimInstance Win32_Process -Filter "ProcessId=$($listenerIds[0])" -ErrorAction Stop
-  if(-not $listener -or -not $listener.ExecutablePath -or -not $listener.CommandLine -or -not $listener.CreationDate){
-    Write-Output 'REMOTION2846_STOP_PREFLIGHT_BLOCKED=listener_metadata_access_denied'
-    throw 'remotion_listener_metadata_inaccessible'
+  if($OwnerAssistedStop){
+    $principal=New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'owner_assisted_ops_must_remain_limited'}
+    if(-not $listener -or $listener.Name -ne 'node.exe' -or $listener.SessionId -ne 0 -or -not $listener.CreationDate){throw 'owner_assisted_listener_unverified'}
+    Write-Output 'REMOTION2846_OWNER_STOP_PREFLIGHT_PASS'
+  }else{
+    if(-not $listener -or -not $listener.ExecutablePath -or -not $listener.CommandLine -or -not $listener.CreationDate){
+      Write-Output 'REMOTION2846_STOP_PREFLIGHT_BLOCKED=listener_metadata_access_denied'
+      throw 'remotion_listener_metadata_inaccessible'
+    }
+    $listenerOwner=Invoke-CimMethod -InputObject $listener -MethodName GetOwner -ErrorAction Stop
+    if($null -eq $listenerOwner -or $listenerOwner.ReturnValue -ne 0){
+      Write-Output 'REMOTION2846_STOP_PREFLIGHT_BLOCKED=listener_owner_unverified'
+      throw 'remotion_listener_owner_unverified'
+    }
+    if($listener.Name -ne 'node.exe' -or $listener.ExecutablePath -ne (Get-Command node.exe -ErrorAction Stop).Source -or
+       ([string]$listener.CommandLine -notmatch '(?i)(^|[\\/\s"])render-server\.js([\s"]|$)')){
+      Write-Output 'REMOTION2846_STOP_PREFLIGHT_BLOCKED=listener_runtime_unverified'
+      throw 'remotion_listener_runtime_unverified'
+    }
+    Write-Output 'REMOTION2846_STOP_PREFLIGHT_PASS'
   }
-  $listenerOwner=Invoke-CimMethod -InputObject $listener -MethodName GetOwner -ErrorAction Stop
-  if($null -eq $listenerOwner -or $listenerOwner.ReturnValue -ne 0){
-    Write-Output 'REMOTION2846_STOP_PREFLIGHT_BLOCKED=listener_owner_unverified'
-    throw 'remotion_listener_owner_unverified'
-  }
-  if($listener.Name -ne 'node.exe' -or $listener.ExecutablePath -ne (Get-Command node.exe -ErrorAction Stop).Source -or
-     ([string]$listener.CommandLine -notmatch '(?i)(^|[\\/\s"])render-server\.js([\s"]|$)')){
-    Write-Output 'REMOTION2846_STOP_PREFLIGHT_BLOCKED=listener_runtime_unverified'
-    throw 'remotion_listener_runtime_unverified'
-  }
-  Write-Output 'REMOTION2846_STOP_PREFLIGHT_PASS'
   $g=Invoke-RestMethod -Method POST -Uri "$runner/admin/workload/smv1-maintenance" -Headers $headers -ContentType 'application/json' -Body (@{action='begin';token=$owner}|ConvertTo-Json -Compress) -TimeoutSec 15
   if($g.ok -ne $true){throw 'runner_gate_not_acknowledged'}
   $entered=$true
@@ -74,7 +81,7 @@ try{
   Write-Output 'REMOTION2846_DRAIN_PASS=runner_and_renderer_idle_terminal_handoff_verified'
   # The new process starts with its local admission closed, before listen().
   [Environment]::SetEnvironmentVariable('REMOTION_BOOTSTRAP_ADMISSION_OWNER',$rendererOwner,'Process')
-  & $DeployScript -Service remotion-renderer -Commit $Commit -Yes -RemotionControlledBootstrap -RemotionTerminalHandoffScript $HandoffScript
+  & $DeployScript -Service remotion-renderer -Commit $Commit -Yes -RemotionControlledBootstrap -RemotionTerminalHandoffScript $HandoffScript -RemotionOwnerAssistedStop:$OwnerAssistedStop
   if($LASTEXITCODE -and $LASTEXITCODE -ne 0){throw 'deploy_script_failed'}
   $h=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
   $p=Invoke-RestMethod -Uri 'https://render.chicagoshining.com/health' -TimeoutSec 15
