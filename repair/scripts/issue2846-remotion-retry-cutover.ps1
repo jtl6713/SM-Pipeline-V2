@@ -1,5 +1,10 @@
-param([string]$Commit,[string]$DeployScript,[string]$HandoffScript,[switch]$OwnerAssistedStop)
+param([string]$Commit,[string]$DeployScript,[string]$HandoffScript,[switch]$OwnerAssistedStop,[switch]$DualTrial)
 $ErrorActionPreference='Stop'
+if($DualTrial -and $OwnerAssistedStop){throw 'dual_trial_requires_verified_existing_listener'}
+$priorVersion=if($DualTrial){'2026-12-09-4403-concurrent-memory-v1'}else{'2026-12-06-4090-interrupted-recovery-v1'}
+$priorCommit=if($DualTrial){'107ad3bae4af918f1269f2888d2233cb25f1da63'}else{'747fbfdec8b68a195004b82d6e59f251a88213c2'}
+$expectedCap=if($DualTrial){2}else{1}
+$handoffArgs=@();if($DualTrial){$handoffArgs=@('--dual-trial')}
 $base='D:\Content Creation\ChicagoShining Pipeline'
 $root=Join-Path $base 'Services\pipeline-runner\service'
 $rendererRoot=Join-Path $base 'Services\Remotion_Renderer'
@@ -27,7 +32,15 @@ function RendererGate($action){
 try{
   $before=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
   $manifest=Get-Content -LiteralPath (Join-Path $rendererRoot '.smv2-deployment.json') -Raw|ConvertFrom-Json
-  if($before.ok -ne $true -or $before.version -ne '2026-12-06-4090-interrupted-recovery-v1' -or $manifest.deployed_commit -ne '747fbfdec8b68a195004b82d6e59f251a88213c2' -or $before.cleanup.privateRenderTempV1 -ne $true -or $before.cleanup.cleanupAuthorizationConfigured -ne $true -or $before.admissionFence.admissionClosed -ne $false){throw 'expected_prior_renderer_unverified'}
+  if($before.ok -ne $true -or $before.version -ne $priorVersion -or $manifest.deployed_commit -ne $priorCommit -or $before.cleanup.privateRenderTempV1 -ne $true -or $before.cleanup.cleanupAuthorizationConfigured -ne $true -or $before.admissionFence.admissionClosed -ne $false){throw 'expected_prior_renderer_unverified'}
+  if($DualTrial){
+    if($before.remotionMaxConcurrent -ne 1 -or $before.remotionExecutionCapacity.enabled -ne $false){throw 'dual_prior_capacity_unverified'}
+    $wh=Invoke-RestMethod -Uri "$runner/admin/workload" -Headers $headers -TimeoutSec 15
+    if($wh.ok -ne $true -or $wh.enabled -ne $true -or $wh.database_circuit_phase -ne 'closed' -or $wh.admission_paused -ne $false -or $wh.smv1_maintenance_active -ne $false -or $wh.active_jobs -ne 0 -or $wh.queued_jobs -ne 0 -or $wh.active_worker_heavy -ne 0){throw 'dual_governor_busy'}
+    $m=Invoke-RestMethod -Uri "$local/internal/render-capacity" -Headers $rendererHeaders -TimeoutSec 10
+    if($m.ok -ne $true -or $null -eq $m.sample -or $m.recommendation.reason -eq 'telemetry_unavailable_or_stale' -or $null -eq $m.sample.cpuBusy -or $m.sample.cpuBusy -ge 0.8 -or $m.sample.logicalCpu -lt 4 -or $m.sample.freeMemory -lt 8GB -or $m.sample.freeDisk -lt 30GB -or $m.memory.cooldownActive -ne $false){throw 'dual_resource_floor_unverified'}
+    Write-Output ('REMOTION2846_DUAL_PREFLIGHT='+(@{free_memory_bytes=$m.sample.freeMemory;free_disk_bytes=$m.sample.freeDisk;cpu_busy=$m.sample.cpuBusy;logical_cpu=$m.sample.logicalCpu}|ConvertTo-Json -Compress))
+  }
   # Session 0 boot services may not be manageable by the interactive Ops account.
   # Fail before starting the Runner drain or preparing another archive.
   $listenerIds=@(Get-NetTCPConnection -LocalPort 3333 -State Listen -ErrorAction Stop|Select-Object -ExpandProperty OwningProcess -Unique)
@@ -66,7 +79,7 @@ try{
   do{
     $w=Invoke-RestMethod -Uri "$runner/admin/workload" -Headers $headers -TimeoutSec 15
     $h=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
-    if($w.ok -ne $true -or $w.enabled -ne $true -or $w.smv1_maintenance_active -ne $true -or $h.ok -ne $true -or $h.version -ne '2026-12-06-4090-interrupted-recovery-v1' -or $h.admissionFence.version -ne 1){throw 'drain_unverified'}
+    if($w.ok -ne $true -or $w.enabled -ne $true -or $w.smv1_maintenance_active -ne $true -or $h.ok -ne $true -or $h.version -ne $priorVersion -or $h.admissionFence.version -ne 1){throw 'drain_unverified'}
     if($h.admissionFence.admissionClosed -ne $true){throw 'unexpected_admission_state'}
     $counts=@($w.active_jobs,$w.active_resource_slots.worker_heavy,$w.active_resource_slots.smv1_drain,$w.active_resource_slots.photo_group,$w.active_resource_slots.transfer,$w.active_resource_slots.ratio,$h.remotionActiveRenders,$h.remotionInFlightJobs,$h.remotionPreparingJobs,$h.remotionQueuedRenders,$h.admissionFence.activeAcceptedOperations)
     foreach($n in $counts){if(($n -isnot [int] -and $n -isnot [long]) -or $n -lt 0){throw 'drain_counter_unverified'}}
@@ -76,12 +89,12 @@ try{
   }while($clock.Elapsed.TotalSeconds -lt 120)
   if($stable -lt 3){throw 'active_jobs_not_drained'}
   if($null -eq $h.remotionJobs){throw 'consumer_job_map_unverified'}
-  & python $HandoffScript prepare --renderer $rendererRoot --runner $root
+  & python $HandoffScript prepare --renderer $rendererRoot --runner $root @handoffArgs
   if($LASTEXITCODE -ne 0){throw 'durable_terminal_handoff_prepare_failed'}
   Write-Output 'REMOTION2846_DRAIN_PASS=runner_and_renderer_idle_terminal_handoff_verified'
   # The new process starts with its local admission closed, before listen().
   [Environment]::SetEnvironmentVariable('REMOTION_BOOTSTRAP_ADMISSION_OWNER',$rendererOwner,'Process')
-  & $DeployScript -Service remotion-renderer -Commit $Commit -Yes -RemotionControlledBootstrap -RemotionTerminalHandoffScript $HandoffScript -RemotionOwnerAssistedStop:$OwnerAssistedStop
+  & $DeployScript -Service remotion-renderer -Commit $Commit -Yes -RemotionControlledBootstrap -RemotionTerminalHandoffScript $HandoffScript -RemotionOwnerAssistedStop:$OwnerAssistedStop -RemotionDualTrial:$DualTrial
   if($LASTEXITCODE -and $LASTEXITCODE -ne 0){throw 'deploy_script_failed'}
   $h=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
   $p=Invoke-RestMethod -Uri 'https://render.chicagoshining.com/health' -TimeoutSec 15
@@ -90,9 +103,9 @@ try{
   }
   $rendererEntered=$true
   foreach($x in @($h,$p)){
-    if($x.remotionMaxConcurrent -ne 1 -or $x.remotionExecutionCapacity.enabled -ne $false -or $null -eq $x.remotionMemoryIncident){throw 'inactive_4403_capacity_unverified'}
+    if($x.remotionMaxConcurrent -ne $expectedCap -or $x.remotionExecutionCapacity.enabled -ne [bool]$DualTrial -or $null -eq $x.remotionMemoryIncident){throw 'inactive_4403_capacity_unverified'}
   }
-  & python $HandoffScript readback --renderer $rendererRoot --runner $root
+  & python $HandoffScript readback --renderer $rendererRoot --runner $root @handoffArgs
   if($LASTEXITCODE -ne 0){throw 'independent_terminal_handoff_readback_failed'}
   $manifest=Get-Content -LiteralPath (Join-Path $rendererRoot '.smv2-deployment.json') -Raw|ConvertFrom-Json
   if($manifest.deployed_commit -ne $Commit){throw 'exact_deploy_commit_unverified'}

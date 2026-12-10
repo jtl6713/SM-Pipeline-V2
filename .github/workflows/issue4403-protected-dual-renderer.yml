@@ -1,0 +1,59 @@
+name: Issue 4403 protected adaptive dual renderer activation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/issue4403-protected-dual-renderer.yml'
+      - 'repair/scripts/issue2846-remotion-retry-cutover.py'
+      - 'repair/scripts/issue2846-remotion-retry-cutover.ps1'
+      - 'repair/scripts/issue2846-remotion-terminal-handoff.py'
+      - 'deploy/local-services/Deploy-SMService.ps1'
+  workflow_dispatch:
+    inputs:
+      confirm_dual:
+        description: 'Authorize protected cap-two renderer only; Runner/Worker flags remain unchanged'
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: production-pipeline-runner
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          python3 -m py_compile repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-terminal-handoff.py
+          python3 repair/scripts/issue2846-remotion-terminal-handoff.py --self-test
+      - shell: pwsh
+        run: |
+          foreach($file in @('repair/scripts/issue2846-remotion-retry-cutover.ps1','deploy/local-services/Deploy-SMService.ps1')){
+            $t=$null;$e=$null
+            $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$t,[ref]$e)
+            if($e.Count){throw 'parse failed'}
+          }
+      - run: node --test services/remotion-renderer/render-capacity-observer.test.js services/remotion-renderer/render-execution-capacity.test.js services/remotion-renderer/terminal-status-handoff.test.js services/remotion-renderer/remotion-admission-fence.test.js
+  activate:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'workflow_dispatch' && inputs.confirm_dual == true && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify same installed renderer source and current reviewed release
+        run: |
+          git fetch --no-tags origin main
+          git diff --exit-code 107ad3bae4af918f1269f2888d2233cb25f1da63 "$GITHUB_SHA" -- services/remotion-renderer
+          git diff --exit-code "$GITHUB_SHA" FETCH_HEAD -- services/remotion-renderer deploy/local-services/Deploy-SMService.ps1 repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-retry-cutover.ps1 repair/scripts/issue2846-remotion-terminal-handoff.py deploy/local-services/Start-ChicagoShiningHidden.ps1 .github/workflows/issue4403-protected-dual-renderer.yml
+      - run: python3 repair/scripts/issue2846-remotion-retry-cutover.py --dual-trial

@@ -40,7 +40,11 @@ def remove_rule(cfg):
  if not rows or rows[0]!=RULE or rows.count(RULE)!=1:raise RuntimeError("owned_gate_not_exact")
  out["ingress"]=rows[1:]
  return out
-def main(owner_assisted_stop=False):
+def main(owner_assisted_stop=False, dual_trial=False):
+ if dual_trial and (owner_assisted_stop or os.environ.get('GITHUB_REF')!='refs/heads/main' or os.environ.get('GITHUB_EVENT_NAME') not in ('push','workflow_dispatch') or os.environ.get('GITHUB_RUN_ATTEMPT')!='1'):
+  raise RuntimeError('protected_dual_activation_required')
+ prior=NEW if dual_trial else LEGACY
+ expected_cap=2 if dual_trial else 1
  if owner_assisted_stop and (os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"):
   raise RuntimeError("owner_assisted_dispatch_required")
  sha=os.environ["GITHUB_SHA"]
@@ -77,7 +81,8 @@ def main(owner_assisted_stop=False):
   time.sleep(5)
  else:raise RuntimeError("ops_idle_unverified")
  before=health()
- if before.get("version")!=LEGACY or before.get("cleanup",{}).get("privateRenderTempV1") is not True or before.get("cleanup",{}).get("cleanupAuthorizationConfigured") is not True:raise RuntimeError("prior_version_unverified")
+ if before.get("version")!=prior or before.get("cleanup",{}).get("privateRenderTempV1") is not True or before.get("cleanup",{}).get("cleanupAuthorizationConfigured") is not True:raise RuntimeError("prior_version_unverified")
+ if dual_trial and (before.get("remotionMaxConcurrent")!=1 or before.get("remotionExecutionCapacity",{}).get("enabled") is not False or before.get("admissionFence",{}).get("admissionClosed") is not False):raise RuntimeError("dual_prior_capacity_unverified")
  rows=before.get("remotionJobs")
  if not isinstance(rows,list):raise RuntimeError("consumer_inventory_unverified")
  counters={k:before.get(k) for k in ("remotionActiveRenders","remotionInFlightJobs","remotionPreparingJobs","remotionQueuedRenders")}
@@ -97,7 +102,7 @@ def main(owner_assisted_stop=False):
   if get_cfg()!=fenced:raise RuntimeError("fence_readback_unverified")
   good=0
   for _ in range(15):
-   if req(BASE+"/render?cutover="+str(time.time_ns()))[0]==503 and health().get("version")==LEGACY:good+=1
+   if req(BASE+"/render?cutover="+str(time.time_ns()))[0]==503 and health().get("version")==prior:good+=1
    else:good=0
    if good>=3:break
    time.sleep(3)
@@ -112,7 +117,7 @@ def main(owner_assisted_stop=False):
    pieces.append(f"{var}=Join-Path $env:TEMP ('2846-cutover-{i}-'+[guid]::NewGuid()+'{suffix}');")
    pieces.append(f"Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{path}' -UseBasicParsing -OutFile {var} -TimeoutSec 55;")
    pieces.append(f"if((Get-FileHash -LiteralPath {var} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};")
-  owner_flag=" -OwnerAssistedStop" if owner_assisted_stop else ""
+  owner_flag=" -OwnerAssistedStop" if owner_assisted_stop else (" -DualTrial" if dual_trial else "")
   pieces.append(f"try{{& $p0 -Commit '{sha}' -DeployScript $p1 -HandoffScript $p2{owner_flag}}}finally{{Remove-Item -LiteralPath $p0,$p1,$p2 -Force -ErrorAction SilentlyContinue}}")
   # Retry only explicit lock refusals (no command accepted). Bound the
   # interval with the public fence installed. Ambiguous responses stop.
@@ -136,7 +141,7 @@ def main(owner_assisted_stop=False):
      if j.get("status")!="ok" or not any(x.startswith("REMOTION2846_DEPLOY_PASS=") for x in lines) or "REMOTION2846_RUNNER_RELEASE_PASS" not in lines or "REMOTION2846_LOCAL_AUTH_GATE_PASS" not in lines or not any(x.startswith("REMOTION2846_HANDOFF_READBACK=") for x in lines):raise RuntimeError("local_cutover_not_verified")
      h=health()
      c=h.get("cleanup",{})
-     if h.get("version")!=NEW or h.get("remotionMaxConcurrent")!=1 or h.get("remotionExecutionCapacity",{}).get("enabled") is not False or not isinstance(h.get("remotionMemoryIncident"),dict) or h.get("selectedPhotoAdmissionV1") is not True or h.get("selectedPhotoTerminalJournalV1") is not True or h.get("selectedPhotoTerminalProofV1") is not True or h.get("selectedPhotoInterruptedRecoveryV1") is not True or c.get("privateRenderTempV1") is not True or c.get("privateRenderTempEnabled") is not True or c.get("cleanupAuthorizationConfigured") is not True or h.get("admissionFence",{}).get("admissionClosed") is not False:raise RuntimeError("public_new_version_unverified")
+     if h.get("version")!=NEW or h.get("remotionMaxConcurrent")!=expected_cap or h.get("remotionExecutionCapacity",{}).get("enabled") is not dual_trial or not isinstance(h.get("remotionMemoryIncident"),dict) or h.get("selectedPhotoAdmissionV1") is not True or h.get("selectedPhotoTerminalJournalV1") is not True or h.get("selectedPhotoTerminalProofV1") is not True or h.get("selectedPhotoInterruptedRecoveryV1") is not True or c.get("privateRenderTempV1") is not True or c.get("privateRenderTempEnabled") is not True or c.get("cleanupAuthorizationConfigured") is not True or h.get("admissionFence",{}).get("admissionClosed") is not False:raise RuntimeError("public_new_version_unverified")
      break
    time.sleep(4)
   else:raise RuntimeError("ops_terminal_unverified")
@@ -159,8 +164,9 @@ def main(owner_assisted_stop=False):
 if __name__=="__main__":
  parser=argparse.ArgumentParser()
  parser.add_argument("--owner-assisted-stop",action="store_true")
+ parser.add_argument("--dual-trial",action="store_true")
  args=parser.parse_args()
- try:main(args.owner_assisted_stop)
+ try:main(args.owner_assisted_stop,args.dual_trial)
  except Exception as e:
   print("REMOTION2846_CUTOVER_ERROR="+(str(e) if isinstance(e,RuntimeError) and re.fullmatch("[a-zA-Z0-9_]{1,100}",str(e)) else type(e).__name__),flush=True)
   raise SystemExit(1)

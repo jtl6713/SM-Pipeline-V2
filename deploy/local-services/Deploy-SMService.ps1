@@ -11,6 +11,7 @@
     [switch]$Yes,
     [switch]$RemotionControlledBootstrap,
     [switch]$RemotionOwnerAssistedStop,
+    [switch]$RemotionDualTrial,
     [switch]$RemotionInitialCredentialBootstrap,
     [string]$RemotionTerminalHandoffScript = '',
 
@@ -21,6 +22,8 @@
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+if($RemotionDualTrial -and ($Service -ne 'remotion-renderer' -or -not $RemotionControlledBootstrap -or $RemotionOwnerAssistedStop -or $RollbackLatest -or $RemotionInitialCredentialBootstrap -or -not $RemotionTerminalHandoffScript)){throw 'dual trial scope invalid'}
+$script:RemotionDualLaunch=$false
 $FrameworkVersion = '1.0.2-keep-dirty-checkout'
 
 if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
@@ -604,7 +607,7 @@ function Assert-RemotionDeploymentDrain {
     catch { if ($_.Exception.Response) { $gateCode=[int]$_.Exception.Response.StatusCode } }
     if ($gateCode -ne 503) { throw 'public renderer admission fence not verified' }
     $h=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 10
-    if ($h.ok -ne $true -or $h.version -notin @('2026-10-28-3129-visual-integrity-guard','2026-11-30-3498-render-artifact-fence-v1','2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1','2026-12-06-4090-terminal-journal-v1','2026-12-06-4090-terminal-proof-v1','2026-12-06-4090-interrupted-recovery-v1') -or $null -eq $h.remotionJobs) { throw 'unexpected renderer runtime' }
+    if ($h.ok -ne $true -or ($h.version -ne '2026-12-09-4403-concurrent-memory-v1' -or -not $RemotionDualTrial) -and $h.version -notin @('2026-10-28-3129-visual-integrity-guard','2026-11-30-3498-render-artifact-fence-v1','2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1','2026-12-06-4090-terminal-journal-v1','2026-12-06-4090-terminal-proof-v1','2026-12-06-4090-interrupted-recovery-v1') -or $null -eq $h.remotionJobs) { throw 'unexpected renderer runtime' }
     if ($RemotionInitialCredentialBootstrap) {
         # One-time compatibility path for the exact previously controlled
         # pre-credential renderer. Never applies to a later release or rollback.
@@ -634,10 +637,16 @@ function Assert-RemotionDeploymentDrain {
         if (($n -isnot [int] -and $n -isnot [long]) -or $n -ne 0) { throw 'legacy renderer not idle' }
     }
     if ($RemotionTerminalHandoffScript) {
-        if ($RollbackLatest -or $RemotionInitialCredentialBootstrap -or $h.version -notin @('2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1','2026-12-06-4090-terminal-journal-v1','2026-12-06-4090-terminal-proof-v1','2026-12-06-4090-interrupted-recovery-v1') -or -not (Test-Path -LiteralPath $RemotionTerminalHandoffScript -PathType Leaf)) { throw 'terminal handoff scope invalid' }
+        if ($RollbackLatest -or $RemotionInitialCredentialBootstrap -or (($h.version -ne '2026-12-09-4403-concurrent-memory-v1' -or -not $RemotionDualTrial) -and $h.version -notin @('2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1','2026-12-06-4090-terminal-journal-v1','2026-12-06-4090-terminal-proof-v1','2026-12-06-4090-interrupted-recovery-v1')) -or -not (Test-Path -LiteralPath $RemotionTerminalHandoffScript -PathType Leaf)) { throw 'terminal handoff scope invalid' }
         $rendererRoot=Join-Path $PipelineRoot 'Services\Remotion_Renderer'
         $handoffRunner=Join-Path $PipelineRoot 'Services\pipeline-runner\service'
-        & python $RemotionTerminalHandoffScript verify --renderer $rendererRoot --runner $handoffRunner
+        $args4403=@();if($RemotionDualTrial){
+            if($h.version -ne "2026-12-09-4403-concurrent-memory-v1" -or $h.remotionMaxConcurrent -ne 1 -or $h.remotionExecutionCapacity.enabled -ne $false){throw "dual prior runtime unverified"}
+            $m=Get-Content -LiteralPath (Join-Path $rendererRoot ".smv2-deployment.json") -Raw|ConvertFrom-Json
+            if($m.deployed_commit -ne "107ad3bae4af918f1269f2888d2233cb25f1da63"){throw "dual prior manifest unverified"}
+            $args4403=@("--dual-trial")
+        }
+        & python $RemotionTerminalHandoffScript verify --renderer $rendererRoot --runner $handoffRunner @args4403
         if ($LASTEXITCODE -ne 0) { throw 'durable terminal handoff not verified before stop' }
     } elseif (@($h.remotionJobs).Count -ne 0) { throw 'legacy in-memory consumer jobs remain; preserve listener' }
     # Parent wrapper holds the runner lease; confirm it has not expired.
@@ -875,7 +884,18 @@ function Start-LocalService {
         throw "Missing hidden launcher: $hidden"
     }
     Write-Host "Starting $($Config.DisplayName) hidden (no extra console window)." -ForegroundColor Yellow
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $hidden -Service $ServiceName
+    $savedCap=[Environment]::GetEnvironmentVariable("REMOTION_MAX_CONCURRENT","Process")
+    $savedTrial=[Environment]::GetEnvironmentVariable("REMOTION_RESOURCE_CAPACITY_TRIAL","Process")
+    try{
+        if($RemotionDualTrial -and $ServiceName -eq "remotion-renderer"){
+            [Environment]::SetEnvironmentVariable("REMOTION_MAX_CONCURRENT",$(if($script:RemotionDualLaunch){"2"}else{"1"}),"Process")
+            [Environment]::SetEnvironmentVariable("REMOTION_RESOURCE_CAPACITY_TRIAL",$(if($script:RemotionDualLaunch){"1"}else{"0"}),"Process")
+        }
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $hidden -Service $ServiceName
+    }finally{
+        [Environment]::SetEnvironmentVariable("REMOTION_MAX_CONCURRENT",$savedCap,"Process")
+        [Environment]::SetEnvironmentVariable("REMOTION_RESOURCE_CAPACITY_TRIAL",$savedTrial,"Process")
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "Hidden start failed for $($Config.DisplayName), exit code $LASTEXITCODE."
     }
@@ -1343,6 +1363,7 @@ try {
         Install-Dependencies -Config $Config -RuntimeRoot $RuntimeRoot -ForceInstall:$dependenciesChanged
 
         Write-Step '7/8  Restart only selected service and verify local/public health'
+        $script:RemotionDualLaunch=[bool]$RemotionDualTrial
         Start-LocalService -ServiceName $Service -Config $Config -RuntimeRoot $RuntimeRoot
         $Stopped = $false
         # Remotion cold-starts (bundle + Chromium) regularly exceed 90s on this box.
@@ -1363,7 +1384,14 @@ try {
 
         if ($Service -eq 'remotion-renderer' -and $RemotionTerminalHandoffScript) {
             $handoffRunner=Join-Path $PipelineRoot 'Services\pipeline-runner\service'
-            & python $RemotionTerminalHandoffScript readback --renderer $RuntimeRoot --runner $handoffRunner
+            $args4403=@();if($RemotionDualTrial){
+                $args4403=@("--dual-trial")
+                foreach($url in @("http://127.0.0.1:3333/health","https://render.chicagoshining.com/health")){
+                    $h=Invoke-RestMethod -Uri $url -TimeoutSec 15
+                    if($h.version -ne "2026-12-09-4403-concurrent-memory-v1" -or $h.remotionMaxConcurrent -ne 2 -or $h.remotionExecutionCapacity.enabled -ne $true -or $h.admissionFence.admissionClosed -ne $true){throw "dual first boot unverified"}
+                }
+            }
+            & python $RemotionTerminalHandoffScript readback --renderer $RuntimeRoot --runner $handoffRunner @args4403
             if ($LASTEXITCODE -ne 0) { throw 'new runtime terminal status handoff not verified' }
         }
 
@@ -1408,6 +1436,7 @@ try {
         Write-Host "DEPLOYMENT FAILED: $($deploymentFailure.Exception.Message)" -ForegroundColor Red
 
         if ($Modified -or $Stopped) {
+            $script:RemotionDualLaunch=$false
             Write-Host 'Automatic rollback starting...' -ForegroundColor Yellow
             try {
                 Stop-LocalService -Config $Config
