@@ -1,0 +1,42 @@
+name: Issue 4403 failed cutover receipt (read only)
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue4403-cutover-receipt.yml']
+permissions:
+  contents: read
+jobs:
+  receipt:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'fix/4403-cutover-receipt-diagnosis'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - name: Read original terminal job and current public health without writes
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://ops.chicagoshining.com
+          job=a8d28e58-f27f-434d-bd10-90ae7028de5c
+          selected=''
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$base/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          [[ -n "$selected" ]] || { echo 'receipt_auth_unavailable'; exit 1; }
+          curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" -o /tmp/receipt.json
+          jq -e --arg job "$job" '.ok==true and .job.id==$job and .job.status=="failed"' /tmp/receipt.json >/dev/null
+          python3 - <<'PY'
+          import json,re
+          j=json.load(open('/tmp/receipt.json'))['job']
+          log=j.get('log','')
+          known=['runner_secret_unavailable','runner_secret_invalid','housekeeping_config_identity_invalid','housekeeping_config_invalid','expected_prior_renderer_unverified','dual_governor_busy','dual_prior_idle_unverified','dual_telemetry_unavailable','dual_resource_floor_unverified','remotion_listener_identity_unverified','remotion_listener_metadata_inaccessible','remotion_listener_owner_unverified','remotion_listener_runtime_unverified','dual_same_session_owner_unverified','runner_gate_not_acknowledged','renderer_gate_not_acknowledged','drain_unverified','unexpected_admission_state','drain_counter_unverified','active_jobs_not_drained','consumer_job_map_unverified','durable_terminal_handoff_prepare_failed','source_hash_mismatch','deploy_script_failed','new_runtime_unverified','inactive_4403_capacity_unverified','independent_terminal_handoff_readback_failed','exact_deploy_commit_unverified','new_renderer_gate_release_unverified','runner_gate_release_unverified']
+          classes={'http_404':r'404|Not Found','http_403':r'403|Forbidden','access_denied':r'Access is denied|UnauthorizedAccess','download_failure':r'Invoke-WebRequest|WebException','missing_path':r'Cannot find path|PathNotFound','parse_error':r'ParserError|UnexpectedToken','command_missing':r'CommandNotFoundException|not recognized as the name','null_error':r'null-valued expression','conversion_error':r'Cannot convert|InvalidCast','script_execution_disabled':r'PSSecurityException|running scripts is disabled'}
+          print('dual4403_receipt='+json.dumps({'job':j['id'],'status':j['status'],'exit_code':j.get('exitCode'),'known_failures':[x for x in known if x in log],'error_classes':[k for k,v in classes.items() if re.search(v,log,re.I)],'marker_names':sorted(set(re.findall(r'(?m)^REMOTION2846_[A-Z_]+',log))),'error_types':sorted(set(re.findall(r'(?m)FullyQualifiedErrorId\s*:\s*([A-Za-z0-9_.-]{1,80})',log)))},sort_keys=True))
+          PY
+          curl -fsS --max-time 15 'https://render.chicagoshining.com/health' | jq -c '{ok,version,remotionMaxConcurrent,capacity_enabled:.remotionExecutionCapacity.enabled,admission_closed:.admissionFence.admissionClosed,remotionActiveRenders,remotionInFlightJobs,remotionPreparingJobs,remotionQueuedRenders}'
+          curl -fsS --max-time 15 'https://pipeline.chicagoshining.com/health' | jq -c '{ok,recovery_read_only,workload_governor_enabled}'
