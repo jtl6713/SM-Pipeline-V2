@@ -34,15 +34,25 @@ function Assert-Request($r){
     if($issued -gt $now -or $expires -le $now.AddSeconds(15) -or
        ($expires-$issued).TotalSeconds -gt 121 -or ($now-$issued).TotalSeconds -gt 120){throw 'request expired or deadline unverified'}
 }
+# Windows launchers may preserve horizontal padding around the same two
+# arguments. Accept only the exact executable and exact renderer script;
+# never allow extra arguments, shell syntax or a different entry point.
+function Assert-ExactRendererProcess($p,$r,[string]$node){
+    if(-not $p -or $p.ProcessId -ne $r.pid){throw 'renderer PID mismatch'}
+    if($p.SessionId -ne 0){throw 'renderer session mismatch'}
+    if($p.Name -ine 'node.exe'){throw 'renderer process name mismatch'}
+    if([string]$p.ExecutablePath -ine $node){throw 'renderer executable path mismatch'}
+    $pattern='\A[ \t]*"'+[regex]::Escape($node)+'"[ \t]+render-server\.js[ \t]*\z'
+    if([string]$p.CommandLine -inotmatch $pattern){throw 'renderer exact command arguments mismatch'}
+    if(-not $p.CreationDate -or $p.CreationDate.ToUniversalTime().ToString('o') -cne $r.created_utc){throw 'renderer creation timestamp mismatch'}
+}
 function Assert-FencesAndIdentity($r){
     Assert-Request $r
     if((Read-PlainFile (Join-Path $root '.smv2-deployment.json') 1048576 | ConvertFrom-Json).deployed_commit -cne $prior){throw 'prior release mismatch'}
     $ids=@(Get-NetTCPConnection -State Listen -ErrorAction Stop|Where-Object {$_.LocalPort -eq 3333}|Select-Object -ExpandProperty OwningProcess -Unique)
     if($ids.Count -ne 1 -or $ids[0] -ne $r.pid){throw 'listener changed'}
     $p=Get-CimInstance Win32_Process -Filter "ProcessId=$($r.pid)" -ErrorAction Stop
-    if(-not $p -or $p.SessionId -ne 0 -or $p.Name -ne 'node.exe' -or $p.ExecutablePath -ine $node -or
-       [string]$p.CommandLine -cne ('"'+$node+'" render-server.js') -or
-       $p.CreationDate.ToUniversalTime().ToString('o') -cne $r.created_utc){throw 'exact renderer process identity unverified'}
+    Assert-ExactRendererProcess $p $r $node
     $owner=Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction Stop
     if($owner.ReturnValue -ne 0 -or ($owner.Domain+'\'+$owner.User) -ine [Security.Principal.WindowsIdentity]::GetCurrent().Name){throw 'renderer owner mismatch'}
     $publicCode=$null
