@@ -27,7 +27,7 @@ function RendererGate($action){
 try{
   $before=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
   $manifest=Get-Content -LiteralPath (Join-Path $rendererRoot '.smv2-deployment.json') -Raw|ConvertFrom-Json
-  if($before.ok -ne $true -or $before.version -ne '2026-12-06-4090-terminal-proof-v1' -or $manifest.deployed_commit -ne '7db4e961ad0553d0708704c66d184227582a38a8' -or $before.cleanup.privateRenderTempV1 -ne $true -or $before.cleanup.cleanupAuthorizationConfigured -ne $true -or $before.admissionFence.admissionClosed -ne $false){throw 'expected_prior_renderer_unverified'}
+  if($before.ok -ne $true -or $before.version -ne '2026-12-06-4090-interrupted-recovery-v1' -or $manifest.deployed_commit -ne '747fbfdec8b68a195004b82d6e59f251a88213c2' -or $before.cleanup.privateRenderTempV1 -ne $true -or $before.cleanup.cleanupAuthorizationConfigured -ne $true -or $before.admissionFence.admissionClosed -ne $false){throw 'expected_prior_renderer_unverified'}
   $g=Invoke-RestMethod -Method POST -Uri "$runner/admin/workload/smv1-maintenance" -Headers $headers -ContentType 'application/json' -Body (@{action='begin';token=$owner}|ConvertTo-Json -Compress) -TimeoutSec 15
   if($g.ok -ne $true){throw 'runner_gate_not_acknowledged'}
   $entered=$true
@@ -39,7 +39,7 @@ try{
   do{
     $w=Invoke-RestMethod -Uri "$runner/admin/workload" -Headers $headers -TimeoutSec 15
     $h=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
-    if($w.ok -ne $true -or $w.enabled -ne $true -or $w.smv1_maintenance_active -ne $true -or $h.ok -ne $true -or $h.version -ne '2026-12-06-4090-terminal-proof-v1' -or $h.admissionFence.version -ne 1){throw 'drain_unverified'}
+    if($w.ok -ne $true -or $w.enabled -ne $true -or $w.smv1_maintenance_active -ne $true -or $h.ok -ne $true -or $h.version -ne '2026-12-06-4090-interrupted-recovery-v1' -or $h.admissionFence.version -ne 1){throw 'drain_unverified'}
     if($h.admissionFence.admissionClosed -ne $true){throw 'unexpected_admission_state'}
     $counts=@($w.active_jobs,$w.active_resource_slots.worker_heavy,$w.active_resource_slots.smv1_drain,$w.active_resource_slots.photo_group,$w.active_resource_slots.transfer,$w.active_resource_slots.ratio,$h.remotionActiveRenders,$h.remotionInFlightJobs,$h.remotionPreparingJobs,$h.remotionQueuedRenders,$h.admissionFence.activeAcceptedOperations)
     foreach($n in $counts){if(($n -isnot [int] -and $n -isnot [long]) -or $n -lt 0){throw 'drain_counter_unverified'}}
@@ -59,9 +59,12 @@ try{
   $h=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
   $p=Invoke-RestMethod -Uri 'https://render.chicagoshining.com/health' -TimeoutSec 15
   foreach($x in @($h,$p)){
-    if($x.ok -ne $true -or $x.version -ne '2026-12-06-4090-interrupted-recovery-v1' -or $x.selectedPhotoAdmissionV1 -ne $true -or $x.selectedPhotoTerminalJournalV1 -ne $true -or $x.selectedPhotoTerminalProofV1 -ne $true -or $x.selectedPhotoInterruptedRecoveryV1 -ne $true -or $x.cleanup.artifactLifecycleV1 -ne $true -or $x.cleanup.privateRenderTempV1 -ne $true -or $x.cleanup.privateRenderTempEnabled -ne $true -or $x.cleanup.cleanupAuthorizationConfigured -ne $true -or $x.admissionFence.version -ne 1 -or $x.admissionFence.admissionClosed -ne $true -or $x.admissionFence.activeAcceptedOperations -ne 0){throw 'new_runtime_unverified'}
+    if($x.ok -ne $true -or $x.version -ne '2026-12-09-4403-concurrent-memory-v1' -or $x.selectedPhotoAdmissionV1 -ne $true -or $x.selectedPhotoTerminalJournalV1 -ne $true -or $x.selectedPhotoTerminalProofV1 -ne $true -or $x.selectedPhotoInterruptedRecoveryV1 -ne $true -or $x.cleanup.artifactLifecycleV1 -ne $true -or $x.cleanup.privateRenderTempV1 -ne $true -or $x.cleanup.privateRenderTempEnabled -ne $true -or $x.cleanup.cleanupAuthorizationConfigured -ne $true -or $x.admissionFence.version -ne 1 -or $x.admissionFence.admissionClosed -ne $true -or $x.admissionFence.activeAcceptedOperations -ne 0){throw 'new_runtime_unverified'}
   }
   $rendererEntered=$true
+  foreach($x in @($h,$p)){
+    if($x.remotionMaxConcurrent -ne 1 -or $x.remotionExecutionCapacity.enabled -ne $false -or $null -eq $x.remotionMemoryIncident){throw 'inactive_4403_capacity_unverified'}
+  }
   & python $HandoffScript readback --renderer $rendererRoot --runner $root
   if($LASTEXITCODE -ne 0){throw 'independent_terminal_handoff_readback_failed'}
   $manifest=Get-Content -LiteralPath (Join-Path $rendererRoot '.smv2-deployment.json') -Raw|ConvertFrom-Json
