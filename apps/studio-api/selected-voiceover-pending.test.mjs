@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoRetryDecision, selectedVoWatermarkFailure, selectedVoPreparationError} from "./selected-voiceover-pending.mjs";
+import {buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoRetryDecision, selectedVoWatermarkFailure, selectedVoPreparationError, selectedVoOwnerReviewedSource} from "./selected-voiceover-pending.mjs";
 const rec=n=>"rec"+String(n).padStart(14,"0");
 const ids=[1,2,3,4,5,6].map(rec),profile=rec(7);
 const authorization={authorized:true,user:{record_id:rec(8)},organization:{record_id:rec(9)},email:"operator@example.test",permissions:{ideas_promote:true,production_configure:true}};
@@ -233,4 +233,27 @@ test("#4384 unavailable visual screening retries same intent; genuine overlay is
  assert.equal((await runSelectedVoPending({},block.deps)).status,"blocked");
  assert.deepEqual(block.get().preparation_failure,{code:"overlay_review",asset_id:ids[2],position:3});
  assert.equal(block.get().next_attempt_at,null);
+});
+
+
+test("owner-reviewed exact selected source may skip repeated AI overlay screening, never other assets or revisions",()=>{
+ const drives=ids.map((_,i)=>"sourceDrive-"+String(i+1));
+ const pending={...intent,status:"queued",operator_overlay_release:{
+   schema:"studio.selected-vo-operator-overlay-release.1",
+   actor_id:intent.actor_id,selection_revision:intent.selection_revision,
+   idea_id:intent.idea_id,profile_id:intent.profile_id,
+   approved_at:"2026-12-10T23:40:00Z",selected_ids:[...ids],source_drive_ids:drives,
+ }};
+ const input={assetId:ids[2],order:3,driveId:drives[2],catalogEligible:true,catalogOverlayHold:false};
+ assert.equal(selectedVoOwnerReviewedSource(pending,input),true);
+ for(const [property,value] of [["assetId",ids[3]],["order",4],["driveId","different-master"],["catalogEligible",false],["catalogOverlayHold",true]])
+   assert.equal(selectedVoOwnerReviewedSource(pending,{...input,[property]:value}),false,property);
+ for(const p of [
+   {...pending,status:"blocked"},
+   {...pending,operator_overlay_release:{...pending.operator_overlay_release,selection_revision:"changed"}},
+   {...pending,operator_overlay_release:{...pending.operator_overlay_release,actor_id:rec(99)}},
+   {...pending,operator_overlay_release:{...pending.operator_overlay_release,selected_ids:[...ids].reverse()}},
+   {...pending,operator_overlay_release:{...pending.operator_overlay_release,source_drive_ids:[...drives].reverse()}},
+   {...pending,operator_overlay_release:null},
+ ]) assert.equal(selectedVoOwnerReviewedSource(p,input),false);
 });

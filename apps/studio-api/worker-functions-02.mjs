@@ -6,7 +6,7 @@ import { concurrentRenderTrial, readConcurrentRunnerReady, withRenderRefill, fil
 import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
 import { commitSelectedPhotoAcceptance, selectedPhotoReadyNotes } from "./selected-photo-acceptance-cas.mjs";
 import { selectedPhotoReviewFanout, safeUnapprovedSeed, reviewSeedFields } from "./selected-photo-fanout-review.mjs";
-import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual } from "./selected-voiceover-pending.mjs";
+import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoOwnerReviewedSource } from "./selected-voiceover-pending.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { candidateAssetIsNew, enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
@@ -15187,6 +15187,18 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
               description:String(f(media,"Asset_Description")||"").trim().slice(0,500)||null};
           };
           return {guard,
+            ownerReviewedSource: async (media,id,order) => {
+              const {fresh,current}=await guard();
+              // A release is not trusted unless the current original catalog
+              // photo and exact original selection still pass the hard policy.
+              identity(media,id,order,fresh.current.fields);
+              const note=String(f(media,"Potential_Match_Notes")||"");
+              return selectedVoOwnerReviewedSource(current,{
+                assetId:id,order,driveId:googleDriveFileId(media),
+                catalogEligible: !ideaLibraryRejectReason(media,{allowLowQuality:true}),
+                catalogOverlayHold:/QA-ASSET-THIRD-PARTY-OVERLAY:\s*(?:BLOCKED|REVIEW)/i.test(note),
+              });
+            },
             reuse: async (media,id,order) => {
               const {fresh,assets}=await guard();
               const currentIdentity=identity(media,id,order,fresh.current.fields);

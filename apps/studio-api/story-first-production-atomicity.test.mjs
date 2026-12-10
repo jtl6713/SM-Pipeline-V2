@@ -74,7 +74,10 @@ test("explicitly approved storyboard media uses a guarded classification excepti
 
 test("approved storyboard bypasses first-party watermark runner but retains third-party policy", () => {
   assert.match(attach, /const storyboardBrandingPending = approvedStoryboard/);
-  assert.match(attach, /if \(!approvedStoryboard\) \{\s*media = await ensureChicagoWatermarkedLibraryAsset/);
+  assert.match(attach, /if \(!approvedStoryboard && !selectedPhotoOriginalReviewRelease\) \{\s*media = await ensureChicagoWatermarkedLibraryAsset/);
+  assert.match(attach, /selectedPhotoCheckpoint\.ownerReviewedSource\(media,mediaId,appended\.length\+1\)/);
+  assert.match(attach, /source_overlay_screen: "operator_release_original_not_rescanned"/);
+  assert.match(attach, /branding_status: "chicagoshining_watermark_unverified"/);
   assert.match(attach, /branding_status: storyboardBrandingPending/);
   assert.match(attach, /branding_warning: storyboardBrandingPending/);
   assert.ok(attach.indexOf("ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard })") <
