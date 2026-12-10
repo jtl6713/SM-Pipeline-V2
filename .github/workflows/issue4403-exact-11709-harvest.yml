@@ -1,0 +1,125 @@
+name: Issue 4403 exact original 11709 harvest only
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue4403-exact-11709-harvest.py'
+      - '.github/workflows/issue4403-exact-11709-harvest.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue4403-exact-11709-harvest.py'
+      - '.github/workflows/issue4403-exact-11709-harvest.yml'
+permissions:
+  contents: read
+  actions: read
+  statuses: read
+concurrency:
+  group: issue4403-exact-11709-harvest
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m py_compile repair/scripts/issue4403-exact-11709-harvest.py
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          s=Path('repair/scripts/issue4403-exact-11709-harvest.py').read_text()
+          tree=ast.parse(s)
+          targets=ast.literal_eval(next(n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='TARGETS' for t in n.targets)))
+          assert set(targets)=={11709}
+          assert len({v[2] for v in targets.values()})==1
+          assert s.count('requests.post(')==1 and 'LOCAL+"/stages/r5"' in s
+          assert 'expected_existing_job_id' in s and 'marker.open("x"' in s
+          assert 'publication_fields(after)==publication_fields(before)' in s
+          assert s.count('requests.patch(')==1 and '"output_number":"eq.11709"' in s
+          assert '"updated_at":"eq."+before["updated_at"]' in s
+          assert '"publish_status":"Not Ready","publish_retry_eligible":False' in s
+          for token in ('requests.put','requests.delete','/publish-now','/stages/r4','/jobs/studio-produce/resume','UPDATE producer_jobs','force-release'):
+              assert token not in s
+          PY
+  exact-completion:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify already deployed Runner source and status
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git diff --exit-code 17694517111336feaee9a0712f0a3e8dffa925b3 FETCH_HEAD -- services/pipeline-runner
+          curl -fsS --max-time 20 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/commits/17694517111336feaee9a0712f0a3e8dffa925b3/status" | jq -e '.statuses | any(.context=="production/pipeline-runner" and .state=="success")' >/dev/null
+      - name: Exact one-shot 11709 Facebook Story R5 harvest through protected Ops
+        shell: bash
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          python - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          source=Path('repair/scripts/issue4403-exact-11709-harvest.py')
+          sha=os.environ['GITHUB_SHA']
+          assert re.fullmatch(r'[0-9a-f]{40}',sha)
+          expected=hashlib.sha256(source.read_bytes()).hexdigest()
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('issue4273-r5-'+[guid]::NewGuid().ToString('N')+'.py');"
+            f"Invoke-WebRequest -Uri '{url}' -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};"
+            "try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          job=''
+          for attempt in $(seq 1 3); do
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "audit_ops_http=$code"; exit 1; }
+            sleep 5
+          done
+          test -n "$job"
+          echo "audit_job_id=$job"
+          for attempt in $(seq 1 450); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          lines=job.get('log','').splitlines()
+          for line in lines:
+              if re.fullmatch(r'KEYED_R5_4403=\{.*\}|KEYED_R5_4403_UNRESOLVED=\d+',line): print(line)
+          assert job['status']=='ok' and 'KEYED_R5_4403_UNRESOLVED=0' in lines
+          proofs=[json.loads(line.split('=',1)[1]) for line in lines if line.startswith('KEYED_R5_4403=')]
+          assert {p['output'] for p in proofs}=={11709}
+          assert all(p['state'] in ('false_label_normalized','harvested','already_finalized') for p in proofs)
+          assert any(p['state'] in ('harvested','already_finalized') for p in proofs)
+          PY
