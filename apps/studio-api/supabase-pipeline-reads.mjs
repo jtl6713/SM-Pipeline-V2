@@ -6902,6 +6902,26 @@ export async function resolveOutputProfileForSupabaseSync(env, record) {
   return { profileUuid: null, contentUuidByAirtableId, profileAirtableId: null };
 }
 
+// #4403/#4273: an attached selected-photo render with no review/approval
+// or publication evidence is still production work, not a publisher retry.
+// A stale legacy-shaped PATCH must not rearm it while R5 owns finalization.
+export function selectedPhotoPreapprovalPublishConflict(current, patch) {
+  if (patch?.publish_status !== "Ready to Publish" && patch?.publish_retry_eligible !== true) return false;
+  const bag = current?.error_messages || {};
+  const claim = bag.Studio_Selected_Photo_Render_Claim;
+  return current?.render_status === "Rendering"
+    && current?.output_status === "In Production"
+    && claim?.state === "attached" && Boolean(current.remotion_job_id)
+    && claim.job_id === current.remotion_job_id
+    && ["", "pending review", "review sent"].includes(String(current.review_status || "").trim().toLowerCase())
+    && !current.production_approved_at && !current.published_at
+    && !current.platform_post_url && !current.platform_post_id && !current.platform_media_id
+    && !current.scheduled_post_date && !current.studio_scheduled_at && !current.youtube_scheduled_publish_at
+    && !current.final_file_url && !current.studio_preview_url && !current.publish_asset_url
+    && current.auto_publish_enabled !== true
+    && !bag.SM_Factory_Supabase_Approval_Receipt && !bag.Review_Decision_At;
+}
+
 export async function syncAirtableOutputRowToSupabase(env, record, options = {}) {
   if (!studioSupabaseConfigured(env)) return { skipped: true, reason: "supabase_not_configured" };
   if (!record?.id) return { skipped: true, reason: "missing_record" };
@@ -6944,6 +6964,22 @@ export async function syncAirtableOutputRowToSupabase(env, record, options = {})
     profileUuid: profileUuid || null,
     contentUuidByAirtableId,
   });
+  // Read the exact canonical state before accepting a publishing rearm.
+  // Reject the whole conflicting patch, not just its status fields; otherwise
+  // stale render identity and receipt fields could also be written back.
+  if (body.publish_status === "Ready to Publish" || body.publish_retry_eligible === true) {
+    const current = await supabaseRest(
+      env,
+      `platform_outputs?airtable_record_id=eq.${encodeURIComponent(record.id)}&select=render_status,output_status,review_status,production_approved_at,published_at,platform_post_url,platform_post_id,platform_media_id,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,final_file_url,studio_preview_url,publish_asset_url,auto_publish_enabled,remotion_job_id,error_messages&limit=2`,
+    );
+    if (!Array.isArray(current) || current.length !== 1) {
+      throw new Error("Publish rearm canonical readback unavailable");
+    }
+    if (selectedPhotoPreapprovalPublishConflict(current[0], body)) {
+      console.warn("selected_photo_preapproval_publish_mutation_rejected", record.id);
+      throw new Error("Selected-photo render requires finalization and review before publishing rearm");
+    }
+  }
   // A TikTok resend may be *only* explicit clears of prior draft receipts.
   // Do not skip those keys because packOutputListFields omits null/"".
   const presentBagKeys = Object.keys(record.fields || {}).filter((key) =>
