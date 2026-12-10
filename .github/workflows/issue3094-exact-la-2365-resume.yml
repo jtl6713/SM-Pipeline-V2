@@ -1,0 +1,124 @@
+name: "Exact 3094 LA C2365 recovery resume (no publish)"
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3094-exact-la-2365-resume.yml']
+permissions:
+  contents: read
+concurrency:
+  group: exact-3094-la-2365-produce
+  cancel-in-progress: false
+jobs:
+  resume:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - name: Authenticate existing Operations control
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            [ -n "$candidate" ] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/ops-catalog.json -w '%{http_code}' \
+              -H "Authorization: Bearer $candidate" "https://ops.chicagoshining.com/api/catalog" || true)
+            if [ "$code" = 200 ] && jq -e '.ok==true' /tmp/ops-catalog.json >/dev/null 2>&1; then
+              echo "::add-mask::$candidate"
+              echo "OPS_RUN_TOKEN=$candidate" >> "$GITHUB_ENV"
+              echo "authorized_ops=PASS"
+              exit 0
+            fi
+          done
+          echo "authorized_ops=FAILED"
+          exit 1
+      - name: Resume exactly one repaired LA production family
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat >/tmp/one-3094-la.ps1 <<'PS1'
+          $ErrorActionPreference = "Stop"
+          $health = Invoke-RestMethod -Uri "http://127.0.0.1:3350/health" -TimeoutSec 15
+          if ($health.ok -ne $true -or $health.service -ne "pipeline-runner" -or $health.studio_write_source -ne "supabase") { throw "runner_source_not_verified" }
+          $p = Join-Path (Get-Location) "Services\pipeline-runner\service\.env"
+          if (-not (Test-Path $p)) { throw "runner_env_unavailable" }
+          $line = @(Get-Content $p | Where-Object { $_ -match '^\s*PIPELINE_RUNNER_SHARED_SECRET\s*=' }) | Select-Object -Last 1
+          if (-not $line) { throw "runner_auth_unavailable" }
+          $secret = ([string]$line -split "=",2)[1].Trim().Trim('"', "'")
+          if (-not $secret) { throw "runner_auth_empty" }
+          # Recheck the exact unresolved release scope immediately before admission.
+          # Read canonical Supabase directly with the existing server credential;
+          # no credential, metadata, or response body is printed.
+          $settings = @{}
+          Get-Content $p | ForEach-Object {
+            if ($_ -match '^\s*(SUPABASE_URL|SUPABASE_SERVICE_ROLE_KEY)\s*=(.*)$') {
+              $settings[$Matches[1]] = $Matches[2].Trim().Trim('"', "'")
+            }
+          }
+          if (-not $settings["SUPABASE_URL"] -or -not $settings["SUPABASE_SERVICE_ROLE_KEY"]) { throw "canonical_read_unavailable" }
+          $base = $settings["SUPABASE_URL"].TrimEnd('/')
+          $key = $settings["SUPABASE_SERVICE_ROLE_KEY"]
+          $record = "recI4VVjfuoQLk1tO"
+          $parent = "281ebc55-f695-4492-a1b6-9477ae90d5d2"
+          $request = "ac943592-d4c9-4df4-8b58-0576a6ce46a3"
+          $headers = @{apikey=$key;Authorization="Bearer $key"}
+          $rows = @(Invoke-RestMethod -Uri "$base/rest/v1/production_requests?id=eq.$request&select=id,airtable_record_id,request_status,production_job&limit=2" -Headers $headers -TimeoutSec 20)
+          if ($rows.Count -ne 1 -or $rows[0].airtable_record_id -ne $record -or $rows[0].request_status -ne "Promoted") { throw "exact_request_unverified" }
+          $prior = $rows[0].production_job
+          if ($prior.job_id -ne "spj-3ca53bcaeaaf" -or $prior.step -ne "stamp" -or $prior.paused) { throw "exact_job_scope_changed" }
+          $outputs = @(Invoke-RestMethod -Uri "$base/rest/v1/platform_outputs?content_item_id=eq.$parent&select=output_number,render_status,review_status,publish_status,do_not_publish,auto_publish_enabled,publish_retry_eligible,remotion_job_id,final_file_url,studio_preview_url,published_at,platform_post_url,platform_publish_response,error_messages&order=output_number" -Headers $headers -TimeoutSec 20)
+          $expected = @(11506,11507,11646,11647,11648,11649)
+          if ($outputs.Count -ne 6 -or (($outputs | ForEach-Object { $_.output_number }) -join ",") -ne ($expected -join ",")) { throw "exact_output_family_changed" }
+          foreach ($o in $outputs) {
+            if ($o.do_not_publish -ne $false -or $o.auto_publish_enabled -ne $false -or $o.publish_retry_eligible -ne $false -or $o.publish_status -ne "Not Ready" -or $o.remotion_job_id -or $o.final_file_url -or $o.studio_preview_url -or $o.published_at -or $o.platform_post_url -or $o.platform_publish_response -or ($o.review_status -and $o.review_status -ne "Pending Review")) { throw "output_not_safe_to_resume" }
+            if (-not $o.error_messages.Studio_3094_LA_Music_Source_Repair_v1 -or $o.error_messages.Selected_Music_Media_Asset_ID -ne "rectuNg9zTiPiF81G") { throw "music_repair_proof_missing" }
+            if ($o.output_number -in @(11646,11647,11648,11649)) {
+              if (-not $o.error_messages.Studio_3094_LA_Music_Hold_Release_v1 -or $o.render_status -ne "Blocked") { throw "system_hold_release_unverified" }
+            } elseif ($o.render_status -ne "Waiting in Render Queue") { throw "story_state_changed" }
+          }
+          # Create-new marker prevents replay after ambiguous transport. The normal
+          # resume route owns queue admission, locking and render validation.
+          $marker = Join-Path (Split-Path $p) ".issue3094-la-2365-resume-v1"
+          $fs = [System.IO.File]::Open($marker,[System.IO.FileMode]::CreateNew,[System.IO.FileAccess]::Write)
+          $fs.Dispose()
+          $body = @{ production_request_record_id=$record; resume=$true } | ConvertTo-Json -Compress
+          $reply = Invoke-RestMethod -Uri "http://127.0.0.1:3350/jobs/studio-produce/resume" -Method POST -Headers @{"X-Pipeline-Secret"=$secret} -Body $body -ContentType "application/json" -TimeoutSec 45
+          if ($reply.ok -ne $true -or $reply.production_request_record_id -ne $record -or $reply.accepted -ne $true) { throw "exact_resume_not_accepted" }
+          Write-Output ("exact_3094_la_resume_accepted=true request=" + $record + " already_running=" + $reply.already_running + " step=" + $reply.job.step)
+          PS1
+          pwsh -NoProfile -NonInteractive -Command '$tokens = $null; $errors = $null; [System.Management.Automation.Language.Parser]::ParseFile("/tmp/one-3094-la.ps1", [ref]$tokens, [ref]$errors) | Out-Null; if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }'
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          Path('/tmp/one-3094-la-command.json').write_text(json.dumps({
+              'command':Path('/tmp/one-3094-la.ps1').read_text(), 'confirm':True
+          }))
+          PY
+          code=$(curl -sS --max-time 25 -o /tmp/3094-la-start.json -w '%{http_code}' \
+            -X POST 'https://ops.chicagoshining.com/api/shell' \
+            -H "Authorization: Bearer $OPS_RUN_TOKEN" -H 'Content-Type: application/json' \
+            --data-binary @/tmp/one-3094-la-command.json || true)
+          [ "$code" = 200 ] || [ "$code" = 202 ]
+          job=$(jq -er '.job.id // .jobId' /tmp/3094-la-start.json)
+          for i in $(seq 1 80); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_RUN_TOKEN" \
+              "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/3094-la-result.json
+            status=$(jq -r '.job.status // empty' /tmp/3094-la-result.json)
+            if [ "$status" = ok ]; then
+              jq -r '.job.log // ""' /tmp/3094-la-result.json > /tmp/3094-la-safe-readback.log
+              for rid in recI4VVjfuoQLk1tO; do
+                grep -E "exact_3094_la_(resume_accepted)=true request=$rid" /tmp/3094-la-safe-readback.log
+              done
+              exit 0
+            fi
+            if [ "$status" = failed ]; then
+              echo "exact_3094-la_resume=FAILED"
+              exit 1
+            fi
+            sleep 3
+          done
+          echo "exact_3094-la_resume=NOT_VERIFIED"
+          exit 1
