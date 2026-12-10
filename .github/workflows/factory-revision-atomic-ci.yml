@@ -5,6 +5,8 @@ on:
       - 'apps/studio-api/factory-revision-*'
       - 'apps/studio-api/factory-scoped-mix-*'
       - 'apps/studio-api/migrations/20261207_factory_scoped_mix_4324.sql'
+      - 'apps/studio-api/migrations/20261210_factory_scoped_story_mix_4324.sql'
+      - 'services/pipeline-runner/r5/processor.py'
       - 'apps/studio-api/tests/factory-scoped-mix-4324.sql'
       - 'services/pipeline-runner/render/scoped_mix_4324.py'
       - 'services/pipeline-runner/r4/processor.py'
