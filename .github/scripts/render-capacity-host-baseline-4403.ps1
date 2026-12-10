@@ -12,6 +12,11 @@ for($i=0;$i -lt 3;$i++){
   $mem=Get-CimInstance Win32_OperatingSystem
   $rh=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 8
   if($rh.ok -ne $true){throw 'renderer_health_unverified'}
+  # Whole-host process names only, never command lines, arguments, paths or
+  # process identities. Counts are an observation, not proof of ownership.
+  $media=@(Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe' OR Name='ffprobe.exe'")
+  $ffmpeg=@($media|Where-Object {$_.Name -ieq 'ffmpeg.exe'})
+  $ffprobe=@($media|Where-Object {$_.Name -ieq 'ffprobe.exe'})
   $samples+= [ordered]@{
     at_utc=[DateTime]::UtcNow.ToString('o')
     logical_cpu=[int]($cpu|Measure-Object NumberOfLogicalProcessors -Sum).Sum
@@ -23,6 +28,9 @@ for($i=0;$i -lt 3;$i++){
     preparing=[int]$rh.remotionPreparingJobs
     queued=[int]$rh.remotionQueuedRenders
     renderer_version=[string]$rh.version
+    ffmpeg_processes=[int]$ffmpeg.Count
+    ffprobe_processes=[int]$ffprobe.Count
+    media_working_set_bytes=[int64](($media|Measure-Object WorkingSetSize -Sum).Sum)
   }
   if($i -lt 2){Start-Sleep -Seconds 3}
 }

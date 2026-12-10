@@ -77,8 +77,8 @@ jobs:
             state=$(jq -r '.job.status // empty' /tmp/job.json)
             if [[ "$state" == ok ]]; then
               jq -r '.job.log // ""' /tmp/job.json | grep '^render4403_baseline=' | tail -1 | sed 's/^render4403_baseline=//' | jq -e '
-                select(.schema=="studio.render-capacity-baseline.1" and .read_only==true and .render_submissions==0 and (.samples|length)==3) |
-                {schema,total_memory_bytes,disks:[.disks[]|{volume,total_bytes,free_bytes}],samples:[.samples[]|{at_utc,logical_cpu,cpu_percent,free_memory_bytes,max_concurrent,active,in_flight,preparing,queued,renderer_version}],observed_completed_count,observed_created_to_last_update_seconds,read_only,render_submissions}
+                select(.schema=="studio.render-capacity-baseline.1" and .read_only==true and .render_submissions==0 and (.samples|length)==3 and all(.samples[]; (.ffmpeg_processes|type)=="number" and (.ffprobe_processes|type)=="number" and (.media_working_set_bytes|type)=="number")) |
+                {schema,total_memory_bytes,disks:[.disks[]|{volume,total_bytes,free_bytes}],samples:[.samples[]|{at_utc,logical_cpu,cpu_percent,free_memory_bytes,max_concurrent,active,in_flight,preparing,queued,renderer_version,ffmpeg_processes,ffprobe_processes,media_working_set_bytes}],observed_completed_count,observed_created_to_last_update_seconds,read_only,render_submissions}
               ' > /tmp/render4403-safe.json
               cat /tmp/render4403-safe.json
               exit 0
