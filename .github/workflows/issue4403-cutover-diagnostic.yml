@@ -28,14 +28,14 @@ jobs:
           done
           test -n "$selected"
           echo "::add-mask::$selected"
-          code=$(curl -sS --max-time 15 -o /tmp/receipt.json -w '%{http_code}' -H "Authorization: Bearer $selected" "$BASE/api/jobs/bc6bc56b-ce26-48c3-a201-d19150cfe18f" || true)
+          code=$(curl -sS --max-time 15 -o /tmp/receipt.json -w '%{http_code}' -H "Authorization: Bearer $selected" "$BASE/api/jobs/6a1e5968-d273-4449-b787-4bd9271b2e9b" || true)
           echo "exact_cutover_receipt_http=$code"
           test "$code" = 200
           python - <<'PY'
           import json,re
           data=json.load(open('/tmp/receipt.json'))
           job=data.get('job',{})
-          assert data.get('ok') is True and job.get('id')=='bc6bc56b-ce26-48c3-a201-d19150cfe18f'
+          assert data.get('ok') is True and job.get('id')=='6a1e5968-d273-4449-b787-4bd9271b2e9b'
           print('exact_cutover_status='+str(job.get('status') if job.get('status') in ('ok','failed','running') else 'unknown'))
           log=str(job.get('log',''))
           known=(
@@ -58,7 +58,15 @@ jobs:
               'new runtime terminal status handoff not verified','unexpected renderer runtime',
               'local renderer admission fence not verified','public renderer admission fence not verified',
               'runner workloads not drained','DEPLOYMENT FAILED','Automatic rollback starting',
-              'previous source restored and service health re-verified'
+              'previous source restored and service health re-verified',
+              'Port 3333 is still listening after stop attempt.', 'Hidden start failed',
+              'Local service did not become healthy', 'Permanent public service route did not become healthy',
+              'private housekeeping first boot unverified', 'new runtime terminal status handoff not verified',
+              'Refusing to deploy', 'Required service startup file is missing',
+              'Existing deployment manifest is invalid', 'Access is denied', 'EPERM', 'ENOMEM',
+              'JavaScript heap out of memory', 'No space left on device', 'ENOSPC',
+              'Cannot remove item', 'Cannot copy item', 'Cannot bind argument', 'CommandNotFoundException',
+              'UnauthorizedAccessException', 'IOException', 'NativeCommandError', 'REMOTION2846_LOCAL_RELEASE_UNCONFIRMED'
           )
           hits=[x for x in known if x in log]
           print('exact_cutover_safe_error_codes='+json.dumps(hits))
