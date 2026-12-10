@@ -15,7 +15,9 @@ export async function inspectSettledRenderClaim(c,o,readPreview){
   const result=(status,reason,extra={})=>({...base,status,reason,...extra});
   const fail=reason=>result("needs_review",reason);
   const bag=obj(o.error_messages),m=obj(bag?.Studio_R4_Render_Claim_4403),t=obj(c.terminal_proof);
-  if(!bag||!m||m.claim_id!==c.claim_id||o.remotion_job_id!==c.job_id)
+  if(!bag||!m||!m.claim_id||!o.remotion_job_id)
+    return fail("terminal_receipt_conflict");
+  if(m.claim_id!==c.claim_id||o.remotion_job_id!==c.job_id)
     return result("superseded","output_revision_changed");
   if(m.state!=="settled"||m.job_id!==c.job_id||m.status_url!==c.status_url||bag.Remotion_Status_URL!==c.status_url||
      bag.Render_Server_URL!==c.render_url||t?.ok!==true||t.schema!=="studio.selected-photo-terminal.1"||
@@ -70,12 +72,21 @@ export async function inspectSettledRenderClaim(c,o,readPreview){
 }
 // Oldest uninspected settled identity, one per existing scheduled QA tick.
 // Persist outcome even if incomplete; explicit deeper QA is still required.
-export async function inspectNextSettledRender({read,write,readPreview,healthy=()=>true}={}){
+// Alternate five-minute QA opportunities using scheduled UTC time, not
+// mutable process-local state. An empty preferred lane borrows the other.
+export function sharedRenderQaPreferred(scheduledMs){
+  return Number.isFinite(scheduledMs)&&Math.floor(scheduledMs/300000)%2===1;
+}
+export async function inspectNextSettledRender({read,write,readPreview,healthy=()=>true,preferShared=false}={}){
   if(!healthy())return {status:"deferred",reason:"governed_pause"};
+  if(preferShared){
+    const shared=await inspectNextSharedRender({read,write,readPreview,healthy});
+    if(shared.status!=="no_pending_claim")return shared;
+  }
   try{
     const claims=await read("studio_render_claims_4403?state=eq.settled&qa_checked_at=is.null&select=claim_id,output_id,job_id,state,status_url,render_url,terminal_proof,artifact_reservation&order=settled_at.asc,claim_id.asc&limit=1");
     if(!Array.isArray(claims)||claims.length>1)throw Error("qa_inventory_unverified");
-    if(!claims.length)return inspectNextSharedRender({read,write,readPreview,healthy});
+    if(!claims.length)return preferShared?{status:"no_pending_claim"}:inspectNextSharedRender({read,write,readPreview,healthy});
     const c=claims[0];
     if(!uuid(c?.output_id)||!healthy())return {status:"deferred",reason:"identity_or_governance"};
     const outputs=await read("platform_outputs?id=eq."+c.output_id+"&select=*&limit=2");
@@ -88,6 +99,22 @@ export async function inspectNextSettledRender({read,write,readPreview,healthy=(
     return {status:receipt.status,reason:receipt.reason,claim_id:c.claim_id,job_id:c.job_id,
       output_id:c.output_id,preview_bytes_verified:receipt.preview_bytes_verified,publishing_authorized:false};
   }catch{return {status:"unverified",reason:"qa_inspection_unavailable"};}
+}
+
+// Mirrors the SQL immutable-source projection. Missing typed fields and bag
+// fields are equivalent to JSON null, exactly as jsonb_object_agg emits.
+function sharedSourceProjection(row){
+ const typed=["id","content_item_id","content_profile_id","platform","studio_output_type","platform_output_type","aspect_ratio","output_filename",
+ "render_clip_list","render_clip_list_text","creative_render_manifest","creative_render_manifest_text","render_total_frames","selected_assets",
+ "voiceover_url","music_url","voiceover_render_volume","music_volume","music_ducked_volume","music_ducking_enabled","music_duck_fade_frames",
+ "video_duration_seconds_override","studio_effective_voiceover_mode","studio_effective_background_music_mode","asset_set_revision","thumbnail_url"];
+ const bag=["Composition_ID","Studio_Story_Voiceover_Receipt_JSON","Studio_Scoped_Mix_4324","Studio_Creative_Revision","Studio_Render_Package_Revision",
+ "Render_Clip_List_JSON","Creative_Render_Manifest_JSON","Render_Total_Frames","Voiceover_URL","Music_URL","Voiceover_Render_Volume","Music_Volume",
+ "Music_Ducked_Volume","Music_Ducking_Enabled","Music_Duck_Fade_Frames","Studio_Effective_Voiceover_Mode","Studio_Effective_Background_Music_Mode",
+ "Studio_Selected_Photo_Render_Claim","Studio_Render_Review_Hold_ID","Studio_Creative_Settings_JSON","Studio_Review_Hold_ID","Studio_Review_Hold_Owner",
+ "Studio_Render_Review_Hold_Owner","Studio_Render_Review_Session_ID","Studio_Render_Review_Hold_Active","Timing_Timeline_JSON","Voiceover_Volume",
+ "Video_Duration_Seconds_Override","Output_Notes","Studio_Output_Directives_JSON","Studio_Visual_Integrity_Receipt_JSON"];
+ return {typed:Object.fromEntries(typed.map(k=>[k,row?.[k]??null])),bag:Object.fromEntries(bag.map(k=>[k,row?.error_messages?.[k]??null]))};
 }
 
 // Recipient QA uses the same immutable source proof and independently reads
@@ -113,10 +140,15 @@ export async function inspectNextSharedRender({read,write,readPreview,healthy=()
     if(m&&same(m,ob?.Studio_Shared_Render_Receipt_4403)&&m.source_claim_id===c.claim_id&&m.source_output_id===c.output_id&&
        m.source_job_id===c.job_id&&d.render_status==="Rendered"&&d.final_file_url===old.final_file_url&&
        d.studio_preview_url===old.studio_preview_url&&same(b.Studio_Media_Contract_Receipt_JSON,ob.Studio_Media_Contract_Receipt_JSON)&&
-       b.Studio_Preview_R2_Key===m.preview_key){
+       b.Studio_Preview_R2_Key===m.preview_key&&same(sharedSourceProjection(d),sharedSourceProjection(old))){
       const p=obj(b.Studio_Media_Contract_Receipt_JSON);
       receipt.reason="shared_source_unverified";
-      if(c.state==="settled"&&c.terminal_proof?.status==="completed"&&sha(a?.sha256)&&a.sha256===m.sha256&&
+      // The source's independent encoded contract must also be verified.
+      // A pending source is not a failed recipient; wait for the ordinary lane.
+      if(!c.qa_checked_at)return {status:"deferred",reason:"shared_source_qa_pending"};
+      if(c.qa_receipt?.status==="technical_verified"&&c.qa_receipt?.preview_bytes_verified===true&&
+         c.qa_receipt?.sha256===a?.sha256&&c.qa_receipt?.job_id===c.job_id&&
+         c.state==="settled"&&c.terminal_proof?.status==="completed"&&sha(a?.sha256)&&a.sha256===m.sha256&&
          Number.isSafeInteger(a.size_bytes)&&a.size_bytes>1000&&p?.sha256===a.sha256&&p.size_bytes===a.size_bytes&&
          same(p.renderer_terminal_proof,c.terminal_proof)&&p.job_id===c.job_id&&
          p.r2_preview_proof?.key===m.preview_key&&p.preview_url===d.studio_preview_url&&

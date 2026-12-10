@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {inspectSettledRenderClaim,inspectNextSettledRender,inspectNextSharedRender} from "./quality-render-claim-4403.mjs";
+import {inspectSettledRenderClaim,inspectNextSettledRender,inspectNextSharedRender,sharedRenderQaPreferred} from "./quality-render-claim-4403.mjs";
 const claim_id="30000000-0000-4000-8000-000000000001",output_id="10000000-0000-4000-8000-000000000001";
 const job_id="job-20261209200000-12345678-1234567890abcdef1234567890abcdef";
 const status_url="http://127.0.0.1:3333/status/"+job_id;
@@ -68,6 +68,7 @@ test("shared recipient QA independently reads exact bytes and never approves",as
  const d={...o,id:target_id,remotion_job_id:null,error_messages:{...o.error_messages,
   Studio_Shared_Render_Receipt_4403:{source_output_id:c.output_id,source_claim_id:c.claim_id,
     source_job_id:c.job_id,sha256:hash,preview_key:proof.r2_preview_proof.key,publishing_authorized:false}}};
+ c.qa_checked_at="2026-12-09T00:00:00Z";c.qa_receipt={status:"technical_verified",preview_bytes_verified:true,sha256:hash,job_id:c.job_id};
  const q={target_id,source_claim_id:c.claim_id,source_id:c.output_id,target_snapshot:structuredClone(d)};
  let writes=[];
  const read=async path=>path.startsWith("studio_shared")?[q]:path.startsWith("studio_render_claims")?[c]:[d];
@@ -77,6 +78,29 @@ test("shared recipient QA independently reads exact bytes and never approves",as
  assert.deepEqual(writes[0].p_expected_target,d);
  result=await inspectNextSharedRender({read,write,readPreview:async()=>new Uint8Array(5000).fill(1).buffer});
  assert.equal(result.reason,"shared_preview_bytes_conflict");
+ d.music_url="https://example.invalid/new-audio.mp3";
+ assert.equal((await inspectNextSharedRender({read,write,readPreview:async()=>bytes})).reason,"shared_target_changed");
+ delete d.music_url;
  d.studio_preview_url="https://example.invalid/changed";
  assert.equal((await inspectNextSharedRender({read,write,readPreview:async()=>bytes})).reason,"shared_target_changed");
+});
+
+test("QA alternates shared and ordinary lanes, borrows an empty lane",async()=>{
+ const {c,o}=sample();
+ let reads=[];
+ const read=async path=>{reads.push(path);return path.startsWith("studio_shared")?[]:path.startsWith("studio_render_claims")?[c]:[o]};
+ const write=async(path,b)=>({accepted:true,receipt:b.p_receipt});
+ assert.equal(sharedRenderQaPreferred(0),false);
+ assert.equal(sharedRenderQaPreferred(300000),true);
+ assert.equal(sharedRenderQaPreferred(600000),false);
+ assert.equal((await inspectNextSettledRender({read,write,readPreview:async()=>bytes,preferShared:true})).status,"technical_verified");
+ assert.match(reads[0],/^studio_shared/);assert.match(reads[1],/^studio_render_claims/);
+ reads=[];
+ assert.equal((await inspectNextSettledRender({read,write,readPreview:async()=>bytes})).status,"technical_verified");
+ assert.match(reads[0],/^studio_render_claims/);
+ assert.equal(reads.length,2);
+});
+test("lost marker is unverified, not proof of a superseding revision",async()=>{
+ const {c,o}=sample();delete o.error_messages.Studio_R4_Render_Claim_4403;
+ assert.equal((await inspectSettledRenderClaim(c,o)).reason,"terminal_receipt_conflict");
 });

@@ -513,7 +513,8 @@ BEGIN
  IF outcome='failure_observed' AND (c.terminal_proof->>'status' IS DISTINCT FROM 'failed'
  OR marker->>'claim_id' IS DISTINCT FROM p_claim_id::text OR o.remotion_job_id IS DISTINCT FROM c.job_id
  OR o.render_status IS DISTINCT FROM 'Failed') THEN RETURN jsonb_build_object('accepted',false,'reason','qa_failure_proof_invalid'); END IF;
- IF outcome='superseded' AND marker->>'claim_id'=p_claim_id::text AND o.remotion_job_id=c.job_id
+ IF outcome='superseded' AND (coalesce(marker->>'claim_id','')='' OR coalesce(o.remotion_job_id,'')=''
+ OR (marker->>'claim_id'=p_claim_id::text AND o.remotion_job_id=c.job_id))
  THEN RETURN jsonb_build_object('accepted',false,'reason','qa_superseded_unverified'); END IF;
  UPDATE public.studio_render_claims_4403 SET qa_checked_at=clock_timestamp(),qa_receipt=p_receipt WHERE claim_id=p_claim_id;
  RETURN jsonb_build_object('accepted',true,'receipt',p_receipt);
@@ -669,7 +670,11 @@ BEGIN
  m:=d.error_messages->'Studio_Shared_Render_Receipt_4403';
  outcome:=p_receipt->>'status'; reason:=p_receipt->>'reason';
  IF outcome='technical_verified' AND reason='independent_shared_preview_sha256_match' THEN
- IF m IS DISTINCT FROM q.target_snapshot->'error_messages'->'Studio_Shared_Render_Receipt_4403'
+ IF c.qa_checked_at IS NULL OR c.qa_receipt->>'status' IS DISTINCT FROM 'technical_verified'
+ OR c.qa_receipt->'preview_bytes_verified' IS DISTINCT FROM 'true'::jsonb
+ OR c.qa_receipt->>'sha256' IS DISTINCT FROM c.terminal_proof->'artifact'->>'sha256'
+ OR c.qa_receipt->>'job_id' IS DISTINCT FROM c.job_id
+ OR m IS DISTINCT FROM q.target_snapshot->'error_messages'->'Studio_Shared_Render_Receipt_4403'
  OR m->>'source_claim_id' IS DISTINCT FROM c.claim_id::text
  OR m->>'source_job_id' IS DISTINCT FROM c.job_id
  OR m->>'sha256' IS DISTINCT FROM c.terminal_proof->'artifact'->>'sha256'

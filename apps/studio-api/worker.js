@@ -48,7 +48,7 @@ import {
   guardedQualityFactoryHandoffMinute,
   readQualityFactoryPreview,
 } from "./quality-factory-handoff-cron.mjs";
-import {inspectNextSettledRender} from "./quality-render-claim-4403.mjs";
+import {inspectNextSettledRender,sharedRenderQaPreferred} from "./quality-render-claim-4403.mjs";
 import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.mjs";
 import {runQualityGalleryHandoff} from "./quality-gallery-handoff-3743.mjs";
 import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus, runHistoricalDerivativeReconciliation, runRenderHousekeepingEvidence, runSharedPreviewEvidenceCensus } from "./quality-artifact-lifecycle.mjs";
@@ -4998,6 +4998,7 @@ export default {
       studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen() && !!env.STUDIO_MEDIA;
     const renderClaimQaOptions={
       healthy:renderClaimQaHealthy,
+      preferShared:sharedRenderQaPreferred(scheduledAt),
       write:(path,body)=>adminHoldSupabaseRest(env,path,{method:"POST",body,headers:{Prefer:"return=representation"}}),
     };
     // #3159: emergency scheduler containment. No queued job or provider state is rewritten.
