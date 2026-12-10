@@ -242,13 +242,14 @@ def main():
     ap.add_argument("action",choices=("prepare","verify","readback"))
     ap.add_argument("--renderer",required=True,type=Path)
     ap.add_argument("--runner",required=True,type=Path)
+    ap.add_argument("--current-release",action="store_true",help="Same-release protected terminal handoff; preserve existing archive proof")
     args=ap.parse_args()
     root=args.renderer.resolve(); runner=args.runner.resolve()
     need(root.name.lower()=="remotion_renderer" and root.parent.name.lower()=="services"
          and runner.name.lower()=="service" and runner.parent.name.lower()=="pipeline-runner"
          and runner.parent.parent==root.parent,"runtime_layout_unverified")
     path=archive_path(root)
-    version=TARGET if args.action=="readback" else PRIOR
+    version=TARGET if args.current_release or args.action=="readback" else PRIOR
     if args.action=="prepare":
         data=snapshot(root,runner,version)
         verify_legacy_archive(path,data)

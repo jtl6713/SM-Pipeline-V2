@@ -11,6 +11,7 @@
     [switch]$Yes,
     [switch]$RemotionControlledBootstrap,
     [switch]$RemotionOwnerAssistedStop,
+    [switch]$RemotionAdaptiveTwoTrial,
     [switch]$RemotionInitialCredentialBootstrap,
     [string]$RemotionTerminalHandoffScript = '',
 
@@ -597,6 +598,7 @@ function Enter-Smv1DeploymentMaintenance([string]$Root) {
 
 function Assert-RemotionDeploymentDrain {
     if (-not $RemotionControlledBootstrap) { throw 'Remotion deployment requires controlled admission and consumer checks' }
+    if ($RemotionAdaptiveTwoTrial -and (-not $RemotionOwnerAssistedStop -or -not $RemotionTerminalHandoffScript -or $RollbackLatest -or $RemotionInitialCredentialBootstrap)) { throw 'adaptive trial requires exact owner-assisted protected handoff' }
     # The orchestrator has already fenced the exact public render path;
     # recheck after potentially lengthy backup, just before stop.
     $gateCode=$null
@@ -604,7 +606,8 @@ function Assert-RemotionDeploymentDrain {
     catch { if ($_.Exception.Response) { $gateCode=[int]$_.Exception.Response.StatusCode } }
     if ($gateCode -ne 503) { throw 'public renderer admission fence not verified' }
     $h=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 10
-    if ($h.ok -ne $true -or $h.version -notin @('2026-10-28-3129-visual-integrity-guard','2026-11-30-3498-render-artifact-fence-v1','2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1','2026-12-06-4090-terminal-journal-v1','2026-12-06-4090-terminal-proof-v1','2026-12-06-4090-interrupted-recovery-v1') -or $null -eq $h.remotionJobs) { throw 'unexpected renderer runtime' }
+    $allowedCurrent=($RemotionAdaptiveTwoTrial -and $h.version -ceq '2026-12-09-4403-concurrent-memory-v1' -and $h.remotionMaxConcurrent -eq 1 -and $h.remotionExecutionCapacity.enabled -eq $false)
+    if ($h.ok -ne $true -or (-not $allowedCurrent -and $h.version -notin @('2026-10-28-3129-visual-integrity-guard','2026-11-30-3498-render-artifact-fence-v1','2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1','2026-12-06-4090-terminal-journal-v1','2026-12-06-4090-terminal-proof-v1','2026-12-06-4090-interrupted-recovery-v1')) -or $null -eq $h.remotionJobs) { throw 'unexpected renderer runtime' }
     if ($RemotionInitialCredentialBootstrap) {
         # One-time compatibility path for the exact previously controlled
         # pre-credential renderer. Never applies to a later release or rollback.
@@ -633,11 +636,14 @@ function Assert-RemotionDeploymentDrain {
         $n=$h.$k
         if (($n -isnot [int] -and $n -isnot [long]) -or $n -ne 0) { throw 'legacy renderer not idle' }
     }
+    if ($RemotionAdaptiveTwoTrial -and -not $allowedCurrent) { throw 'exact current inactive renderer required' }
     if ($RemotionTerminalHandoffScript) {
-        if ($RollbackLatest -or $RemotionInitialCredentialBootstrap -or $h.version -notin @('2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1','2026-12-06-4090-terminal-journal-v1','2026-12-06-4090-terminal-proof-v1','2026-12-06-4090-interrupted-recovery-v1') -or -not (Test-Path -LiteralPath $RemotionTerminalHandoffScript -PathType Leaf)) { throw 'terminal handoff scope invalid' }
+        if ($RollbackLatest -or $RemotionInitialCredentialBootstrap -or (-not $allowedCurrent -and $h.version -notin @('2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1','2026-12-06-4090-terminal-journal-v1','2026-12-06-4090-terminal-proof-v1','2026-12-06-4090-interrupted-recovery-v1')) -or -not (Test-Path -LiteralPath $RemotionTerminalHandoffScript -PathType Leaf)) { throw 'terminal handoff scope invalid' }
         $rendererRoot=Join-Path $PipelineRoot 'Services\Remotion_Renderer'
         $handoffRunner=Join-Path $PipelineRoot 'Services\pipeline-runner\service'
-        & python $RemotionTerminalHandoffScript verify --renderer $rendererRoot --runner $handoffRunner
+        $handoffArgs=@('verify','--renderer',$rendererRoot,'--runner',$handoffRunner)
+        if($RemotionAdaptiveTwoTrial){$handoffArgs+='--current-release'}
+        & python $RemotionTerminalHandoffScript @handoffArgs
         if ($LASTEXITCODE -ne 0) { throw 'durable terminal handoff not verified before stop' }
     } elseif (@($h.remotionJobs).Count -ne 0) { throw 'legacy in-memory consumer jobs remain; preserve listener' }
     # Parent wrapper holds the runner lease; confirm it has not expired.
@@ -693,13 +699,15 @@ function Wait-RemotionOwnerAssistedStop {
         $Commit -cnotmatch '^[a-f0-9]{40}$' -or [int]$Config.Port -ne 3333) { throw 'owner assisted stop scope invalid' }
     $root = Join-Path $PipelineRoot $Config.RuntimePath
     $manifest = Get-Content -LiteralPath (Join-Path $root '.smv2-deployment.json') -Raw | ConvertFrom-Json
-    if ($manifest.deployed_commit -ne '747fbfdec8b68a195004b82d6e59f251a88213c2') { throw 'owner stop prior commit unverified' }
+    $prior=if($RemotionAdaptiveTwoTrial){'107ad3bae4af918f1269f2888d2233cb25f1da63'}else{'747fbfdec8b68a195004b82d6e59f251a88213c2'}
+    if ($manifest.deployed_commit -ne $prior) { throw 'owner stop prior commit unverified' }
     $ids = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object {$_.LocalPort -eq 3333} | Select-Object -ExpandProperty OwningProcess -Unique)
     if ($ids.Count -ne 1) { throw 'owner stop incumbent unverified' }
     $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($ids[0])" -ErrorAction Stop
     if (-not $proc -or $proc.Name -ne 'node.exe' -or $proc.SessionId -ne 0 -or -not $proc.CreationDate) { throw 'owner stop incumbent unverified' }
     $h = Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 10
-    if ($h.version -ne '2026-12-06-4090-interrupted-recovery-v1' -or $h.admissionFence.admissionClosed -ne $true -or
+    $expectedVersion=if($RemotionAdaptiveTwoTrial){'2026-12-09-4403-concurrent-memory-v1'}else{'2026-12-06-4090-interrupted-recovery-v1'}
+    if ($h.version -ne $expectedVersion -or ($RemotionAdaptiveTwoTrial -and ($h.remotionMaxConcurrent -ne 1 -or $h.remotionExecutionCapacity.enabled -ne $false)) -or $h.admissionFence.admissionClosed -ne $true -or
         $h.admissionFence.admittedOperationsDrained -ne $true -or $h.admissionFence.activeAcceptedOperations -ne 0 -or
         $h.admissionFence.remainingMs -lt 65000) { throw 'owner stop fence unverified' }
     $dir = Get-Item -LiteralPath (Join-Path $root 'render-props') -ErrorAction Stop
@@ -710,7 +718,8 @@ function Wait-RemotionOwnerAssistedStop {
     $seconds = [Math]::Min(120,[Math]::Floor(($h.admissionFence.remainingMs-40000)/1000))
     $deadline = [DateTime]::UtcNow.AddSeconds($seconds)
     $request = Join-Path $dir.FullName 'owner-assisted-stop-4403.json'
-    $payload = @{schema=1;commit=$Commit;pid=[int]$ids[0];created_utc=$proc.CreationDate.ToUniversalTime().ToString('o');
+    $mode=if($RemotionAdaptiveTwoTrial){'adaptive_two'}else{'inactive_release'}
+    $payload = @{schema=1;mode=$mode;commit=$Commit;pid=[int]$ids[0];created_utc=$proc.CreationDate.ToUniversalTime().ToString('o');
         issued_utc=[DateTime]::UtcNow.ToString('o');expires_utc=$deadline.ToString('o');
         archive_sha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()}
     $raw = $payload | ConvertTo-Json -Compress

@@ -17,6 +17,11 @@ function Expect-Block($r){
     if(-not $blocked){throw 'unsafe request accepted'}
 }
 Assert-Request (Fixture)
+$r=Fixture;$r|Add-Member -NotePropertyName mode -NotePropertyValue 'adaptive_two';Expect-Block $r
+$AdaptiveTwoTrial=$true
+Assert-Request $r
+Expect-Block (Fixture)
+$AdaptiveTwoTrial=$false
 $r=Fixture;$r.commit='c'*40;Expect-Block $r
 $r=Fixture;$r.pid=-1;Expect-Block $r
 $r=Fixture;$r.pid='1234';Expect-Block $r
@@ -25,7 +30,7 @@ $r=Fixture;$r.expires_utc=[DateTimeOffset]::UtcNow.AddSeconds(-1).ToString('o');
 $r=Fixture;$r.expires_utc=[DateTimeOffset]::UtcNow.AddSeconds(5).ToString('o');Expect-Block $r
 $r=Fixture;$r.issued_utc=[DateTimeOffset]::UtcNow.AddSeconds(20).ToString('o');Expect-Block $r
 $r=Fixture;$r.expires_utc=[DateTimeOffset]::UtcNow.AddMinutes(10).ToString('o');Expect-Block $r
-Write-Output 'REMOTION4403_OWNER_REQUEST_TESTS=9_PASS'
+Write-Output 'REMOTION4403_OWNER_REQUEST_TESTS=12_PASS'
 
 $identityFn=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-ExactRendererProcess'},$true)
 if(-not $identityFn){throw 'process validator missing'}
