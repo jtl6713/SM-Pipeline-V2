@@ -184,3 +184,33 @@ def attached_binding(client, output, job_id, status_url, *, rest_output=_output,
                "render_url": render_url, "filename": render_url.rsplit("/", 1)[-1]}
     validate_binding(binding)
     return binding
+
+
+def reserve_story_artifact(client, output, *, job_id, status_url, folder_id, filename, content, allocate_id):
+    """Persist one exact Drive ID before creating media; reconcile lost acknowledgments."""
+    import hashlib
+    binding = attached_binding(client, output, job_id, status_url)
+    row = _output(client, output["id"])
+    receipt = _receipt(client, binding["claim_id"])
+    if (receipt.get("source_snapshot") is None or not selected_story_source_matches(row, receipt)
+            or row.get("remotion_job_id") != job_id or receipt.get("job_id") != job_id
+            or receipt.get("payload") != row.get("remotion_props")):
+        raise RuntimeError("Scoped Story artifact authority changed")
+    expected = {"job_id": job_id, "folder_id": folder_id, "filename": filename,
+                "sha256": hashlib.sha256(content).hexdigest(), "size_bytes": len(content)}
+    prior = receipt.get("artifact_reservation")
+    candidate = None if prior is not None else allocate_id()
+    saved = _rest(client, "rpc/studio_4324_reserve_story_mix_artifact", "POST", {
+        "p_revision": binding["claim_id"], "p_expected": row,
+        "p_candidate": candidate, "p_binding": expected,
+    })
+    actual = _receipt(client, binding["claim_id"]).get("artifact_reservation")
+    if (not isinstance(saved, dict) or saved.get("accepted") is not True
+            or saved.get("reservation") != actual or not isinstance(actual, dict)
+            or {k: v for k, v in actual.items() if k != "drive_id"} != expected
+            or not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", str(actual.get("drive_id") or ""))
+            or (prior is not None and prior != actual)):
+        raise RuntimeError("Scoped Story artifact reservation unverified")
+    if attached_binding(client, output, job_id, status_url) != binding:
+        raise RuntimeError("Scoped Story artifact binding changed")
+    return actual
