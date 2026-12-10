@@ -237,18 +237,37 @@ def self_test():
                 raise AssertionError("unverified file accepted")
     print("REMOTION4090_ARCHIVE_ROLLOVER_TEST_PASS")
 
+def verify_dual_inventory(runner):
+    from dotenv import dotenv_values
+    config=dotenv_values(runner/".env")
+    need(str(config.get("SUPABASE_URL","")).rstrip("/")==PROJECT,"canonical_project_unverified")
+    key=config.get("SUPABASE_SERVICE_ROLE_KEY") or ""
+    need(len(key)>=32,"canonical_credential_missing")
+    headers={"apikey":key,"Authorization":"Bearer "+key}
+    with OPENER.open(Request(PROJECT+"/rest/v1/rpc/studio_4403_pretrial_inventory",data=b"{}",headers={**headers,"Content-Type":"application/json"},method="POST"),timeout=15) as res:
+        raw=res.read(8193)
+    need(len(raw)<=8192,"dual_inventory_response_size")
+    d=json.loads(raw)
+    need(d.get("schema")=="studio.render-pretrial-inventory.1" and d.get("read_only") is True
+         and d.get("canonical_quiescent") is True and all(d.get(k)==0 for k in
+         ("open_ledger","orphan_ledger","active_outputs","orphan_markers","grouped_selected","other_unresolved","ungrouped_selected","ordinary_open_markers")),"dual_canonical_not_quiescent")
+    rows=read(PROJECT+"/rest/v1/rendering_review_jobs?select=id&limit=1",headers)
+    need(rows==[],"dual_review_inventory_not_empty")
+
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("action",choices=("prepare","verify","readback"))
     ap.add_argument("--renderer",required=True,type=Path)
     ap.add_argument("--runner",required=True,type=Path)
+    ap.add_argument("--current-release",action="store_true",help="Same-release protected terminal handoff; preserve existing archive proof")
     args=ap.parse_args()
     root=args.renderer.resolve(); runner=args.runner.resolve()
     need(root.name.lower()=="remotion_renderer" and root.parent.name.lower()=="services"
          and runner.name.lower()=="service" and runner.parent.name.lower()=="pipeline-runner"
          and runner.parent.parent==root.parent,"runtime_layout_unverified")
     path=archive_path(root)
-    version=TARGET if args.action=="readback" else PRIOR
+    version=TARGET if args.current_release or args.action=="readback" else PRIOR
+    if args.current_release: verify_dual_inventory(runner)
     if args.action=="prepare":
         data=snapshot(root,runner,version)
         verify_legacy_archive(path,data)

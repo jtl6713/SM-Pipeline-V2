@@ -6,7 +6,8 @@ Run interactively as administrator only during the approved protected cutover.
 param(
     [Parameter(Mandatory=$true)]
     [ValidatePattern('^[a-f0-9]{40}$')]
-    [string]$Commit
+    [string]$Commit,
+    [switch]$AdaptiveTwoTrial
 )
 $ErrorActionPreference='Stop'
 $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -16,9 +17,9 @@ $runnerRoot='D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runne
 $dir=Join-Path $root 'render-props'
 $request=Join-Path $dir 'owner-assisted-stop-4403.json'
 $archive=Join-Path $dir 'terminal-status-handoff-4403.json'
-$prior='747fbfdec8b68a195004b82d6e59f251a88213c2'
+$prior=if($AdaptiveTwoTrial){'107ad3bae4af918f1269f2888d2233cb25f1da63'}else{'747fbfdec8b68a195004b82d6e59f251a88213c2'}
 $node='C:\Program Files\nodejs\node.exe'
-$legacy='2026-12-06-4090-interrupted-recovery-v1'
+$legacy=if($AdaptiveTwoTrial){'2026-12-09-4403-concurrent-memory-v1'}else{'2026-12-06-4090-interrupted-recovery-v1'}
 
 function Read-PlainFile([string]$Path,[long]$MaxBytes){
     $item=Get-Item -LiteralPath $Path -ErrorAction Stop
@@ -27,6 +28,9 @@ function Read-PlainFile([string]$Path,[long]$MaxBytes){
 }
 function Assert-Request($r){
     $now=[DateTimeOffset]::UtcNow
+    $expectedMode=if($AdaptiveTwoTrial){'adaptive_two'}else{'inactive_release'}
+    $mode=if($null -eq $r.mode){'inactive_release'}else{[string]$r.mode}
+    if($mode -cne $expectedMode){throw 'request mode mismatch'}
     if($r.schema -ne 1 -or $r.commit -cne $Commit -or ($r.pid -isnot [int] -and $r.pid -isnot [long]) -or $r.pid -le 0 -or $r.pid -gt [int]::MaxValue -or
        $r.archive_sha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'request identity unverified'}
     $issued=[DateTimeOffset]::Parse([string]$r.issued_utc)
@@ -61,6 +65,7 @@ function Assert-FencesAndIdentity($r){
     if($publicCode -ne 503){throw 'public admission fence unverified'}
     $h=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 10
     if($h.ok -ne $true -or $h.version -cne $legacy -or $h.remotionMaxConcurrent -ne 1 -or
+       ($AdaptiveTwoTrial -and $h.remotionExecutionCapacity.enabled -ne $false) -or
        $h.admissionFence.version -ne 1 -or $h.admissionFence.admissionClosed -ne $true -or
        $h.admissionFence.admittedOperationsDrained -ne $true -or $h.admissionFence.remainingMs -lt 35000){throw 'renderer fence unverified'}
     foreach($n in @($h.remotionActiveRenders,$h.remotionInFlightJobs,$h.remotionPreparingJobs,$h.remotionQueuedRenders,$h.admissionFence.activeAcceptedOperations)){
@@ -120,7 +125,7 @@ try{
     $lastIds=@(Get-NetTCPConnection -State Listen -ErrorAction Stop|Where-Object {$_.LocalPort -eq 3333}|Select-Object -ExpandProperty OwningProcess -Unique)
     if($lastIds.Count -ne 1 -or $lastIds[0] -ne $p.ProcessId){throw 'listener changed immediately before stop'}
     $lastHealth=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 5
-    if($lastHealth.ok -ne $true -or $lastHealth.version -cne $legacy -or $lastHealth.admissionFence.admissionClosed -ne $true -or
+    if($lastHealth.ok -ne $true -or $lastHealth.version -cne $legacy -or ($AdaptiveTwoTrial -and ($lastHealth.remotionMaxConcurrent -ne 1 -or $lastHealth.remotionExecutionCapacity.enabled -ne $false)) -or $lastHealth.admissionFence.admissionClosed -ne $true -or
        $lastHealth.admissionFence.admittedOperationsDrained -ne $true -or $lastHealth.admissionFence.remainingMs -lt 30000){throw 'final renderer fence unverified'}
     foreach($n in @($lastHealth.remotionActiveRenders,$lastHealth.remotionInFlightJobs,$lastHealth.remotionPreparingJobs,$lastHealth.remotionQueuedRenders,$lastHealth.admissionFence.activeAcceptedOperations)){
         if(($n -isnot [int] -and $n -isnot [long]) -or $n -ne 0){throw 'renderer no longer drained'}

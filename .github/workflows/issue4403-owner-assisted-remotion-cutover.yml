@@ -14,6 +14,16 @@ on:
         required: true
         type: boolean
         default: false
+      confirm_verified_ops_stop:
+        description: 'Allow exact same-account and same-session Ops stop for adaptive two only; no elevation'
+        required: false
+        type: boolean
+        default: false
+      adaptive_two:
+        description: 'Activate renderer ceiling two only, with existing 0/1/2 resource gate; separate Runner/Worker qualification required'
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -38,7 +48,7 @@ jobs:
       - shell: pwsh
         run: ./deploy/local-services/test-remotion-owner-assisted-stop.ps1
   cutover:
-    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'workflow_dispatch' && inputs.confirm_local_stop == true && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'workflow_dispatch' && (inputs.confirm_local_stop == true || (inputs.adaptive_two == true && inputs.confirm_verified_ops_stop == true)) && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 22
@@ -57,4 +67,25 @@ jobs:
         run: |
           git fetch --no-tags origin main
           git diff --exit-code "$GITHUB_SHA" FETCH_HEAD -- services/remotion-renderer deploy/local-services/Deploy-SMService.ps1 repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-retry-cutover.ps1 repair/scripts/issue2846-remotion-terminal-handoff.py deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1 deploy/local-services/Start-ChicagoShiningHidden.ps1 .github/workflows/issue4403-owner-assisted-remotion-cutover.yml
-      - run: python3 repair/scripts/issue2846-remotion-retry-cutover.py --owner-assisted-stop
+      - name: Require unchanged installed renderer for adaptive same-source release
+        if: inputs.adaptive_two == true
+        run: git diff --exit-code 107ad3bae4af918f1269f2888d2233cb25f1da63 "$GITHUB_SHA" -- services/remotion-renderer
+      - name: Protected owner-assisted release
+        env:
+          ADAPTIVE_TWO: ${{ inputs.adaptive_two }}
+          OWNER_STOP: ${{ inputs.confirm_local_stop }}
+          OPS_STOP: ${{ inputs.confirm_verified_ops_stop }}
+        run: |
+          set -euo pipefail
+          if [[ "$ADAPTIVE_TWO" == true ]]; then
+            if [[ "$OWNER_STOP" == true && "$OPS_STOP" != true ]]; then
+              python3 repair/scripts/issue2846-remotion-retry-cutover.py --owner-assisted-stop --adaptive-two
+            elif [[ "$OPS_STOP" == true && "$OWNER_STOP" != true ]]; then
+              python3 repair/scripts/issue2846-remotion-retry-cutover.py --adaptive-two
+            else
+              echo 'Select exactly one protected stop mode'; exit 1
+            fi
+          else
+            test "$OWNER_STOP" = true && test "$OPS_STOP" != true
+            python3 repair/scripts/issue2846-remotion-retry-cutover.py --owner-assisted-stop
+          fi
