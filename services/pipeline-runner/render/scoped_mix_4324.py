@@ -78,6 +78,34 @@ def _mix_payload(payload, receipt):
     return payload
 
 
+def selected_story_source_matches(row, receipt):
+    """Canonical source snapshot is produced only by the atomic acceptance RPC."""
+    snapshot = receipt.get("source_snapshot")
+    if snapshot is None:
+        return not (row.get("error_messages") or {}).get(KEY, {}).get("source_identity")
+    live = (row.get("error_messages") or {}).get(KEY) or {}
+    identity = snapshot.get("identity") if isinstance(snapshot, dict) else None
+    props = snapshot.get("props") if isinstance(snapshot, dict) else None
+    return (isinstance(identity, dict) and isinstance(props, dict)
+            and row.get("studio_output_type") == "Story"
+            and live.get("source_identity") == identity
+            and live.get("previous_claim_id") == snapshot.get("prior_claim_id")
+            and (row.get("selected_assets") or {}).get("selected_photo_render_identity") == identity
+            and props.get("selected_photo_render_identity") == identity
+            and not (row.get("error_messages") or {}).get("Studio_Selected_Photo_Render_Claim"))
+
+
+def _selected_story_payload(row, receipt):
+    if not selected_story_source_matches(row, receipt):
+        raise RuntimeError("Scoped Story source identity changed")
+    # Copy the exact old source/timing/narration package, not the old admission
+    # claim or shared group. The new revision owns its own provider job.
+    source = dict(receipt["source_snapshot"]["props"])
+    source.pop("studio_selected_photo_admission_v1", None)
+    source["filename"] = row["output_filename"]
+    return _mix_payload(source, receipt)
+
+
 def launch_scoped_mix(client, remotion, output, payload=None, *, rest_output=_output, rest_receipt=_receipt, commit=_cas):
     """Create or recover only this exact UUID/payload. Never unkeyed POST."""
     record_id = output["id"]
@@ -93,14 +121,18 @@ def launch_scoped_mix(client, remotion, output, payload=None, *, rest_output=_ou
                 or receipt.get("state") not in ("accepted", "claimed")
                 or row.get("render_status") != "Ready for Render" or row.get("remotion_job_id")
                 or row.get("do_not_publish") is not True or row.get("publish_hold_source") != "factory-scoped-mix-4324"
-                or row.get("publish_status") != "Not Ready" or row.get("auto_publish_enabled") is True):
+                or row.get("publish_status") != "Not Ready" or row.get("auto_publish_enabled") is True
+                or not selected_story_source_matches(row, receipt)):
             return result
         if not remotion.selected_photo_admission_ready():
             return {**result, "reason": "scoped_mix_keyed_renderer_unavailable"}
         if receipt["state"] == "accepted":
-            if not isinstance(payload, dict) or payload.get("filename") != row.get("output_filename"):
-                return result
-            body = _mix_payload(payload, receipt)
+            if receipt.get("source_snapshot") is not None:
+                body = _selected_story_payload(row, receipt)
+            else:
+                if not isinstance(payload, dict) or payload.get("filename") != row.get("output_filename"):
+                    return result
+                body = _mix_payload(payload, receipt)
             commit(client, revision, row, "claim", body)
             receipt = rest_receipt(client, revision)
             row = rest_output(client, record_id)
@@ -109,6 +141,8 @@ def launch_scoped_mix(client, remotion, output, payload=None, *, rest_output=_ou
         else:
             body = receipt.get("payload")
         if not isinstance(body, dict) or body.get("filename") != row.get("output_filename"):
+            return result
+        if receipt.get("source_snapshot") is not None and body != _selected_story_payload(row, receipt):
             return result
         # The local renderer verifies claim+canonical payload, including across
         # process restart. No newly allocated claim on transport failure.
@@ -138,6 +172,9 @@ def attached_binding(client, output, job_id, status_url, *, rest_output=_output,
             or row.get("remotion_job_id") != job_id or receipt.get("status_url") != status_url
             or bag.get("Remotion_Status_URL") != status_url
             or row.get("remotion_props") != receipt.get("payload")
+            or not selected_story_source_matches(row, receipt)
+            or (receipt.get("source_snapshot") is not None
+                and receipt.get("payload") != _selected_story_payload(row, receipt))
             or row.get("do_not_publish") is not True
             or row.get("publish_hold_source") != "factory-scoped-mix-4324"
             or row.get("publish_status") != "Not Ready" or row.get("auto_publish_enabled") is True):
@@ -147,3 +184,33 @@ def attached_binding(client, output, job_id, status_url, *, rest_output=_output,
                "render_url": render_url, "filename": render_url.rsplit("/", 1)[-1]}
     validate_binding(binding)
     return binding
+
+
+def reserve_story_artifact(client, output, *, job_id, status_url, folder_id, filename, content, allocate_id):
+    """Persist one exact Drive ID before creating media; reconcile lost acknowledgments."""
+    import hashlib
+    binding = attached_binding(client, output, job_id, status_url)
+    row = _output(client, output["id"])
+    receipt = _receipt(client, binding["claim_id"])
+    if (receipt.get("source_snapshot") is None or not selected_story_source_matches(row, receipt)
+            or row.get("remotion_job_id") != job_id or receipt.get("job_id") != job_id
+            or receipt.get("payload") != row.get("remotion_props")):
+        raise RuntimeError("Scoped Story artifact authority changed")
+    expected = {"job_id": job_id, "folder_id": folder_id, "filename": filename,
+                "sha256": hashlib.sha256(content).hexdigest(), "size_bytes": len(content)}
+    prior = receipt.get("artifact_reservation")
+    candidate = None if prior is not None else allocate_id()
+    saved = _rest(client, "rpc/studio_4324_reserve_story_mix_artifact", "POST", {
+        "p_revision": binding["claim_id"], "p_expected": row,
+        "p_candidate": candidate, "p_binding": expected,
+    })
+    actual = _receipt(client, binding["claim_id"]).get("artifact_reservation")
+    if (not isinstance(saved, dict) or saved.get("accepted") is not True
+            or saved.get("reservation") != actual or not isinstance(actual, dict)
+            or {k: v for k, v in actual.items() if k != "drive_id"} != expected
+            or not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", str(actual.get("drive_id") or ""))
+            or (prior is not None and prior != actual)):
+        raise RuntimeError("Scoped Story artifact reservation unverified")
+    if attached_binding(client, output, job_id, status_url) != binding:
+        raise RuntimeError("Scoped Story artifact binding changed")
+    return actual

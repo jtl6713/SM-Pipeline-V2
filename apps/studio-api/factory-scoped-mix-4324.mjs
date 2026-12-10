@@ -87,6 +87,15 @@ export function scopedMixQuality(row,receipt){
    preview.sha256!==proof.sha256||preview.size_bytes!==proof.size_bytes||
    !String(preview.key||"").endsWith("/jobs/"+receipt.job_id+".mp4")||
    receipt.job_id===receipt.previous_job)return false;
+ if(receipt.source_snapshot){
+   const source=receipt.source_snapshot, reservation=receipt.artifact_reservation;
+   if(!same(marker.source_identity,source.identity)||!same(row.selected_assets?.selected_photo_render_identity,source.identity)
+     ||!same(props.selected_photo_render_identity,source.identity)
+     ||!same(proof.contract.input_source_hashes,source.proof?.contract?.input_source_hashes)
+     ||!reservation||reservation.job_id!==receipt.job_id||reservation.filename!==row.output_filename
+     ||reservation.drive_id!==proof.drive_file_id||reservation.sha256!==proof.sha256||reservation.size_bytes!==proof.size_bytes
+     ||bag.Studio_Selected_Photo_Render_Claim||bag.Studio_Selected_Photo_R5_Artifact_Reservation)return false;
+ }
  const m=receipt.mix;const near=(a,b)=>typeof a==="number"&&Math.abs(a-b)<0.0001;
  const musicRequired=proof.contract.required_audio?.music===true,voiceRequired=proof.contract.required_audio?.voiceover===true;
  if(typeof proof.contract.required_audio?.music!=="boolean"||typeof proof.contract.required_audio?.voiceover!=="boolean"||

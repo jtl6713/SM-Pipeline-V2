@@ -1523,7 +1523,7 @@ export default {
           // Previous release: 0.10.1224-fb-story-rts-cdn-arm-975a
           // Previous release: 0.10.1225-tt-handoff-manual-975a
           // Previous release: 0.10.1226-concurrent-dispatch-4403
-          version: "0.10.1227-adaptive-three-4403",
+          version: "0.10.1229-story-remix-4324",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,

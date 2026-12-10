@@ -215,6 +215,23 @@ def _current_or_stale(
     current = client.get_record(PLATFORM_OUTPUTS_TABLE, output_record_id)
     from studio_produce.selected_photo_render import current_render_identity, render_receipt, source_receipt
     from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
+    # A selected-photo Story remix has an independently accepted scoped
+    # claim, but its source lineage must still match the original package.
+    from render.scoped_mix_4324 import marker as scoped_marker, attached_binding
+    scoped = scoped_marker(current) or {}
+    if expected_selected_identity is None and scoped.get("source_identity") is not None:
+        try:
+            if (scoped.get("state") not in ("attached", "completed")
+                    or scoped.get("job_id") != expected_job_id
+                    or current_render_identity(client, current) != scoped["source_identity"]
+                    or render_receipt(current) != scoped["source_identity"]):
+                return current, "Scoped Story source or job changed"
+            if scoped["state"] == "attached":
+                attached_binding(client, current, expected_job_id, expected_status_url)
+        except Exception:
+            return current, "Scoped Story source or job authority unverified"
+        return current, _stale_completion_error(current, expected_job_id=expected_job_id,
+                                                 expected_status_url=expected_status_url)
     # Even absent output receipts cannot downgrade a canonical selected-photo job.
     lineage = current.get("_selected_photo_lineage") or {}
     if (expected_selected_identity is not None or source_receipt(current) is not None
@@ -354,6 +371,14 @@ def _process_one_output(
     from studio_produce.selected_photo_render import source_receipt, render_receipt
     from render.fields import field
     expected_selected_identity = source_receipt(output) or render_receipt(output)
+    from render.scoped_mix_4324 import marker as initial_scoped_marker
+    scoped_source = initial_scoped_marker(output) or {}
+    if scoped_source.get("source_identity") is not None and scoped_source.get("state") == "attached":
+        if expected_selected_identity != scoped_source["source_identity"]:
+            return {"processed": False, "reason": "scoped_story_source_fenced", "output_record_id": output["id"]}
+        # The old selected-photo claim is historical; use only scoped keyed
+        # harvest, with source identity checked on every canonical read.
+        expected_selected_identity = None
     current, stale_error = _current_or_stale(
         client,
         output["id"],
@@ -722,6 +747,19 @@ def _process_one_output(
                                                      reserved_id=reservation["drive_id"])
             if drive_file.get("id") != reservation["drive_id"]:
                 return {"processed": False, "reason": "selected_photo_drive_receipt_unverified", **preview}
+        elif scoped and scoped_marker.get("source_identity") is not None:
+            from render.scoped_mix_4324 import reserve_story_artifact
+            try:
+                reservation = reserve_story_artifact(
+                    client, output, job_id=job_id, status_url=expected_status_url,
+                    folder_id=folder_id, filename=filename, content=mp4_bytes,
+                    allocate_id=drive.generate_file_id)
+                drive_file = drive.ensure_reserved_video(folder_id, filename, mp4_bytes,
+                                                         reserved_id=reservation["drive_id"])
+                if drive_file.get("id") != reservation["drive_id"]:
+                    raise RuntimeError("Scoped Story Drive ID changed")
+            except Exception:
+                return {"processed": False, "reason": "scoped_story_artifact_unverified", **preview}
         else:
             drive_file = drive.upload_file(folder_id, filename, mp4_bytes, "video/mp4")
         file_id = str(drive_file.get("id") or "")
