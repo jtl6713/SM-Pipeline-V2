@@ -37,7 +37,8 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsS --max-time 15 https://pipeline.chicagoshining.com/health -o /tmp/runner-health.json
-          jq -e '.ok==true and .recovery_read_only==false and .recovery_producer_only_enabled==false and .workload_governor_enabled==true' /tmp/runner-health.json >/dev/null
+          jq -e '.ok==true and .recovery_read_only==false and .recovery_producer_only_enabled==false and .workload_governor_enabled==true' /tmp/runner-health.json >/dev/null || { echo 'exact4403_deferred_runner_governance'; exit 1; }
+          echo 'exact4403_runner_governance_pass'
           BASE=https://ops.chicagoshining.com
           selected=''
           for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
@@ -45,12 +46,14 @@ jobs:
             code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
             if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
           done
-          test -n "$selected"
+          [[ -n "$selected" ]] || { echo "exact4403_ops_auth_unavailable"; exit 1; }
+          echo "exact4403_ops_auth_pass"
           curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$BASE/api/status" -o /tmp/ops-status.json
-          jq -e '.ok==true and has("activeJobId") and .activeJobId==null' /tmp/ops-status.json >/dev/null
+          jq -e '.ok==true and has("activeJobId") and .activeJobId==null' /tmp/ops-status.json >/dev/null || { echo 'exact4403_deferred_ops_busy'; exit 1; }
+          echo 'exact4403_ops_idle_pass'
           jq -Rs '{command:.,confirm:true}' .github/scripts/issue4403-exact-artifact-observation.ps1 >/tmp/exact4403.json
           code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/exact4403.json || true)
-          [[ "$code" == 202 || "$code" == 200 ]]
+          [[ "$code" == 202 || "$code" == 200 ]] || { echo "exact4403_launch_http=$code"; exit 1; }
           job=$(jq -er '.job.id // .jobId' /tmp/start.json)
           echo "exact4403_ops_job_id=$job"
           for attempt in $(seq 1 30); do
