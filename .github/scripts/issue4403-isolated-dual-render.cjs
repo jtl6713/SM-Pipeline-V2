@@ -29,7 +29,7 @@ async function main(){
     STUDIO_R5_CALLBACK_URL:'http://127.0.0.1:'+callbackPort+'/fixture',
     STUDIO_R5_CALLBACK_SECRET:callbackToken,REMOTION_ADMISSION_TOKEN:token,
     REMOTION_CLEANUP_TOKEN:randomBytes(32).toString('hex'),
-    REMOTION_MAX_CONCURRENT:'2',REMOTION_RESOURCE_CAPACITY_TRIAL:'1'
+    REMOTION_MAX_CONCURRENT:'3',REMOTION_RESOURCE_CAPACITY_TRIAL:'1'
   }});
   const request=async(route,body,claim)=>{
     const r=await fetch(origin+route,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,...(body===undefined?{}:{'Content-Type':'application/json'}),...(claim?{'X-Studio-Render-Claim':claim}:{})},...(body===undefined?{}:{body:JSON.stringify(body)}),redirect:'error',signal:AbortSignal.timeout(10000)});
@@ -66,8 +66,8 @@ async function main(){
       const h=(await request('/health')).data,c=await cap();
       if(c.sample){sampleCount++;minRam=Math.min(minRam,c.sample.freeMemory);if(typeof c.sample.cpuBusy==='number')peakCpu=Math.max(peakCpu,c.sample.cpuBusy)}
       const active=h.remotionJobs.filter(j=>jobs.some(x=>x.id===j.jobId)&&j.status==='rendering'&&j.holdsRemotionSlot).length;
-      peakActive=Math.max(peakActive,active);assert.ok(h.remotionActiveRenders<=2);
-      if(active===2&&h.remotionActiveRenders===2)overlap=true;
+      peakActive=Math.max(peakActive,active);assert.ok(h.remotionActiveRenders<=3);
+      if(n>1&&active===n&&h.remotionActiveRenders===n)overlap=true;
       for(const j of jobs){if(finished.has(j.id))continue;const s=await request('/status/'+j.id);assert.equal(s.status,200);assert.equal(s.data.filename,j.name);if(['completed','failed'].includes(s.data.status))finished.set(j.id,s.data.status)}
       return finished.size===jobs.length&&c.execution.reserved===0;
     },240000);
@@ -89,15 +89,27 @@ async function main(){
     }
     assert.equal(admissionErrors.length,0,'one or more claims deferred; no overlap acceptance');
     assert.equal(jobs.length,n);assert.equal(peakActive,n,'actual simultaneous slot holders not observed');
-    if(n===2)assert.equal(overlap,true);
+    if(n>1)assert.equal(overlap,true);
     return elapsed;
   };
   try{
     const h=await until(async()=>{try{return (await request('/health')).data}catch{return null}},30000);
-    assert.equal(h.remotionMaxConcurrent,2);assert.equal(h.remotionExecutionCapacity.enabled,true);
-    const single=await batch(1),dual=await batch(2);
-    assert.equal(receipts.length,3);
-    console.log('4403_ISOLATED_PASS='+JSON.stringify({singleSeconds:single,dualSeconds:dual,throughputRatio:2*single/dual,realSimultaneousJobs:2,production:false,audioTested:false}));
+    assert.equal(h.remotionMaxConcurrent,3);assert.equal(h.remotionExecutionCapacity.enabled,true);
+    // Warm up identical composition before timing; interleave batch sizes to reduce order bias.
+    const warmup=await batch(1);
+    const observed={1:[],2:[],3:[]};
+    const initial=await ready(1);
+    console.log('4403_HOST='+JSON.stringify({logicalCpu:initial.sample.logicalCpu,freeMemory:initial.sample.freeMemory,freeDisk:initial.sample.freeDisk,configured:initial.execution.configured}));
+    if(initial.sample.logicalCpu<6){
+      for(const n of [1,2,2,1])observed[n].push(await batch(n));
+      assert.equal(receipts.length,7);
+      console.log('4403_ADAPTIVE_PARTIAL='+JSON.stringify({warmup,observed,configuredMax:3,physicalMaxVerified:2,reason:'host_cpu_budget_below_six',production:false,audioTested:false}));
+      throw Error('triple benchmark deferred by unchanged physical CPU floor');
+    }
+    for(const n of [1,2,3,3,2,1])observed[n].push(await batch(n));
+    assert.equal(receipts.length,13);
+    const avg=n=>observed[n].reduce((a,b)=>a+b,0)/observed[n].length;
+    console.log('4403_ISOLATED_TRIPLE_PASS='+JSON.stringify({warmup,observed,meanSeconds:{1:avg(1),2:avg(2),3:avg(3)},throughputRatio:{2:2*avg(1)/avg(2),3:3*avg(1)/avg(3)},realSimultaneousJobs:3,production:false,audioTested:false}));
   }finally{
     child.kill('SIGTERM');await new Promise(ok=>callback.close(ok));
   }
