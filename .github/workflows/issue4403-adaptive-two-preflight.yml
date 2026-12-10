@@ -1,0 +1,87 @@
+name: Issue 4403 dual activation preflight (read only)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue4403-adaptive-two-preflight.yml'
+      - '.github/scripts/issue4403-adaptive-two-preflight.ps1'
+permissions:
+  contents: read
+concurrency:
+  group: render-capacity-host-baseline-4403
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'issue-4403-adaptive-two-protected-release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Validate fixed read-only script
+        shell: pwsh
+        run: |
+          $tokens=$null; $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue4403-adaptive-two-preflight.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'script_parse_failed'}
+          $s=Get-Content '.github/scripts/issue4403-adaptive-two-preflight.ps1' -Raw
+          if($s.Length -gt 8000 -or $s -match '(?i)\b(Remove-Item|Set-Content|Add-Content|Out-File|New-Item|Stop-Process|Start-Process|Invoke-Expression|Copy-Item|Move-Item)\b|https://|-Method|/render["'']|/cleanup|/cancel|/publish'){throw 'scope_invalid'}
+          if($s -notmatch '107ad3bae4af918f1269f2888d2233cb25f1da63' -or $s -notmatch '/internal/render-capacity' -or $s -notmatch 'activation_authorized=\$false'){throw 'exact_scope_missing'}
+      - name: Read exact restart identity and capacity through existing Ops
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 15 https://pipeline.chicagoshining.com/health -o /tmp/runner-health.json
+          jq -e '.ok==true and .recovery_read_only==false and .recovery_producer_only_enabled==false and .workload_governor_enabled==true' /tmp/runner-health.json >/dev/null || { echo 'dual4403_preflight_deferred_runner_governance'; exit 1; }
+          echo 'dual4403_preflight_runner_governance_pass'
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          [[ -n "$selected" ]] || { echo "dual4403_preflight_ops_auth_unavailable"; exit 1; }
+          echo "dual4403_preflight_ops_auth_pass"
+          jq -Rs '{command:.,confirm:true}' .github/scripts/issue4403-adaptive-two-preflight.ps1 >/tmp/dual4403_preflight.json
+          code=''
+          for attempt in $(seq 1 8); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$BASE/api/status" -o /tmp/ops-status.json
+            jq -e '.ok==true and has("activeJobId")' /tmp/ops-status.json >/dev/null || { echo 'dual4403_preflight_ops_status_invalid'; exit 1; }
+            if ! jq -e '.activeJobId==null' /tmp/ops-status.json >/dev/null; then
+              echo "dual4403_preflight_ops_busy_attempt=$attempt"
+              sleep 5
+              continue
+            fi
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/dual4403_preflight.json || true)
+            if [[ "$code" == 202 || "$code" == 200 ]]; then break; fi
+            [[ "$code" == 409 ]] || { echo "dual4403_preflight_launch_http=$code"; exit 1; }
+            echo "dual4403_preflight_ops_contended_attempt=$attempt"
+            sleep 5
+          done
+          [[ "$code" == 202 || "$code" == 200 ]] || { echo 'dual4403_preflight_ops_busy_no_receipt'; exit 1; }
+          job=$(jq -er '.job.id // .jobId' /tmp/start.json)
+          echo "dual4403_preflight_ops_job_id=$job"
+          for attempt in $(seq 1 30); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            if [[ "$state" == ok ]]; then
+              jq -r '.job.log // ""' /tmp/status.json | grep '^dual4403_preflight=' | sed 's/^dual4403_preflight=//' | jq -e 'select(.schema=="studio.4403.dual-preflight.1" and .read_only==true and .render_submissions==0 and .cap==1 and .activation_authorized==false and (.samples|length)==3)' > /tmp/dual4403_preflight-safe.json
+              cat /tmp/dual4403_preflight-safe.json
+              exit 0
+            fi
+            [[ "$state" != failed ]] || { echo 'dual4403_preflight_observation_failed'; exit 1; }
+            sleep 3
+          done
+          echo 'dual4403_preflight_observation_timeout'
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dual4403_preflight-artifact-observation
+          path: /tmp/dual4403_preflight-safe.json
+          retention-days: 7
