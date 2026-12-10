@@ -27,7 +27,7 @@ function Read-PlainFile([string]$Path,[long]$MaxBytes){
 }
 function Assert-Request($r){
     $now=[DateTimeOffset]::UtcNow
-    if($r.schema -ne 1 -or $r.commit -cne $Commit -or $r.pid -isnot [int] -or $r.pid -le 0 -or
+    if($r.schema -ne 1 -or $r.commit -cne $Commit -or ($r.pid -isnot [int] -and $r.pid -isnot [long]) -or $r.pid -le 0 -or $r.pid -gt [int]::MaxValue -or
        $r.archive_sha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'request identity unverified'}
     $issued=[DateTimeOffset]::Parse([string]$r.issued_utc)
     $expires=[DateTimeOffset]::Parse([string]$r.expires_utc)
@@ -107,6 +107,15 @@ try{
     $null=$process.Handle
     if($process.HasExited -or [Math]::Abs(($process.StartTime.ToUniversalTime()-$p.CreationDate.ToUniversalTime()).TotalSeconds) -gt 1){throw 'process identity changed'}
     if((Read-PlainFile $request 4096) -cne $raw){throw 'request changed'}
+    $lastIds=@(Get-NetTCPConnection -State Listen -ErrorAction Stop|Where-Object {$_.LocalPort -eq 3333}|Select-Object -ExpandProperty OwningProcess -Unique)
+    if($lastIds.Count -ne 1 -or $lastIds[0] -ne $p.ProcessId){throw 'listener changed immediately before stop'}
+    $lastHealth=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 5
+    if($lastHealth.ok -ne $true -or $lastHealth.version -cne $legacy -or $lastHealth.admissionFence.admissionClosed -ne $true -or
+       $lastHealth.admissionFence.admittedOperationsDrained -ne $true -or $lastHealth.admissionFence.remainingMs -lt 30000){throw 'final renderer fence unverified'}
+    foreach($n in @($lastHealth.remotionActiveRenders,$lastHealth.remotionInFlightJobs,$lastHealth.remotionPreparingJobs,$lastHealth.remotionQueuedRenders,$lastHealth.admissionFence.activeAcceptedOperations)){
+        if(($n -isnot [int] -and $n -isnot [long]) -or $n -ne 0){throw 'renderer no longer drained'}
+    }
+    if((Read-PlainFile $request 4096) -cne $raw){throw 'request changed immediately before stop'}
     Assert-Request $r
     $process.Kill()
     if(-not $process.WaitForExit(10000)){throw 'exact renderer exit unverified'}
