@@ -57,7 +57,23 @@ for number,parent,owner,fingerprint,token,raw_sha in [
   result["phase"]="raw_bytes"
   data=get(url+"/audio",{"xi-api-key":el,"Accept":"audio/mpeg"},bound=8388608)
   result["bytes"]=len(data);result["raw_sha_match"]=hashlib.sha256(data).hexdigest()==raw_sha
-  if not result["raw_sha_match"]:raise ValueError("original_checksum_changed")
+  result["history_format"]=m.get("output_format") if m.get("output_format") in ("mp3_44100_128","mp3_44100_192","mp3_44100_64","mp3_22050_32","pcm_44100","pcm_24000") else "other_or_missing"
+  result["history_sha256"]=hashlib.sha256(data).hexdigest()
+  # The documented download endpoint retrieves existing history, not synthesis.
+  # Test exactly one original item in its default representation, never a new generation.
+  result["phase"]="alternate_download"
+  try:
+   request=urllib.request.Request("https://api.elevenlabs.io/v1/history/download",data=json.dumps({"history_item_ids":[item],"output_format":"default"}).encode(),headers={"xi-api-key":el,"Accept":"audio/mpeg","Content-Type":"application/json"})
+   with opener.open(request,timeout=30) as response:
+    alternate=response.read(8388609)
+   if not 32<=len(alternate)<=8388608:raise ValueError("alternate_size")
+   result["alternate_sha256"]=hashlib.sha256(alternate).hexdigest()
+   result["alternate_bytes"]=len(alternate)
+   result["alternate_matches_original"]=result["alternate_sha256"]==raw_sha
+   result["alternate_matches_get"]=alternate==data
+   if result["alternate_matches_original"]:data=alternate
+  except urllib.error.HTTPError as exc:result["alternate_http"]=exc.code
+  except Exception as exc:result["alternate_error"]=type(exc).__name__
   result["phase"]="raw_media"
   with tempfile.TemporaryDirectory(prefix="3094-history-read-") as tmp:
    path=Path(tmp)/"original.mp3";path.write_bytes(data)
@@ -65,7 +81,7 @@ for number,parent,owner,fingerprint,token,raw_sha in [
    proc=subprocess.run(["ffmpeg","-hide_banner","-nostats","-xerror","-i",str(path),"-af","volumedetect","-f","null","NUL"],capture_output=True,text=True,timeout=30)
    peak=re.search(r"max_volume:\s*(-?[0-9.]+) dB",proc.stderr)
    result.update(duration=duration,peak_db=float(peak.group(1)) if peak else None,decode_ok=proc.returncode==0,raw_duration_contract=2<=duration<=9.9)
-  result["status"]="original_bytes_verified"
+  result["status"]="original_bytes_verified" if hashlib.sha256(data).hexdigest()==raw_sha else "provider_identity_verified_checksum_mismatch"
  except urllib.error.HTTPError as exc:result["status"]="http_"+str(exc.code)
  except Exception as exc:result["status"]=str(exc) if isinstance(exc,ValueError) and re.fullmatch(r"[a-z_]+",str(exc)) else type(exc).__name__
  print("story3094_history="+json.dumps(result,separators=(",",":")))

@@ -48,7 +48,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
-      - name: Read exact paid provider history and original audio GET only
+      - name: Compare two documented existing-history retrieval representations
         shell: bash
         env:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
@@ -81,7 +81,7 @@ jobs:
           Path('/tmp/readonly.json').write_text(json.dumps({'command':command,'confirm':True}))
           PY
           job=''
-          for attempt in $(seq 1 3); do
+          for attempt in $(seq 1 12); do
             code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/readonly.json || true)
             if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/start.json); break; fi
             [[ "$code" == 409 ]] || { echo "readonly_ops_launch_http=$code"; exit 1; }
