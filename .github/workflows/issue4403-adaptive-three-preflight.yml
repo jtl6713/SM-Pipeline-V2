@@ -1,0 +1,69 @@
+name: Issue 4403 read-only Windows triple-render readiness
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue4403-adaptive-three-preflight.yml'
+      - '.github/scripts/issue4403-adaptive-three-preflight.ps1'
+permissions:
+  contents: read
+concurrency:
+  group: issue4403-triple-readonly-preflight
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'issue-4403-isolated-two-render-benchmark'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Validate read-only script
+        shell: pwsh
+        run: |
+          $t=$null;$e=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue4403-adaptive-three-preflight.ps1'),[ref]$t,[ref]$e)
+          if($e.Count){throw 'invalid script'}
+          $s=Get-Content '.github/scripts/issue4403-adaptive-three-preflight.ps1' -Raw
+          if($s.Length -gt 8000 -or $s -match '(?i)-Method\s+Post|Stop-Process|Set-Content|Remove-Item|/render["'']'){throw 'not read-only'}
+      - name: Read live host headroom without changing services
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          base=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$base/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/status" | jq -e '.ok==true and has("activeJobId") and .activeJobId==null' >/dev/null
+          jq -Rs '{command:.,confirm:true}' .github/scripts/issue4403-adaptive-three-preflight.ps1 >/tmp/request.json
+          code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$base/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
+          test "$code" = 202
+          job=$(jq -er '.job.id' /tmp/start.json)
+          for attempt in $(seq 1 35); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/job.json
+            state=$(jq -r '.job.status' /tmp/job.json)
+            if [[ "$state" == ok || "$state" == failed ]]; then break; fi
+            sleep 3
+          done
+          python3 - <<'PY'
+          import json
+          j=json.load(open('/tmp/job.json'))['job']
+          lines=j.get('log','').splitlines()
+          for line in lines:
+              if line.startswith('triple4403_preflight_error='):
+                  print(line)
+              if line.startswith('triple4403_preflight='):
+                  d=json.loads(line.split('=',1)[1])
+                  assert d['read_only'] is True and d['render_submissions']==0 and d['activation_authorized'] is False
+                  print('triple4403_preflight='+json.dumps(d,separators=(',',':')))
+          assert j['status']=='ok' and sum(x.startswith('triple4403_preflight=') for x in lines)==1
+          PY
