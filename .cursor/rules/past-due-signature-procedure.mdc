@@ -50,6 +50,9 @@ When Joseph (or Home) alerts that tips are in **Approved · Past Due**, do **not
 | `ig_carousel_duplicate_purge_reseed` | 1k+ live slides on due carousel | Soft-delete + `sb-native:2294` reseed then AP0C→AP5C (10932/11067) |
 | `fb_photo_render_clip_list_object` | FB Photo Ready for Assets; typed `render_clip_list` is `{clips:[…]}` | Unwrap to array for FB0 native preflight (10066) |
 | `tiktok_video_drive_pub_cdn_preview` | TT Video past due; Drive `Publish_Asset_URL` + CDN `Studio_Preview_URL` | Arm CDN as publish asset + Ready for Assets → ttd0–ttd3 (11489/10977) |
+| `fb_story_ready_to_schedule_cdn` | FB Story Ready to Schedule with CDN publish/preview, no media id | `pastDueFbStoryReadyToScheduleCdnArm` → RTP + auto_publish + Ready for Assets (10386) |
+| `fb_photo_location_mismatch` | FB Photo FB0 `source_location_mismatch` | Rebook +24h; creative retarget — do not Graph-publish (10929) |
+| `ig_carousel_ap0c_no_c9_lettered` | AP0C `no C9 final slides` but lettered CDN clips in selected_assets | Reseed `sb-native:2294` then AP0C→AP5C (10934) |
 
 ## Pre-schedule proactive (predue)
 
