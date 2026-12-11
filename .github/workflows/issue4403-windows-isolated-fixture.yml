@@ -1,0 +1,116 @@
+name: Issue 4403 guarded isolated Windows physical benchmark
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue4403-windows-isolated-fixture.yml']
+permissions:
+  contents: read
+concurrency:
+  group: production-pipeline-runner
+  cancel-in-progress: false
+jobs:
+  fixture:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'issue-4403-isolated-two-render-benchmark'
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - id: pin
+        name: Verify exact reviewed fixture source and one-shot workflow change
+        shell: bash
+        run: |
+          set -euo pipefail
+          script=.github/scripts/issue4403-windows-isolated-fixture.ps1
+          harness=.github/scripts/issue4403-isolated-dual-render.cjs
+          test "$(git rev-parse HEAD:$script)" = d626373a33b3e182a99b573d7c8d5d0fdbff3221
+          test "$(git rev-parse HEAD:$harness)" = 91f7ad049b104d672cac7a38c093199976031779
+          node --check "$harness"
+          if git diff --name-only HEAD^ HEAD | grep -Fxq '.github/workflows/issue4403-windows-isolated-fixture.yml'; then
+            echo 'execute=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'execute=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Parse exact Windows script
+        shell: pwsh
+        run: |
+          $t=$null;$e=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue4403-windows-isolated-fixture.ps1'),[ref]$t,[ref]$e)
+          if($e.Count){$e|ForEach-Object {Write-Host $_.Message};throw 'parse_invalid'}
+      - name: Run one bounded Windows scratch fixture using existing protected Ops
+        if: steps.pin.outputs.execute == 'true'
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$base/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          # Both Ops admission and the existing production gates arbitrate conflicts.
+          for i in $(seq 1 12); do
+            curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$base/api/status" >/tmp/ops-status.json
+            if jq -e '.ok==true and has("activeJobId") and .activeJobId==null' /tmp/ops-status.json >/dev/null; then break; fi
+            sleep 5
+          done
+          jq -e '.ok==true and has("activeJobId") and .activeJobId==null' /tmp/ops-status.json >/dev/null
+          python3 - <<'PY'
+          import json,hashlib,subprocess
+          from pathlib import Path
+          sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+          paths=['.github/scripts/issue4403-windows-isolated-fixture.ps1','.github/scripts/issue4403-isolated-dual-render.cjs']
+          hashes=[hashlib.sha256(Path(p).read_bytes()).hexdigest().upper() for p in paths]
+          urls=['https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/'+sha+'/'+p for p in paths]
+          command=("$ErrorActionPreference='Stop';"
+            "$s=Join-Path $env:TEMP ('qa4403-'+[guid]::NewGuid().ToString('N')+'.ps1');"
+            "$h=Join-Path $env:TEMP ('qa4403-'+[guid]::NewGuid().ToString('N')+'.cjs');"
+            "try{"
+            f"Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 -Uri '{urls[0]}' -OutFile $s;"
+            f"Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 -Uri '{urls[1]}' -OutFile $h;"
+            f"if((Get-FileHash $s).Hash -cne '{hashes[0]}' -or (Get-FileHash $h).Hash -cne '{hashes[1]}'){{throw 'source_hash_mismatch'}};"
+            f"$once=Join-Path $env:TEMP 'qa4403-once-{hashes[0][:20]}.json';"
+            "$fd=[IO.File]::Open($once,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None);"
+            "try{$bytes=[Text.Encoding]::UTF8.GetBytes([DateTime]::UtcNow.ToString('o'));$fd.Write($bytes,0,$bytes.Length);$fd.Flush()}finally{$fd.Dispose()};"
+            f"$env:QA4403_PINNED_HARNESS=$h;$env:QA4403_HARNESS_SHA256='{hashes[1]}';"
+            "& $s;if($LASTEXITCODE -ne 0){throw 'fixture_failed'}"
+            "}finally{Remove-Item -LiteralPath $s,$h -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/fixture-request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$base/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/fixture-request.json)
+          if [[ "$code" != 202 ]]; then echo "fixture_deferred_http=$code"; exit 1; fi
+          job=$(jq -er '.job.id' /tmp/start.json)
+          echo "WINDOWS4403_OPS_JOB=$job"
+          for i in $(seq 1 110); do
+            curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/job.json
+            state=$(jq -r '.job.status' /tmp/job.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python3 - <<'PY'
+          import json
+          job=json.load(open('/tmp/job.json'))['job']
+          lines=job.get('log','').splitlines()
+          prefixes=('4403_BATCH=','4403_MEDIA=','4403_HOST=','4403_CAPACITY_BLOCKED=','4403_ISOLATED_TRIPLE_PASS=','4403_ADAPTIVE_PARTIAL=','WINDOWS4403_POSTFLIGHT=','WINDOWS4403_FIXTURE_FAILED=')
+          for line in lines:
+              if line.startswith(prefixes): print(line)
+          post=[json.loads(x.split('=',1)[1]) for x in lines if x.startswith('WINDOWS4403_POSTFLIGHT=')]
+          triple=[json.loads(x.split('=',1)[1]) for x in lines if x.startswith('4403_ISOLATED_TRIPLE_PASS=')]
+          assert job['status']=='ok' and len(post)==1 and len(triple)==1, 'no complete isolated triple receipt; do not resubmit'
+          p=post[0];t=triple[0]
+          assert p['fixture_success'] and p['normal_admission'] and p['renderer_release'] and p['runner_release']
+          assert p['production_writes']==p['production_render_submissions']==p['production_restarts']==0
+          assert t['windowsHost'] is True and t['production'] is False and t['realSimultaneousJobs']==3
+          batches=[json.loads(x.split('=',1)[1]) for x in lines if x.startswith('4403_BATCH=')]
+          assert any(b['requested']==3 and b['accepted']==3 and b['peakPhysical']==3 and len({x['pid'] for x in b['physicalEvidence']})==3 for b in batches)
+          print('WINDOWS4403_PHYSICAL_TRIPLE_VERIFIED')
+          PY
