@@ -148,18 +148,7 @@ try {
  $success=$true
 } catch {
  Write-Host ('WINDOWS4403_FIXTURE_FAILED='+$phase)
- if($_.Exception.Message -match '^inventory_mismatch:[A-Za-z0-9_./-]+
-} finally {
- # Only release leases acquired by this invocation, never another owner's.
- $renderRelease=$false;$runnerRelease=$false
- if($rendererAttempt){try{$g=ChangeGate 'http://127.0.0.1:3333/admin/admission-fence' $ah @{action='end';owner=$owner};$renderRelease=($g.ok -eq $true)}catch{}}
- if($runnerAttempt){try{$g=ChangeGate 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' $rh @{action='end';token=$owner};$runnerRelease=($g.ok -eq $true)}catch{}}
- $released=$false;$h=$null
- try{$h=GetRender;$w=GetWork;$released=($h.ok -eq $true -and $w.ok -eq $true -and !$h.admissionFence.admissionClosed -and !$w.smv1_maintenance_active)}catch{}
- Write-Output ('WINDOWS4403_POSTFLIGHT='+(@{fixture_success=$success;renderer_lease_acquired=$rendererLease;runner_lease_acquired=$runnerLease;renderer_release=$renderRelease;runner_release=$runnerRelease;normal_admission=$released;cap=$h.remotionMaxConcurrent;production_writes=0;production_render_submissions=0;production_restarts=0;scratch_retained=([bool]$scratch)}|ConvertTo-Json -Compress))
- if(!$success -or !$released -or !$renderRelease -or !$runnerRelease){exit 1}
-}
-){Write-Host ('WINDOWS4403_INVENTORY_MISMATCH='+$_.Exception.Message)}
+ if($_.Exception.Message -match '^inventory_mismatch:[A-Za-z0-9_./-]+$'){Write-Host ('WINDOWS4403_INVENTORY_MISMATCH='+$_.Exception.Message)}
 } finally {
  # Only release leases acquired by this invocation, never another owner's.
  $renderRelease=$false;$runnerRelease=$false
