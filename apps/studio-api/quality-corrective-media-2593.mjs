@@ -15,8 +15,8 @@ const same=(a,b)=>JSON.stringify(stable(a))===JSON.stringify(stable(b));
 const stable=v=>Array.isArray(v)?v.map(stable):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;
 const digest=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),x=>x.toString(16).padStart(2,"0")).join("");
 export function correctiveAgentPath(method,path){
- const m=/^corrective-media\/(rec[A-Za-z0-9]{14})\/(identity|preview|observation)$/.exec(path);
- return !!m&&((method==="GET"&&m[2]!=="observation")||(method==="POST"&&m[2]==="observation"));
+ const m=/^corrective-media\/(rec[A-Za-z0-9]{14})\/(identity|preview|observation|creative-observation)$/.exec(path);
+ return !!m&&((method==="GET"&&["identity","preview"].includes(m[2]))||(method==="POST"&&["observation","creative-observation"].includes(m[2])));
 }
 export async function correctiveMediaIdentity(env,id,read=supabaseRest){
  if(!REC.test(id))fail(400,"Exact output ID required");
@@ -54,13 +54,14 @@ export async function correctiveMediaIdentity(env,id,read=supabaseRest){
    revision_id:revision?.revision_id||null,job_id:job,drive_file_id:drive,preview_key:key,
    sha256:proof?.sha256||null,size_bytes:proof?.size_bytes||null,baseline:!revision,
    required_audio:revision?.mix.corrective.plan.required_audio||null,
+   technical_qa:revision?.corrective_technical_qa||null,creative_qa:revision?.corrective_creative_qa||null,
    publishing_authorized:false};
  return {row,revision,identity};
 }
 export async function serveCorrectiveAgentMedia({request,url,env,authorization,respond,read=supabaseRest,readBytes=readQualityFactoryPreview}){
  if(authorization?.qaAgent!==true||authorization?.user?.record_id!=="service:studio-quality-agent")fail(403,"Signed Quality Agent required");
  if(url.search||url.hash)fail(400,"Exact QA route required");
- const [_,id,kind]=/^corrective-media\/(rec[A-Za-z0-9]{14})\/(identity|preview|observation)$/.exec(url.pathname.slice("/api/internal/qa-agent/".length))||[];
+ const [_,id,kind]=/^corrective-media\/(rec[A-Za-z0-9]{14})\/(identity|preview|observation|creative-observation)$/.exec(url.pathname.slice("/api/internal/qa-agent/".length))||[];
  if(!id||!correctiveAgentPath(request.method,"corrective-media/"+id+"/"+kind))fail(403,"QA operation denied");
  const before=await correctiveMediaIdentity(env,id,read);
  if(kind==="identity")return respond(request,env,{ok:true,identity:before.identity});
@@ -82,6 +83,24 @@ export async function serveCorrectiveAgentMedia({request,url,env,authorization,r
  if(!/^application\/json(?:;|$)/i.test(request.headers.get("Content-Type")||""))fail(415,"JSON required");
  const raw=await request.text();if(raw.length>4000)fail(413,"Observation exceeds budget");
  let x;try{x=JSON.parse(raw);}catch{fail(400,"Invalid observation JSON");}
+ if(kind==="creative-observation"){
+   const t=identity.technical_qa;
+   const keys="assessment_method,audio_notes,audio_verified,evidence_reference,job_id,revision_id,sha256,source_order_verified,technical_run_id,visual_notes,visual_verified,watermark_verified";
+   if(!x||Object.keys(x).sort().join(",")!==keys||!t||
+      x.revision_id!==identity.revision_id||x.job_id!==identity.job_id||x.sha256!==hash||x.sha256!==t.sha256||
+      x.technical_run_id!==t.github_run_id||authorization.githubRunId===t.github_run_id||
+      x.assessment_method!=="reviewed_actual_audio_visual_inspection"||
+      !["audio_verified","visual_verified","source_order_verified","watermark_verified"].every(k=>x[k]===true)||
+      !["audio_notes","visual_notes"].every(k=>typeof x[k]==="string"&&x[k].trim().length>=20&&x[k].length<=1500)||
+      x.evidence_reference!=="https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/"+t.github_run_id)
+     fail(409,"Independent reviewed creative observation is missing or stale");
+   const evidence={schema:"studio.corrective-creative-observation.1",...x,actor:authorization.user.record_id,
+     github_run_id:authorization.githubRunId,github_sha:authorization.githubSha,publishing_authorized:false};
+   const result=await read(env,"rpc/studio_2593_record_creative_qa",{method:"POST",headers:{Prefer:"return=representation"},
+      body:{p_expected:after.row,p_revision:identity.revision_id,p_evidence:evidence}});
+   if(result?.accepted!==true||result.revision_id!==identity.revision_id)fail(409,"Creative observation commit unverified");
+   return respond(request,env,{ok:true,receipt:result.receipt,human_review_required:true,publishing_authorized:false});
+ }
  if(!x||Object.keys(x).sort().join(",")!=="audio_streams,decode_ok,duration_seconds,height,integrated_lufs,job_id,revision_id,sha256,size_bytes,true_peak_db,width"||
     x.revision_id!==identity.revision_id||x.job_id!==identity.job_id||x.sha256!==hash||x.size_bytes!==size||
     x.decode_ok!==true||x.audio_streams!==1||x.width!==1080||x.height!==1920||
