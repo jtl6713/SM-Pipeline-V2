@@ -1676,8 +1676,14 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         field_str(row, "Render_Status").lower() == "rendering" and field_str(row, "Remotion_Job_ID")
         for row in ctx["outputs"]
     )
-    from studio_produce.selected_photo_render import assert_source_receipt
-    from render.concurrent_claim import producer_claim_route, rearm_verified_failure
+    from studio_produce.selected_photo_render import assert_source_receipt, request_render_identity
+    from render.concurrent_claim import producer_claim_route, rearm_verified_failure, trial_enabled
+    # Versioned selected-photo launches already use their own durable keyed
+    # R4 reservation, and the renderer is authoritative for adaptive capacity.
+    # Preserve the old one-at-a-time producer guard for legacy/test/held recovery.
+    adaptive_selected = bool(not test_run_id and not exact_targets and trial_enabled()
+                             and request_render_identity(ctx["request"]) is not None)
+    capacity_deferred = False
     for output in ordered_outputs:
         fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
         assert_source_receipt(ctx["request"], fresh)
@@ -1815,7 +1821,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                 if field_str(fresh, "Remotion_Job_ID") or field_str(fresh, "Remotion_Status_URL"):
                     remaining.append(fresh["id"])
                     continue
-                if busy_rendering or started_r4:
+                if capacity_deferred or ((busy_rendering or started_r4) and not adaptive_selected):
                     if render_status != "Waiting in Render Queue":
                         client.update_record(
                             PLATFORM_OUTPUTS_TABLE,
@@ -1827,7 +1833,8 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                     continue
                 # T1 accepts only Ready for Render, never Waiting in Render
                 # Queue. Admit the exact output before asking T1 to prepare it.
-                # The busy-render check above still serializes sibling work.
+                # Shared siblings were excluded above. In the versioned trial,
+                # R4 independently rechecks capacity and reserves an exact claim.
                 if render_status == "Waiting in Render Queue":
                     client.update_record(
                         PLATFORM_OUTPUTS_TABLE,
@@ -1878,6 +1885,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                     busy_rendering = True
                 elif r4.get("reason") == "waiting_for_remotion_slot":
                     busy_rendering = True
+                    capacity_deferred = True
                 elif r4.get("reason") in {
                     "waiting_for_voiceover", "waiting_for_story_voiceover",
                     "story_voiceover_blocked", "waiting_for_timing",
