@@ -143,8 +143,8 @@ jobs:
           print('WINDOWS4403_ORIGINAL_RECEIPT='+json.dumps(result))
           assert len(result['postflight'])==1 and result['postflight'][0]['normal_admission'] is True
           PY
-      - name: Inspect failed scratch staging read-only without acquiring production gates
-        if: ${{ false }} # prior staging identity proven; no competing shell
+      - name: Verify exact scratch source inventory and current Runner read-only
+        if: steps.pin.outputs.execute == 'true' # read-only inventory; active fixture remains disabled
         env:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
           OPS_TOKEN_B: ${{ secrets.OPS_TOKEN }}
@@ -161,27 +161,52 @@ jobs:
           test -n "$selected"
           cat > /tmp/stage.ps1 <<'PS'
           $ErrorActionPreference='Stop'
-          $after=[DateTimeOffset]::Parse('2026-12-11T19:43:58Z').UtcDateTime
-          $before=[DateTimeOffset]::Parse('2026-12-11T19:45:06Z').UtcDateTime
-          $dirs=@(Get-ChildItem -LiteralPath $env:TEMP -Directory -Force|Where-Object {$_.Name -cmatch '^issue4403-fixture-[a-f0-9]{32}$' -and $_.CreationTimeUtc -ge $after -and $_.CreationTimeUtc -le $before})
-          if($dirs.Count -ne 1){throw 'exact_scratch_identity_not_verified'}
-          $d=$dirs[0]
-          if(($d.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'scratch_reparse'}
-          $root=Join-Path $d.FullName 'services\remotion-renderer'
-          $dep=Join-Path $root 'node_modules'
-          $src=Join-Path $d.FullName 'source.zip'
-          $rt='D:\Content Creation\ChicagoShining Pipeline\Services\Remotion_Renderer'
-          $flags=@{}
-          foreach($rel in @('package-lock.json','render-server.js','src\Root.tsx','node_modules','.bin\remotion.cmd','node_modules\.bin\remotion.cmd','node_modules\@remotion\cli\package.json','node_modules\remotion\package.json','node_modules\express\package.json')){
-            $flags[$rel]=[bool](Test-Path -LiteralPath (Join-Path $root $rel))
+          $stamp=[DateTimeOffset]::Parse('2026-12-11T19:44:00.6846736Z').UtcDateTime
+          $dirs=@(Get-ChildItem -LiteralPath $env:TEMP -Directory -Force|Where-Object {$_.Name -cmatch '^issue4403-fixture-[a-f0-9]{32}$' -and $_.CreationTimeUtc -eq $stamp})
+          if($dirs.Count -ne 1 -or ($dirs[0].Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'scratch_identity'}
+          $base='D:\Content Creation\ChicagoShining Pipeline'
+          $repo=Join-Path $base 'Source Control\SM-Pipeline-V2'
+          $root=Join-Path $dirs[0].FullName 'services\remotion-renderer'
+          $rt=Join-Path $base 'Services\Remotion_Renderer'
+          $rr=Join-Path $base 'Services\pipeline-runner\service'
+          $source='43abd5b7240f56ecda4e7118ace04458aa9a2c36'
+          $entries=@(& git.exe -C $repo ls-tree -r --full-tree $source -- services/remotion-renderer)
+          if($LASTEXITCODE -ne 0 -or $entries.Count -ne 53){throw 'tree_inventory'}
+          $fail=@();$normalized=@();$rawPass=0
+          foreach($entry in $entries){
+            if($entry -cnotmatch '^100(644|755) blob ([0-9a-f]{40})\tservices/remotion-renderer/(.+)$'){throw 'tree_entry_format'}
+            $expected=$Matches[2];$rel=$Matches[3]
+            if($rel -match '(^[\\/]|[:\x00-\x1f]|(^|[\\/])\.\.?([\\/]|$))'){throw 'unsafe_path'}
+            $file=$root;$safe=$true
+            foreach($part in ($rel -split '/')){
+              $file=Join-Path $file $part
+              if(!(Test-Path -LiteralPath $file)){$fail+=@{path=$rel;reason='missing'};$safe=$false;break}
+              if((Get-Item -LiteralPath $file -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){$fail+=@{path=$rel;reason='reparse'};$safe=$false;break}
+            }
+            if(!$safe){continue}
+            if(!(Test-Path -LiteralPath $file -PathType Leaf)){$fail+=@{path=$rel;reason='not_file'};continue}
+            $bytes=[IO.File]::ReadAllBytes($file)
+            $header=[Text.Encoding]::ASCII.GetBytes("blob $($bytes.Length)"+[char]0)
+            $sha=[Security.Cryptography.SHA1]::Create()
+            try{$actual=([BitConverter]::ToString($sha.ComputeHash([byte[]]($header+$bytes)))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+            if($actual -ceq $expected){$rawPass++;continue}
+            $filtered=& git.exe -C $repo hash-object ('--path=services/remotion-renderer/'+$rel) $file 2>$null
+            if($LASTEXITCODE -eq 0 -and $filtered -ceq $expected){$normalized+=$rel}else{$fail+=@{path=$rel;reason='hash_mismatch';raw=$actual;expected=$expected}}
           }
-          $files=@(Get-ChildItem -LiteralPath $d.FullName -Force|ForEach-Object {$_.Name}|Where-Object {$_ -in @('source.zip','services','fixture.cjs','fixture.stdout','fixture.stderr','tmp')})
-          $destCount=if(Test-Path -LiteralPath $dep){@(Get-ChildItem -LiteralPath $dep -Directory -Force).Count}else{0}
-          $sourceCount=@(Get-ChildItem -LiteralPath (Join-Path $rt 'node_modules') -Directory -Force).Count
-          $currentCopies=@(Get-CimInstance Win32_Process -Filter "Name='robocopy.exe'"|Where-Object {$_.CommandLine -and $_.CommandLine.Contains($d.Name)}).Count
+          $m=Get-Content -LiteralPath (Join-Path $rr '.smv2-deployment.json') -Raw|ConvertFrom-Json
+          $r=Invoke-RestMethod 'http://127.0.0.1:3350/health' -TimeoutSec 10
           $h=Invoke-RestMethod 'http://127.0.0.1:3333/health' -TimeoutSec 10
-          $out=@{schema='studio.4403.scratch-stage-readback.1';read_only=$true;exact_scratch_count=1;created_utc=$d.CreationTimeUtc.ToString('o');flags=$flags;top_level=$files;dependency_directories=$destCount;runtime_dependency_directories=$sourceCount;copy_processes=$currentCopies;renderer_ok=$h.ok;renderer_cap=$h.remotionMaxConcurrent;renderer_fenced=$h.admissionFence.admissionClosed;render_submissions=0}
-          Write-Output ('WINDOWS4403_STAGE_READBACK='+($out|ConvertTo-Json -Depth 4 -Compress))
+          $rm=Get-Content -LiteralPath (Join-Path $rt '.smv2-deployment.json') -Raw|ConvertFrom-Json
+          $core=@('app.py','config.py','requirements.txt','studio_produce/processor.py','studio_produce/steps.py','studio_produce/workload_governor.py','r4/processor.py','r5/processor.py','render/scoped_mix_4324.py')
+          $coreFail=@()
+          foreach($p in $core){
+            $e=& git.exe -C $repo rev-parse ($m.deployed_commit+':services/pipeline-runner/'+$p) 2>$null
+            $a=& git.exe -C $repo hash-object ('--path=services/pipeline-runner/'+$p) (Join-Path $rr $p) 2>$null
+            if($LASTEXITCODE -ne 0 -or $e -cnotmatch '^[a-f0-9]{40}$' -or $e -cne $a){$coreFail+=$p}
+          }
+          $q=Get-Content -LiteralPath (Join-Path $rr 'qualification_runtime\source-manifest.json') -Raw|ConvertFrom-Json
+          $out=@{schema='studio.4403.scratch-inventory-readback.1';read_only=$true;source=$source;entries=$entries.Count;raw_pass=$rawPass;normalized=@($normalized);failures=@($fail);runner_commit=$m.deployed_commit;runner_core_fail=@($coreFail);runner_qualification_commit=$q.source_commit;runner_health=$r.ok;runner_supabase=($r.studio_write_source -ceq 'supabase' -and $r.supabase_pipeline_writes -eq $true);renderer_commit=$rm.deployed_commit;renderer_ok=$h.ok;renderer_cap=$h.remotionMaxConcurrent;renderer_fenced=$h.admissionFence.admissionClosed;render_submissions=0}
+          Write-Output ('WINDOWS4403_INVENTORY_READBACK='+($out|ConvertTo-Json -Depth 5 -Compress))
           PS
           jq -Rs '{command:.,confirm:true}' /tmp/stage.ps1 >/tmp/stage-request.json
           job=''
@@ -203,8 +228,8 @@ jobs:
           python3 - <<'PY'
           import json
           j=json.load(open('/tmp/stage-job.json'))['job']
-          lines=[x for x in j.get('log','').splitlines() if x.startswith('WINDOWS4403_STAGE_READBACK=')]
-          assert j['status']=='ok' and len(lines)==1,'scratch readback failed; do not guess'
+          lines=[x for x in j.get('log','').splitlines() if x.startswith('WINDOWS4403_INVENTORY_READBACK=')]
+          assert j['status']=='ok' and len(lines)==1,'exact inventory readback failed; do not guess'
           print(lines[0])
           PY
       - name: Resume exact partial dependency staging without maintenance
