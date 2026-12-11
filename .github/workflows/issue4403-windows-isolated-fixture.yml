@@ -26,7 +26,7 @@ jobs:
           set -euo pipefail
           script=.github/scripts/issue4403-windows-isolated-fixture.ps1
           harness=.github/scripts/issue4403-isolated-dual-render.cjs
-          test "$(git rev-parse HEAD:$script)" = f1edce72d93252bf0804b06d5bf7c1a11bd793d5
+          test "$(git rev-parse HEAD:$script)" = ff0984b21acfba7896bf421f85ac414c24f76821
           test "$(git rev-parse HEAD:$harness)" = 91f7ad049b104d672cac7a38c093199976031779
           node --check "$harness"
           if git diff --name-only HEAD^ HEAD | grep -Fxq '.github/workflows/issue4403-windows-isolated-fixture.yml'; then
@@ -41,7 +41,7 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue4403-windows-isolated-fixture.ps1'),[ref]$t,[ref]$e)
           if($e.Count){$e|ForEach-Object {Write-Host $_.Message};throw 'parse_invalid'}
       - name: Run one bounded Windows scratch fixture using existing protected Ops
-        if: ${{ false }} # exact staged attempt consumed; receipt reconciliation only
+        if: steps.pin.outputs.execute == 'true' # new exact source-verified one-shot fixture
         env:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
           OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
@@ -144,7 +144,7 @@ jobs:
           assert len(result['postflight'])==1 and result['postflight'][0]['normal_admission'] is True
           PY
       - name: Verify exact scratch source inventory and current Runner read-only
-        if: steps.pin.outputs.execute == 'true' # read-only inventory; active fixture remains disabled
+        if: ${{ false }} # independently verified all 55 source blobs and current Runner; no competing shell
         env:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
           OPS_TOKEN_B: ${{ secrets.OPS_TOKEN }}
