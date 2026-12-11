@@ -41,7 +41,7 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue4403-windows-isolated-fixture.ps1'),[ref]$t,[ref]$e)
           if($e.Count){$e|ForEach-Object {Write-Host $_.Message};throw 'parse_invalid'}
       - name: Run one bounded Windows scratch fixture using existing protected Ops
-        if: ${{ false }} # owner-authorized retry consumed; no automatic retries
+        if: steps.pin.outputs.execute == 'true' # owner-authorized post-11781 completion benchmark
         env:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
           OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
@@ -78,7 +78,7 @@ jobs:
             f"Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 -Uri '{urls[0]}' -OutFile $s;"
             f"Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 -Uri '{urls[1]}' -OutFile $h;"
             f"if((Get-FileHash $s).Hash -cne '{hashes[0]}' -or (Get-FileHash $h).Hash -cne '{hashes[1]}'){{throw 'source_hash_mismatch'}};"
-            f"$once=Join-Path $env:TEMP 'qa4403-once-{hashes[0][:20]}-owner-20261211-b.json';"
+            f"$once=Join-Path $env:TEMP 'qa4403-once-{hashes[0][:20]}-owner-20261211-after11781.json';"
             "$fd=[IO.File]::Open($once,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None);"
             "try{$bytes=[Text.Encoding]::UTF8.GetBytes([DateTime]::UtcNow.ToString('o'));$fd.Write($bytes,0,$bytes.Length);$fd.Flush()}finally{$fd.Dispose()};"
             f"$env:QA4403_PINNED_HARNESS=$h;$env:QA4403_HARNESS_SHA256='{hashes[1]}';"
