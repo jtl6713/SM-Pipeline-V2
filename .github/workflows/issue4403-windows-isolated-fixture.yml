@@ -146,8 +146,8 @@ jobs:
           print('WINDOWS4403_ORIGINAL_RECEIPT='+json.dumps(result))
           assert len(result['postflight'])==1 and result['postflight'][0]['normal_admission'] is True
           PY
-      - name: Verify exact scratch source inventory and current Runner read-only
-        if: ${{ false }} # independently verified all 55 source blobs and current Runner; no competing shell
+      - name: Identify non-idle producer lease and canonical job read-only
+        if: steps.pin.outputs.execute == 'true' # bounded owner-requested diagnosis only
         env:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
           OPS_TOKEN_B: ${{ secrets.OPS_TOKEN }}
@@ -164,52 +164,39 @@ jobs:
           test -n "$selected"
           cat > /tmp/stage.ps1 <<'PS'
           $ErrorActionPreference='Stop'
-          $stamp=[DateTimeOffset]::Parse('2026-12-11T19:44:00.6846736Z').UtcDateTime
-          $dirs=@(Get-ChildItem -LiteralPath $env:TEMP -Directory -Force|Where-Object {$_.Name -cmatch '^issue4403-fixture-[a-f0-9]{32}$' -and $_.CreationTimeUtc -eq $stamp})
-          if($dirs.Count -ne 1 -or ($dirs[0].Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'scratch_identity'}
-          $base='D:\Content Creation\ChicagoShining Pipeline'
-          $repo=Join-Path $base 'Source Control\SM-Pipeline-V2'
-          $root=Join-Path $dirs[0].FullName 'services\remotion-renderer'
-          $rt=Join-Path $base 'Services\Remotion_Renderer'
-          $rr=Join-Path $base 'Services\pipeline-runner\service'
-          $source='43abd5b7240f56ecda4e7118ace04458aa9a2c36'
-          $entries=@(& git.exe -C $repo ls-tree -r --full-tree $source -- services/remotion-renderer)
-          if($LASTEXITCODE -ne 0 -or $entries.Count -ne 55){throw 'tree_inventory'}
-          $fail=@();$normalized=@();$rawPass=0
-          foreach($entry in $entries){
-            if($entry -cnotmatch '^100(644|755) blob ([0-9a-f]{40})\tservices/remotion-renderer/(.+)$'){throw 'tree_entry_format'}
-            $expected=$Matches[2];$rel=$Matches[3]
-            if($rel -match '(^[\\/]|[:\x00-\x1f]|(^|[\\/])\.\.?([\\/]|$))'){throw 'unsafe_path'}
-            $file=$root;$safe=$true
-            foreach($part in ($rel -split '/')){
-              $file=Join-Path $file $part
-              if(!(Test-Path -LiteralPath $file)){$fail+=@{path=$rel;reason='missing'};$safe=$false;break}
-              if((Get-Item -LiteralPath $file -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){$fail+=@{path=$rel;reason='reparse'};$safe=$false;break}
-            }
-            if(!$safe){continue}
-            if(!(Test-Path -LiteralPath $file -PathType Leaf)){$fail+=@{path=$rel;reason='not_file'};continue}
-            $bytes=[IO.File]::ReadAllBytes($file)
-            $header=[Text.Encoding]::ASCII.GetBytes("blob $($bytes.Length)"+[char]0)
-            $sha=[Security.Cryptography.SHA1]::Create()
-            try{$actual=([BitConverter]::ToString($sha.ComputeHash([byte[]]($header+$bytes)))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
-            if($actual -ceq $expected){$rawPass++;continue}
-            $filtered=& git.exe -C $repo hash-object ('--path=services/remotion-renderer/'+$rel) $file 2>$null
-            if($LASTEXITCODE -eq 0 -and $filtered -ceq $expected){$normalized+=$rel}else{$fail+=@{path=$rel;reason='hash_mismatch';raw=$actual;expected=$expected}}
-          }
-          $m=Get-Content -LiteralPath (Join-Path $rr '.smv2-deployment.json') -Raw|ConvertFrom-Json
-          $r=Invoke-RestMethod 'http://127.0.0.1:3350/health' -TimeoutSec 10
-          $h=Invoke-RestMethod 'http://127.0.0.1:3333/health' -TimeoutSec 10
-          $rm=Get-Content -LiteralPath (Join-Path $rt '.smv2-deployment.json') -Raw|ConvertFrom-Json
-          $core=@('app.py','config.py','requirements.txt','studio_produce/processor.py','studio_produce/steps.py','studio_produce/workload_governor.py','r4/processor.py','r5/processor.py','render/scoped_mix_4324.py')
-          $coreFail=@()
-          foreach($p in $core){
-            $e=& git.exe -C $repo rev-parse ($m.deployed_commit+':services/pipeline-runner/'+$p) 2>$null
-            $a=& git.exe -C $repo hash-object ('--path=services/pipeline-runner/'+$p) (Join-Path $rr $p) 2>$null
-            if($LASTEXITCODE -ne 0 -or $e -cnotmatch '^[a-f0-9]{40}$' -or $e -cne $a){$coreFail+=$p}
-          }
-          $q=Get-Content -LiteralPath (Join-Path $rr 'qualification_runtime\source-manifest.json') -Raw|ConvertFrom-Json
-          $out=@{schema='studio.4403.scratch-inventory-readback.1';read_only=$true;source=$source;entries=$entries.Count;raw_pass=$rawPass;normalized=@($normalized);failures=@($fail);runner_commit=$m.deployed_commit;runner_core_fail=@($coreFail);runner_qualification_commit=$q.source_commit;runner_health=$r.ok;runner_supabase=($r.studio_write_source -ceq 'supabase' -and $r.supabase_pipeline_writes -eq $true);renderer_commit=$rm.deployed_commit;renderer_ok=$h.ok;renderer_cap=$h.remotionMaxConcurrent;renderer_fenced=$h.admissionFence.admissionClosed;render_submissions=0}
-          Write-Output ('WINDOWS4403_INVENTORY_READBACK='+($out|ConvertTo-Json -Depth 5 -Compress))
+          $rr='D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service'
+          $path=@(Get-Content -LiteralPath (Join-Path $rr '.env')|Where-Object {$_ -match '^\s*STUDIO_GOVERNOR_DB_PATH\s*='})
+          if($path.Count -ne 1){throw 'governor_path_missing'}
+          $db=([string]($path[0] -split '=',2)[1]).Trim().Trim('"').Trim([char]39)
+          if(![IO.Path]::IsPathRooted($db) -or !(Test-Path -LiteralPath $db -PathType Leaf)){throw 'governor_path_invalid'}
+          $code=@'
+          import sqlite3,json,time,sys
+          from pathlib import Path
+          from datetime import datetime,timezone
+          path=Path(sys.argv[1])
+          def utc(t):
+              return datetime.fromtimestamp(t,timezone.utc).isoformat() if t is not None else None
+          with sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=5) as db:
+              db.execute('PRAGMA query_only=ON')
+              db.row_factory=sqlite3.Row
+              for i in range(5):
+                  now=time.time()
+                  rows=[]
+                  for r in db.execute("SELECT request_id,state,enqueued_at,available_at,lease_until,consecutive_yields,resume_requested,downstream_wait_since FROM producer_jobs WHERE state IN ('queued','running') ORDER BY enqueued_at LIMIT 20"):
+                      d=dict(r)
+                      d['lease_remaining_s']=round(d['lease_until']-now,2) if d['lease_until'] else None
+                      d['enqueued_utc']=utc(d.pop('enqueued_at'))
+                      d['available_utc']=utc(d.pop('available_at'))
+                      d['downstream_wait_utc']=utc(d.pop('downstream_wait_since'))
+                      d.pop('lease_until')
+                      rows.append(d)
+                  counts=dict(db.execute('SELECT state,COUNT(*) FROM producer_jobs GROUP BY state'))
+                  resources=dict(db.execute('SELECT scope,COUNT(*) FROM resource_leases WHERE lease_until>? GROUP BY scope',(now,)))
+                  print('PRODUCER4403_JOB_OBSERVATION='+json.dumps(dict(at_utc=utc(now),jobs=rows,counts=counts,resources=resources,read_only=True)),flush=True)
+                  if i<4: time.sleep(5)
+          '@
+          & python -c $code $db
+          if($LASTEXITCODE -ne 0){throw 'readonly_observation_failed'}
           PS
           jq -Rs '{command:.,confirm:true}' /tmp/stage.ps1 >/tmp/stage-request.json
           job=''
@@ -222,7 +209,7 @@ jobs:
             sleep 5
           done
           test -n "$job"
-          for i in $(seq 1 20); do
+          for i in $(seq 1 35); do
             curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/stage-job.json
             state=$(jq -r '.job.status' /tmp/stage-job.json)
             [[ "$state" == ok || "$state" == failed ]] && break
@@ -231,9 +218,9 @@ jobs:
           python3 - <<'PY'
           import json
           j=json.load(open('/tmp/stage-job.json'))['job']
-          lines=[x for x in j.get('log','').splitlines() if x.startswith('WINDOWS4403_INVENTORY_READBACK=')]
-          assert j['status']=='ok' and len(lines)==1,'exact inventory readback failed; do not guess'
-          print(lines[0])
+          lines=[x for x in j.get('log','').splitlines() if x.startswith('PRODUCER4403_JOB_OBSERVATION=')]
+          assert j['status']=='ok' and len(lines)==5,'exact producer readback failed; do not guess'
+          for line in lines: print(line)
           PY
       - name: Resume exact partial dependency staging without maintenance
         if: ${{ false }} # completed with exact read-only comparison; do not repeat
