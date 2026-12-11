@@ -20,7 +20,7 @@ from studio_produce.selected_photo_identity import (
 from studio_produce.selected_photo_recovery import (
     blocked_selected_photo_job, selected_photo_resume_reason, prepare_selected_photo_resume,
 )
-from studio_produce.steps import STEP_HANDLERS, StepBlocked, StepWait, pick_resume_step, render_progress_detail
+from studio_produce.steps import STEP_HANDLERS, DurableRenderWait, StepBlocked, StepWait, pick_resume_step, render_progress_detail
 from vibe_cut import is_vibe_cut_notes
 
 logger = logging.getLogger("pipeline-runner.studio-produce")
@@ -53,15 +53,18 @@ def _write_owned_job_if_changed(client, request, previous, desired):
     return write_job_if_changed(client, request["id"], previous, desired)
 
 
-def corrected_story_job_candidate(request, job, parent, outputs):
-    """Only newly valid missing-sentence Stories; completed siblings stay read-only.
+def corrected_story_job_candidate(request, job, parent, outputs, client=None):
+    """One bounded re-admission for corrected Story-only work.
 
-    This is admission eligibility, never a substitute for R4's source, voice,
-    paid-claim and render verification. It is intentionally not a generic
-    permission to retry failed/held/approved work.
+    Completed siblings stay read-only. Paid failures require an exact durable
+    recovery receipt before admission; the existing cached-only render guard
+    still verifies bytes, voice, duration, holds and output revision.
     """
     from render.fields import field_str, field, first_linked_id
-    from studio_produce.story_voiceover import STORY_MISSING_SENTENCE, story_sentence_recovery_candidate
+    from studio_produce.story_voiceover import (
+        STORY_MISSING_SENTENCE, STORY_CACHE_ERRORS, story_sentence_recovery_candidate,
+        matching_story_claims, story_text_for_output, story_seconds, fingerprint, RECEIPT,
+    )
     from studio_produce.shared_render import reservation_only_render_candidate
 
     if (not parent or not parent.get("id") or not outputs
@@ -71,7 +74,8 @@ def corrected_story_job_candidate(request, job, parent, outputs):
             or field_str(request,"Test_Run_ID")
             or len({row.get("id") for row in outputs}) != len(outputs)):
         return False
-    unfinished = 0
+    unfinished = []
+    paid = []
     for row in outputs:
         if not row.get("id") or first_linked_id(field(row,"Content_Item")) != parent["id"]:
             return False
@@ -79,17 +83,100 @@ def corrected_story_job_candidate(request, job, parent, outputs):
                 and field_str(row,"Output_Status") in {"Ready for Review","Approved for Publishing","Published"}
                 and field_str(row,"Final_File_URL") and field_str(row,"Studio_Preview_URL")):
             continue
-        if (field_str(row,"Remotion_Error_Message") != STORY_MISSING_SENTENCE
-                or not story_sentence_recovery_candidate(row,parent)):
+        err=field_str(row,"Remotion_Error_Message")
+        cached=err in STORY_CACHE_ERRORS
+        if ((err!=STORY_MISSING_SENTENCE and not cached)
+                or not story_sentence_recovery_candidate(row,parent,cached_only=cached)):
             return False
-        # Reuse the existing strict independent-render reservation/hold
-        # predicate against the state that the Story guard would rearm to.
-        # This synthetic row is for validation only; it is never persisted.
         candidate = {**row,"fields":{**row.get("fields",{}),"Render_Status":"Ready for Render"}}
         if not reservation_only_render_candidate(candidate):
             return False
-        unfinished += 1
-    return unfinished > 0
+        unfinished.append(row)
+        if cached:
+            paid.append(row)
+    if paid:
+        # Do not mix a previously paid recovery with a new synthesis.
+        if client is None or len(paid)!=len(unfinished):
+            return False
+        from p2.elevenlabs_client import resolve_content_voice_id
+        from studio_produce.story_generation_claim import load_receipted_story_recovery, verified_cached_provenance
+        from render.fields import parse_json_field
+        try:
+            voice=resolve_content_voice_id(parent,client=client)
+            for row in paid:
+                text=story_text_for_output(row,parent)
+                cap=story_seconds(row)
+                digest=fingerprint(parent["id"],voice,text,cap)
+                url=f"https://media.chicagoshining.com/studio/previews/story-voiceover/{parent['id']}/{digest}.mp3"
+                claims=matching_story_claims(client,parent,row["id"],digest,url)
+                known={c["sha256"] for c in claims if c.get("sha256")}
+                if known:
+                    if len(known)!=1 or not verified_cached_provenance(client,parent,claims,
+                        voice_id=voice,text=text,frames=round(cap*30),fingerprint=digest,audio_sha256=next(iter(known))):
+                        return False
+                    continue
+                durable=load_receipted_story_recovery(client,parent,claims,voice_id=voice,text=text,
+                    frames=round(cap*30),fingerprint=digest)
+                owner=next((r for r in paid if r["id"]==durable.identity["output_record_id"]),None)
+                if (owner is None or (parse_json_field(field(owner,RECEIPT)) or {})!=claims[0]
+                        or story_text_for_output(owner,parent)!=text or story_seconds(owner)!=cap):
+                    return False
+        except Exception:
+            # An incomplete or unavailable receipt is not recovery authority.
+            return False
+    return bool(unfinished)
+
+
+# One release-specific replay of the four exhausted jobs diagnosed in #3094.
+# The normal governed resume path retains job identity and retry history.
+SEED_MIRROR_RECOVERY_4386 = {
+    "recmUR0lU9XleGpVr": ("spj-ba9deb959f23", "rec8Xt0TsQ5Jzoygw", "recSpBBGpCzGeERcP"),
+    "recaXpL3eQKuzcpqh": ("spj-1f1689873c19", "reccUuDpdM0MTq81Y", "recEN0QRUrTdLAd6y"),
+    "recKpFezNn1iYQRES": ("spj-30cdc16e3938", "recZKRmouIEq2zftN", "recefjAsjiLS874DD"),
+    "recwtqi8H2qbd4nV7": ("spj-479da8579df1", "recCN8epXGAGfWaPy", "recGj6WeOE3DEo4yo"),
+}
+SEED_MIRROR_OLD_ERROR = "Outputs are stamped but none are eligible for R3/R4/letter"
+
+
+def seed_mirror_recovery_scope(request, job):
+    scope = SEED_MIRROR_RECOVERY_4386.get(request.get("id"))
+    return (scope if scope and job.get("job_id") == scope[0]
+            and job.get("step") == "escalated"
+            and job.get("error") == SEED_MIRROR_OLD_ERROR
+            and not (job.get("heal") or {}).get("youtube_seed_recovery_4386_at")
+            else None)
+
+
+def seed_mirror_recovery_candidate(request, job, parent, outputs):
+    from render.fields import field, field_str, first_linked_id
+    from studio_produce.shared_render import reservation_only_render_candidate
+    scope = seed_mirror_recovery_scope(request, job)
+    if (not scope or job.get("paused") or needs_selected_photo_acceptance(request)
+            or job.get("route") != "uploaded:photo_sequence"
+            or field_str(request, "Request_Status") != "Promoted"
+            or field_str(request, "Test_Run_ID")
+            or field_str(request, "Studio_Master_Asset_Status") != "Ready"
+            or field_str(request, "Studio_Variant_Status") != "Ready"
+            or field_str(request, "Studio_Output_Plan_Status") != "Ready"
+            or not parent or parent.get("id") != scope[1]
+            or first_linked_id(field(request, "Promoted_Content_Item")) != scope[1]
+            or len(outputs) != 6 or len({row.get("id") for row in outputs}) != 6):
+        return False
+    target = None
+    for row in outputs:
+        if first_linked_id(field(row, "Content_Item")) != scope[1]:
+            return False
+        if row.get("id") == scope[2]:
+            target = row
+        elif (field_str(row, "Render_Status") != "Rendered"
+                or field_str(row, "Output_Status") not in {"Ready for Review", "Approved for Publishing", "Published"}
+                or not field_str(row, "Final_File_URL")
+                or not field_str(row, "Studio_Preview_URL")):
+            return False
+    return bool(target and field_str(target, "Platform") == "YouTube"
+                and field_str(target, "Studio_Output_Type") == "Short"
+                and field_str(target, "YouTube_Scheduled_Publish_At")
+                and reservation_only_render_candidate(target))
 
 
 def start_job(
@@ -141,7 +228,7 @@ def start_job(
                     and job_is_stale(job)):
                 parent = load_parent(client,request)
                 outputs = load_outputs(client,request_id,parent) if parent else []
-                if corrected_story_job_candidate(request,job,parent,outputs):
+                if corrected_story_job_candidate(request,job,parent,outputs,client):
                     reason = governor.rearm_parked_story_job(request_id,job["job_id"])
                     if reason == "rearmed":
                         governor.ensure_dispatcher(_run_governed)
@@ -203,8 +290,16 @@ def start_job(
         route = job.get("route") or derive_route(fields, outputs)
         if vibe_cut and is_finished_route(str(route or "")):
             route = derive_route(fields, outputs)
-        step = pick_resume_step(request, outputs, parent=parent, route=route)
+        release_recovery = seed_mirror_recovery_scope(request, job)
+        if release_recovery and not seed_mirror_recovery_candidate(request, job, parent, outputs):
+            return {"accepted": False, "reason": "seed_mirror_recovery_scope_changed",
+                    "job": job, "production_request_record_id": request_id}
+        # Preserve every sibling and route straight to render, which rechecks
+        # committed destinations and all ordinary launch fences.
+        step = "render" if release_recovery else pick_resume_step(request, outputs, parent=parent, route=route)
         heal = dict(job.get("heal") or {}) if isinstance(job.get("heal"), dict) else {}
+        if release_recovery:
+            heal["youtube_seed_recovery_4386_at"] = utc_now()
         if versioned:
             decision = prepare_selected_photo_resume(job)
             if decision.get("step") == "blocked":
@@ -259,6 +354,7 @@ def _run_governed(request_id: str, token: str) -> None:
     requeue = False
     progressed = False
     maintenance_yield = False
+    downstream_wait = False
     try:
         if not governor.job_valid(request_id, token):
             return
@@ -278,12 +374,14 @@ def _run_governed(request_id: str, token: str) -> None:
                     global_lease_stopped=global_guard.lost,
                 )
                 maintenance_yield = outcome == "maintenance_yield"
-                requeue = outcome in {"yielded", "yielded_progressed", "maintenance_yield"}
+                downstream_wait = outcome == "downstream_wait"
+                requeue = outcome in {"yielded", "yielded_progressed", "maintenance_yield", "downstream_wait"}
                 progressed = outcome in {"yielded_progressed", "completed_progressed"}
                 if global_guard.lost.is_set():
                     # Never claim global recovery success after a lost fence.
                     requeue = True
                     progressed = False
+                    downstream_wait = False
                 elif progressed:
                     global_guard.mark_progress()
     except SelectedPhotoJobConflict:
@@ -318,7 +416,10 @@ def _run_governed(request_id: str, token: str) -> None:
                 logger.exception("unable to persist governed producer failure; retaining job request=%s", request_id)
                 requeue = True
     finally:
-        governor.finish_job(request_id, token, requeue=requeue, progressed=progressed, maintenance_yield=maintenance_yield)
+        if downstream_wait:
+            governor.finish_job(request_id, token, requeue=True, downstream_wait=True)
+        else:
+            governor.finish_job(request_id, token, requeue=requeue, progressed=progressed, maintenance_yield=maintenance_yield)
 
 
 def _run_safe(request_id: str) -> None:
@@ -437,6 +538,11 @@ def _run(
                 return "yielded_progressed" if advanced else "yielded"
             assert_current_attempt()
             _write_owned_job_if_changed(client, request, read_job(request), with_step(job, step, detail=str(exc.detail), bump_attempt=False))
+            if (lease_token and probe_epoch is None and isinstance(exc, DurableRenderWait)
+                    and governor.job_valid(request_id, lease_token)
+                    and not (heartbeat_stopped and heartbeat_stopped.is_set())
+                    and not (global_lease_stopped and global_lease_stopped.is_set())):
+                return "downstream_wait"
             wait_streak += 1
             # A render that is waiting on media cannot monopolize the sole
             # half-open probe slot. Give another FIFO request its own fenced

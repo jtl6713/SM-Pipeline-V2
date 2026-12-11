@@ -2,7 +2,7 @@
 Only exact render path is temporarily fenced; no unrelated ingress edits.
 The public gate is removed in finally, including unsuccessful cutover.
 """
-import copy,hashlib,json,os,re,time
+import argparse,copy,hashlib,json,os,re,time
 from pathlib import Path
 from urllib.request import Request,build_opener,HTTPRedirectHandler
 from urllib.error import HTTPError
@@ -12,8 +12,8 @@ opener=build_opener(NoRedirect)
 HOST="render.chicagoshining.com"
 BASE="https://"+HOST
 RULE={"hostname":HOST,"path":"(?i)^/render/?$","service":"http_status:503"}
-LEGACY="2026-12-06-4090-terminal-proof-v1"
-NEW="2026-12-06-4090-interrupted-recovery-v1"
+LEGACY="2026-12-06-4090-interrupted-recovery-v1"
+NEW="2026-12-09-4403-concurrent-memory-v1"
 def req(url,method="GET",token=None,body=None):
  # Match the proven Ops audit transport (curl, no redirects). Never log
  # token values, bodies, raw response or stderr.
@@ -40,7 +40,14 @@ def remove_rule(cfg):
  if not rows or rows[0]!=RULE or rows.count(RULE)!=1:raise RuntimeError("owned_gate_not_exact")
  out["ingress"]=rows[1:]
  return out
-def main():
+def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False):
+ if adaptive_three and (adaptive_two or owner_assisted_stop):raise RuntimeError('adaptive_three_stop_mode_invalid')
+ adaptive=adaptive_two or adaptive_three
+ prior=NEW if adaptive else LEGACY
+ prior_cap=2 if adaptive_three else 1
+ expected_cap=3 if adaptive_three else 2 if adaptive_two else 1
+ if (owner_assisted_stop or adaptive) and (os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"):
+  raise RuntimeError("owner_assisted_dispatch_required")
  sha=os.environ["GITHUB_SHA"]
  if not re.fullmatch("[a-f0-9]{40}",sha):raise RuntimeError("commit_unverified")
  mapping=json.loads(Path("deploy/cloud-vm/hostname-map.json").read_text())
@@ -75,7 +82,8 @@ def main():
   time.sleep(5)
  else:raise RuntimeError("ops_idle_unverified")
  before=health()
- if before.get("version")!=LEGACY or before.get("cleanup",{}).get("privateRenderTempV1") is not True or before.get("cleanup",{}).get("cleanupAuthorizationConfigured") is not True:raise RuntimeError("prior_version_unverified")
+ if before.get("version")!=prior or before.get("cleanup",{}).get("privateRenderTempV1") is not True or before.get("cleanup",{}).get("cleanupAuthorizationConfigured") is not True:raise RuntimeError("prior_version_unverified")
+ if adaptive and (before.get("remotionMaxConcurrent")!=prior_cap or before.get("remotionExecutionCapacity",{}).get("configured")!=prior_cap or before.get("remotionExecutionCapacity",{}).get("enabled") is not adaptive_three or before.get("admissionFence",{}).get("admissionClosed") is not False):raise RuntimeError("dual_prior_capacity_unverified")
  rows=before.get("remotionJobs")
  if not isinstance(rows,list):raise RuntimeError("consumer_inventory_unverified")
  counters={k:before.get(k) for k in ("remotionActiveRenders","remotionInFlightJobs","remotionPreparingJobs","remotionQueuedRenders")}
@@ -95,7 +103,7 @@ def main():
   if get_cfg()!=fenced:raise RuntimeError("fence_readback_unverified")
   good=0
   for _ in range(15):
-   if req(BASE+"/render?cutover="+str(time.time_ns()))[0]==503 and health().get("version")==LEGACY:good+=1
+   if req(BASE+"/render?cutover="+str(time.time_ns()))[0]==503 and health().get("version")==prior:good+=1
    else:good=0
    if good>=3:break
    time.sleep(3)
@@ -110,7 +118,8 @@ def main():
    pieces.append(f"{var}=Join-Path $env:TEMP ('2846-cutover-{i}-'+[guid]::NewGuid()+'{suffix}');")
    pieces.append(f"Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{path}' -UseBasicParsing -OutFile {var} -TimeoutSec 55;")
    pieces.append(f"if((Get-FileHash -LiteralPath {var} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};")
-  pieces.append(f"try{{& $p0 -Commit '{sha}' -DeployScript $p1 -HandoffScript $p2}}finally{{Remove-Item -LiteralPath $p0,$p1,$p2 -Force -ErrorAction SilentlyContinue}}")
+  owner_flag=(" -OwnerAssistedStop" if owner_assisted_stop else "")+(" -AdaptiveTwoTrial" if adaptive_two else "")+(" -AdaptiveThreeTrial" if adaptive_three else "")
+  pieces.append(f"try{{& $p0 -Commit '{sha}' -DeployScript $p1 -HandoffScript $p2{owner_flag}}}finally{{Remove-Item -LiteralPath $p0,$p1,$p2 -Force -ErrorAction SilentlyContinue}}")
   # Retry only explicit lock refusals (no command accepted). Bound the
   # interval with the public fence installed. Ambiguous responses stop.
   for _ in range(12):
@@ -133,7 +142,7 @@ def main():
      if j.get("status")!="ok" or not any(x.startswith("REMOTION2846_DEPLOY_PASS=") for x in lines) or "REMOTION2846_RUNNER_RELEASE_PASS" not in lines or "REMOTION2846_LOCAL_AUTH_GATE_PASS" not in lines or not any(x.startswith("REMOTION2846_HANDOFF_READBACK=") for x in lines):raise RuntimeError("local_cutover_not_verified")
      h=health()
      c=h.get("cleanup",{})
-     if h.get("version")!=NEW or h.get("selectedPhotoAdmissionV1") is not True or h.get("selectedPhotoTerminalJournalV1") is not True or h.get("selectedPhotoTerminalProofV1") is not True or h.get("selectedPhotoInterruptedRecoveryV1") is not True or c.get("privateRenderTempV1") is not True or c.get("privateRenderTempEnabled") is not True or c.get("cleanupAuthorizationConfigured") is not True or h.get("admissionFence",{}).get("admissionClosed") is not False:raise RuntimeError("public_new_version_unverified")
+     if h.get("version")!=NEW or h.get("remotionMaxConcurrent")!=expected_cap or h.get("remotionExecutionCapacity",{}).get("configured")!=expected_cap or h.get("remotionExecutionCapacity",{}).get("enabled") is not adaptive or not isinstance(h.get("remotionMemoryIncident"),dict) or h.get("selectedPhotoAdmissionV1") is not True or h.get("selectedPhotoTerminalJournalV1") is not True or h.get("selectedPhotoTerminalProofV1") is not True or h.get("selectedPhotoInterruptedRecoveryV1") is not True or c.get("privateRenderTempV1") is not True or c.get("privateRenderTempEnabled") is not True or c.get("cleanupAuthorizationConfigured") is not True or h.get("admissionFence",{}).get("admissionClosed") is not False:raise RuntimeError("public_new_version_unverified")
      break
    time.sleep(4)
   else:raise RuntimeError("ops_terminal_unverified")
@@ -154,7 +163,12 @@ def main():
    else:raise RuntimeError("public_admission_restore_unverified")
  print("REMOTION2846_CUTOVER_PASS",flush=True)
 if __name__=="__main__":
- try:main()
+ parser=argparse.ArgumentParser()
+ parser.add_argument("--owner-assisted-stop",action="store_true")
+ parser.add_argument("--adaptive-two",action="store_true")
+ parser.add_argument("--adaptive-three",action="store_true")
+ args=parser.parse_args()
+ try:main(args.owner_assisted_stop,args.adaptive_two,args.adaptive_three)
  except Exception as e:
   print("REMOTION2846_CUTOVER_ERROR="+(str(e) if isinstance(e,RuntimeError) and re.fullmatch("[a-zA-Z0-9_]{1,100}",str(e)) else type(e).__name__),flush=True)
   raise SystemExit(1)

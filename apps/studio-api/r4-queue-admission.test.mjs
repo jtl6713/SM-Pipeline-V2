@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder } from "./r4-queue-admission.mjs";
+import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder, r4DeferredClaimCursorAllowed } from "./r4-queue-admission.mjs";
 
 test("HTTP 200 skipped or deferred Runner stage is never counted as Remotion admission", () => {
   for (const status of ["skipped", "deferred", "error"]) {
@@ -124,4 +124,21 @@ test("#2618 Supabase R4 admission is independent of retired Airtable cooldown, w
   assert.match(body,/supabaseConfigured: studioSupabaseConfigured\(env\)/);
   assert.match(body,/studioAdmitRenderQueue\(env, \{ limit: 80 \}\)/);
   assert.doesNotMatch(body,/if \(airtableCooldownWaitMs\(\) <= AIRTABLE_SLOT_FAIL_FAST_MS\)/);
+});
+
+test("#4403 ambiguous exact claim yields only the next wake, never another same-wake launch",async()=>{
+  const payload={stage:"r4",status:"skipped",details:{run:{processed:false,output_record_id:"head",reason:"canonical_render_launch_requires_reconciliation"}}};
+  assert.equal(r4DeferredClaimCursorAllowed(payload,"head"),true);
+  assert.equal(r4DeferredClaimCursorAllowed(payload,"head",true),false);
+  assert.equal(r4DeferredClaimCursorAllowed(payload,"other"),false);
+  assert.equal(r4DeferredClaimCursorAllowed({...payload,status:"error"},"head"),false);
+  assert.equal(r4StartConfirmed(payload),false);
+  const rows=[{id:"head"},{id:"other"}];
+  assert.deepEqual(rotateR4CandidatesAfterCursor(rows,"head").map(x=>x.id),["other","head"]);
+  const {readFileSync}=await import("node:fs");
+  const source=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
+  const tail=source.slice(source.indexOf("let deferredCursor=false;"),source.indexOf("/*__STUDIO_WORKER_END:studioAdmitRenderQueue__*/"));
+  assert.match(tail,/await assertOwned\(\)/);
+  assert.match(tail,/admitted: false, reason: "r4_launch_not_confirmed"/);
+  assert.doesNotMatch(tail,/\bcontinue\b|item4PulseR4Python\(/);
 });

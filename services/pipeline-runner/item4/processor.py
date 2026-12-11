@@ -241,17 +241,15 @@ def requeue_stale_processing(
             exact = restart_recovery.recoverable_claim(row["id"],str(fields.get("Transfer_ID") or ""),fields.get("Last_Attempt_At"))
             if exact:
                 from supabase_pipeline import _rest
-                from urllib.parse import quote
-                stamp_filter=quote(str(fields["Last_Attempt_At"]),safe="")
                 status="Error" if int(fields.get("Attempt_Count") or 0)>=6 else "Pending"
                 rows_changed=_rest(client._settings,
-                    f"studio_media_transfer_queue?airtable_record_id=eq.{row['id']}&status=eq.Processing&last_attempt_at=eq.{stamp_filter}&select=airtable_record_id",
+                    restart_recovery.claim_row_path(row["id"],str(fields["Transfer_ID"]),str(fields["Last_Attempt_At"]))+"&select=airtable_record_id",
                     "PATCH",{"status":status,"error_message":"Interrupted crop: exact durable receipt recovery"},prefer="return=representation")
                 if isinstance(rows_changed,list) and len(rows_changed)==1 and rows_changed[0].get("airtable_record_id")==row["id"]:
                     requeued+=1
                 continue
-            # A live/unknown owner or unjournaled upload cannot authorize a
-            # replay. Keep it visible for explicit receipt reconciliation.
+            # A live lease, unknown journal, or ambiguous reserved upload
+            # cannot authorize a replay. Keep it visible for reconciliation.
             continue
         if stamp and (now_ms - stamp) < recovery_age:
             continue

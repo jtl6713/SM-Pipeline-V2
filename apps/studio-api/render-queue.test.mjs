@@ -17,6 +17,7 @@ import {
   isRenderQueueCandidateStatus,
   isSharedRenderStrandCandidate,
   remotionHealthLooksBusy,
+  remotionExecutionSlots,
   sharedRenderGroupKey,
   sharedRenderPropagateFields,
   sortRenderQueueCandidates,
@@ -374,3 +375,55 @@ test("#2970 fanout preserves directive fields when Supabase PATCH only echoes ch
   assert.match(worker,/requestRecord = \{\.\.\.requestRecord, fields:\{\.\.\.requestRecord\.fields, \.\.\.assetPatch, \.\.\.receipt\.fields\}\}/);
 });
 
+
+test('#4403 trial capacity is strict and legacy capacity is unchanged',()=>{
+  const c={version:1,enabled:true,configured:3,reserved:1,available:2};
+  const h={ok:true,remotionExecutionCapacity:c};
+  assert.equal(remotionExecutionSlots(h),2);
+  assert.equal(remotionHealthLooksBusy(h),false);
+  assert.equal(remotionExecutionSlots({...h,admissionFence:{admissionClosed:true}}),0);
+  for(const patch of [{available:3},{available:-1},{available:"2"},{configured:4},{version:2},{reserved:-1}]){
+    const bad={...h,remotionExecutionCapacity:{...c,...patch}};
+    assert.equal(remotionExecutionSlots(bad),0);
+    assert.equal(remotionHealthLooksBusy(bad),true);
+  }
+  assert.equal(remotionExecutionSlots({...h,ok:false}),0);
+  assert.equal(remotionExecutionSlots({remotionExecutionCapacity:{enabled:false}}),null);
+  assert.equal(remotionHealthLooksBusy({remotionActiveRenders:1,remotionMaxConcurrent:1}),true);
+});
+
+test("#4403 pending ordinary claim retains shared group ownership instead of preferred platform",()=>{
+  const common={Content_Item:["recContent"],Aspect_Ratio:"9:16",Composition_ID:"ChicagoShiningPhotoSequence"};
+  const ig=row({...common,Platform:"Instagram",Studio_Output_Type:"Reel"},"recIg");
+  const fb=row({...common,Platform:"Facebook",Studio_Output_Type:"Reel",Studio_R4_Render_Claim_4403:{state:"claimed"}},"recFb");
+  const result=collapseSharedRenderQueueCandidates([ig,fb]);
+  assert.deepEqual(result.admitCandidates.map(x=>x.id),["recFb"]);
+  assert.equal(result.siblingMeta.get("recIg").shared_canonical_id,"recFb");
+  const other=row({...ig.fields,Studio_R4_Render_Claim_4403:"malformed"},"recIg");
+  assert.equal(collapseSharedRenderQueueCandidates([other,fb]).admitCandidates.length,0);
+});
+
+
+test("#4403 watchdog cannot stamp or share over unresolved durable render ownership", () => {
+  for (const marker of [{state:"claimed"}, {state:"attached"}, {}, "malformed"]) {
+    const ready = row({Render_Status:"Ready for Render",Output_Status:"In Production",Studio_R4_Render_Claim_4403:marker});
+    assert.equal(isRenderQueueWaitingStampEligible(ready),false);
+    assert.equal(completedRenderRecoveryFields(row({...ready.fields,Remotion_Job_ID:"job-existing",Final_File_URL:"https://example.invalid/video.mp4",Final_File_Storage_Status:"Uploaded"})),null);
+    const {source,target}=proofRows();
+    target.fields.Studio_R4_Render_Claim_4403=marker;
+    assert.equal(sharedRenderPropagateFields(source,undefined,target),null);
+    delete target.fields.Studio_R4_Render_Claim_4403;
+    source.fields.Studio_R4_Render_Claim_4403=marker;
+    assert.equal(sharedRenderPropagateFields(source,undefined,target),null);
+  }
+  const {source,target}=proofRows();
+  target.fields.Remotion_Status_URL="https://render.example/status/ambiguous";
+  assert.equal(sharedRenderPropagateFields(source,undefined,target),null);
+});
+
+
+test("#4403 settled durable source never takes legacy Worker shared PATCH", () => {
+  const {source,target}=proofRows();
+  source.fields.Studio_R4_Render_Claim_4403={state:"settled",job_id:"job-existing"};
+  assert.equal(sharedRenderPropagateFields(source,undefined,target),null);
+});

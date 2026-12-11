@@ -3,6 +3,16 @@ name: Deploy Studio API Worker Production
 on:
   workflow_dispatch:
     inputs:
+      owner_local_runner_confirmation:
+        description: 'One-time #3396 recovery: enter VERIFY-OWNER-LOCAL-RUNNER only after elevated local evidence'
+        required: false
+        type: string
+        default: ''
+      owner_local_runner_evidence:
+        description: 'Exact nonsecret RUNNER3396_LOCAL_EVIDENCE JSON from reviewed helper (expires after 30 minutes)'
+        required: false
+        type: string
+        default: ''
       bootstrap_schedule_reservation_namespace:
         description: 'Provision the dormant atomic scheduling Durable Object namespace (flag remains false)'
         required: false
@@ -92,13 +102,25 @@ jobs:
             jq -e --arg context "$context" 'map(select(.context==$context)) | .[0].state=="success"' /tmp/4324-initial-statuses.json >/dev/null
           done
           echo "scoped_mix_initial_release_verified=$prior"
+      - name: Verify owner-local exact source-compatible Runner for scoped recovery
+        if: github.event_name == 'workflow_dispatch' && (inputs.owner_local_runner_confirmation != '' || inputs.owner_local_runner_evidence != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+          OWNER_LOCAL_CONFIRMATION: ${{ inputs.owner_local_runner_confirmation }}
+          OWNER_LOCAL_EVIDENCE: ${{ inputs.owner_local_runner_evidence }}
+        shell: bash
+        run: bash .github/scripts/verify-3396-owner-local-worker-compatibility.sh
       - name: Require exact verified scoped mix Runner before Worker
+        if: github.event_name != 'workflow_dispatch' || (inputs.owner_local_runner_confirmation == '' && inputs.owner_local_runner_evidence == '')
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if ! grep -Fq 'version: "0.10.1195-factory-revision-4324"' apps/studio-api/worker.js; then exit 0; fi
+          if ! grep -Eq 'version: "(0\.10\.1195-factory-revision-4324|0\.10\.1229-story-remix-4324)"' apps/studio-api/worker.js; then exit 0; fi
           for attempt in $(seq 1 100); do
             state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" --jq '[.statuses[] | select(.context=="production/pipeline-runner")][0].state // "pending"')
             if [[ "$state" == "success" ]]; then
@@ -110,6 +132,44 @@ jobs:
           done
           echo "Exact Runner deployment not verified; refusing Worker deployment." >&2
           exit 1
+      - name: Require verified concurrent claim Runner before dual Worker release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only the explicit activation release requires same-commit deployment.
+          # Later unrelated Worker releases retain the runtime handshake.
+          git fetch --quiet --depth=1 origin "$BEFORE_SHA"
+          if ! git diff "$BEFORE_SHA" HEAD -- deploy/cloudflare-worker-production.txt | grep -F '+2026-12-10 CT — #4403 coordinated dual dispatch activation' >/dev/null; then exit 0; fi
+          for attempt in $(seq 1 100); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" --jq '[.statuses[] | select(.context=="production/pipeline-runner")][0].state // "pending"')
+            if [[ "$state" == "failure" || "$state" == "error" ]]; then exit 1; fi
+            if [[ "$state" == "success" ]]; then
+              curl -fsS --max-time 20 -H 'Cache-Control: no-cache' 'https://pipeline.chicagoshining.com/health' -o /tmp/4403-runner-health.json
+              jq -e '.ok==true and .studio_concurrent_render_trial==true and .studio_concurrent_render_claim_protocol==1 and .studio_write_source=="supabase" and .studio_phase6_write_source=="supabase" and .studio_runner_output_read_source=="supabase" and .studio_runner_content_read_source=="supabase" and .supabase_pipeline_writes==true and .workload_governor_enabled==true and .recovery_read_only==false and .recovery_producer_only_enabled==false' /tmp/4403-runner-health.json >/dev/null
+              curl -fsS --max-time 20 -H 'Cache-Control: no-cache' 'https://render.chicagoshining.com/health' -o /tmp/4403-renderer-health.json
+              jq -e '.ok==true and .remotionMaxConcurrent==2 and .remotionExecutionCapacity.enabled==true and .remotionExecutionCapacity.configured==2 and .admissionFence.admissionClosed==false' /tmp/4403-renderer-health.json >/dev/null
+              echo "4403_runner_and_renderer_verified=$GITHUB_SHA"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo '4403 exact Runner deployment not verified; refusing Worker activation' >&2
+          exit 1
+      - name: Gate adaptive three Worker compatibility release on verified prior runtime
+        if: github.event_name == 'push'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --quiet --depth=1 origin "$BEFORE_SHA"
+          if ! git diff "$BEFORE_SHA" HEAD -- deploy/cloudflare-worker-production.txt | grep -F '+2026-12-10 CT — #4403 adaptive three dispatch compatibility' >/dev/null; then exit 0; fi
+          curl -fsS --max-time 15 'https://pipeline.chicagoshining.com/health' | jq -e '.ok==true and .studio_concurrent_render_trial==true and .studio_concurrent_render_claim_protocol==1 and .studio_write_source=="supabase" and .studio_phase6_write_source=="supabase" and .studio_runner_output_read_source=="supabase" and .studio_runner_content_read_source=="supabase" and .supabase_pipeline_writes==true and .workload_governor_enabled==true and .recovery_read_only==false and .recovery_producer_only_enabled==false' >/dev/null
+          curl -fsS --max-time 15 'https://render.chicagoshining.com/health' | jq -e '.ok==true and .remotionMaxConcurrent==2 and .remotionExecutionCapacity.configured==2 and .remotionExecutionCapacity.enabled==true and .admissionFence.admissionClosed==false' >/dev/null
       - name: Fail closed unless active runner exposes shared Worker admission broker
         shell: bash
         run: |
@@ -564,6 +624,17 @@ jobs:
           fi
           echo 'incident2670_global_worker_flag=ABSENT_IN_ACTIVE_AND_STAGED_VERSIONS'
 
+      - name: Recheck owner-local Runner process generation immediately before Worker upload
+        if: github.event_name == 'workflow_dispatch' && (inputs.owner_local_runner_confirmation != '' || inputs.owner_local_runner_evidence != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+          OWNER_LOCAL_CONFIRMATION: ${{ inputs.owner_local_runner_confirmation }}
+          OWNER_LOCAL_EVIDENCE: ${{ inputs.owner_local_runner_evidence }}
+        shell: bash
+        run: bash .github/scripts/verify-3396-owner-local-worker-compatibility.sh
       - name: Deploy source with preserved vars secrets and explicit R2 binding
         id: deploy_source
         shell: bash

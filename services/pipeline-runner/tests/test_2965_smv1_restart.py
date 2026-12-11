@@ -88,6 +88,7 @@ def test_upload_commit_then_lost_response_uses_same_id_and_media_identity():
             rr.reserved_upload(drive,"recCrop","transfer","folder","photo.jpg",b"changed",claim_at=second)
 
 def test_recovery_requires_exact_claim_and_positive_death(monkeypatch):
+    monkeypatch.setattr(rr.time,"time",lambda:rr._instant("2026-11-24T00:10:00Z").timestamp())
     with g.resource_slot("transfer",key="recCrop",wait_seconds=0):
         rr.register_claim("recCrop","transfer","2026-11-24T00:00:00+00:00")
     assert not rr.recoverable_claim("recCrop","transfer","2026-11-24T00:00:00Z")
@@ -156,3 +157,38 @@ def test_settled_local_failure_recovers_without_process_exit():
     with g.resource_slot("transfer",key="recCrop",wait_seconds=0):
         rr.register_claim("recCrop","tid","2026-11-24T00:01:00+00:00")
         assert rr.receipt("recCrop")["settled_at"] is None
+
+
+def test_aged_unreserved_claim_recovery_is_fenced(monkeypatch):
+    from datetime import datetime, timezone, timedelta
+    stamp=(datetime.now(timezone.utc)-timedelta(hours=3)).isoformat()
+    monkeypatch.setattr(g,"_process_definitely_exited",lambda pid:False)
+    with g.resource_slot("transfer",key="recCrop",wait_seconds=0):
+        rr.register_claim("recCrop","tid",stamp)
+        assert not rr.recoverable_claim("recCrop","tid",stamp)
+    assert rr.recoverable_claim("recCrop","tid",stamp)
+    assert not rr.recoverable_claim("recCrop","wrong",stamp)
+    assert not rr.recoverable_claim("recCrop","tid",datetime.now(timezone.utc).isoformat())
+    for field,value in (("drive_id","reserved"),("media_id","reserved"),("digest","digest"),("size",1),("folder","folder"),("filename","file")):
+        with g._connect() as db:
+            db.execute(f"UPDATE smv1_crop_attempts SET {field}=? WHERE record_id='recCrop'",(value,))
+        assert not rr.recoverable_claim("recCrop","tid",stamp)
+        with g._connect() as db:
+            db.execute(f"UPDATE smv1_crop_attempts SET {field}=NULL WHERE record_id='recCrop'")
+    with g.resource_slot("transfer",key="recCrop",wait_seconds=0):
+        assert not rr.recoverable_claim("recCrop","tid",stamp)
+
+
+def test_provider_reservation_cannot_commit_after_lease_loss(monkeypatch):
+    stamp="2026-11-24T00:00:00+00:00"
+    drive=Drive()
+    def lose_lease():
+        with g._connect() as db:
+            db.execute("DELETE FROM resource_leases WHERE scope='transfer' AND lease_key='recCrop'")
+        return "never-upload"
+    monkeypatch.setattr(drive,"generate_file_id",lose_lease)
+    with g.resource_slot("transfer",key="recCrop",wait_seconds=0):
+        rr.register_claim("recCrop","tid",stamp)
+        with pytest.raises(RuntimeError,match="reservation changed"):
+            rr.reserved_upload(drive,"recCrop","tid","folder","photo.jpg",b"bytes",claim_at=stamp)
+    assert drive.uploads==0 and rr.receipt("recCrop")["drive_id"] is None

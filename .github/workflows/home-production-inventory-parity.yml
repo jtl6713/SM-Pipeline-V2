@@ -1,0 +1,31 @@
+name: Home production inventory parity
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-web/**'
+      - 'apps/studio-api/home-dashboard-*'
+      - '.github/workflows/home-production-inventory-parity.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/studio-web/assets/all-profiles-overview-1007.js'
+      - 'apps/studio-web/assets/home-dashboard-v2.mjs'
+      - 'apps/studio-web/all-profiles-footer-totals.test.mjs'
+      - 'apps/studio-web/home-dashboard-production-drilldown.test.mjs'
+      - '.github/workflows/home-production-inventory-parity.yml'
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify Home production count and exact drilldown membership
+        run: |
+          node --check apps/studio-web/assets/all-profiles-overview-1007.js
+          node --check apps/studio-web/assets/home-dashboard-v2.mjs
+          node --test apps/studio-web/all-profiles-footer-totals.test.mjs apps/studio-web/home-dashboard-production-drilldown.test.mjs

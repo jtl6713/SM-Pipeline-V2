@@ -36,3 +36,50 @@ test("key service failures are sanitized and fail closed",async()=>{
  const token=await make();
  await assert.rejects(()=>verifyAgentToken(token,{now,fetchKeys:async()=>{throw Error("private detail")}}),e=>e.status===403 && /key_service/.test(e.message) && !/private detail/.test(e.message));
 });
+
+test("issuer lookup uses fixed HTTPS URL, explicit JSON request, and rejects redirects",async()=>{
+ const token=await make();
+ const actor=await verifyAgentToken(token,{now,fetchKeys:async(url,init)=>{
+  assert.equal(url,"https://token.actions.githubusercontent.com/.well-known/jwks");
+  assert.equal(init.method,"GET");assert.equal(init.redirect,"manual");
+  assert.equal(init.headers.Accept,"application/json");
+  assert.equal(init.headers["User-Agent"],"SM-Pipeline-V2-Quality-Agent/1.0");
+  return Response.json({keys:[jwk]});
+ }});
+ assert.equal(actor.user.record_id,AGENT_ID);
+});
+test("issuer network, HTTP, malformed JSON and missing keys fail closed distinctly",async()=>{
+ const token=await make();
+ for(const [stage,fetchKeys] of [
+  ["key_service_network",async()=>{throw Error("private detail")}],
+  ["key_service_http_403",async()=>new Response("private detail",{status:403})],
+  ["key_service_http_503",async()=>new Response("private detail",{status:503})],
+  ["key_service_payload",async()=>new Response("private detail")],
+  ["key_service_payload",async()=>Response.json({})]
+ ]){
+  await assert.rejects(()=>verifyAgentToken(token,{now,fetchKeys}),e=>e.status===403&&e.message.endsWith("("+stage+")")&&!e.message.includes("private detail"));
+ }
+});
+
+test("legacy Workers compatibility: no unsupported redirect error mode, no redirect followed",async()=>{
+ const token=await make();
+ const calls=[];
+ await assert.rejects(()=>verifyAgentToken(token,{now,fetchKeys:async(url,init)=>{
+  calls.push(url);
+  if(init.redirect==="error")throw new TypeError("Unsupported redirect mode");
+  assert.equal(init.redirect,"manual");
+  return new Response(null,{status:302,headers:{Location:"https://untrusted.example/keys"}});
+ }}),e=>e.status===403&&e.message.endsWith("(key_service_http_302)"));
+ assert.deepEqual(calls,["https://token.actions.githubusercontent.com/.well-known/jwks"]);
+});
+
+test("corrective media route only admits exact signed observation or read paths, never completion or approval",()=>{
+ const p="corrective-media/recXlCf1u9NOY5TRK/";
+ assert.equal(allowedAgentPath("GET",p+"identity"),true);
+ assert.equal(allowedAgentPath("GET",p+"preview"),true);
+ assert.equal(allowedAgentPath("POST",p+"observation"),true);
+ assert.equal(allowedAgentPath("POST",p+"creative-observation"),true);
+ for(const [m,s] of [["GET","observation"],["GET","creative-observation"],["POST","preview"],["POST","complete"],["POST","approve"],["POST","publish"],["DELETE","identity"]])
+   assert.equal(allowedAgentPath(m,p+s),false);
+ assert.equal(allowedAgentPath("GET","corrective-media/invalid/preview"),false);
+});

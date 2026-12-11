@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {assertCandidateSelectionWrite} from "./idea-photo-wait.mjs";
-import {candidateMediaEligible,candidateRequiresNewMedia,candidateAssetIsNew,candidateMediaPatch,candidateMediaIds,validateCandidateSelection,candidateWatchState,candidateUploadEligible,commitCandidateMedia,setCandidateMediaWatch,scanCandidateMediaWatches,shouldRunCandidateMediaWatchCron} from "./idea-candidate-media.mjs";
+import {enrichIdeaAssignedMediaKinds,candidateMediaEligible,candidateRequiresNewMedia,candidateAssetIsNew,candidateMediaPatch,candidateMediaIds,validateCandidateSelection,candidateWatchState,candidateUploadEligible,commitCandidateMedia,setCandidateMediaWatch,scanCandidateMediaWatches,shouldRunCandidateMediaWatchCron} from "./idea-candidate-media.mjs";
 for(const profile of ["recChicago","recLA","recMiami","recNewYork"]) {
   for(const mode of ["manual","automatic"]) test(profile+" "+mode+" held candidate media is independent of lifecycle",()=>{
     const fields={Candidate_Status:"On Hold",Studio_Production_Source:"idea",Studio_Production_Mode:mode,Content_Profile:[profile],Studio_Photo_Wait_Status:"Not Needed",Production_Config_Notes:"owner brief"};
@@ -215,4 +215,111 @@ test("exact initial listener scans only the requested profile Idea and never rep
   assert.equal((await scanCandidateMediaWatches(env,{...options,healthy:()=>false},deps)).scanned,0);
   assert.equal(other.payload.Studio_Candidate_Photo_Watch.last_scan_at,null);
   await assert.rejects(scanCandidateMediaWatches(env,options,{...deps,rest:async()=>[other]}),/identity/);
+});
+
+test("new-media listener attaches only classified owned new exact-locality raw photos; manual selection takes precedence",async()=>{
+  const {candidateAutoAssignmentPatch,candidateWatchLocationMatches}=await import("./idea-candidate-media.mjs");
+  const profile="recChicago",fields={Candidate_Status:"Generated",Candidate_Title:"Woodstock",Idea_Summary:"Shining Beyond Downtown",Primary_Location:"Woodstock",Asset_Readiness:"Needs new media",Required_New_Image_Count:3,Create_Date:"2026-11-26T00:00:00Z",Studio_Candidate_Photo_Watch:{enabled:true}};
+  const match=(id,patch={})=>({id,confidence:"high",record:{id,fields:{Content_Profile:[profile],Location:"Woodstock, Illinois",Media_Class:"Image",Asset_Role:"Raw Photo",Asset_Status:"Available",Active:true,Do_Not_Use:false,Classification_Status:"Classified",Raw_Source_Eligibility:"Eligible",Rights_Status:"Owned",Exclusion_Reasons:[],Intake_Date:"2026-12-07T00:00:00Z","Google Drive File ID":id,...patch}}});
+  const a=match("recA"),b=match("recB"),c=match("recC"),d=match("recD");
+  const wrong=match("recWrong",{Location:"Lockport, Illinois"});
+  assert.equal(candidateWatchLocationMatches(fields,wrong.record),false);
+  const bad=[wrong,match("recClip",{Media_Class:"Video",Asset_Role:"Raw Footage",MIME_Type:"video/mp4"}),match("recLow",{Exclusion_Reasons:["Low Quality"]}),match("recHold",{Do_Not_Use:true}),match("recOld",{Intake_Date:"2026-11-25T00:00:00Z"}),match("recForeign",{Content_Profile:["recMiami"]}),match("recRights",{Rights_Status:"Unknown"}),match("recDupe",{"Google Drive File ID":"recA"}),match("recReview",{Raw_Source_Eligibility:"Needs Review"})];
+  const first=candidateAutoAssignmentPatch(fields,[a,...bad,b],profile);
+  assert.deepEqual(first.Studio_Candidate_Auto_Assigned_Ids,["recA","recB"]);
+  assert.deepEqual(candidateMediaIds({...fields,...first}),["recA","recB"]);
+  assert.equal(first.Studio_Photo_Wait_Status,"Not Needed");
+  assert.equal(first.Asset_Readiness,undefined);
+  const later=candidateAutoAssignmentPatch({...fields,...first},[a,b,c,d],profile);
+  assert.deepEqual(later.Studio_Candidate_Auto_Assigned_Ids,["recA","recB","recC"]);
+  assert.deepEqual(candidateAutoAssignmentPatch({...fields,...first,...later},[a,b,c,d],profile),{});
+  assert.deepEqual(candidateAutoAssignmentPatch({...fields,...first},[c],profile),{});
+  assert.deepEqual(candidateAutoAssignmentPatch({...fields,Candidate_Status:"On Hold"},[a],profile),{});
+  assert.deepEqual(candidateAutoAssignmentPatch({...fields,Studio_Candidate_Photo_Watch:{enabled:false}},[a],profile),{});
+  const manual=candidateMediaPatch({...fields,...first},[]);
+  assert.equal(manual.Studio_Candidate_Auto_Assigned_Ids,null);
+  assert.deepEqual(candidateAutoAssignmentPatch({...fields,...first,...manual},[a,b],profile),{});
+});
+test("listener persists auto assignments in the same fenced scan write without changing lifecycle",async()=>{
+  const profile="recChicago",uuid="profile",now=Date.parse("2026-12-08T12:00:00Z");
+  let row={airtable_record_id:"recExact",content_profile_id:uuid,status:"Generated",production_mode:null,production_source:null,updated_at:"2026-12-07T00:00:00Z",created_at:"2026-11-26T00:00:00Z",payload:{Content_Profile:[profile],Candidate_Status:"Generated",Idea_Summary:"Shining Beyond Downtown",Primary_Location:"Lockport",Asset_Readiness:"Needs new media",Required_New_Image_Count:8,Studio_Candidate_Photo_Watch:{enabled:true,last_scan_at:null,match_ids:[]}}};
+  const matches=[{id:"recPhoto",confidence:"high",record:{id:"recPhoto",fields:{Content_Profile:[profile],Location:"Lockport, Illinois",Media_Class:"Image",Asset_Role:"Raw Photo",Asset_Status:"Available",Active:true,Do_Not_Use:false,Classification_Status:"Classified",Raw_Source_Eligibility:"Eligible",Rights_Status:"Owned",Exclusion_Reasons:[],Intake_Date:"2026-12-07T00:00:00Z","Google Drive File ID":"drive"}}}];
+  let writes=0,requestReads=0;
+  const deps={resolveProfile:async()=>uuid,openRequests:async()=>{requestReads++;return [];},rest:async(_env,url,opts={})=>{
+    if(opts.method==="PATCH"){assert.ok(url.includes("updated_at=eq."+encodeURIComponent(row.updated_at)));writes++;row={...row,...opts.body};}
+    return [structuredClone(row)];
+  }};
+  const result=await scanCandidateMediaWatches(env,{now,rank:async()=>matches},deps);
+  assert.equal(result.scanned,1);assert.equal(result.errors,0);assert.equal(writes,1);assert.equal(requestReads,2);
+  assert.deepEqual(row.payload.Studio_Matched_Media_Assets,["recPhoto"]);
+  assert.deepEqual(row.payload.Studio_Candidate_Auto_Assigned_Ids,["recPhoto"]);
+  assert.equal(row.payload.Asset_Readiness,"Needs new media");assert.equal(row.status,"Generated");assert.equal(row.production_mode,null);
+});
+
+test("assigned kinds are batched from exact profile catalog IDs, never inferred from suggestions",async()=>{
+  const profile="recChicago";
+  const ideas=[{library_asset_ids:["recPhoto","recClip","recOther","recWrong","recMissing","recPhoto"],content_profile_links:[profile],candidate_media_watch:{match_ids:["recSuggestion"]}}];
+  let calls=0;
+  const rows=await enrichIdeaAssignedMediaKinds({},ideas,{list:async(_env,{ids})=>{
+    calls++;
+    assert.deepEqual(ids,["recPhoto","recClip","recOther","recWrong","recMissing"]);
+    const make=(id,Media_Class,p=profile)=>({id,fields:{Content_Profile:[p],Media_Class}});
+    return {records:[make("recPhoto","Image"),make("recClip","Video"),make("recOther","Graphic"),make("recWrong","Image","recOtherProfile"),make("recSuggestion","Image")]};
+  }});
+  assert.equal(calls,1);
+  assert.deepEqual(rows[0].library_asset_kinds,{recPhoto:"photo",recClip:"clip",recOther:"other"});
+  assert.deepEqual(rows[0].library_asset_ids,ideas[0].library_asset_ids);
+  assert.deepEqual((await enrichIdeaAssignedMediaKinds({},ideas,{list:async()=>{throw Error("catalog unavailable");}}))[0].library_asset_kinds,{});
+});
+
+test("mixed photo and clip candidate save preserves order, selection, and lifecycle",async()=>{
+  const profile="recChicago",uuid="profile",ideaId="recIdea";
+  let row={airtable_record_id:ideaId,content_profile_id:uuid,status:"Generated",production_mode:null,production_source:null,updated_at:"2026-12-07T00:00:00Z",created_at:"2026-11-26T00:00:00Z",payload:{Content_Profile:[profile],Candidate_Status:"Generated",Idea_Summary:"Shining Beyond Downtown",Required_New_Image_Count:8,Asset_Readiness:"Needs new media",Studio_Matched_Media_Assets:["recPhoto"],Studio_Candidate_Auto_Assigned_Ids:["recPhoto"],Studio_Candidate_Manual_Selection:true}};
+  const deps={resolveProfile:async()=>uuid,openRequests:async()=>[],rest:async(_env,url,opts={})=>{
+    if(opts.method==="PATCH"){assert.ok(url.includes("updated_at=eq."+encodeURIComponent(row.updated_at)));row={...row,...opts.body};}
+    return [structuredClone(row)];
+  }};
+  const saved=await commitCandidateMedia(env,{ideaId,profileId:profile,selected:["recPhoto","recClip"],expectedIds:["recPhoto"],validateAsset:async(id,fields,p)=>{assert.equal(id,"recClip");assert.equal(p,profile);assert.equal(candidateAssetIsNew(fields,{fields:{Media_Class:"Video",Intake_Date:"2026-12-07T00:00:00Z"}}),true);}},deps);
+  assert.deepEqual(candidateMediaIds(saved.fields),["recPhoto","recClip"]);
+  assert.deepEqual(row.payload.Studio_Matched_Media_Assets,["recPhoto","recClip"]);
+  assert.equal(row.payload.Studio_Candidate_Auto_Assigned_Ids,null);
+  assert.equal(row.payload.Required_New_Image_Count,8);
+  assert.equal(row.payload.Asset_Readiness,"Needs new media");
+  assert.equal(row.status,"Generated");
+  assert.equal(row.production_mode,null);
+});
+
+test("autonomous existing library media requires exact canonical request, owner, photo masters and ready saved plan",async()=>{
+  const {enrichVerifiedLibraryMedia}=await import("./idea-candidate-media.mjs");
+  const req="rec12345678901234",ideaId="rec22345678901234",a="rec32345678901234",b="rec42345678901234";
+  const idea={id:ideaId,production_request_id:req,production_request_links:[req],production_source:"idea",production_mode:"automatic",content_type:"Vertical Short Video",include_voiceover:"Yes",production_notes:"origin=autonomous\nmedia_asset_ids="+a+","+b,library_asset_ids:[a,b],library_asset_kinds:{[a]:"photo",[b]:"photo"}};
+  const row={airtable_record_id:req,idea_candidates:{airtable_record_id:ideaId},request_status:"Draft",master_asset_status:"Ready",output_plan_status:"Ready",master_assets:[a,b].map(id=>({media_kind:"photo",media_asset_record_id:id})),output_plan:{production_request_record_id:req,photo_count_kind:"multiple-photos",source_asset_count:2,items:[{platform:"Instagram"}]}};
+  const run=async(i,r)=> (await enrichVerifiedLibraryMedia({},[i],async(_e,url)=>{assert.match(url,/production_requests\?airtable_record_id=in\./);return r;}))[0].library_media_receipt;
+  assert.deepEqual(await run(idea,[row]),{request_id:req,asset_ids:[a,b]});
+  for(const bad of [{...row,request_status:"Cancelled"},{...row,idea_candidates:{airtable_record_id:"other"}},{...row,master_asset_status:"Uploading"},{...row,output_plan_status:"Needs Plan"},{...row,master_assets:[row.master_assets[0],row.master_assets[0]]},{...row,master_assets:[row.master_assets[0],{media_kind:"clip",media_asset_record_id:b}]},{...row,output_plan:{...row.output_plan,source_asset_count:1}},{...row,output_plan:{...row.output_plan,items:[]}}]) assert.equal(await run(idea,[bad]),null);
+  assert.equal(await run(idea,[row,row]),null);
+  assert.equal(await run({...idea,candidate_media_requires_new:true},[row]),null);
+  assert.equal(await run({...idea,library_asset_kinds:{[a]:"photo"}},[row]),null);
+  assert.equal(await run({...idea,photo_wait_status:"Waiting"},[row]),null);
+  assert.equal((await enrichVerifiedLibraryMedia({},[idea],async()=>{throw Error("unavailable")}))[0].library_media_receipt,null);
+});
+
+
+test("#4384 completed acquisition selection and automatic handoff are one revision-guarded commit",async()=>{
+ const ideaId="rec"+"a".repeat(14),profileId="rec"+"b".repeat(14),uuid="profile",selected=Array.from({length:8},(_,i)=>"rec"+String(i).padStart(14,"0"));
+ let row={airtable_record_id:ideaId,content_profile_id:uuid,status:"Generated",production_mode:"automatic",production_source:"idea",updated_at:"2026-11-27T12:00:00Z",created_at:"2026-11-27T00:00:00Z",payload:{Content_Profile:[profileId],Candidate_Status:"Generated",Candidate_Title:"Shining Beyond Downtown",Required_New_Image_Count:8,Studio_Photo_Wait_Status:"Waiting",Production_Config_Notes:"brief"}};
+ const original=structuredClone(row);let writes=0,validations=0,omitReceipt=false;
+ const deps={resolveProfile:async()=>uuid,openRequests:async()=>[],rest:async(_env,url,opts={})=>{
+  if(opts.method!=="PATCH")return [structuredClone(row)];
+  assert.match(url,/updated_at=eq/);writes++;row={...row,...opts.body};
+  const receipt=structuredClone(row);if(omitReceipt)delete receipt.payload.Studio_Selected_VO_Pending;return [receipt];
+ }};
+ const intentId="11111111-1111-4111-8111-111111111111",platforms=["Instagram","Facebook","TikTok","YouTube"];
+ const prepareSelection=(candidate,ids)=>{assert.deepEqual(candidateMediaIds(candidate.fields),selected);assert.equal(candidate.fields.Studio_Photo_Wait_Status,"Not Needed");return {Production_Content_Type:"Vertical Short Video",Production_Target_Platforms:platforms,Studio_Selected_VO_Pending:{id:intentId,status:"queued",selection_revision:intentId,selected_ids:ids}};};
+ const request={ideaId,profileId,selected,expectedIds:[],validateAsset:async()=>{validations++;},prepareSelection};
+ const saved=await commitCandidateMedia(env,request,deps);
+ assert.equal(writes,1);assert.equal(validations,8);assert.equal(saved.fields.Candidate_Status,"Generated");assert.deepEqual(saved.fields.Production_Target_Platforms,platforms);assert.deepEqual(saved.fields.Studio_Selected_VO_Pending.selected_ids,selected);assert.equal(saved.fields.Studio_Selected_VO_Pending.id,intentId);
+ await assert.rejects(commitCandidateMedia(env,request,deps),/locked while preparation/);assert.equal(writes,1);
+ row=structuredClone(original);await assert.rejects(commitCandidateMedia(env,{...request,prepareSelection:()=>{throw Error("No authority")}},deps),/No authority/);assert.equal(writes,1);assert.deepEqual(row,original);
+ omitReceipt=true;await assert.rejects(commitCandidateMedia(env,request,deps),/readback did not match/);
 });

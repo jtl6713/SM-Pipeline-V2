@@ -46,6 +46,47 @@ class StepWait(RuntimeError):
         self.detail = detail
 
 
+class DurableRenderWait(StepWait):
+    """Exact downstream ownership or explicit admission refusal, not failure."""
+
+
+def _durable_render_wait(request, outputs, shared_plan, capacity_wait_ids):
+    from studio_produce.selected_photo_render import (
+        request_render_identity, source_receipt, render_receipt,
+    )
+    identity = request_render_identity(request)
+    if identity is None:
+        return False
+    by_id = {row["id"]: row for row in outputs}
+
+    def waiting(row):
+        if source_receipt(row) != identity:
+            return False
+        status = field_str(row, "Render_Status")
+        job_id = field_str(row, "Remotion_Job_ID")
+        status_url = field_str(row, "Remotion_Status_URL")
+        if job_id or status_url:
+            return bool(status.lower() == "rendering" and job_id and status_url
+                        and render_receipt(row) == identity)
+        return bool(row["id"] in capacity_wait_ids and status in {"Ready for Render", "Waiting in Render Queue"})
+
+    pending = [row for row in outputs if not _output_file_ready(row)]
+    if not pending:
+        return False
+    for row in pending:
+        meta = shared_plan.get(row["id"]) or {}
+        if source_receipt(row) != identity:
+            return False
+        if (meta.get("role") == "sibling" and not field_str(row, "Remotion_Job_ID")
+                and not field_str(row, "Remotion_Status_URL")):
+            canonical = by_id.get(meta.get("canonical_id"))
+            if canonical is None or not waiting(canonical):
+                return False
+        elif not waiting(row):
+            return False
+    return True
+
+
 CONTENT_PROFILES_TABLE = "tblNYg2QB0BmmVACy"
 
 
@@ -373,6 +414,8 @@ def _prepare_finished_captions(client: AirtableClient, request: dict[str, Any],
                 from sai1.processor import process_request
                 themes = (process_request(title=title, covered_text="(none)", needed=0,
                                           total=1, market=market).get("themes") or {})
+    # Finished-video caption repair has its own exact metadata eligibility;
+    # do not apply generated-render ownership restrictions to imported bytes.
     apply_caption(client, parent, targets, themes)
     if any(not field_str(client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]), "Output_Caption").strip()
            for row in targets):
@@ -449,11 +492,17 @@ def persist_masters(client: AirtableClient, request_id: str, assets: list[dict[s
     )
 
 
-def apply_caption(client: AirtableClient, parent: dict[str, Any], outputs: list[dict[str, Any]], themes: dict[str, Any]) -> None:
+def apply_caption(client: AirtableClient, parent: dict[str, Any], outputs: list[dict[str, Any]], themes: dict[str, Any], *, market: str = "", preserve_parent: bool = False) -> None:
     generated_caption = str(themes.get("post_caption") or "").strip()
     generated_hashtags = str(themes.get("hashtags") or "").strip()
     parent_caption = field_str(parent, "Caption") or generated_caption
     parent_hashtags = field_str(parent, "Hashtags") or generated_hashtags
+    from sai1.processor import strip_foreign_market_hashtags
+    if market:
+        generated_hashtags = strip_foreign_market_hashtags(generated_hashtags, market)
+        generated_caption = strip_foreign_market_hashtags(generated_caption, market)
+        parent_caption = strip_foreign_market_hashtags(parent_caption, market)
+        parent_hashtags = strip_foreign_market_hashtags(parent_hashtags, market)
     if not parent_caption and not parent_hashtags:
         return
 
@@ -462,17 +511,30 @@ def apply_caption(client: AirtableClient, parent: dict[str, Any], outputs: list[
         parent_patch["Caption"] = generated_caption
     if generated_hashtags and not field_str(parent, "Hashtags"):
         parent_patch["Hashtags"] = generated_hashtags
-    if parent_patch:
+    if parent_patch and not preserve_parent:
         client.update_record(CONTENT_ITEMS_TABLE, parent["id"], parent_patch, typecast=True)
 
     for output in outputs:
+        if market and (not _finished_metadata_writable(output)
+                       or field_str(output, "Production_Approved_At")
+                       or field_str(output, "Remotion_Job_ID")
+                       or field_str(output, "Final_File_URL")
+                       or field_str(output, "Studio_Preview_URL")
+                       or field_str(output, "Studio_Story_Voiceover_Receipt_JSON")
+                       or field_str(output, "Studio_Selected_Photo_Render_Claim")
+                       or field_str(output, "Studio_Scheduled_At")
+                       or field_str(output, "Studio_Effective_Caption_Mode").lower().startswith("force exact")):
+            continue
         output_caption = field_str(output, "Output_Caption") or parent_caption
         output_hashtags = field_str(output, "Output_Hashtags") or parent_hashtags
+        if market:
+            output_caption = strip_foreign_market_hashtags(output_caption, market)
+            output_hashtags = strip_foreign_market_hashtags(output_hashtags, market)
         patch: dict[str, Any] = {}
         canonical_caption = caption_with_hashtags(output_caption, output_hashtags)
         if canonical_caption and canonical_caption != field_str(output, "Output_Caption"):
             patch["Output_Caption"] = canonical_caption
-        if output_hashtags and not field_str(output, "Output_Hashtags"):
+        if (market and output_hashtags != field_str(output, "Output_Hashtags")) or (output_hashtags and not field_str(output, "Output_Hashtags")):
             patch["Output_Hashtags"] = output_hashtags
         if patch:
             client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], patch, typecast=True)
@@ -831,6 +893,10 @@ def step_themes(client: AirtableClient, ctx: dict[str, Any]) -> str:
     photos = _ordered_photo_assets(request)
     slide_total = (len(photos) if photos is not None else len(assets)) + needed
     if not needed and not need_caption and not need_script:
+        # Existing parent copy may have bypassed SAI1 entirely. Clean only
+        # uncommitted output metadata, not the owner source or approved siblings.
+        if not caption_locked(request) and (field_str(parent, "Hashtags") or "#" in field_str(parent, "Caption")):
+            apply_caption(client, parent, ctx["outputs"], {}, market=studio_market_for_request(client, request, parent), preserve_parent=True)
         ensure_slide_voiceover_timeline(client, request, parent, total=slide_total)
         return "audio"
     from sai1.processor import process_request
@@ -858,7 +924,7 @@ def step_themes(client: AirtableClient, ctx: dict[str, Any]) -> str:
     else:
         apply_voiceover_script(client, parent, themes, locked=script_locked(request))
     if not caption_locked(request):
-        apply_caption(client, parent, ctx["outputs"], themes)
+        apply_caption(client, parent, ctx["outputs"], themes, market=studio_market_for_request(client, request, parent))
     if script_locked(request):
         parent = enforce_exact_voiceover_script(client, request, parent)
         ctx["parent"] = parent
@@ -1644,13 +1710,44 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
     shared_plan = build_shared_render_plan(render_rows)
     ordered_outputs = sort_outputs_for_shared_render(render_rows, shared_plan)
     remaining = []
+    prelaunch_waits = []
     transient = False
     started_r4 = False
     busy_rendering = any(
         field_str(row, "Render_Status").lower() == "rendering" and field_str(row, "Remotion_Job_ID")
         for row in ctx["outputs"]
     )
-    from studio_produce.selected_photo_render import assert_source_receipt
+    from studio_produce.selected_photo_render import assert_source_receipt, request_render_identity
+    from render.concurrent_claim import producer_claim_route, rearm_verified_failure, trial_enabled
+    # Versioned selected-photo launches already use their own durable keyed
+    # R4 reservation, and the renderer is authoritative for adaptive capacity.
+    # Preserve the old one-at-a-time producer guard for legacy/test/held recovery.
+    adaptive_selected = bool(not test_run_id and not exact_targets and trial_enabled()
+                             and request_render_identity(ctx["request"]) is not None)
+    capacity_deferred = False
+    capacity_wait_ids = set()
+
+    def note_admission(result, output_id):
+        nonlocal started_r4, busy_rendering, capacity_deferred
+        result = result or {}
+        if result.get("processed"):
+            started_r4 = True
+            busy_rendering = True
+        elif result.get("reason") == "waiting_for_remotion_slot":
+            busy_rendering = True
+            capacity_deferred = True
+            capacity_wait_ids.add(output_id)
+        elif result.get("reason") in {
+            "waiting_for_voiceover", "waiting_for_story_voiceover",
+            "story_voiceover_blocked", "waiting_for_timing",
+            "stale_render_package", "unfetchable_render_source",
+        }:
+            prelaunch_waits.append(result["reason"])
+        elif result.get("reason"):
+            raise StepWait(f"Rendering ({result.get('reason')})")
+        elif not result.get("processed"):
+            prelaunch_waits.append("unverified_render_admission")
+
     for output in ordered_outputs:
         fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
         assert_source_receipt(ctx["request"], fresh)
@@ -1660,13 +1757,47 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             complete_gallery(client, ctx["request"], ctx["parent"], fresh)
             continue
         meta = shared_plan.get(fresh["id"], {"role": "solo", "canonical_id": fresh["id"], "sibling_ids": []})
+        # Claim identity takes precedence over both a stale shared plan and
+        # legacy failed/queued labels. Never let a timeout handler erase a
+        # keyed attempt or launch a fresh one. Other independent outputs can
+        # still progress; the exact failed attempt is left for audited recovery.
+        claim_route = producer_claim_route(fresh)
+        if claim_route:
+            try:
+                if claim_route == "reconcile":
+                    result = process_r4(output_record_id=fresh["id"], test_run_id=test_run_id) or {}
+                    if result.get("processed"):
+                        started_r4 = True
+                        busy_rendering = True
+                elif claim_route == "terminal":
+                    recovered = rearm_verified_failure(client, fresh)
+                    if recovered.get("processed"):
+                        prelaunch_waits.append("canonical_failed_claim_rearmed")
+                elif claim_route == "harvest":
+                    process_r5(output_record_id=fresh["id"], test_run_id=test_run_id)
+                    harvested = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
+                    if _output_ready(harvested):
+                        if meta.get("role") == "canonical" and meta.get("sibling_ids"):
+                            propagate_render_result(client, harvested, meta["sibling_ids"])
+                        continue
+            except Exception as exc:
+                if not _is_transient_render_error(exc):
+                    raise
+                transient = True
+            remaining.append(fresh["id"])
+            prelaunch_waits.append("canonical_render_claim_" + claim_route)
+            continue
         if meta.get("role") == "sibling":
             canonical = client.get_record(PLATFORM_OUTPUTS_TABLE, meta["canonical_id"])
             if _output_ready(fresh):
                 continue
             if _output_ready(canonical):
-                propagate_render_result(client, canonical, [fresh["id"]])
-                continue
+                reused = propagate_render_result(client, canonical, [fresh["id"]]) or []
+                if fresh["id"] in reused:
+                    continue
+                # A held or changed sibling did not complete. Preserve its
+                # identity and yield rather than launching another render.
+                prelaunch_waits.append("shared_render_checkpoint_deferred")
             remaining.append(fresh["id"])
             continue
         if _output_ready(fresh):
@@ -1754,7 +1885,9 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                 if field_str(fresh, "Remotion_Job_ID") or field_str(fresh, "Remotion_Status_URL"):
                     remaining.append(fresh["id"])
                     continue
-                if busy_rendering or started_r4:
+                if capacity_deferred or ((busy_rendering or started_r4) and not adaptive_selected):
+                    if capacity_deferred:
+                        capacity_wait_ids.add(fresh["id"])
                     if render_status != "Waiting in Render Queue":
                         client.update_record(
                             PLATFORM_OUTPUTS_TABLE,
@@ -1766,7 +1899,8 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                     continue
                 # T1 accepts only Ready for Render, never Waiting in Render
                 # Queue. Admit the exact output before asking T1 to prepare it.
-                # The busy-render check above still serializes sibling work.
+                # Shared siblings were excluded above. In the versioned trial,
+                # R4 independently rechecks capacity and reserves an exact claim.
                 if render_status == "Waiting in Render Queue":
                     client.update_record(
                         PLATFORM_OUTPUTS_TABLE,
@@ -1811,23 +1945,29 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                     fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
                     if not reservation_only_render_candidate(fresh):
                         raise StepBlocked("Queued independent render publication or reservation fence changed")
-                r4 = process_r4(output_record_id=fresh["id"], test_run_id=test_run_id) or {}
-                if r4.get("processed"):
-                    started_r4 = True
-                    busy_rendering = True
-                elif r4.get("reason") == "waiting_for_voiceover":
-                    raise StepWait("Waiting for voiceover")
-                elif r4.get("reason") == "waiting_for_remotion_slot":
-                    busy_rendering = True
-                elif not r4.get("processed") and r4.get("reason"):
-                    remaining.append(fresh["id"])
-                    raise StepWait(f"Rendering ({r4.get('reason')})")
+                note_admission(process_r4(output_record_id=fresh["id"], test_run_id=test_run_id), fresh["id"])
                 remaining.append(fresh["id"])
                 continue
             if field_str(fresh, "Asset_Selection_Status") == "Selected" and not render_status:
                 process_r3(output_record_id=fresh["id"], test_run_id=test_run_id)
                 process_t1(output_record_id=fresh["id"], test_run_id=test_run_id)
-                process_r4(output_record_id=fresh["id"], test_run_id=test_run_id)
+                if adaptive_selected:
+                    fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
+                    assert_source_receipt(ctx["request"], fresh)
+                    if (field_str(fresh, "Remotion_Job_ID") or field_str(fresh, "Remotion_Status_URL")
+                            or field_str(fresh, "Render_Status") != "Ready for Render"):
+                        remaining.append(fresh["id"])
+                        continue
+                    if meta.get("reservation_only") and not reservation_only_render_candidate(fresh):
+                        raise StepBlocked("Queued independent render publication or reservation fence changed")
+                    if capacity_deferred:
+                        client.update_record(PLATFORM_OUTPUTS_TABLE, fresh["id"],
+                                             {"Render_Status": "Waiting in Render Queue"}, typecast=True)
+                        capacity_wait_ids.add(fresh["id"])
+                    else:
+                        note_admission(process_r4(output_record_id=fresh["id"], test_run_id=test_run_id), fresh["id"])
+                else:
+                    process_r4(output_record_id=fresh["id"], test_run_id=test_run_id)
                 remaining.append(fresh["id"])
                 continue
             remaining.append(fresh["id"])
@@ -1849,7 +1989,10 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             continue
         canonical = next((row for row in ctx["outputs"] if row.get("id") == meta.get("canonical_id")), None)
         if canonical and _output_ready(canonical):
-            propagate_render_result(client, canonical, [output["id"]])
+            reused = propagate_render_result(client, canonical, [output["id"]]) or []
+            if output["id"] not in reused:
+                remaining.append(output["id"])
+                prelaunch_waits.append("shared_render_checkpoint_deferred")
     ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in ctx["outputs"]]
     if all(_output_file_ready(row) for row in ctx["outputs"]):
         if exact_story and any(_output_missing_review_cover(row) for row in ctx["outputs"]):
@@ -1863,7 +2006,13 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         if not any(_output_missing_review_cover(row) for row in ctx["outputs"]):
             return "done"
     if remaining or transient:
-        raise StepWait(render_progress_detail(ctx["outputs"]))
+        detail = render_progress_detail(ctx["outputs"])
+        if prelaunch_waits:
+            detail += " (" + ", ".join(sorted(set(prelaunch_waits))) + ")"
+        if (adaptive_selected and not transient and not prelaunch_waits
+                and _durable_render_wait(ctx["request"], ctx["outputs"], shared_plan, capacity_wait_ids)):
+            raise DurableRenderWait(detail)
+        raise StepWait(detail)
     raise StepBlocked("Outputs are stamped but none are eligible for R3/R4/letter")
 
 

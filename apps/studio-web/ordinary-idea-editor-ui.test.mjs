@@ -127,15 +127,26 @@ test("queued selected-photo request remains visible and cannot be double-submitt
 });
 
 test("queued card uses assigned count only and shows actual retry reason and age",()=>{
- const start=app.indexOf("  function ideaInlineWatchHtml("),end=app.indexOf("  async function toggleIdeaWatchFromRow",start);
+ const start=app.indexOf("  function ideaPhotoRequirement("),end=app.indexOf("  async function toggleIdeaWatchFromRow",start);
+ assert.ok(start>=0&&end>start);
  const statusStart=app.indexOf("  function ideaStatusLabel("),statusEnd=app.indexOf("  function ideaIsPromoted(",statusStart);
  const ctx={ideaIsPromoted:()=>false,ideaInlineWatchAllowed:()=>true,ideaHasProductionRequest:()=>false,ideaRowWatchInFlight:new Set(),escapeHtml:s=>s,formatStudioDateTime:s=>s};
  vm.createContext(ctx);vm.runInContext(code+app.slice(start,end)+app.slice(statusStart,statusEnd),ctx);
  const ids=Array.from({length:6},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
- const idea={id:"rec1",status:"Generated",candidate_media_editable:true,library_asset_ids:ids,candidate_media_watch:{enabled:true,match_ids:ids.slice(0,3)},selected_vo_pending:{status:"queued",reason:"awaiting_capacity",admission_detail:"capacity_or_circuit",queued_at:"2026-12-06T01:00:00Z",last_attempt_at:"2026-12-06T01:10:00Z"}};
+ const idea={id:"rec1",status:"Generated",candidate_media_editable:true,library_asset_ids:ids,library_asset_kinds:Object.fromEntries(ids.map(id=>[id,"photo"])),candidate_media_watch:{enabled:true,match_ids:ids.slice(0,3)},selected_vo_pending:{status:"queued",reason:"awaiting_capacity",admission_detail:"capacity_or_circuit",queued_at:"2026-12-06T01:00:00Z",last_attempt_at:"2026-12-06T01:10:00Z"}};
  const html=ctx.ideaInlineWatchHtml(idea);
- assert.match(html,/6 assigned photos/);assert.doesNotMatch(html,/3 matching|Last scan|role="switch"/);assert.match(html,/suspended/);
+ assert.match(html,/6 assigned photos · minimum not set/);assert.match(ctx.ideaInlineWatchHtml({...idea,required_new_image_count:8}),/6 assigned photos \/ 8 required · 2 more needed/);assert.doesNotMatch(html,/3 matching|Last scan|role="switch"/);assert.match(html,/suspended/);
  assert.equal(ctx.ideaStatusLabel(idea),"Queued for production");assert.equal(ctx.ideaStatusLabel({...idea,is_on_hold:true}),"On Hold");
  const d=ctx.selectedVoQueueDescription(idea,Date.parse("2026-12-06T01:12:00Z"));assert.match(d,/capacity or circuit restriction/);assert.match(d,/12 min queued/);assert.match(d,/Last attempt/);
  assert.match(ctx.ideaInlineWatchHtml({...idea,selected_vo_pending:null}),/6 assigned photos/);
+});
+
+test("mixed selected media is retained and the dedicated still-only VO route is not submitted",()=>{
+  const ctx={ordinaryEditorGuardActive:true,ideaIsPromoted:()=>false};
+  vm.createContext(ctx);vm.runInContext(code,ctx);
+  const ids=["rec00000000000001","rec00000000000002"];
+  const idea={id:"recIdea",status:"Generated",candidate_media_editable:true,photo_wait_status:"Not Needed",library_asset_ids:ids,library_asset_kinds:{[ids[0]]:"photo",[ids[1]]:"clip"}};
+  assert.equal(ctx.automaticSelectedVoEligible(idea),false);
+  assert.deepEqual(idea.library_asset_ids,ids);
+  assert.equal(ctx.automaticSelectedVoEligible({...idea,library_asset_kinds:{[ids[0]]:"photo",[ids[1]]:"photo"}}),true);
 });

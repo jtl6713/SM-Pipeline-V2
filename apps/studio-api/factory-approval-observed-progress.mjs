@@ -6,6 +6,7 @@
  * without rewriting R2 or repeating approval/scheduling/publishing.
  */
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
+import { supabaseRest, studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
 
 const OUTPUT_ID = /^rec[A-Za-z0-9]{14}$/;
 const APPROVED_STATUS = new Set(["Approved for Publishing", "Scheduled", "Published"]);
@@ -58,5 +59,74 @@ export async function factoryObservedApprovalProgress(env, group) {
       String(group.request_id || "").slice(0, 48),
       String(error?.message || error).slice(0, 120));
     return { status: "unavailable", source: "r2_ledger_only" };
+  }
+}
+
+
+// A lost acknowledgement or unavailable R2 parent must not hide already
+// committed, exact original-request approvals. This is a read-only projection,
+// not a replacement R2 ledger or an authorization to create/retry a batch.
+export function factoryReceiptOnlyCompletedGroup(requestId, expectedIds, actorId, rows) {
+  if (!/^[A-Za-z0-9_-]{12,128}$/.test(requestId) ||
+      !OUTPUT_ID.test(String(actorId || "")) ||
+      !Array.isArray(expectedIds) || !expectedIds.length || expectedIds.length > 20 ||
+      new Set(expectedIds).size !== expectedIds.length ||
+      expectedIds.some(id=>!OUTPUT_ID.test(id)) ||
+      !Array.isArray(rows) || rows.length !== expectedIds.length) return null;
+  const expected = new Set(expectedIds);
+  const items = [];
+  for (const row of rows) {
+    const id = row.airtable_record_id;
+    const receipt = row.approval_receipt;
+    if (!expected.delete(id) || receipt?.authority !== "supabase" ||
+        receipt.request_id !== requestId || receipt.output_record_id !== id ||
+        receipt.approval_actor_record_id !== actorId ||
+        receipt.actor_provenance !== "authenticated_factory_submission" ||
+        !OUTPUT_ID.test(String(receipt.profile_record_id || "")) ||
+        !Number.isSafeInteger(Number(row.output_number)) || Number(row.output_number) <= 0 ||
+        Number(receipt.output_number) !== Number(row.output_number) ||
+        !Number.isFinite(Date.parse(receipt.approved_at || "")) ||
+        row.review_status !== "Approved" || !APPROVED_STATUS.has(row.output_status)) return null;
+    // Approval receipt is the fact being projected; the separate publishing
+    // lifecycle is not inferred or altered by this completed approval row.
+    items.push({id, output_id:Number(row.output_number), profile_id:receipt.profile_record_id,
+      title:row.output_title, platform:row.platform, format:row.studio_output_type,
+      status:"approved", phase:"completed", canonical_confirmed:true,
+      last_progress_at:receipt.approved_at});
+  }
+  if (expected.size) return null;
+  const profile_ids = [...new Set(items.map(item=>item.profile_id))];
+  const children = profile_ids.map(profile_id=>{
+    const n=items.filter(item=>item.profile_id===profile_id).length;
+    return {profile_id,status:"completed",total:n,approved_count:n,pending_count:0,failed_count:0,skipped_count:0,done_count:n};
+  });
+  return {group:true,request_id:requestId,job_id:"fg_"+requestId,profile_ids,
+    status:"completed",total:items.length,approved_count:items.length,done_count:items.length,
+    pending_count:0,failed_count:0,skipped_count:0,items,children,quality_signals:[],
+    canonical_receipt_only:true,progress_verification:{status:"verified",
+      source:"exact_original_request_supabase_receipts_without_r2_claim",
+      approved_item_ids:items.map(item=>item.id)}};
+}
+
+
+export async function factoryCanonicalCompletedReceiptRead(env,requestId,rawIds,actorId,resolveProfile) {
+  const ids=String(rawIds||"").split(",").filter(Boolean);
+  if (!ids.length || ids.length>20 || new Set(ids).size!==ids.length ||
+      ids.some(id=>!OUTPUT_ID.test(id)) || !OUTPUT_ID.test(String(actorId||"")) ||
+      !studioSupabaseConfigured(env)) return null;
+  try {
+    const rows=await supabaseRest(env,
+      "platform_outputs?error_messages->SM_Factory_Supabase_Approval_Receipt->>request_id=eq."+encodeURIComponent(requestId)+
+      "&select=airtable_record_id,output_number,output_status,review_status,platform,studio_output_type,output_title,approval_receipt:error_messages->SM_Factory_Supabase_Approval_Receipt&limit=21");
+    const completed=factoryReceiptOnlyCompletedGroup(requestId,ids,actorId,rows);
+    if (!completed) return null;
+    for (const profileId of completed.profile_ids) {
+      const allowed=await resolveProfile(profileId);
+      if (allowed?.id!==profileId) return null;
+    }
+    return {ok:true,scope:"all",exact_request_id:requestId,batches:[completed]};
+  } catch(error) {
+    console.warn("Factory canonical approval progress unavailable",String(error?.name||"Error"));
+    return null;
   }
 }

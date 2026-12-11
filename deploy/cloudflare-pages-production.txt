@@ -1,3 +1,5 @@
+2026-12-08 UTC — UI 0.6.1171-home-production-parity: Home production table and drawer use the same verified membership generation; preserve all already deployed 0.6.1170 photo requirement changes and manual-only Production. Protected Pages release; no operational writes.
+2026-12-08 UTC — #4355 UI 0.6.1168-home-production-drilldown-4355: protected Pages release of merged Home Table View exact production inventory correction; 20/20 PR and 6/6 main workflows passed. Verify custom-domain source/build, authenticated scoped inventory and exact-count parity. No operational writes.
 2026-12-06 UTC — #4207 UI 0.6.1144-finished-upload-4207: Home finished-video upload byte progress, explicit persisted-source confirmation and exact-request destination status; protected Pages release/version checks required. No approval, scheduling, publishing or data mutation by this release.
 2026-12-06 UTC — UI 0.6.1140-compact-ideas: default collapsed 100-character Ideas descriptions with independent expansion, full asset brief on demand and unchanged action/status controls.
 2026-12-04 UTC — UI 0.6.1134-render-recovery: failed creative render retry, immediate click acknowledgment and current-revision progress. Preserve all approval and publish gates.
@@ -1049,3 +1051,35 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 
 2026-12-07 UTC — #4324 UI 0.6.1164-scoped-mix-4324: selected-output audio mix, exact receipt and fresh QA gate. Release only after Supabase migrations, Runner keyed admission, and Worker verified.
 Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation release.
+
+2026-12-07 CT — #2847 UI 0.6.1166-factory-reconcile-2847; protected same-commit Worker deployment must pass before Pages; exact six receipts and historical unconfirmed disposition remain separately verified.
+
+2026-12-08 UTC — #2847 UI 0.6.1167-rejected-batch-history-2847: move retired preflight/absence receipts into Completed Batches and prevent automatic replay; no server approval, scheduling or publishing changes. Requires deployed #4346 Worker.
+
+2026-12-08 UTC — #4361 UI 0.6.1170-idea-photo-requirements: show assigned photos versus canonical acquisition minimum and remaining count in Ideas list and Manage; require same-commit verified Worker before Pages. No readiness or lifecycle mutation.
+
+2026-12-08 UTC — #4363 UI 0.6.1172-idea-mixed-media-progress: workflow and supported media displayed inline and in Manage, preserve Home parity. Require exact same-commit verified Worker before Pages.
+
+2026-12-08 UTC — UI 0.6.1173-idea-acquisition-workflow: expose verified still-photo acquisition and planned narration on legacy Ideas with no configured production route. UI-only; deployed #4364 Worker contract unchanged. No record, mode, hold, approval, or publishing mutations.
+
+2026-12-08 UTC — UI 0.6.1174-idea-available-workflow: use the actual selected-photo VO candidate predicate and freshly verified capabilities for the legacy photo-narration Ideas' available workflow label. No production state, readiness, asset count, approval or publishing changes. Pages-only release using existing Worker.
+
+2026-12-08 UTC — UI 0.6.1175-idea-acquisition-readiness: align photo acquisition status and row/Manage actions with verified assigned still count, preserve explicit selected-VO owner confirmation and all production/publishing gates. Pages-only release; Worker unchanged.
+
+2026-12-08 UTC — UI 0.6.1176-idea-media-visual-layout: implement owner-approved distinct workflow line, green still/clip vector icons with readable media labels and separate acquisition progress below the title in Ideas and Manage. Preserve readiness/routing/approval behavior. Actual browser geometry regression on phone/tablet/desktop; Pages-only release.
+
+2026-12-08 UTC — UI 0.6.1177-ideas-compact-cards: owner-approved compact Ideas redesign; show both ordinary media compatibility indicators, native verified progress meter, integrated photo-listening switch, compact primary actions and accessible disclosure for secondary actions; preserve current action and readiness eligibility. Real-row browser regression at five viewport widths. Pages-only release.
+
+2026-12-09 UTC — UI 0.6.1178-autonomous-idea-workflow: retain verified autonomous library photo workflow on linked drafts, preserve explicit routes and unknown-media guards; read-only display, no production or publishing mutations. Pages-only release.
+
+2026-12-09 UTC — UI 0.6.1179-verified-library-media: distinguish verified completed existing library selection from configured photo acquisition minimum; require exact same-commit Worker verification before Pages. No invented targets or production mutations.
+
+2026-12-09 UTC — UI 0.6.1180-unified-production-inventory: default all-mode read-only Production inventory; exact Home generation parity; preserve authorized manual drafts and approval controls. Deploy only after same-commit Worker verification.
+
+2026-12-09 UTC — #4378 UI 0.6.1181-idea-route-persistence-4378: preserve Manage route edits on refresh, verify destination save receipt and changed route before selected-photo admission. Require same-commit protected Worker verification before Pages; no approval or publishing bypass.
+
+2026-12-09 UTC — #4378 UI 0.6.1182-idea-route-queue-receipt-4378: allow master content type and platform settings before photo readiness; retain queued, linked and hold guards. Require same-commit protected Worker verification before Pages.
+
+2026-12-09 UTC — #4384 UI 0.6.1183-photo-save-handoff-4384: full acquisition selection offers Save & prepare video with explicit destination confirmation; ordinary media save remains available for incomplete/manual/held Ideas. Verify same-commit protected Worker deployment before Pages.
+
+2026-12-10 CT — #4324 UI 0.6.1184-story-remix-4324: selected-output Remix saves audio alone, confirms exact receipt, retains rejected/unconfirmed draft, restores it on reopen, and never marks a rejected request saved. Protected same-commit Worker before Pages.

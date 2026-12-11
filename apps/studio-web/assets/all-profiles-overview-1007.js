@@ -223,6 +223,7 @@
   function actionCount(row, kind, label, countOverride = row?.[kind]) {
     const value = Number(countOverride) || 0;
     if (value && !row?.id && kind === "manual") return `<button type="button" class="overview-action-count" data-overview-profile="" data-overview-action="manual" aria-label="Open manual action required across all profiles">${value}</button>`;
+    if (value && !row?.id && kind === "production") return `<button type="button" class="overview-action-count" data-overview-profile="" data-overview-action="production" aria-label="Inspect unfinished production outputs across all profiles">${value}</button>`;
     if (!value || !row?.id) return String(value);
     return `<button type="button" class="overview-action-count" data-overview-profile="${esc(row.id)}" data-overview-action="${esc(kind)}" aria-label="Open ${esc(label)} for ${esc(row.name)}">${value}</button>`;
   }
@@ -235,16 +236,15 @@
     document.getElementById(`page-${pageName}`)?.classList.add("active");
   }
 
-  function openOverviewAction(profileId, kind) {
+  function openOverviewAction(profileId, kind, displayedCount) {
     if (kind === "production") {
-      const profile = document.getElementById("studioProfileSelect");
-      if (profile && profileId && profile.value !== profileId) {
-        profile.value = profileId;
-        profile.dispatchEvent(new Event("change", { bubbles: true }));
+      // #3094: the ordinary Production list is manual-only. Home counts outputs
+      // of every mode, so use the read-only, profile-scoped exact output drawer.
+      if (typeof window.StudioOpenHomeProductionInventory === "function") {
+        window.StudioOpenHomeProductionInventory(profileId, displayedCount, renderedProductionSnapshot);
+      } else {
+        window.alert("Production inventory is not ready. Refresh Home and try again; the manual Production list is not this inventory.");
       }
-      document.querySelector('[data-page="content"]')?.click();
-      activateStudioPage("content");
-      document.getElementById("page-content")?.scrollIntoView({ block: "start" });
       return;
     }
     if (kind === "ideas") {
@@ -325,7 +325,11 @@
     return messages.join(" ");
   }
 
+  let renderedProductionSnapshot = null;
+  let lastRenderOptions = {};
+  window.StudioHomeProductionChanged = () => render(lastRenderOptions);
   function render({ stale = false, error = "", cooling = false } = {}) {
+    lastRenderOptions = { stale, error, cooling };
     if (!state.rows.length) {
       if (state.manualRefreshing) {
         host.innerHTML = '<div class="all-profiles-loading">Refreshing profile counts…</div>';
@@ -341,6 +345,11 @@
       return;
     }
     const now = Date.now();
+    const inventory = window.StudioHomeProductionSnapshot;
+    const matchingScope = inventory?.generation && Array.isArray(inventory.records) && Array.isArray(inventory.profiles) && inventory.profiles.length === state.rows.length && state.rows.every(row => inventory.profiles.some(p => p.id === row.id));
+    renderedProductionSnapshot = matchingScope ? inventory : null;
+    const productionCount = (row) => !matchingScope ? null : row.id ? inventory.records.filter(record => record.profileId === row.id).length : inventory.records.length;
+    const productionStatus = matchingScope ? `${inventory.stale ? "Cached" : "Verified"} production inventory · ${new Date(inventory.observedAt).toLocaleString()}${inventory.error ? " · refresh unavailable" : ""}` : inventory?.error ? "Production inventory unavailable; refresh to retry." : "Checking production inventory…";
     const total = {
       name: "Total",
       scheduled: Object.fromEntries(platformOrder.map((p) => [p, 0])),
@@ -383,9 +392,9 @@
         const totalRow = i === state.rows.length;
         return `<tr class="${totalRow ? "all-profiles-total" : ""}"><th scope="row">${esc(r.name)}</th>
           <td data-label="Ideas not in production">${actionCount(totalRow ? null : r, "ideas", "unpromoted ideas", r.ideas)}</td>
-          <td data-label="In production, not approval-ready">${actionCount(totalRow ? null : r, "production", "unfinished production outputs", r.production)}</td>
+          <td data-label="In production, not approval-ready">${productionCount(r) === null ? "—" : actionCount(totalRow ? null : r, "production", "unfinished production outputs", productionCount(r))}</td>
           <td data-label="Factory awaiting approval" class="overview-tone-${tone(r.approval, "approval")}">${actionCount(totalRow ? null : r, "approval", "Factory items awaiting your approval", r.approval)}</td>
-          <td data-label="Total pipeline items"><strong>${r.ideas + r.production + r.approval}</strong></td></tr>`;
+          <td data-label="Total pipeline items"><strong>${productionCount(r) === null ? "—" : r.ideas + productionCount(r) + r.approval}</strong></td></tr>`;
       }).join(""),
     };
     const statusText = refreshStatusText({ stale, error, cooling });
@@ -420,6 +429,8 @@
           }
         }
       });
+      const productionNotice=host.querySelector(".home-production-inventory-status");
+      if(productionNotice)productionNotice.textContent=productionStatus;
       const healthWarning=host.querySelector(".home-publication-health");
       if(healthWarning){healthWarning.textContent=publicationWarning;healthWarning.hidden=!publicationWarning;}
       const currentStatus = visibleHeading.querySelector(".all-profiles-stale");
@@ -478,6 +489,7 @@
             ["Approval Factory", "Package-ready outputs in Factory Needs eyes, awaiting your final approval"],
             ["Total", "Sum of ideas, unfinished production outputs and Factory-reviewable outputs"],
           ])}
+          <p class="home-production-inventory-status home-dashboard-footnote" aria-live="polite">${esc(productionStatus)}</p>
           <p class="home-dashboard-footnote">Ideas are idea records; Production and Approval Factory are individual platform outputs. The issues Total is the sum of flags, not necessarily unique outputs.</p>
         </section>
       </div>`;
@@ -488,9 +500,10 @@
     const button = event.target?.closest?.("button");
     if (!button || !host.contains(button)) return;
     if (button.id === "allProfilesRefresh") {
+      window.StudioRefreshHomeProductionInventory?.(true);
       forceRefresh();
     } else if (button.classList.contains("overview-action-count")) {
-      openOverviewAction(button.dataset.overviewProfile || "", button.dataset.overviewAction || "");
+      openOverviewAction(button.dataset.overviewProfile || "", button.dataset.overviewAction || "", Number(button.textContent));
     }
   });
 

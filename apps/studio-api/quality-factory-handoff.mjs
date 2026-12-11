@@ -178,6 +178,33 @@ export async function verifyStoryPreviewBytes(row, readPreview) {
     return digest===proof.sha256?null:"new_story_preview_bytes_unverified";
   } catch { return "new_story_preview_bytes_unverified"; }
 }
+// Independent QA: explicit profile-branded geographic hashtag vocabulary.
+// Do not infer market from the caption, and do not mutate reviewed copy.
+const STORY_MARKET_TAGS = {
+  "chicago": ["chicago","chicagoshining","choosechicago","chicagotravel","chicagogram","explorechicago","visitchicago","chicagolife"],
+  "los angeles": ["la","losangeles","lashining","explorela","discoverla","visitlosangeles","losangelestravel","latravel","hollywood"],
+  "new york city": ["nyc","newyork","newyorkcity","nyshining","nycshining","newyorkshining","visitnyc","explorenyc","nyctravel"],
+  "miami": ["miami","miamishining","visitmiami","exploremiami","miamitravel","southbeach"],
+};
+export function storyMarketIssue(row,profile) {
+  const market=str(profile?.market_name).toLowerCase();
+  if(!profile || profile.id!==row.content_profile_id || !Object.hasOwn(STORY_MARKET_TAGS,market))
+    return "story_market_authority_unverified";
+  const tags=(str(row.output_caption).match(/#[A-Za-z0-9_]+/g)||[]).map(t=>t.slice(1).toLowerCase());
+  return Object.entries(STORY_MARKET_TAGS).some(([city,markers])=>city!==market && tags.some(t=>markers.includes(t)))
+    ? "story_foreign_market_hashtag" : null;
+}
+export function staleStoryQueueIssue(row,checkedAt) {
+  if(!row || row.output_status!=="In Production" ||
+      !(/^story$/i.test(str(row.studio_output_type)) || /^(Instagram|Facebook) Story$/i.test(str(row.platform_output_type)))) return null;
+  const elapsed=Date.parse(checkedAt)-Date.parse(row.updated_at);
+  if(!Number.isFinite(elapsed) || elapsed<30*60*1000 || row.final_file_url) return null;
+  if(/^(Ready for Render|Waiting in Render Queue)$/i.test(str(row.render_status)) && !row.remotion_job_id)
+    return "story_admission_stalled_requires_reconciliation";
+  if(/^Rendering$/i.test(str(row.render_status)) && row.remotion_job_id)
+    return "story_owned_render_stale_requires_status_reconciliation";
+  return null;
+}
 async function scanNewStoryNarration(read,outputs,readPreview,checkedAt) {
   const candidates=outputs.filter(newStoryNarrationCandidate);
   if(!candidates.length) return {findings:{},preview_check:{status:"no_candidate"}};
@@ -188,9 +215,9 @@ async function scanNewStoryNarration(read,outputs,readPreview,checkedAt) {
   if(ids.length>192 || !ids.every(rec) || !parents.every(uuid) || !profiles.every(uuid)) return unavailable();
   try {
     const [details,owners,config]=await Promise.all([
-      read("platform_outputs?airtable_record_id=in.("+ids.join(",")+")&select=airtable_record_id,content_item_id,content_profile_id,created_at,output_status,review_status,publish_status,render_status,output_filename,studio_output_type,studio_effective_voiceover_mode,production_approved_at,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,test_run_id,error_messages,remotion_job_id,render_total_frames,studio_preview_url,final_file_url&limit="+(ids.length+1)),
+      read("platform_outputs?airtable_record_id=in.("+ids.join(",")+")&select=airtable_record_id,content_item_id,content_profile_id,created_at,output_status,review_status,publish_status,render_status,output_filename,studio_output_type,studio_effective_voiceover_mode,production_approved_at,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,test_run_id,error_messages,remotion_job_id,render_total_frames,studio_preview_url,final_file_url,output_caption&limit="+(ids.length+1)),
       read("content_items?id=in.("+parents.join(",")+")&select=id,airtable_record_id,content_profile_id&limit="+(parents.length+1)),
-      read("content_profiles?id=in.("+profiles.join(",")+")&select=id,platform_setup&limit="+(profiles.length+1)),
+      read("content_profiles?id=in.("+profiles.join(",")+")&select=id,platform_setup,market_name&limit="+(profiles.length+1)),
     ]);
     if(!Array.isArray(details)||details.length!==ids.length
        || !Array.isArray(owners)||owners.length!==parents.length
@@ -206,7 +233,7 @@ async function scanNewStoryNarration(read,outputs,readPreview,checkedAt) {
       const token=jsonObject(jsonObject(detail.error_messages)?.Studio_Story_Voiceover_Receipt_JSON)?.claim_token;
       return [row.airtable_record_id,newStoryNarrationIssue(detail,exact(owners,"id",row.content_item_id),
         exact(config,"id",row.content_profile_id),exact(claims,"claim_token",token))
-        || newStoryRenderReceiptIssue(detail)];
+        || storyMarketIssue(detail,exact(config,"id",row.content_profile_id)) || newStoryRenderReceiptIssue(detail)];
     }));
     const eligible=details.filter(row=>Object.hasOwn(result,row.airtable_record_id) && !result[row.airtable_record_id])
       .sort((a,b)=>a.airtable_record_id.localeCompare(b.airtable_record_id));
@@ -251,9 +278,9 @@ const unique = items => new Set(items.map(x=>key(x.platform,x.type))).size===ite
 export function assessProductionFactoryHandoff({
   request,outputs,gallerySlides=null,factoryCards=null,
   activeSubmissionIds=[],verifiedMediaEvidence=null,
-  narrationFindings=null,
+  narrationFindings=null,checkedAt=new Date().toISOString(),
 }={}) {
-  const at=new Date().toISOString();
+  const at=checkedAt;
   const report={
     schema:FACTORY_HANDOFF_SCHEMA,signature:FACTORY_HANDOFF_SIGNATURE,
     request_id:str(request?.airtable_record_id)||null,
@@ -286,6 +313,24 @@ export function assessProductionFactoryHandoff({
     const step=statusName(request.production_job?.step||request.production_job?.status);
     const unfinished= str(request.request_status)==="Submitted"
       && !["done","failed","escalated","error","complete"].includes(step);
+    const job=request.production_job||{};
+    const progress=Date.parse(job.updated_at||"");
+    const observed=Date.parse(at);
+    const staleLibrary=unfinished && step==="stamp"
+      && job.schema_version==="studio.production-job.1" && job.route==="uploaded:photo_sequence"
+      && job.detail==="Waiting for complete committed platform destination handoff"
+      && /^origin=autonomous cited_trend=library(?:\r?\n|$)/.test(str(request.production_notes))
+      && Number.isFinite(progress) && Number.isFinite(observed) && observed-progress>=30*60*1000;
+    if(staleLibrary){
+      // A missing promoted backlink is not proof that no outputs exist.
+      // Independent QA identifies stalled handoff; only Becky may recover it.
+      report.actual_count=null;report.status="repair_required";
+      report.findings.push(incident({stage:"fanout",kind:"production_factory_handoff",
+        reason:"automatic_library_destination_handoff_stale",
+        remediation:"Verify exact typed Idea/request/content ownership and reverse destination receipts, then use guarded Becky fanout recovery; preserve existing output identities and holds. Verify media and Factory separately.",
+        more:{retry_authorized:false,preserve_existing_outputs:true,preserve_existing_holds:true}}));
+      return report;
+    }
     report.status=unfinished?"in_progress":"repair_required";
     report.findings.push(incident({
       stage:"fanout",kind:"production_factory_handoff",
@@ -337,7 +382,7 @@ export function assessProductionFactoryHandoff({
   // A promoted parent can still have a running video/media producer.
   // Never call this a failed render merely because the final file has not
   // arrived while its OWN verified execution claim remains active.
-  if (activeJob(request) && canonical.some(row => !terminalOutput(row))
+  if (activeJob(request) && !canonical.some(row=>staleStoryQueueIssue(row,at) || narrationFindings?.[str(row.airtable_record_id)]) && canonical.some(row => !terminalOutput(row))
       && !canonical.some(row => /^(failed|error|blocked)$/i.test(str(row.output_status))
         || /^(failed|error|blocked)$/i.test(str(row.render_status))
         || approvedPublishFailure(row))) {
@@ -381,6 +426,15 @@ export function assessProductionFactoryHandoff({
         reason:"approved_rendered_sibling_lifecycle_drift",output:row,
         remediation:"Recover exact original approved artifact and lifecycle history; preserve approval and schedule evidence, verify artifact identity, never re-render or reapprove a sibling automatically",
         more:{preserve_existing_approval:true,preserve_existing_schedule:true,preserve_existing_artifact:true}}));
+      continue;
+    }
+    const staleIssue=staleStoryQueueIssue(row,at);
+    if(staleIssue) {
+      report.findings.push(incident({stage:"produce",kind:"production_factory_handoff",reason:staleIssue,output:row,
+        remediation:staleIssue==="story_owned_render_stale_requires_status_reconciliation"
+          ?"Reconcile the exact existing renderer job and its final artifact via R5; never relaunch an owned job"
+          :"Reconcile canonical source, admission claim and governor state via Becky; never clear an ambiguous claim or reset a paid attempt",
+        more:{retry_authorized:false}}));
       continue;
     }
     if(terminalOutput(row)) {
@@ -541,19 +595,20 @@ export async function scanRecentProductionFactoryHandoffs({
   const n=Math.max(1,Math.min(8,Number(limit)||4));
   const failureScope=scope==="unresolved_oldest"||scope==="unresolved_newest";
   const recoveredScope=scope==="recovered_oldest"||scope==="recovered_newest";
-  if(scope!=="recent"&&!failureScope&&!recoveredScope)throw Error("unknown handoff scan scope");
-  const scopeName=recoveredScope?"completed_becky_recoveries":failureScope?"unresolved_production_requests":"latest_ready_production_requests";
-  const requests=await read("production_requests?request_status=in.(Promoted,Submitted)"
-    +(failureScope?"&production_job->>step=in.(blocked,failed,error,escalated)":recoveredScope?"&production_job->>step=eq.done&production_job->heal->>resolved_at=not.is.null&output_plan_status=eq.Ready":"&output_plan_status=eq.Ready")
+  const fanoutScope=scope==="fanout_recovered_oldest"||scope==="fanout_recovered_newest";
+  if(scope!=="recent"&&!failureScope&&!recoveredScope&&!fanoutScope)throw Error("unknown handoff scan scope");
+  const scopeName=fanoutScope?"completed_automatic_library_fanout_recoveries":recoveredScope?"completed_becky_recoveries":failureScope?"unresolved_production_requests":"latest_ready_production_requests";
+  const requests=await read("production_requests?request_status="+(fanoutScope?"eq.Promoted":"in.(Promoted,Submitted)")
+    +(failureScope?"&or=(production_job->>step.in.(blocked,failed,error,escalated),and(production_job->>step.eq.stamp,production_job->>route.eq.uploaded%3Aphoto_sequence,production_job->>updated_at.lt."+encodeURIComponent(new Date(Date.parse(checkedAt)-30*60*1000).toISOString())+",production_notes.like."+encodeURIComponent("origin=autonomous cited_trend=library*")+"))":recoveredScope?"&production_job->>step=eq.done&production_job->heal->>resolved_at=not.is.null&output_plan_status=eq.Ready":fanoutScope?"&production_job->>step=eq.done&output_plan_status=eq.Ready&promoted_content_item_id=not.is.null&publish_status->>Studio_Approval_Recovery_Last_Attempt_At=not.is.null&publish_status->>Studio_Approval_Recovery_Error=is.null&production_notes=like."+encodeURIComponent("origin=autonomous cited_trend=library*"):"&output_plan_status=eq.Ready")
     +"&select=airtable_record_id,promoted_content_item_id,"
-    +"request_status,output_plan,production_job,updated_at"
-    +"&order="+(recoveredScope?"production_job->heal->>resolved_at":"updated_at")+"."+(scope.endsWith("_oldest")?"asc":"desc")+",id.asc&limit="+n);
+    +"request_status,production_notes,output_plan,production_job,updated_at"
+    +"&order="+(fanoutScope?"publish_status->>Studio_Approval_Recovery_Last_Attempt_At":recoveredScope?"production_job->heal->>resolved_at":"updated_at")+"."+(scope.endsWith("_oldest")?"asc":"desc")+",id.asc&limit="+n);
   if(!Array.isArray(requests)||requests.length>n)throw Error("handoff request inventory unavailable");
   const ids=[...new Set(requests.map(r=>str(r.promoted_content_item_id)).filter(x=>
     /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(x)))];
   if(!ids.length) {
     const reports=requests.map(request=>assessProductionFactoryHandoff({
-      request,outputs:[],gallerySlides:null,factoryCards:null,
+      request,outputs:[],gallerySlides:null,factoryCards:null,checkedAt,
     }));
     return {
       schema:FACTORY_HANDOFF_SCHEMA,signature:FACTORY_HANDOFF_SIGNATURE,
@@ -575,7 +630,7 @@ export async function scanRecentProductionFactoryHandoffs({
     +"&select=airtable_record_id,output_number,content_item_id,content_profile_id,"
     +"platform,studio_output_type,platform_output_type,output_status,"
     +"render_status,review_status,publish_status,do_not_publish,auto_publish_enabled,tiktok_draft_status,"
-    +"output_caption,studio_preview_url,thumbnail_url,final_file_url,"
+    +"output_caption,studio_preview_url,thumbnail_url,final_file_url,updated_at,remotion_job_id,"
     +"selected_clip_count,scheduled_post_date,studio_scheduled_at,created_at,output_filename,studio_effective_voiceover_mode,"
     +"published_at,platform_post_url,test_run_id,youtube_scheduled_publish_at,production_approved_at"
     +"&order=output_number.desc.nullslast&limit="+outputLimit);
@@ -585,7 +640,7 @@ export async function scanRecentProductionFactoryHandoffs({
   const narration=await scanNewStoryNarration(read,outputs,readPreview,checkedAt);
   const narrationFindings=narration.findings;
   const reports=requests.map(request=>assessProductionFactoryHandoff({
-    narrationFindings,request,outputs:outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
+    narrationFindings,checkedAt,request,outputs:outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
     gallerySlides:null,factoryCards:null,
   }));
   const findings=reports.flatMap(report=>report.findings.map(row=>({

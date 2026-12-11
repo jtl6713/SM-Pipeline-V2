@@ -369,7 +369,7 @@ def worker_shared_workload_lease():
     action = payload.get("action")
     idea_id = payload.get("idea_id")
     token = payload.get("token")
-    if (action not in {"claim", "claim_selected_vo", "confirm_selected_vo", "claim_selected_photo_fanout", "confirm_selected_photo_fanout", "renew", "release"}
+    if (action not in {"claim", "claim_autonomous_library_fanout", "claim_selected_vo", "confirm_selected_vo", "claim_selected_photo_fanout", "confirm_selected_photo_fanout", "renew", "release"}
             or not isinstance(idea_id, str)
             or not re.fullmatch(r"rec[A-Za-z0-9]{14}", idea_id)
             or not isinstance(token, str)
@@ -382,6 +382,8 @@ def worker_shared_workload_lease():
         recovery_probe = False
         if action == "claim":
             granted = workload_governor.claim_worker_heavy(idea_id, token)
+        elif action == "claim_autonomous_library_fanout":
+            granted = workload_governor.claim_worker_fanout_heavy(idea_id, token)
         elif action in {"claim_selected_vo", "claim_selected_photo_fanout"}:
             # Same single SQLite probe slot, same cap, Python priority and epoch.
             granted, recovery_probe = workload_governor.claim_selected_vo_heavy(idea_id, token)
@@ -520,6 +522,7 @@ def health():
     from airtable.constants import CONTENT_ITEMS_TABLE, PLATFORM_OUTPUTS_TABLE
     from airtable.egress_monitor import read_airtable_egress
     from supabase_reads import runner_table_read_source
+    from render.concurrent_claim import trial_enabled
 
     try:
         airtable_activity = read_airtable_egress(6).get("activity")
@@ -542,6 +545,8 @@ def health():
             "ok": True,
             "service": "pipeline-runner",
             "version": settings["service_version"],
+            "studio_concurrent_render_trial": trial_enabled(),
+            "studio_concurrent_render_claim_protocol": 1,
             "studio_native_gallery_companion_2873": True,
             "studio_native_gallery_distinct_recovery_2873": True,
             "airtable_activity": airtable_activity,

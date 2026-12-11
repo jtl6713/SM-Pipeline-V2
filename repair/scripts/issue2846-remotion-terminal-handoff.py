@@ -12,8 +12,9 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 LOCAL="http://127.0.0.1:3333"
 PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
-PRIOR="2026-12-06-4090-terminal-proof-v1"
-TARGET="2026-12-06-4090-interrupted-recovery-v1"
+PRIOR="2026-12-06-4090-interrupted-recovery-v1"
+TARGET="2026-12-09-4403-concurrent-memory-v1"
+MAX_JOBS=512
 MAX=32*1024*1024
 ID=re.compile(r"job-[A-Za-z0-9_-]{8,150}\Z")
 NAME=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,240}\.mp4\Z",re.I)
@@ -66,36 +67,53 @@ def file_proof(root,p):
             if not chunk: break
             d.update(chunk)
     return {"sha256":d.hexdigest(),"bytes":out.stat().st_size}
-def canonical_refs(job,runner):
+def canonical_refs(jobs,runner):
     from dotenv import dotenv_values
     config=dotenv_values(runner/".env")
     need(str(config.get("SUPABASE_URL","")).rstrip("/")==PROJECT,"canonical_project_unverified")
     key=config.get("SUPABASE_SERVICE_ROLE_KEY") or ""
     need(len(key)>=32,"canonical_credential_missing")
-    q=urlencode({"remotion_job_id":"eq."+job["jobId"],"select":"id,render_status,output_status,final_file_url,studio_preview_url","limit":"101"})
-    rows=read(PROJECT+"/rest/v1/platform_outputs?"+q,{"apikey":key,"Authorization":"Bearer "+key})
-    need(isinstance(rows,list) and len(rows)<=100,"canonical_refs_unverified")
-    # Active consumers must complete before a restart. Old failed rows retain
-    # their terminal diagnostic in the restored status route. Completed rows
-    # must have durable media; orphan artifacts remain physically protected.
-    for row in rows:
-        need(isinstance(row,dict) and row.get("id"),"canonical_identity_unverified")
-        if job["status"]=="completed":
-            need(row.get("render_status")=="Rendered" and row.get("final_file_url") and row.get("studio_preview_url"),"completed_consumer_unsettled")
-        else:
-            need(row.get("render_status")=="Failed" and not row.get("final_file_url") and not row.get("studio_preview_url"),"failed_consumer_unsettled")
-    return sorted(str(x["id"]) for x in rows)
+    by_id={job["jobId"]:job for job in jobs}
+    refs={ident:[] for ident in by_id}
+    ids=list(by_id)
+    # Exact bounded batches reduce database requests for the observed 269
+    # terminal entries. Truncation, unexpected IDs and unresolved consumers
+    # still fail the same strict handoff proof.
+    for offset in range(0,len(ids),16):
+        batch=ids[offset:offset+16]
+        q=urlencode({"remotion_job_id":"in.("+",".join(batch)+")",
+                     "select":"id,remotion_job_id,render_status,output_status,final_file_url,studio_preview_url","limit":"501"})
+        rows=read(PROJECT+"/rest/v1/platform_outputs?"+q,{"apikey":key,"Authorization":"Bearer "+key})
+        need(isinstance(rows,list) and len(rows)<=500,"canonical_refs_unverified")
+        seen=set()
+        for row in rows:
+            need(isinstance(row,dict) and row.get("id") and row.get("remotion_job_id") in batch
+                 and row["id"] not in seen,"canonical_identity_unverified")
+            seen.add(row["id"])
+            ident=row["remotion_job_id"]
+            job=by_id[ident]
+            if job["status"]=="completed":
+                need(row.get("render_status")=="Rendered" and row.get("final_file_url") and row.get("studio_preview_url"),"completed_consumer_unsettled")
+            else:
+                need(row.get("render_status")=="Failed" and not row.get("final_file_url") and not row.get("studio_preview_url"),"failed_consumer_unsettled")
+            refs[ident].append(str(row["id"]))
+            need(len(refs[ident])<=100,"canonical_refs_unverified")
+    return {ident:sorted(values) for ident,values in refs.items()}
 def snapshot(root,runner,version):
     h=health(version)
     rows=h.get("remotionJobs")
-    need(isinstance(rows,list) and len(rows)<=100,"inventory_unverified")
+    need(isinstance(rows,list) and len(rows)<=MAX_JOBS,"inventory_unverified")
     jobs=[]; evidence=[]; ids=set()
     for row in rows:
         ident=str(row.get("jobId",""))
         need(ID.fullmatch(ident) and ident not in ids,"duplicate_or_invalid_job")
         ids.add(ident)
         p=validate_job(row,read(LOCAL+"/status/"+ident))
-        jobs.append(p); evidence.append({"jobId":ident,"artifact":file_proof(root,p),"canonical_ids":canonical_refs(p,runner)})
+        jobs.append(p)
+    refs=canonical_refs(jobs,runner)
+    for p in jobs:
+        ident=p["jobId"]
+        evidence.append({"jobId":ident,"artifact":file_proof(root,p),"canonical_ids":refs[ident]})
     jobs.sort(key=lambda x:x["jobId"]); evidence.sort(key=lambda x:x["jobId"])
     # No movement between the complete status read and the admission check.
     again=health(version)
@@ -104,7 +122,10 @@ def snapshot(root,runner,version):
 def archive_path(root):
     d=root/"render-props"
     need(d.is_dir() and is_plain(d),"archive_directory_unverified")
-    return d/"terminal-status-handoff-v1.json"
+    # The old process cannot read an archive with >100 jobs. Keep its
+    # original archive untouched for rollback; new runtime uses the larger
+    # release-specific archive after exact verification.
+    return d/"terminal-status-handoff-4403.json"
 def load(path):
     need(path.is_file() and is_plain(path) and 0<path.stat().st_size<=MAX,"archive_file_unverified")
     return json.loads(path.read_bytes())
@@ -122,6 +143,18 @@ def write_archive_copy(directory,raw,*,backup):
     need(result.is_file() and is_plain(result) and result.parent==directory
          and result.stat().st_nlink==1 and result.read_bytes()==raw,"archive_copy_unverified")
     return result
+
+def verify_legacy_archive(path,data):
+    legacy=path.parent/"terminal-status-handoff-v1.json"
+    if not legacy.exists(): return
+    prior=load(legacy)
+    need(prior.get("schema")==1 and isinstance(prior.get("jobs"),list)
+         and isinstance(prior.get("evidence"),list),"existing_archive_invalid")
+    jobs={x["jobId"]:x for x in data["jobs"]}
+    proofs={x["jobId"]:x["artifact"] for x in data["evidence"]}
+    need(all(jobs.get(x["jobId"])==x for x in prior["jobs"])
+         and all(x["jobId"] in proofs and proofs[x["jobId"]]==x["artifact"] for x in prior["evidence"]),
+         "legacy_archive_conflict")
 
 def persist_snapshot(path,data,confirm):
     raw=json.dumps(data,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
@@ -160,6 +193,7 @@ def self_test():
         def fixture(ids):
             return {"schema":1,"jobs":[{"jobId":i,"status":"completed"} for i in ids],
                     "evidence":[{"jobId":i,"artifact":{"sha256":"a"*64,"bytes":2000},"canonical_ids":[]} for i in ids]}
+        # The larger handoff never rewrites the old rollback archive.
         prior=fixture(["first"])
         persist_snapshot(path,prior,lambda:prior)
         before=path.read_bytes()
@@ -203,23 +237,44 @@ def self_test():
                 raise AssertionError("unverified file accepted")
     print("REMOTION4090_ARCHIVE_ROLLOVER_TEST_PASS")
 
+def verify_dual_inventory(runner):
+    from dotenv import dotenv_values
+    config=dotenv_values(runner/".env")
+    need(str(config.get("SUPABASE_URL","")).rstrip("/")==PROJECT,"canonical_project_unverified")
+    key=config.get("SUPABASE_SERVICE_ROLE_KEY") or ""
+    need(len(key)>=32,"canonical_credential_missing")
+    headers={"apikey":key,"Authorization":"Bearer "+key}
+    with OPENER.open(Request(PROJECT+"/rest/v1/rpc/studio_4403_pretrial_inventory",data=b"{}",headers={**headers,"Content-Type":"application/json"},method="POST"),timeout=15) as res:
+        raw=res.read(8193)
+    need(len(raw)<=8192,"dual_inventory_response_size")
+    d=json.loads(raw)
+    need(d.get("schema")=="studio.render-pretrial-inventory.1" and d.get("read_only") is True
+         and d.get("canonical_quiescent") is True and all(d.get(k)==0 for k in
+         ("open_ledger","orphan_ledger","active_outputs","orphan_markers","grouped_selected","other_unresolved","ungrouped_selected","ordinary_open_markers")),"dual_canonical_not_quiescent")
+    rows=read(PROJECT+"/rest/v1/rendering_review_jobs?select=id&limit=1",headers)
+    need(rows==[],"dual_review_inventory_not_empty")
+
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("action",choices=("prepare","verify","readback"))
     ap.add_argument("--renderer",required=True,type=Path)
     ap.add_argument("--runner",required=True,type=Path)
+    ap.add_argument("--current-release",action="store_true",help="Same-release protected terminal handoff; preserve existing archive proof")
     args=ap.parse_args()
     root=args.renderer.resolve(); runner=args.runner.resolve()
     need(root.name.lower()=="remotion_renderer" and root.parent.name.lower()=="services"
          and runner.name.lower()=="service" and runner.parent.name.lower()=="pipeline-runner"
          and runner.parent.parent==root.parent,"runtime_layout_unverified")
     path=archive_path(root)
-    version=TARGET if args.action=="readback" else PRIOR
+    version=TARGET if args.current_release or args.action=="readback" else PRIOR
+    if args.current_release: verify_dual_inventory(runner)
     if args.action=="prepare":
         data=snapshot(root,runner,version)
+        verify_legacy_archive(path,data)
         persist_snapshot(path,data,lambda: snapshot(root,runner,version))
     else:
         data=load(path)
+        verify_legacy_archive(path,data)
         need(snapshot(root,runner,version)==data,"archive_snapshot_mismatch")
     print("REMOTION2846_HANDOFF_"+args.action.upper()+"="+json.dumps({"jobs":len(data["jobs"]),"completed":sum(x["status"]=="completed" for x in data["jobs"]),"failed":sum(x["status"]=="failed" for x in data["jobs"]),"canonical_refs":sum(len(x["canonical_ids"]) for x in data["evidence"]),"archive_sha256":hashlib.sha256(path.read_bytes()).hexdigest()}),flush=True)
 if __name__=="__main__":

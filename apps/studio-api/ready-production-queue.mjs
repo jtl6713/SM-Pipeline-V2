@@ -288,6 +288,48 @@ export async function readyProductionRead(bucket, ideaId) {
 }
 
 /**
+ * A broker denial occurs before a production claim. Retain the original job,
+ * record the specific safe diagnostic, and yield one minute tick so another
+ * eligible idea can be considered. Do not spend a production attempt or clear
+ * a lease, retry, identity, human gate or terminal outcome.
+ */
+const ADMISSION_DEFERRAL_REASONS = new Set([
+  "capacity_or_circuit", "global_rpc_unconfirmed", "global_capacity_denied",
+  "invalid_lease_identity", "shared_admission_not_configured",
+  "broker_redirect_rejected", "broker_auth_denied", "broker_request_rejected",
+  "broker_http_unavailable", "broker_receipt_invalid", "broker_unavailable",
+  "broker_timeout", "broker_transport_unavailable",
+]);
+export async function readyProductionRecordAdmissionDeferral(bucket, snapshot, reason, nowMs = Date.now()) {
+  assertBucket(bucket);
+  if (!snapshot?.idea_id) return null;
+  const key = readyProductionJobKey(snapshot.idea_id);
+  const safeReason = ADMISSION_DEFERRAL_REASONS.has(reason) ? reason : "unknown_admission_denial";
+  const existing = await read(bucket, key);
+  if (!existing) return null;
+  return cas(bucket, key, value => {
+    if (!ACTIVE.has(value.status) || value.status !== snapshot.status ||
+        value.updated_at !== snapshot.updated_at || value.attempts !== snapshot.attempts ||
+        value.profile_id !== snapshot.profile_id ||
+        value.production_request_id !== snapshot.production_request_id ||
+        value.selected_photo_revision !== snapshot.selected_photo_revision ||
+        value.owner !== snapshot.owner ||
+        Number(value.lease_expires_ms || 0) !== Number(snapshot.lease_expires_ms || 0) ||
+        (value.owner && Number(value.lease_expires_ms || 0) > nowMs) ||
+        Number(value.next_attempt_ms || 0) !== Number(snapshot.next_attempt_ms || 0) ||
+        Number(value.next_attempt_ms || 0) > nowMs) return null;
+    return {
+      ...value,
+      last_admission_denial: safeReason,
+      last_admission_denied_at: new Date(nowMs).toISOString(),
+      consecutive_admission_deferrals: Number(value.consecutive_admission_deferrals || 0) + 1,
+      next_attempt_ms: Math.max(Number(value.next_attempt_ms || 0), nowMs + 90_000),
+      updated_at: new Date(nowMs).toISOString(),
+    };
+  });
+}
+
+/**
  * Scan one bounded segment of the durable job index. A persistent cursor in the
  * dispatcher rotates segments between minutes; always reading the first 500
  * objects stranded jobs once the index grew beyond that size.
@@ -340,6 +382,7 @@ export function readyProductionSelectJobs(jobs, {
   maxConcurrency = READY_PRODUCTION_MAX_CONCURRENCY,
   maxPerProfile = READY_PRODUCTION_MAX_PER_PROFILE,
   priorityIdeaIds = [],
+  preparedLibraryIdeaIds = [],
 } = {}) {
   const selected = [];
   const perProfile = new Map();
@@ -347,6 +390,8 @@ export function readyProductionSelectJobs(jobs, {
   // older photo-ready planning claims. Priority changes scheduling order only:
   // the same lease, eligibility, media, revision and human-approval gates apply.
   const priority = new Set(priorityIdeaIds || []);
+  const preparedLibrary = new Set(preparedLibraryIdeaIds || []);
+  const rank = job => priority.has(job.idea_id) ? 2 : preparedLibrary.has(job.idea_id) ? 1 : 0;
   const cap = Math.max(0, Math.min(8, Math.trunc(maxConcurrency) || 0));
   const profileCap = Math.max(1, Math.min(4, Math.trunc(maxPerProfile) || 1));
   const available = (Array.isArray(jobs) ? jobs : []).filter((job) => {
@@ -358,7 +403,7 @@ export function readyProductionSelectJobs(jobs, {
   // render/QA monitor, but never let oldest awaiting_review jobs consume both
   // global slots and block new photo-ready planning indefinitely.
   const planning = available.filter((job) => job.status !== "awaiting_review")
-    .sort((left, right) => Number(priority.has(right.idea_id)) - Number(priority.has(left.idea_id)));
+    .sort((left, right) => rank(right)-rank(left));
   const monitoring = available.filter((job) => job.status === "awaiting_review");
   const take = (candidates, quota) => {
     let taken = 0;
@@ -398,6 +443,7 @@ export async function readyProductionClaim(bucket, ideaId, owner, nowMs = Date.n
       status: "running",
       stage: value.stage || "claimed",
       attempts: Number(value.attempts || 0) + 1,
+      consecutive_admission_deferrals: 0,
       owner,
       lease_expires_ms: nowMs + leaseMs,
       updated_at: new Date(nowMs).toISOString(),

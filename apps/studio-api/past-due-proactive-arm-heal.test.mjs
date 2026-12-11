@@ -5,6 +5,26 @@ import {
   pastDueIgReelContainerPollCandidate,
   pastDueIgCarouselAp1cNotDueCandidate,
   pastDueTikTokPhotoVideoMisrouteCandidate,
+  pastDueIgStoryMediaPublishFatalCandidate,
+  pastDueFbPhotoRenderClipListObjectCandidate,
+  pastDueTikTokVideoDrivePubCdnPreviewCandidate,
+  pastDueFbPhotoPendingFinalizeCandidate,
+  pastDueFbReelVideoReadyCdnCandidate,
+  pastDueTikTokEmailHandoffPublishedCandidate,
+  pastDueIgStoryContainerPollArmCandidate,
+  pastDueFbStoryMediaIdPublishedCandidate,
+  pastDueFbStoryCdnPreviewArmCandidate,
+  pastDueFbStoryReadyToScheduleCdnArmCandidate,
+  pastDueFbPhotoImageOutputSelectedCandidate,
+  pastDueYoutubeVideoIdStageCatchupCandidate,
+  pastDueAssetHoldRebookCandidate,
+  pastDueFbStoryRtpCdnGraphArmCandidate,
+  pastDueTikTokWaitingScheduleCdnAdvanceCandidate,
+  pastDueTikTokWaitingScheduleDriveAdvanceCandidate,
+  resolveTikTokWaitingScheduleAsset,
+  pastDueIgReelMediaIdPollArmCandidate,
+  pastDueYoutubePackageReadyYt0ArmCandidate,
+  pastDueIgCarouselAp0cRearmCandidate,
   pastDueProactiveArmPatch,
   studioHealPastDueProactiveArm,
   PAST_DUE_PROACTIVE_ARM_RECEIPT,
@@ -115,6 +135,392 @@ test("TikTok Photo Set Video draft misroute rearms Photo Carousel", () => {
   assert.equal(patch.body.error_messages.TikTok_Draft_Publish_ID, "");
 });
 
+test("IG Story FINISHED+Fatal media_publish rebooks +24h", () => {
+  const r = row({
+    platform_output_type: "Instagram Story",
+    publish_status: "Ready to Publish",
+    error_messages: {
+      IG_Story_Status: "Failed",
+      IG_Story_Container_ID: "17914386204575604",
+      IG_Story_Error_Message:
+        "IG Story media_publish failed. HTTP status: 400. Response: Fatal",
+      IG_Story_Response_JSON:
+        "Container status: {'status_code': 'FINISHED'} Publish response: Fatal",
+    },
+  });
+  assert.equal(pastDueIgStoryMediaPublishFatalCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_STORY_MEDIA_PUBLISH_FATAL");
+  assert.equal(patch.body.publish_status, "Ready to Schedule");
+  assert.equal(patch.body.publish_retry_eligible, false);
+  assert.equal(patch.body.error_messages.Publish_Error_Stage, "ASSET_DURATION");
+  assert.equal(patch.body.error_messages.IG_Story_Container_ID, "");
+  assert.ok(Date.parse(patch.body.scheduled_post_date) > NOW);
+});
+
+test("FB Photo render_clip_list object unwraps clips array", () => {
+  const clips = [
+    { order: 1, url: "https://media.chicagoshining.com/studio/previews/lettered/recU31pllksSHrbX9/0.jpg" },
+    { order: 2, url: "https://media.chicagoshining.com/studio/previews/lettered/recU31pllksSHrbX9/1.jpg" },
+  ];
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    render_clip_list: { clips },
+  });
+  assert.equal(pastDueFbPhotoRenderClipListObjectCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_PHOTO_RENDER_CLIP_LIST_OBJECT");
+  assert.deepEqual(patch.body.render_clip_list, clips);
+});
+
+test("TikTok Video Drive publish URL arms CDN preview", () => {
+  const preview = "https://media.chicagoshining.com/studio/previews/recEkLNH6kYcXKDVa/jobs/job.mp4";
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Ready to Publish",
+    publish_asset_url: "https://drive.google.com/file/d/1abc/view",
+    studio_preview_url: preview,
+    tiktok_draft_status: null,
+  });
+  assert.equal(pastDueTikTokVideoDrivePubCdnPreviewCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_VIDEO_DRIVE_PUB_CDN_PREVIEW");
+  assert.equal(patch.body.publish_asset_url, preview);
+  assert.equal(patch.body.tiktok_draft_status, "Ready for Assets");
+});
+
+test("FB Photo Pending Finalize with post id arms FB3 eligibility", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Publishing",
+    fb_publish_status: "Published Pending Finalize",
+    error_messages: {
+      Platform_Post_ID: "1344485802076021_122134823091474000",
+      FB_Photo_IDs_JSON: "[\"1\",\"2\"]",
+    },
+  });
+  assert.equal(pastDueFbPhotoPendingFinalizeCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_PHOTO_PENDING_FINALIZE");
+  assert.equal(patch.body.publish_status, "Publishing");
+  assert.equal(patch.body.publish_retry_eligible, true);
+});
+
+test("FB Reel Ready to Render + CDN arms Video Ready", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Reel",
+    publish_status: "Ready to Publish",
+    publish_asset_url: URL,
+    error_messages: { FB_Slideshow_Status: "Ready to Render" },
+  });
+  assert.equal(pastDueFbReelVideoReadyCdnCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_REEL_VIDEO_READY_CDN");
+  assert.equal(patch.body.error_messages.FB_Slideshow_Status, "Video Ready");
+});
+
+test("TikTok emailed handoff parks Manual Needed — never premature Published", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Ready to Publish",
+    error_messages: { TikTok_Draft_Email_Sent_At: "2026-12-09T12:00:00Z" },
+  });
+  assert.equal(pastDueTikTokEmailHandoffPublishedCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_EMAIL_HANDOFF_MANUAL");
+  assert.equal(patch.body.publish_status, "Manual Publish Required");
+  assert.match(patch.body.tiktok_draft_status, /Draft Delivered/);
+  assert.equal(patch.body.published_at, undefined);
+  assert.notEqual(patch.body.publish_status, "Published");
+});
+
+test("TikTok emailed handoff already Manual Needed is a no-op (URL entry stays open)", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Manual Publish Required",
+    tiktok_draft_status: "Draft Delivered — Manual Action Required",
+    error_messages: { TikTok_Draft_Email_Sent_At: "2026-12-09T12:00:00Z" },
+  });
+  assert.equal(pastDueTikTokEmailHandoffPublishedCandidate(r, NOW), true);
+  assert.equal(pastDueProactiveArmPatch(r, NOW), null);
+});
+
+test("IG Story with container arms Publishing for AP1-IGS-POLL", () => {
+  const r = row({
+    platform_output_type: "Instagram Story",
+    publish_status: "Ready to Publish",
+    error_messages: {
+      IG_Story_Status: "Publishing",
+      IG_Story_Container_ID: "18130803964917943",
+    },
+  });
+  assert.equal(pastDueIgStoryContainerPollArmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_STORY_CONTAINER_POLL_ARM");
+  assert.equal(patch.body.publish_status, "Publishing");
+});
+
+test("FB Story Platform_Media_ID stamps Published", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Story",
+    publish_status: "Ready to Publish",
+    error_messages: { Platform_Media_ID: "1185885197546046" },
+  });
+  assert.equal(pastDueFbStoryMediaIdPublishedCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_STORY_MEDIA_ID_PUBLISHED");
+  assert.equal(patch.body.publish_status, "Published");
+  assert.match(patch.body.platform_post_url, /1185885197546046/);
+});
+
+test("FB Story blank Publish_Asset_URL arms CDN preview for FB-STORY-GRAPH", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Story",
+    publish_status: "Ready to Publish",
+    publish_asset_url: "",
+    studio_preview_url: URL,
+    fb_publish_status: "Ready for Assets",
+  });
+  assert.equal(pastDueFbStoryCdnPreviewArmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_STORY_CDN_PREVIEW_ARM");
+  assert.equal(patch.body.publish_asset_url, URL);
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+  assert.equal(pastDueFbStoryCdnPreviewArmCandidate({
+    ...r,
+    publish_asset_url: URL,
+  }, NOW), false);
+});
+
+test("FB Story Ready to Schedule with CDN arms auto_publish for FB-STORY-GRAPH", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Story",
+    publish_status: "Ready to Schedule",
+    publish_asset_url: URL,
+    studio_preview_url: URL,
+    fb_publish_status: "Ready for Assets",
+    auto_publish_enabled: false,
+  });
+  assert.equal(pastDueFbStoryReadyToScheduleCdnArmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_STORY_READY_TO_SCHEDULE_CDN_ARM");
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+  assert.equal(patch.body.auto_publish_enabled, true);
+  assert.equal(patch.body.fb_publish_status, "Ready for Assets");
+  assert.equal(patch.body.publish_asset_url, URL);
+  assert.equal(pastDueFbStoryReadyToScheduleCdnArmCandidate({
+    ...r,
+    publish_status: "Ready to Publish",
+  }, NOW), false);
+});
+
+test("FB Photo source_location_mismatch rebooks +24h", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    scheduled_post_date: "2026-12-08T01:00:00.000Z",
+    error_messages: {
+      Publish_Error_Stage: "source_location_mismatch",
+      Publish_Error_Message: "FB0 source_location_mismatch",
+    },
+  });
+  assert.equal(pastDueAssetHoldRebookCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_ASSET_HOLD_REBOOK");
+  assert.match(String(patch.body.scheduled_post_date || ""), /^2026-12-09T/);
+});
+
+test("FB Photo Set missing Image_Output_Selected arms FB0", () => {
+  const clips = [
+    { order: 1, url: "https://media.chicagoshining.com/a.jpg" },
+    { order: 2, url: "https://media.chicagoshining.com/b.jpg" },
+  ];
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    image_output_selected: false,
+    render_clip_list: clips,
+  });
+  assert.equal(pastDueFbPhotoImageOutputSelectedCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_PHOTO_IMAGE_OUTPUT_SELECTED");
+  assert.equal(patch.body.image_output_selected, true);
+});
+
+test("YouTube video id with YT1 stage advances to YT2", () => {
+  const r = row({
+    platform: "YouTube",
+    platform_output_type: "YouTube Short",
+    publish_status: "Publishing",
+    error_messages: { YouTube_Video_ID: "HBs_ZOb17iU", YouTube_Stage: "YT1" },
+  });
+  assert.equal(pastDueYoutubeVideoIdStageCatchupCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_YOUTUBE_VIDEO_ID_STAGE_CATCHUP");
+  assert.equal(patch.body.error_messages.YouTube_Stage, "YT2");
+});
+
+test("TikTok Needs Asset Repair rebooks +24h", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Slideshow",
+    publish_status: "Ready to Publish",
+    tiktok_draft_status: "Needs Asset Repair",
+  });
+  assert.equal(pastDueAssetHoldRebookCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_ASSET_HOLD_REBOOK");
+  assert.equal(patch.body.publish_status, "Ready to Schedule");
+  assert.ok(Date.parse(patch.body.scheduled_post_date) > NOW);
+});
+
+test("FB Story RTP + CDN arms Ready for Assets for Graph", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Story",
+    publish_status: "Ready to Publish",
+    publish_asset_url: URL,
+    studio_preview_url: URL,
+    auto_publish_enabled: true,
+    fb_publish_status: null,
+  });
+  assert.equal(pastDueFbStoryRtpCdnGraphArmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_STORY_RTP_CDN_GRAPH_ARM");
+  assert.equal(patch.body.fb_publish_status, "Ready for Assets");
+  assert.equal(patch.body.auto_publish_enabled, true);
+});
+
+test("TikTok Waiting for Schedule + CDN advances to Ready for Assets", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Ready to Publish",
+    tiktok_draft_status: "Waiting for Schedule",
+    publish_asset_url: URL,
+    studio_preview_url: URL,
+  });
+  assert.equal(pastDueTikTokWaitingScheduleCdnAdvanceCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_WAITING_SCHEDULE_CDN_ADVANCE");
+  assert.equal(patch.body.tiktok_draft_status, "Ready for Assets");
+  assert.notEqual(patch.body.publish_status, "Published");
+});
+
+test("TikTok Waiting for Schedule + Drive-only advances before generic RTS", () => {
+  const drive = "https://drive.google.com/file/d/1wXLbNj0ag143etMEiFXxH5uXeYaKersC/view";
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    studio_output_type: "Video Draft",
+    publish_status: "Ready to Schedule",
+    tiktok_draft_status: "Waiting for Schedule",
+    publish_asset_url: null,
+    studio_preview_url: null,
+    final_file_url: drive,
+    error_messages: { Final_File_ID: "1wXLbNj0ag143etMEiFXxH5uXeYaKersC" },
+  });
+  assert.equal(pastDueTikTokWaitingScheduleCdnAdvanceCandidate(r, NOW), true);
+  assert.equal(pastDueTikTokWaitingScheduleDriveAdvanceCandidate(r, NOW), true);
+  assert.equal(resolveTikTokWaitingScheduleAsset(r)?.kind, "drive");
+  // Must win over generic Ready to Schedule arm (which would leave Waiting).
+  assert.equal(pastDueReadyToScheduleArmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_WAITING_SCHEDULE_DRIVE_ADVANCE");
+  assert.equal(patch.body.tiktok_draft_status, "Ready for Assets");
+  assert.equal(patch.body.tiktok_draft_type, "Video");
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+  assert.equal(patch.body.auto_publish_enabled, true);
+  assert.equal(patch.body.publish_asset_url, drive);
+  assert.equal(patch.body.error_messages.Final_File_ID, "1wXLbNj0ag143etMEiFXxH5uXeYaKersC");
+  assert.notEqual(patch.body.publish_status, "Published");
+  assert.match(patch.body.error_messages.Studio_Publish_Dispatch_Note, /Drive final/);
+});
+
+test("TikTok Waiting reconstructs CDN from Studio_Preview_R2_Key when no Drive", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Ready to Schedule",
+    tiktok_draft_status: "Waiting for Schedule",
+    publish_asset_url: null,
+    studio_preview_url: null,
+    final_file_url: null,
+    error_messages: {
+      Studio_Preview_R2_Key: "studio/previews/recM51TruD5yq6Wtr/jobs/job-20261121083135-9862b492.mp4",
+    },
+  });
+  const asset = resolveTikTokWaitingScheduleAsset(r);
+  assert.equal(asset?.kind, "cdn");
+  assert.match(asset.url, /^https:\/\/media\.chicagoshining\.com\/studio\/previews\//);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_WAITING_SCHEDULE_CDN_ADVANCE");
+  assert.equal(patch.body.tiktok_draft_status, "Ready for Assets");
+});
+
+test("IG Reel media id + RTP arms Publishing for poll", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Reel",
+    publish_status: "Ready to Publish",
+    error_messages: { Platform_Media_ID: "17914677609575604" },
+  });
+  assert.equal(pastDueIgReelMediaIdPollArmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_REEL_MEDIA_ID_POLL_ARM");
+  assert.equal(patch.body.publish_status, "Publishing");
+});
+
+test("YouTube Short package without video id forces YT0", () => {
+  const r = row({
+    platform: "YouTube",
+    platform_output_type: "YouTube Short",
+    publish_status: "Ready to Publish",
+    publish_asset_url: URL,
+    studio_preview_url: URL,
+    error_messages: { YouTube_Stage: "YT1" },
+  });
+  assert.equal(pastDueYoutubePackageReadyYt0ArmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_YOUTUBE_PACKAGE_READY_YT0_ARM");
+  assert.equal(patch.body.error_messages.YouTube_Stage, "YT0");
+});
+
+test("IG Carousel Retry Pending children_ready=0 rearms AP0C", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Carousel",
+    publish_status: "Ready to Publish",
+    ig_carousel_status: "Retry Pending",
+    ig_carousel_children_ready_count: 0,
+    render_clip_list: [{ url: "https://a/0.jpg" }, { url: "https://a/1.jpg" }],
+  });
+  assert.equal(pastDueIgCarouselAp0cRearmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_CAROUSEL_AP0C_REARM");
+  assert.equal(patch.body.ig_carousel_status, "Ready for Asset Prep");
+});
+
 test("studio heal no-ops without Supabase", async () => {
-  assert.deepEqual(await studioHealPastDueProactiveArm({}), { healed: [], dirtyIds: [] });
+  assert.deepEqual(await studioHealPastDueProactiveArm({}), {
+    healed: [], dirtyIds: [], scanned: 0, matched: 0, failed: [],
+  });
 });

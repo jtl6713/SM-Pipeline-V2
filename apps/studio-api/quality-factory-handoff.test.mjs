@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   FACTORY_HANDOFF_SCHEMA, FACTORY_HANDOFF_SIGNATURE, FACTORY_HANDOFF_RUNBOOK,
   assessProductionFactoryHandoff, auditFactoryCardProjection, scanRecentProductionFactoryHandoffs,
-  newStoryNarrationIssue, newStoryNarrationCandidate,
+  newStoryNarrationIssue, newStoryNarrationCandidate, storyMarketIssue, staleStoryQueueIssue,
 } from "./quality-factory-handoff.mjs";
 
 const request=()=>({
@@ -528,4 +528,55 @@ test("scheduled Quality Agent sampler surfaces wrong new Story narrator without 
   assert.equal(report.findings[0].reason,"new_story_narration_voice_mismatch");
   assert.equal(report.findings[0].automatic_action_authorized,false);
   assert.equal(report.reports[0].publishing_authorized,false);
+});
+
+test("Story queue QA distinguishes old admission from owned render and recent progress",()=>{
+  const base={...video(),studio_output_type:"Story",output_status:"In Production",
+    render_status:"Waiting in Render Queue",final_file_url:null,updated_at:"2026-12-07T10:00:00Z"};
+  const now="2026-12-07T12:00:00Z";
+  assert.equal(staleStoryQueueIssue(base,now),"story_admission_stalled_requires_reconciliation");
+  assert.equal(staleStoryQueueIssue({...base,render_status:"Rendering",remotion_job_id:"owned"},now),
+    "story_owned_render_stale_requires_status_reconciliation");
+  assert.equal(staleStoryQueueIssue({...base,updated_at:"2026-12-07T11:50:00Z"},now),null);
+  assert.equal(staleStoryQueueIssue({...base,output_status:"Approved for Publishing"},now),null);
+  const req={...request(),production_job:{step:"running"},output_plan:{items:[{platform:base.platform,output_type:"Story"}]}};
+  const report=assessProductionFactoryHandoff({request:req,outputs:[base],checkedAt:now});
+  assert.equal(report.findings[0].reason,"story_admission_stalled_requires_reconciliation");
+  assert.equal(report.findings[0].automatic_action_authorized,false);
+  assert.equal(report.publishing_authorized,false);
+});
+test("independent Story QA rejects known foreign hashtags for all four canonical markets",()=>{
+  for(const [market,good,bad] of [["Chicago","#Chicago","#LosAngeles"],
+    ["Los Angeles","#LosAngeles","#Chicago"],["New York City","#NYC","#MiamiShining"],["Miami","#Miami","#VisitNYC"]]){
+    const profile={id:"profile",market_name:market};
+    const row={content_profile_id:"profile",output_caption:"City view "+good+" #Travel"};
+    assert.equal(storyMarketIssue(row,profile),null);
+    assert.equal(storyMarketIssue({...row,output_caption:row.output_caption+" "+bad},profile),"story_foreign_market_hashtag");
+    assert.equal(storyMarketIssue(row,{...profile,id:"different"}),"story_market_authority_unverified");
+  }
+});
+
+
+test("independent QA surfaces stale automatic library stamp without claiming missing output count",async()=>{
+ const checkedAt="2026-12-09T04:00:00Z";
+ const req={...request(),promoted_content_item_id:null,request_status:"Submitted",
+  production_notes:"origin=autonomous cited_trend=library\n\nIdea creative direction",
+  production_job:{schema_version:"studio.production-job.1",step:"stamp",route:"uploaded:photo_sequence",
+    detail:"Waiting for complete committed platform destination handoff",updated_at:"2026-12-09T01:08:04Z"}};
+ const report=assessProductionFactoryHandoff({request:req,outputs:[],checkedAt});
+ assert.equal(report.status,"repair_required");assert.equal(report.actual_count,null);
+ assert.equal(report.findings[0].reason,"automatic_library_destination_handoff_stale");
+ assert.equal(report.findings[0].automatic_action_authorized,false);
+ assert.equal(report.publishing_authorized,false);
+ const fresh={...req,production_job:{...req.production_job,updated_at:"2026-12-09T03:59:00Z"}};
+ assert.equal(assessProductionFactoryHandoff({request:fresh,outputs:[],checkedAt}).status,"in_progress");
+ const manual={...req,production_notes:"origin=manual"};
+ assert.equal(assessProductionFactoryHandoff({request:manual,outputs:[],checkedAt}).status,"in_progress");
+ const paths=[];
+ const scan=await scanRecentProductionFactoryHandoffs({scope:"unresolved_oldest",checkedAt,read:async path=>{
+  paths.push(path);return [req];
+ }});
+ assert.equal(paths.length,1);assert.match(paths[0],/production_job->>step.eq.stamp/);
+ assert.equal(scan.incomplete_count,1);assert.equal(scan.reports[0].actual_count,null);
+ assert.equal(scan.findings[0].reason,"automatic_library_destination_handoff_stale");
 });

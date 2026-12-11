@@ -51,3 +51,18 @@ def test_authoritative_metadata_terms_falls_back_to_asset_name_when_extractor_er
     assert "bean" in search
     assert ai == search
     assert description == ""
+
+
+def test_classification_preserves_only_existing_watermark_receipt_on_replay():
+    from a3.metadata_merge import preserve_branding_receipt
+    import pytest
+    marker = "[watermarked:ChicagoShining - Chicago] Source master Drive ID: original-123"
+    current = {"fields": {"Google Drive File ID": "derivative-123", "Asset_Description": "Before\n" + marker}}
+    fields = {"Asset_Description": "New description", "Exclusion_Reasons": ["Low Quality"]}
+    saved = preserve_branding_receipt(fields, current)
+    assert saved["Asset_Description"] == "New description\n" + marker
+    assert saved["Exclusion_Reasons"] == ["Low Quality"]
+    assert preserve_branding_receipt(saved, current) == saved
+    assert preserve_branding_receipt({"Asset_Description": "New description\n" + marker}, {"fields": {"Google Drive File ID": "unbranded"}})["Asset_Description"] == "New description"
+    with pytest.raises(RuntimeError, match="cannot replace"):
+        preserve_branding_receipt({**fields, "Google Drive File ID": "other"}, current)

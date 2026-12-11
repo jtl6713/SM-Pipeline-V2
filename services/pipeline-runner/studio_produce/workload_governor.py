@@ -23,6 +23,8 @@ logger = logging.getLogger("pipeline-runner.workload-governor")
 DISPATCH_INTERVAL = 2.0
 MAX_REQUEUE_DELAY_SECONDS = 15 * 60
 MAX_CONSECUTIVE_YIELDS = 8
+DOWNSTREAM_WAIT_POLL_SECONDS = 60
+MAX_DOWNSTREAM_WAIT_SECONDS = 90 * 60
 HEARTBEAT_INTERVAL = 30.0
 LEASE_SECONDS = 20 * 60
 # A dead client can leave a server-side HTTP request in flight. Preserve a
@@ -165,6 +167,9 @@ def _connect() -> Iterator[sqlite3.Connection]:
                     # Legacy leases have no owner evidence and retain normal expiry.
                     init.execute("BEGIN IMMEDIATE")
                     try:
+                        producer_columns = {row[1] for row in init.execute("PRAGMA table_info(producer_jobs)")}
+                        if "downstream_wait_since" not in producer_columns:
+                            init.execute("ALTER TABLE producer_jobs ADD COLUMN downstream_wait_since REAL")
                         resource_columns = {row[1] for row in init.execute("PRAGMA table_info(resource_leases)")}
                         if "owner_pid" not in resource_columns:
                             init.execute("ALTER TABLE resource_leases ADD COLUMN owner_pid INTEGER")
@@ -251,7 +256,7 @@ def enqueue(request_id: str, *, resume: bool = False) -> bool:
             # Only an explicitly authorized resume may unpark stalled work.
             # Never mutate a currently running claim.
             db.execute("""UPDATE producer_jobs
-                SET resume_requested=1,state='queued',consecutive_yields=0,available_at=?
+                SET resume_requested=1,state='queued',consecutive_yields=0,downstream_wait_since=NULL,available_at=?
                 WHERE request_id=? AND state IN ('queued','paused')""", (now, request_id))
         db.commit()
     return bool(created)
@@ -296,7 +301,7 @@ def rearm_parked_story_job(request_id: str, job_id: str) -> str:
             db.commit()
             return "story_recovery_budget_exhausted"
         changed = db.execute("""UPDATE producer_jobs
-            SET state='queued',available_at=?,consecutive_yields=0,resume_requested=1
+            SET state='queued',available_at=?,consecutive_yields=0,downstream_wait_since=NULL,resume_requested=1
             WHERE request_id=? AND state='paused' AND token IS NULL AND lease_until IS NULL""",
             (now,request_id)).rowcount
         if changed != 1:
@@ -515,6 +520,11 @@ def claim_next() -> tuple[str, str] | None:
         # normal concurrency. A successful job finish clears the half-open latch.
         has_outage = db.execute("SELECT 1 FROM governor_control WHERE name='database'").fetchone()
         allowed = 1 if has_outage else max_jobs()
+        # A denied, authenticated fanout request may reserve the next free
+        # Worker turn, not a running slot. Preserve one Python slot, the
+        # global cap, and all circuit/probe/maintenance fences.
+        if not has_outage and allowed > 1 and not worker_active and _fanout_turn_pending(db, now):
+            allowed -= 1
         if active >= allowed:
             db.commit()
             return None
@@ -551,6 +561,19 @@ def claim_next() -> tuple[str, str] | None:
 WORKER_HEAVY_SCOPE = "worker_heavy"
 WORKER_HEAVY_LEASE_SECONDS = 120
 WORKER_HEAVY_LIMIT = 1  # Reserve at least one of the global two slots for Python.
+FANOUT_TURN_SCOPE = "worker_fanout_turn"
+FANOUT_TURN_KEY = "singleton"
+FANOUT_TURN_SECONDS = 330  # one five-minute recovery interval plus jitter
+
+
+def _fanout_turn_pending(db, now):
+    return bool(db.execute("SELECT 1 FROM resource_leases WHERE scope=? AND lease_key=? AND lease_until>?",
+                           (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY, now)).fetchone())
+
+
+def claim_worker_fanout_heavy(idea_id: str, token: str) -> bool:
+    """Ordinary closed-circuit admission with one expiring next-turn signal."""
+    return _claim_worker_heavy(idea_id, token, selected_vo=False, fanout=True)[0]
 
 
 # One explicitly selected-photo admission checkpoint may prove a cooled
@@ -582,7 +605,7 @@ def claim_selected_vo_heavy(idea_id: str, token: str) -> tuple[bool, bool]:
     return _claim_worker_heavy(idea_id, token, selected_vo=True)
 
 
-def _claim_worker_heavy(idea_id: str, token: str, *, selected_vo: bool) -> tuple[bool, bool]:
+def _claim_worker_heavy(idea_id: str, token: str, *, selected_vo: bool, fanout: bool = False) -> tuple[bool, bool]:
     if not enabled() or recovery_read_only_active():
         return False, False
     with _connect() as db:
@@ -619,11 +642,25 @@ def _claim_worker_heavy(idea_id: str, token: str, *, selected_vo: bool) -> tuple
                 db.commit()
                 return False, False
         elif (allowed == 1 and python_ready) or worker_running >= worker_limit or running + worker_running >= allowed:
+            if fanout and allowed > 1 and running + worker_running >= allowed:
+                # No lease or write authority is granted here. A bounded,
+                # lane-level demand signal survives a denied token's release.
+                db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_key=? AND lease_until<=?",
+                           (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY, now))
+                db.execute("INSERT OR IGNORE INTO resource_leases(scope,lease_key,token,lease_until) VALUES(?,?,?,?)",
+                           (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY, "pending", now + FANOUT_TURN_SECONDS))
+            db.commit()
+            return False, False
+        elif not fanout and allowed > 1 and _fanout_turn_pending(db, now):
+            # A ready-queue claim cannot steal the reserved fanout turn.
             db.commit()
             return False, False
         claimed = db.execute("""INSERT OR IGNORE INTO resource_leases
             (scope,lease_key,token,lease_until) VALUES (?,?,?,?)""",
             (WORKER_HEAVY_SCOPE, idea_id, token, now + WORKER_HEAVY_LEASE_SECONDS)).rowcount
+        if claimed and fanout:
+            db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_key=?",
+                       (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY))
         if claimed and epoch is not None:
             db.execute("""INSERT INTO resource_leases(scope,lease_key,token,lease_until) VALUES (?,?,?,?)""",
                        (WORKER_RECOVERY_SCOPE, _worker_probe_key(idea_id, epoch), token, now + WORKER_HEAVY_LEASE_SECONDS))
@@ -731,7 +768,7 @@ def job_valid(request_id: str, token: str) -> bool:
     return bool(row and row[0] == "running" and row[1] == token and row[2] > time.time())
 
 
-def finish_job(request_id: str, token: str, *, requeue: bool = False, progressed: bool = False, maintenance_yield: bool = False) -> None:
+def finish_job(request_id: str, token: str, *, requeue: bool = False, progressed: bool = False, maintenance_yield: bool = False, downstream_wait: bool = False) -> None:
     """Yielded jobs are delayed and eventually parked for explicit review.
 
     A parked job is retained (never discarded) and can be resumed through
@@ -742,18 +779,30 @@ def finish_job(request_id: str, token: str, *, requeue: bool = False, progressed
         now = time.time()
         if requeue:
             row = db.execute(
-                """SELECT consecutive_yields FROM producer_jobs
+                """SELECT consecutive_yields,downstream_wait_since FROM producer_jobs
                 WHERE request_id=? AND token=? AND state='running' AND lease_until>?""",
                 (request_id, token, now),
             ).fetchone()
             if row:
-                streak = int(row[0]) if maintenance_yield else (1 if progressed else int(row[0]) + 1)
-                parked = streak >= MAX_CONSECUTIVE_YIELDS
-                delay = min(MAX_REQUEUE_DELAY_SECONDS, 30 * (2 ** min(streak - 1, 5)))
+                wait_since = row[1]
+                if downstream_wait and wait_since is None:
+                    wait_since = now
+                bounded_wait = bool(downstream_wait and now - wait_since < MAX_DOWNSTREAM_WAIT_SECONDS)
+                if bounded_wait:
+                    # Neither increment nor erase the pre-existing failure budget.
+                    streak = int(row[0])
+                    parked = False
+                    delay = DOWNSTREAM_WAIT_POLL_SECONDS
+                else:
+                    streak = int(row[0]) if maintenance_yield else (1 if progressed else int(row[0]) + 1)
+                    parked = streak >= MAX_CONSECUTIVE_YIELDS
+                    delay = min(MAX_REQUEUE_DELAY_SECONDS, 30 * (2 ** min(streak - 1, 5)))
+                    if progressed and not maintenance_yield:
+                        wait_since = None
                 db.execute("""UPDATE producer_jobs SET state=?,token=NULL,lease_until=NULL,
-                    available_at=?,consecutive_yields=?
+                    available_at=?,consecutive_yields=?,downstream_wait_since=?
                     WHERE request_id=? AND token=? AND state='running' AND lease_until>?""",
-                    ("paused" if parked else "queued", now + delay, streak, request_id, token, now))
+                    ("paused" if parked else "queued", now + delay, streak, wait_since, request_id, token, now))
                 if parked:
                     logger.error("producer request=%s paused after repeated no-progress yields", request_id)
         else:

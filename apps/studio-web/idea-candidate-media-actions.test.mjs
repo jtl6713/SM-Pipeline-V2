@@ -143,3 +143,11 @@ test("#4090 actual queued description shows next automatic retry and persisted p
  assert.doesNotMatch(blocked,/Next automatic retry/);
  assert.match(app,/Technical recovery is needed; changing your photos is not required/);
 });
+
+test("manual candidate selection preserves a mixed photo and clip order",async()=>{
+  const f=fixture();
+  const selection=["recPhoto","recClip"];
+  await f.ctx.saveCandidateMediaChange(f.idea,{candidate_media_selection:selection,expected_media_ids:["recOld"]},"Saved");
+  assert.deepEqual(f.calls[0].body.candidate_media_selection,selection);
+  assert.deepEqual(f.updates[0].library_asset_ids,selection);
+});

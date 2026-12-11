@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {buildDashboardSnapshot,dashboardPage,factoryDashboardEvidence} from './home-dashboard-v2-projection.mjs';
 import {refreshDashboardCache,makeDashboardIndex,projectDashboardIndex,MAX_AGE_MS} from './home-dashboard-cache.mjs';
 import {dashboardV2Request} from './home-dashboard-v2-http.mjs';
-import {strictDashboardScan,dashboardOutputMode} from './home-dashboard-source.mjs';
+import {strictDashboardScan,dashboardOutputMode,dashboardRequestEvidence} from './home-dashboard-source.mjs';
 const id=n=>'rec'+String(n).padStart(14,'0');
 const chicago=id(90),miami=id(91);
 const now=Date.parse('2026-11-29T12:00:00Z');
@@ -213,4 +213,27 @@ test('history evidence stays separate from current inventory and retains exact c
  route.search=new URLSearchParams({generation:agg.body.generation,metric:'performance.recovery.corrected'});
  const page=await dashboardV2Request(env,route,profiles,deps);
  assert.equal(page.status,200);assert.equal(page.body.total,1);assert.deepEqual(page.body.records.map(r=>r.id),[publicRow.id]);
+});
+
+test('Production drilldown exposes sanitized diagnostic evidence and typed update time without claiming live activity',()=>{
+ const s=buildDashboardSnapshot({...fixture,outputs:[output(201,{production_mode:'automatic',output_status:'In Production',render_status:'Rendering',remotion_job_id:'job-20261129113000-example',record_updated_at:'2026-11-29T11:31:00Z'}),output(202,{production_mode:'manual',output_status:'In Production',render_status:'Waiting in Render Queue'}),output(203,{output_status:'In Production',render_status:'Rendering'})]},profiles,{now,generation:'g'});
+ const rows=dashboardPage(s,'production.total').records;
+ assert.equal(rows.length,3);
+ assert.equal(rows[0].productionDiagnostic.state,'submitted');
+ assert.equal(rows[0].productionDiagnostic.recorded_job_at,'2026-11-29T11:30:00Z');
+ assert.equal(rows[0].lastRecordUpdateAt,'2026-11-29T11:31:00.000Z');
+ assert.equal(rows[1].productionDiagnostic.state,'queued');
+ assert.equal(rows[2].productionDiagnostic.state,'reconcile');
+ assert.equal(rows[2].lastRecordUpdateAt,null);
+ assert.equal(rows[2].mode,'unknown');
+});
+
+test('request progress is scoped to the exact typed owner chain and strips raw job details',()=>{
+ const row={content_item_id:'content',content_profile_id:'profile',content_items:{id:'content',content_profile_id:'profile',production_request_id:'request',production_requests:{id:'request',idea_candidate_id:'idea',request_status:'Submitted',master_asset_status:'Ready',output_plan_status:'Ready',variant_status:'Ready',job_step:'stamp',job_percent:'58',job_updated_at:'2026-11-29T11:30:00Z',error:'private provider detail',idea_candidates:{id:'idea',content_profile_id:'profile',production_mode:'automatic',production_source:'idea'}}}};
+ const e=dashboardRequestEvidence(row);
+ assert.deepEqual(e,{status:'Submitted',masterAssetStatus:'Ready',outputPlanStatus:'Ready',variantStatus:'Ready',step:'stamp',percent:58,jobUpdatedAt:'2026-11-29T11:30:00.000Z'});
+ const wrong=structuredClone(row);wrong.content_items.production_requests.idea_candidates.content_profile_id='different';assert.equal(dashboardRequestEvidence(wrong),null);
+ const invalid=structuredClone(row);Object.assign(invalid.content_items.production_requests,{job_step:'private arbitrary detail',job_percent:'999',job_updated_at:'not a date'});assert.equal(dashboardRequestEvidence(invalid).step,null);assert.equal(dashboardRequestEvidence(invalid).percent,null);assert.equal(dashboardRequestEvidence(invalid).jobUpdatedAt,null);
+ const snap=buildDashboardSnapshot({...fixture,outputs:[output(205,{production_mode:'automatic',output_status:'In Production',production_request_evidence:e})]},profiles,{now,generation:'g'});
+ assert.deepEqual(dashboardPage(snap,'production.total').records[0].productionRequestEvidence,e);
 });

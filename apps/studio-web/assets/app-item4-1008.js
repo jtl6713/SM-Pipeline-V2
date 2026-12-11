@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1165-story-status-4273";
+  const BUILD_ID = "item4-0.6.1185-corrective-remix-2593";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -1069,6 +1069,7 @@
       stopPipelinePoll();
     }
     if (next !== "content") stopProductionPoll();
+    else window.StudioEnterProductionInventory?.();
     if (!isHubPage(next)) stopDashboardPoll();
     if (next === "support") {
       const requested = String(options.supportDoc || "").trim();
@@ -3502,8 +3503,14 @@
     if (idea?.selected_vo_pending?.status === "queued") return "Queued for production";
     if (idea?.selected_vo_pending?.status === "blocked") return idea.selected_vo_pending.reason === "service_recovery_exhausted" ? "Production recovery needs technical attention" : "Production queue needs review";
     if (String(idea?.photo_wait_status || "") === "Waiting") return "Listening for photos";
-    if (String(idea?.photo_wait_status || "") === "Ready") return "Photos ready";
     const status = String(idea?.status || "").trim();
+    if (idea?.candidate_media_requires_new === true && ["Generated","Sent for Review"].includes(status)) {
+      const acquisition = ideaRequiredPhotoState(idea);
+      if (acquisition === "unverified") return "Photo requirement unverified";
+      if (acquisition === "incomplete") return "Acquiring photos";
+      if (acquisition === "complete") return "Photo requirement met";
+    }
+    if (String(idea?.photo_wait_status || "") === "Ready") return "Photos ready";
     if (status === "Sent for Review" || status === "Generated") return "Ready to produce";
     return status || "Unknown";
   }
@@ -3552,6 +3559,11 @@
   }
 
   function ideaShowPromoteAction(idea) {
+    // The acquisition brief is not permission to use the generic promotion path.
+    // Keep the dedicated selected-photo action inside Manage, including the
+    // existing deliberate owner-confirmed partial selection option.
+    if (idea?.candidate_media_requires_new === true && !ideaHasProductionRequest(idea) &&
+        (ideaRequiredPhotoState(idea) !== "complete" || automaticSelectedVoCandidate(idea))) return false;
     return ideaCanPromote(idea) && !ideaHasProductionRequest(idea);
   }
 
@@ -3829,6 +3841,7 @@
     // The gallery is a first-class, always-visible part of Manage (not photo-wait-only).
     wrap.hidden = false;
     if (heading) heading.textContent = `Assigned assets (${items.length})`;
+    if (heading && (ideaPhotoRequirement(idea) || idea?.candidate_media_requires_new === true || idea?.candidate_photo_watch_eligible === true)) heading.textContent += " · " + ideaPhotoProgressText(idea);
     if (hint) hint.textContent = items.length
       ? "These photos and clips are already linked to this idea or its Production draft. Open Production to add, remove, or reorder them before approval."
       : (ideaAssignedMediaLoading
@@ -3934,6 +3947,7 @@
     const savedPhotoCandidate = automaticSelectedVoCandidate({...idea, photo_wait_status: "Not Needed"});
     if (savedPhotoCandidate && contentType === "Vertical Short Video" && vo !== "No"
         && ["", "Not Needed", "Waiting", "Ready"].includes(wait)) {
+      if (idea.library_asset_ids?.some(id=>idea.library_asset_kinds?.[id]==="clip")) return deny("Your clips are saved. Use a clip-capable Production workflow; this automatic narrated-photo route accepts stills only.");
       if (ids.length < 2 || ids.length > 10) return deny("Save 2–10 assigned photos before preparing a narrated video.");
       return {route:"selected-vo", ids, releasePhotoWait:wait === "Waiting" || wait === "Ready"};
     }
@@ -3966,6 +3980,8 @@
   function automaticSelectedVoIds(idea) {
     const ids = idea?.library_asset_ids;
     if (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !/^rec[A-Za-z0-9]{14}$/.test(id)) || new Set(ids).size !== ids.length) return [];
+    // Mixed media stays saved; the dedicated selected-still VO route cannot consume clips.
+    if (idea?.library_asset_kinds && ids.some(id=>idea.library_asset_kinds[id]!=="photo")) return [];
     return ids.slice();
   }
   function selectedVoQueueDescription(idea, now = Date.now()) {
@@ -3980,7 +3996,10 @@
     const reason = p.last_attempt_at ? (labels[p.reason] && p.reason === "service_recovery_exhausted" ? labels[p.reason] : details[p.admission_detail] || labels[p.reason] || "Admission restriction not yet verified") : "Waiting for admission check";
     const next = p.status === "queued" && Number.isFinite(Date.parse(p.next_attempt_at || "")) ? "Next automatic retry " + formatStudioDateTime(p.next_attempt_at) : "";
     const progress = Number(p.prepared_count)>0 ? Number(p.prepared_count)+" prepared photos saved" : "";
-    return [reason,progress,age,last,next].filter(Boolean).join(" · ");
+    const failures={visual_screen_unavailable:"Visual screening service unavailable",overlay_review:"Photo needs overlay review",asset_policy_rejected:"Photo is not eligible",watermark_service_failed:"Watermark service failed",prepared_asset_changed:"Previously prepared photo changed",checkpoint_unconfirmed:"Preparation checkpoint not confirmed",preparation_incomplete:"Photo preparation incomplete"};
+    const failure=p.preparation_failure;
+    const exact=failures[failure?.code] ? failures[failure.code]+(Number.isInteger(failure.position)?` (photo ${failure.position})`:"") : "";
+    return [reason,exact,progress,age,last,next].filter(Boolean).join(" · ");
   }
   function automaticSelectedVoEligible(idea) {
     const count = automaticSelectedVoIds(idea).length;
@@ -3999,6 +4018,15 @@
     if (button) { button.disabled = true; button.textContent = "Creating voiceover…"; }
     setManageMessage("Writing narration for your " + ids.length + " assigned photos and preparing Automatic Production. Nothing publishes.");
     try {
+      if (activeIdea?.id === idea.id && $("ideaManageDrawer")?.classList.contains("open")) {
+        const chosen = managedIdeaProductionPayload();
+        const routeDirty = String(chosen.content_type || "") !== String(idea.content_type || "") || !samePlatformList(chosen.platforms, idea.platforms);
+        if (routeDirty) {
+          if (!chosen.content_type || !chosen.platforms.length) throw new Error("Choose both Master Content Type and Target Platforms before preparing.");
+          const saved = await saveManagedIdeaIdentity({quiet: true, reloadList: false, forceProduction: true});
+          verifyManagedIdeaRoute(saved, chosen);
+        }
+      }
       const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}/timed-script`, {
         method: "POST",
         body: JSON.stringify({create_voiceover_timeline: true, automatic_selected_media: true, library_asset_ids: ids,
@@ -4059,9 +4087,11 @@
           ? idea.selected_vo_pending.reason === "service_recovery_exhausted"
             ? selectedVoQueueDescription(idea)+". Your selection and saved preparation are retained. Technical recovery is needed; changing your photos is not required."
             : "The queued request needs review. "+selectedVoQueueDescription(idea)+". Verify the selected photos and click Create VO timeline to try again."
+          : idea?.library_asset_ids?.some(id=>idea.library_asset_kinds?.[id]==="clip")
+          ? "Your clips are saved. Use a clip-capable Production workflow; Create VO timeline accepts stills only."
           : count >= 2 && count <= 10
-          ? `${count} assigned photos are saved. Select Create VO timeline to prepare a narrated video automatically for Approval Factory. No Production editor or publishing approval is required here.`
-          : "Save 2–10 eligible assigned photos, then select Create VO timeline. Automatic Production stops at Approval Factory.";
+          ? `${count} assigned photos are saved. For complete eligible acquisition Ideas, saving the selection queues automatic preparation for Approval Factory. Create VO timeline remains available for other eligible selections. Nothing publishes.`
+          : "Save eligible assigned photos. Complete automatic acquisition Ideas queue preparation from the photo save; other eligible selections can use Create VO timeline. Automatic Production stops at Approval Factory.";
       }
     }
     if (!blocked) return;
@@ -4076,16 +4106,22 @@
   // Readiness is information, not an additional promotion action.
   // Preserve the explicit Manual Production route when it is actually eligible.
   function syncIdeaPhotosReadyStatus(idea, hasPhotos) {
+    const acquisition = idea?.candidate_media_requires_new === true;
     const ready = !ideaIsPromoted(idea) && !idea?.is_on_hold
       && String(idea?.photo_wait_status || "").trim() !== "Waiting"
-      && (String(idea?.photo_wait_status || "").trim() === "Ready" || hasPhotos);
+      && (acquisition ? ideaRequiredPhotoState(idea) === "complete" :
+        (String(idea?.photo_wait_status || "").trim() === "Ready" || hasPhotos));
     const status = $("ideaPhotosReadyStatus");
     const promote = $("promoteIdeaButton");
     const manualAction = idea?.production_mode === "manual" && ideaCanPromote(idea)
       && !ideaHasProductionRequest(idea);
-    if (status) status.hidden = !ready;
+    if (status) {
+      status.hidden = !ready;
+      status.textContent = acquisition ? "Photo requirement met" : "✓ Photos ready";
+    }
     if (promote) {
-      promote.hidden = ready && !manualAction;
+      promote.hidden = (acquisition && !ideaHasProductionRequest(idea) &&
+        (ideaRequiredPhotoState(idea) !== "complete" || automaticSelectedVoCandidate(idea))) || (ready && !manualAction);
       promote.disabled = promote.hidden || !ideaCanPromote(idea);
       if (ready && manualAction) promote.textContent = "Promote to production";
     }
@@ -4094,6 +4130,12 @@
 
   function updateIdeaDrawer(idea) {
     const sameIdea = Boolean(activeIdea?.id && idea?.id && activeIdea.id === idea.id);
+    // Same-Idea media/watch refreshes must not reset an unsaved destination edit.
+    const routeDraft = sameIdea && $("ideaManageDrawer")?.classList.contains("open") ? {
+      content_type: $("promoteContentType")?.value || "", platforms: selectedPromotionPlatforms(),
+    } : null;
+    const dirtyType = routeDraft && routeDraft.content_type !== String(activeIdea?.content_type || "");
+    const dirtyPlatforms = routeDraft && !samePlatformList(routeDraft.platforms, activeIdea?.platforms);
     const picker = $("ideaLibraryPicker");
     const pickerWasOpen = sameIdea && picker && !picker.hidden;
     const preservedSelected = pickerWasOpen ? new Set(ideaLibrarySelected) : null;
@@ -4114,6 +4156,8 @@
     if (ideaName && !sameIdea) ideaName.value = String(idea?.primary_location || idea?.title || "").replace(/\s+/g," ").trim().slice(0,120);
     if ($("ideaDirectUploadInput")) $("ideaDirectUploadInput").disabled = candidateMediaUiAllowed(idea) ? ideaDirectUploadBusy : ideaIsPromoted(idea) || Boolean(idea?.is_on_hold) || idea?.photo_wait_status === "Not Needed";
     $("ideaDrawerHeading").textContent = idea?.title || "Manage idea";
+    const workflow = $("ideaWorkflowSummary");
+    if (workflow) workflow.innerHTML = ideaWorkflowMarkup(idea);
     $("ideaDetailStatus").innerHTML = badge(ideaStatusLabel(idea));
     $("ideaDetailCandidate").textContent = idea?.candidate_id ? `#${idea.candidate_id}` : idea?.id || "—";
     const ideaCreated = $("ideaDetailCreated");
@@ -4128,9 +4172,10 @@
     $("editIdeaTitle").value = idea?.title || "";
     $("editIdeaSummary").value = idea?.summary || "";
 
-    setSelectValue("promoteContentType", idea?.content_type, "");
+    setSelectValue("promoteContentType", dirtyType ? routeDraft.content_type : idea?.content_type, "");
+    const displayedPlatforms = dirtyPlatforms ? routeDraft.platforms : idea?.platforms;
     document.querySelectorAll('input[name="promotePlatform"]').forEach((input) => {
-      input.checked = Array.isArray(idea?.platforms) && idea.platforms.includes(input.value);
+      input.checked = Array.isArray(displayedPlatforms) && displayedPlatforms.includes(input.value);
     });
     setSelectValue("promoteVoiceover", idea?.include_voiceover, "Use Profile Default");
     setSelectValue("promoteMusic", idea?.include_background_music, "Use Profile Default");
@@ -4223,7 +4268,14 @@
     }
     $("promoteIdeaButton").disabled = !promotable;
     $("ideaPromotionZone").classList.toggle("promotion-disabled", !promotable);
-    $("ideaPromotionZone").querySelectorAll("select,input,textarea").forEach((control) => { control.disabled = !promotable; });
+    // Destination configuration is independent of media/promotion readiness.
+    // Keep the existing queue and linked Production request locks intact.
+    const routeEditable = modifiable && !idea?.is_on_hold && !ideaHasProductionRequest(idea)
+      && idea?.selected_vo_pending?.status !== "queued";
+    $("ideaPromotionZone").querySelectorAll("select,input,textarea").forEach((control) => {
+      const routeControl = control.id === "promoteContentType" || control.name === "promotePlatform";
+      control.disabled = routeControl ? !routeEditable : !promotable;
+    });
     const matchButton = $("matchIdeaPhotosButton");
     if (matchButton) {
       matchButton.hidden = !ideaPhotoWaitActive(idea) || promoted || Boolean(idea?.is_on_hold);
@@ -4333,10 +4385,7 @@
 
   function mergeIdeaProduction(saved, sent) {
     const record = { ...(saved || {}) };
-    const sentPlatforms = Array.isArray(sent?.platforms) ? sent.platforms : [];
-    const savedPlatforms = Array.isArray(record.platforms) ? record.platforms : [];
-    if (!samePlatformList(savedPlatforms, sentPlatforms)) record.platforms = sentPlatforms;
-    if (sent?.content_type && !record.content_type) record.content_type = sent.content_type;
+    // The server receipt, never submitted form values, owns the destination route.
     if (sent?.carousel_slide_count && (record.carousel_slide_count == null || record.carousel_slide_count === "")) {
       record.carousel_slide_count = sent.carousel_slide_count;
     }
@@ -4376,17 +4425,30 @@
       && !sameOrderedIdeaMedia([...ideaLibrarySelected], idea.library_asset_ids || []);
   }
 
-  async function commitManagedCandidateSelection(idea, selected) {
+  function verifyManagedIdeaRoute(record, expected) {
+    const normalize = list => (Array.isArray(list) ? [...new Set(list.map(v => String(v || "").trim()).filter(Boolean))].sort().join("|") : "");
+    if (String(record?.content_type || "").trim() !== String(expected?.content_type || "").trim()
+        || normalize(record?.platforms) !== normalize(expected?.platforms)) {
+      throw new Error("Master Content Type or Target Platforms were not confirmed saved. Your selections have not been marked saved; retry Save changes.");
+    }
+  }
+
+  async function commitManagedCandidateSelection(idea, selected, prepare = null) {
     const profileId = idea.content_profile_links?.[0];
     if (!profileId || !candidateMediaUiAllowed(idea) || idea.selected_vo_pending?.status === "queued")
       throw new Error("Media selection is not editable now. No selection was saved.");
     const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}`, {
       method: "PATCH", retries: 0,
-      body: JSON.stringify({candidate_media_selection: selected, expected_media_ids: idea.library_asset_ids || [], content_profile_id: profileId}),
+      body: JSON.stringify({candidate_media_selection: selected, expected_media_ids: idea.library_asset_ids || [], content_profile_id: profileId, ...(prepare ? {candidate_prepare_selected_photos:prepare} : {})}),
     });
     if (result?.candidate_media_only !== true || result.record?.id !== idea.id
         || !sameOrderedIdeaMedia(selected, result.record.library_asset_ids))
       throw new Error("Media selection save could not be verified. Reopen Manage to check the saved selection.");
+    if (prepare) {
+      verifyManagedIdeaRoute(result.record,prepare);
+      if (result.automatic_selected_media!==true || result.queued!==true || result.record.selected_vo_pending?.status!=="queued")
+        throw new Error("Media/automatic handoff could not be confirmed. Reopen Manage before retrying.");
+    }
     return result.record;
   }
 
@@ -4407,6 +4469,11 @@
       throw error;
     }
     const production = managedIdeaProductionPayload();
+    if ((idea.content_type && !production.content_type) || (idea.platforms?.length && !production.platforms?.length)) {
+      const error = new Error("Master Content Type and Target Platforms cannot be cleared. Keep the saved selections or choose valid replacements.");
+      if (!quiet) setManageMessage(error.message, "error-text");
+      throw error;
+    }
     const profile = selectedProfileId;
     if (selectionDirty) { candidateMediaBusy = true; syncIdeaLibraryContinue(); }
     try {
@@ -4437,6 +4504,7 @@
             throw new Error("Settings save could not be verified.");
           if (selectionDirty && !sameOrderedIdeaMedia(selection, result.record.library_asset_ids))
             throw new Error("Settings response does not match the verified media selection.");
+          verifyManagedIdeaRoute(result.record, production);
           merged = mergeIdeaProduction(result.record, production);
         } catch (error) {
           if (selectionDirty) throw new Error(`Media saved (${selection.length} assigned), but other changes could not be confirmed: ${error.message}`);
@@ -4552,7 +4620,7 @@
       const selectedIds = [...ideaLibrarySelected];
       const record = await saveManagedIdeaIdentity({ quiet: false, reloadList: true, forceProduction: true });
       if (record) {
-        activeIdea = mergeIdeaProduction(record, managedIdeaProductionPayload());
+        activeIdea = record;
         if (selectedIds.length) {
           if (!candidateMediaUiAllowed(activeIdea)) activeIdea.library_asset_ids = selectedIds;
           ideaLibrarySelected = new Set(selectedIds);
@@ -17045,12 +17113,32 @@ function timedScriptAssetLabel(asset, index) {
     return parts.join("") || `<p class="idea-library-picker-hint">No classified Drive photos or clips matched that search.</p>`;
   }
 
+  // Acquisition briefs have a distinct explicit full-selection action. Partial
+  // selections, mixed media, held/manual Ideas and other workflows remain save-only.
+  function candidatePhotoHandoffRoute(idea, selected) {
+    const required=Number(idea?.required_new_image_count);
+    if (!ordinaryEditorGuardActive || !candidateMediaUiAllowed(idea) || !idea.candidate_media_requires_new ||
+        idea.is_on_hold || idea.production_mode==="manual" || idea.selected_vo_pending ||
+        !Number.isInteger(required) || required<2 || selected.length<required || selected.length>10 ||
+        managedIdeaDraftDirty(idea) ||
+        (idea.content_type && idea.content_type!=="Vertical Short Video")) return null;
+    const chosen=managedIdeaProductionPayload();
+    if ((chosen.content_type && chosen.content_type!=="Vertical Short Video") || chosen.include_voiceover==="No" || idea.include_voiceover==="No") return null;
+    const known=new Map(ideaLibraryPickerItems.map(item=>[item.id,item]));
+    if (selected.some(id=>{const item=known.get(id);return item ? !(item.media_kind==="photo" || item.media_kind==="image" || item.media_class==="Image") : idea.library_asset_kinds?.[id]!=="photo";})) return null;
+    const standard=["Instagram","Facebook","TikTok","YouTube"];
+    const platforms=chosen.platforms?.length ? chosen.platforms : idea.platforms?.length ? idea.platforms : standard;
+    if (platforms.some(p=>!standard.includes(p)) || (idea.platforms?.length && !samePlatformList(platforms,idea.platforms))) return null;
+    return {content_type:"Vertical Short Video",platforms:[...platforms]};
+  }
   function syncIdeaLibraryContinue() {
     const button = $("ideaLibraryContinueButton");
     if (button) {
       const candidate = candidateMediaUiAllowed(activeIdea);
+      const prepare=candidate && candidatePhotoHandoffRoute(activeIdea,[...ideaLibrarySelected]);
       button.textContent = candidate ? "Save selection to Idea" : "Continue to Production";
-      button.disabled = candidate ? activeIdea?.selected_vo_pending?.status === "queued" || candidateMediaBusy || ideaLibrarySelected.size > 50 || sameOrderedIdeaMedia([...ideaLibrarySelected], activeIdea?.library_asset_ids || []) : ideaLibrarySelected.size < 1;
+      button.title = prepare ? "Save images to this Idea and automatically prepare eligible outputs for human Approval Factory review. Nothing publishes." : "";
+      button.disabled = candidate ? activeIdea?.selected_vo_pending?.status === "queued" || candidateMediaBusy || ideaLibrarySelected.size > 50 || (!prepare && sameOrderedIdeaMedia([...ideaLibrarySelected], activeIdea?.library_asset_ids || [])) : ideaLibrarySelected.size < 1;
     }
     const selectNone = $("ideaLibrarySelectNone");
     if (selectNone) { selectNone.checked = ideaLibrarySelected.size === 0; selectNone.disabled = candidateMediaBusy; }
@@ -17954,7 +18042,7 @@ function timedScriptAssetLabel(asset, index) {
     }, 280);
   });
 
-  async function saveCandidateMediaChange(idea,fields,message) {
+  async function saveCandidateMediaChange(idea,fields,message,prepare=null) {
     if (candidateMediaBusy || idea?.selected_vo_pending?.status === "queued" || ideaRowWatchInFlight.has(idea?.id) || !candidateMediaUiAllowed(idea)) return;
     const profile=selectedProfileId, profileId=idea.content_profile_links?.[0];
     candidateMediaBusy=true;
@@ -17962,7 +18050,8 @@ function timedScriptAssetLabel(asset, index) {
     try {
       let record;
       if (Object.prototype.hasOwnProperty.call(fields, "candidate_media_selection")) {
-        record = await commitManagedCandidateSelection(idea, fields.candidate_media_selection);
+        if (prepare) record = await commitManagedCandidateSelection(idea,fields.candidate_media_selection,prepare);
+        else record = await commitManagedCandidateSelection(idea, fields.candidate_media_selection);
       } else {
         const result=await api(`/api/ideas/${encodeURIComponent(idea.id)}`,{method:"PATCH",body:JSON.stringify({...fields,content_profile_id:profileId}),retries:0});
         if (result?.candidate_media_only!==true || result.record?.id!==idea.id) throw Error("Candidate save not verified; reopen Manage.");
@@ -17979,7 +18068,11 @@ function timedScriptAssetLabel(asset, index) {
     finally { candidateMediaBusy=false; syncIdeaLibraryContinue(); if (candidateMediaUiAllowed(activeIdea) && $("watchIdeaPhotosButton")) $("watchIdeaPhotosButton").disabled=activeIdea?.selected_vo_pending?.status === "queued"; }
   }
   $("ideaLibraryContinueButton")?.addEventListener("click", async () => {
-    if (candidateMediaUiAllowed(activeIdea)) { await saveCandidateMediaChange(activeIdea,{candidate_media_selection:[...ideaLibrarySelected],expected_media_ids:activeIdea.library_asset_ids||[]},"Selection saved to Idea. Production mode and lifecycle unchanged."); return; }
+    if (candidateMediaUiAllowed(activeIdea)) {
+      const selected=[...ideaLibrarySelected],prepare=candidatePhotoHandoffRoute(activeIdea,selected);
+      await saveCandidateMediaChange(activeIdea,{candidate_media_selection:[...ideaLibrarySelected],expected_media_ids:activeIdea.library_asset_ids||[]},prepare ? "Photos and video configuration saved. Automatic Production queued for Approval Factory." : "Selection saved to Idea. Production mode and lifecycle unchanged.",prepare);
+      return;
+    }
     if (!activeIdea || ideaLibrarySelected.size < 1) return;
     try {
       const idea = await saveManagedIdeaIdentity({ quiet: true, reloadList: true });
@@ -18967,19 +19060,78 @@ function timedScriptAssetLabel(asset, index) {
     return idea?.selected_vo_pending?.status !== "queued" && candidateMediaUiAllowed(idea) && idea?.candidate_photo_watch_eligible === true &&
       Array.isArray(idea.content_profile_links) && idea.content_profile_links.length === 1;
   }
-  function ideaInlineWatchHtml(idea) {
-    const count = Array.isArray(idea?.library_asset_ids) ? new Set(idea.library_asset_ids.filter(id=>typeof id==="string"&&id.trim())).size : 0;
-    const assigned = `<div class="subtle">${count} assigned photo${count === 1 ? "" : "s"}</div>`;
+  // The acquisition brief is authoritative; production slide settings are
+  // a separate fallback for explicitly configured photo-based Ideas.
+  // Missing targets are unknown, not zero or the drawer's default value.
+  function ideaPhotoRequirement(idea) {
+    const positive = raw => {
+      const n = typeof raw === "number" || (typeof raw === "string" && /^\d+$/.test(raw.trim())) ? Number(raw) : NaN;
+      return Number.isSafeInteger(n) && n > 0 ? n : null;
+    };
+    const explicit = positive(idea?.required_new_image_count);
+    if (explicit) return {min:explicit,max:explicit,exact:true};
+    if (idea?.candidate_media_requires_new === true) return null;
+    const type = String(idea?.content_type || "").trim();
+    if (!["Carousel","Photo Set","Feed Post"].includes(type) &&
+        !["Waiting","Ready"].includes(String(idea?.photo_wait_status || "")) &&
+        idea?.candidate_photo_watch_eligible !== true) return null;
+    if (idea?.carousel_slide_count_mode === "Target range") {
+      const min=positive(idea.carousel_slide_count_min),max=positive(idea.carousel_slide_count_max);
+      return min && max && max>=min ? {min,max,exact:false} : null;
+    }
+    const exact=positive(idea?.carousel_slide_count);
+    return exact ? {min:exact,max:exact,exact:true} : null;
+  }
+  function ideaAssignedMediaCounts(idea) {
+    const ids=Array.isArray(idea?.library_asset_ids) ? [...new Set(idea.library_asset_ids.filter(id=>typeof id==="string"&&id.trim()).map(id=>id.trim()))] : [];
+    const kinds=idea?.library_asset_kinds || {};
+    const count=ids.filter(id=>kinds[id]==="photo").length;
+    const clips=ids.filter(id=>kinds[id]==="clip").length;
+    const other=ids.filter(id=>kinds[id]==="other").length;
+    return {count,clips,other,unknown:ids.length-count-clips-other};
+  }
+  function ideaRequiredPhotoState(idea) {
+    const target=ideaPhotoRequirement(idea);
+    const {count,unknown}=ideaAssignedMediaCounts(idea);
+    if (!target || unknown) return "unverified";
+    return count < target.min ? "incomplete" : "complete";
+  }
+  function ideaVerifiedLibraryMediaReady(idea) {
+    const receipt=idea?.library_media_receipt;
+    const selected=[...new Set((Array.isArray(idea?.library_asset_ids)?idea.library_asset_ids:[]).filter(id=>typeof id==="string"&&id.trim()).map(id=>id.trim()))];
+    const proof=Array.isArray(receipt?.asset_ids)?receipt.asset_ids:[];
+    const counts=ideaAssignedMediaCounts(idea);
+    return Boolean(receipt?.request_id && receipt.request_id===idea?.production_request_id &&
+      idea?.production_mode==="automatic" && idea?.production_source==="idea" &&
+      !idea?.candidate_media_requires_new && idea?.photo_wait_status!=="Waiting" &&
+      selected.length && counts.count===selected.length && proof.length===selected.length &&
+      new Set(proof).size===selected.length && selected.every(id=>proof.includes(id)));
+  }
+  function ideaPhotoProgressText(idea) {
+    const {count,clips,other,unknown}=ideaAssignedMediaCounts(idea);
+    const target=ideaPhotoRequirement(idea);
+    const assigned=count+" assigned photo"+(count===1?"":"s");
+    if (!target && ideaVerifiedLibraryMediaReady(idea)) return assigned+" · Media ready · Existing library media selected automatically";
+    const requirement=target ? (target.exact ? target.min+" required" : "minimum "+target.min+" (target "+target.min+"–"+target.max+")") : "minimum not set";
+    const remaining=target ? Math.max(0,target.min-count) : 0;
+    const progress=unknown ? "photo count unverified" : target ? (remaining ? remaining+" more needed" : count>target.max ? "above configured target" : "minimum count met") : "";
+    return assigned+(target?" / ":" · ")+requirement+(progress?" · "+progress:"")+
+      (clips?" · "+clips+" clip"+(clips===1?"":"s"):"")+
+      (other?" · "+other+" other media":"")+
+      (unknown?" · "+unknown+" unverified asset"+(unknown===1?"":"s"):"");
+  }
+  function ideaInlineWatchHtml(idea, {showProgress=true, compact=false}={}) {
+    const assigned = showProgress ? `<div class="subtle">${escapeHtml(ideaPhotoProgressText(idea))}</div>` : "";
     if (idea?.selected_vo_pending?.status === "queued")
       return `<div class="idea-inline-watch">${assigned}<div class="subtle">Photo listening suspended</div></div>`;
-    if (!ideaInlineWatchAllowed(idea)) return candidateMediaUiAllowed(idea) ? assigned : "";
+    if (!ideaInlineWatchAllowed(idea)) return candidateMediaUiAllowed(idea) || ideaPhotoRequirement(idea) ? assigned : "";
     const enabled = idea.candidate_media_watch?.enabled === true;
     const busy = ideaRowWatchInFlight.has(idea.id);
     const watch=idea.candidate_media_watch||{};
     const scanTime=Date.parse(watch.last_scan_at||"");
     const scanLabel=!Number.isFinite(scanTime)?"Awaiting first scan":Date.now()-scanTime>30*60000?"Scan overdue · Find images now":watch.status==="error"?"Last scan failed · Find images now":watch.status==="matches"?"Suggestions available · Find images now":"No high-confidence suggestions in last scan";
     const detail=enabled?`<div class="subtle" title="${escapeHtml(watch.last_scan_at||"")}">${escapeHtml(scanLabel)}</div>`:"";
-    return `<div class="idea-inline-watch"><button type="button" class="manage-button idea-watch-switch" role="switch" aria-label="Listen for photos" aria-checked="${enabled}" data-idea-watch="${escapeHtml(idea.id)}"${busy ? " disabled" : ""}>${busy ? "Saving…" : enabled ? "Listen for photos: On" : "Listen for photos: Off"}</button>${assigned}${detail}</div>`;
+    return `<div class="idea-inline-watch"><button type="button" class="manage-button idea-watch-switch" role="switch" aria-label="Listen for photos" aria-checked="${enabled}" data-idea-watch="${escapeHtml(idea.id)}"${busy ? " disabled" : ""}>${busy ? "Saving…" : compact ? (enabled ? "● Listening" : "Listen for photos") : enabled ? "Listen for photos: On" : "Listen for photos: Off"}</button>${assigned}${detail}</div>`;
   }
   async function toggleIdeaWatchFromRow(ideaId, button) {
     const idea = ideaFromCache(ideaId);
@@ -19027,6 +19179,119 @@ function timedScriptAssetLabel(asset, index) {
     return `<details class="idea-description-details" data-idea-details="${escapeHtml(key)}"${expandedIdeaDetails.has(key) ? " open" : ""}><summary><span class="subtle idea-description-preview">${escapeHtml(preview)}</span><span class="idea-description-more">Show details</span><span class="idea-description-less">Hide details</span></summary><div class="idea-description-full"><div class="subtle">${value(r.summary, "")}</div>${r.created_at ? `<div class="subtle">Created ${dateValue(r.created_at)}</div>` : ""}${assetPlan}${contentDetails}</div></details>`;
   }
 
+  // Media capability describes the saved workflow, not the assets already
+  // selected. A generic "video" content type alone does not prove clip support.
+  function ideaWorkflowPresentation(idea) {
+    const source = idea?.production_source || "";
+    const mode = idea?.production_mode === "automatic" ? "Automatic" : idea?.production_mode === "manual" ? "Manual" : "Mode not set";
+    const notes = String(idea?.production_notes || "") + "\n" + String(idea?.production_notes_user || "") + "\n" + String(idea?.summary || "");
+    const kinds = [...new Set(Array.from(notes.matchAll(/\bez-input=([a-z-]+)\b/gi), m => m[1].toLowerCase()))];
+    const kind = kinds.length === 1 ? kinds[0] : "";
+    const known = {
+      "photos-and-clips": ["Photos + clips video", "Stills and video clips"],
+      "video-clips": ["Video clips", "Video clips only"],
+      "single-photo": ["Single-photo production", "Stills only"],
+      "multiple-photos": ["Photo production", "Stills only"],
+      "single-ai": ["AI image production", "Stills only"],
+      "multiple-ai": ["AI image production", "Stills only"],
+      "mixed": ["Existing + AI images", "Stills only"],
+      "finished-stills": ["Finished stills", "Stills only"],
+      "finished-carousel": ["Finished carousel", "Stills only"],
+      "finished-video": ["Finished video", "Finished video only"],
+      "vibe-cut": ["Vibe Cut", "Source video only"],
+    };
+    let route;
+    if (source === "script_a_short" || idea?.story_first?.scenes?.length) route = ["Script a Short", "Scene-specific media; check storyboard"];
+    else if (source === "vibe_cut") route = known["vibe-cut"];
+    else if (source === "finished_video") route = known["finished-video"];
+    else if (kinds.length > 1) route = ["Conflicting workflow markers", "Not verified"];
+    else if (kind) route = Object.hasOwn(known,kind) ? known[kind] : ["Workflow not recognized", "Not verified"];
+    // Autonomous library harvest selects eligible images only (harvestAutonomousLibraryCatalog).
+    // An existing draft does not erase that route. Require the saved machine
+    // origin, explicit automatic mode/narration, and verified assigned stills;
+    // never infer compatibility merely from a video format or free-text brief.
+    else if (source === "idea" && idea?.production_mode === "automatic" &&
+      idea?.production_request_id && idea?.content_type === "Vertical Short Video" &&
+      idea?.include_voiceover === "Yes" &&
+      /^origin=autonomous\r?$/m.test(String(idea?.production_notes || "")) &&
+      /^media_asset_ids=rec[A-Za-z0-9]+(?:,rec[A-Za-z0-9]+)*\r?$/m.test(String(idea?.production_notes || "")) &&
+      (() => { const a=ideaAssignedMediaCounts(idea); return a.count>0 && !a.clips && !a.other && !a.unknown; })()) route = ["Narrated photo video", "Stills only"];
+    else if (idea?.selected_vo_pending || (idea?.candidate_media_editable === true && !idea?.production_request_id &&
+      (!source || source === "idea") && idea?.production_mode !== "manual" &&
+      idea?.content_type === "Vertical Short Video" && idea?.include_voiceover !== "No")) route = ["Narrated photo video", "Stills only"];
+    else if (["Photo Set","Carousel","Single Image","Single Photo"].includes(idea?.content_type)) route = [idea.content_type, "Stills only"];
+    else if (!idea?.production_request_id && !idea?.content_type && idea?.candidate_media_requires_new === true &&
+      ideaPhotoRequirement(idea)) {
+      // Legacy photo briefs can use the existing selected-photo VO action
+      // without a persisted mode/content type. Use the very same runtime
+      // candidate predicate as Manage, not the nullable configuration fields.
+      // Available describes the route, not a queued job or readiness receipt.
+      const narration = /\bcreate original narration\b/i.test(String(idea?.summary || ""));
+      const hasClip = Array.isArray(idea?.library_asset_ids) && idea.library_asset_ids.some(id => idea?.library_asset_kinds?.[id] === "clip");
+      if (narration && !ideaHasProductionRequest(idea) && automaticSelectedVoCandidate(idea)) {
+        const warning = hasClip ? "Saved clips require a clip-capable workflow" : "";
+        return {workflow:"Automatic · Narrated photo video", media:"Stills only", available:true, warning,
+          description:"Available workflow: Automatic narrated photo video · Stills only" + (warning ? " · " + warning : "")};
+      }
+      const workflow = narration ? "Photo acquisition + narration planned" : "Photo acquisition planned";
+      const detail = idea?.is_on_hold ? "On hold" : mode === "Manual" ? "Manual Production; workflow not selected" : "Production workflow not selected";
+      const warning = hasClip ? "Saved clips do not count toward the photo requirement" : "";
+      return {workflow,media:"Stills required",detail,warning,
+        description:workflow + " · Stills required · " + detail + (warning ? " · " + warning : "")};
+    }
+    else route = [idea?.production_mode === "manual" && source === "idea" ? "Manual Production editor (media type not set)" : "Workflow not set", "Not verified"];
+    const hasClip = Array.isArray(idea?.library_asset_ids) && idea.library_asset_ids.some(id => idea?.library_asset_kinds?.[id] === "clip");
+    const warning = hasClip && route[1] === "Stills only" ? "Saved clips require a clip-capable workflow" : "";
+    const workflow = mode === "Mode not set" ? route[0] : mode + " · " + route[0];
+    return {workflow,media:route[1],detail:mode === "Mode not set" && route[1] === "Not verified" ? mode : "",warning,
+      description:mode + " · " + route[0] + " · Accepts: " + route[1] + (warning ? " · " + warning : "")};
+  }
+
+  function ideaWorkflowDescription(idea) {
+    return ideaWorkflowPresentation(idea).description;
+  }
+
+  // Real, visible vector icons, not emoji or icon-font dependencies. Text
+  // remains readable without color or graphics; no new production authority.
+  function ideaMediaIcon(kind) {
+    const paths = {
+      stills:'<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>',
+      clips:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4m-4 8h4M17 8h4m-4 8h4"/>',
+      unknown:'<circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 0 1 6 0c0 2-3 2-3 4m0 3h.01"/>'
+    };
+    return '<svg class="idea-media-icon" data-media-icon="'+kind+'" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'+paths[kind]+'</svg>';
+  }
+  function ideaMediaCollectionMarkup(idea, watchMarkup="") {
+    const {count,clips,other,unknown}=ideaAssignedMediaCounts(idea);
+    const target=ideaPhotoRequirement(idea);
+    const showProgress=Boolean(target || idea?.library_asset_ids?.length || idea?.candidate_media_requires_new);
+    if (!showProgress && !watchMarkup) return "";
+    const verified=Boolean(target && !unknown);
+    const ready=!target && ideaVerifiedLibraryMediaReady(idea);
+    const ratio=verified ? count+" / "+(target.exact?target.min:target.min+"–"+target.max) : ready?count+" still"+(count===1?"":"s"):count+" confirmed still"+(count===1?"":"s");
+    const remaining=verified?Math.max(0,target.min-count):0;
+    const meter=verified?'<progress class="idea-media-meter" aria-label="Assigned photos toward required minimum" value="'+Math.min(count,target.min)+'" max="'+target.min+'"></progress>' :ready?'<progress class="idea-media-meter" aria-label="Existing library media selection complete" value="1" max="1"></progress>':"";
+    const detail=unknown?"Photo count unverified":target?(remaining?remaining+" more photo"+(remaining===1?"":"s")+" needed":count>target.max?"Above configured target":"Photo requirement met"):ready?"Media ready · Existing library media selected automatically":(idea?.candidate_media_requires_new || idea?.photo_wait_status==="Waiting" || idea?.candidate_media_watch?.enabled===true)?"Photo minimum not set":(count||clips||other)?"Media selected · Readiness not verified":"Photo minimum not set";
+    const counts=[clips?clips+" clip"+(clips===1?"":"s")+" assigned":"",other?other+" other media":"",unknown?unknown+" unverified asset"+(unknown===1?"":"s"):""].filter(Boolean);
+    return '<div class="idea-media-collection">'+(showProgress?'<div class="idea-collection-header"><strong>Media collection</strong><strong class="idea-collection-ratio">'+escapeHtml(ratio)+'</strong></div>'+meter+'<div class="idea-workflow-progress">'+escapeHtml(detail+(counts.length?" · "+counts.join(" · "):""))+'</div>':'')+watchMarkup+'</div>';
+  }
+  function ideaWorkflowMarkup(idea, {watchMarkup=""}={}) {
+    const p = ideaWorkflowPresentation(idea);
+    const stills = ["Stills only","Stills required","Stills and video clips"].includes(p.media);
+    const clips = ["Stills and video clips","Video clips only","Finished video only","Source video only"].includes(p.media);
+    const ordinary=["Stills only","Stills and video clips","Video clips only"].includes(p.media);
+    const chip=(kind,label,supported)=>'<span class="idea-media-chip" data-supported="'+(supported?"true":"false")+'" aria-label="'+label+(supported?": supported":": not supported")+'">'+ideaMediaIcon(kind)+'<span>'+label+'</span>'+(!supported?'<span class="idea-chip-cross" aria-hidden="true">×</span>':'')+'</span>';
+    const icons=ordinary?chip("stills","Stills",stills)+chip("clips","Clips",clips):
+      stills||clips?'<span class="idea-media-chip">'+ideaMediaIcon(stills?"stills":"clips")+'<span>'+escapeHtml(p.media)+'</span></span>':'<span class="idea-media-chip idea-media-unknown">'+ideaMediaIcon("unknown")+'<span>'+escapeHtml(p.media)+'</span></span>';
+    const collection=idea?.required_new_image_count || idea?.library_asset_ids?.length || idea?.candidate_media_requires_new || watchMarkup || ideaPhotoRequirement(idea)
+      ? ideaMediaCollectionMarkup(idea,watchMarkup):"";
+    return '<div class="idea-workflow-summary" aria-label="Production workflow and media">'+
+      '<div class="idea-workflow-name">'+escapeHtml(p.workflow)+(p.available?' <span class="idea-workflow-available">(available)</span>':'')+'</div>'+
+      '<div class="idea-workflow-media" data-media-capability="'+(stills&&clips?"mixed":stills?"stills":clips?"clips":"unknown")+'"><span class="idea-media-icons">'+icons+'</span>'+(ordinary?'<span class="idea-media-caption">'+escapeHtml(p.media)+'</span>':'')+'</div>'+
+      collection+(p.detail?'<div class="idea-workflow-progress">'+escapeHtml(p.detail)+'</div>':'')+
+      (p.warning?'<div class="idea-workflow-warning">'+escapeHtml(p.warning)+'</div>':'')+'</div>';
+  }
+
   function ideaRowHtml(r) {
     const promote = ideaShowPromoteAction(r)
       ? `<button type="button" class="manage-button promote-row-button" data-idea-id="${escapeHtml(r.id)}" data-idea-action="promote">Promote</button>`
@@ -19035,23 +19300,29 @@ function timedScriptAssetLabel(asset, index) {
       || /ez-input=vibe-cut/i.test(String(r?.summary || "") + "\n" + String(r?.production_notes_user || ""));
     const listeningForPhotos = !candidateMediaUiAllowed(r) && !videoRow && String(r?.photo_wait_status || "").trim() === "Waiting";
     const findImages = r.selected_vo_pending?.status !== "queued" && (candidateMediaUiAllowed(r) || listeningForPhotos)
-      ? `<button type="button" class="manage-button find-images-row-button" data-idea-find-images="${escapeHtml(r.id)}">Find images now</button>`
+      ? `<button type="button" class="manage-button find-images-row-button" data-idea-find-images="${escapeHtml(r.id)}">Find media</button>`
       : "";
+    const acquisition = r.candidate_media_requires_new === true && !ideaHasProductionRequest(r) && !ideaIsPromoted(r);
     const timeline = r.selected_vo_pending?.status !== "queued" && !r.is_on_hold && (!ideaIsPromoted(r) || ideaDraftNeedsTimeline(r))
-      ? `<button type="button" class="manage-button find-images-row-button" data-idea-timeline="${escapeHtml(r.id)}">${r.asset_readiness === "Needs new media" ? "Add media / pre-production" : ideaTimelineRowButtonLabel(r)}</button>`
+      ? acquisition
+        ? `<button type="button" class="manage-button find-images-row-button" data-idea-id="${escapeHtml(r.id)}">${ideaRequiredPhotoState(r) === "complete" ? "Review media / prepare video" : "Add media / pre-production"}</button>`
+        : `<button type="button" class="manage-button find-images-row-button" data-idea-timeline="${escapeHtml(r.id)}">${r.asset_readiness === "Needs new media" ? "Add media / pre-production" : ideaTimelineRowButtonLabel(r)}</button>`
       : "";
     const deleteAction = ideaInlineDeleteAllowed(r)
       ? `<button type="button" class="manage-button" data-idea-delete="${escapeHtml(r.id)}"${ideaRowDeletesInFlight.has(r.id) ? " disabled" : ""}>${ideaRowDeletesInFlight.has(r.id) ? "Deleting…" : "Delete"}</button>`
       : "";
     const numericIdeaId = Number(r?.candidate_id);
-    const ideaIdPrefix = Number.isSafeInteger(numericIdeaId) && numericIdeaId > 0 ? `${numericIdeaId} – ` : "";
-    const title = `${ideaIdPrefix}${value(r.title)}${listeningForPhotos ? ' <span class="subtle">(Listening for photos)</span>' : ""}`;
+    const numericId = Number.isSafeInteger(numericIdeaId) && numericIdeaId > 0 ? numericIdeaId : null;
+    const title = `${numericId ? `<span class="idea-desktop-id">${numericId} – </span>` : ""}${value(r.title)}${listeningForPhotos ? ' <span class="subtle">(Listening for photos)</span>' : ""}`;
     const checklist = Array.isArray(r.required_asset_checklist) ? r.required_asset_checklist.filter(Boolean).slice(0, 3) : [];
     const sourceLabel = { existing: "Existing assets first", balanced: "Balanced mix", explore: "Explore new topics" }[r.asset_sourcing_mode] || "";
     const assetPlan = r.asset_readiness
       ? `<div class="subtle">Asset plan: ${escapeHtml(r.asset_readiness)}${sourceLabel ? " · " + escapeHtml(sourceLabel) : ""}${checklist.length ? " · Capture: " + escapeHtml(checklist.join("; ")) : ""}</div>`
       : "";
-    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div>${ideaDetailsHtml(r, assetPlan)}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineWatchHtml(r)}${findImages}${deleteAction}${promote}${timeline}</div></div></td></tr>`;
+    const watchMarkup = ideaInlineWatchHtml(r,{showProgress:false,compact:true});
+    const secondary = deleteAction+promote+timeline;
+    const more = secondary ? `<details class="idea-more-actions"><summary aria-label="More actions" title="More actions">⋯</summary><div class="idea-more-panel">${secondary}</div></details>` : "";
+    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="idea-card-meta">${numericId ? `<span>#${numericId}</span>` : ""}<span class="idea-card-status">${badge(ideaStatusLabel(r))}</span></div><div class="title-cell">${title}</div>${ideaWorkflowMarkup(r,{watchMarkup})}${ideaDetailsHtml(r, assetPlan)}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${findImages}${more}</div></div></td></tr>`;
   }
 
   function upsertIdeaInCache(record) {
@@ -19438,6 +19709,9 @@ function timedScriptAssetLabel(asset, index) {
       ]);
       if(profile!==selectedProfileId)return;
       existingIdeaModeChoiceAvailable=caps?.existing_idea_mode_transition_enabled===true;
+      // The list already fetches the same capabilities as Manage. Apply the
+      // verified guard before rendering workflow labels, including first load.
+      ordinaryEditorGuardActive=caps?.ok===true && caps.ordinary_editor_boundary_enabled===true;
       if (result?.live !== true || !Array.isArray(result?.records)) {
         throw new Error("Could not verify live idea statuses. Reopen Ideas to retry; no stale list was shown.");
       }
@@ -19787,7 +20061,11 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function phase6CreativeFingerprint() {
-    try { return JSON.stringify(collectCreativePayload()); } catch { return ""; }
+    try {
+      // The production review editor only submits audio. Hidden slide controls
+      // and inherited visual state must not invalidate an audio-only click.
+      return JSON.stringify(creativeWatchOnly() ? {audio: collectCreativeAudioMix()} : collectCreativePayload());
+    } catch { return ""; }
   }
 
   function phase6SavedRevisionNeedsRender(output = activeCreativeOutput) {
@@ -20246,7 +20524,21 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function phase6ConfirmDiscardUnsaved(action = "continue") {
-    if (!creativeEditorDirty) return true;
+    if ($("creativeRequestChanges")?.dataset.busy === "true") {
+      phase6Message("The remix submission is being verified. Please leave the editor open until Studio confirms whether it was accepted.", "error-text");
+      return false;
+    }
+    const current = phase6CreativeFingerprint();
+    if (!creativeEditorDirty && current === creativeSavedFingerprint) return true;
+    if (!activeCreativeOutputId || !creativeSavedFingerprint) return true;
+    if (creativeWatchOnly()) {
+      try {
+        const pending = JSON.parse(localStorage.getItem("studio-scoped-mix-"+activeCreativeOutputId) || "null");
+        if (pending && JSON.stringify(pending.audio) === JSON.stringify(collectCreativeAudioMix())) {
+          return window.confirm("Your requested mix is retained on this device, but Studio has not confirmed the submission. Close and retain it for later?");
+        }
+      } catch {}
+    }
     return window.confirm(`You have unsaved creative edits. Discard them and ${action}?`);
   }
 
@@ -20350,6 +20642,23 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function setCreativeBusy(busy) {
+    // Freeze the audio values during an in-flight receipt so the submitted
+    // draft and the saved fingerprint cannot diverge on a quick second edit.
+    if (creativeWatchOnly()) {
+      for (const id of ["creativeVoiceoverVolume","creativeVoiceoverVolumeRange","creativeMusicNormal","creativeMusicNormalRange","creativeMusicDucked","creativeMusicDuckedRange","creativeDuckingEnabled","creativeDuckFadeFrames"]) {
+        const control = $(id);
+        if (!control) continue;
+        if (busy && control.dataset.mixBusy !== "true") {
+          control.dataset.mixWasDisabled = String(control.disabled);
+          control.dataset.mixBusy = "true";
+          control.disabled = true;
+        } else if (!busy && control.dataset.mixBusy === "true") {
+          control.disabled = control.dataset.mixWasDisabled === "true";
+          delete control.dataset.mixWasDisabled;
+          delete control.dataset.mixBusy;
+        }
+      }
+    }
     ["saveCreativeEditor", "creativeRequestChanges", "creativeApprovePreview", "reloadCreativeEditor", "creativeUnlockTitles", "creativeScheduleCalendar", "creativeSaveSchedule", "creativePublishNow"].forEach((id) => {
       const button = $(id);
       if (button) {
@@ -20386,7 +20695,7 @@ function timedScriptAssetLabel(asset, index) {
     const normal = Math.max(0, Math.min(100, Number($("creativeMusicNormal")?.value || 0)));
     const ducked = Math.max(0, Math.min(100, Number($("creativeMusicDucked")?.value || 0)));
     const enabled = Boolean($("creativeDuckingEnabled")?.checked);
-    $("creativeAudioSummary").textContent = (creativeIsStoryTeaser() || (creativeSimpleVideoKind() && !creativeVoiceoverOn()))
+    $("creativeAudioSummary").textContent = (creativeSimpleVideoKind() && !creativeVoiceoverOn())
       ? `Music ${phase6FormatPercent(normal)}% · no voiceover`
       : (enabled
       ? `VO ${phase6FormatPercent(voice)}% · music ${phase6FormatPercent(normal)}% · ${phase6FormatPercent(ducked)}% under narration`
@@ -20403,6 +20712,13 @@ function timedScriptAssetLabel(asset, index) {
     n = Math.max(0, Math.min(maxValue, Math.round(n * 10) / 10));
     source.value = phase6FormatPercent(n);
     target.value = phase6FormatPercent(n);
+    if (sourceId.includes("MusicNormal") && $("creativeDuckingEnabled")?.checked) {
+      const ducked = phase6NumberFromInput("creativeMusicDucked", 0);
+      if (ducked > n) {
+        $("creativeMusicDucked").value = phase6FormatPercent(n);
+        $("creativeMusicDuckedRange").value = phase6FormatPercent(n);
+      }
+    }
     updateCreativeAudioSummary();
   }
 
@@ -22148,6 +22464,7 @@ function timedScriptAssetLabel(asset, index) {
     }
     creativeTitleLock = data.title_lock || data.output?.creative_settings?.title_lock || null;
     const output = activeCreativeOutput || {};
+    window.StudioCorrectiveRemix?.mount({output,outputId:activeCreativeOutputId,api,current:()=>activeCreativeOutputId,refresh:()=>openCreativeEditor(activeCreativeOutputId)});
     const titleLocked = Boolean(creativeTitleLock?.locked);
     $("creativeEditorTitle").textContent = creativeEditorOutputHeading(output);
     $("creativeEditorSubtitle").textContent = `${creativeIsFinishedVideo(output) ? "Uploaded video" : (output.platform_output_type || output.format || "Photo sequence")}${output.aspect_ratio ? ` · ${output.aspect_ratio}` : ""} · creative review`;
@@ -22232,7 +22549,53 @@ function timedScriptAssetLabel(asset, index) {
       $("creativeUnlockTitles").disabled = !output.do_not_publish || !titleLocked;
     }
     window.StudioVisualScriptEditor?.syncAvailability?.();
-    requestAnimationFrame(() => phase6MarkSaved());
+    // Snapshot loaded canonical values synchronously before a pending local
+    // audio draft is restored. A later animation-frame callback must not
+    // falsely mark an unsubmitted draft as saved.
+    phase6MarkSaved();
+  }
+
+  async function restorePendingScopedMix(outputId) {
+    if (!creativeWatchOnly()) return;
+    let pending;
+    try { pending = JSON.parse(localStorage.getItem("studio-scoped-mix-"+outputId) || "null"); }
+    catch { return; }
+    if (!pending?.revision_id || !pending.audio || activeCreativeOutputId !== outputId) return;
+    setCreativeBusy(true);
+    try {
+      const checked = await api(`/api/outputs/${encodeURIComponent(outputId)}/creative/review`, {
+        method: "POST", body: JSON.stringify({action:"check_audio_mix_single",revision_id:pending.revision_id}), retries:1,
+      });
+      if (activeCreativeOutputId !== outputId) return;
+      if (checked.receipt) {
+        if (checked.receipt.revision_id !== pending.revision_id || checked.receipt.output_record_id !== outputId)
+          throw Error("Remix receipt identity mismatch");
+        const refreshed = await api(`/api/outputs/${encodeURIComponent(outputId)}/creative`);
+        if (activeCreativeOutputId !== outputId) return;
+        localStorage.removeItem("studio-scoped-mix-"+outputId);
+        populateCreativeEditor(refreshed);
+        phase6Message("Your mix was saved. The current revision is "+checked.receipt.state+".", "success");
+        return;
+      }
+      for (const [field, ids] of Object.entries({
+        voiceover_volume:["creativeVoiceoverVolume","creativeVoiceoverVolumeRange"],
+        normal_volume:["creativeMusicNormal","creativeMusicNormalRange"],
+        ducked_volume:["creativeMusicDucked","creativeMusicDuckedRange"],
+      })) {
+        if (typeof pending.audio[field] !== "number") throw Error("Retained mix is invalid");
+        ids.forEach(id => { if ($(id)) $(id).value = phase6FormatPercent(pending.audio[field]*100); });
+      }
+      $("creativeDuckingEnabled").checked = pending.audio.ducking_enabled === true;
+      $("creativeDuckFadeFrames").value = pending.audio.duck_fade_frames;
+      creativeEditorDirty = true;
+      updateCreativeAudioSummary();
+      phase6UpdateSaveState();
+      phase6Message("Your earlier mix has not been accepted. The requested values have been restored from this device. Click Remix to submit them.", "error-text");
+    } catch (e) {
+      if (activeCreativeOutputId === outputId) phase6Message("Could not reconcile the retained mix. Refresh before submitting again.", "error-text");
+    } finally {
+      if (activeCreativeOutputId === outputId) setCreativeBusy(false);
+    }
   }
 
   async function openCreativeEditor(recordId) {
@@ -22243,6 +22606,7 @@ function timedScriptAssetLabel(asset, index) {
       creativeSlideCollapsed.clear();
       creativeVisualScript = null;
     }
+    window.StudioCorrectiveRemix?.reset();
     activeCreativeOutputId = recordId;
     $("creativeEditorPanel").hidden = false;
     window.scrollTo(0, 0);
@@ -22279,6 +22643,7 @@ function timedScriptAssetLabel(asset, index) {
         if (handoff.overall_status === "error") phase6Message(handoff.message, "error-text");
         else phase6Message("");
       }
+      if (!resumable) await restorePendingScopedMix(recordId);
     } catch (e) {
       if (!profileActionIsCurrent(profileAtRequest, revisionAtRequest, recordId)) return;
       activeCreativeOutput = null;
@@ -22304,6 +22669,21 @@ function timedScriptAssetLabel(asset, index) {
         if (button) button.disabled = true;
       });
     }
+  }
+
+  function collectCreativeAudioMix() {
+    const normalPct = Math.max(0, Math.min(100, phase6NumberFromInput("creativeMusicNormal", 100)));
+    const duckedPct = Math.max(0, Math.min(100, phase6NumberFromInput("creativeMusicDucked", 8)));
+    const duckingEnabled = Boolean($("creativeDuckingEnabled").checked);
+    if (duckingEnabled && duckedPct > normalPct) throw new Error("Music during narration cannot be louder than normal music while ducking is enabled.");
+
+    return {
+      voiceover_volume: Math.max(0, Math.min(125, phase6NumberFromInput("creativeVoiceoverVolume", 100))) / 100,
+      normal_volume: normalPct / 100,
+      ducked_volume: duckedPct / 100,
+      ducking_enabled: duckingEnabled,
+      duck_fade_frames: Math.round(phase6NumberFromInput("creativeDuckFadeFrames", 6)),
+    };
   }
 
   function collectCreativePayload() {
@@ -22348,11 +22728,6 @@ function timedScriptAssetLabel(asset, index) {
       transition: { type: slide.transition?.type || "fade", duration_frames: Number(slide.transition?.duration_frames ?? 12) },
     }));
 
-    const normalPct = Math.max(0, Math.min(100, phase6NumberFromInput("creativeMusicNormal", 100)));
-    const duckedPct = Math.max(0, Math.min(100, phase6NumberFromInput("creativeMusicDucked", 8)));
-    const duckingEnabled = Boolean($("creativeDuckingEnabled").checked);
-    if (duckingEnabled && duckedPct > normalPct) throw new Error("Music during narration cannot be louder than normal music while ducking is enabled.");
-
     return {
       ...(creativeFeatures?.visual_timeline_v1 ? {
         visual_timeline: {
@@ -22360,13 +22735,7 @@ function timedScriptAssetLabel(asset, index) {
           base_sequence_hash: creativeVisualTimeline?.sequence_hash || "",
         },
       } : {}),
-      audio: {
-        voiceover_volume: Math.max(0, Math.min(125, phase6NumberFromInput("creativeVoiceoverVolume", 100))) / 100,
-        normal_volume: normalPct / 100,
-        ducked_volume: duckedPct / 100,
-        ducking_enabled: duckingEnabled,
-        duck_fade_frames: Math.round(phase6NumberFromInput("creativeDuckFadeFrames", 6)),
-      },
+      audio: collectCreativeAudioMix(),
       voiceover_tail_seconds: 0,
       review_notes: $("creativeReviewNotes").value || "",
       creative_settings: {
@@ -24377,6 +24746,7 @@ function timedScriptAssetLabel(asset, index) {
     const outputId = activeCreativeOutputId;
     const rerender = $("creativeRequestChanges");
     if (mix && rerender?.dataset.busy === "true") return;
+    let scopedAccepted = false;
     try {
       const publishing = action === "approve_for_publishing" || (action === "approve" && creativeWatchOnly());
       phase6Message(publishing ? "Saving publish approval…" : (action === "approve" ? "Saving review approval…" : "Saving creative changes and starting render…"));
@@ -24384,8 +24754,10 @@ function timedScriptAssetLabel(asset, index) {
       if (mix && rerender) rerender.textContent = "Starting render…";
       if (!scopedMix && (!creativeWatchOnly() || mix)) await saveActiveCreative({ quiet: true, keepBusy: true });
       if (activeCreativeOutputId !== outputId) return;
-      const reviewBody = { action, notes: $("creativeReviewNotes").value || "", ...(scheduleOverride || collectCreativeSchedulePayload()) };
-      if (action === "apply_audio_mix" || action === "changes_requested" || scopedMix) {
+      const reviewBody = scopedMix
+        ? {action, audio: collectCreativeAudioMix()}
+        : { action, notes: $("creativeReviewNotes").value || "", ...(scheduleOverride || collectCreativeSchedulePayload()) };
+      if (!scopedMix && (action === "apply_audio_mix" || action === "changes_requested")) {
         const collected = collectCreativePayload();
         reviewBody.audio = collected.audio;
         reviewBody.notes = collected.review_notes || reviewBody.notes;
@@ -24393,11 +24765,6 @@ function timedScriptAssetLabel(asset, index) {
       if(scopedMix) {
         const key="studio-scoped-mix-"+outputId;
         if(!creativeFeatures?.scoped_mix_4324)throw Error("Selected-output audio rerender is not yet enabled on this release.");
-        if(creativeFeatures?.visual_timeline_v1 && creativeSavedFingerprint){
-          const before=JSON.parse(creativeSavedFingerprint), current=collectCreativePayload();
-          const visual=x=>JSON.stringify({slides:x.slides,visual_timeline:x.visual_timeline});
-          if(visual(before)!==visual(current))throw Error("This action changes audio mix only. Discard or save visual edits separately first.");
-        }
         const stored=localStorage.getItem(key);
         if(stored){
           const pending=JSON.parse(stored);
@@ -24406,8 +24773,11 @@ function timedScriptAssetLabel(asset, index) {
             localStorage.removeItem(key);
             if(checked.receipt.state!=="completed")throw Error("Prior selected-output revision exists. Refresh the output to see its status.");
           }else{
-            if(JSON.stringify(pending.audio)!==JSON.stringify(reviewBody.audio))throw Error("Prior submission is unconfirmed. Restore its exact audio values to replay the same receipt safely.");
-            reviewBody.revision_id=pending.revision_id;
+            if(JSON.stringify(pending.audio)!==JSON.stringify(reviewBody.audio)) {
+              if (!pending.definitive_rejection) throw Error("Prior submission is unconfirmed. Restore its exact audio values to replay the same receipt safely.");
+              // A definitive rejection plus an exact negative receipt lookup
+              // permits a new intentional edit with a new nonce.
+            } else reviewBody.revision_id=pending.revision_id;
           }
         }
         reviewBody.revision_id ||= crypto.randomUUID();
@@ -24419,11 +24789,19 @@ function timedScriptAssetLabel(asset, index) {
         timeoutMs: publishing ? 45000 : 30000,
         retries: 1,
       });
-      if(scopedMix && result.revision_id===reviewBody.revision_id)localStorage.removeItem("studio-scoped-mix-"+outputId);
+      if(scopedMix) {
+        if (result.accepted !== true || result.revision_id !== reviewBody.revision_id || result.output_record_id !== outputId)
+          throw Error("Studio did not confirm the exact remix receipt.");
+        scopedAccepted = true;
+        localStorage.removeItem("studio-scoped-mix-"+outputId);
+        phase6MarkSaved();
+        phase6Message("Mix saved. This output is queued for a new render and independent QA.", "success");
+      }
       const refreshed = await api(`/api/outputs/${encodeURIComponent(activeCreativeOutputId)}/creative`);
       populateCreativeEditor(refreshed);
       renderCreativeChangeProgress(refreshed.handoff || result.handoff || creativeHandoffStatus);
-      if (publishing && result.message) phase6Message(result.message, "success");
+      if (scopedAccepted) phase6Message(result.message || "Mix saved; rendering and QA continue automatically.", "success");
+      else if (publishing && result.message) phase6Message(result.message, "success");
       else if (refreshed?.handoff?.overall_status === "error") phase6Message(refreshed.handoff.message || result.message || "Review state needs attention.", "error-text");
       else phase6Message("");
       if (mix && phase6HandoffNeedsContinuation(result.handoff_state)) {
@@ -24432,7 +24810,22 @@ function timedScriptAssetLabel(asset, index) {
       }
       await loadOutputs();
     } catch (e) {
-      if(scopedMix){phase6Message(e.message+" Refresh the selected output to reconcile the exact receipt.", "error-text");setCreativeBusy(false);return;}
+      if(scopedMix) {
+        if (scopedAccepted) {
+          phase6Message("Your mix was saved. Refresh this output to see render progress. Do not submit again.", "success");
+        } else {
+          if ([400, 409, 422].includes(e.status)) {
+            try {
+              const key="studio-scoped-mix-"+outputId;
+              const pending=JSON.parse(localStorage.getItem(key)||"null");
+              if (pending) localStorage.setItem(key,JSON.stringify({...pending,definitive_rejection:true}));
+            } catch {}
+          }
+          phase6Message("Remix not confirmed: "+e.message+" Your requested values are not a completed save. Refresh or reopen this output to recover the retained mix.", "error-text");
+        }
+        setCreativeBusy(false);
+        return;
+      }
       if (action !== "approve" && action !== "approve_for_publishing" && isTimeoutError(e) && activeCreativeOutputId) {
         phase6Message("The save/review request is still being processed. Studio is resuming the handoff automatically…", "success");
         continueCreativeHandoff({ handoff_state: "voice_prep_running", message: "Resuming after a slow save/review response…" })
@@ -30977,6 +31370,7 @@ function timedScriptAssetLabel(asset, index) {
   $("closeCreativeEditor")?.addEventListener("click", () => {
     if (!phase6ConfirmDiscardUnsaved("close the editor")) return;
     creativeHandoffPollToken += 1;
+    window.StudioCorrectiveRemix?.reset();
     $("creativeEditorPanel").hidden = true;
     $("creativeEditorPanel").classList.remove("story-teaser-mode", "simple-video-review", "no-voiceover-review", "native-still-review");
     activeCreativeOutputId = null;
@@ -31645,7 +32039,10 @@ function timedScriptAssetLabel(asset, index) {
       event.target.value = selectedProfileId;
       return;
     }
-    if (profile) applyStudioProfile(profile, { reload: true });
+    if (profile) {
+      applyStudioProfile(profile, { reload: true });
+      if (productionPageActive()) window.StudioEnterProductionInventory?.();
+    }
   });
 
   // Display-text normalization must start inside this closure because

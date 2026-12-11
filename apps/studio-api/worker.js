@@ -1,9 +1,11 @@
+import {correctiveRemixOptions,prepareCorrectiveRemix,acceptCorrectiveRemix,CORRECTIVE_REMIX_RELEASE_ENABLED} from "./factory-corrective-remix-2593.mjs";
 import {loadScopedMixOutput,scopedMixInput,acceptScopedMix,scopedMixReceipt,reconcileScopedMixes,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
 import {phase6AudioMixFieldsFromPayload as scopedAudioFields,mapPhase6CreativeOutput as scopedMapOutput} from "./worker-functions-03.mjs";
 import {resolveWorkingContentProfile as scopedAuthorizeProfile} from "./worker-functions-01.mjs";
 import {airtableShapedOutputFromSupabase as scopedShape} from "./supabase-pipeline-reads.mjs";
 import { runPublishedReservationRecovery } from "./published-reservation-recovery.mjs";
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
+import { concurrentRenderReleaseEnv, concurrentRenderTrial, CONCURRENT_RENDER_MAX } from "./render-refill.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron } from "./idea-candidate-media.mjs";
 import { runSelectedVoPending } from "./selected-voiceover-pending.mjs";
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
@@ -45,7 +47,10 @@ import { supabaseRest as adminHoldSupabaseRest, supabaseCircuitOpen as recoveryS
 import {
   shouldRunQualityFactoryHandoffCron,
   runQualityFactoryHandoffCron,
+  guardedQualityFactoryHandoffMinute,
+  readQualityFactoryPreview,
 } from "./quality-factory-handoff-cron.mjs";
+import {inspectNextSettledRender,sharedRenderQaPreferred} from "./quality-render-claim-4403.mjs";
 import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.mjs";
 import {runQualityGalleryHandoff} from "./quality-gallery-handoff-3743.mjs";
 import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus, runHistoricalDerivativeReconciliation, runRenderHousekeepingEvidence, runSharedPreviewEvidenceCensus } from "./quality-artifact-lifecycle.mjs";
@@ -1058,7 +1063,7 @@ const STUDIO_DEFAULT_DUCKED_MUSIC_VOLUME = 0.0504;
 
 export default {
   async fetch(request, env, ctx) {
-    env = productionModeReleaseEnv(env);
+    env = concurrentRenderReleaseEnv(productionModeReleaseEnv(env));
     try {
       const url = new URL(request.url);
       if (url.pathname.startsWith("/api/internal/qa-agent/"))
@@ -1516,7 +1521,15 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1200-past-due-surge-harden",
+          // Previous release: 0.10.1224-fb-story-rts-cdn-arm-975a
+          // Previous release: 0.10.1225-tt-handoff-manual-975a
+          // Previous release: 0.10.1226-concurrent-dispatch-4403
+          // Previous release: 0.10.1229-story-remix-4324
+          // Previous release: 0.10.1230-pastdue-proactive-starve-975a
+          version: "0.10.1232-pastdue-tt-drive-waiting-975a",
+          studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
+          studio_concurrent_render_trial: concurrentRenderTrial(env),
+          studio_concurrent_render_claim_protocol: 1,
           scoped_mix_4324_enabled: scopedMixEnabled(env),
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
@@ -4752,6 +4765,24 @@ export default {
         assertWriteRequest(request, env);
         requirePermission(authorization, "outputs_review");
         const input=await request.clone().json().catch(()=>null);
+        if(input?.action==="corrective_remix_options"||input?.action==="plan_corrective_remix_single"||input?.action==="apply_corrective_remix_single"){
+          try {
+            const id=url.pathname.split("/")[3], actor=authorization?.user?.email||authorization?.email;
+            let profile;
+            const authorize=async p=>{await scopedAuthorizeProfile(env,authorization,p);profile=p;};
+            const row=await loadScopedMixOutput(env,id,authorize);
+            if(input.action==="corrective_remix_options")return respond(request,env,{ok:true,...await correctiveRemixOptions(env,{row,profile})});
+            const plan=await prepareCorrectiveRemix(env,{row,profile,revisionId:input.revision_id,actor,input});
+            if(input.action==="plan_corrective_remix_single"){
+              // Preview only; never return private source URLs or a reusable write payload.
+              return respond(request,env,{ok:true,revision_id:plan.revision_id,output_record_id:id,expected_job_id:plan.expected_job_id,
+                required_audio:plan.required_audio,source_corrections:plan.evidence.sources.map(s=>s.clip_id),
+                fresh_human_review_required:true,publication_authorized:false,release_enabled:CORRECTIVE_REMIX_RELEASE_ENABLED});
+            }
+            const result=await acceptCorrectiveRemix(env,{row,plan});
+            return respond(request,env,{ok:true,...result,message:"Corrective revision accepted; only this output will render, and publication remains held."});
+          }catch(error){throw new HttpError(error?.status||503,String(error?.message||error));}
+        }
         if(input?.action==="apply_audio_mix_single"||input?.action==="check_audio_mix_single"){
           try {
             const id=url.pathname.split("/")[3], actor=authorization?.user?.email||authorization?.email;
@@ -4860,7 +4891,7 @@ export default {
     }
   },
   async scheduled(event, env, ctx) {
-    env = productionModeReleaseEnv(env);
+    env = concurrentRenderReleaseEnv(productionModeReleaseEnv(env));
     // Airtable-retirement evidence: the existing every-minute cron writes
     // one positive durable heartbeat at five-minute cadence. This is
     // independent of GitHub's best-effort hourly schedule and never invokes
@@ -4974,6 +5005,30 @@ export default {
         .then(receipt=>console.info("QA_NATIVE_GALLERY_HANDOFF_3743",JSON.stringify(receipt)))
         .catch(()=>console.warn("QA_NATIVE_GALLERY_HANDOFF_3743_UNAVAILABLE")));
     }
+    // #4403: same coalesced R4 admission on the existing minute trigger.
+    // The function itself checks the authoritative source, health and circuit.
+    if (collectorCron === "* * * * *" && env.STUDIO_CONCURRENT_RENDER_TRIAL === "true"
+        && !windowsOutageState().active && !windowsOutageProductionPaused()
+        && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)
+        && !recoverySupabaseCircuitOpen()) {
+      ctx.waitUntil(studioAdmitRenderQueue(env,{limit:80})
+        .then(result=>console.info("4403 minute render refill",JSON.stringify({admitted_count:result?.admitted_count||0,reason:result?.reason})))
+        .catch(()=>console.warn("4403 minute render refill deferred")));
+    }
+    // #4403: keep technical inspection independently enabled after a cap
+    // rollback, and use the existing governed quality cadence/lease.
+    const renderClaimQaHealthy=()=> (env.STUDIO_CONCURRENT_RENDER_QA_ENABLED==="true" ||
+      env.STUDIO_CONCURRENT_RENDER_TRIAL==="true") &&
+      env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED!=="true" &&
+      env.STUDIO_NORMAL_CAPACITY_QUALITY_DISABLED!=="true" &&
+      !windowsOutageState().active && !windowsOutageProductionPaused() &&
+      studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase" &&
+      studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen() && !!env.STUDIO_MEDIA;
+    const renderClaimQaOptions={
+      healthy:renderClaimQaHealthy,
+      preferShared:sharedRenderQaPreferred(scheduledAt),
+      write:(path,body)=>adminHoldSupabaseRest(env,path,{method:"POST",body,headers:{Prefer:"return=representation"}}),
+    };
     // #3159: emergency scheduler containment. No queued job or provider state is rewritten.
     if (windowsOutageGuardedScheduler()) {
       const fastQuality = !windowsOutageState().active && env.STUDIO_NORMAL_CAPACITY_QUALITY_DISABLED !== "true" && !!env.STUDIO_MEDIA;
@@ -5225,7 +5280,7 @@ export default {
             .then(result => console.info("3159 staged R4 metadata", JSON.stringify(result)))
             .catch(error => console.warn("3159 staged R4 metadata unavailable", String(error?.message || error))));
         }
-        if (collectorMinute % 5 === 3 && r4CronAdmissionAllowed({
+        if (env.STUDIO_CONCURRENT_RENDER_TRIAL !== "true" && collectorMinute % 5 === 3 && r4CronAdmissionAllowed({
           writeSource: studioWriteSource(env),
           supabaseConfigured: studioSupabaseConfigured(env),
           airtableCooldownMs: airtableCooldownWaitMs(),
@@ -5243,6 +5298,8 @@ export default {
             if (env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true") {
               await runQualityFactoryHandoffCron({
                 read: path => adminHoldSupabaseRest(env, path),
+                readPreview: (key,size) => readQualityFactoryPreview(env.STUDIO_MEDIA,key,size),
+                minute: guardedQualityFactoryHandoffMinute(collectorMinute),
                 limit: 4,
                 logger: receipt => console.info("3159 staged Quality handoff", JSON.stringify(receipt)),
               });
@@ -5397,6 +5454,17 @@ export default {
             // Existing one-shot exact parent/plan/ownership and held-output
             // recovery. Never make an approval or provider operation here.
             if(env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED==="true")return {status:"disabled"};
+            // The guarded scheduler returns before the legacy QA cron.
+            // Inspect one settled claim on this SAME quality lease before
+            // existing Becky/fanout recovery; no second competing owner.
+            if(renderClaimQaHealthy()){
+              const receipt=await inspectNextSettledRender({
+                read:path=>adminHoldSupabaseRest(env,path),
+                readPreview:(key,size)=>readQualityFactoryPreview(env.STUDIO_MEDIA,key,size),
+                ...renderClaimQaOptions,
+              });
+              console.info("QA_CONCURRENT_RENDER_4403",JSON.stringify(receipt));
+            }
             const result=await studioRecoverEmptyPlatformOutputCron(env,ctx);
             return {status:result?.status||null,skipped:result?.skipped||null,verified:result?.verified===true};
           }
@@ -5504,18 +5572,9 @@ export default {
     })) {
       ctx.waitUntil(runQualityFactoryHandoffCron({
         read: path=>adminHoldSupabaseRest(env,path),
-        readPreview: async (key,size) => {
-          // Quality Agent is a read-only independent observer, not R5.
-          // Never read an arbitrary user URL or a large/unbounded object.
-          if(!env.STUDIO_MEDIA || !/^studio\/previews\/rec[A-Za-z0-9]{14}\/jobs\/job-[A-Za-z0-9-]+\.mp4$/.test(key)
-              || !Number.isSafeInteger(size) || size<1 || size>32*1024*1024) return null;
-          const head=await env.STUDIO_MEDIA.head(key);
-          if(!head || head.size!==size || !head.etag) return null;
-          const object=await env.STUDIO_MEDIA.get(key,{onlyIf:{etagMatches:head.etag}});
-          if(!object || object.size!==size || !object.body || typeof object.arrayBuffer!=="function") return null;
-          return await object.arrayBuffer();
-        },
+        readPreview: (key,size) => readQualityFactoryPreview(env.STUDIO_MEDIA,key,size),
         limit:4,minute:collectorMinute,
+        renderClaimQa: renderClaimQaHealthy() ? renderClaimQaOptions : null,
         canaryRecordId: env.QUALITY_FACTORY_HANDOFF_REPAIR_CANARY_RECORD_ID || null,
         repair: report=>recoverNativeReviewWithRebuild(env,report),
         logger: receipt=>console.info("QA_FACTORY_HANDOFF_E2E_2846",
@@ -5764,7 +5823,7 @@ export default {
     // Render admission must not wait for the multi-minute Factory and publish
     // maintenance chain. One bounded, independent admission on the five-minute
     // cron; never approvals, scheduling, or public publishing.
-    if (r4CronAdmissionAllowed({
+    if (env.STUDIO_CONCURRENT_RENDER_TRIAL !== "true" && r4CronAdmissionAllowed({
       writeSource: studioWriteSource(env),
       supabaseConfigured: studioSupabaseConfigured(env),
       airtableCooldownMs: airtableCooldownWaitMs(),
@@ -5793,6 +5852,26 @@ export default {
       .then(result => console.info("SCHEDULING_APPROVAL_TECHNICAL_PREFLIGHT", JSON.stringify(result)))
       .catch(error => console.warn("SCHEDULING_APPROVAL_TECHNICAL_PREFLIGHT unavailable",
         error instanceof Error ? error.message : String(error))));
+
+    // Past Due proactive arm MUST run early. Late waitUntil placement after
+    // TTD/FB3/carousel reconcile starved the heal (zero Studio_Past_Due_Proactive
+    // _Arm_Heal_v1 receipts despite matching RTP candidates on Worker 0.10.1229).
+    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 12 })
+      .then(async (healed) => {
+        if (!healed?.dirtyIds?.length) {
+          if (healed?.matched || healed?.scanned) {
+            console.info("Past Due proactive arm heal idle", JSON.stringify({
+              scanned: healed.scanned, matched: healed.matched, failed: healed.failed?.length || 0,
+            }));
+          }
+          return;
+        }
+        await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+          records: healed.dirtyIds.map((id) => ({ id })),
+        });
+        console.info("Past Due proactive arm heal", JSON.stringify(healed));
+      })
+      .catch((error) => console.warn("Past Due proactive arm heal unavailable", error)));
 
     // Production approval recovery must not sit behind dozens of unrelated
     // awaited publish/Factory jobs. Schedule one independent bounded sweep,
@@ -5922,16 +6001,17 @@ export default {
         console.info("FB Reel Ready-to-Render public heal", JSON.stringify(healed));
       })
       .catch((error) => console.warn("FB Reel Ready-to-Render public heal unavailable", error)));
-    // Past-due Ready to Schedule / RESCUE_SKIP container poll (6835 / 11419 class).
+    // Past Due proactive arm also runs early (above) so waitUntil budget cannot
+    // starve receipts; keep a light late pass for tips that tip mid-tick.
     ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 6 })
       .then(async (healed) => {
         if (!healed?.dirtyIds?.length) return;
         await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
           records: healed.dirtyIds.map((id) => ({ id })),
         });
-        console.info("Past Due proactive arm heal", JSON.stringify(healed));
+        console.info("Past Due proactive arm heal late", JSON.stringify(healed));
       })
-      .catch((error) => console.warn("Past Due proactive arm heal unavailable", error)));
+      .catch((error) => console.warn("Past Due proactive arm heal late unavailable", error)));
     // Existing YouTube upload-job YTS1 GET polls were stranded late behind
     // heavy maintenance. Confirm the EXACT saved job ID; never upload again.
     // Light-only, bounded and independent of the heavy YTS1 pipeline sweep.

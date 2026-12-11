@@ -833,6 +833,12 @@ def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str
     record = _record_from_row(row, table_id)
     if record is not None and table_id == PLATFORM_OUTPUTS_TABLE:
         from studio_produce.selected_photo_render import source_receipt, render_receipt
+        from render.concurrent_claim import trial_enabled, claim_marker
+        if trial_enabled() or claim_marker(record) is not None:
+            record['_render_claim_output_snapshot'] = {
+                key: value for key, value in row.items()
+                if key not in {'content_items', 'content_profiles'}
+            }
         if source_receipt(record) is not None or render_receipt(record) is not None:
             # Full single-record GET only. Retain the exact typed snapshot
             # (not the joined projections) for the atomic R5 finalizer.

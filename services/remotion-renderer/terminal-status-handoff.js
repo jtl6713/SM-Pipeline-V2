@@ -26,13 +26,15 @@ function attachPrivateOwnership(root,job){
   }catch{/* Existing unknown/missing ownership remains protected. */}
 }
 function loadTerminalHandoff(root){
-  const file=path.join(root,"render-props","terminal-status-handoff-v1.json");
+  const extended=path.join(root,"render-props","terminal-status-handoff-4403.json");
+  const legacy=path.join(root,"render-props","terminal-status-handoff-v1.json");
+  const file=fs.existsSync(extended)?extended:legacy;
   if(!fs.existsSync(file))return new Map();
   plain(path.dirname(file),"dir");
   const s=plain(file,"file");
   if(s.size<1||s.size>MAX)throw Error("terminal_handoff_size");
   const data=JSON.parse(fs.readFileSync(file,"utf8"));
-  if(data.schema!==1||!Array.isArray(data.jobs)||!Array.isArray(data.evidence)||data.jobs.length!==data.evidence.length||data.jobs.length>100)throw Error("terminal_handoff_schema");
+  if(data.schema!==1||!Array.isArray(data.jobs)||!Array.isArray(data.evidence)||data.jobs.length!==data.evidence.length||data.jobs.length>(file===extended?512:100))throw Error("terminal_handoff_schema");
   const jobs=new Map(), evidence=new Map();
   for(const e of data.evidence){
     if(!JOB.test(e?.jobId||"")||evidence.has(e.jobId)||!Array.isArray(e.canonical_ids))throw Error("terminal_handoff_evidence");

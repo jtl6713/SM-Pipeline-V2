@@ -1013,3 +1013,19 @@ test("profile defaults are authoritative for missing and legacy-placeholder narr
   assert.throws(() => resolveRequiredProfileNarrationVoice({}), /no configured default/);
   assert.throws(() => resolveProductionNarrationVoice("", "", null, kate), /no configured default/);
 });
+
+
+test("exact autonomous library recovery cannot adopt manual, held, duplicate, mixed or incomplete work",async()=>{
+  const {autonomousLibraryRecoveryEvidence}=await import("./autonomous-produce.mjs");
+  const a="rec11111111111111",b="rec22222222222222",id="rec33333333333333",req="rec44444444444444";
+  const idea={id,fields:{Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Candidate_Status:"Generated",Production_Content_Type:"Vertical Short Video",Production_Include_Voiceover:"Yes",Content_Profile:["recProfile"],Production_Config_Notes:"origin=autonomous\nmedia_asset_ids="+a+","+b+"\ncited_trend=library"}};
+  const request={id:req,fields:{Active:true,Idea_Candidate:[id],Request_Status:"Draft",Production_Notes:"autonomous_resume=deferred reason=resume_missing_assets",Studio_Master_Asset_Status:"Ready",Studio_Master_Asset_Count:2,Studio_Output_Plan_Status:"Ready",Studio_Master_Assets_JSON:JSON.stringify([a,b].map(media_asset_record_id=>({media_asset_record_id,media_kind:"photo",google_drive_file_id:"drive"}))),Studio_Output_Plan_JSON:JSON.stringify({production_request_record_id:req,source_asset_count:2,photo_count_kind:"multiple-photos",items:[{}]})}};
+  const verify=(ip={},rp={})=>autonomousLibraryRecoveryEvidence({...idea,fields:{...idea.fields,...ip}},{...request,fields:{...request.fields,...rp}});
+  assert.deepEqual(verify(),{request_id:req,profile_id:"recProfile",asset_ids:[a,b],orphan:true});
+  assert.equal(verify({}, {Production_Notes:"origin=autonomous cited_trend=library"}).orphan,false);
+  for(const patch of [{Studio_Production_Mode:"manual"},{Studio_Production_Source:"script_a_short"},{Candidate_Status:"On Hold"},{Studio_Photo_Wait_Status:"Waiting"},{Test_Run_ID:"test"},{Promoted_Content_Record_ID:"recContent"}])assert.equal(verify(patch),null);
+  for(const patch of [{Active:false},{Idea_Candidate:["recOther"]},{Request_Status:"Cancelled"},{Studio_Master_Asset_Count:1},{Studio_Master_Assets_JSON:"[]"},{Production_Notes:"autonomous_resume=deferred reason=other"},{Production_Notes:"origin=autonomous\n[factory-revision-open]"},{Studio_Output_Plan_JSON:"{}"},{Promoted_Content_Item:["recContent"]}])assert.equal(verify({},patch),null);
+  const masters=JSON.parse(request.fields.Studio_Master_Assets_JSON);
+  assert.equal(verify({}, {Studio_Master_Assets_JSON:JSON.stringify([masters[0],masters[0]])}),null);
+  assert.equal(verify({}, {Studio_Master_Assets_JSON:JSON.stringify([masters[0],{...masters[1],google_drive_file_id:""}])}),null);
+});

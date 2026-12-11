@@ -12,7 +12,10 @@ test("mode is in Status, not in the actions card; suppress redundant hold badge 
  assert.match(row,/idea-lifecycle-status.*badge\(ideaStatusLabel\(r\)\)/);
  const actions=row.slice(row.indexOf('class="idea-action-grid"')>=0?row.indexOf('class="idea-action-grid"'):row.indexOf("idea-row-action-stack idea-action-grid"));
  assert.doesNotMatch(actions,/ideaInlineModeHtml/);
- assert.match(actions,/Manage.*ideaInlineWatchHtml.*findImages.*deleteAction.*promote.*timeline/);
+ assert.match(actions,/Manage.*findImages.*more/);
+ assert.match(row,/const secondary = deleteAction\+promote\+timeline/);
+ assert.match(row,/idea-more-actions.*More actions/);
+ assert.match(row,/ideaInlineWatchHtml\(r,\{showProgress:false,compact:true\}\)/);
 });
 test("mode controls preserve eligibility, selected value and lifecycle hold note",()=>{
  const c=vm.createContext({ideaInlineModeAllowed:()=>true,ideaModeInFlight:new Set(),escapeHtml:String});
@@ -26,8 +29,9 @@ test("mode controls preserve eligibility, selected value and lifecycle hold note
  c.ideaModeInFlight.add("abc");
  assert.match(c.ideaInlineModeHtml(idea),/Saving…/);
 });
-test("two-column action grid has responsive tap targets and visible selection",()=>{
- assert.match(css,/idea-row-action-stack\.idea-action-grid\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+test("compact action strip has responsive tap targets and visible selection",()=>{
+ assert.match(css,/idea-row-action-stack\.idea-action-grid\{display:flex;flex-wrap:wrap/);
+ assert.match(css,/idea-more-actions > summary.*width:44px;height:44px/);
  assert.match(css,/input\[value=manual\]:checked/);
  assert.match(css,/input\[value=automatic\]:checked/);
  assert.match(css,/input:focus-visible/);

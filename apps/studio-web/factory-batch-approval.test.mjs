@@ -351,7 +351,7 @@ function factoryPendingRecoveryHarness(saved, fetchJson) {
     "setBatchSubmissionError", "renderDesk", "updateFactoryBatchToolbar", "setStatus",
     "factorySavedPayloadMatchesPlan", "retrySavedFactoryPlan", "factoryRecoveryEntries",
     "factoryTerminalEligibilityError", "factoryUnrecoverableSubmitError", "dropFactoryRecoveryEntry",
-    "rememberFactoryVerifiedAbsent",
+    "rememberFactoryVerifiedAbsent", "factoryPreflightRejectionHistory", "factoryVerifiedAbsentHistory",
     recoveryFn + "; return reconcileFactorySubmissionFence;",
   )(
     () => stored ? JSON.parse(stored) : null, 90_000,
@@ -360,7 +360,7 @@ function factoryPendingRecoveryHarness(saved, fetchJson) {
     ids => accepted.push(...ids), state, () => {},
     () => {}, () => {}, () => {}, message => messages.push(message), () => false, async () => null, () => [],
     factoryTerminalEligibilityError, factoryUnrecoverableSubmitError, dropFactoryRecoveryEntry,
-    () => {},
+    () => {}, () => [], () => [],
   );
   return { reconcile, state, calls, accepted, messages, pending: () => stored ? JSON.parse(stored) : null };
 }
@@ -570,6 +570,8 @@ function automaticRecoveryHarness(saved, response) {
       updateFactoryBatchToolbar=()=>{},
       saveFactorySelection=()=>{},renderDesk=()=>{},rememberFactoryAccepted=()=>{};
     const rememberFactoryVerifiedAbsent=()=>{}, rememberFactoryPreflightRejection=()=>{};
+    const factoryPreflightRejectionHistory=()=>JSON.parse(localStorage.getItem("studio.factory.preflight-rejected-requests.v1") || "[]");
+    const factoryVerifiedAbsentHistory=()=>JSON.parse(localStorage.getItem("studio.factory.verified-absent-requests.v1") || "[]");
     const refreshFactoryApprovalPolicy=async()=>{};
     const readyFactoryOutputs=()=>[...state.selectedOutputs].map(id=>({id,profile_id:'recChicago'}));
     ${functions}\n${asyncFunctions}
@@ -836,47 +838,38 @@ test("already archived legacy multi-plan envelope migrates without replacing bac
   assert.equal(rows.find(e=>e.ids.includes("recNewChicago")).retry_blocked,undefined);
 });
 
-test('creative-only veto recovers unchanged original intent using exact canonical version',async()=>{
+test('definitive creative-only rejection retires original intent even if the review has not changed',async()=>{
   const saved=savedGlobalEnvelope(), plan=saved.batches[0], posts=[];
   saved.retry_blocked=true;
   saved.last_error='Output #11187: Story render duration differs from its planned package. No new batch was accepted.';
   plan.payload.items[0].output_id=11187;
-  const version=new Date(saved.saved_ms-1000).toISOString();
   const h=automaticRecoveryHarness(saved,async(url,options)=>{
-    if(options.method!=='POST')return {ok:true,exact_request_id:plan.request_id,batches:[]};
-    const body=JSON.parse(options.body);posts.push(body);
-    if(body.action==='validate_group')return {accepted:false,read_only:true,preflight_valid:true,
-      request_id:plan.request_id,records:[{id:saved.ids[0],profile_id:'recChicago',output_id:11187,
-        review_updated_at:version,requires_current_approval:true}]};
-    return {accepted:true,items:body.record_ids.map(id=>({id}))};
+    if(options.method==='POST'){posts.push(JSON.parse(options.body));throw Error('Rejected batch must never POST again');}
+    return {ok:true,exact_request_id:plan.request_id,batches:[]};
   });
   await h.reconcilePersistedFactoryPending(true);
-  assert.deepEqual(posts.map(p=>p.action),['validate_group','start_group']);
-  assert.equal(posts[1].request_id,plan.request_id);
-  assert.deepEqual(posts[1].record_ids,saved.ids);
-  assert.equal(posts[1].items[0].expected_review_updated_at,version);
+  assert.deepEqual(posts,[]);
   assert.equal(h.factoryRecoveryEntries().length,0);
+  assert.equal(h.state.selectedOutputs.has(saved.ids[0]),false);
 });
-test('creative-only recovery never replays a changed review or an unversioned response',async()=>{
-  for(const changed of [true,false]){
+test('ambiguous absence or missing grace keeps a definitive rejection fenced without replay',async()=>{
+  for(const exact of [false,true]){
     const saved=savedGlobalEnvelope(),plan=saved.batches[0],posts=[];
+    saved.saved_ms=Date.now()-1000;
     saved.retry_blocked=true;
     saved.last_error='Output #11187: Story render duration differs from its planned package. No new batch was accepted.';
     plan.payload.items[0].output_id=11187;
     const h=automaticRecoveryHarness(saved,async(url,options)=>{
-      if(options.method!=='POST')return {ok:true,exact_request_id:plan.request_id,batches:[]};
-      const body=JSON.parse(options.body);posts.push(body);
-      assert.equal(body.action,'validate_group');
-      return {accepted:false,read_only:true,preflight_valid:true,request_id:plan.request_id,
-        records:[{id:saved.ids[0],profile_id:'recChicago',output_id:11187,
-          review_updated_at:changed?new Date(saved.saved_ms+1000).toISOString():null,requires_current_approval:true}]};
+      if(options.method==='POST'){posts.push(JSON.parse(options.body));throw Error('No replay');}
+      return {ok:true,...(exact?{exact_request_id:plan.request_id}:{}),batches:[]};
     });
+    // The normal startup classifier may retire an exact terminal 409 before
+    // GET; irrespective of that classification, no automatic POST is allowed.
     await h.reconcilePersistedFactoryPending(true);
-    assert.equal(posts.length,1);
-    assert.equal(h.factoryRecoveryEntries().length,changed?0:1);
+    assert.deepEqual(posts,[]);
   }
 });
-test('one definitive rejected member cannot discard unaffected original approvals',async()=>{
+test('a definitive rejected member never creates a replacement batch for surviving members',async()=>{
   const saved=savedGlobalEnvelope(),plan=saved.batches[0],posts=[];
   saved.ids.push('recNewChicago');plan.payload.record_ids=saved.ids;plan.ids=saved.ids;
   plan.payload.items[0].output_id=11187;
@@ -884,19 +877,28 @@ test('one definitive rejected member cannot discard unaffected original approval
   saved.retry_blocked=true;
   saved.last_error='Output #11187: missing technical media. No new batch was accepted.';
   const h=automaticRecoveryHarness(saved,async(url,options)=>{
-    if(options.method!=='POST')return {ok:true,exact_request_id:new URL(url,'https://example.test').searchParams.get('request_id'),batches:[]};
-    const body=JSON.parse(options.body);posts.push(body);
-    if(body.action==='validate_group')return {accepted:false,read_only:true,preflight_valid:true,
-      request_id:body.request_id,records:[{id:'recNewChicago',output_id:10854,profile_id:'recChicago',
-        review_updated_at:new Date(saved.saved_ms-1000).toISOString(),requires_current_approval:true}]};
-    return {accepted:true,items:body.record_ids.map(id=>({id}))};
+    if(options.method==='POST'){posts.push(JSON.parse(options.body));throw Error('No derived replay');}
+    return {ok:true,exact_request_id:new URL(url,'https://example.test').searchParams.get('request_id'),batches:[]};
   });
-  h.state.selectedOutputs.clear();
+  h.store.set('waiting',JSON.stringify(saved.ids));
   await h.reconcilePersistedFactoryPending(true);
   await h.reconcilePersistedFactoryPending(true);
-  assert.deepEqual(posts.map(p=>p.action),['validate_group','start_group']);
-  assert.ok(posts.every(p=>p.request_id!==plan.request_id));
-  assert.deepEqual(posts[1].record_ids,['recNewChicago']);
-  assert.ok(posts[1].items[0].expected_review_updated_at);
+  assert.deepEqual(posts,[]);
+  assert.deepEqual(h.submitted,[]);
   assert.equal(h.factoryRecoveryEntries().length,0);
+  assert.deepEqual(JSON.parse(h.store.get('waiting')),[]);
+});
+test('archived rejection and legacy derived survivor requests cannot automatically replay',async()=>{
+  for(const derived of [false,true]){
+    const saved=savedGlobalEnvelope(),plan=saved.batches[0],posts=[];
+    if(derived) saved.previous_rejected_request_id='old_rejected_request_11446';
+    const h=automaticRecoveryHarness(saved,async(url,options)=>{
+      if(options.method==='POST'){posts.push(JSON.parse(options.body));throw Error('Historical replay');}
+      return {ok:true,exact_request_id:plan.request_id,batches:[]};
+    });
+    if(!derived) h.store.set('studio.factory.preflight-rejected-requests.v1',JSON.stringify([{request_id:plan.request_id,preflight_rejected:true}]));
+    await h.reconcilePersistedFactoryPending(true);
+    assert.deepEqual(posts,[]);
+    assert.equal(h.factoryRecoveryEntries().length,0);
+  }
 });

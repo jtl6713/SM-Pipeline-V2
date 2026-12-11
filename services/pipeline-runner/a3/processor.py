@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from a3.constants import MAKE_SCENARIO_ID, MAKE_SCENARIO_NAME, VIDEO_NO_FRAMES_NOTES
 from a3.frames import extract_frames, image_metadata, extract_authenticated_frames, inline_frame_provenance
 from a3.images import classification_image_url
-from a3.metadata_merge import merge_photo_metadata_fields, sanitize_classification_fields, reconcile_raw_photo_eligibility, respect_owner_overlay_override, verified_owner_overlay_receipt
+from a3.metadata_merge import merge_photo_metadata_fields, sanitize_classification_fields, reconcile_raw_photo_eligibility, respect_owner_overlay_override, verified_owner_overlay_receipt, preserve_branding_receipt
 from a3.openai_classify import classify_asset as _provider_classify_asset
 from a3 import attempt_ledger, fresh_recovery
 from quality_agent.signatures import detect_a3_historical_classification
@@ -131,10 +131,16 @@ def _commit_classification(client, record, fields):
         fields = fresh_recovery.replacement_fields(fields, field_str(record, "Classification_Recovery_Attempt"))
     fields = sanitize_classification_fields(fields)
     if attempt:
+        # Keep the provider result durable even if the canonical source changed.
+        # Branding is reconciled from the latest matching object at each write,
+        # including replay, rather than being owned by the classification receipt.
         attempt_ledger.persist_receipt(fields)
-        latest = client.get_record(MEDIA_ASSETS_TABLE, record["id"])
-        if _held(latest) or attempt_ledger.identity(latest) != attempt["fingerprint"] or (fresh_recovery.in_progress(record) and not fresh_recovery.in_progress(latest)):
-            raise RuntimeError("A3 asset identity or screening changed before commit")
+    latest = client.get_record(MEDIA_ASSETS_TABLE, record["id"])
+    if _held(latest) or field_str(latest, "Google Drive File ID") != field_str(record, "Google Drive File ID"):
+        raise RuntimeError("A3 asset identity changed before commit")
+    if attempt and (attempt_ledger.identity(latest) != attempt["fingerprint"] or (fresh_recovery.in_progress(record) and not fresh_recovery.in_progress(latest))):
+        raise RuntimeError("A3 asset identity or screening changed before commit")
+    fields = preserve_branding_receipt(fields, latest)
     final = dict(fields)
     final["Classification_Execution_State"] = (
         "completed" if final.get("Classification_Status") == "Classified" else "failed"
@@ -189,7 +195,7 @@ def _classify_one(client: AirtableClient, record: dict[str, Any]) -> dict[str, A
                 latest = client.get_record(MEDIA_ASSETS_TABLE, rid)
                 if _held(latest) or attempt_ledger.identity(latest) != attempt["fingerprint"] or (recovery and not fresh_recovery.in_progress(latest)):
                     return {"id": rid, "status": "skipped_changed"}
-                fields = sanitize_classification_fields(dict(attempt["receipt"]))
+                fields = preserve_branding_receipt(sanitize_classification_fields(dict(attempt["receipt"])), latest)
                 fields["Classification_Execution_State"] = "completed" if fields.get("Classification_Status") == "Classified" else "failed"
                 client.update_record(MEDIA_ASSETS_TABLE, rid, fields, typecast=True)
                 attempt_ledger.transition(attempt, "receipt", "completed")

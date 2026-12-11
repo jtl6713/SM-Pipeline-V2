@@ -2,16 +2,18 @@ import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { ownerMayOverride, overrideReviewFields, overlayOnlyHold, readOverrideAsset, executeOwnerPhotoOverride, ownerOverrideReceiptCurrent, protectedPhotoRunnerFetch } from "./existing-photo-overlay-override.mjs";
 import { describeRestrictedIdeaAsset } from "./idea-library-restriction-display.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
+import { buildSelectedVoIntent } from "./selected-voiceover-pending.mjs";
+import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
-import { supabaseRest, listSupabaseContentPlatformOutputs, studioSideTableRead as finishedVideoCanonicalRead } from "./supabase-pipeline-reads.mjs";
+import { supabaseRest, readSupabaseContentProfile, listSupabaseContentPlatformOutputs, studioSideTableRead as finishedVideoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { stageFinishedVideoGroupMember, finishedVideoStageReceipt } from "./az-finished-staging.mjs";
 import { finishedReservationRecoveryError, recoverFinishedVideoReservation } from "./az-finished-reservation-recovery.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { selectedPhotoProducerVersioned, selectedPhotoWatchdog, commitSelectedPhotoProducerCheckpoint } from "./selected-photo-producer-watchdog.mjs";
 import { repairApprovedPhotoRoute } from "./quality-approved-photo-route-repair.mjs";
-import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch, scanCandidateMediaWatches } from "./idea-candidate-media.mjs";
+import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch, scanCandidateMediaWatches, enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
@@ -23,7 +25,13 @@ import { automaticEzIdeaFields, automaticEzIdeaKind, automaticEzMediaContext, au
 import { parseNewIdeaModeChoice, manualIdeaCreateEnabled } from "./production-editor-boundary.mjs";
 import { AIRTABLE_LONG_TEXT_MAX, parseStoryFirstNotes, normalizeStoryFirst, upsertStoryFirstNotes, storyFirstShotChecklist, validateStoryFirstSelectedMedia, storyFirstAssignedAssetIds, storyFirstMediaComplete } from "./idea-first-storyboard.mjs";
 import { formalFactoryApprovalReady, evaluateReviewPackage } from "./review-package-readiness.mjs";
-import { scanOutstandingFailedOutputs, failedOutputRetryGate } from "./failed-output-monitor.mjs";
+import {
+  scanOutstandingFailedOutputs,
+  failedOutputRetryGate,
+  failedRenderShouldFinalizeViaR5,
+  failedRenderPackageReady,
+  failedRenderRequeueFields,
+} from "./failed-output-monitor.mjs";
 import { staleInstagramPublishingDisplay } from "./ig-publishing-display.mjs";
 import { heldRetryPendingDisposition } from "./held-retry-pending-disposition.mjs";
 import { metaAutoPublishDisabledState } from "./meta-auto-publish-status.mjs";
@@ -2744,11 +2752,12 @@ export function mapIdea(record) {
     required_assets: String(f(record, "Required_Assets") || ""),
     asset_sourcing_mode: String(f(record, "Asset_Sourcing_Mode") || "balanced"),
     asset_readiness: String(f(record, "Asset_Readiness") || ""),
+    required_new_image_count: f(record, "Required_New_Image_Count") ?? null,
     required_asset_checklist: Array.isArray(f(record, "Required_Asset_Checklist")) ? f(record, "Required_Asset_Checklist") : [],
     suggested_library_asset_ids: Array.isArray(f(record, "Suggested_Library_Asset_IDs")) ? f(record, "Suggested_Library_Asset_IDs") : [],
     candidate_media_editable: candidateMediaEligible(record.fields),
     selected_vo_pending: ["queued","blocked"].includes(f(record,"Studio_Selected_VO_Pending")?.status)
-      ? {status:f(record,"Studio_Selected_VO_Pending").status,reason:f(record,"Studio_Selected_VO_Pending").reason,queued_at:f(record,"Studio_Selected_VO_Pending").queued_at || null,last_attempt_at:f(record,"Studio_Selected_VO_Pending").last_attempt_at || null,admission_detail:f(record,"Studio_Selected_VO_Pending").admission_detail || null,next_attempt_at:f(record,"Studio_Selected_VO_Pending").next_attempt_at || null,attempts:Number(f(record,"Studio_Selected_VO_Pending").attempts)||0,prepared_count:Array.isArray(f(record,"Studio_Selected_VO_Pending").preparation?.assets)?f(record,"Studio_Selected_VO_Pending").preparation.assets.length:0}
+      ? {status:f(record,"Studio_Selected_VO_Pending").status,reason:f(record,"Studio_Selected_VO_Pending").reason,queued_at:f(record,"Studio_Selected_VO_Pending").queued_at || null,last_attempt_at:f(record,"Studio_Selected_VO_Pending").last_attempt_at || null,admission_detail:f(record,"Studio_Selected_VO_Pending").admission_detail || null,next_attempt_at:f(record,"Studio_Selected_VO_Pending").next_attempt_at || null,attempts:Number(f(record,"Studio_Selected_VO_Pending").attempts)||0,preparation_failure:f(record,"Studio_Selected_VO_Pending").preparation_failure || null,prepared_count:Array.isArray(f(record,"Studio_Selected_VO_Pending").preparation?.assets)?f(record,"Studio_Selected_VO_Pending").preparation.assets.length:0}
       : null,
     candidate_photo_watch_eligible: candidateMediaEligible(record.fields) && candidatePhotoWatchEligible(record.fields),
     candidate_media_requires_new: candidateRequiresNewMedia(record.fields),
@@ -3408,7 +3417,7 @@ export async function buildIdeasListPayload(env, profile, limit, options = {}) {
   const unpromotedOnly = options.unpromotedOnly === true;
   if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env) && profile?.id) {
     const records = await listSupabaseIdeasForProfile(env, profile.id, limit, { unpromotedOnly });
-    return { records: records.map(mapIdea), profile: mapStudioContentProfile(profile) };
+    return { records: await enrichIdeaAssignedMediaKinds(env, records.map(mapIdea)), profile: mapStudioContentProfile(profile) };
   }
   // Home/Ideas drill-down is Supabase-only. Never silently fall back to an
   // independently filtered Airtable list when its authority is unavailable.
@@ -4702,7 +4711,7 @@ export async function updateIdea(request, env, url, authorization) {
        f(saved,"Studio_Production_Source")!=="idea"||saved.fields?.Content_Profile?.length!==1||
        saved.fields.Content_Profile[0]!==input.profileId)
       throw new HttpError(409,"Mode receipt exists but readback changed; refresh Ideas");
-    return respond(request,env,{ok:true,production_mode_only:true,receipt,record:mapIdea(saved)});
+    return respond(request,env,{ok:true,production_mode_only:true,receipt,record:(await enrichIdeaAssignedMediaKinds(env,[mapIdea(saved)]))[0]});
   }
   if (Object.prototype.hasOwnProperty.call(payload || {}, "candidate_media_watch")) {
     const profileId = String(payload.content_profile_id || "");
@@ -4715,26 +4724,53 @@ export async function updateIdea(request, env, url, authorization) {
       if (initial.result?.record) saved=initial.result.record;
       initialScanStatus = initial.result?.scanned ? (initial.result.errors?"error":"scanned") : "deferred";
     }
-    return respond(request, env, {ok: true, candidate_media_only: true, initial_scan_status:initialScanStatus, record: mapIdea(saved)});
+    return respond(request, env, {ok: true, candidate_media_only: true, initial_scan_status:initialScanStatus, record: (await enrichIdeaAssignedMediaKinds(env, [mapIdea(saved)]))[0]});
   }
   if (Object.prototype.hasOwnProperty.call(payload || {}, "candidate_media_selection")) {
     const profileId = String(payload.content_profile_id || "");
     const profileLinks = Array.isArray(f(record, "Content_Profile")) ? f(record, "Content_Profile") : [];
     if (profileLinks.length !== 1 || profileLinks[0] !== profileId) throw new HttpError(403, "Idea profile changed; reopen Manage");
+    const prepare = payload.candidate_prepare_selected_photos;
+    if (prepare !== undefined) {
+      requirePermission(authorization,"ideas_promote");
+      requirePermission(authorization,"production_configure");
+      if (!productionModeRoutingEnabled(env) || !env.STUDIO_MEDIA || !prepare || prepare.content_type!=="Vertical Short Video" ||
+          !Array.isArray(prepare.platforms) || !prepare.platforms.length || new Set(prepare.platforms).size!==prepare.platforms.length ||
+          prepare.platforms.some(p=>!AUTONOMOUS_STANDARD_PLATFORMS.includes(p)))
+        throw new HttpError(409,"Automatic narrated-photo route is not verified.");
+      const profile = await readSupabaseContentProfile(env,profileId);
+      if (!profile || profile.id !== profileId || profile.fields?.Active !== true || profile.fields?.Autonomous_Produce_Enabled !== true)
+        throw new HttpError(409,"Automatic production is not enabled for this Content Profile.");
+    }
     const saved = await commitCandidateMedia(env, {
       ideaId: recordId, profileId, selected: payload.candidate_media_selection, expectedIds: payload.expected_media_ids,
+      prepareSelection: prepare ? (candidate,ids) => {
+        const fields=candidate.fields, required=Number(fields.Required_New_Image_Count);
+        if (fields.Candidate_Status !== "Generated" || !candidateRequiresNewMedia(fields) || !Number.isInteger(required) || required<2 || ids.length<required || ids.length>10 ||
+            fields.Studio_Selected_VO_Pending || fields.Studio_Selected_VO_Receipt || fields.Production_Include_Voiceover==="No" ||
+            (fields.Production_Content_Type && fields.Production_Content_Type!=="Vertical Short Video"))
+          throw new HttpError(409,"This acquisition brief is not ready for an initial narrated-photo handoff.");
+        const existing=fields.Production_Target_Platforms;
+        if (Array.isArray(existing) && existing.length && (existing.length!==prepare.platforms.length || existing.some(p=>!prepare.platforms.includes(p))))
+          throw new HttpError(409,"Target platforms changed. Save the intended settings before preparing.");
+        const intent=buildSelectedVoIntent({idea:candidate,authorization,ids,profileId,id:crypto.randomUUID(),now:new Date().toISOString()});
+        return {Production_Content_Type:"Vertical Short Video",Production_Target_Platforms:prepare.platforms,Production_Include_Voiceover:"Yes",Studio_Selected_VO_Pending:intent};
+      } : null,
       validateAsset: async (id, fields) => {
         const asset = await candidateMediaCanonicalRead(env, env.AIRTABLE_MEDIA_TABLE_ID, id);
         if (!asset || asset.id !== id || firstLinkedRecordId(f(asset, "Content_Profile")) !== profileId)
           throw new HttpError(403, "Selected asset is not in this Idea’s exact Content Profile");
         if (!["owned", "licensed", "public domain", "cleared"].includes(String(f(asset, "Rights_Status") || "").trim().toLowerCase()))
           throw new HttpError(409, "Selected asset has uncleared rights");
+        if (prepare && (f(asset,"Media_Class")!=="Image" || !Array.isArray(f(asset,"Content_Profile")) || f(asset,"Content_Profile").length!==1))
+          throw new HttpError(409,"Only verified still photos in this exact profile can enter automatic narration.");
+        // Explicit automatic handoff rejects non-images above; ordinary mixed selection retains its existing policy.
         const reason = ideaLibraryRejectReason(asset, {allowVideo: true, allowLowQuality: true});
         if (reason) throw new HttpError(409, reason);
         if (!candidateAssetIsNew(fields, asset)) throw new HttpError(409, "This acquisition brief requires newly acquired media. Upload new photos or select a verified newer intake.");
       },
     });
-    return respond(request, env, {ok: true, updated: true, candidate_media_only: true, record: mapIdea(saved)});
+    return respond(request, env, {ok: true, updated: true, candidate_media_only: true, ...(prepare ? {automatic_selected_media:true,queued:true} : {}), record: (await enrichIdeaAssignedMediaKinds(env, [mapIdea(saved)]))[0]});
   }
   assertIdeaNotApproved(record, "Editing");
   if (/\[automatic-ez-(?:intake|accepted)\.1\]/i.test(String(f(record,"Production_Config_Notes")||"")) ||
@@ -4845,7 +4881,7 @@ export async function updateIdea(request, env, url, authorization) {
   return respond(request, env, {
     ok: true,
     updated: true,
-    record: mapIdea(updated),
+    record: (await enrichIdeaAssignedMediaKinds(env,[mapIdea(updated)]))[0],
   });
 }
 /*__STUDIO_WORKER_END:updateIdea__*/
@@ -4862,7 +4898,7 @@ export async function holdIdea(request, env, url, authorization) {
 
   const status = String(f(record, "Candidate_Status") || "Generated").trim() || "Generated";
   if (status === "On Hold") {
-    return respond(request, env, { ok: true, held: true, record: mapIdea(record) });
+    return respond(request, env, { ok: true, held: true, record: (await enrichIdeaAssignedMediaKinds(env,[mapIdea(record)]))[0] });
   }
 
   const updated = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, recordId, {
@@ -4881,7 +4917,7 @@ export async function holdIdea(request, env, url, authorization) {
   return respond(request, env, {
     ok: true,
     held: true,
-    record: mapIdea(updated),
+    record: (await enrichIdeaAssignedMediaKinds(env,[mapIdea(updated)]))[0],
   });
 }
 /*__STUDIO_WORKER_END:holdIdea__*/
@@ -4895,7 +4931,7 @@ export async function restoreIdea(request, env, url, authorization) {
 
   const currentStatus = String(f(record, "Candidate_Status") || "").trim();
   if (currentStatus !== "On Hold") {
-    return respond(request, env, { ok: true, restored: true, record: mapIdea(record) });
+    return respond(request, env, { ok: true, restored: true, record: (await enrichIdeaAssignedMediaKinds(env,[mapIdea(record)]))[0] });
   }
 
   const prior = String(f(record, "Studio_PreHold_Status") || "Generated").trim();
@@ -4918,7 +4954,7 @@ export async function restoreIdea(request, env, url, authorization) {
   return respond(request, env, {
     ok: true,
     restored: true,
-    record: mapIdea(updated),
+    record: (await enrichIdeaAssignedMediaKinds(env,[mapIdea(updated)]))[0],
   });
 }
 /*__STUDIO_WORKER_END:restoreIdea__*/
@@ -13021,6 +13057,7 @@ export function studioProduceHealState(job) {
     last_step: raw.last_step || null,
     escalated_at: raw.escalated_at || null,
     notified_at: raw.notified_at || null,
+    ...(raw.youtube_seed_recovery_4386_at ? {youtube_seed_recovery_4386_at: raw.youtube_seed_recovery_4386_at} : {}),
   };
 }
 /*__STUDIO_WORKER_END:studioProduceHealState__*/
@@ -13866,11 +13903,14 @@ export async function healStuckStudioRenders(env, { skipR4Admission = false } = 
       pulses.push({ key: "R5_LONG_RENDER", id: row.id, error: error instanceof Error ? error.message : String(error) });
     }
   }
+  // Failed + blank Final: classic blank-job requeue AND stale Remotion_Job_ID
+  // tips (Download failed 500 / Supabase mutation not confirmed) that Home
+  // shows stuck because the blank-job filter never saw them.
   const failedRenders = await studioScanDeskHealOutputs(
     env,
     "render_failed",
     outputTable,
-    { filterFormula: 'AND({Test_Run_ID}=BLANK(),{Render_Status}="Failed",{Remotion_Job_ID}="",{Final_File_URL}="")' },
+    { filterFormula: 'AND({Test_Run_ID}=BLANK(),{Render_Status}="Failed",{Final_File_URL}="")' },
   );
   let failedRenderRetries = 0;
   for (const row of failedRenders) {
@@ -13892,11 +13932,10 @@ export async function healStuckStudioRenders(env, { skipR4Admission = false } = 
       last_modified: f(row, "Last_Modified") || f(row, "Updated_At") || f(row, "Last_Render_Attempt_At"),
     })) continue;
     try {
-      // Failed rows can receive a late R5 job/final after enumeration. Never
-      // erase either receipt or auto-launch an ambiguous remote job.
+      // Failed rows can receive a late R5 final after enumeration. Never erase
+      // a landed Final_File_URL or auto-launch an ambiguous remote job.
       const current = await airtableFetch(env, outputTable, row.id);
       if (String(f(current, "Render_Status") || "").trim() !== "Failed" ||
-          String(f(current, "Remotion_Job_ID") || "").trim() ||
           String(f(current, "Final_File_URL") || "").trim() ||
           String(f(current, "Test_Run_ID") || "").trim() ||
           String(f(current, "Published_At") || "").trim() ||
@@ -13907,20 +13946,51 @@ export async function healStuckStudioRenders(env, { skipR4Admission = false } = 
         pulses.push({ key: "R4_FAILED_REQUEUE", id: row.id, skipped: "ambiguous_or_changed_render" });
         continue;
       }
+      // Remotion completed (or Uploading) but Final never confirmed — pulse R5
+      // first. Do not invent Graph publish for Stories or Reels.
+      if (failedRenderShouldFinalizeViaR5(current)) {
+        try {
+          const finalizePayload = await item4PulseR5Python(env, { outputRecordId: row.id, maxRuns: 1 });
+          const refreshed = await airtableFetch(env, outputTable, row.id).catch(() => null);
+          if (String(f(refreshed, "Final_File_URL") || "").trim() || finalizePayload?.processed === true) {
+            failedRenderRetries += 1;
+            pulses.push({ key: "R5_FAILED_FINALIZE", id: row.id, payload: finalizePayload });
+            continue;
+          }
+          pulses.push({
+            key: "R5_FAILED_FINALIZE",
+            id: row.id,
+            payload: finalizePayload,
+            skipped: "finalize_incomplete",
+          });
+        } catch (finalizeError) {
+          pulses.push({
+            key: "R5_FAILED_FINALIZE",
+            id: row.id,
+            error: finalizeError instanceof Error ? finalizeError.message : String(finalizeError),
+          });
+        }
+      }
+      if (!failedRenderPackageReady(current)) {
+        pulses.push({ key: "R4_FAILED_REQUEUE", id: row.id, skipped: "missing_render_package" });
+        continue;
+      }
+      const clearedStaleJob = Boolean(String(f(current, "Remotion_Job_ID") || "").trim());
       await airtableFetch(env, outputTable, row.id, {
         method: "PATCH",
         body: JSON.stringify({
-          fields: {
-            Render_Status: "Ready for Render",
-            Remotion_Error_Message: "",
-            Final_File_Error_Message: "",
-          },
+          fields: failedRenderRequeueFields(current),
           typecast: true,
         }),
       });
       failedRenderRetries += 1;
       const payload = await item4PulseR4Python(env, { outputRecordId: row.id });
-      pulses.push({ key: "R4_FAILED_REQUEUE", id: row.id, payload });
+      pulses.push({
+        key: "R4_FAILED_REQUEUE",
+        id: row.id,
+        payload,
+        cleared_stale_job: clearedStaleJob,
+      });
     } catch (error) {
       pulses.push({ key: "R4_FAILED_REQUEUE", id: row.id, error: error instanceof Error ? error.message : String(error) });
     }

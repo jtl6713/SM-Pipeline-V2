@@ -1,4 +1,5 @@
-import { resolveReadyProductionRequest, verifyReadyProductionDelivery } from "./ready-production-delivery.mjs";
+import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
+import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl, preparedLibraryDraftPriority } from "./ready-production-delivery.mjs";
 import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
 import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
@@ -116,6 +117,7 @@ import {
 import {
   READY_PRODUCTION_MAX_CONCURRENCY,
   readyProductionClaim,
+  readyProductionRecordAdmissionDeferral,
   readyProductionRead,
   readyProductionEnqueue,
   readyProductionRecoverVerifiedVibeBridge,
@@ -136,7 +138,7 @@ import {reviewResolveCandidate,reviewResolvePilotOutput,resolveFactoryGalleryRev
 import { assertFactoryCreativeQaDeleteSafe } from "./factory-creative-qa-delete-gate.mjs";
 import { assertSupabaseNativeGalleryPublicationPackage, preflightNycOwnerGalleryApproval } from "./native-gallery-package-guard.mjs";
 import { originalFactoryIntent, originalIntentCoversGallery, isOriginalIntentFailure } from "./factory-original-intent.mjs";
-import { factoryObservedApprovalProgress } from "./factory-approval-observed-progress.mjs";
+import { factoryObservedApprovalProgress, factoryCanonicalCompletedReceiptRead } from "./factory-approval-observed-progress.mjs";
 import { factoryBoundedActiveDiscovery } from "./factory-approval-active-discovery.mjs";
 import { readFactoryGlobalRolloutHealth } from "./factory-global-rollout-health.mjs";
 import {
@@ -180,6 +182,7 @@ import {
   listSupabaseOversizedMedia,
   listSupabaseIdeaLane,
   listSupabaseAutonomousDraftRequests,
+  listSupabaseReadyAutomaticLibraryDrafts,
   listOpenSupabaseIdeaBatches,
   listSupabaseOpenProductionRequestsForIdea,
   readSupabasePipelineSetting,
@@ -375,6 +378,7 @@ import {
   autonomousIdeaConflictsOccupied,
   autonomousIncomingMediaIds,
   autonomousMasterMediaIds,
+  autonomousLibraryRecoveryEvidence,
   autonomousCanonicalContentType,
   autonomousPlanExtras,
   autonomousPlanOverrides,
@@ -12210,12 +12214,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
     // #2618: creative correctness is independent of technical CDN readiness.
     // A held wrong-location/wrong-season image must be visibly repairable in
     // Factory, never offered as a ready-to-approve or scheduled item.
-    const creativeQaMarker = f(record, "SM_2618_Creative_QA_Hold");
-    const creativeQa = f(record, "Do_Not_Publish") === true
-      && creativeQaMarker?.publishing_permitted === false;
-    const creativeQaReason = creativeQa
-      ? String(creativeQaMarker.evidence || "Media or location correction pending").slice(0, 450)
-      : null;
+    const {creativeQa,creativeQaReason,correctiveQa}=factoryCreativeQaState(record,f);
     // #2294: an exact pending draft-slide inventory can be offered for
     // inspection while its formal media/package review remains incomplete.
     // Never convert this inspection-only marker into approval readiness.
@@ -12388,7 +12387,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
         ? [resolveCandidate ? "Human review required — use Review & Resolve" : "Studio must verify source artwork, branding and rights before final review"]
         : readiness.missing_requirements,
       review_package_reason: creativeQa
-        ? "creative_qa_hold_2618"
+        ? (correctiveQa ? "creative_qa_hold_2593" : "creative_qa_hold_2618")
         : candidateGalleryReview
         ? "unverified_native_candidate_visual_review_only" : readiness.reason,
       updated_at: outputUpdatedAt,
@@ -14034,6 +14033,7 @@ function readyProductionExistingDraftEligible(idea, requestRecord) {
   if (hasSelectedVoMarker(notes)) return selectedVoAcceptedMarker(idea.fields, notes, requestRecord.id);
   // Verified Vibe Cut upload is explicit acceptance.
   if (readyProductionVerifiedVibeDraft(requestRecord)) return true;
+  if (autonomousLibraryRecoveryEvidence(idea,requestRecord)) return true;
   if (/(?:^|\s)origin=(?:autonomous|prepare-to-review)(?:\s|$)/i.test(notes)) return true;
   // Approved legacy drafts qualify; ez-photo-wait=off preserves selected masters.
   return String(f(idea, "Candidate_Status") || "").trim() === "Approved";
@@ -14100,23 +14100,8 @@ async function discoverReadyProductionIdeas(env, { limit = 100 } = {}) {
  * The photo-ready idea query intentionally excludes photo-wait-off hourly
  * library ideas, even though their linked PR has Studio_Master_Asset_Status=Ready.
  */
-async function discoverAssetReadyProductionDrafts(env, { limit = 120 } = {}) {
-  return listRecords(env, PRODUCTION_REQUEST_TABLE, {
-    limit: Math.max(1, Math.min(150, Number(limit) || 120)),
-    sortField: "Created_At",
-    sortDirection: "asc",
-    // Recheck reciprocal Idea before enqueue; older Approved drafts may lack origin stamps.
-    filterFormula: "AND({Test_Run_ID}=BLANK(),{Active}=1,OR({Request_Status}='Draft',{Request_Status}='Ready',{Request_Status}='Submitted'),{Studio_Master_Asset_Status}='Ready',{Studio_Master_Asset_Count}>0)",
-    fields: [
-      "Idea_Candidate",
-      "Request_Status",
-      "Studio_Master_Asset_Status",
-      "Studio_Master_Asset_Count",
-      "Production_Notes",
-      "Created_At",
-      "Active",
-    ],
-  });
+async function discoverAssetReadyProductionDrafts(env, options = {}) {
+  return discoverAssetReadyProductionDraftsImpl(env,options,{studioSupabaseConfigured,studioWriteSource,listSupabaseReadyAutomaticLibraryDrafts,listRecords,PRODUCTION_REQUEST_TABLE});
 }
 
 async function discoverReadyVibeProductionDrafts(env, { limit = 25 } = {}) {
@@ -14189,64 +14174,7 @@ async function monitorReadyProductionRequest(env, requestRecord) {
 }
 
 async function reconcileAutonomousPlanOutputSpillover(env, requestRecord) {
-  const note = String(f(requestRecord, "Production_Notes") || "");
-  if (!/(?:^|\n)origin=autonomous(?:\n|$)/i.test(note)
-      || productionNotesRevisionOpen(note)) return 0;
-  const rows = await outputRowsForProductionRequest(env, requestRecord.id);
-  const latest = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
-  if (String(f(latest, "Studio_Output_Plan_JSON") || "")
-      !== String(f(requestRecord, "Studio_Output_Plan_JSON") || "")) return 0;
-  const request = {
-    notes: note,
-    active: Boolean(f(latest, "Active")),
-    revisionOpen: productionNotesRevisionOpen(note),
-    status: String(f(latest, "Request_Status") || "").trim(),
-    masterStatus: String(f(latest, "Studio_Master_Asset_Status") || "").trim(),
-    masterAssetCount: Number(f(latest, "Studio_Master_Asset_Count") || 0),
-    planStatus: String(f(latest, "Studio_Output_Plan_Status") || "").trim(),
-    variantStatus: String(f(latest, "Studio_Variant_Status") || "").trim(),
-    promoted: linkedRecordIds(f(latest, "Promoted_Content_Item")).length > 0,
-    createdAt: f(latest, "Created_At") || latest.createdTime,
-  };
-  const decision = autonomousPlanOutputSpilloverRepair({
-    request,
-    plan: item4ParseJson(f(latest, "Studio_Output_Plan_JSON"), null),
-    rows: rows.map((row) => ({
-      id: row.id,
-      platform: String(f(row, "Platform") || "").trim(),
-      outputType: String(f(row, "Output_Type") || "").trim(),
-      enabled: Boolean(f(row, "Enabled")),
-      active: Boolean(f(row, "Active")),
-      status: String(f(row, "Output_Status") || "").trim(),
-      hasPlatformOutput: linkedRecordIds(f(row, "Platform_Output")).length > 0,
-      createdAt: f(row, "Created_At"),
-      updatedAt: f(row, "Updated_At"),
-    })),
-  });
-  if (!decision.repair) return 0;
-  let repaired = 0;
-  for (const id of decision.disableIds) {
-    const original = rows.find((row) => row.id === id);
-    const live = await airtableFetch(env, PRODUCTION_REQUEST_OUTPUT_TABLE, id);
-    if (!original || !f(live, "Active") || !f(live, "Enabled")
-        || String(f(live, "Output_Status") || "").trim() !== "Draft"
-        || String(f(live, "Updated_At") || "") !== String(f(original, "Updated_At") || "")
-        || linkedRecordIds(f(live, "Platform_Output")).length
-        || !linkedRecordIds(f(live, "Production_Request")).includes(requestRecord.id)) {
-      throw new HttpError(409, "Autonomous output choice changed; preserve operator selection");
-    }
-    await airtableFetch(env, PRODUCTION_REQUEST_OUTPUT_TABLE, id, {
-      method: "PATCH",
-      body: JSON.stringify({ fields: {
-        Enabled: false, Active: false, Updated_At: new Date().toISOString(),
-      }, typecast: false }),
-    });
-    repaired++;
-  }
-  console.info("Ready-to-produce reconciled untouched autonomous companions", {
-    production_request_id: requestRecord.id, disabled_unplanned_count: repaired,
-  });
-  return repaired;
+  return reconcileAutonomousPlanOutputSpilloverImpl(env,requestRecord,{f,productionNotesRevisionOpen,outputRowsForProductionRequest,airtableFetch,PRODUCTION_REQUEST_TABLE,linkedRecordIds,autonomousPlanOutputSpilloverRepair,item4ParseJson,PRODUCTION_REQUEST_OUTPUT_TABLE,HttpError});
 }
 
 async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false } = {}) {
@@ -14327,7 +14255,12 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     }
   }
 
+  const recovery=await recoverExistingAutomaticLibrary(env,idea,requestRecord,lease,{f,listSupabaseOpenProductionRequestsForIdea,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,PRODUCTION_REQUEST_TABLE,HttpError,item4ResumePendingVariants});
+  if(recovery.blocked)return recovery.result;
+  requestRecord=recovery.requestRecord;
+  const libraryRecovery=recovery.libraryRecovery;
   const plan = readyProductionIdeaPlan(idea, requestRecord);
+  if(libraryRecovery)plan.libraryIds=libraryRecovery.asset_ids;
   const acceptedEz=automaticEzIdeaKind(idea)?automaticEzAcceptedContext(requestRecord,idea):null;
   if(automaticEzIdeaKind(idea)&&!acceptedEz)throw new HttpError(409,"Accepted automatic EZ media receipt changed");
   if(acceptedEz){plan.platforms=acceptedEz.destination.platforms;plan.contentType=acceptedEz.destination.contentType;}
@@ -14366,7 +14299,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     requestRecord = await createDraftForIdea(env, idea, authorization, input);
   }
   if (!manualAssetSelection) {
-    await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);
+    if(!libraryRecovery)await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);
   }
   requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
   const notes = String(f(requestRecord, "Production_Notes") || "");
@@ -14415,8 +14348,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
 
 async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   if (!env?.STUDIO_MEDIA) throw new HttpError(503, "Ready-to-produce durable queue storage is unavailable");
-  // P0 #907: bounded run-level trace, independent of authorization and Airtable.
-  // The Worker itself owns its R2 binding; no new token, service or auth bypass.
+  // #907: bounded run trace on the existing Worker R2 binding.
   const startedAt = new Date().toISOString();
   let stage = "authorization";
   const recordRun = async (status, detail = {}) => {
@@ -14455,8 +14387,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     }
   }
   stage = "list";
-  // Rotate the bounded R2 scan across minutes. Otherwise only the first 500
-  // lexicographic job keys are considered forever as the backlog grows.
+  // Rotate the bounded R2 scan to avoid starving later keys.
   const scanKey = "studio/state/ready-production/v1/scan-cursor.json";
   let scanCursor = null;
   try {
@@ -14485,25 +14416,18 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   } catch (error) {
     console.warn("Ready-production scan cursor write failed", String(error?.message || error).slice(0, 140));
   }
-  // A newly discovered photo-ready Idea must enter selection in THIS minute,
-  // even when its R2 job key belongs to another segment. Claims remain
-  // idempotent and still recheck Airtable holds, assets and duplicate requests.
+  // Include newly discovered jobs across scan segments; claim guards remain.
   const seenJobs = new Set(jobs.map((job) => job.idea_id));
   for (const entry of enqueued) {
     if (!entry.job || seenJobs.has(entry.idea_id)) continue;
     jobs.push(entry.job);
     seenJobs.add(entry.idea_id);
   }
-  // Backfill at most eight NEW reciprocal, photo-wait-off drafts per minute.
-  // Already indexed jobs cost no Airtable per-Idea read, so this remains
-  // low-burn under the hourly refill's large existing backlog.
+  // Backfill at most eight new reciprocal drafts per minute.
   stage = "draft_backfill";
   const known = new Map(jobs.map((job) => [job.idea_id, job]));
   let backfilled = 0;
-  // #2574: these are OPTIONAL backfill queries. The authoritative
-  // ready-production Idea discovery and R2 queue above may already contain
-  // actionable jobs; a failed legacy-shaped Supabase Draft lookup must not
-  // abort the entire dispatch before the claim stage.
+  // #2574: optional draft read failures cannot abort existing R2 claims.
   const draftDiscovered = await Promise.allSettled([
     discoverReadyVibeProductionDrafts(env, { limit: options.vibeDiscoveryLimit || 25 }),
     discoverAssetReadyProductionDrafts(env, { limit: options.draftDiscoveryLimit || 120 }),
@@ -14520,6 +14444,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     return [];
   });
   const scannedDrafts = new Set();
+  const priorityLibraryIdeaIds = [];
+  let exactLibraryReads = 0;
   const existingDrafts = [...recentVibes, ...ordinaryDrafts].filter((draft) => {
     if (!draft?.id || scannedDrafts.has(draft.id)) return false;
     scannedDrafts.add(draft.id);
@@ -14530,14 +14456,17 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     const ideaId = firstLinkedRecordId(f(draft, "Idea_Candidate"));
     if (!ideaId || !/^rec[A-Za-z0-9]{14}$/.test(ideaId)) continue;
     const verifiedVibeDraft = readyProductionVerifiedVibeDraft(draft);
-    // The rotating 500-job R2 page may omit this newly verified upload.
-    // Read only the exact known Idea key so the old retry lease cannot hide it.
-    const prior = known.get(ideaId) || (verifiedVibeDraft
+    const preparedLibrary = preparedLibraryDraftPriority(draft, ideaId, Date.now()) && exactLibraryReads < 8;
+    if (preparedLibrary) exactLibraryReads++;
+    // Bounded exact lookups supplement the rotating R2 page.
+    const prior = known.get(ideaId) || ((verifiedVibeDraft || preparedLibrary)
       ? await readyProductionRead(env.STUDIO_MEDIA, ideaId).catch(() => null) : null);
-    if (verifiedVibeDraft && prior && !known.has(ideaId)) {
+    if ((verifiedVibeDraft || preparedLibrary) && prior && !known.has(ideaId)) {
       jobs.push(prior);
       known.set(ideaId, prior);
     }
+    // Ranking only; all admission and owner fences still apply.
+    if (preparedLibrary && prior && (!prior.production_request_id || prior.production_request_id===draft.id)) priorityLibraryIdeaIds.push(ideaId);
     // After the full-request bridge preflight fix, release only its obsolete
     // status-snapshot error. Source authority, exact request/Idea identity,
     // revision hold and human approval are revalidated on every real claim.
@@ -14570,6 +14499,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
         jobs.push(result.job);
       }
       known.set(ideaId, result.job);
+      if (preparedLibrary && result.job && (!result.job.production_request_id || result.job.production_request_id===draft.id)) priorityLibraryIdeaIds.push(ideaId);
     } catch (error) {
       console.warn("Ready-to-produce reciprocal draft backfill failed", draft.id, String(error?.message || error).slice(0, 160));
     }
@@ -14599,17 +14529,27 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
     priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds])],
+    preparedLibraryIdeaIds: [...new Set(priorityLibraryIdeaIds)],
   });
   stage = "claim";
   const claims = [];
   const deferredByGovernor = [];
+  const deferAdmission = async (job, reason) => {
+    deferredByGovernor.push({ idea_id: job.idea_id, reason });
+    try {
+      await readyProductionRecordAdmissionDeferral(env.STUDIO_MEDIA, job, reason);
+    } catch {
+      // An unavailable journal is not permission to admit or drop this job.
+      console.warn("Ready-production denial journal unavailable", job.idea_id);
+    }
+  };
   for (const job of selected) {
     const owner = crypto.randomUUID();
     // The Windows runner is the existing local shared limiter. Its durable
     // claim is obtained before any R2 Ready-production claim.
     const admission = await runnerWorkerLease(env, "claim", job.idea_id, owner);
     if (!admission.admitted) {
-      deferredByGovernor.push({ idea_id: job.idea_id, reason: admission.reason });
+      await deferAdmission(job, admission.reason);
       continue;
     }
     let lease = null;
@@ -14625,11 +14565,11 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
             { ttlSeconds: 600 },
           );
         } catch {
-          deferredByGovernor.push({ idea_id: job.idea_id, reason: "global_rpc_unconfirmed" });
+          await deferAdmission(job, "global_rpc_unconfirmed");
           continue;
         }
         if (!globalClaim.accepted) {
-          deferredByGovernor.push({ idea_id: job.idea_id, reason: "global_capacity_denied" });
+          await deferAdmission(job, "global_capacity_denied");
           continue;
         }
       }
@@ -14714,6 +14654,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     draft_backfilled: backfilled,
     claimed: claims.length,
     deferred_global_admission: deferredByGovernor.length,
+    admission_deferrals: deferredByGovernor,
     max_concurrency: READY_PRODUCTION_MAX_CONCURRENCY,
     results: settled,
     final_approval: "human_only",
@@ -14723,6 +14664,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     discovered: outcome.discovered, enqueued: outcome.enqueued,
     claimed: outcome.claimed,
     optional_draft_read_errors: draftReadErrors,
+    admission_deferrals: outcome.admission_deferrals,
     results: outcome.results.map(row => ({
       idea_id: row.idea_id, status: row.status,
       stage: row.stage || null, error: String(row.error || "").slice(0, 180) || null,
@@ -14766,6 +14708,9 @@ export async function getStudioReadyProductionDiagnostic(request, env, url) {
       return {
         idea_id: id, found: true, status: job.status || null, stage: job.stage || null,
         attempts: Number(job.attempts || 0),
+        consecutive_admission_deferrals: Number(job.consecutive_admission_deferrals || 0),
+        last_admission_denial: job.last_admission_denial || null,
+        last_admission_denied_at: job.last_admission_denied_at || null,
         last_error: String(job.last_error || "").slice(0, 220) || null,
         production_request_id: job.production_request_id || null,
         updated_at: job.updated_at || null, next_attempt_ms: Number(job.next_attempt_ms || 0),
@@ -15447,7 +15392,7 @@ export async function waitAutonomousVariantsReady(env, recordId, ctx, maxMs = 80
   let record = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, recordId);
   while (Date.now() < deadline) {
     const reconciled = await item4ReconcileVariants(env, recordId, record).catch(() => null);
-    if (reconciled?.record) record = reconciled.record;
+    if (reconciled?.record) record = await airtableFetch(env,PRODUCTION_REQUEST_TABLE,recordId);
     if (String(f(record, "Studio_Variant_Status") || "").trim() === "Error" || reconciled?.status === "Error") {
       throw new HttpError(409, String(f(record, "Studio_Variant_Error") || reconciled?.error || "Platform variants failed"));
     }
@@ -15563,7 +15508,7 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
   const continueAfterPlan = async () => {
     let current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
     let reconciled = await item4ReconcileVariants(env, requestId, current).catch(() => null);
-    if (reconciled?.record) current = reconciled.record;
+    if (reconciled?.record) current = await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
     if (!autonomousPlanVariantsReady(current, reconciled)) {
       const queued = Array.isArray(reconciled?.queue_rows) && reconciled.queue_rows.length;
       if (!queued) {
@@ -15927,7 +15872,9 @@ export async function annotateAutonomousResumeDrafts(env, drafts) {
       try {
         const resumed = await item4ResumePendingVariants(env, requestRecord.id, requestRecord);
         if (resumed?.record) {
-          requestRecord = resumed.record;
+          // Variant writes may return a sparse PATCH projection. Never
+          // feed that response into the manifest, note or ownership logic.
+          requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
           variantStatus = String(f(requestRecord, "Studio_Variant_Status") || "").trim();
           variantUpdatedAt = f(requestRecord, "Studio_Variant_Updated_At") || requestRecord.createdTime || "";
           notes = String(f(requestRecord, "Production_Notes") || notes);
@@ -15941,11 +15888,12 @@ export async function annotateAutonomousResumeDrafts(env, drafts) {
       && shouldClearAutonomousResumeDeferred(notes, variantStatus, draftCreatedAt, nowMs)) {
       try {
         const cleared = clearAutonomousResumeDeferred(notes);
-        requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id, {
+        await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id, {
           method: "PATCH",
           body: JSON.stringify({ fields: { Production_Notes: cleared }, typecast: true }),
         });
-        notes = cleared;
+        requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
+        notes = String(f(requestRecord,"Production_Notes")||"");
       } catch (error) {
         console.warn("autonomous undefer for SLA drain failed", requestRecord.id, error);
       }
@@ -16015,8 +15963,13 @@ export async function resumeAutonomousDrafts(env, authorization, ctx, drafts, ch
   }
   // Prefer drafts with masters; park empty ones.
   const withAssets = [];
-  for (const requestRecord of batch) {
+  for (const candidate of batch) {
     if (withAssets.length >= drainLimit) break;
+    // Exact full canonical read before interpreting missing master assets.
+    const requestRecord=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,candidate.id);
+    if(requestRecord?.id!==candidate.id||!f(requestRecord,"Active")||
+      productionNotesRevisionOpen(f(requestRecord,"Production_Notes"))||
+      !["Draft","Ready","Submitted"].includes(String(f(requestRecord,"Request_Status")||"")))continue;
     const mediaAssetIds = autonomousMasterMediaIds(item4ParseJson(f(requestRecord, "Studio_Master_Assets_JSON"), []));
     if (!mediaAssetIds.length) {
       await parkAutonomousResumeDraft(env, requestRecord, "resume_missing_assets");
@@ -16235,9 +16188,14 @@ export async function releaseAutonomousRevisionLock(env, chicago, { productionRe
 
 export async function parkAutonomousResumeDraft(env, requestRecord, reason) {
   if (!requestRecord?.id) return;
-  const notes = String(f(requestRecord, "Production_Notes") || "");
-  if (isAutonomousResumeDeferred(notes)) return;
   try {
+    const fresh=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestRecord.id);
+    if(fresh?.id!==requestRecord.id||!f(fresh,"Active")||productionNotesRevisionOpen(f(fresh,"Production_Notes")))return;
+    const notes=String(f(fresh,"Production_Notes")||"");
+    if(isAutonomousResumeDeferred(notes))return;
+    if(reason==="resume_missing_assets"&&autonomousMasterMediaIds(item4ParseJson(f(fresh,"Studio_Master_Assets_JSON"),[])).length)return;
+    if(reason==="resume_missing_assets"&&String(f(fresh,"Studio_Master_Asset_Status")||"")==="Ready")
+      throw new HttpError(503,"Ready master manifest unavailable; preserve request for retry");
     await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id, {
       method: "PATCH",
       body: JSON.stringify({
@@ -16826,6 +16784,15 @@ export async function executeStudioAutonomousProduce(env, ctx, options = {}) {
   // Hourly: up to 10 ideas per city below 1,000 approved unpublished outputs.
   // At cap, drain asset-ready drafts; :05/:30 resume one draft. Cities qualify independently.
   if (harvestThisHour) {
+    // Work already committed to Production is more valuable than speculative
+    // refill. The bounded existing governor and per-profile gates still apply.
+    if(pendingDrafts.length){
+      const priority=await resumeAutonomousDrafts(env,authorization,ctx,pendingDrafts,chicago,slot,{
+        scheduled:true,force:false,deferProduce:priorProduceInFlight,priorProduceRequestId,
+        hourAssetDrain:true,drainLimit:AUTONOMOUS_HOUR_ASSET_DRAIN
+      });
+      if(priority?.status!=="no_enabled_profile")return priority;
+    }
     const openIdeasCount = await countAutonomousOpenIdeas(env);
     const skipCreate = autonomousOpenIdeasAtCap(openIdeasCount);
     let hourPass = null;
@@ -18915,6 +18882,8 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
     const exactRequest = String(url.searchParams.get("request_id") || "").trim();
     if (exactRequest) {
       if (!/^[A-Za-z0-9_-]{12,128}$/.test(exactRequest)) throw new HttpError(400, "Invalid Factory batch ID");
+      const canonical=await factoryCanonicalCompletedReceiptRead(env,exactRequest,url.searchParams.get("expected_ids"),authorization?.user?.record_id,id=>resolveWorkingContentProfile(env,authorization,id));
+      if(canonical)return respond(request,env,canonical);
       const group = await factoryApprovalGroupStatus(env.STUDIO_MEDIA, exactRequest);
       // Read-only canonical receipts may be ahead of R2's asynchronously
       // reconciled child ledger. Keep both sets separate for GUI presentation.

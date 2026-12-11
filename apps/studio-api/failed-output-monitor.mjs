@@ -47,6 +47,64 @@ export function tiktokAssetRepairRequired(record) {
       || /^TTD0_(ROUTE|ASSETS)$/i.test(text(record, "Publish_Error_Stage")));
 }
 
+/** Remotion itself failed before a harvestable out artifact (not an R5 write flake). */
+export function failedRenderRemotionTerminalFailed(record) {
+  const remotionErr = text(record, "Remotion_Error_Message");
+  if (!remotionErr) return false;
+  return /download failed|exit code|delayrender|request closed|timed?\s*out|timeout|chrome|oom|out of memory|net::|econnreset|socket hang up/i.test(remotionErr);
+}
+
+/**
+ * Failed + stale Remotion_Job_ID + blank Final, but Remotion completed and R5
+ * never landed Final_File_URL (mutation-not-confirmed / Uploading). Prefer R5
+ * finalize; never invent Graph publish.
+ */
+export function failedRenderShouldFinalizeViaR5(record) {
+  if (text(record, "Render_Status") !== "Failed") return false;
+  if (!text(record, "Remotion_Job_ID")) return false;
+  if (text(record, "Final_File_URL")) return false;
+  if (failedRenderRemotionTerminalFailed(record)) return false;
+  const finalErr = text(record, "Final_File_Error_Message");
+  const storage = text(record, "Final_File_Storage_Status");
+  const renderServer = text(record, "Render_Server_URL");
+  const statusUrl = text(record, "Remotion_Status_URL");
+  if (/supabase mutation not confirmed/i.test(finalErr)) return true;
+  if (/^Uploading$/i.test(storage) && renderServer) return true;
+  if (statusUrl && renderServer && !text(record, "Remotion_Error_Message")) return true;
+  return false;
+}
+
+/** Recoverable Remotion package for Failed → Ready for Render + R4 pulse. */
+export function failedRenderPackageReady(record) {
+  const frames = Number(text(record, "Render_Total_Frames"));
+  return Boolean(
+    text(record, "Composition_ID")
+    && text(record, "Output_Filename")
+    && text(record, "Render_Clip_List_JSON")
+    && Number.isFinite(frames)
+    && frames > 0
+  );
+}
+
+/** Clear Failed + stale job receipts so R4 can admit a recoverable package. */
+export function failedRenderRequeueFields(record) {
+  const fields = {
+    Render_Status: "Ready for Render",
+    Remotion_Error_Message: "",
+    Final_File_Error_Message: "",
+  };
+  // Blank-job Failed rows already match the classic requeue; stale-job Failed
+  // tips (Home stuck shape) must also drop Remotion receipts so the queue
+  // selector and R4 admission see a clean Ready package.
+  if (text(record, "Remotion_Job_ID") || text(record, "Remotion_Status_URL")
+      || text(record, "Final_File_Storage_Status")) {
+    fields.Remotion_Job_ID = "";
+    fields.Remotion_Status_URL = "";
+    fields.Final_File_Storage_Status = null;
+  }
+  return fields;
+}
+
 /** Enforce publication idempotency, cooldowns and bounded automatic retries. */
 export function failedOutputRetryGate(record, { nowMs = Date.now(), maxAttempts = 3 } = {}) {
   if (text(record, "Published_At") || text(record, "Platform_Post_ID") || text(record, "Platform_Post_URL")) return "publication_evidence";

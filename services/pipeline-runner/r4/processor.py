@@ -256,6 +256,28 @@ def process_one(
     except SelectedPhotoJobConflict as exc:
         return {"processed": False, "reason": "selected_photo_identity_conflict",
                 "error": str(exc), "output_record_id": output["id"]}
+    from render.concurrent_claim import trial_enabled, claim_marker, reconcile, launch, producer_claim_route
+    ordinary_route = producer_claim_route(output)
+    if ordinary_route:
+        if (ordinary_route != "reconcile" or selected_identity is not None
+                or scoped_mix_marker(output) is not None or dry_run):
+            return {"processed": False, "reason": "canonical_render_claim_fenced",
+                    "output_record_id": output["id"]}
+        fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
+        return reconcile(client, RemotionClient(get_render_server_url(client)), fresh)
+    # A verified selected-photo Story remix uses the accepted immutable
+    # source snapshot, never the parent's selected-photo launch/recovery lane.
+    scoped = scoped_mix_marker(output)
+    if scoped and scoped.get("corrective") is True:
+        if selected_identity is not None or scoped.get("state") not in ("accepted", "claimed") or dry_run:
+            return {"processed": False, "reason": "corrective_remix_source_fenced", "output_record_id": output["id"]}
+        return launch_scoped_mix(client, RemotionClient(get_render_server_url(client)), output)
+    if scoped and scoped.get("source_identity") is not None and scoped.get("state") != "completed":
+        from studio_produce.selected_photo_r4_launch import launch_claim
+        if (selected_identity != scoped["source_identity"] or launch_claim(output) is not None
+                or scoped.get("state") not in ("accepted", "claimed") or dry_run):
+            return {"processed": False, "reason": "scoped_story_source_fenced", "output_record_id": output["id"]}
+        return launch_scoped_mix(client, RemotionClient(get_render_server_url(client)), output)
     if selected_identity is not None:
         from studio_produce.selected_photo_r4_launch import launch_claim, reconcile_versioned_render
         if launch_claim(output) is not None:
@@ -467,7 +489,7 @@ def process_one(
     # Single Remotion slot: if Chrome is already busy, park this row in the
     # waiting queue instead of accepting another job that only looks like Rendering.
     if remotion.slot_busy():
-        if selected_identity is None:
+        if selected_identity is None and not trial_enabled():
             client.update_record(
                 PLATFORM_OUTPUTS_TABLE,
                 output["id"],
@@ -513,6 +535,11 @@ def process_one(
             **preview,
         }
 
+    # Re-read claim fencing before every special or ordinary launch, not
+    # just the legacy unkeyed path. Another owner may have claimed while
+    # the payload was being prepared.
+    if producer_claim_route(current):
+        return {"processed": False, "reason": "canonical_render_claim_fenced", **preview}
     if scoped:
         return launch_scoped_mix(client, remotion, current, payload)
 
@@ -524,6 +551,10 @@ def process_one(
             preview=preview,
         )
 
+    if trial_enabled() and not test_run_id:
+        # Never clear or launch unkeyed in the concurrent trial. The ledger
+        # compares the exact canonical snapshot before accepting this payload.
+        return launch(client, remotion, current, payload, preview=preview)
     client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], dict(R4_CLEAR_FIELDS))
 
     current = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
@@ -536,6 +567,8 @@ def process_one(
             **preview,
         }
 
+    if producer_claim_route(current):
+        return {"processed": False, "reason": "canonical_render_claim_fenced", **preview}
     response = remotion.post_render(payload)
     launched_job_id = str(response.get("jobId") or "").strip()
 

@@ -3,6 +3,7 @@ import {
   scanRecentProductionFactoryHandoffs,
   matchesStaleTikTokReviewSignature,
 } from "./quality-factory-handoff.mjs";
+import {inspectNextSettledRender} from "./quality-render-claim-4403.mjs";
 
 /**
  * Small on-schedule Quality Agent detection, never a second producer.
@@ -37,6 +38,15 @@ export function qualityFactoryHandoffCronReceipt(report) {
     // No captions/URLs/media/access tokens or PII in worker logs.
     stages:[...new Set(report.findings.map(x=>String(x.stage||"unknown")))],
     checked_at:report.checked_at,
+    ...(report.scope==="completed_automatic_library_fanout_recoveries"?{
+      scope:report.scope,
+      // Exact bounded identities and counts only; never log media or credentials.
+      fanout_recovery_checks:report.reports.filter(r=>/^rec[A-Za-z0-9]{14}$/.test(r.request_id||"")).slice(0,8).map(r=>({
+        request_id:r.request_id,status:r.status,stage:r.stage,
+        expected_count:r.expected_count,actual_count:r.actual_count,ready_count:r.ready_count,
+        publishing_authorized:false,
+      })),
+    }:{}),
     ...(report.story_preview_verification?{story_preview_verification:report.story_preview_verification}:{}),
     publish_actions:0,schedule_actions:0,approval_actions:0,
   };
@@ -49,7 +59,7 @@ export function qualityFactoryHandoffCronReceipt(report) {
  */
 export async function runQualityFactoryHandoffCron({
   read,readPreview,logger=()=>{},limit=4,
-  canaryRecordId=null,repair=null,minute=null,
+  canaryRecordId=null,repair=null,minute=null,renderClaimQa=null,
 }={}) {
   // Preserve the bounded read/preview budget. Dedicated ticks inspect both
   // ends of the completed Becky recovery inventory, using the durable heal
@@ -58,7 +68,13 @@ export async function runQualityFactoryHandoffCron({
   // recent and unresolved producer coverage.
   const scope=minute===7||minute===37?"unresolved_oldest":
     minute===17||minute===47?"unresolved_newest":
-    minute===22?"recovered_oldest":minute===52?"recovered_newest":"recent";
+    minute===22?"recovered_oldest":minute===52?"recovered_newest":
+    minute===12?"fanout_recovered_oldest":minute===42?"fanout_recovered_newest":"recent";
+  if(renderClaimQa && typeof renderClaimQa.write==="function"){
+    const result=await inspectNextSettledRender({read,readPreview,...renderClaimQa});
+    logger({signature:"QA-CONCURRENT-RENDER-4403",...result,
+      approval_actions:0,publish_actions:0,schedule_actions:0});
+  }
   const report=await scanRecentProductionFactoryHandoffs({read,readPreview,limit,scope});
   const receipt=qualityFactoryHandoffCronReceipt(report);
   logger(receipt);
@@ -130,4 +146,25 @@ export async function runQualityFactoryHandoffCron({
     logger(result);
     return result;
   }
+}
+
+
+// Guarded cadence runs two minutes later than ordinary QA; retain the same
+// logical scope rotation, not an additional scan or a default recent scan.
+export function guardedQualityFactoryHandoffMinute(minute) {
+  if (!Number.isInteger(minute) || minute<0 || minute>59 || minute%5!==4)
+    throw Error("Invalid guarded Quality handoff minute");
+  return minute-2;
+}
+
+// Both schedulers use the same bounded, conditional R2 object read. No
+// arbitrary URL, producer mutation or provider publication is authorized.
+export async function readQualityFactoryPreview(media,key,size) {
+  if(!media || !/^studio\/previews\/rec[A-Za-z0-9]{14}\/jobs\/job-[A-Za-z0-9-]+\.mp4$/.test(key)
+      || !Number.isSafeInteger(size) || size<1 || size>32*1024*1024) return null;
+  const head=await media.head(key);
+  if(!head || head.size!==size || !head.etag) return null;
+  const object=await media.get(key,{onlyIf:{etagMatches:head.etag}});
+  if(!object || object.size!==size || !object.body || typeof object.arrayBuffer!=="function") return null;
+  return await object.arrayBuffer();
 }

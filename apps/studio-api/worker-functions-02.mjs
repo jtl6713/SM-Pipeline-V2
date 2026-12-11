@@ -1,13 +1,15 @@
 import { readFactoryRevisionProgressReceipt } from "./factory-revision-atomic.mjs";
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
-import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
+import { windowsOutageProductionPaused, windowsOutageState } from "./windows-outage-control.mjs";
+import { supabaseCircuitOpen as renderRefillCircuitOpen } from "./supabase-pipeline-reads.mjs";
+import { concurrentRenderTrial, readConcurrentRunnerReady, withRenderRefill, fillRenderSlots, concurrentRendererSlots, CONCURRENT_RENDER_MAX } from "./render-refill.mjs";
 import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
 import { commitSelectedPhotoAcceptance, selectedPhotoReadyNotes } from "./selected-photo-acceptance-cas.mjs";
 import { selectedPhotoReviewFanout, safeUnapprovedSeed, reviewSeedFields } from "./selected-photo-fanout-review.mjs";
-import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual } from "./selected-voiceover-pending.mjs";
+import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoOwnerReviewedSource } from "./selected-voiceover-pending.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
-import { candidateAssetIsNew } from "./idea-candidate-media.mjs";
+import { candidateAssetIsNew, enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
 import { supabaseRest as selectedVoRest, resolveSupabaseProfileId as selectedVoProfileUuid, airtableShapedIdeaFromSupabase as selectedVoIdeaShape, studioSideTableRead as selectedVoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea, scopedIdeaModeTransitionEnabled } from "./production-mode-capture.mjs";
 import { verifiedVibeDraftInput, verifiedVibeDraftReceipt } from "./vibe-dedicated-intake.mjs";
@@ -22,7 +24,7 @@ import { NYC_20261121_EXACT_HANDOFF, selectExactNycHandoffSlot, exactNycHandoffP
 import { vibeAutoReviewVerifiedSource } from "./vibe-auto-review.mjs";
 import { parseStoryFirstNotes, storyFirstReadiness, validateStoryFirstSelectedMedia } from "./idea-first-storyboard.mjs";
 import { reconcileApprovedStoryFirstSourcePlan } from "./story-first-production-plan-integrity.mjs";
-import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder } from "./r4-queue-admission.mjs";
+import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder, r4DeferredClaimCursorAllowed } from "./r4-queue-admission.mjs";
 import { storySeedRenderStatus } from "./story-render-admission.mjs";
 import { ideaProducerDirection, mergeIdeaProducerDirection } from "./idea-producer-direction.mjs";
 import { scriptedShortPublishableTitle, scriptedShortExplicitTitle } from "./scripted-short-title.mjs";
@@ -331,6 +333,7 @@ import {
   isRenderQueueWaitingStatus,
   isRenderQueueWaitingStampEligible,
   remotionHealthLooksBusy,
+  remotionExecutionSlots,
   sortRenderQueueCandidates,
 } from "./render-queue.mjs";
 import {
@@ -798,10 +801,39 @@ export async function studioHealEscalatedProduce(env, options = {}) {
     filterFormula: `AND({Test_Run_ID}=BLANK(),{Request_Status}!="Cancelled",{Studio_Production_Job_JSON}!="",OR(FIND('"step":"escalated"',{Studio_Production_Job_JSON}),FIND('"step": "escalated"',{Studio_Production_Job_JSON})))`,
   }).catch(() => []);
   const pulses = [];
-  for (const row of rows || []) {
+  // Exact release recovery: supplement the rotating escalated census, rather
+  // than letting older jobs disappear behind the bounded newest-row scan.
+  const correctedSeedJobs = new Map([
+    ["recmUR0lU9XleGpVr", "spj-ba9deb959f23"],
+    ["recaXpL3eQKuzcpqh", "spj-1f1689873c19"],
+    ["recKpFezNn1iYQRES", "spj-30cdc16e3938"],
+    ["recwtqi8H2qbd4nV7", "spj-479da8579df1"],
+  ]);
+  const exactRows = [];
+  for (const id of correctedSeedJobs.keys()) {
+    const fresh = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, id).catch(() => null);
+    if (fresh?.id === id) exactRows.push(fresh);
+  }
+  const candidates = [...new Map([...(rows || []), ...exactRows].map(row => [row.id, row])).values()];
+  for (const row of candidates) {
     const job = parseStudioProductionJob(row);
     if (String(job?.step || "").trim() !== "escalated") continue;
     const err = String(job?.error || job?.heal?.last_block_error || "");
+    if (correctedSeedJobs.has(row.id) && err === "Outputs are stamped but none are eligible for R3/R4/letter") {
+      // No Worker status patch or counter reset. Runner must revalidate exact
+      // parent/child identity and readiness after acquiring its existing lease.
+      if (job?.job_id !== correctedSeedJobs.get(row.id) || job?.heal?.youtube_seed_recovery_4386_at
+          || job?.error !== "Outputs are stamped but none are eligible for R3/R4/letter"
+          || f(row,"Request_Status") !== "Promoted" || f(row,"Test_Run_ID")) continue;
+      try {
+        const result = await enqueueStudioProductionJob(env, row.id, {resume:true});
+        pulses.push({key:"STUDIO_ESCALATED",id:row.id,resumed:result?.payload?.accepted===true || result?.accepted===true,
+          recovery:"youtube_seed_4386",payload:result?.payload || result || null});
+      } catch (error) {
+        pulses.push({key:"STUDIO_ESCALATED",id:row.id,error:String(error?.message || error)});
+      }
+      continue;
+    }
     if (/clip count mismatch/i.test(err) || isDriveMusic404Error(err) || isProduceStamp422Error(err) || !deskRecoverableEscalatedError(err || "escalated")) {
       pulses.push({ key: "STUDIO_ESCALATED", id: row.id, skipped: "not_recoverable" });
       continue;
@@ -1097,6 +1129,26 @@ export async function studioGateR4ForPrivateDriveWatermark(env, options = {}) {
 /*__STUDIO_WORKER_END:studioGateR4ForPrivateDriveWatermark__*/
 
 export async function studioRemotionRenderBusy(env) {
+  if (concurrentRenderTrial(env)) {
+    // Canonical claim integration must be released before enabling this trial.
+    // Old Rendering labels are not physical slot owners. Shared-group holds
+    // remain independently supplied to assignRenderQueuePositions.
+    try {
+      // During independent deployments do not bypass the canonical busy fence
+      // unless the live Runner confirms keyed R4 and canonical authority.
+      if(!await readConcurrentRunnerReady())return {busy:true,available:0,activeCount:null,source:"runner_trial_unverified"};
+      const response=await fetch("https://render.chicagoshining.com/health",{
+        headers:{Accept:"application/json","Cache-Control":"no-cache"},signal:AbortSignal.timeout(4000)
+      });
+      if(response.ok){
+        const h=await response.json();
+        const available=concurrentRendererSlots(h);
+        if(available!==null)
+          return {busy:available===0,available,activeCount:h.remotionActiveRenders??null,source:"execution_capacity"};
+      }
+    }catch{}
+    return {busy:true,available:0,activeCount:null,source:"health_unverified"};
+  }
   const active = (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env))
     ? await listSupabaseDeskHealOutputs(env, { kind: "render_active", limit: 8 }).catch(() => [])
     : await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
@@ -1114,7 +1166,8 @@ export async function studioRemotionRenderBusy(env) {
     });
     if (response.ok) {
       const payload = await response.json().catch(() => ({}));
-      if (remotionHealthLooksBusy(payload)) {
+      // Unverified health is never an idle capacity observation.
+      if (payload?.ok !== true || remotionHealthLooksBusy(payload)) {
         return {
           busy: true,
           activeCount: Number(payload.remotionActiveRenders || 0),
@@ -1122,9 +1175,12 @@ export async function studioRemotionRenderBusy(env) {
           queued: Number(payload.remotionQueuedRenders || 0),
         };
       }
+      if (Number.isSafeInteger(payload.remotionActiveRenders) && payload.remotionActiveRenders >= 0) {
+        return { busy: false, activeCount: payload.remotionActiveRenders, source: "health" };
+      }
     }
   } catch {}
-  return { busy: false, activeCount: 0, source: "none" };
+    return { busy: true, activeCount: null, source: "health_unverified" };
 }
 /*__STUDIO_WORKER_END:studioRemotionRenderBusy__*/
 
@@ -1323,6 +1379,21 @@ export function studioRenderAudioPreflight(row) {
 /*__STUDIO_WORKER_END:studioRenderAudioPreflight__*/
 
 export async function studioAdmitRenderQueue(env, options = {}) {
+  const trial=concurrentRenderTrial(env) && !options.testRunId;
+  if(trial){
+    if(windowsOutageProductionPaused()||windowsOutageState().active||renderRefillCircuitOpen()||
+       studioWriteSource(env)!=="supabase"||!studioSupabaseConfigured(env))
+      return {admitted:false,reason:"render_refill_governed_pause"};
+    // One cross-isolate wake owner; no DB reads while the renderer is full.
+    return withRenderRefill(env.STUDIO_MEDIA, assertOwned=>fillRenderSlots({
+      assertOwned, capacity:async()=>{
+        if(windowsOutageProductionPaused()||windowsOutageState().active||renderRefillCircuitOpen())return 0;
+        return (await studioRemotionRenderBusy(env)).available??0;
+      }, admitOne, maxStarts:CONCURRENT_RENDER_MAX,
+    }));
+  }
+  return admitOne(async()=>{});
+  async function admitOne(assertOwned) {
   if (windowsOutageProductionPaused()) return { admitted: false, reason: "windows_outage_paused", waiting: null, started: null };
   const controls = options.controls || await readOpsQueueControls(env);
   const candidates = await studioLoadRenderQueueCandidates(env, {
@@ -1333,7 +1404,7 @@ export async function studioAdmitRenderQueue(env, options = {}) {
     return { admitted: false, reason: "no_candidates", waiting: 0, started: null, controls };
   }
   const activeHolds = (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env))
-    ? await listSupabaseDeskHealOutputs(env, { kind: "render_active", limit: 16 }).catch(() => [])
+    ? await listSupabaseDeskHealOutputs(env, { kind: "render_active", limit: 16 }).catch(error => { if(trial)throw error; return []; })
     : await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
       limit: 16,
       filterFormula: STUDIO_RENDER_QUEUE_ACTIVE_FORMULA,
@@ -1364,7 +1435,7 @@ export async function studioAdmitRenderQueue(env, options = {}) {
     controls,
   });
   let stampedWaiting = 0;
-  for (const row of candidates) {
+  for (const row of (trial ? candidates.slice(0,4) : candidates)) {
     if (!isRenderQueueWaitingStatus(f(row, "Render_Status"))) {
       const stamped = await studioStampRenderQueueWaiting(env, row).catch(() => null);
       if (stamped) stampedWaiting += 1;
@@ -1480,6 +1551,8 @@ export async function studioAdmitRenderQueue(env, options = {}) {
 
     let started;
     try {
+      await assertOwned();
+      if(trial && (windowsOutageProductionPaused()||windowsOutageState().active||renderRefillCircuitOpen()))return {admitted:false,reason:"render_refill_governed_pause"};
       started = await item4PulseR4Python(env, {
         outputRecordId: head.id,
         forceSlot: true,
@@ -1514,9 +1587,19 @@ export async function studioAdmitRenderQueue(env, options = {}) {
       continue;
     }
 
+    // Never try another launch in this same wake after ambiguity. On the
+    // next wake, rotate past this exact fenced owner; its claim/group
+    // remains intact and the host capacity check must pass again.
+    let deferredCursor=false;
+    if(trial && r4DeferredClaimCursorAllowed(started,head.id,manualPriority)){
+      try{
+        await assertOwned();
+        deferredCursor=Boolean(await env.STUDIO_MEDIA.put(cursorKey,head.id));
+      }catch{}
+    }
     return {
       admitted: false, reason: "r4_launch_not_confirmed", head: head.id,
-      waiting: total, started, skipped,
+      waiting: total, started, skipped, deferred_cursor:deferredCursor,
     };
   }
   return {
@@ -1524,6 +1607,7 @@ export async function studioAdmitRenderQueue(env, options = {}) {
     attempted: skipped.length, skipped,
     stamped_waiting: stampedWaiting,
   };
+  }
 }
 /*__STUDIO_WORKER_END:studioAdmitRenderQueue__*/
 
@@ -4579,6 +4663,15 @@ export async function getProductionRequest(request, env, url, authorization, ctx
     const notes = String(f(record, "Production_Notes") || "");
     const marker = [...notes.matchAll(/\[factory-producer-revision id=(fpr-[a-f0-9]+) state=(pending|completed|needs_attention)\]/g)].at(-1);
     const job = parseStudioProductionJob(record);
+    const started = Number(url.searchParams.get("started_at") || 0);
+    const disposition = job?.factory_unconfirmed_disposition;
+    // This is an owner-directed retirement of a local historical submission,
+    // not a revision receipt. Never apply it to a different click or to a
+    // request for which real revision evidence now exists.
+    const retired = !receipt && !marker && disposition?.status === "retired_unconfirmed"
+      && Number.isSafeInteger(started) && Math.floor(started/1000) === disposition.started_epoch_second
+      && job?.job_id === disposition.existing_job_id && job?.step === "done"
+      ? {status:"retired_unconfirmed",started_epoch_second:disposition.started_epoch_second} : null;
     const safeJob = job && /^fpr-[a-f0-9]+$/.test(String(job.job_id || ""))
       ? {
           id: job.job_id,
@@ -4598,6 +4691,7 @@ export async function getProductionRequest(request, env, url, authorization, ctx
         updated_at: f(record, "Updated_At") || null,
         revision: marker ? {id: marker[1], state: marker[2]} : null,
         receipt,
+        historical_disposition: retired,
         job: safeJob,
       },
     });
@@ -7762,6 +7856,21 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
   const nativeReady = nativePhoto && clips.length > 0;
   const nativeMissing = nativePhoto && clips.length === 0;
   const remotionReady = !nativePhoto && sourcePackage?.status === "Ready" && Boolean(sourcePackage?.selected_assets_json);
+  // A normal autonomous library promotion can commit before its acknowledgement.
+  // The existing source authority and formal approval gate are sufficient; a
+  // successful readback is not itself a creative/publishing safety incident.
+  // Explicit zero-output repair, revisions, tests, unresolved media, and
+  // provider/publisher recovery retain their existing hold contract.
+  const ordinaryPromotionReadback = options.promotionReadbackRecovery === true
+    && options.recoveryHold === true && !productionRequestRevisionOpen(requestRecord)
+    && !String(f(requestRecord,"Test_Run_ID") || "").trim() && !producerPending
+    && /^origin=autonomous cited_trend=library$/m.test(String(f(requestRecord,"Production_Notes") || ""))
+    && ["Ready","Submitted"].includes(String(f(requestRecord,"Request_Status") || ""))
+    && ["Studio_Master_Asset_Status","Studio_Output_Plan_Status","Studio_Variant_Status"].every(k=>f(requestRecord,k)==="Ready")
+    && ![true,"true","Yes"].includes(f(parentContentItem,"Do_Not_Produce"))
+    && !studioIsFinishedPassthrough(requestRecord) && !studioIsAzFinishedVideo(requestRecord)
+    && !effective.recovery_media_issue && sourcePackage?.status === "Ready"
+    && clips.length>0 && (remotionReady || nativeReady);
   const snapshot = {
     production_request_record_id: requestRecord.id,
     production_request_output_record_id: outputRow.id,
@@ -7910,7 +8019,10 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
       // Ordinary zero-output recovery is a production/readiness state, not
       // a discretionary publishing hold. Omit the field on newly created
       // review-only rows; legacy fenced recovery remains unchanged.
-      ...(options.recoveryReviewOnly === true ? {} : { Do_Not_Publish: true }),
+      ...(ordinaryPromotionReadback ? {} : (options.recoveryReviewOnly === true ? {} : { Do_Not_Publish: true })),
+      ...(!ordinaryPromotionReadback && options.recoveryReviewOnly !== true ? {
+        Publish_Hold_Reason: effective.recovery_media_issue || "Recovery fanout requires separate safety verification before publishing.",
+      } : {}),
       Auto_Publish_Enabled: false,
       Output_Status: "In Production",
       Review_Status: "Pending Review",
@@ -11485,6 +11597,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     let seed=platformOutputSeedFields(parent,requestRecord,outputRow,effective,sourcePackage,{
       recoveryHold:options.recoveryHold===true,
       recoveryReviewOnly:options.recoveryReviewOnly===true,
+      promotionReadbackRecovery:options.promotionReadbackRecovery===true,
     });
     let atomicSeedSchedule = null;
     let atomicSeedVacate = false;
@@ -11676,7 +11789,8 @@ export async function completeProductionRequestPromotionSideEffects(env, request
         studioFinishedOriginKind(current) === "finished-video"
           ? { onlyMissing: true, limit: Math.min(2, azExpectedOutputCount(studioRequestNotesText(current))) }
           : { onlyMissing: !productionRequestRevisionOpen(current), recoveryHold: options.recoveryHold === true,
-              recoveryReviewOnly: options.recoveryReviewOnly === true }
+              recoveryReviewOnly: options.recoveryReviewOnly === true,
+              promotionReadbackRecovery: options.promotionReadbackRecovery === true }
       );
     } catch (error) {
       if (options.recoveryHold === true) {
@@ -12601,6 +12715,7 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
       contentItemId,
       { routingOnly: true, recoveryHold: options.recoveryHold === true,
         recoveryReviewOnly: options.recoveryReviewOnly === true,
+        promotionReadbackRecovery: options.promotionReadbackRecovery === true,
         skipDirectiveSync: options.recoveryHold === true && options.skipDirectiveSync === true }
     );
     requestRecord = routing.requestRecord || requestRecord;
@@ -12934,7 +13049,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
 
   if (promotionCompleted(ideaRecord)) {
     const finalized = await finalizeProductionRequestPromotion(
-      env, requestRecordId, ideaRecord, ctx, { recoveryHold: requestStatus !== "Promoted" }
+      env, requestRecordId, ideaRecord, ctx, { recoveryHold: requestStatus !== "Promoted", promotionReadbackRecovery: true }
     );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {
@@ -12976,7 +13091,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
     ideaRecord = await waitForPromotionResult(env, ideaRecordId, autonomous ? 24 : 3, autonomous ? 1250 : 750);
     if (promotionCompleted(ideaRecord)) {
       const finalized = await finalizeProductionRequestPromotion(
-        env, requestRecordId, ideaRecord, ctx, { recoveryHold: true }
+        env, requestRecordId, ideaRecord, ctx, { recoveryHold: true, promotionReadbackRecovery: true }
       );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {
@@ -13068,7 +13183,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
     const persistedIdea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaRecordId).catch(() => null);
     if (persistedIdea && promotionCompleted(persistedIdea)) {
       ideaRecord = persistedIdea;
-      promotionHandoff = { recoveryHold: true };
+      promotionHandoff = { recoveryHold: true, promotionReadbackRecovery: true };
     } else {
       const candidateStatus = String(f(persistedIdea || {}, "Candidate_Status") || "");
       // Exact explicit runner fence rejection cannot have started I3 writes.
@@ -13097,7 +13212,8 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   );
   if (promotionCompleted(ideaRecord)) {
     const finalized = await finalizeProductionRequestPromotion(
-      env, requestRecordId, ideaRecord, ctx, { recoveryHold: promotionHandoff?.recoveryHold === true }
+      env, requestRecordId, ideaRecord, ctx, { recoveryHold: promotionHandoff?.recoveryHold === true,
+        promotionReadbackRecovery: promotionHandoff?.promotionReadbackRecovery === true }
     );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {
@@ -13614,7 +13730,7 @@ export function queueIdeaProductionAfterOpen(ctx, env, idea, requestRecord, auth
 export async function getAuthorizedIdeaRoute(request, env, url, authorization) {
   const recordId = ideaRecordIdFromPath(url);
   const record = await loadAuthorizedIdea(env, recordId, authorization);
-  return respond(request, env, { ok: true, record: mapIdea(record) });
+  return respond(request, env, { ok: true, record: (await enrichIdeaAssignedMediaKinds(env, [mapIdea(record)]))[0] });
 }
 /*__STUDIO_WORKER_END:getAuthorizedIdeaRoute__*/
 
@@ -14892,7 +15008,17 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         selectedVoPreparationReceipts(pending,existing[0].id);
         intent.preparation = pending.preparation;
       }
-      const saved=await writeSelectedVoIntent(env,selectedVoRest,intake.row,intent,{releasePhotoWait});
+      // The dedicated narrated-photo action already authorizes a vertical short.
+      // Capture its effective destination configuration now, not after admission.
+      // Existing drafts retain their own previously committed route.
+      const defaults=productionRequestDefaultsFromIdea(candidate);
+      const explicitPlatforms=arrayOrEmpty(f(candidate,"Production_Target_Platforms"));
+      if (!hasDraft && explicitPlatforms.length &&
+          (defaults.platforms.length!==new Set(explicitPlatforms).size || explicitPlatforms.some(p=>!defaults.platforms.includes(p))))
+        throw new HttpError(409,"Saved target platforms require reconciliation before preparing.");
+      const productionRoute=hasDraft ? null : {content_type:"Vertical Short Video",
+        platforms:defaults.platforms.length ? defaults.platforms : [...AUTONOMOUS_STANDARD_PLATFORMS]};
+      const saved=await writeSelectedVoIntent(env,selectedVoRest,intake.row,intent,{releasePhotoWait,productionRoute});
       return pendingResponse(selectedVoIdeaShape(saved));
     }
     if (pendingIntentId && (pending?.id!==pendingIntentId || !selectedVoIntentMatches(pending,authorization,intakeIds,recordId,profileId) || !selectedVoCandidate(intake.current.fields)))
@@ -15061,6 +15187,18 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
               description:String(f(media,"Asset_Description")||"").trim().slice(0,500)||null};
           };
           return {guard,
+            ownerReviewedSource: async (media,id,order) => {
+              const {fresh,current}=await guard();
+              // A release is not trusted unless the current original catalog
+              // photo and exact original selection still pass the hard policy.
+              identity(media,id,order,fresh.current.fields);
+              const note=String(f(media,"Potential_Match_Notes")||"");
+              return selectedVoOwnerReviewedSource(current,{
+                assetId:id,order,driveId:googleDriveFileId(media),
+                catalogEligible: !ideaLibraryRejectReason(media,{allowLowQuality:true}),
+                catalogOverlayHold:/QA-ASSET-THIRD-PARTY-OVERLAY:\s*(?:BLOCKED|REVIEW)/i.test(note),
+              });
+            },
             reuse: async (media,id,order) => {
               const {fresh,assets}=await guard();
               const currentIdentity=identity(media,id,order,fresh.current.fields);

@@ -689,7 +689,8 @@ export function ideaProductionConfigFields(payload, existingNotes = "", photoWai
   if (unsupported.length) {
     throw new Error(`Unsupported target platforms: ${unsupported.join(", ")}`);
   }
-  fields.Production_Target_Platforms = platforms;
+  // Empty controls are not an instruction to erase a saved destination set.
+  if (platforms.length) fields.Production_Target_Platforms = platforms;
 
   const contentType = String(payload.content_type || "").trim();
   if (contentType) {

@@ -24,3 +24,30 @@ test("#2574 optional Supabase Draft backfill failure cannot starve Ready R2 clai
   assert.match(cron, /await readyProductionClaim\(/);
   assert.match(cron, /final_approval: "human_only"/);
 });
+
+
+test("automatic library recovery uses canonical claim and full readback before missing-asset deferral", async()=>{
+  const source=await readFile(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+  const delivery=await readFile(new URL("./ready-production-delivery.mjs",import.meta.url),"utf8");
+  assert.match(delivery,/listSupabaseReadyAutomaticLibraryDrafts\(env,\{limit\}\)/);
+  assert.match(delivery,/const libraryRecovery=autonomousLibraryRecoveryEvidence\(idea,requestRecord\)/);
+  assert.match(delivery,/canonical\.length!==1\|\|canonical\[0\]\.id!==requestRecord\.id/);
+  assert.match(source,/if\(!libraryRecovery\)await attachItem4LibraryAssetIds/);
+  assert.match(source,/reason==="resume_missing_assets"&&autonomousMasterMediaIds/);
+  const hour=source.slice(source.indexOf("  if (harvestThisHour) {"),source.indexOf("  // Manual / dry-run: one idea."));
+  assert.ok(hour.indexOf("await resumeAutonomousDrafts")<hour.indexOf("await fillAutonomousScheduledHour"));
+});
+
+
+test("#3094 prepared-library priority requires aged, active, unpromoted ready owned draft",async()=>{
+  const {preparedLibraryDraftPriority}=await import("./ready-production-delivery.mjs");
+  const now=Date.parse("2026-12-09T05:00:00Z"),idea="recoE881KDJTZeASI";
+  const row={id:"rec0JKrFxSGHd1MHu",fields:{Idea_Candidate:[idea],Active:true,Request_Status:"Draft",Studio_Master_Asset_Status:"Ready",Studio_Output_Plan_Status:"Ready",Studio_Variant_Status:"Ready",Studio_Master_Asset_Count:5,Production_Notes:"autonomous_resume=deferred reason=resume_missing_assets",Created_At:"2026-12-08T22:00:00Z"}};
+  assert.equal(preparedLibraryDraftPriority(row,idea,now),true);
+  for(const patch of [{Active:false},{Request_Status:"Submitted"},{Studio_Variant_Status:"Preparing"},{Promoted_Content_Item:["recExisting"]},{Production_Notes:"operator draft"},{Test_Run_ID:"test"},{Created_At:"2026-12-09T04:45:00Z"},{Idea_Candidate:["recOther"]}]){
+    assert.equal(preparedLibraryDraftPriority({...row,fields:{...row.fields,...patch}},idea,now),false,JSON.stringify(patch));
+  }
+  const src=await readFile(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+  assert.match(src,/\(verifiedVibeDraft \|\| preparedLibrary\)/);
+  assert.match(src,/preparedLibraryIdeaIds: \[\.\.\.new Set\(priorityLibraryIdeaIds\)\]/);
+});

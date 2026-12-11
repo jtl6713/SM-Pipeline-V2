@@ -2,11 +2,7 @@
 from __future__ import annotations
 
 import hashlib
-import math
-from pathlib import Path
 import re
-import subprocess
-import tempfile
 
 import requests
 
@@ -107,11 +103,8 @@ def download_audited_history(evidence, text, voice_id):
     return bytes(raw)
 
 
-# Protected original-media proof 46166270330: both original recordings are
-# checksum verified but below the existing 2-second Story duration contract.
-# Only independently audited byte identities in this exact set may be corrected.
-# Three additional originals were decoded in run 46174627928. The 1.207s
-# original for 11268 and both ambiguous pairs are deliberately excluded.
+# Historical audited original byte identities retained for exact recovery.
+# Do not invent or infer identity for any unlisted historical attempt.
 _SHORT_AUDITED_ORIGINALS = {
     "9977a3100b5ede15666c69ea061aafb25054221e9ceb6a345d319a5c0d23bd05",
     "7776de868a7f8d7f0ee6cbb844275e7e5d7f54409ddd2048d6ea7f9f461a42aa",
@@ -122,42 +115,50 @@ _SHORT_AUDITED_ORIGINALS = {
 
 
 def fit_short_audited_history(raw, evidence):
-    """Preserve the original spoken words and pitch, never pad with silence.
+    """Compatibility name: verify original bytes, without stretching speech.
 
-    Run before standard loudness normalization; the unchanged final duration
-    and audibility guard must still pass. Reject a corrupt or excessively
-    short original rather than relaxing the Story media contract.
+    Duration is not a reason to alter an exact original. Normalization and
+    final decode/audibility/timeline-fit checks remain authoritative.
     """
-    if evidence.get("sha256") not in _SHORT_AUDITED_ORIGINALS:
-        return raw
-    if hashlib.sha256(raw).hexdigest() != evidence["sha256"] or not 32 <= len(raw) <= MAX_BYTES:
-        raise RuntimeError("Audited short Story original checksum mismatch")
-    from audio.leading_silence import ffmpeg_bin
-    from audio.voiceover_duration import probe_audio_duration_bytes
-    from audio.speech_activity import probe_max_volume_db
+    if evidence.get("sha256") in _SHORT_AUDITED_ORIGINALS:
+        if hashlib.sha256(raw).hexdigest() != evidence["sha256"] or not 32 <= len(raw) <= MAX_BYTES:
+            raise RuntimeError("Audited short Story original checksum mismatch")
+    return raw
 
-    duration = probe_audio_duration_bytes(raw)
-    peak = probe_max_volume_db(raw)
-    if not math.isfinite(duration) or duration < 1.35 or peak is None or not math.isfinite(peak) or peak < -24:
-        raise RuntimeError("Audited short Story original is not safely pace-correctable")
-    if duration >= 2.2:
-        return raw
-    tempo = duration / 2.25
-    if not 0.60 <= tempo < 1.0:
-        raise RuntimeError("Audited short Story tempo exceeds correction bound")
-    with tempfile.TemporaryDirectory(prefix="audited-story-pace-") as tmp:
-        src = Path(tmp) / "original.mp3"
-        dst = Path(tmp) / "paced.mp3"
-        src.write_bytes(raw)
-        proc = subprocess.run(
-            [ffmpeg_bin(), "-hide_banner", "-nostats", "-xerror", "-y",
-             "-i", str(src), "-map", "0:a:0", "-af", f"atempo={tempo:.8f}",
-             "-c:a", "libmp3lame", "-b:a", "128k", str(dst)],
-            capture_output=True, timeout=30, check=False)
-        if proc.returncode or not dst.is_file() or not 32 <= dst.stat().st_size <= MAX_BYTES:
-            raise RuntimeError("Audited short Story pitch-preserving correction failed")
-        paced = dst.read_bytes()
-    measured = probe_audio_duration_bytes(paced)
-    if not 2.05 <= measured <= 2.65:
-        raise RuntimeError("Audited short Story paced duration outside target")
-    return paced
+
+def download_receipted_history(receipt, text, voice_id):
+    """Reconcile the exact previously paid attempt using read-only provider GETs."""
+    from p2.constants import ELEVENLABS_MODEL_ID
+    item = str(receipt.get("history_item_id") or "")
+    request_id = str(receipt.get("request_id") or "")
+    digest = str(receipt.get("audio_sha256") or "")
+    if (receipt.get("provider") != "elevenlabs"
+            or receipt.get("requested_voice_id") != voice_id
+            or not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", item)
+            or not request_id or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+        raise RuntimeError("Exact Story provider receipt missing")
+    api_key = str(load_settings().get("elevenlabs_api_key") or "").strip().strip('"').strip("'")
+    if not api_key:
+        raise RuntimeError("Story history credential unavailable")
+    headers = {"xi-api-key":api_key,"Accept":"application/json"}
+    base = "https://api.elevenlabs.io/v1/history/" + item
+    response = requests.get(base, headers=headers, timeout=(5,20), allow_redirects=False)
+    if response.status_code != 200:
+        raise RuntimeError("Exact Story provider history unavailable")
+    meta = response.json()
+    expected = {"history_item_id":item,"request_id":request_id,"text":text,"voice_id":voice_id,
+                "model_id":ELEVENLABS_MODEL_ID,"source":"TTS"}
+    if not isinstance(meta,dict) or any(meta.get(k)!=value for k,value in expected.items()):
+        raise RuntimeError("Story provider history identity changed")
+    raw = bytearray()
+    with requests.get(base+"/audio",headers={**headers,"Accept":"audio/mpeg"},stream=True,
+                      timeout=(5,30),allow_redirects=False) as response:
+        if response.status_code != 200:
+            raise RuntimeError("Exact Story provider audio unavailable")
+        for chunk in response.iter_content(chunk_size=65536):
+            raw.extend(chunk)
+            if len(raw)>MAX_BYTES:
+                raise RuntimeError("Story history audio exceeds bound")
+    if len(raw)<32 or hashlib.sha256(raw).hexdigest()!=digest:
+        raise RuntimeError("Story history original checksum changed")
+    return bytes(raw)

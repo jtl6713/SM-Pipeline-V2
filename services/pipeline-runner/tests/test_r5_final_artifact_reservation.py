@@ -39,8 +39,10 @@ def test_changed_bytes_reject_without_new_candidate(monkeypatch):
     allocate.assert_not_called()
 
 def test_before_finalize_exact_same_reservation_required(monkeypatch):
-    monkeypatch.setattr("supabase_pipeline._rest",Mock(return_value=[ROW]))
+    rest=Mock(side_effect=[[ROW],[ROW]])
+    monkeypatch.setattr("supabase_pipeline._rest",rest)
     assert verify_reservation(CLIENT,ROW,**ARGS)==ROW
+    assert rest.call_args_list[1].args[3]["p_candidate_drive_id"] is None
     monkeypatch.setattr("supabase_pipeline._rest",Mock(return_value=[{**ROW,"drive_id":"different-reserved-id"}]))
     with pytest.raises(ArtifactReservationConflict):
         verify_reservation(CLIENT,ROW,**ARGS)
@@ -55,3 +57,23 @@ def test_exact_loopback_status_url_is_supported_but_arbitrary_host_rejected(monk
     with pytest.raises(ArtifactReservationConflict):
         reserve_artifact(CLIENT,**{**ARGS,"status_url":"https://wrong.invalid/status/job-123"},allocate_id=allocate)
     allocate.assert_not_called()
+
+def test_verify_requires_live_locked_authority_before_provider_or_commit(monkeypatch):
+    monkeypatch.setattr("supabase_pipeline._rest",Mock(side_effect=[[ROW],[]]))
+    with pytest.raises(ArtifactReservationConflict,match="authority changed"):
+        verify_reservation(CLIENT,ROW,**ARGS)
+
+
+def test_production_r5_preserves_canonical_selected_and_scoped_routes():
+    # Guard the reconciled merge: the newer protected routes cannot be
+    # accidentally replaced by the old ordinary R5 implementation.
+    from pathlib import Path
+    source=(Path(__file__).resolve().parents[1]/"r5"/"processor.py").read_text(encoding="utf-8")
+    assert "return harvest(client, output, RemotionClient" in source
+    assert 'elif scoped and (scoped_marker.get("source_identity") is not None or scoped_marker.get("corrective") is True):' in source
+    assert "from render.scoped_mix_4324 import reserve_story_artifact" in source
+    assert "from studio_produce.selected_photo_artifact_reservation import reserve_artifact, verify_reservation_readback" in source
+    assert "drive.upload_file(folder_id, filename, mp4_bytes" not in source
+    assert source.count("verify_reservation(client, ordinary_reservation, **ordinary_args)") == 2
+    assert '"r5_existing_artifact_requires_reconciliation"' in source
+    assert '"r5_reserved_artifact_reconciliation_required"' in source

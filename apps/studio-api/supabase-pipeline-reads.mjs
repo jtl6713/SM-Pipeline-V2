@@ -3152,6 +3152,24 @@ export async function listSupabaseProductionRequestsByIds(env, ids) {
   return rows.map(airtableShapedProductionRequestFromSupabase).filter((row) => row?.id);
 }
 
+/** Dedicated canonical discovery for existing automatic library work.
+ * The exact lost-origin marker is only a discovery hint; the fenced claim
+ * must verify the reciprocal Idea, actual masters and plan before recovery.
+ */
+export async function listSupabaseReadyAutomaticLibraryDrafts(env,{limit=100}={}) {
+  if (!studioSupabaseConfigured(env) || studioPhase6WriteSource(env)!=="supabase") return null;
+  const cap=Math.max(1,Math.min(100,Number(limit)||100));
+  const select=REQUEST_SELECT.replace("idea_candidates(airtable_record_id)","idea_candidates!inner(airtable_record_id,production_mode,production_source)");
+  const rows=await supabaseRest(env,
+    "production_requests?request_status=in.(Draft,Ready,Submitted)&master_asset_status=eq.Ready&output_plan_status=eq.Ready"+
+    "&idea_candidates.production_mode=eq.automatic&idea_candidates.production_source=eq.idea"+
+    "&or=(production_notes.ilike.*origin=autonomous*,production_notes.eq."+encodeURIComponent("autonomous_resume=deferred reason=resume_missing_assets")+")"+
+    "&"+REQUEST_ACTIVE+"&"+REQUEST_TEST_RUN_QUIET+"&select="+select+
+    "&order=created_at.asc.nullslast&limit="+cap);
+  if(!Array.isArray(rows))return null;
+  return rows.map(airtableShapedProductionRequestFromSupabase).filter(r=>r?.id);
+}
+
 /**
  * Open Draft/Ready/Submitted Production Requests for one Idea via the FK.
  * Phase 6 SoR no longer maintains Airtable's reciprocal "Production Requests"
@@ -3940,8 +3958,12 @@ export function deskHealOutputFilter(kind, options = {}) {
       + `&studio_output_type=in.(${types})&${finished}`;
   }
   if (kind === "render_failed") {
+    // Include Failed rows that still hold a stale Remotion_Job_ID. Blank-job
+    // Failed tips are the classic R4_FAILED_REQUEUE shape; Home also parks
+    // Download-failed-500 / mutation-not-confirmed tips with a dead job id and
+    // blank Final_File_URL — those must enter the same heal loop.
     return "test_run_id=is.null&render_status=eq.Failed"
-      + "&or=(remotion_job_id.is.null,remotion_job_id.eq.)&or=(final_file_url.is.null,final_file_url.eq.)";
+      + "&or=(final_file_url.is.null,final_file_url.eq.)";
   }
   if (kind === "render_active") {
     return "test_run_id=is.null&render_status=eq.Rendering"
@@ -4117,6 +4139,9 @@ function deskHealSelect(kind) {
     return `${OUTPUT_SELECT},render_clip_list,remotion_props`;
   }
   if (kind === "render_queue") return `${OUTPUT_SELECT},render_heal_fields`;
+  if (kind === "render_failed") {
+    return `${OUTPUT_SELECT},render_clip_list,output_filename,render_total_frames,final_file_storage_status`;
+  }
   if (kind === "render_stale_final") return `${OUTPUT_SELECT},final_file_storage_status`;
   // AP0C "no C9 final slides" materialization (NYC 10904/10906) needs the typed
   // selected_assets jsonb — bag Selected_Clip_N_URL often stops at 3 of 4 slides.
@@ -6884,6 +6909,36 @@ export async function resolveOutputProfileForSupabaseSync(env, record) {
   return { profileUuid: null, contentUuidByAirtableId, profileAirtableId: null };
 }
 
+// #4403/#4273: an attached selected-photo render is not a publisher retry
+// before Factory approval, including after R5 transitions it to Ready for Review.
+// Preserve the existing authenticated approval handler's explicit, complete
+// transition packet; this compatibility check does not authorize an approval.
+export function selectedPhotoPreapprovalPublishConflict(current, patch, fields = {}) {
+  if (patch?.publish_status !== "Ready to Publish" && patch?.publish_retry_eligible !== true) return false;
+  const bag = current?.error_messages || {};
+  const claim = bag.Studio_Selected_Photo_Render_Claim;
+  const rendering = current?.render_status === "Rendering" && current?.output_status === "In Production";
+  const reviewReady = current?.render_status === "Rendered" && current?.output_status === "Ready for Review";
+  const preapproval = (rendering || reviewReady)
+    && claim?.state === "attached" && Boolean(current.remotion_job_id)
+    && claim.job_id === current.remotion_job_id
+    && ["", "pending review", "review sent"].includes(String(current.review_status || "").trim().toLowerCase())
+    && !current.production_approved_at && !current.published_at
+    && !current.platform_post_url && !bag.Platform_Post_ID && !bag.Platform_Media_ID
+    && !current.scheduled_post_date && !current.studio_scheduled_at && !current.youtube_scheduled_publish_at
+    && !current.publish_asset_url
+    && current.auto_publish_enabled !== true
+    && !bag.SM_Factory_Supabase_Approval_Receipt && !bag.Review_Decision_At;
+  if (!preapproval) return false;
+  const explicitApprovalTransition = reviewReady
+    && Boolean(current.final_file_url && current.studio_preview_url)
+    && patch.review_status === "Approved" && patch.output_status === "Approved for Publishing"
+    && typeof patch.auto_publish_enabled === "boolean"
+    && Number.isFinite(Date.parse(String(fields.Review_Decision_At || "")))
+    && Number.isFinite(Date.parse(String(patch.scheduled_post_date || patch.studio_scheduled_at || patch.youtube_scheduled_publish_at || "")));
+  return !explicitApprovalTransition;
+}
+
 export async function syncAirtableOutputRowToSupabase(env, record, options = {}) {
   if (!studioSupabaseConfigured(env)) return { skipped: true, reason: "supabase_not_configured" };
   if (!record?.id) return { skipped: true, reason: "missing_record" };
@@ -6926,6 +6981,22 @@ export async function syncAirtableOutputRowToSupabase(env, record, options = {})
     profileUuid: profileUuid || null,
     contentUuidByAirtableId,
   });
+  // Read the exact canonical state before accepting a publishing rearm.
+  // Reject the whole conflicting patch, not just its status fields; otherwise
+  // stale render identity and receipt fields could also be written back.
+  if (body.publish_status === "Ready to Publish" || body.publish_retry_eligible === true) {
+    const current = await supabaseRest(
+      env,
+      `platform_outputs?airtable_record_id=eq.${encodeURIComponent(record.id)}&select=render_status,output_status,review_status,production_approved_at,published_at,platform_post_url,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,final_file_url,studio_preview_url,publish_asset_url,auto_publish_enabled,remotion_job_id,error_messages&limit=2`,
+    );
+    if (!Array.isArray(current) || current.length !== 1) {
+      throw new Error("Publish rearm canonical readback unavailable");
+    }
+    if (selectedPhotoPreapprovalPublishConflict(current[0], body, record.fields)) {
+      console.warn("selected_photo_preapproval_publish_mutation_rejected", record.id);
+      throw new Error("Selected-photo render requires finalization and review before publishing rearm");
+    }
+  }
   // A TikTok resend may be *only* explicit clears of prior draft receipts.
   // Do not skip those keys because packOutputListFields omits null/"".
   const presentBagKeys = Object.keys(record.fields || {}).filter((key) =>
@@ -10916,6 +10987,13 @@ async function commitIdeaRecords(env, records, { creating = false } = {}) {
     const prior = isPlainObject(existing?.payload) ? existing.payload : {};
     assertCandidateSelectionWrite(prior,fields);
     const payload = { ...prior, ...fields };
+    // A generic Idea write must never erase an established production route.
+    // Explicit nonempty edits remain supported; unrelated/blank payloads do not clear it.
+    if (String(prior.Production_Content_Type || "").trim() && !String(payload.Production_Content_Type || "").trim())
+      payload.Production_Content_Type = prior.Production_Content_Type;
+    if (Array.isArray(prior.Production_Target_Platforms) && prior.Production_Target_Platforms.length &&
+        (!Array.isArray(payload.Production_Target_Platforms) || !payload.Production_Target_Platforms.some(value => String(value || "").trim())))
+      payload.Production_Target_Platforms = prior.Production_Target_Platforms;
     // Only the exact candidate selection CAS may establish this authority.
     delete payload.Studio_Candidate_Manual_Selection;
     if (prior.Studio_Candidate_Manual_Selection === true) payload.Studio_Candidate_Manual_Selection = true;
@@ -10992,7 +11070,7 @@ async function commitIdeaRecords(env, records, { creating = false } = {}) {
       if (capturing && readback?.[0]?.production_mode === typed.production_mode && readback[0].production_source === typed.production_source) modeRow = readback[0];
     }
     saved.push({ id: record.id, fields: projectIdeaProductionMode(modeRow, {
-      ...payload,
+      ...(isPlainObject(modeRow?.payload) ? modeRow.payload : payload),
       ...(String(canonicalNumber || "").match(/^[0-9]+$/)
         ? { Candidate_ID: Number(canonicalNumber) } : {}),
     }) });

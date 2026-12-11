@@ -4,6 +4,8 @@ import { readFile } from "node:fs/promises";
 import {
   READY_PRODUCTION_MAX_CONCURRENCY,
   readyProductionClaim,
+  readyProductionRecordAdmissionDeferral,
+  readyProductionRead,
   readyProductionBindSelectedPhotoClaim,
   readyProductionEnqueue,
   readyProductionRecoverVerifiedVibeBridge,
@@ -283,7 +285,10 @@ test("Ready production backfills existing linked asset-ready autonomous drafts w
   assert.match(eligibility, /linkedRecordIds\(f\(requestRecord, "Idea_Candidate"\)\)/);
   assert.match(eligibility, /origin=\(\?:autonomous\|prepare-to-review\)/);
   assert.match(eligibility, /return readyProductionExistingDraftEligible\(idea, requestRecord\)/);
-  const draftQuery = eligibility.slice(eligibility.indexOf("async function discoverAssetReadyProductionDrafts("));
+  const delivery = await readFile(new URL("./ready-production-delivery.mjs", import.meta.url), "utf8");
+  const draftQuery = delivery.slice(delivery.indexOf("export async function discoverAssetReadyProductionDraftsImpl("));
+  assert.ok(draftQuery.startsWith("export async function discoverAssetReadyProductionDraftsImpl("));
+  assert.match(eligibility, /return discoverAssetReadyProductionDraftsImpl\(env,options,/);
   assert.match(draftQuery, /sortField: "Created_At"/);
   assert.match(draftQuery, /Studio_Master_Asset_Status}='Ready'/);
   assert.match(draftQuery, /Studio_Master_Asset_Count}>0/);
@@ -536,4 +541,111 @@ test("#4090 existing unbound delivery adopts only verified revision under its li
   assert.equal(bound.owner,"owner-a");
   await assert.rejects(()=>readyProductionBindSelectedPhotoClaim(bucket,claim,{...identity,production_request_id:"rec00000000000014"},profileId,2000),/owner or revision/);
   assert.equal((await readyProductionList(bucket)).length,1);
+});
+
+
+test("canonical ready-draft discovery preserves oldest-first fallback and deduplicates by request identity", async () => {
+  const { discoverAssetReadyProductionDraftsImpl } = await import("./ready-production-delivery.mjs");
+  const exact = { id: "recExisting", fields: { Studio_Master_Assets_JSON: "verified" } };
+  const legacy = { id: "recExisting", fields: {} };
+  const other = { id: "recApprovedLegacy", fields: {} };
+  const calls = [];
+  const deps = {
+    studioSupabaseConfigured: () => true,
+    studioWriteSource: () => "supabase",
+    listSupabaseReadyAutomaticLibraryDrafts: async (_env, options) => {
+      assert.equal(options.limit, 8);
+      return [exact];
+    },
+    listRecords: async (_env, table, options) => {
+      assert.equal(table, "requests");
+      calls.push(options);
+      return [legacy, other];
+    },
+    PRODUCTION_REQUEST_TABLE: "requests",
+  };
+  assert.deepEqual(await discoverAssetReadyProductionDraftsImpl({}, { limit: 8 }, deps), [exact, other]);
+  assert.equal(calls[0].sortField, "Created_At");
+  assert.equal(calls[0].sortDirection, "asc");
+  assert.equal(calls[0].limit, 8);
+  assert.match(calls[0].filterFormula, /Studio_Master_Asset_Status}='Ready'/);
+  assert.match(calls[0].filterFormula, /Studio_Master_Asset_Count}>0/);
+  assert.doesNotMatch(calls[0].filterFormula, /FIND\('origin=autonomous'/);
+  assert.deepEqual(await discoverAssetReadyProductionDraftsImpl({}, { limit: 8 }, {
+    ...deps, listRecords: async () => { throw Error("fallback unavailable"); }
+  }), [exact]);
+  assert.deepEqual(await discoverAssetReadyProductionDraftsImpl({}, { limit: 8 }, {
+    ...deps, listSupabaseReadyAutomaticLibraryDrafts: async () => { throw Error("canonical unavailable"); }
+  }), [legacy, other]);
+  await assert.rejects(discoverAssetReadyProductionDraftsImpl({}, { limit: 8 }, {
+    ...deps, listSupabaseReadyAutomaticLibraryDrafts: async () => { throw Error("canonical unavailable"); },
+    listRecords: async () => { throw Error("fallback unavailable"); }
+  }), /fallback unavailable/);
+});
+
+
+test("#3094 aged prepared library drafts are ranked before ordinary backlog without bypassing leases or existing priority",()=>{
+ const now=Date.parse("2026-12-09T05:00:00Z");
+ const make=(idea_id,profile_id,status="queued",extra={})=>({idea_id,profile_id,status,next_attempt_ms:0,...extra});
+ const jobs=[make("old","one"),make("ready","two"),make("monitor","three","awaiting_review"),make("upload","four"),make("leased","five","running",{owner:"x",lease_expires_ms:now+60_000}),make("backoff","six","retry_wait",{next_attempt_ms:now+60_000})];
+ assert.deepEqual(readyProductionSelectJobs(jobs,{nowMs:now,maxConcurrency:2,preparedLibraryIdeaIds:["ready","leased","backoff"]}).map(x=>x.idea_id),["ready","monitor"]);
+ assert.deepEqual(readyProductionSelectJobs(jobs,{nowMs:now,maxConcurrency:2,priorityIdeaIds:["upload"],preparedLibraryIdeaIds:["ready"]}).map(x=>x.idea_id),["upload","monitor"]);
+});
+
+test("#3094 selected-photo broker deferral retains exact identity, yields fairly, and retries without charging attempts", async () => {
+  const bucket = new FakeR2();
+  const ideaId = "recReadyIdea000003";
+  const profileId = "recReadyProfile001";
+  const identity = { production_request_id: "recReadyReq000001",
+    selection_revision: "bc95ff59-9c38-4795-9934-eb7e2b709771" };
+  const { job } = await readyProductionEnqueue(bucket, { ideaId, profileId, selectedPhotoIdentity: identity });
+  const other = (await readyProductionEnqueue(bucket, { ideaId: "recReadyIdea000004", profileId })).job;
+  const deferred = await readyProductionRecordAdmissionDeferral(bucket, job, "capacity_or_circuit", 100_000);
+  assert.equal(deferred.status, "queued");
+  assert.equal(deferred.attempts, 0);
+  assert.equal(deferred.last_admission_denial, "capacity_or_circuit");
+  assert.equal(deferred.consecutive_admission_deferrals, 1);
+  assert.equal(deferred.production_request_id, identity.production_request_id);
+  assert.equal(deferred.selected_photo_revision, identity.selection_revision);
+  assert.equal(deferred.next_attempt_ms, 190_000);
+  assert.equal((await readyProductionRecordAdmissionDeferral(bucket, job, "broker_timeout", 100_100)).consecutive_admission_deferrals, 1,
+    "stale concurrent denial must not overwrite the receipt");
+  assert.deepEqual(readyProductionSelectJobs([deferred, other], { nowMs: 160_000, maxConcurrency: 1 }).map(j => j.idea_id), [other.idea_id]);
+  assert.equal(await readyProductionClaim(bucket, ideaId, "early", 160_000), null);
+  const lease = await readyProductionClaim(bucket, ideaId, "owner", 190_000, 5_000);
+  assert.equal(lease.job.attempts, 1);
+  assert.equal(lease.job.consecutive_admission_deferrals, 0);
+  assert.equal(lease.job.last_admission_denial, "capacity_or_circuit");
+  const held = await readyProductionRecordAdmissionDeferral(bucket, deferred, "broker_auth_denied", 191_000);
+  assert.equal(held.owner, "owner");
+  assert.equal(held.attempts, 1);
+  assert.equal(held.last_admission_denial, "capacity_or_circuit");
+  const completed = await readyProductionFinishClaim(bucket, lease, { status: "completed", completed_reason: "awaiting_final_approval" }, 192_000);
+  await readyProductionRecordAdmissionDeferral(bucket, lease.job, "broker_timeout", 193_000);
+  assert.deepEqual(await readyProductionRead(bucket, ideaId), completed);
+});
+
+test("#3094 admission deferral receipts distinguish broker failures, preserve waiting state and sanitize unknown reasons", async () => {
+  const bucket = new FakeR2();
+  const ideaId = "recReadyIdea000005";
+  const { job } = await readyProductionEnqueue(bucket, { ideaId, profileId: "recReadyProfile001" });
+  const first = await readyProductionRecordAdmissionDeferral(bucket, job, "broker_timeout", 100_000);
+  const second = await readyProductionRecordAdmissionDeferral(bucket, first, "global_rpc_unconfirmed", 190_000);
+  assert.equal(second.consecutive_admission_deferrals, 2);
+  assert.equal(second.attempts, 0);
+  assert.equal(second.last_admission_denial, "global_rpc_unconfirmed");
+  const third = await readyProductionRecordAdmissionDeferral(bucket, second, "unexpected remote detail", 280_000);
+  assert.equal(third.last_admission_denial, "unknown_admission_denial");
+  assert.equal(third.consecutive_admission_deferrals, 3);
+  assert.equal(third.status, "queued");
+  assert.equal((await readyProductionRecordAdmissionDeferral(bucket, third, "capacity_or_circuit", 280_001)).next_attempt_ms, 370_000);
+});
+
+test("#3094 dispatcher journals all three preclaim denial branches and exposes read-only diagnostics", async () => {
+  const source = await readFile(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
+  assert.match(source, /await deferAdmission\(job, admission\.reason\)/);
+  assert.match(source, /await deferAdmission\(job, "global_rpc_unconfirmed"\)/);
+  assert.match(source, /await deferAdmission\(job, "global_capacity_denied"\)/);
+  assert.match(source, /admission_deferrals: outcome\.admission_deferrals/);
+  assert.match(source, /last_admission_denial: job\.last_admission_denial/);
 });

@@ -67,6 +67,9 @@ export async function scopedMixReceipt(env,id,revisionId,actor,authorize,rest=su
  return rows.length?single(rows):null;
 }
 export function scopedMixQuality(row,receipt){
+ // Corrective historical revisions require separate independent creative
+ // acceptance; the technical-only legacy completion may not release them.
+ if(receipt.mix?.corrective)return false;
  const bag=row.error_messages||{},marker=json(bag[KEY]),proof=json(bag.Studio_Media_Contract_Receipt_JSON);
  const props=row.remotion_props||json(row.remotion_props_text);
  if(!marker||marker.revision_id!==receipt.revision_id||receipt.state!=="attached"||
@@ -87,6 +90,15 @@ export function scopedMixQuality(row,receipt){
    preview.sha256!==proof.sha256||preview.size_bytes!==proof.size_bytes||
    !String(preview.key||"").endsWith("/jobs/"+receipt.job_id+".mp4")||
    receipt.job_id===receipt.previous_job)return false;
+ if(receipt.source_snapshot){
+   const source=receipt.source_snapshot, reservation=receipt.artifact_reservation;
+   if(!same(marker.source_identity,source.identity)||!same(row.selected_assets?.selected_photo_render_identity,source.identity)
+     ||!same(props.selected_photo_render_identity,source.identity)
+     ||!same(proof.contract.input_source_hashes,source.proof?.contract?.input_source_hashes)
+     ||!reservation||reservation.job_id!==receipt.job_id||reservation.filename!==row.output_filename
+     ||reservation.drive_id!==proof.drive_file_id||reservation.sha256!==proof.sha256||reservation.size_bytes!==proof.size_bytes
+     ||bag.Studio_Selected_Photo_Render_Claim||bag.Studio_Selected_Photo_R5_Artifact_Reservation)return false;
+ }
  const m=receipt.mix;const near=(a,b)=>typeof a==="number"&&Math.abs(a-b)<0.0001;
  const musicRequired=proof.contract.required_audio?.music===true,voiceRequired=proof.contract.required_audio?.voiceover===true;
  if(typeof proof.contract.required_audio?.music!=="boolean"||typeof proof.contract.required_audio?.voiceover!=="boolean"||
@@ -112,6 +124,15 @@ export async function reconcileScopedMixes(env,rest=supabaseRest){
   try{
    const row=single(await rest(env,"platform_outputs?id=eq."+receipt.output_id+"&select=*&limit=2"));
    const marker=json(row.error_messages?.[KEY]);
+   if(receipt.mix?.corrective&&marker?.revision_id===receipt.revision_id&&
+      receipt.state==="attached"&&row.render_status==="Rendered"&&row.remotion_job_id===receipt.job_id){
+     if(receipt.corrective_technical_qa&&receipt.corrective_creative_qa){
+       const result=await rest(env,"rpc/studio_2593_complete_corrective_qa",{method:"POST",headers:{Prefer:"return=representation"},
+         body:{p_revision:receipt.revision_id,p_expected:row}});
+       results.push({revision_id:receipt.revision_id,action:"complete_independent_corrective_qa",result});
+     }else results.push({revision_id:receipt.revision_id,action:receipt.corrective_technical_qa?"awaiting_independent_creative_qa":"awaiting_signed_technical_qa"});
+     continue;
+   }
    const quality=scopedMixQuality(row,receipt);
    const terminal=["Failed","Blocked","Error"].includes(row.render_status);
    const overdue=Date.now()-Date.parse(receipt.accepted_at)>2*60*60*1000;

@@ -525,3 +525,139 @@ def test_story_only_and_main_only_admission_use_numeric_stable_order():
         rows = [_output(id="b", Studio_Output_Type=kind, Output_ID="10"),
                 _output(id="a", Studio_Output_Type=kind, Output_ID="9")]
         assert [r["id"] for r in sort_outputs_for_shared_render(rows, {})] == ["a", "b"]
+
+
+def test_youtube_seed_schedule_mirror_admits_only_independent_unapproved_render():
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import Mock
+    from studio_produce.shared_render import reservation_only_render_candidate, propagate_render_result
+
+    seed = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()
+    common = dict(Aspect_Ratio="9:16", Composition_ID="ChicagoShiningPhotoSequence",
+                  Render_Clip_List_JSON='[{"url":"https://example.com/still.jpg","durationFrames":90}]')
+    source = _output(id="recIG", Platform="Instagram", Studio_Output_Type="Reel",
+                     Render_Status="Rendered", Output_Status="Approved for Publishing",
+                     Final_File_URL="https://example.com/complete.mp4", **common)
+    pending = _output(id="recYT", Platform="YouTube", Studio_Output_Type="Short",
+                      Render_Status="Waiting in Render Queue", Output_Status="In Production",
+                      Do_Not_Publish=False, Scheduled_Post_Date=seed,
+                      YouTube_Scheduled_Publish_At=seed, **common)
+    assert reservation_only_render_candidate(pending)
+    assert build_shared_render_plan([source, pending])["recYT"] == {
+        "role": "solo", "canonical_id": "recYT", "sibling_ids": [], "reservation_only": True,
+    }
+    client = Mock()
+    client.get_record.return_value = pending
+    assert propagate_render_result(client, source, ["recYT"]) == []
+    client.update_record.assert_not_called()
+    for name, value in (
+        ("Review_Status", "Approved"),
+        ("Output_Status", "Approved for Publishing"),
+        ("Auto_Publish_Enabled", True),
+        ("Do_Not_Publish", True),
+        ("Studio_Scheduled_At", seed),
+        ("Production_Approved_At", seed),
+        ("Platform_Post_ID", "post"),
+        ("YouTube_Video_ID", "video"),
+        ("YouTube_Upload_ID", "upload"),
+        ("Platform_Publish_Response_JSON", '{"id":"existing"}'),
+        ("Publish_Attempt_Count", 1),
+        ("Remotion_Job_ID", "owned"),
+        ("Remotion_Status_URL", "https://example.com/owned"),
+        ("Final_File_URL", "https://example.com/existing.mp4"),
+        ("Scheduled_Post_Date", ""),
+        ("YouTube_Scheduled_Publish_At", "invalid"),
+        ("YouTube_Scheduled_Publish_At", "2000-01-01T00:00:00Z"),
+        ("Platform", "Facebook"),
+        ("Studio_Output_Type", "Reel"),
+    ):
+        changed = {"id": pending["id"], "fields": {**pending["fields"], name: value}}
+        assert not reservation_only_render_candidate(changed), name
+    expired = "2000-01-01T00:00:00Z"
+    changed = {"id": pending["id"], "fields": {**pending["fields"],
+               "Scheduled_Post_Date": expired, "YouTube_Scheduled_Publish_At": expired}}
+    assert not reservation_only_render_candidate(changed)
+
+
+def test_4403_durable_owner_survives_shared_plan_rebuild_and_platform_preference():
+    common = dict(Aspect_Ratio="9:16", Composition_ID="ChicagoShiningPhotoSequence",
+                  Render_Clip_List_JSON='[{"url":"https://example.com/still.jpg","durationFrames":90}]')
+    ig = _output(id="recIG", Platform="Instagram", Studio_Output_Type="Reel", **common)
+    fb = _output(id="recFB", Platform="Facebook", Studio_Output_Type="Reel", **common)
+    tt = _output(id="recTT", Platform="TikTok", Studio_Output_Type="Video Draft",
+                 Studio_R4_Render_Claim_4403={"state":"claimed","claim_id":"exact"}, **common)
+    for status in ("Ready for Render", "Waiting in Render Queue", "Failed"):
+        tt["fields"]["Render_Status"] = status
+        plan = build_shared_render_plan([ig, fb, tt])
+        assert plan["recTT"]["role"] == "canonical"
+        assert plan["recIG"]["canonical_id"] == "recTT"
+        assert plan["recFB"]["role"] == "sibling"
+    tt["fields"].update(Render_Status="Rendered", Remotion_Job_ID="job-exact",
+                        Final_File_URL="https://example.com/exact.mp4",
+                        Studio_R4_Render_Claim_4403={"state":"settled","job_id":"job-exact"})
+    assert build_shared_render_plan([ig, fb, tt])["recIG"]["canonical_id"] == "recTT"
+    # Two historical active owners must each retain their provider identity.
+    fb["fields"]["Studio_R4_Render_Claim_4403"] = {"state":"attached","claim_id":"other"}
+    tt["fields"]["Studio_R4_Render_Claim_4403"] = {"state":"attached","claim_id":"exact"}
+    tt["fields"]["Render_Status"] = "Rendering"
+    plan = build_shared_render_plan([ig, fb, tt])
+    assert plan["recTT"]["role"] == "solo"
+    assert plan["recFB"]["role"] == "canonical"
+    assert plan["recIG"]["canonical_id"] == "recFB"
+
+
+def test_4403_selected_photo_pending_group_is_owner_before_provider_attachment():
+    common = dict(Aspect_Ratio="9:16", Composition_ID="ChicagoShiningPhotoSequence",
+                  Render_Clip_List_JSON='[{"url":"https://example.com/still.jpg","durationFrames":90}]')
+    ig = _output(id="recIG", Platform="Instagram", Studio_Output_Type="Reel", **common)
+    fb = _output(id="recFB", Platform="Facebook", Studio_Output_Type="Reel",
+                 Studio_Selected_Photo_Render_Claim={"state":"claimed","claim_id":"exact"},
+                 Remotion_Props_JSON={"studio_selected_photo_admission_v1":{"claim_id":"exact","shared_group_key":"parent|composition|9:16"}},
+                 **common)
+    plan = build_shared_render_plan([ig, fb])
+    assert plan["recFB"]["role"] == "canonical"
+    assert plan["recIG"]["canonical_id"] == "recFB"
+
+
+def test_4403_durable_shared_source_requires_fresh_receipt_and_matching_target():
+    from unittest.mock import Mock
+    from studio_produce.shared_render import propagate_render_result
+    common = dict(Aspect_Ratio="9:16", Composition_ID="ChicagoShiningPhotoSequence",
+                  Render_Clip_List_JSON='[{"url":"https://example.com/still.jpg","durationFrames":90}]')
+    source = _output(id="recFB", Platform="Facebook", Studio_Output_Type="Reel", **common,
+        Render_Status="Rendered", Remotion_Job_ID="job-exact",
+        Studio_R4_Render_Claim_4403={"state":"settled","job_id":"job-exact"},
+        Final_File_URL="https://example.com/exact.mp4", Studio_Preview_URL="https://example.com/preview.mp4",
+        Studio_Media_Contract_Receipt_JSON='{"version":1}')
+    target = _output(id="recIG", Platform="Instagram", Studio_Output_Type="Reel", **common)
+    client = Mock()
+    client.get_record.side_effect = lambda _table, ident: source if ident == source["id"] else target
+    for changes in ({"Do_Not_Publish":True}, {"Music_URL":"https://example.com/different.mp3"},
+                    {"Studio_Review_Hold_ID":"operator"}):
+        target["fields"].update(changes)
+        assert propagate_render_result(client,source,[target["id"]]) == []
+        for key in changes:
+            del target["fields"][key]
+    client.update_record.assert_not_called()
+
+
+def test_4403_durable_share_never_falls_back_on_unverified_atomic_checkpoint(monkeypatch):
+    from unittest.mock import Mock
+    from studio_produce import shared_render
+    from studio_produce import selected_photo_render
+    common = dict(Aspect_Ratio="9:16", Composition_ID="ChicagoShiningPhotoSequence",
+                  Render_Clip_List_JSON='[{"url":"https://example.com/still.jpg","durationFrames":90}]')
+    source = _output(id="recFB", Platform="Facebook", Studio_Output_Type="Reel", **common,
+        Render_Status="Rendered", Remotion_Job_ID="job-exact",
+        Studio_R4_Render_Claim_4403={"state":"settled","job_id":"job-exact"},
+        Final_File_URL="https://example.com/exact.mp4", Studio_Preview_URL="https://example.com/preview.mp4",
+        Studio_Media_Contract_Receipt_JSON='{"version":1}')
+    target = _output(id="recIG", Platform="Instagram", Studio_Output_Type="Reel", **common)
+    client = Mock()
+    client.get_record.side_effect = lambda _table, ident: source if ident == source["id"] else target
+    monkeypatch.setattr(selected_photo_render,"current_render_identity",lambda *a:None)
+    commit=Mock(return_value=False)
+    monkeypatch.setattr(shared_render,"_commit_durable_shared_render",commit)
+    assert shared_render.propagate_render_result(client,source,[target["id"]]) == []
+    commit.assert_called_once_with(client,source,target)
+    client.update_record.assert_not_called()

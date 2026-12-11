@@ -1,0 +1,73 @@
+name: Concurrent render capacity observer CI
+on:
+  pull_request:
+    paths:
+      - 'services/remotion-renderer/render-capacity-observer*'
+      - 'services/remotion-renderer/render-execution-capacity*'
+      - 'services/remotion-renderer/render-server.js'
+      - 'services/remotion-renderer/first-frame-verify.js'
+      - 'services/remotion-renderer/selected-photo-terminal-journal.js'
+      - 'services/remotion-renderer/selected-photo-terminal-proof.js'
+      - 'services/pipeline-runner/render/selected_photo_harvest.py'
+      - 'services/pipeline-runner/tests/test_render_recovery_evidence_4403.py'
+      - 'apps/studio-api/render-queue*'
+      - 'apps/studio-api/worker-functions-02.mjs'
+      - 'apps/studio-api/worker-functions-03.mjs'
+      - 'apps/studio-api/worker.js'
+      - 'apps/studio-api/render-refill*'
+      - 'apps/studio-api/quality-render-claim-4403*'
+      - 'apps/studio-api/quality-factory-handoff-cron.mjs'
+      - 'services/pipeline-runner/render/remotion_client.py'
+      - 'services/pipeline-runner/tests/test_render_capacity_contract.py'
+      - 'services/pipeline-runner/render/concurrent_claim.py'
+      - 'services/pipeline-runner/render/concurrent_harvest.py'
+      - 'services/pipeline-runner/render/media_quality.py'
+      - 'services/pipeline-runner/tests/test_render_media_probe_capacity.py'
+      - 'services/pipeline-runner/r5/processor.py'
+      - 'services/pipeline-runner/tests/test_concurrent_harvest.py'
+      - 'services/pipeline-runner/tests/test_concurrent_claim.py'
+      - 'services/pipeline-runner/r4/processor.py'
+      - 'services/pipeline-runner/rendering_review/isolated_launch.py'
+      - 'services/pipeline-runner/tests/test_rendering_review_isolated_launch.py'
+      - 'services/ops-dashboard/render-capacity-status-4403*'
+      - 'services/ops-dashboard/server.js'
+      - 'services/ops-dashboard/public/index.html'
+      - 'services/pipeline-runner/supabase_reads.py'
+      - 'services/pipeline-runner/studio_produce/shared_render.py'
+      - 'services/pipeline-runner/tests/test_shared_render.py'
+      - 'services/pipeline-runner/studio_produce/steps.py'
+      - '.github/workflows/concurrent-render-capacity-ci.yml'
+permissions:
+  contents: read
+jobs:
+  observer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check services/remotion-renderer/render-server.js
+      - run: node --test services/remotion-renderer/render-capacity-observer.test.js services/remotion-renderer/render-execution-capacity.test.js
+      - run: node --check apps/studio-api/worker-functions-02.mjs && node --check apps/studio-api/worker-functions-03.mjs && node --check apps/studio-api/worker.js
+      - run: node --test apps/studio-api/render-refill.test.mjs apps/studio-api/quality-render-claim-4403.test.mjs apps/studio-api/quality-factory-handoff-cron.test.mjs
+      - run: node --test apps/studio-api/render-queue.test.mjs apps/studio-api/r4-queue-admission.test.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r services/pipeline-runner/requirements.txt
+      - run: python -m unittest discover -s tests -p test_render_capacity_contract.py
+        working-directory: services/pipeline-runner
+      - run: python -m unittest discover -s tests -p test_concurrent_claim.py
+        working-directory: services/pipeline-runner
+      - run: python -m unittest discover -s tests -p test_render_recovery_evidence_4403.py
+        working-directory: services/pipeline-runner
+      - run: python -m unittest discover -s tests -p test_concurrent_harvest.py
+        working-directory: services/pipeline-runner
+      - run: python -m unittest discover -s tests -p test_rendering_review_isolated_launch.py
+        working-directory: services/pipeline-runner
+      - run: python -m unittest discover -s tests -p test_render_media_probe_capacity.py
+        working-directory: services/pipeline-runner
+      - run: python -m pip install pytest && python -m pytest -q tests/test_shared_render.py
+        working-directory: services/pipeline-runner
+      - run: node --check services/ops-dashboard/server.js && node --test services/ops-dashboard/render-capacity-status-4403.test.cjs

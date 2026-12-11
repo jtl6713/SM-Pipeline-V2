@@ -10,6 +10,9 @@
 
     [switch]$Yes,
     [switch]$RemotionControlledBootstrap,
+    [switch]$RemotionOwnerAssistedStop,
+    [switch]$RemotionAdaptiveTwoTrial,
+    [switch]$RemotionAdaptiveThreeTrial,
     [switch]$RemotionInitialCredentialBootstrap,
     [string]$RemotionTerminalHandoffScript = '',
 
@@ -20,6 +23,15 @@
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$script:RemotionAdaptiveTwoLaunch=$false
+if($RemotionAdaptiveThreeTrial){
+    if($RemotionAdaptiveTwoTrial -or $RemotionOwnerAssistedStop -or $Service -ne 'remotion-renderer'){throw 'adaptive three requires exclusive verified Ops stop mode'}
+    $RemotionAdaptiveTwoTrial=$true
+}
+$adaptivePriorCap=if($RemotionAdaptiveThreeTrial){2}else{1}
+$adaptivePriorEnabled=[bool]$RemotionAdaptiveThreeTrial
+$adaptiveNextCap=if($RemotionAdaptiveThreeTrial){3}else{2}
+$adaptivePriorCommit=if($RemotionAdaptiveThreeTrial){'92089794a6a2d6d9dfdf43a984c3e991e185ed59'}else{'107ad3bae4af918f1269f2888d2233cb25f1da63'}
 $FrameworkVersion = '1.0.2-keep-dirty-checkout'
 
 if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
@@ -596,6 +608,7 @@ function Enter-Smv1DeploymentMaintenance([string]$Root) {
 
 function Assert-RemotionDeploymentDrain {
     if (-not $RemotionControlledBootstrap) { throw 'Remotion deployment requires controlled admission and consumer checks' }
+    if ($RemotionAdaptiveTwoTrial -and (-not $RemotionTerminalHandoffScript -or $RollbackLatest -or $RemotionInitialCredentialBootstrap)) { throw 'adaptive trial requires exact protected handoff' }
     # The orchestrator has already fenced the exact public render path;
     # recheck after potentially lengthy backup, just before stop.
     $gateCode=$null
@@ -603,7 +616,8 @@ function Assert-RemotionDeploymentDrain {
     catch { if ($_.Exception.Response) { $gateCode=[int]$_.Exception.Response.StatusCode } }
     if ($gateCode -ne 503) { throw 'public renderer admission fence not verified' }
     $h=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 10
-    if ($h.ok -ne $true -or $h.version -notin @('2026-10-28-3129-visual-integrity-guard','2026-11-30-3498-render-artifact-fence-v1','2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1','2026-12-06-4090-terminal-journal-v1','2026-12-06-4090-terminal-proof-v1') -or $null -eq $h.remotionJobs) { throw 'unexpected renderer runtime' }
+    $allowedCurrent=($RemotionAdaptiveTwoTrial -and $h.version -ceq '2026-12-09-4403-concurrent-memory-v1' -and $h.remotionMaxConcurrent -eq $adaptivePriorCap -and $h.remotionExecutionCapacity.enabled -eq $adaptivePriorEnabled)
+    if ($h.ok -ne $true -or (-not $allowedCurrent -and $h.version -notin @('2026-10-28-3129-visual-integrity-guard','2026-11-30-3498-render-artifact-fence-v1','2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1','2026-12-06-4090-terminal-journal-v1','2026-12-06-4090-terminal-proof-v1','2026-12-06-4090-interrupted-recovery-v1')) -or $null -eq $h.remotionJobs) { throw 'unexpected renderer runtime' }
     if ($RemotionInitialCredentialBootstrap) {
         # One-time compatibility path for the exact previously controlled
         # pre-credential renderer. Never applies to a later release or rollback.
@@ -632,11 +646,27 @@ function Assert-RemotionDeploymentDrain {
         $n=$h.$k
         if (($n -isnot [int] -and $n -isnot [long]) -or $n -ne 0) { throw 'legacy renderer not idle' }
     }
+    if ($RemotionAdaptiveTwoTrial -and -not $allowedCurrent) { throw 'exact current inactive renderer required' }
+    if($RemotionAdaptiveTwoTrial){
+        $priorManifest=Get-Content -LiteralPath (Join-Path (Join-Path $PipelineRoot $Config.RuntimePath) '.smv2-deployment.json') -Raw|ConvertFrom-Json
+        if($priorManifest.deployed_commit -cne $adaptivePriorCommit){throw 'adaptive prior manifest unverified'}
+        if($RemotionAdaptiveThreeTrial){
+            $cred=Get-Content -LiteralPath (Join-Path $PipelineRoot 'Services\pipeline-runner\service\.env.remotion-housekeeping') -Raw|ConvertFrom-Json
+            if($cred.version -ne 1 -or $cred.admission -cnotmatch '\A[a-f0-9]{64}\z'){throw 'adaptive three credential identity unverified'}
+            $capacity=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/internal/render-capacity' -Headers @{Authorization=('Bearer '+$cred.admission)} -TimeoutSec 10
+            $sample=$capacity.sample
+            if($capacity.ok -ne $true -or $null -eq $sample -or $null -eq $sample.sampledAtUtc -or $null -eq $sample.cpuBusy -or $null -eq $sample.freeMemory -or $null -eq $sample.freeDisk -or $capacity.memory.cooldownActive -ne $false){throw 'adaptive three telemetry unverified'}
+            $age=([DateTimeOffset]::UtcNow-([DateTimeOffset]$sample.sampledAtUtc).ToUniversalTime()).TotalSeconds
+            if($age -lt 0 -or $age -gt 15 -or $sample.logicalCpu -lt 6 -or $sample.cpuBusy -lt 0 -or $sample.cpuBusy -ge 0.8 -or $sample.freeMemory -lt 10GB -or $sample.freeDisk -lt 35GB -or @(Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe' OR Name='ffprobe.exe'" -ErrorAction Stop).Count -ne 0){throw 'adaptive three resource floor unverified'}
+        }
+    }
     if ($RemotionTerminalHandoffScript) {
-        if ($RollbackLatest -or $RemotionInitialCredentialBootstrap -or $h.version -notin @('2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1','2026-12-06-4090-terminal-journal-v1','2026-12-06-4090-terminal-proof-v1') -or -not (Test-Path -LiteralPath $RemotionTerminalHandoffScript -PathType Leaf)) { throw 'terminal handoff scope invalid' }
+        if ($RollbackLatest -or $RemotionInitialCredentialBootstrap -or (-not $allowedCurrent -and $h.version -notin @('2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1','2026-12-06-4090-terminal-journal-v1','2026-12-06-4090-terminal-proof-v1','2026-12-06-4090-interrupted-recovery-v1')) -or -not (Test-Path -LiteralPath $RemotionTerminalHandoffScript -PathType Leaf)) { throw 'terminal handoff scope invalid' }
         $rendererRoot=Join-Path $PipelineRoot 'Services\Remotion_Renderer'
         $handoffRunner=Join-Path $PipelineRoot 'Services\pipeline-runner\service'
-        & python $RemotionTerminalHandoffScript verify --renderer $rendererRoot --runner $handoffRunner
+        $handoffArgs=@('verify','--renderer',$rendererRoot,'--runner',$handoffRunner)
+        if($RemotionAdaptiveTwoTrial){$handoffArgs+='--current-release'}
+        & python $RemotionTerminalHandoffScript @handoffArgs
         if ($LASTEXITCODE -ne 0) { throw 'durable terminal handoff not verified before stop' }
     } elseif (@($h.remotionJobs).Count -ne 0) { throw 'legacy in-memory consumer jobs remain; preserve listener' }
     # Parent wrapper holds the runner lease; confirm it has not expired.
@@ -650,6 +680,100 @@ function Assert-RemotionDeploymentDrain {
     if ($RemotionTerminalHandoffScript) { Write-Host 'REMOTION2846_PRESTOP_PASS=terminal_handoff_verified' } else { Write-Host 'REMOTION3498_PRESTOP_PASS=public_admission_fenced_runner_drained_empty_job_map' }
 }
 
+# Remotion can be launched by the unattended S4U boot task in Session 0.
+# Never guess its owner, terminate a parent shell, or swallow access errors.
+function Get-VerifiedRemotionListener {
+    param([hashtable]$Config)
+    if ([int]$Config.Port -ne 3333 -or $Config.StartFile -ne 'render-server.js') {
+        throw 'remotion stop scope invalid'
+    }
+    $owners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq 3333 } | Select-Object -ExpandProperty OwningProcess -Unique)
+    if ($owners.Count -eq 0) { return $null }
+    if ($owners.Count -ne 1) { throw 'multiple remotion listener owners; stop deferred' }
+    $listenerPid = [int]$owners[0]
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$listenerPid" -ErrorAction Stop
+    if (-not $proc -or -not $proc.ExecutablePath -or -not $proc.CommandLine -or -not $proc.CreationDate) {
+        throw 'remotion listener metadata inaccessible; stop deferred'
+    }
+    $node = (Get-Command node.exe -ErrorAction Stop).Source
+    $runtime = Join-Path $PipelineRoot $Config.RuntimePath
+    $expectedScript = Join-Path $runtime 'render-server.js'
+    $nodeArg = '(?:"' + [regex]::Escape($node) + '"|' + [regex]::Escape($node) + '|node(?:\.exe)?)'
+    $scriptArg = '(?:"' + [regex]::Escape($expectedScript) + '"|' + [regex]::Escape($expectedScript) + '|"render-server\.js"|render-server\.js)'
+    $commandPattern = '^\s*' + $nodeArg + '\s+' + $scriptArg + '\s*$'
+    $cmd = [string]$proc.CommandLine
+    if ($proc.Name -ne 'node.exe' -or $proc.ExecutablePath -ne $node -or $cmd -notmatch $commandPattern) {
+        throw 'remotion listener runtime identity unverified; stop deferred'
+    }
+    $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwner -ErrorAction Stop
+    if ($null -eq $owner -or $owner.ReturnValue -ne 0) {
+        throw 'remotion listener owner inaccessible; stop deferred'
+    }
+    if($RemotionAdaptiveTwoTrial -and ($proc.SessionId -ne [System.Diagnostics.Process]::GetCurrentProcess().SessionId -or ($owner.Domain+'\'+$owner.User) -ine [Security.Principal.WindowsIdentity]::GetCurrent().Name)){throw 'adaptive same-session owner unverified; stop deferred'}
+    return $proc
+}
+
+# #4403: one-time owner-assisted release. The Ops process remains non-elevated.
+# An explicitly consenting local operator stops only the proven listener.
+$script:RemotionOwnerStopConsumed = $false
+function Wait-RemotionOwnerAssistedStop {
+    param([hashtable]$Config)
+    if ($Service -ne 'remotion-renderer' -or -not $RemotionControlledBootstrap -or
+        $RollbackLatest -or $RemotionInitialCredentialBootstrap -or -not $RemotionTerminalHandoffScript -or
+        $Commit -cnotmatch '^[a-f0-9]{40}$' -or [int]$Config.Port -ne 3333) { throw 'owner assisted stop scope invalid' }
+    $root = Join-Path $PipelineRoot $Config.RuntimePath
+    $manifest = Get-Content -LiteralPath (Join-Path $root '.smv2-deployment.json') -Raw | ConvertFrom-Json
+    $prior=if($RemotionAdaptiveTwoTrial){'107ad3bae4af918f1269f2888d2233cb25f1da63'}else{'747fbfdec8b68a195004b82d6e59f251a88213c2'}
+    if ($manifest.deployed_commit -ne $prior) { throw 'owner stop prior commit unverified' }
+    $ids = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object {$_.LocalPort -eq 3333} | Select-Object -ExpandProperty OwningProcess -Unique)
+    if ($ids.Count -ne 1) { throw 'owner stop incumbent unverified' }
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($ids[0])" -ErrorAction Stop
+    if (-not $proc -or $proc.Name -ne 'node.exe' -or $proc.SessionId -ne 0 -or -not $proc.CreationDate) { throw 'owner stop incumbent unverified' }
+    $h = Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 10
+    $expectedVersion=if($RemotionAdaptiveTwoTrial){'2026-12-09-4403-concurrent-memory-v1'}else{'2026-12-06-4090-interrupted-recovery-v1'}
+    if ($h.version -ne $expectedVersion -or ($RemotionAdaptiveTwoTrial -and ($h.remotionMaxConcurrent -ne 1 -or $h.remotionExecutionCapacity.enabled -ne $false)) -or $h.admissionFence.admissionClosed -ne $true -or
+        $h.admissionFence.admittedOperationsDrained -ne $true -or $h.admissionFence.activeAcceptedOperations -ne 0 -or
+        $h.admissionFence.remainingMs -lt 65000) { throw 'owner stop fence unverified' }
+    $dir = Get-Item -LiteralPath (Join-Path $root 'render-props') -ErrorAction Stop
+    if (-not $dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'owner stop archive directory unverified' }
+    $archive = Join-Path $dir.FullName 'terminal-status-handoff-4403.json'
+    $archiveItem = Get-Item -LiteralPath $archive -ErrorAction Stop
+    if ($archiveItem.PSIsContainer -or ($archiveItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'owner stop archive unverified' }
+    $seconds = [Math]::Min(120,[Math]::Floor(($h.admissionFence.remainingMs-40000)/1000))
+    $deadline = [DateTime]::UtcNow.AddSeconds($seconds)
+    $request = Join-Path $dir.FullName 'owner-assisted-stop-4403.json'
+    $mode=if($RemotionAdaptiveTwoTrial){'adaptive_two'}else{'inactive_release'}
+    $payload = @{schema=1;mode=$mode;commit=$Commit;pid=[int]$ids[0];created_utc=$proc.CreationDate.ToUniversalTime().ToString('o');
+        issued_utc=[DateTime]::UtcNow.ToString('o');expires_utc=$deadline.ToString('o');
+        archive_sha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()}
+    $raw = $payload | ConvertTo-Json -Compress
+    $bytes = [Text.Encoding]::UTF8.GetBytes($raw)
+    $file = [IO.File]::Open($request,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+    try { $file.Write($bytes,0,$bytes.Length); $file.Flush() } finally { $file.Dispose() }
+    Write-Host 'REMOTION2846_OWNER_STOP_READY'
+    try {
+        do {
+            $now = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object {$_.LocalPort -eq 3333} | Select-Object -ExpandProperty OwningProcess -Unique)
+            if ($now.Count -eq 0) {
+                $script:RemotionOwnerStopConsumed = $true
+                Write-Host 'REMOTION2846_OWNER_STOP_PORT_RELEASED'
+                return
+            }
+            if ($now.Count -ne 1 -or $now[0] -ne $ids[0]) { throw 'owner stop replacement listener; deploy deferred' }
+            Start-Sleep -Milliseconds 400
+        } while ([DateTime]::UtcNow -lt $deadline)
+        throw 'owner assisted stop timed out; preserve incumbent'
+    } finally {
+        try {
+            $item = Get-Item -LiteralPath $request -ErrorAction Stop
+            if (-not $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+                [IO.File]::ReadAllText($request) -ceq $raw) {
+                Remove-Item -LiteralPath $request -ErrorAction Stop
+            }
+        } catch { Write-Warning 'owner stop request cleanup not verified; do not reuse' }
+    }
+}
+
 function Stop-LocalService {
     param([hashtable]$Config)
 
@@ -657,6 +781,34 @@ function Stop-LocalService {
     Write-Host "Stopping $($Config.DisplayName) on port $port..." -ForegroundColor Yellow
 
     $listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+    if ($Service -eq 'remotion-renderer') {
+        if ($RemotionOwnerAssistedStop -and -not $script:RemotionOwnerStopConsumed) {
+            Wait-RemotionOwnerAssistedStop -Config $Config
+            return
+        }
+        $proc = Get-VerifiedRemotionListener -Config $Config
+        if (-not $proc) { return }
+        $listenerPid = [int]$proc.ProcessId
+        $now = Get-VerifiedRemotionListener -Config $Config
+        if (-not $now -or $now.ProcessId -ne $listenerPid -or $now.CreationDate -ne $proc.CreationDate -or
+            $now.ExecutablePath -ne $proc.ExecutablePath -or $now.CommandLine -ne $proc.CommandLine) {
+            throw 'remotion listener identity changed; stop deferred'
+        }
+        # Only the proven listener, not its parent shell or arbitrary Node tree.
+        $terminated = Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/PID',"$listenerPid",'/F') -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
+        Write-Host ("REMOTION2846_STOP_RESULT=pid:{0},session:{1},exit:{2}" -f $listenerPid,$proc.SessionId,$terminated.ExitCode)
+        if ($terminated.ExitCode -ne 0) { throw 'remotion exact listener termination failed; stop deferred' }
+        $deadline = (Get-Date).AddSeconds(20)
+        do {
+            $remaining = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq 3333 })
+            if ($remaining.Count -eq 0) { return }
+            if (@($remaining | Where-Object { $_.OwningProcess -ne $listenerPid }).Count -ne 0) {
+                throw 'remotion listener replaced during stop; deployment deferred'
+            }
+            Start-Sleep -Milliseconds 500
+        } while ((Get-Date) -lt $deadline)
+        throw "Port $port is still listening after stop attempt."
+    }
     if ($Service -eq 'pipeline-runner') {
         # Windows venv launchers can spawn a separate Python listener.
         # Resolve and recheck exact identity; do not kill by port alone.
@@ -744,6 +896,44 @@ function Stop-LocalService {
     throw "Port $port is still listening after stop attempt."
 }
 
+# Explicit, process-scoped trial settings. Independent restarts keep safe defaults.
+function Get-AdaptiveTwoLaunchEnv([bool]$activate,[ValidateSet(2,3)][int]$target=2){
+    if($activate){return @{REMOTION_MAX_CONCURRENT=[string]$target;REMOTION_RESOURCE_CAPACITY_TRIAL='1'}}
+    if($target -eq 3){return @{REMOTION_MAX_CONCURRENT='2';REMOTION_RESOURCE_CAPACITY_TRIAL='1'}}
+    return @{REMOTION_MAX_CONCURRENT='1';REMOTION_RESOURCE_CAPACITY_TRIAL='0'}
+}
+# A native synchronous call from ISE may wait on inherited host pipes long
+# after the hidden launcher printed health ok. Wait on the wrapper process
+# handle only, redirect its streams to files, and never kill its process tree.
+$script:RunnerLaunchUncertain=$false
+function Invoke-BoundedRunnerLauncher {
+    param([string]$Launcher,[string]$LogDirectory,[int]$TimeoutMilliseconds=120000)
+    New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null
+    $prefix=Join-Path $LogDirectory ('runner-launch-wrapper-'+[guid]::NewGuid().ToString('N'))
+    $args=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"' + $Launcher + '"'),'-Service','pipeline-runner')
+    $wrapper=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $args -WindowStyle Hidden -RedirectStandardOutput ($prefix+'.out.log') -RedirectStandardError ($prefix+'.err.log') -PassThru
+    $script:RunnerLaunchUncertain=$true
+    try {
+        # Retain the native process handle before waiting. Windows PowerShell
+        # Start-Process -PassThru can otherwise expose a null ExitCode after
+        # a fast child exits (verified in the isolated launcher fixture).
+        $null=$wrapper.Handle
+        if(-not $wrapper.WaitForExit($TimeoutMilliseconds)){
+            # Process.Kill targets this exact wrapper handle only. Do not use
+            # taskkill /T, Stop-LocalService, or attempt rollback on uncertainty.
+            try { if(-not $wrapper.HasExited){$wrapper.Kill()} } catch {}
+            throw "Runner launcher exceeded bounded wait; runtime may be healthy. No restart or rollback; reconcile receipt. Wrapper logs: $prefix"
+        }
+        $exitCode=$wrapper.ExitCode
+        if($exitCode -ne 0){
+            # An exited wrapper can still have launched a live service.
+            throw "Runner launcher exited $exitCode; runtime state uncertain. Wrapper logs: $prefix"
+        }
+        $script:RunnerLaunchUncertain=$false
+        Write-Host "PASS Runner launcher returned; checking local/public health. Wrapper logs: $prefix"
+    } finally { $wrapper.Dispose() }
+}
+
 function Start-LocalService {
     param(
         [string]$ServiceName,
@@ -756,7 +946,25 @@ function Start-LocalService {
         throw "Missing hidden launcher: $hidden"
     }
     Write-Host "Starting $($Config.DisplayName) hidden (no extra console window)." -ForegroundColor Yellow
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $hidden -Service $ServiceName
+    if($ServiceName -eq 'pipeline-runner'){
+        Invoke-BoundedRunnerLauncher -Launcher $hidden -LogDirectory $LogBase
+        return
+    }
+    if($RemotionAdaptiveTwoTrial -and $ServiceName -eq 'remotion-renderer'){
+        $trialEnv=Get-AdaptiveTwoLaunchEnv $script:RemotionAdaptiveTwoLaunch $adaptiveNextCap
+        $savedTrialEnv=@{}
+        try{
+            foreach($key in $trialEnv.Keys){
+                $savedTrialEnv[$key]=[Environment]::GetEnvironmentVariable($key,'Process')
+                [Environment]::SetEnvironmentVariable($key,$trialEnv[$key],'Process')
+            }
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $hidden -Service $ServiceName
+        }finally{
+            foreach($key in $savedTrialEnv.Keys){[Environment]::SetEnvironmentVariable($key,$savedTrialEnv[$key],'Process')}
+        }
+    }else{
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $hidden -Service $ServiceName
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "Hidden start failed for $($Config.DisplayName), exit code $LASTEXITCODE."
     }
@@ -1224,6 +1432,7 @@ try {
         Install-Dependencies -Config $Config -RuntimeRoot $RuntimeRoot -ForceInstall:$dependenciesChanged
 
         Write-Step '7/8  Restart only selected service and verify local/public health'
+        $script:RemotionAdaptiveTwoLaunch=[bool]$RemotionAdaptiveTwoTrial
         Start-LocalService -ServiceName $Service -Config $Config -RuntimeRoot $RuntimeRoot
         $Stopped = $false
         # Remotion cold-starts (bundle + Chromium) regularly exceed 90s on this box.
@@ -1244,7 +1453,15 @@ try {
 
         if ($Service -eq 'remotion-renderer' -and $RemotionTerminalHandoffScript) {
             $handoffRunner=Join-Path $PipelineRoot 'Services\pipeline-runner\service'
-            & python $RemotionTerminalHandoffScript readback --renderer $RuntimeRoot --runner $handoffRunner
+            $handoffArgs=@('readback','--renderer',$RuntimeRoot,'--runner',$handoffRunner)
+            if($RemotionAdaptiveTwoTrial){
+                $handoffArgs+='--current-release'
+                foreach($url in @('http://127.0.0.1:3333/health','https://render.chicagoshining.com/health')){
+                    $h=Invoke-RestMethod -Uri $url -TimeoutSec 15
+                    if($h.ok -ne $true -or $h.version -ne '2026-12-09-4403-concurrent-memory-v1' -or $h.remotionMaxConcurrent -ne $adaptiveNextCap -or $h.remotionExecutionCapacity.configured -ne $adaptiveNextCap -or $h.remotionExecutionCapacity.enabled -ne $true -or $h.admissionFence.admissionClosed -ne $true -or $h.admissionFence.activeAcceptedOperations -ne 0){throw 'adaptive two first boot unverified'}
+                }
+            }
+            & python $RemotionTerminalHandoffScript @handoffArgs
             if ($LASTEXITCODE -ne 0) { throw 'new runtime terminal status handoff not verified' }
         }
 
@@ -1288,7 +1505,15 @@ try {
         Write-Host ''
         Write-Host "DEPLOYMENT FAILED: $($deploymentFailure.Exception.Message)" -ForegroundColor Red
 
+        if ($Service -eq 'pipeline-runner' -and $script:RunnerLaunchUncertain) {
+            Write-Warning 'Runner launch completion uncertain; preserving installed runtime and prior deployment receipt. Use owner-local reconciliation after verifying service identity, source and health. Maintenance release still runs.'
+            Write-DeploymentHistory -Record @{
+                action='deployment_launch_unconfirmed';service=$Service;completed_at_utc=(Get-Date).ToUniversalTime().ToString('o');target_commit=$ResolvedCommit;prior_commit=$PriorCommit;backup=$BackupRoot;result='UNCONFIRMED'
+            }
+            throw $deploymentFailure
+        }
         if ($Modified -or $Stopped) {
+            $script:RemotionAdaptiveTwoLaunch=$false
             Write-Host 'Automatic rollback starting...' -ForegroundColor Yellow
             try {
                 Stop-LocalService -Config $Config
@@ -1300,6 +1525,12 @@ try {
                 Start-LocalService -ServiceName $Service -Config $Config -RuntimeRoot $RuntimeRoot
                 $rollbackHealthSeconds = if ($Service -eq 'remotion-renderer') { 240 } else { 90 }
                 Wait-ServiceHealth -Config $Config -Seconds $rollbackHealthSeconds
+                if($RemotionAdaptiveTwoTrial){
+                    foreach($url in @('http://127.0.0.1:3333/health','https://render.chicagoshining.com/health')){
+                        $h=Invoke-RestMethod -Uri $url -TimeoutSec 15
+                        if($h.ok -ne $true -or $h.remotionMaxConcurrent -ne $adaptivePriorCap -or $h.remotionExecutionCapacity.configured -ne $adaptivePriorCap -or $h.remotionExecutionCapacity.enabled -ne $adaptivePriorEnabled){throw 'adaptive rollback capacity unverified'}
+                    }
+                }
 
                 Write-DeploymentHistory -Record @{
                     action = 'automatic_rollback'

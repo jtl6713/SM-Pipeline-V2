@@ -25,9 +25,11 @@ test("stale client feed cannot retrieve automatic work; operational scope has se
   const manual=between(requests,"export async function listProductionRequests(","/*__STUDIO_WORKER_END:listProductionRequests__*/");
   assert.match(manual,/if \(!productionModeRoutingEnabled\(env\)\)\s*\{\s*throw new HttpError\(503/);
 });
-test("operational work is outside the Production page and has no editor entry",()=>{
+test("read-only operational inventory is visible without opening the manual editor",()=>{
   const production=between(html,'id="promotedContentPanel"','<section id="page-outputs"');
   assert.doesNotMatch(production,/id="contentList"/);
+  assert.match(production,/id="productionInventoryList"/);
+  assert.match(production,/data-production-inventory-filter="all"/);
   const operations=between(html,'id="pipelineProductionDiagnostics"','id="pipelineContentListPanel"');
   assert.match(operations,/id="contentList"/);
   const table=between(ui,"function renderContentItemsTable(","async function loadIdeas(");

@@ -65,6 +65,34 @@ def _normalize_themes(parsed: dict[str, Any], *, needed: int) -> dict[str, Any]:
     }
 
 
+# Match explicit city and branded hashtag tokens, not arbitrary prose or
+# substrings such as #ChicagoStylePizza and #LAMuseum names. Unknown tags
+# remain untouched; no geographic claims are generated here.
+MARKET_TAGS = {
+    "chicago": {"chicago", "chicagoshining", "choosechicago", "chicagotravel", "chicagogram", "explorechicago", "visitchicago", "chicagolife"},
+    "los angeles": {"la", "losangeles", "lashining", "explorela", "discoverla", "visitlosangeles", "losangelestravel", "latravel", "hollywood"},
+    "new york city": {"nyc", "newyork", "newyorkcity", "nyshining", "nycshining", "newyorkshining", "visitnyc", "explorenyc", "nyctravel"},
+    "miami": {"miami", "miamishining", "visitmiami", "exploremiami", "miamitravel", "southbeach"},
+}
+
+
+def foreign_market_hashtags(text: str, market: str) -> set[str]:
+    key = str(market or "").strip().lower()
+    if key not in MARKET_TAGS:
+        return set()
+    tokens = set(re.findall(r"#[A-Za-z0-9_]+", str(text or "")))
+    return {token for token in tokens
+            if any(token[1:].lower() in tags for city, tags in MARKET_TAGS.items() if city != key)}
+
+
+def strip_foreign_market_hashtags(text: str, market: str) -> str:
+    """Remove only known mismatched hashtag tokens; preserve all other copy."""
+    bad = {tag.lower() for tag in foreign_market_hashtags(text, market)}
+    if not bad:
+        return str(text or "")
+    return re.sub(r"#[A-Za-z0-9_]+", lambda m: "" if m.group().lower() in bad else m.group(), str(text or "")).strip()
+
+
 def validate_market_copy(themes: dict[str, Any], market: str, title: str = "") -> None:
     """Reject generated captions and hashtags for an unrelated city."""
     market_key = str(market or "").strip().lower()
@@ -76,6 +104,8 @@ def validate_market_copy(themes: dict[str, Any], market: str, title: str = "") -
     }
     caption = str(themes.get("post_caption") or "")
     hashtags = str(themes.get("hashtags") or "")
+    if foreign_market_hashtags(caption + " " + hashtags, market):
+        raise ValueError(f"SAI1 cross-city hashtags in {market} output")
     for other, pattern in markers.items():
         if other == market_key:
             continue

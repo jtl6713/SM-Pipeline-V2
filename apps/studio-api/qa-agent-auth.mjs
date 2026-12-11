@@ -1,6 +1,7 @@
 // Dedicated Quality Agent. Only signed GitHub Actions OIDC from the exact
 // protected main workflow can access this bounded QA-only service route.
 import {handleQaApi} from "./qa-http.mjs";
+import {correctiveAgentPath,serveCorrectiveAgentMedia} from "./quality-corrective-media-2593.mjs";
 export const AGENT_ID="service:studio-quality-agent";
 export const AUDIENCE="studio-qa-agent";
 const ISSUER="https://token.actions.githubusercontent.com";
@@ -12,6 +13,7 @@ function bytes(s){
 }
 function decode(s){return JSON.parse(new TextDecoder().decode(bytes(s)));}
 export function allowedAgentPath(method,path){
+ if(correctiveAgentPath(method,path))return true;
  if(method==="GET")return /^(?:catalog|workload|runs|runs\/qa-[0-9a-f-]{36}(?:\/(?:gate|regressions))?)$/.test(path);
  if(method==="POST")return /^(?:runs|runs\/qa-[0-9a-f-]{36}\/(?:results|execute\/(?:QA-DIAG-001|QA-CAT-001|QA-AT-001)))$/.test(path);
  return false;
@@ -32,10 +34,23 @@ export async function verifyAgentToken(token,{fetchKeys=(...args)=>globalThis.fe
      !/^\d+$/.test(p.run_id||"")||! /^[a-f0-9]{40}$/.test(p.sha||"")||
      !Number.isInteger(p.exp)||!Number.isInteger(p.iat)||!Number.isInteger(p.nbf)||
      p.exp<=now||p.nbf>now+30||p.iat>now+30||p.iat<now-600||p.exp-p.iat>600)throw Error();
-  stage="key_service";
-  const response=await fetchKeys(ISSUER+"/.well-known/jwks",{redirect:"error",signal:AbortSignal.timeout(5000)});
-  if(!response.ok)throw Error();
+  stage="key_service_network";
+  // Fetch only the issuer-published HTTPS endpoint. Never accept keys from
+  // the token, request, bridge, or caller-controlled URL.
+  const response=await fetchKeys(ISSUER+"/.well-known/jwks",{
+   // Workers before the fetch_redirect_error compatibility flag reject
+   // redirect:"error" before I/O. Manual mode never follows redirects;
+   // the non-2xx gate below rejects every redirect response.
+   method:"GET",redirect:"manual",signal:AbortSignal.timeout(10000),
+   headers:{Accept:"application/json","User-Agent":"SM-Pipeline-V2-Quality-Agent/1.0"}
+  });
+  if(!response.ok||response.status<200||response.status>=300){
+   stage="key_service_http_"+(Number.isInteger(response.status)&&response.status>=100&&response.status<=599?response.status:"unknown");
+   throw Error();
+  }
+  stage="key_service_payload";
   const data=await response.json();
+  if(!data||!Array.isArray(data.keys))throw Error();
   stage="key_selection";
   const matches=Array.isArray(data.keys)?data.keys.filter(k=>k.kid===h.kid&&k.kty==="RSA"&&(!k.alg||k.alg==="RS256")&&(!k.use||k.use==="sig")):[];
   if(matches.length!==1)throw Error();
@@ -50,6 +65,7 @@ export async function handleQaAgentRoute({request,url,env,respond}){
  const path=url.pathname.slice("/api/internal/qa-agent/".length);
  if(!allowedAgentPath(request.method,path))throw fail(403,"Quality Agent operation denied");
  const authorization=await verifyAgentToken((request.headers.get("Authorization")||"").replace(/^Bearer /,""));
+ if(correctiveAgentPath(request.method,path))return serveCorrectiveAgentMedia({request,url,env,authorization,respond});
  const internal=new URL(url);internal.pathname="/api/admin/qa/"+path;
  // No user/admin header is read or forwarded. Only the existing QA ledger
  // handler is reachable; approval, waiver, repair and publication routes are excluded.

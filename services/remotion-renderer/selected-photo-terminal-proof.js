@@ -15,7 +15,8 @@ function terminalProof(journal,lifecycle,jobId,claim){
    return {status:409,body:{ok:false,error:'terminal_proof_unverified'}};
   const artifact=r.status==='completed'?{sha256:r.artifact.sha256,size_bytes:r.artifact.bytes}:null;
   return {status:200,body:{ok:true,schema:'studio.selected-photo-terminal.1',
-   claim_id:claim,job_id:jobId,filename:r.filename,status:r.status,artifact}};
+   claim_id:claim,job_id:jobId,filename:r.filename,status:r.status,artifact,
+   ...(r.recoveryClass?{recovery_class:r.recoveryClass}:{})}};
  }catch{
   return {status:409,body:{ok:false,error:'terminal_proof_unverified'}};
  }

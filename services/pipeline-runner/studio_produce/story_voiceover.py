@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 
 import requests
@@ -54,7 +55,10 @@ def fingerprint(parent_id,voice_id,text,seconds):
 def checked_voice(data,cap):
     duration=probe_audio_duration_bytes(data)
     peak=probe_max_volume_db(data)
-    if duration is None or not 2<=duration<=cap-0.1 or peak is None or peak<-18:
+    # Owner policy: short speech is a creative review decision, not a
+    # technical render blocker. Keep decode/audibility and timeline fit.
+    if (duration is None or not math.isfinite(duration) or not 0 < duration <= cap-0.1
+            or peak is None or not math.isfinite(peak) or peak < -18):
         raise StoryVoiceoverError("Story narration must be audible and finish within its own timeline")
     return round(duration,3)
 
@@ -334,7 +338,98 @@ def griffith_story_text(output, parent):
     return GRIFFITH_TEXT
 
 
+# Owner-directed #3094 Story-only revision after protected run 48480589647.
+# The old paid claim is retained; an explicit canonical revision marker is
+# required. Existing or unrelated Story fingerprints are never recomputed.
+REVISION_3094 = "Studio_Story_Narration_Revision_3094"
+REVISION_3094_ARCHIVE = "Studio_Story_Narration_Original_Receipt_3094"
+REVISION_3094_SPECS = {
+    "recOjzuUGYCrM6Zxn": {
+        "outputs": {"receHjqos2JP7G998": "Facebook", "recQ2r8Rk57chqh6i": "Instagram"},
+        "owner": "receHjqos2JP7G998",
+        "title": "Miami Design District, Miami, Florida",
+        "source": "Planning a future trip? Put Miami’s Design District on your list—cutting-edge architecture, public art, luxe boutiques, and chic cafes all in one walkable neighborhood. Save this for later and share your go-to spot in the District!",
+        "text": "Explore Miami's Design District, where cutting-edge architecture, public art and luxury boutiques come together.",
+        "voice": "hv8WzBOrsvuSUeIQGOCM",
+        "old": "a1e88940d53b2cea5b66f2f9147899339ee110538fb852fd1af9bf5555051e54",
+        "token": "78923b84-738f-4920-aaa6-3f804f72254e",
+        "asset": "recaKSdyvgce2eeQi",
+        "url": "https://media.chicagoshining.com/studio/previews/item4/recDIt6Tb4w2sLRJb/ITEM4-VARIANT-fill-crop-v2-recDIt6Tb4w2sLRJb-8907077331ca4f1a88-9x16-1NcReX7zAdw-75X_QTyjFQ94A65qpBTNw.jpg",
+    },
+    "rec8Krr0B0EDqcIeM": {
+        "outputs": {"recoLKKfLUZOPJ1kp": "Instagram", "rec0BptQP3q2JFGUo": "Facebook"},
+        "owner": "recoLKKfLUZOPJ1kp",
+        "title": "Clark/Lake Station, The Loop, Chicago",
+        "source": "Heading to The Loop? Clark/Lake is your launchpad 🚇—with multiple L lines and fast access to downtown highlights. Save this for your next Chicago day and tell me your favorite Loop stop below.",
+        "text": "Clark/Lake Station connects multiple L lines, making it a perfect starting point for exploring downtown Chicago.",
+        "voice": "xVQH621DS3eyBYrseRt5",
+        "old": "5ea4df477e8462032c279f32edec8ad4f1aa936631a601046c554ab7947d96dd",
+        "token": "adc65935-c961-4380-86de-8132d4eca622",
+        "asset": "rec3eUqpi5ix2Qmpu",
+        "url": "https://media.chicagoshining.com/studio/previews/item4/recto4mNG058JxHgW/ITEM4-VARIANT-fill-crop-v2-recto4mNG058JxHgW-45510d00346c486f9d-9x16-1nBuOdcc0TwfnklaMAJVbz3AxxsK0J3pD.jpg",
+    },
+}
+
+
+def exact_3094_narration_revision(output, parent):
+    marker = field_str(output, REVISION_3094)
+    if not marker:
+        return None
+    spec = REVISION_3094_SPECS.get(parent.get("id"), {})
+    oid = output.get("id")
+    old = parse_json_field(field(output, REVISION_3094_ARCHIVE)) or {}
+    manifest = parse_json_field(field(output, "Selected_Assets_JSON")) or {}
+    actual = parse_json_field(field(output, "Render_Clip_List_JSON"))
+    clips = manifest.get("selected_clips") if isinstance(manifest, dict) else None
+    if (marker != "owner-approved-3094-v1" or oid not in spec.get("outputs", {})
+            or first_linked_id(field(output, "Content_Item")) != parent["id"]
+            or not needs_story_voiceover(output)
+            or field_str(output, "Platform") != spec["outputs"][oid]
+            or field_str(output, "Output_Title") != spec["title"]
+            or field_str(parent, "Content_Title") != spec["title"]
+            or field_str(parent, "Voiceover_Script") != spec["source"]
+            or field(output, "Do_Not_Publish") is not False
+            or field(output, "Auto_Publish_Enabled") not in (None, False)
+            or field_str(output, "Review_Status") not in {"", "Pending Review", "Review Sent"}
+            or field_str(output, "Output_Status") != "In Production"
+            or any(field_str(output, k) for k in ("Production_Approved_At", "Published_At",
+                "Studio_Scheduled_At", "YouTube_Scheduled_Publish_At", "Platform_Post_URL",
+                "Platform_Post_ID", "Platform_Media_ID", "Platform_Publish_Response",
+                "Publish_Started_At", "Last_Publish_Attempt_At", "Studio_Publish_Dispatch_At",
+                "Publish_Locked_At", "IG_Story_Container_ID", "IG_Story_Post_ID",
+                "Publish_Hold_Reason", "Studio_Render_Review_Hold_ID", "Studio_Review_Hold_ID",
+                "Test_Run_ID", "Replace_Transaction_ID"))
+            or field(output, "Studio_Render_Review_Hold_Active") is True
+            or any(field_str(output, k) not in {"", "0"} for k in
+                   ("Publish_Attempt_Count", "Studio_Publish_Dispatch_Count"))
+            or not isinstance(old, dict)
+            or old.get("fingerprint") != spec["old"] or old.get("claim_token") != spec["token"]
+            or old.get("state") != "failed" or old.get("sha256")
+            or old.get("url") != f"https://media.chicagoshining.com/studio/previews/story-voiceover/{parent['id']}/{spec['old']}.mp3"
+            or not isinstance(manifest, dict)
+            or manifest.get("authority") != "studio_owner_uploaded_exact_source"
+            or manifest.get("schema_version") != "studio.source-selection.2"
+            or manifest.get("output_type") != "Story"
+            or manifest.get("platform") != spec["outputs"][oid]
+            or not isinstance(clips, list) or len(clips) != 1 or not isinstance(clips[0], dict)
+            or not isinstance(actual, list) or len(actual) != 1 or not isinstance(actual[0], dict)):
+        raise StoryVoiceoverError("3094 Story revision identity changed")
+    selected, rendered = clips[0], actual[0]
+    if (selected.get("media_asset_record_id") != spec["asset"]
+            or rendered.get("mediaAssetRecordId") != spec["asset"]
+            or selected.get("url") != spec["url"] or rendered.get("url") != spec["url"]
+            or selected.get("caption") != spec["title"] or rendered.get("caption") != spec["title"]
+            or selected.get("media_kind") != "photo" or rendered.get("media_kind") != "photo"
+            or selected.get("durationFrames") != 300 or rendered.get("durationFrames") != 300
+            or story_seconds(output) != 10):
+        raise StoryVoiceoverError("3094 Story source clip changed")
+    return spec
+
+
 def story_text_for_output(output, parent):
+    exact_revision = exact_3094_narration_revision(output, parent)
+    if exact_revision:
+        return exact_revision['text']
     if output.get("id") in GRIFFITH_STORIES:
         return griffith_story_text(output, parent)
     if output.get("id")==GANTRY_OUTPUT:
@@ -753,6 +848,9 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
     if not enabled():
         raise StoryVoiceoverError("Story narration requires the durable runner governor")
     voice_id=resolve_content_voice_id(parent, client=client)
+    exact_revision = exact_3094_narration_revision(output, parent)
+    if exact_revision and voice_id != exact_revision["voice"]:
+        raise StoryVoiceoverError("3094 Story narrator changed")
     text=story_text_for_output(output,parent)
     digest=fingerprint(parent["id"],voice_id,text,cap)
     if receipt and receipt.get("fingerprint") != digest:
@@ -813,10 +911,10 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                         raise StoryVoiceoverError("Unexpected existing Story audio without receipt checksum")
                     history_stage = "original_provider_get"
                     raw = download_audited_history(history,text,voice_id)
-                    history_stage = "audited_pitch_preserving_pace"
-                    paced = fit_short_audited_history(raw,history)
+                    history_stage = "audited_original_byte_verification"
+                    original = fit_short_audited_history(raw,history)
                     history_stage = "normalize"
-                    _,data=normalize_voiceover(paced,filename="story-history-"+digest[:16]+".mp3",
+                    _,data=normalize_voiceover(original,filename="story-history-"+digest[:16]+".mp3",
                         normalizer_base_url=settings.get(PIPELINE_SETTING_NORMALIZER_URL))
                     history_stage = "normalized_duration_and_peak"
                     measured=checked_voice(data,cap)
@@ -845,6 +943,66 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                         raise StoryVoiceoverError("Recovered Story history storage readback failed")
                 except (OSError, RuntimeError, ValueError, requests.RequestException, TimeoutError) as exc:
                     error=StoryVoiceoverError("Exact Story history recovery failed; no new synthesis")
+                    error.history_stage=history_stage
+                    raise error from exc
+            elif not known and not history and not allow_generate:
+                # Recover an actual durable provider receipt, not a guessed
+                # historical match. No new TTS call or release of the claim.
+                from studio_produce.story_generation_claim import load_receipted_story_recovery, prepare_receipted_story_recovery
+                from studio_produce.story_history_recovery import download_receipted_history
+                history_stage="durable_receipt"
+                try:
+                    if not story_sentence_recovery_candidate(current,live_parent,cached_only=True):
+                        raise RuntimeError("Story recovery eligibility changed")
+                    durable=load_receipted_story_recovery(client,live_parent,claims,voice_id=voice_id,text=text,
+                        frames=round(cap*30),fingerprint=digest)
+                    owner=client.get_record(PLATFORM_OUTPUTS_TABLE,durable.identity["output_record_id"])
+                    if (not story_sentence_recovery_candidate(owner,live_parent,cached_only=True)
+                            or (parse_json_field(field(owner,RECEIPT)) or {})!=claims[0]
+                            or story_text_for_output(owner,live_parent)!=text or story_seconds(owner)!=cap):
+                        raise RuntimeError("Story original output receipt changed")
+                    history_stage="original_provider_get"
+                    raw=download_receipted_history(durable.provider_receipt,text,voice_id)
+                    settings=pipeline_settings(client)
+                    storage=R2UploadClient(settings)
+                    history_stage="normalized_cache_or_recovery"
+                    if storage.story_audio_exists(key):
+                        if not durable.normalized_sha256:
+                            raise RuntimeError("Story cache has no durable checksum")
+                        data=storage.read_story_audio(key,durable.normalized_sha256)
+                    else:
+                        _,data=normalize_voiceover(raw,filename="story-history-"+digest[:16]+".mp3",
+                            normalizer_base_url=settings.get(PIPELINE_SETTING_NORMALIZER_URL))
+                    measured=checked_voice(data,cap)
+                    history_stage="revision_readback"
+                    latest=client.get_record(PLATFORM_OUTPUTS_TABLE,current["id"])
+                    latest_parent=client.get_record(CONTENT_ITEMS_TABLE,parent["id"])
+                    latest_owner=client.get_record(PLATFORM_OUTPUTS_TABLE,owner["id"])
+                    if (not story_sentence_recovery_candidate(latest,latest_parent,cached_only=True)
+                            or not story_sentence_recovery_candidate(latest_owner,latest_parent,cached_only=True)
+                            or exact_story_snapshot(latest,parent["id"])!=snapshot
+                            or exact_story_snapshot(latest_owner,parent["id"])!=exact_story_snapshot(owner,parent["id"])
+                            or fingerprint(parent["id"],resolve_content_voice_id(latest_parent,client=client),
+                                story_text_for_output(latest,latest_parent),cap)!=digest
+                            or matching_story_claims(client,latest_parent,latest["id"],digest,url)!=claims):
+                        raise RuntimeError("Story recovery revision changed")
+                    checked=load_receipted_story_recovery(client,latest_parent,claims,voice_id=voice_id,text=text,
+                        frames=round(cap*30),fingerprint=digest)
+                    if (checked.identity!=durable.identity or checked.provider_receipt!=durable.provider_receipt
+                            or checked.normalized_sha256!=durable.normalized_sha256 or checked.state!=durable.state):
+                        raise RuntimeError("Story recovery receipt changed")
+                    history_stage="persist_and_verify_recovered_bytes"
+                    sha=prepare_receipted_story_recovery(checked,raw,data)
+                    if not storage.story_audio_exists(key):
+                        storage.put_object(key,data,"audio/mpeg")
+                    readback=storage.read_story_audio(key,sha)
+                    if readback!=data:
+                        raise RuntimeError("Story recovered audio readback changed")
+                    if checked.state=="prepared":
+                        checked.verify(readback)
+                    provenance=checked.provenance()
+                except (OSError, RuntimeError, ValueError, requests.RequestException, TimeoutError) as exc:
+                    error=StoryVoiceoverError("Exact receipted Story history recovery failed; no new synthesis")
                     error.history_stage=history_stage
                     raise error from exc
             else:
@@ -892,6 +1050,11 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                         or parse_json_field(field(paid_output,RECEIPT))!=claim):
                     raise StoryVoiceoverError("Story voice or claim changed before paid synthesis")
                 durable.assert_current_source(client, paid_parent)
+                # LLM prompts require a 10–16-word opening. Existing source
+                # revisions may legitimately be shorter; never rearm a paid
+                # claim or stop production solely for this creative concern.
+                if len(text.split()) < 10:
+                    logger.info("Story narration below preferred 10-word opening; final review may assess it")
                 raw=synthesize_voiceover_by_id(text,voice_id=voice_id,on_provider_receipt=durable.record_provider)
                 settings=pipeline_settings(client)
                 _,data=normalize_voiceover(raw,filename="story-"+digest[:16]+".mp3",

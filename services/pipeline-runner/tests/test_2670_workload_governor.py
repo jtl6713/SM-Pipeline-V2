@@ -1104,3 +1104,76 @@ def test_ordinary_watchdog_pulse_reconciles_parked_story_or_reports_block(isolat
     assert result["recovery"] == "corrected_story_rearmed"
     claim = g.claim_next()
     assert claim and g.claimed_resume_requested(*claim)
+
+
+def test_autonomous_fanout_demand_preserves_next_worker_turn(isolated_governor):
+    import uuid
+    g = isolated_governor
+    for name in ("recPythonOne", "recPythonTwo", "recPythonThree"):
+        assert g.enqueue(name)
+    first, second = g.claim_next(), g.claim_next()
+    assert first and second
+    idea, token = "rec" + "A" * 14, str(uuid.uuid4())
+    assert not g.claim_worker_fanout_heavy(idea, token)
+    assert g.snapshot()["combined_heavy_active"] == 2
+    assert not g.release_worker_heavy(idea, token)
+    g.finish_job(*first)
+    assert g.claim_next() is None
+    assert not g.claim_worker_heavy("rec" + "B" * 14, str(uuid.uuid4()))
+    assert g.claim_worker_fanout_heavy(idea, token)
+    assert g.snapshot()["combined_heavy_active"] == 2
+    assert g.claim_next() is None
+    assert g.release_worker_heavy(idea, token)
+    assert g.claim_next()[0] == "recPythonThree"
+
+
+def test_fanout_turn_expiry_and_circuit_fences(isolated_governor):
+    import uuid
+    g = isolated_governor
+    for name in ("recPythonOne", "recPythonTwo", "recPythonThree"):
+        assert g.enqueue(name)
+    first, second = g.claim_next(), g.claim_next()
+    assert first and second
+    idea, token = "rec" + "A" * 14, str(uuid.uuid4())
+    assert not g.claim_worker_fanout_heavy(idea, token)
+    with g._connect() as db:
+        db.execute("UPDATE resource_leases SET lease_until=0 WHERE scope=?", (g.FANOUT_TURN_SCOPE,))
+    g.finish_job(*first)
+    assert g.claim_next()[0] == "recPythonThree"
+    g.trip_database_circuit()
+    assert not g.claim_worker_fanout_heavy(idea, token)
+    with g._connect() as db:
+        assert not g._fanout_turn_pending(db, __import__("time").time())
+
+
+def test_durable_render_wait_releases_slot_without_erasing_retry_budget(isolated_governor):
+    g = isolated_governor
+    g.enqueue("recWait")
+    g.enqueue("recOther")
+    g.enqueue("recThird")
+    first = g.claim_next()
+    second = g.claim_next()
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET consecutive_yields=7 WHERE request_id=?", (first[0],))
+    g.finish_job(*first, requeue=True, downstream_wait=True)
+    assert not g.job_valid(*first)
+    assert g.claim_next()[0] == "recThird"
+    for _ in range(10):
+        with g._connect() as db:
+            row = db.execute("SELECT state,consecutive_yields,downstream_wait_since FROM producer_jobs WHERE request_id=?", (first[0],)).fetchone()
+            assert row[0:2] == ("queued", 7)
+            assert row[2] is not None
+            db.execute("UPDATE producer_jobs SET available_at=0 WHERE request_id=?", (first[0],))
+        # Free the two other claims so the exact waiting request can reenter.
+        if _ == 0:
+            g.finish_job(*second)
+        claim = g.claim_next()
+        assert claim[0] == first[0] and claim[1] != first[1]
+        g.finish_job(*first, requeue=True, downstream_wait=True)
+        assert g.job_valid(*claim)
+        g.finish_job(*claim, requeue=True, downstream_wait=True)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET available_at=0,downstream_wait_since=? WHERE request_id=?",
+                   (time.time() - g.MAX_DOWNSTREAM_WAIT_SECONDS - 1, first[0]))
+    g.finish_job(*g.claim_next(), requeue=True, downstream_wait=True)
+    assert g.producer_queue_state(first[0]) == "paused"

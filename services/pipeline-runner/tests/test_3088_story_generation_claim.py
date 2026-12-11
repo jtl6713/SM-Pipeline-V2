@@ -125,3 +125,30 @@ def test_missing_or_changed_claim_before_paid_call_fails_closed(store):
     next(iter(store.rows.values()))["state"]="failed"
     with pytest.raises(RuntimeError,match="ownership readback failed"):
         claim.assert_current_source(SimpleNamespace(),{"id":PARENT})
+
+
+def test_recover_failed_receipt_without_new_generation(store):
+    claim=begin()
+    raw,normalized=b"original",b"normalized"
+    receipt={"provider":"elevenlabs","requested_voice_id":"voice-id","request_id":"request-123",
+             "history_item_id":"history-123","audio_sha256":hashlib.sha256(raw).hexdigest()}
+    claim.record_provider(receipt)
+    claim.fail()
+    outputs=[{"state":"failed","claim_token":claim.identity["claim_token"]}]
+    recovered=claims.load_receipted_story_recovery(SimpleNamespace(),{"id":PARENT},outputs,
+        voice_id="voice-id",text="Story text.",frames=300,fingerprint=DIGEST)
+    assert recovered.identity==claim.identity
+    with pytest.raises(RuntimeError,match="exact receipt"):
+        claims.prepare_receipted_story_recovery(recovered,b"wrong",normalized)
+    digest=claims.prepare_receipted_story_recovery(recovered,raw,normalized)
+    assert digest==hashlib.sha256(normalized).hexdigest()
+    recovered.verify(normalized)
+    assert recovered.provenance()["provider_receipt"]==receipt
+    assert len(store.rows)==1
+    with pytest.raises(RuntimeError,match="already claimed"):
+        begin()
+    resumed=claims.load_receipted_story_recovery(SimpleNamespace(),{"id":PARENT},outputs,
+        voice_id="voice-id",text="Story text.",frames=300,fingerprint=DIGEST)
+    assert resumed.state=="verified"
+    with pytest.raises(RuntimeError,match="normalized checksum changed"):
+        claims.prepare_receipted_story_recovery(resumed,raw,b"different")

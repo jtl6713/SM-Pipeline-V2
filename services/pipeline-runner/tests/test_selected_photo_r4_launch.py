@@ -201,3 +201,33 @@ def test_attached_replay_requires_new_capability_and_exact_expected_job(monkeypa
     accepted.json.return_value={**accepted.json.return_value,"jobId":"job-20261206060000-12345678-"+"d"*32}
     with pytest.raises(RuntimeError,match="receipt unverified"):
         client.post_selected_photo_render({"fps":30},claim,expected_job_id=job)
+
+
+def test_trial_selected_photo_claim_carries_shared_group_before_post(monkeypatch):
+    from studio_produce import selected_photo_r4_launch as mod
+    from render import concurrent_claim
+    from studio_produce import selected_photo_render
+    from r4 import processor
+    _, output, identity, client, _ = setup()
+    group = "20000000-0000-4000-8000-000000000002|composition|9:16"
+    monkeypatch.setattr(concurrent_claim, "trial_enabled", lambda: True)
+    monkeypatch.setattr(concurrent_claim, "_group", lambda row: group)
+    monkeypatch.setattr(processor, "render_snapshot_error", lambda *a: None)
+    monkeypatch.setattr(selected_photo_render, "render_identity_error", lambda *a, **k: None)
+    monkeypatch.setattr(client, "get_record", lambda *a: output)
+    phases = []
+    def commit(client, current, identity, *, claim_id, phase, props, **kwargs):
+        assert props[mod.ADMISSION]["shared_group_key"] == group
+        phases.append(phase)
+        output["_selected_photo_output_snapshot"].update(
+            remotion_props=props,error_messages={CLAIM:{"claim_id":claim_id,"state":"claimed","identity":identity}})
+    monkeypatch.setattr(mod, "commit_launch", commit)
+    class Renderer:
+        def selected_photo_admission_ready(self):
+            return True
+        def post_selected_photo_render(self,payload,claim_id):
+            assert phases == ["claim"] and mod.ADMISSION not in payload
+            return {"jobId":"job-existing"}
+    assert mod.launch_versioned_render(client,Renderer(),output,identity,{},"base",
+        expected_snapshot=(),expected_revision=None,preview={})["processed"]
+    assert phases == ["claim","attach"]

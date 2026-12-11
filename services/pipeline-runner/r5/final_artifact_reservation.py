@@ -67,7 +67,15 @@ def reserve_artifact(client, *, output_record_id, job_id, status_url, folder_id,
 
 
 def verify_reservation(client,reservation,*,output_record_id,job_id,status_url,folder_id,filename,content):
+    """Recheck the same immutable winner AND current output eligibility under lock."""
+    from supabase_pipeline import _rest
     binding=_binding(output_record_id,job_id,status_url,folder_id,filename,content)
-    if _read(client,binding)!=_checked(reservation,binding):
+    exact=_checked(reservation,binding)
+    if _read(client,binding)!=exact:
         raise ArtifactReservationConflict("R5 finalization reservation changed")
-    return reservation
+    args={"p_"+k:v for k,v in binding.items()}
+    args["p_candidate_drive_id"]=None
+    rows=_rest(client._settings,"rpc/studio_r5_reserve_final_artifact","POST",args,prefer="return=representation")
+    if not isinstance(rows,list) or len(rows)!=1 or _checked(rows[0],binding)!=exact:
+        raise ArtifactReservationConflict("R5 current artifact authority changed")
+    return exact

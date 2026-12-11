@@ -89,6 +89,13 @@ def launch_versioned_render(client, remotion, current, identity, payload, render
     if not remotion.selected_photo_admission_ready():
         return unverified("selected_photo_durable_admission_unavailable")
     try:
+        # Carry the same durable group identity as ordinary R4; the canonical
+        # SQL guard arbitrates before either route can submit to Remotion.
+        from render.concurrent_claim import trial_enabled, _group
+        if trial_enabled():
+            group = _group(current)
+            if group is not None:
+                props[ADMISSION]["shared_group_key"] = group
         commit_launch(client, current, identity, claim_id=claim_id, phase="claim", props=props)
         fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, current["id"])
         claim = launch_claim(fresh)

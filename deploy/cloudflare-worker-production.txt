@@ -2207,3 +2207,82 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation release.
 
 2026-12-08 UTC — Worker 0.10.1200-past-due-surge-harden: Home Past Due surge shapes — clear future IG_Carousel_Next_Retry_At so AP1C is_due; rearm TikTok Photo Set wrongly typed as Video (duration_check); catalog shapes for duplicate slides / native preflight fence / FB photo location mismatch / FB story media verify. No Graph invent.
+
+2026-12-08 UTC — #4324 Worker 0.10.1201-qa-issuer-keys-4324: explicit GitHub OIDC issuer JWKS fetch and sanitized network/HTTP/payload diagnostics; preserve fixed issuer, signature, identity, expiry and route gates. Verify live protected QA evidence readback. No publishing or approval changes.
+
+2026-12-07 CT — #2847 exact original-request canonical approval receipt fallback and historical disposition; Worker 0.10.1201-factory-reconcile-2847. Protected release; no approval, schedule or publishing mutation.
+
+2026-12-08 UTC — Worker 0.10.1202-factory-reconcile-2847: reconcile #4346 with #4324 QA issuer fix; preserve both release histories and same-commit protected Worker/Pages deployment.
+Deploy #4273 Story stale-admission detection and exact market QA verification.
+
+2026-12-08 UTC — Worker 0.10.1203-story-market-4273: preserve QA issuer and Factory reconciliation releases; activate Story market and stale-admission QA.
+
+2026-12-08 UTC — #4324 Worker 0.10.1204-qa-redirect-compat-4324: replace unsupported redirect:error on production compatibility date 2026-08-02 with manual/no-follow and explicit non-2xx rejection for fixed GitHub issuer signing-key fetch. Preserve signature, exact identity, expiry, route gates and all unrelated bindings. Verify protected deployment and canonical QA readback.
+
+2026-12-08 UTC — Worker 0.10.1205-candidate-media-watch-4359: protected deployment of merged #4359 (fa69be948996f90a872a9ef3702a28738744d392), six CI workflows green. Enable revision-fenced eligible new-media candidate photo assignments with strict locality and existing selection ownership. No production admission, publishing, schedule, or eligibility override. Verify live Worker and actual candidate assignments independently; preserve prior releases and Supabase authority.
+
+2026-12-08 UTC — Worker 0.10.1206-idea-photo-requirements-4361: deploy merged #4361, expose canonical Required_New_Image_Count to Ideas API. All 27 PR checks green. Preserve #4359 automatic assignments and all approval, production, scheduling and publication safeguards.
+
+2026-12-08 UTC — #4363 Worker 0.10.1207-idea-mixed-media-4363: deploy merged 6313af5 with all 30 PR checks passed; canonical assigned photo/clip counts and existing selection safeguards. No publishing, scheduling or lifecycle changes.
+
+2026-12-09 UTC — Worker 0.10.1208-verified-library-media: canonical exact linked request and ready photo manifest/plan receipt for Ideas media collection; read only. Preserve all lifecycle and publishing controls.
+
+2026-12-09 UTC — Worker 0.10.1209-past-due-pd5-harden: Past Due PD5 shapes — IG Story FINISHED+Fatal media_publish rebook +24h (11148 duration); unwrap FB render_clip_list {clips} for FB0 preflight (10066); TT Video Drive publish→CDN preview arm (11489/10977); FB Pending Finalize arm for FB3 (10847); catalog + light heal. No Graph invent.
+
+2026-12-09 UTC — #3094 Worker 0.10.1210-autonomous-ready-recovery-3094: canonical automatic library draft discovery and exact claim recovery, full request rereads after variant/notes writes, existing-ready work before hourly refill. Reuse existing request and manifest; preserve all approval and publication safeguards. Protected CI and deployment; live cohort acceptance separate.
+
+2026-12-09 UTC — Worker 0.10.1211-unified-production-inventory: include sanitized production diagnostics and typed record update timestamp in existing read-only dashboard inventory. No lifecycle, approval or publishing mutations.
+
+Same release: verified parent request status, sanitized persisted job step/progress/update timestamp and readiness; no live heartbeat or new action authority.
+
+2026-12-09 UTC — #4273 Worker 0.10.1212-library-handoff-4273: guarded automatic library stamp recovery, exact reverse destination link-only CAS, missing review-only destinations, independent stale handoff diagnosis. Existing publishing holds and approval safeguards preserved; protected CI/deployment and live exact-family media/Factory acceptance required.
+
+2026-12-09 UTC — #4273 Worker 0.10.1213-fair-fanout-4273: authenticated dedicated automatic fanout turn, bounded shared-governor fairness under two-slot capacity. Preserve all existing admission, circuit, output and publication safeguards. Protected Runner and Worker deployment and exact-family live acceptance required.
+
+2026-12-09 UTC — #4378 Worker 0.10.1214-idea-route-persistence-4378: preserve canonical Idea content type and target platforms on blank generic writes; return actual receipt payload. Protected deployment and live verification required; no direct Idea or publishing mutation.
+
+2026-12-09 UTC — #4378 Worker 0.10.1215-idea-route-queue-receipt-4378: atomically persist and verify selected-photo intake destination configuration with durable pending intent; existing drafts and queue retries retain ownership. No approval, publishing or live data mutation by release.
+
+2026-12-09 UTC — #4273 Worker 0.10.1216-fanout-qa-census-4273: independently sample completed automatic library handoff recoveries using the successful promotion receipt, preserve bounded scan budget and emit exact sanitized QA census. Includes #4378 Idea route persistence and destination queue receipt changes through #4381. No production, approval, scheduling or provider mutation.
+
+2026-12-09 UTC — #3094 Worker 0.10.1217-ready-library-priority-3094: prioritize aged prepared library drafts in the durable Ready queue, preserving upload priority and claim gates; recover unique unlinked I4 parent under existing shared lease. Includes #4380 QA census. Protected deployment and live verification required; no approval or provider mutation.
+
+2026-12-09 UTC — Worker 0.10.1218-pastdue-zero-harden-pd12: past-due proactive arm covers overnight PD12 shapes (FB Reel Video Ready CDN, TT emailed handoff Published, IG Story container poll, FB Story media_id Published, FB Photo Image_Output_Selected, YT video-id stage catchup, asset-hold rebook). Schedule-only; no Graph from Worker.
+
+2026-12-09 UTC — #4384 Worker 0.10.1219-selected-photo-recovery-4384: preserve selected-photo revision and prepared receipts; distinguish service-screen unavailability from actual/ambiguous overlay and policy review, record bounded failing asset diagnostics. No publication or quality bypass.
+
+2026-12-09 UTC — #4384 Worker 0.10.1220-photo-save-handoff-4384: explicit complete acquisition-photo selection commits exact selected IDs, intended route, and durable selected-photo authorization together; validate every asset and preserve manual/held/dedicated boundaries. No publishing bypass.
+
+2026-12-09 UTC — #4273 Worker 0.10.1221-guarded-qa-handoff-4273: use the same bounded independent R2 preview reader and complete scope rotation in guarded production QA, retaining original :04 cadence and no repair/approval/provider callback. Protected deployment and actual independent observation still required.
+
+2026-12-09 CT — Worker 0.10.1222-fb-story-cdn-arm-975a: past-due arm copies CDN Studio_Preview_URL onto blank Publish_Asset_URL for Facebook Story so FB-STORY-GRAPH admits (11463). No Speakeasy publish_fb for Stories.
+
+2026-12-09 CT — #4402 Worker 0.10.1223-promotion-readback-hold-3094: release merged 3ade75ce50b702438c6ee0795935f478a5c249f1 via existing protected production workflow. Database hold-reason trigger already verified; ordinary autonomous library acknowledgement readback no longer creates an unnecessary publishing hold. Existing true holds, auto-publish disabled and mandatory Factory approval preserved. Release metadata only; no additional production mutation.
+
+2026-12-10 UTC — #4403 protected inactive Worker release of merged #4404 (17694517111336feaee9a0712f0a3e8dffa925b3; 47/47 integrated PR checks). Canonical claim migration installed and service-only readback verified. Deploy merged source using existing protected binding/source gates; preserve all existing settings, admission trial and recovery flags disabled, cap one pending exact controlled renderer release and protected cap-two canary. No test publication or output mutation.
+
+2026-12-10 UTC — #4403/#4273 protected Worker release of merged #4414 (2c08e3e8a872040b3596b0607972b8669b7da4f3; all nine pre-merge CI workflows passed). Extend existing selected-photo preapproval rearm protection through Ready for Review, preserving existing authorized approval transitions. Use existing protected deployment and verification; retain all production settings, governor and publication gates. No render launch, approval, provider mutation, hold release or capacity activation. Verify exact active source and canonical #11709 lifecycle separately.
+
+2026-12-10 CT — Worker 0.10.1224-fb-story-rts-cdn-arm-975a: past-due arm for FB Story Ready to Schedule + CDN sets Ready to Publish with auto_publish and Ready for Assets (10386); asset_hold_rebook covers FB Photo source_location_mismatch (10929).
+
+2026-12-10 CT — Worker 0.10.1225-tt-handoff-manual-975a: past-due emailed TikTok handoffs park Manual Publish Required + Draft Delivered; never premature Published (blocks Studio URL entry). Home excludes via email receipt.
+
+2026-12-10 CT — #4403 coordinated dual dispatch activation: owner-verified renderer cutover 48546576200; require exact protected Runner deploy and live claim protocol/dual-cap health before Worker activation. Existing binding values preserved, no cap3 or publication changes.
+
+2026-12-10 CT — #4403 adaptive three dispatch compatibility: preserve live cap two until protected separate renderer activation; require fresh Runner claim/authority and renderer capacity health at admission. Maximum three, no publication or binding changes.
+
+2026-12-10 CT — #4324 Worker 0.10.1229-story-remix-4324: exact completed selected-photo Story mix acceptance and QA source/asset verification. Require same-commit Runner receipt; activate new SQL only after verified Runner and Worker. Preserve #4403 runtime and publication guards.
+
+2026-12-10 UTC — #4384 exact seven Chicago selected-photo owner-reviewed overlay false positive release. PR #4444 merged a8cf3d8b793b2df16f29a54005725a323e9be5e7 after 26/26 CI checks success. Deploy immutable original-selection/actor/revision/Google Drive identity override only for explicitly owner-released pre-screened sources, retain 19 previously prepared masters, preserve source provenance and explicit branding-unverified warning. No new production requests or approvals, no fabricated watermark or provider publishing. Verify active Worker code and Supabase source before requeueing the seven existing blocked intents; continue governed Production and Factory only with actual receipts. No other hold bypass.
+
+2026-12-11 UTC — Worker 0.10.1230-pastdue-proactive-starve-975a: move Past Due proactive arm early, raise scan/limit, isolate PATCH failures, harden FB Story RTP CDN / TT Waiting Schedule / IG Reel poll / YT0 package / IG Carousel AP0C rearm shapes. Clear live Home Past Due wave; never stamp TikTok emailed handoffs Published.
+
+2026-12-11 UTC — #3094 protected Worker release of merged #4447 (f8a7af026071bb90f415827e0f87bff6e1d2de68; 20/20 PR checks passed): durable per-idea governor denial receipts, bounded fair retry, exact existing lease and selected-photo identity preserved. Use existing protected Worker rollout and rollback, no Runner restart, no capacity or publishing activation, no production record mutations. Verify active source, Supabase authority and live diagnostic fields; original #2535/#2542 already reached Ready for Review.
+
+2026-12-11 UTC — Worker 0.10.1231-failed-stale-job-requeue-975a: widen R4_FAILED_REQUEUE to Failed tips that still hold a stale Remotion_Job_ID (drive-media Download failed 500 / Supabase mutation not confirmed). Prefer R5 finalize when Remotion completed; else clear stale job + Ready for Render + pulse R4 when package recoverable. Never invent Graph publish. Clear Home Failed tips 11575 / 11507.
+
+2026-12-11 UTC — Worker 0.10.1232-pastdue-tt-drive-waiting-975a: past-due proactive arm advances TikTok Waiting for Schedule with Drive-only finals (or CDN/R2 key) to Ready for Assets before generic RTS; never premature Published. Clear Home tips Miami 7564 YT0, NYC 8317 IG poll, NYC 10841 TT Drive.
+
+2026-12-11 CT — Redeploy Worker 0.10.1232-pastdue-tt-drive-waiting-975a after verify-bridge idea_mode_capability 500 flake/rollback on run 48829990569.
+
+2026-12-11 CT — #2593 deploy merged #4455 creative QA publication safeguards (eb67a04517f8b1d6dc6d556ae519232f2d9c9c15, 11/11 pre-merge CI success). Existing protected Worker release and rollback; no Runner restart, no new media jobs, no release of QA holds, no publication or scheduling changes. Verify active Worker source and Supabase authority; exact media and authenticated UI acceptance remain separate.

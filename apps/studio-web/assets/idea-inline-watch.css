@@ -110,3 +110,66 @@
  #ideasList .idea-table tr[data-idea-row]{grid-template-columns:minmax(0,1fr)}
  #ideasList .idea-table tr[data-idea-row] > td:last-child{border-top:1px solid var(--line);padding-top:10px;margin-top:4px}
 }
+
+/* Owner-approved Ideas mockup: workflow and accepted media are separate visible rows. */
+.idea-workflow-summary{display:flex;flex-direction:column;align-items:flex-start;gap:5px;margin:7px 0 9px;min-width:0;max-width:100%;line-height:1.35;overflow-wrap:anywhere;white-space:normal}
+.idea-workflow-name{font-size:.88rem;font-weight:600;color:#233d59}
+.idea-workflow-available{font-size:.72rem;color:#52647a;font-weight:400}
+.idea-workflow-media{display:flex;align-items:center;gap:7px;font-size:.95rem;font-weight:700;color:#183457;min-width:0;max-width:100%;white-space:normal}
+.idea-media-icons{display:inline-flex;align-items:center;gap:3px;flex:none;color:#087b4b}
+.idea-media-icon{display:block;width:20px;height:20px;flex:none}
+.idea-workflow-media[data-media-capability=unknown] .idea-media-icons{color:#637183}
+.idea-workflow-progress{font-size:.79rem;color:#4b5b6d}
+.idea-workflow-warning{font-size:.79rem;color:#854d0e;font-weight:600}
+@media(max-width:540px){.idea-workflow-summary{gap:6px;margin:8px 0 10px}.idea-workflow-media{font-size:1rem}}
+
+/* Owner-approved compact Ideas cards. */
+.idea-card-meta{display:none}
+.idea-workflow-summary{gap:7px;margin:7px 0 9px;width:100%}
+.idea-workflow-media{flex-wrap:wrap;gap:7px;font-size:.82rem}
+.idea-media-icons{display:flex;flex-wrap:wrap;gap:6px;max-width:100%}
+.idea-media-chip{display:inline-flex;align-items:center;gap:5px;border:1px solid #d9e2eb;border-radius:7px;background:#f6f8fb;color:#243c56;padding:4px 8px;font-size:.82rem;font-weight:600}
+.idea-media-chip[data-supported=true] .idea-media-icon{color:#087b4b}
+.idea-media-chip[data-supported=false],.idea-media-unknown{color:#697687;background:#f3f5f7}
+.idea-chip-cross{font-size:1rem;line-height:1}
+.idea-media-caption{font-size:.76rem;font-weight:500;color:#52647a}
+.idea-media-collection{width:100%;min-width:0;border-top:1px solid #e2e8f0;padding-top:8px;display:flex;flex-wrap:wrap;align-items:center;gap:5px 8px}
+.idea-collection-header{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;font-size:.84rem;color:#183457}
+.idea-collection-ratio{font-variant-numeric:tabular-nums}
+.idea-media-meter{display:block;width:100%;height:7px;appearance:none;border:0;border-radius:999px;overflow:hidden;background:#e6ebf1;color:#16834d;accent-color:#16834d}
+.idea-media-meter::-webkit-progress-bar{background:#e6ebf1;border-radius:999px}
+.idea-media-meter::-webkit-progress-value{background:#16834d;border-radius:999px}
+.idea-media-meter::-moz-progress-bar{background:#16834d;border-radius:999px}
+.idea-media-collection > .idea-workflow-progress{flex:1 1 110px}
+#ideasList .idea-media-collection .idea-inline-watch{flex:1 1 auto;align-items:flex-end;width:auto;max-width:100%;gap:3px;margin-left:auto}
+#ideasList .idea-media-collection .idea-watch-switch{min-height:44px;width:auto;padding:5px 8px;border:0;background:transparent;color:#52647a;font-size:.76rem;font-weight:600;box-shadow:none;white-space:normal;text-align:right}
+#ideasList .idea-media-collection .idea-watch-switch[aria-checked=true]{color:#08734b}
+#ideasList .idea-media-collection .idea-inline-watch .subtle{font-size:.72rem;line-height:1.25;text-align:right}
+#ideasList .idea-row-action-stack.idea-action-grid{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px;min-width:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none}
+#ideasList .idea-action-grid > .manage-button{width:auto;flex:1 1 70px;min-height:44px;font-size:.84rem;padding:7px 9px;line-height:1.2;white-space:normal}
+#ideasList .idea-action-grid .idea-action-manage{background:#092c58;color:#fff;border-color:#092c58}
+#ideasList .idea-action-grid [data-idea-find-images]{background:#fff;color:#183457;border-color:#c3cfdd}
+#ideasList .idea-more-actions{flex:0 0 44px;min-width:0;margin:0;position:relative}
+#ideasList .idea-more-actions[open]{flex:1 1 100%}
+#ideasList .idea-more-actions > summary{list-style:none;display:flex;justify-content:center;align-items:center;width:44px;height:44px;min-height:44px;border:1px solid #c3cfdd;border-radius:8px;cursor:pointer;color:#183457;background:#fff;font-size:1.5rem;line-height:1}
+#ideasList .idea-more-actions > summary::-webkit-details-marker{display:none}
+#ideasList .idea-more-actions > summary:focus-visible{outline:2px solid #125fa9;outline-offset:2px}
+#ideasList .idea-more-panel{display:grid;gap:5px;border:1px solid #dbe3ed;border-radius:8px;background:#fff;margin-top:6px;padding:5px}
+#ideasList .idea-more-panel .manage-button{width:100%;min-height:44px;font-size:.84rem;white-space:normal;text-align:left;padding:7px 10px}
+#ideasList .idea-more-panel [data-idea-delete]{background:#fff;color:#a32222;border-color:#f2b9b9}
+@media(max-width:900px){
+ #ideasList .idea-table tr[data-idea-row]{grid-template-columns:minmax(0,1fr);gap:0;padding:11px 12px}
+ #ideasList .idea-table tr[data-idea-row] > td{padding:0;border:0;min-width:0}
+ #ideasList .idea-table tr[data-idea-row] > td:nth-child(n+2):nth-child(-n+3)::before{display:none}
+ #ideasList .idea-table tr[data-idea-row] > td:last-child{border-top:1px solid #e2e8f0;padding-top:9px;margin-top:8px}
+ #ideasList .idea-card-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px;font-size:.75rem;color:#52647a}
+ #ideasList .idea-card-status{margin-left:auto}
+ #ideasList .idea-card-status .badge{font-size:.72rem}
+ #ideasList .idea-desktop-id,#ideasList .idea-row-status .idea-lifecycle-status{display:none}
+ #ideasList .idea-row-status:empty{display:none}
+ #ideasList .idea-row-status .idea-inline-mode{margin-top:6px;max-width:260px}
+ #ideasList .title-cell{font-size:1rem;line-height:1.25;margin-bottom:5px}
+ #ideasList .idea-description-details > summary{min-height:0;padding:3px 0}
+ #ideasList .idea-description-more,#ideasList .idea-description-less{min-height:28px;display:inline-flex;align-items:center}
+ #ideasList .idea-description-details:not([open]) .idea-description-less,#ideasList .idea-description-details[open] .idea-description-more{display:none}
+}

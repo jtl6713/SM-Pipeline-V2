@@ -241,7 +241,10 @@ test("2853 scheduled scans include older escalated production without widening t
       return path.startsWith("production_requests?")?[pr]:[row];
     },logger:value=>logs.push(value)});
     assert.equal(urls.length,2);
-    assert.match(urls[0],/production_job->>step=in\.\(blocked,failed,error,escalated\)/);
+    assert.match(urls[0],/or=\(production_job->>step\.in\.\(blocked,failed,error,escalated\),and\(production_job->>step\.eq\.stamp,/);
+    assert.match(urls[0],/production_job->>updated_at\.lt\./);
+    assert.match(urls[0],/production_notes\.like\./);
+    assert.match(urls[0],/&limit=4$/);
     assert.ok(urls[0].includes("order=updated_at."+order+",id.asc"));
     assert.equal(receipt.repair_required,1);
     assert.equal(receipt.finding_count,2);
@@ -263,4 +266,59 @@ test("recovered Becky jobs have dedicated bounded QA ticks ordered by durable re
     assert.equal(receipt.approval_actions,0);
     assert.equal(receipt.publish_actions,0);
   }
+});
+
+
+test("completed automatic library handoff recoveries get exact bounded independent QA coverage",async()=>{
+  for(const [minute,order] of [[12,"asc"],[42,"desc"]]){
+    const calls=[],logs=[];
+    const req={airtable_record_id:"recAAAAAAAAAAAAAA",request_status:"Promoted",promoted_content_item_id:"11111111-1111-4111-8111-111111111111",production_notes:"origin=autonomous cited_trend=library",production_job:{step:"done"},output_plan:{items:[{platform:"Instagram",output_type:"Reel"}]}};
+    const receipt=await runQualityFactoryHandoffCron({minute,read:async path=>{calls.push(path);return path.startsWith("production_requests?")?[req]:[];},logger:value=>logs.push(value)});
+    assert.equal(calls.length,2);
+    assert.match(calls[0],/request_status=eq.Promoted/);
+    assert.match(calls[0],/production_job->>step=eq.done/);
+    assert.match(calls[0],/publish_status->>Studio_Approval_Recovery_Last_Attempt_At=not.is.null/);
+    assert.match(calls[0],/publish_status->>Studio_Approval_Recovery_Error=is.null/);
+    assert.match(calls[0],/production_notes=like.origin%3Dautonomous%20cited_trend%3Dlibrary\*/);
+    assert.ok(calls[0].includes("order=publish_status->>Studio_Approval_Recovery_Last_Attempt_At."+order+",id.asc&limit=4"));
+    assert.equal(receipt.scope,"completed_automatic_library_fanout_recoveries");
+    assert.equal(receipt.fanout_recovery_checks.length,1);
+    assert.equal(receipt.fanout_recovery_checks[0].request_id,req.airtable_record_id);
+    assert.equal(receipt.fanout_recovery_checks[0].publishing_authorized,false);
+    assert.equal(receipt.repair_required,1);
+    assert.equal(receipt.publish_actions,0);
+    assert.equal(receipt.approval_actions,0);
+    assert.deepEqual(logs,[receipt]);
+  }
+});
+
+
+test("guarded scheduler preserves all QA scope rotations and independently reads bounded R2 previews",async()=>{
+  const {guardedQualityFactoryHandoffMinute,readQualityFactoryPreview}=await import("./quality-factory-handoff-cron.mjs");
+  for(let minute=4;minute<60;minute+=5)assert.equal(guardedQualityFactoryHandoffMinute(minute),minute-2);
+  for(const minute of [null,0,2,60,-1,4.5])assert.throws(()=>guardedQualityFactoryHandoffMinute(minute));
+  for(const [minute,order] of [[14,"asc"],[44,"desc"]]){
+    const paths=[];
+    const receipt=await runQualityFactoryHandoffCron({minute:guardedQualityFactoryHandoffMinute(minute),read:async path=>{paths.push(path);return []}});
+    assert.equal(paths.length,1);
+    assert.ok(paths[0].includes("order=publish_status->>Studio_Approval_Recovery_Last_Attempt_At."+order+",id.asc&limit=4"));
+    assert.equal(receipt.scope,"completed_automatic_library_fanout_recoveries");
+  }
+  const key="studio/previews/recAAAAAAAAAAAAAA/jobs/job-123.mp4";
+  let gets=0;
+  const buffer=new Uint8Array([1,2,3]).buffer;
+  const media={head:async k=>{assert.equal(k,key);return {size:3,etag:"exact-etag"}},get:async(k,opts)=>{gets++;assert.equal(k,key);assert.deepEqual(opts,{onlyIf:{etagMatches:"exact-etag"}});return {size:3,body:true,arrayBuffer:async()=>buffer}}};
+  assert.equal(await readQualityFactoryPreview(media,key,3),buffer);
+  assert.equal(await readQualityFactoryPreview(media,"https://example.invalid/a.mp4",3),null);
+  assert.equal(await readQualityFactoryPreview(media,key,33*1024*1024),null);
+  assert.equal(await readQualityFactoryPreview(media,key,4),null);
+  assert.equal(gets,1);
+  const worker=await readFile(new URL("./worker.js",import.meta.url),"utf8");
+  const start=worker.indexOf("// No exact-canary repair callback in this recovery phase.");
+  const end=worker.indexOf("if (!fastQuality)",start);
+  assert.ok(start>=0 && end>start);
+  const guarded=worker.slice(start,end);
+  assert.match(guarded,/minute: guardedQualityFactoryHandoffMinute\(collectorMinute\)/);
+  assert.match(guarded,/readPreview: \(key,size\) => readQualityFactoryPreview\(env.STUDIO_MEDIA,key,size\)/);
+  assert.doesNotMatch(guarded,/repair:|canaryRecordId:/);
 });
