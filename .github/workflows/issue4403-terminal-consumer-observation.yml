@@ -42,11 +42,17 @@ jobs:
             code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$base/api/catalog" || true)
             if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
           done
-          test -n "$selected"
-          curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/status" | jq -e '.ok==true and has("activeJobId") and .activeJobId==null' >/dev/null
+          test -n "$selected" || { echo 'HANDOFF4403_REMOTE_ERROR=ops_auth'; exit 1; }
+          idle=false
+          for attempt in $(seq 1 30); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/status" >/tmp/ops-status.json
+            if jq -e '.ok==true and has("activeJobId") and .activeJobId==null' /tmp/ops-status.json >/dev/null; then idle=true; break; fi
+            sleep 3
+          done
+          test "$idle" = true || { echo 'HANDOFF4403_REMOTE_ERROR=ops_busy'; exit 1; }
           jq -Rs '{command:.,confirm:true}' .github/scripts/issue4403-terminal-consumer-observation.ps1 >/tmp/request.json
           code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$base/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
-          test "$code" = 202
+          test "$code" = 202 || { echo "HANDOFF4403_REMOTE_ERROR=ops_submit_http_$code"; exit 1; }
           job=$(jq -er '.job.id' /tmp/start.json)
           for attempt in $(seq 1 60); do
             curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/job.json
