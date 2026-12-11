@@ -7,7 +7,7 @@ const JOB=/^job-[0-9]{14}-[a-f0-9]{8}(?:-[a-f0-9]{32})?$/;
 const SHA=/^[a-f0-9]{64}$/;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const BASELINES=Object.freeze({recXlCf1u9NOY5TRK:"job-20261122034621-5ec6d85a",rec41qXdPgUTOF3p9:"job-20261122042645-03be763f",rec85K1JEs728lA8s:"job-20261122042808-14781746"});
-const MAX=50_000_000;
+const MAX=32*1024*1024;
 const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
 const one=(rows)=>{if(!Array.isArray(rows)||rows.length!==1)fail(409,"Exact corrective media authority unavailable");return rows[0];};
 const parse=v=>{try{return typeof v==="string"?JSON.parse(v):v;}catch{return null;}};
