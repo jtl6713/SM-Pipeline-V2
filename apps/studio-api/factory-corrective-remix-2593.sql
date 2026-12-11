@@ -209,12 +209,12 @@ BEGIN
      'Studio_Preview_R2_Key','Studio_Preview_Updated_At','Studio_Media_Contract_Receipt_JSON','Remotion_Error_Message','Final_File_Error_Message',
      'SM_Factory_Supabase_Approval_Receipt','SM_Scheduling_Approval_Preflight_v1','Voiceover_URL','Music_URL'])
    ||jsonb_build_object('Studio_Scoped_Mix_4324',marker,'SM_Creative_QA_Hold',jsonb_build_object('status','failed','render_job_id',o.remotion_job_id,'correction_revision',p_revision),
-    'Review_Decision_At',stamp,'Output_Filename',filename,'Render_Total_Frames',frames,'Studio_Output_Directives_JSON',directives::text,
+    'Review_Decision_At',stamp,'Review_Notes',concat_ws(E'\n',nullif(bag->>'Review_Notes',''),'Studio review mix applied by '||p_actor||' at '||(to_jsonb(stamp)#>>'{}')||': '||(p_plan->>'reason')),'Output_Filename',filename,'Render_Total_Frames',frames,'Studio_Output_Directives_JSON',directives::text,
     'Voiceover_URL',payload->'voiceover'->>'url','Music_URL',payload->'music'->>'url','Voiceover_Volume',m->'voice','Voiceover_Render_Volume',m->'voice',
     'Music_Volume',m->'music','Music_Ducked_Volume',m->'ducked','Music_Ducking_Enabled',m->'ducking','Music_Duck_Fade_Frames',m->'fade'),
    updated_at=stamp WHERE id=o.id RETURNING * INTO o;
  IF o.do_not_publish IS DISTINCT FROM true OR o.auto_publish_enabled IS TRUE OR o.output_status IS DISTINCT FROM 'In Production'
- OR o.render_status IS DISTINCT FROM 'Ready for Render' OR o.final_file_url IS NOT NULL OR o.remotion_job_id IS NOT NULL
+ OR o.render_status IS DISTINCT FROM 'Ready for Render' OR o.review_status IS DISTINCT FROM 'Changes Requested' OR o.final_file_url IS NOT NULL OR o.remotion_job_id IS NOT NULL
  OR o.publish_hold_source IS DISTINCT FROM 'factory-scoped-mix-4324' OR o.error_messages->'Studio_Scoped_Mix_4324' IS DISTINCT FROM marker
  OR o.error_messages ? 'SM_Factory_Supabase_Approval_Receipt' OR o.studio_scheduled_at IS NOT NULL
  THEN RAISE EXCEPTION 'corrective admission readback failed'; END IF;
@@ -252,13 +252,13 @@ CREATE OR REPLACE FUNCTION public.guard_corrective_remix_output_2593() RETURNS t
 LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $guard$
 BEGIN
  IF OLD.error_messages->'Studio_Scoped_Mix_4324'->>'corrective' IS DISTINCT FROM 'true' THEN RETURN NEW; END IF;
+ IF current_setting('studio.corrective_complete',true)=OLD.error_messages->'Studio_Scoped_Mix_4324'->>'revision_id' THEN RETURN NEW; END IF;
  IF OLD.error_messages->'Studio_Scoped_Mix_4324'->>'state'='completed' THEN
    IF NEW.error_messages->'Studio_Scoped_Mix_4324' IS DISTINCT FROM OLD.error_messages->'Studio_Scoped_Mix_4324'
     OR NEW.error_messages->'SM_Corrective_QA_Receipt_2593' IS DISTINCT FROM OLD.error_messages->'SM_Corrective_QA_Receipt_2593'
    THEN RAISE EXCEPTION 'completed corrective QA history cannot be erased'; END IF;
    RETURN NEW;
  END IF;
- IF current_setting('studio.corrective_complete',true)=OLD.error_messages->'Studio_Scoped_Mix_4324'->>'revision_id' THEN RETURN NEW; END IF;
  IF NEW.selected_assets IS DISTINCT FROM OLD.selected_assets
  OR NEW.studio_effective_voiceover_mode IS DISTINCT FROM OLD.studio_effective_voiceover_mode
  OR NEW.studio_effective_background_music_mode IS DISTINCT FROM OLD.studio_effective_background_music_mode
@@ -401,5 +401,95 @@ BEGIN
 END $qa$;
 REVOKE ALL ON FUNCTION public.studio_2593_record_technical_qa(jsonb,uuid,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.studio_2593_record_technical_qa(jsonb,uuid,jsonb) TO service_role;
+
+-- Explicit independent creative inspection, not inferred from renderer success
+-- or the technical screen. Only the signed QA workflow can transport a
+-- reviewed observation; the Worker supplies the authenticated actor/run.
+CREATE OR REPLACE FUNCTION public.studio_2593_record_creative_qa(p_expected jsonb,p_revision uuid,p_evidence jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s' AS $qa$
+DECLARE o public.platform_outputs%ROWTYPE; r public.factory_scoped_mix_4324%ROWTYPE; t jsonb;
+BEGIN
+ SELECT * INTO o FROM public.platform_outputs WHERE id=(p_expected->>'id')::uuid FOR UPDATE;
+ IF NOT FOUND OR to_jsonb(o) IS DISTINCT FROM p_expected THEN RETURN jsonb_build_object('accepted',false); END IF;
+ SELECT * INTO r FROM public.factory_scoped_mix_4324 WHERE revision_id=p_revision AND output_id=o.id FOR UPDATE;
+ IF NOT FOUND OR NOT public.studio_2593_corrective_render_proof(to_jsonb(o),to_jsonb(r)) THEN RETURN jsonb_build_object('accepted',false); END IF;
+ t:=r.corrective_technical_qa;
+ IF t IS NULL OR jsonb_typeof(p_evidence) IS DISTINCT FROM 'object'
+ OR p_evidence->>'schema' IS DISTINCT FROM 'studio.corrective-creative-observation.1'
+ OR p_evidence->>'actor' IS DISTINCT FROM 'service:studio-quality-agent'
+ OR p_evidence->>'revision_id' IS DISTINCT FROM p_revision::text OR p_evidence->>'job_id' IS DISTINCT FROM r.job_id
+ OR p_evidence->>'sha256' IS DISTINCT FROM t->>'sha256'
+ OR p_evidence->>'technical_run_id' IS DISTINCT FROM t->>'github_run_id'
+ OR p_evidence->>'github_run_id' IS NOT DISTINCT FROM t->>'github_run_id'
+ OR coalesce(p_evidence->>'github_run_id','') !~ '^[0-9]{1,20}$'
+ OR coalesce(p_evidence->>'github_sha','') !~ '^[a-f0-9]{40}$'
+ OR p_evidence->>'assessment_method' IS DISTINCT FROM 'reviewed_actual_audio_visual_inspection'
+ OR p_evidence->'audio_verified' IS DISTINCT FROM 'true'::jsonb
+ OR p_evidence->'visual_verified' IS DISTINCT FROM 'true'::jsonb
+ OR p_evidence->'source_order_verified' IS DISTINCT FROM 'true'::jsonb
+ OR p_evidence->'watermark_verified' IS DISTINCT FROM 'true'::jsonb
+ OR p_evidence->'publishing_authorized' IS DISTINCT FROM 'false'::jsonb
+ OR coalesce(length(btrim(p_evidence->>'audio_notes')),0) NOT BETWEEN 20 AND 1500
+ OR coalesce(length(btrim(p_evidence->>'visual_notes')),0) NOT BETWEEN 20 AND 1500
+ OR p_evidence->>'evidence_reference' IS DISTINCT FROM ('https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/'||(t->>'github_run_id'))
+ THEN RETURN jsonb_build_object('accepted',false); END IF;
+ IF r.corrective_creative_qa IS NOT NULL THEN
+   IF r.corrective_creative_qa IS DISTINCT FROM p_evidence THEN RETURN jsonb_build_object('accepted',false); END IF;
+ ELSE
+   PERFORM set_config('studio.corrective_creative_qa',p_revision::text,true);
+   UPDATE public.factory_scoped_mix_4324 SET corrective_creative_qa=p_evidence WHERE revision_id=p_revision RETURNING * INTO r;
+   PERFORM set_config('studio.corrective_creative_qa','',true);
+ END IF;
+ RETURN jsonb_build_object('accepted',true,'revision_id',p_revision,'receipt',r.corrective_creative_qa);
+END $qa$;
+REVOKE ALL ON FUNCTION public.studio_2593_record_creative_qa(jsonb,uuid,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_2593_record_creative_qa(jsonb,uuid,jsonb) TO service_role;
+
+-- Separate completion transaction. The QA agent cannot call this via its
+-- external allowlist. Reuse the existing scoped renderer completion checks.
+-- A pass returns only this exact output to review, never to scheduling.
+CREATE OR REPLACE FUNCTION public.studio_2593_complete_corrective_qa(p_expected jsonb,p_revision uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s' AS $qa$
+DECLARE o public.platform_outputs%ROWTYPE; r public.factory_scoped_mix_4324%ROWTYPE;
+ t jsonb; v jsonb; q jsonb; result jsonb;
+BEGIN
+ SELECT * INTO o FROM public.platform_outputs WHERE id=(p_expected->>'id')::uuid FOR UPDATE;
+ IF NOT FOUND OR to_jsonb(o) IS DISTINCT FROM p_expected THEN RETURN jsonb_build_object('accepted',false); END IF;
+ SELECT * INTO r FROM public.factory_scoped_mix_4324 WHERE revision_id=p_revision AND output_id=o.id FOR UPDATE;
+ IF NOT FOUND OR NOT public.studio_2593_corrective_render_proof(to_jsonb(o),to_jsonb(r)) THEN RETURN jsonb_build_object('accepted',false); END IF;
+ t:=r.corrective_technical_qa; v:=r.corrective_creative_qa;
+ IF t IS NULL OR v IS NULL OR t->>'sha256' IS DISTINCT FROM v->>'sha256'
+ OR t->>'job_id' IS DISTINCT FROM r.job_id OR v->>'job_id' IS DISTINCT FROM r.job_id
+ OR t->>'revision_id' IS DISTINCT FROM p_revision::text OR v->>'revision_id' IS DISTINCT FROM p_revision::text
+ OR v->>'technical_run_id' IS DISTINCT FROM t->>'github_run_id'
+ THEN RETURN jsonb_build_object('accepted',false,'reason','independent creative observation required'); END IF;
+ q:=jsonb_build_object('revision_id',p_revision,'job_id',r.job_id,'sha256',t->>'sha256','technical',t,'creative',v,
+   'human_approval_required',true,'publishing_authorized',false);
+ PERFORM set_config('studio.corrective_complete',p_revision::text,true);
+ result:=public.studio_4324_reconcile_scoped_mix(p_revision,to_jsonb(o),'complete');
+ IF result->>'accepted' IS DISTINCT FROM 'true' THEN
+   PERFORM set_config('studio.corrective_complete','',true);
+   RETURN jsonb_build_object('accepted',false,'reason','scoped encoded proof rejected');
+ END IF;
+ -- Original completion preserved the active QA markers. Clear only the
+ -- owning incident markers in this same transaction; old values are archived.
+ UPDATE public.platform_outputs SET
+  error_messages=(error_messages-ARRAY['SM_Creative_QA_Hold','SM_Creative_QA_Hold_2593'])||jsonb_build_object('SM_Corrective_QA_Receipt_2593',q),
+  publish_hold_release_actor='quality-agent-2593',publish_hold_release_note='Exact corrective artifact independently inspected; fresh human approval required',
+  updated_at=clock_timestamp()
+ WHERE id=o.id RETURNING * INTO o;
+ PERFORM set_config('studio.corrective_complete','',true);
+ IF o.do_not_publish IS DISTINCT FROM false OR o.auto_publish_enabled IS DISTINCT FROM false
+ OR o.publish_status IS DISTINCT FROM 'Not Ready' OR o.output_status IS DISTINCT FROM 'Ready for Review'
+ OR o.review_status IS DISTINCT FROM 'Review Sent' OR o.scheduled_post_date IS NOT NULL OR o.studio_scheduled_at IS NOT NULL
+ OR o.youtube_scheduled_publish_at IS NOT NULL OR o.production_approved_at IS NOT NULL
+ OR o.error_messages ? 'SM_Creative_QA_Hold' OR o.error_messages ? 'SM_Creative_QA_Hold_2593'
+ OR o.error_messages ? 'SM_Factory_Supabase_Approval_Receipt'
+ OR o.error_messages->'SM_Corrective_QA_Receipt_2593' IS DISTINCT FROM q
+ THEN RAISE EXCEPTION 'corrective return to fresh review not verified'; END IF;
+ RETURN jsonb_build_object('accepted',true,'revision_id',p_revision,'human_review_required',true,'publishing_authorized',false);
+END $qa$;
+REVOKE ALL ON FUNCTION public.studio_2593_complete_corrective_qa(jsonb,uuid) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_2593_complete_corrective_qa(jsonb,uuid) TO service_role;
 
 COMMIT;
