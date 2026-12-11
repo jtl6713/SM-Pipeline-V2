@@ -7,7 +7,7 @@ $repo=Join-Path $base 'Source Control\SM-Pipeline-V2'
 $rt=Join-Path $base 'Services\Remotion_Renderer'
 $rr=Join-Path $base 'Services\pipeline-runner\service'
 $source='43abd5b7240f56ecda4e7118ace04458aa9a2c36'
-$runnerSource='a3ef265fad737b674a71efd0e20fd7661be80d63'
+$runnerSource='541af3f9fff23cb183e5798c32e48a7ff0708440'
 $owner=[guid]::NewGuid().ToString('N')
 $scratch=$null
 $runnerLease=$false
@@ -65,7 +65,7 @@ try {
  foreach($p in @('fixture.cjs','fixture.stdout','fixture.stderr','tmp')){Need (!(Test-Path -LiteralPath (Join-Path $scratch $p)))}
  $phase='source_inventory'
  $entries=@(& git.exe -C $repo ls-tree -r --full-tree $source -- services/remotion-renderer)
- Need ($LASTEXITCODE -eq 0 -and $entries.Count -ge 50)
+ Need ($LASTEXITCODE -eq 0 -and $entries.Count -eq 55)
  $prefix='services/remotion-renderer/'
  foreach($entry in $entries){
   Need ($entry -cmatch '^100(644|755) blob ([0-9a-f]{40})\tservices/remotion-renderer/(.+)$')
@@ -76,11 +76,23 @@ try {
    $f=Join-Path $f $part
    Need (((Get-Item -LiteralPath $f -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)
   }
+  # Git archive on this Windows host converts the 55 tracked text blobs to CRLF.
+  # Accept exact bytes or exact strict UTF-8 CRLF->LF Git blob only; no broad filters.
   $bytes=[IO.File]::ReadAllBytes($f)
-  $header=[Text.Encoding]::ASCII.GetBytes("blob $($bytes.Length)"+[char]0)
-  $sha=[Security.Cryptography.SHA1]::Create()
-  try{$actual=([BitConverter]::ToString($sha.ComputeHash([byte[]]($header+$bytes)))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
-  Need ($actual -ceq $expected)
+  function InventoryBlob([byte[]]$data){
+   $header=[Text.Encoding]::ASCII.GetBytes("blob $($data.Length)"+[char]0)
+   $sha=[Security.Cryptography.SHA1]::Create()
+   try{return ([BitConverter]::ToString($sha.ComputeHash([byte[]]($header+$data)))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+  }
+  $actual=InventoryBlob $bytes
+  if($actual -cne $expected){
+   Need ($rel -match '(?i)(^|/)(\.gitignore|\.prettierrc|Dockerfile)$|\.(md|js|mjs|json|ts|tsx|css)$')
+   $utf8=[Text.UTF8Encoding]::new($false,$true)
+   $value=$utf8.GetString($bytes)
+   Need (!$value.Contains([char]0))
+   $lf=$value.Replace(([string][char]13+[char]10),[string][char]10)
+   if((InventoryBlob ($utf8.GetBytes($lf))) -cne $expected){throw ('inventory_mismatch:'+ $rel)}
+  }
  }
  $phase='staged_dependencies'
  Need (@(Get-ChildItem -LiteralPath $dep -Directory -Force).Count -eq 272)
@@ -136,6 +148,18 @@ try {
  $success=$true
 } catch {
  Write-Host ('WINDOWS4403_FIXTURE_FAILED='+$phase)
+ if($_.Exception.Message -match '^inventory_mismatch:[A-Za-z0-9_./-]+
+} finally {
+ # Only release leases acquired by this invocation, never another owner's.
+ $renderRelease=$false;$runnerRelease=$false
+ if($rendererAttempt){try{$g=ChangeGate 'http://127.0.0.1:3333/admin/admission-fence' $ah @{action='end';owner=$owner};$renderRelease=($g.ok -eq $true)}catch{}}
+ if($runnerAttempt){try{$g=ChangeGate 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' $rh @{action='end';token=$owner};$runnerRelease=($g.ok -eq $true)}catch{}}
+ $released=$false;$h=$null
+ try{$h=GetRender;$w=GetWork;$released=($h.ok -eq $true -and $w.ok -eq $true -and !$h.admissionFence.admissionClosed -and !$w.smv1_maintenance_active)}catch{}
+ Write-Output ('WINDOWS4403_POSTFLIGHT='+(@{fixture_success=$success;renderer_lease_acquired=$rendererLease;runner_lease_acquired=$runnerLease;renderer_release=$renderRelease;runner_release=$runnerRelease;normal_admission=$released;cap=$h.remotionMaxConcurrent;production_writes=0;production_render_submissions=0;production_restarts=0;scratch_retained=([bool]$scratch)}|ConvertTo-Json -Compress))
+ if(!$success -or !$released -or !$renderRelease -or !$runnerRelease){exit 1}
+}
+){Write-Host ('WINDOWS4403_INVENTORY_MISMATCH='+$_.Exception.Message)}
 } finally {
  # Only release leases acquired by this invocation, never another owner's.
  $renderRelease=$false;$runnerRelease=$false
