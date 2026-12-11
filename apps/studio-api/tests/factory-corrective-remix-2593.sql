@@ -16,7 +16,7 @@ INSERT INTO public.media_assets VALUES
 DO $test$
 DECLARE old jsonb; other_rows jsonb; parents jsonb; plan jsonb; payload jsonb; clips jsonb; selection jsonb; mix jsonb;
  row_now jsonb; res jsonb; receipt jsonb; j text:='job-20261211123456-aaaaaaaa-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
- rev uuid:='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'; rev2 uuid:='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+ rev uuid:='25930000-0000-4000-8000-000000000001'; rev2 uuid:='25930000-0000-4000-8000-000000000002';
  target uuid:='30000000-0000-0000-0000-000000000099';
 BEGIN
  IF has_function_privilege('anon','public.studio_2593_accept_corrective_remix(jsonb,uuid,text,jsonb)','EXECUTE')
