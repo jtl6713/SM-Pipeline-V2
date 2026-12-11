@@ -6,6 +6,8 @@
 [CmdletBinding()]
 param(
   [string]$Commit,
+  [string]$ExpectedInventoryDigest,
+  [string]$ObservationChallenge,
   [string]$PipelineRoot='D:\Content Creation\ChicagoShining Pipeline',
   [switch]$SelfTest
 )
@@ -74,7 +76,7 @@ if($SelfTest){
 }
 try{
   $phase='authority'
-  Require ($Commit -cmatch '^[a-f0-9]{40}$')
+  Require ($Commit -cmatch '^[a-f0-9]{40}$' -and $ExpectedInventoryDigest -cmatch '^[a-f0-9]{64}$' -and $ObservationChallenge -cmatch '^[0-9]{8,20}:[0-9]{8,20}$')
   $id=[Security.Principal.WindowsIdentity]::GetCurrent()
   $principal=[Security.Principal.WindowsPrincipal]::new($id)
   Require ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
@@ -125,6 +127,15 @@ try{
     Require (BlobMatches ([IO.File]::ReadAllBytes($path)) $expected[$rel] $rel)
     $verified++
   }
+  $phase='inventory_digest'
+  $paths=[string[]]@($expected.Keys|Where-Object {$_ -ne $generated}|ForEach-Object {$_.Replace('\','/')})
+  [Array]::Sort($paths,[StringComparer]::Ordinal)
+  $lines=@(foreach($rel in $paths){$rel+[char]9+$expected[$rel.Replace('/','\')]})
+  $sha256=[Security.Cryptography.SHA256]::Create()
+  try{
+    $inventoryDigest=([BitConverter]::ToString($sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes(($lines -join [char]10)+[char]10)))).Replace('-','').ToLowerInvariant()
+  }finally{$sha256.Dispose()}
+  Require ($inventoryDigest -ceq $ExpectedInventoryDigest)
   $phase='generated_qualification'
   $q=Get-Content -LiteralPath (SafeFile $runtime $generated) -Raw|ConvertFrom-Json
   Require ($q.schema_version -eq 1 -and $q.source_commit -ceq $Commit)
@@ -168,6 +179,6 @@ try{
   Require ($ids2.Count -eq 1 -and $ids2[0] -eq $ids[0] -and $p2.CreationDate -eq $p.CreationDate -and $p2.ParentProcessId -eq $parent.ProcessId -and $parent2.CreationDate -eq $parent.CreationDate -and $parent2.ExecutablePath -ieq $venv)
   $manifest2=Get-Content -LiteralPath $manifestPath -Raw|ConvertFrom-Json
   Require ($manifest2.deployed_commit -ceq $Commit -and $manifest2.deployed_at_utc -ceq $manifest.deployed_at_utc)
-  $out=@{schema='studio.3396.owner-local-evidence.1';commit=$Commit;version=$version;manifest_utc=$manifest.deployed_at_utc;observed_utc=[DateTime]::UtcNow.ToString('o');managed_blobs_verified=$verified;generated_qualification_verified=$true;listener_pid=[int]$p.ProcessId;launcher_pid=[int]$parent.ProcessId;session=[int]$p.SessionId;listener_created_utc=$p.CreationDate.ToUniversalTime().ToString('o');launcher_created_utc=$parent.CreationDate.ToUniversalTime().ToString('o');owner_identity_verified=$true;local_public_health_verified=$true;read_only=$true;status_authorized=$false}
+  $out=@{schema='studio.3396.owner-local-evidence.1';commit=$Commit;version=$version;manifest_utc=$manifest.deployed_at_utc;observed_utc=[DateTime]::UtcNow.ToString('o');managed_blobs_verified=$verified;inventory_digest=$inventoryDigest;observation_challenge=$ObservationChallenge;generated_qualification_verified=$true;listener_pid=[int]$p.ProcessId;launcher_pid=[int]$parent.ProcessId;session=[int]$p.SessionId;listener_created_utc=$p.CreationDate.ToUniversalTime().ToString('o');launcher_created_utc=$parent.CreationDate.ToUniversalTime().ToString('o');owner_identity_verified=$true;local_public_health_verified=$true;read_only=$true;status_authorized=$false}
   Write-Output ('RUNNER3396_LOCAL_EVIDENCE='+($out|ConvertTo-Json -Compress))
 }catch{throw ('RUNNER3396_LOCAL_EVIDENCE_FAILED phase='+$phase)}
