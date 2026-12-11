@@ -3958,8 +3958,12 @@ export function deskHealOutputFilter(kind, options = {}) {
       + `&studio_output_type=in.(${types})&${finished}`;
   }
   if (kind === "render_failed") {
+    // Include Failed rows that still hold a stale Remotion_Job_ID. Blank-job
+    // Failed tips are the classic R4_FAILED_REQUEUE shape; Home also parks
+    // Download-failed-500 / mutation-not-confirmed tips with a dead job id and
+    // blank Final_File_URL — those must enter the same heal loop.
     return "test_run_id=is.null&render_status=eq.Failed"
-      + "&or=(remotion_job_id.is.null,remotion_job_id.eq.)&or=(final_file_url.is.null,final_file_url.eq.)";
+      + "&or=(final_file_url.is.null,final_file_url.eq.)";
   }
   if (kind === "render_active") {
     return "test_run_id=is.null&render_status=eq.Rendering"
@@ -4135,6 +4139,9 @@ function deskHealSelect(kind) {
     return `${OUTPUT_SELECT},render_clip_list,remotion_props`;
   }
   if (kind === "render_queue") return `${OUTPUT_SELECT},render_heal_fields`;
+  if (kind === "render_failed") {
+    return `${OUTPUT_SELECT},render_clip_list,output_filename,render_total_frames,final_file_storage_status`;
+  }
   if (kind === "render_stale_final") return `${OUTPUT_SELECT},final_file_storage_status`;
   // AP0C "no C9 final slides" materialization (NYC 10904/10906) needs the typed
   // selected_assets jsonb — bag Selected_Clip_N_URL often stops at 3 of 4 slides.

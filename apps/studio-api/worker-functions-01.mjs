@@ -25,7 +25,13 @@ import { automaticEzIdeaFields, automaticEzIdeaKind, automaticEzMediaContext, au
 import { parseNewIdeaModeChoice, manualIdeaCreateEnabled } from "./production-editor-boundary.mjs";
 import { AIRTABLE_LONG_TEXT_MAX, parseStoryFirstNotes, normalizeStoryFirst, upsertStoryFirstNotes, storyFirstShotChecklist, validateStoryFirstSelectedMedia, storyFirstAssignedAssetIds, storyFirstMediaComplete } from "./idea-first-storyboard.mjs";
 import { formalFactoryApprovalReady, evaluateReviewPackage } from "./review-package-readiness.mjs";
-import { scanOutstandingFailedOutputs, failedOutputRetryGate } from "./failed-output-monitor.mjs";
+import {
+  scanOutstandingFailedOutputs,
+  failedOutputRetryGate,
+  failedRenderShouldFinalizeViaR5,
+  failedRenderPackageReady,
+  failedRenderRequeueFields,
+} from "./failed-output-monitor.mjs";
 import { staleInstagramPublishingDisplay } from "./ig-publishing-display.mjs";
 import { heldRetryPendingDisposition } from "./held-retry-pending-disposition.mjs";
 import { metaAutoPublishDisabledState } from "./meta-auto-publish-status.mjs";
@@ -13897,11 +13903,14 @@ export async function healStuckStudioRenders(env, { skipR4Admission = false } = 
       pulses.push({ key: "R5_LONG_RENDER", id: row.id, error: error instanceof Error ? error.message : String(error) });
     }
   }
+  // Failed + blank Final: classic blank-job requeue AND stale Remotion_Job_ID
+  // tips (Download failed 500 / Supabase mutation not confirmed) that Home
+  // shows stuck because the blank-job filter never saw them.
   const failedRenders = await studioScanDeskHealOutputs(
     env,
     "render_failed",
     outputTable,
-    { filterFormula: 'AND({Test_Run_ID}=BLANK(),{Render_Status}="Failed",{Remotion_Job_ID}="",{Final_File_URL}="")' },
+    { filterFormula: 'AND({Test_Run_ID}=BLANK(),{Render_Status}="Failed",{Final_File_URL}="")' },
   );
   let failedRenderRetries = 0;
   for (const row of failedRenders) {
@@ -13923,11 +13932,10 @@ export async function healStuckStudioRenders(env, { skipR4Admission = false } = 
       last_modified: f(row, "Last_Modified") || f(row, "Updated_At") || f(row, "Last_Render_Attempt_At"),
     })) continue;
     try {
-      // Failed rows can receive a late R5 job/final after enumeration. Never
-      // erase either receipt or auto-launch an ambiguous remote job.
+      // Failed rows can receive a late R5 final after enumeration. Never erase
+      // a landed Final_File_URL or auto-launch an ambiguous remote job.
       const current = await airtableFetch(env, outputTable, row.id);
       if (String(f(current, "Render_Status") || "").trim() !== "Failed" ||
-          String(f(current, "Remotion_Job_ID") || "").trim() ||
           String(f(current, "Final_File_URL") || "").trim() ||
           String(f(current, "Test_Run_ID") || "").trim() ||
           String(f(current, "Published_At") || "").trim() ||
@@ -13938,20 +13946,51 @@ export async function healStuckStudioRenders(env, { skipR4Admission = false } = 
         pulses.push({ key: "R4_FAILED_REQUEUE", id: row.id, skipped: "ambiguous_or_changed_render" });
         continue;
       }
+      // Remotion completed (or Uploading) but Final never confirmed — pulse R5
+      // first. Do not invent Graph publish for Stories or Reels.
+      if (failedRenderShouldFinalizeViaR5(current)) {
+        try {
+          const finalizePayload = await item4PulseR5Python(env, { outputRecordId: row.id, maxRuns: 1 });
+          const refreshed = await airtableFetch(env, outputTable, row.id).catch(() => null);
+          if (String(f(refreshed, "Final_File_URL") || "").trim() || finalizePayload?.processed === true) {
+            failedRenderRetries += 1;
+            pulses.push({ key: "R5_FAILED_FINALIZE", id: row.id, payload: finalizePayload });
+            continue;
+          }
+          pulses.push({
+            key: "R5_FAILED_FINALIZE",
+            id: row.id,
+            payload: finalizePayload,
+            skipped: "finalize_incomplete",
+          });
+        } catch (finalizeError) {
+          pulses.push({
+            key: "R5_FAILED_FINALIZE",
+            id: row.id,
+            error: finalizeError instanceof Error ? finalizeError.message : String(finalizeError),
+          });
+        }
+      }
+      if (!failedRenderPackageReady(current)) {
+        pulses.push({ key: "R4_FAILED_REQUEUE", id: row.id, skipped: "missing_render_package" });
+        continue;
+      }
+      const clearedStaleJob = Boolean(String(f(current, "Remotion_Job_ID") || "").trim());
       await airtableFetch(env, outputTable, row.id, {
         method: "PATCH",
         body: JSON.stringify({
-          fields: {
-            Render_Status: "Ready for Render",
-            Remotion_Error_Message: "",
-            Final_File_Error_Message: "",
-          },
+          fields: failedRenderRequeueFields(current),
           typecast: true,
         }),
       });
       failedRenderRetries += 1;
       const payload = await item4PulseR4Python(env, { outputRecordId: row.id });
-      pulses.push({ key: "R4_FAILED_REQUEUE", id: row.id, payload });
+      pulses.push({
+        key: "R4_FAILED_REQUEUE",
+        id: row.id,
+        payload,
+        cleared_stale_job: clearedStaleJob,
+      });
     } catch (error) {
       pulses.push({ key: "R4_FAILED_REQUEUE", id: row.id, error: error instanceof Error ? error.message : String(error) });
     }
