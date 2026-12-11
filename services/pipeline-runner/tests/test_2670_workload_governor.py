@@ -1144,3 +1144,36 @@ def test_fanout_turn_expiry_and_circuit_fences(isolated_governor):
     assert not g.claim_worker_fanout_heavy(idea, token)
     with g._connect() as db:
         assert not g._fanout_turn_pending(db, __import__("time").time())
+
+
+def test_durable_render_wait_releases_slot_without_erasing_retry_budget(isolated_governor):
+    g = isolated_governor
+    g.enqueue("recWait")
+    g.enqueue("recOther")
+    g.enqueue("recThird")
+    first = g.claim_next()
+    second = g.claim_next()
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET consecutive_yields=7 WHERE request_id=?", (first[0],))
+    g.finish_job(*first, requeue=True, downstream_wait=True)
+    assert not g.job_valid(*first)
+    assert g.claim_next()[0] == "recThird"
+    for _ in range(10):
+        with g._connect() as db:
+            row = db.execute("SELECT state,consecutive_yields,downstream_wait_since FROM producer_jobs WHERE request_id=?", (first[0],)).fetchone()
+            assert row[0:2] == ("queued", 7)
+            assert row[2] is not None
+            db.execute("UPDATE producer_jobs SET available_at=0 WHERE request_id=?", (first[0],))
+        # Free the two other claims so the exact waiting request can reenter.
+        if _ == 0:
+            g.finish_job(*second)
+        claim = g.claim_next()
+        assert claim[0] == first[0] and claim[1] != first[1]
+        g.finish_job(*first, requeue=True, downstream_wait=True)
+        assert g.job_valid(*claim)
+        g.finish_job(*claim, requeue=True, downstream_wait=True)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET available_at=0,downstream_wait_since=? WHERE request_id=?",
+                   (time.time() - g.MAX_DOWNSTREAM_WAIT_SECONDS - 1, first[0]))
+    g.finish_job(*g.claim_next(), requeue=True, downstream_wait=True)
+    assert g.producer_queue_state(first[0]) == "paused"
