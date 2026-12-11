@@ -1,0 +1,69 @@
+name: Runner independent read-only deployed source observation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/scripts/issue3396-remote-source-observation.ps1'
+      - '.github/scripts/verify-3396-remote-source.py'
+      - '.github/scripts/verify-3396-owner-local-pair.py'
+      - '.github/scripts/verify-3396-owner-local-worker-compatibility.sh'
+      - '.github/workflows/deploy-cloudflare-worker-production.yml'
+      - '.github/workflows/runner-independent-source-observation.yml'
+permissions:
+  contents: read
+concurrency:
+  group: runner3396-readonly-observation
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'fix/3396-owner-local-readonly-receipt'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate read-only script and rejection fixtures
+        shell: pwsh
+        run: |
+          $t=$null;$e=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue3396-remote-source-observation.ps1'),[ref]$t,[ref]$e)
+          if($e.Count){throw 'invalid script'}
+          $s=Get-Content '.github/scripts/issue3396-remote-source-observation.ps1' -Raw
+          if($s.Length -gt 8000 -or $s -match '(?i)-Method\s+Post|Stop-Process|Set-Content|Remove-Item|Start-Process|New-Item|Set-Acl|Out-File'){throw 'not read-only'}
+          python3 .github/scripts/verify-3396-remote-source.py --self-test
+          if($LASTEXITCODE -ne 0){throw 'fixtures failed'}
+          python3 .github/scripts/verify-3396-owner-local-pair.py --self-test
+          if($LASTEXITCODE -ne 0){throw 'pair fixtures failed'}
+          bash -n .github/scripts/verify-3396-owner-local-worker-compatibility.sh
+          if($LASTEXITCODE -ne 0){throw 'invalid shell syntax'}
+      - name: Read deployed source and process generation through existing authenticated Ops
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          base=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$base/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/status" | jq -e '.ok==true and has("activeJobId") and .activeJobId==null' >/dev/null
+          jq -Rs '{command:.,confirm:true}' .github/scripts/issue3396-remote-source-observation.ps1 >/tmp/request.json
+          code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$base/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
+          test "$code" = 202
+          job=$(jq -er '.job.id' /tmp/start.json)
+          for attempt in $(seq 1 60); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/job.json
+            state=$(jq -r '.job.status' /tmp/job.json)
+            if [[ "$state" == ok || "$state" == failed ]]; then break; fi
+            sleep 3
+          done
+          jq -r '.job.log // ""' /tmp/job.json | grep -E '^RUNNER3396_REMOTE_ERROR=[a-z_]+$' || true
+          python3 .github/scripts/verify-3396-remote-source.py /tmp/job.json "$job"

@@ -1,0 +1,26 @@
+name: Runner owner-local evidence regression
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'deploy/local-services/Confirm-PipelineRunnerLocalReceipt.ps1'
+      - '.github/workflows/runner-owner-local-evidence-ci.yml'
+permissions:
+  contents: read
+jobs:
+  readonly-fixtures:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Parse and test receipt helper without touching production
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null
+          $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'deploy/local-services/Confirm-PipelineRunnerLocalReceipt.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count -ne 0){throw 'PowerShell parser error'}
+          & ./deploy/local-services/Confirm-PipelineRunnerLocalReceipt.ps1 -SelfTest
