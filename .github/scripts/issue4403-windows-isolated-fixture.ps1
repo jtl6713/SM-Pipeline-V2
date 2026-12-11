@@ -7,7 +7,6 @@ $rt=Join-Path $base 'Services\Remotion_Renderer'
 $rr=Join-Path $base 'Services\pipeline-runner\service'
 $source='43abd5b7240f56ecda4e7118ace04458aa9a2c36'
 $runnerSource='a3ef265fad737b674a71efd0e20fd7661be80d63'
-$fixtureCommit='d2b751d43df44d048b801af7ae4723f1dd2fc7e2'
 $owner=[guid]::NewGuid().ToString('N')
 $scratch=Join-Path $env:TEMP ('issue4403-fixture-'+$owner)
 $runnerLease=$false
@@ -57,8 +56,10 @@ try {
  Expand-Archive -LiteralPath $zip -DestinationPath $scratch
  $root=Join-Path $scratch 'services\remotion-renderer'
  $lock=Join-Path $root 'package-lock.json'
- $hash=(Get-FileHash -LiteralPath $lock).Hash
- Need ($hash -eq (Get-FileHash -LiteralPath (Join-Path $rt 'package-lock.json')).Hash)
+ $expected=& git.exe -C $repo rev-parse ($source+':services/remotion-renderer/package-lock.json')
+ Need ($LASTEXITCODE -eq 0 -and $expected -cmatch '^[a-f0-9]{40}$')
+ $actual=& git.exe -C $repo hash-object '--path=services/remotion-renderer/package-lock.json' (Join-Path $rt 'package-lock.json')
+ Need ($LASTEXITCODE -eq 0 -and $actual -ceq $expected)
  # Copy only installed dependencies into scratch; never share a writable runtime tree.
  $dep=Join-Path $root 'node_modules'
  $copy=Start-Process -FilePath 'robocopy.exe' -ArgumentList @('"'+(Join-Path $rt 'node_modules')+'"','"'+$dep+'"','/E','/XJ','/R:0','/W:0','/NFL','/NDL','/NJH','/NJS','/NP') -PassThru -WindowStyle Hidden
@@ -110,8 +111,8 @@ try {
  $renderRelease=$false;$runnerRelease=$false
  if($rendererLease){try{$g=ChangeGate 'http://127.0.0.1:3333/admin/admission-fence' $ah @{action='end';owner=$owner};$renderRelease=($g.ok -eq $true)}catch{}}
  if($runnerLease){try{$g=ChangeGate 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' $rh @{action='end';token=$owner};$runnerRelease=($g.ok -eq $true)}catch{}}
- $h=GetRender;$w=GetWork
- $released=(!$h.admissionFence.admissionClosed -and !$w.smv1_maintenance_active)
+ $released=$false;$h=$null
+ try{$h=GetRender;$w=GetWork;$released=($h.ok -eq $true -and $w.ok -eq $true -and !$h.admissionFence.admissionClosed -and !$w.smv1_maintenance_active)}catch{}
  Write-Output ('WINDOWS4403_POSTFLIGHT='+(@{fixture_success=$success;renderer_lease_acquired=$rendererLease;runner_lease_acquired=$runnerLease;renderer_release=$renderRelease;runner_release=$runnerRelease;normal_admission=$released;cap=$h.remotionMaxConcurrent;production_writes=0;production_render_submissions=0;production_restarts=0;scratch_retained=$true}|ConvertTo-Json -Compress))
  if(!$success -or !$released -or !$renderRelease -or !$runnerRelease){exit 1}
 }
