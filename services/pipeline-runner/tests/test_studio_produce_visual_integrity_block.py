@@ -89,8 +89,13 @@ def test_queued_output_is_admitted_before_timing_processor(monkeypatch):
     assert [e[0] for e in events] == ["update", "timing", "render"]
 
 
-@pytest.mark.parametrize("adaptive,expected", [(False, ["recA"]), (True, ["recA", "recB", "recC"])])
-def test_selected_photo_producer_uses_real_capacity_not_first_started_job(monkeypatch, adaptive, expected):
+@pytest.mark.parametrize("adaptive,existing,expected", [
+    (False, False, ["recA"]),
+    (True, False, ["recA", "recB", "recC"]),
+    (False, True, []),
+    (True, True, ["recA", "recB", "recC"]),
+])
+def test_selected_photo_producer_uses_real_capacity_not_first_started_job(monkeypatch, adaptive, existing, expected):
     from copy import deepcopy
     from studio_produce import steps, shared_render, story_voiceover, selected_photo_render
     from render import concurrent_claim
@@ -102,6 +107,13 @@ def test_selected_photo_producer_uses_real_capacity_not_first_started_job(monkey
         "Output_Status": "In Production",
     }} for rid in ("recA", "recB", "recC", "recD")}
     launches = []
+    harvested = []
+    if existing:
+        rows = {"recExisting": {"id": "recExisting", "fields": {
+            "Render_Status": "Rendering", "Remotion_Job_ID": "existing-job",
+            "Platform": "Facebook", "Studio_Output_Type": "Reel",
+            "Output_Status": "In Production",
+        }}, **rows}
 
     class Client:
         def get_record(self, table, rid):
@@ -110,6 +122,9 @@ def test_selected_photo_producer_uses_real_capacity_not_first_started_job(monkey
         def update_record(self, table, rid, patch, **kwargs):
             rows[rid]["fields"].update(patch)
 
+    from r5 import processor as harvest
+    monkeypatch.setattr(harvest, "process_one", lambda **kw: harvested.append(kw["output_record_id"]) or {})
+    monkeypatch.setattr(concurrent_claim, "producer_claim_route", lambda *_: None)
     monkeypatch.setattr(steps, "_require_committed_destinations", lambda *_: None)
     monkeypatch.setattr(steps, "is_finished", lambda *_: False)
     monkeypatch.setattr(steps, "_verified_story_recovery_scope", lambda *_: None)
@@ -118,7 +133,7 @@ def test_selected_photo_producer_uses_real_capacity_not_first_started_job(monkey
     monkeypatch.setattr(steps, "pending_gallery", lambda *_: False)
     monkeypatch.setattr(steps, "_output_ready", lambda *_: False)
     monkeypatch.setattr(steps, "_output_file_ready", lambda *_: False)
-    monkeypatch.setattr(steps, "waiting_on_existing_render_job", lambda *_: False)
+    monkeypatch.setattr(steps, "waiting_on_existing_render_job", lambda row: row["id"] == "recExisting")
     monkeypatch.setattr(shared_render, "build_shared_render_plan", lambda *_: {})
     monkeypatch.setattr(shared_render, "sort_outputs_for_shared_render", lambda outputs, plan: outputs)
     monkeypatch.setattr(story_voiceover, "rearm_story_sentence_guard", lambda c, o, p: o)
@@ -140,7 +155,14 @@ def test_selected_photo_producer_uses_real_capacity_not_first_started_job(monkey
             "outputs": list(deepcopy(rows).values()), "parent": {"id": "recParent", "fields": {}}})
     assert launches == expected
     assert rows["recD"]["fields"]["Render_Status"] == "Waiting in Render Queue"
-    assert rows["recA"]["fields"]["Remotion_Job_ID"] == "job-recA"
+    if expected:
+        assert rows["recA"]["fields"]["Remotion_Job_ID"] == "job-recA"
+    else:
+        assert rows["recA"]["fields"].get("Remotion_Job_ID") is None
+    if existing:
+        assert harvested == ["recExisting"]
+        assert rows["recExisting"]["fields"]["Remotion_Job_ID"] == "existing-job"
+        assert "recExisting" not in launches
     if adaptive:
         assert rows["recB"]["fields"]["Remotion_Job_ID"] == "job-recB"
         assert rows["recC"]["fields"].get("Remotion_Job_ID") is None
