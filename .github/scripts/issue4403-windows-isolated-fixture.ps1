@@ -9,7 +9,7 @@ $rr=Join-Path $base 'Services\pipeline-runner\service'
 $source='43abd5b7240f56ecda4e7118ace04458aa9a2c36'
 $runnerSource='a3ef265fad737b674a71efd0e20fd7661be80d63'
 $owner=[guid]::NewGuid().ToString('N')
-$scratch=Join-Path $env:TEMP ('issue4403-fixture-'+$owner)
+$scratch=$null
 $runnerLease=$false
 $rendererLease=$false
 $runnerAttempt=$false
@@ -50,25 +50,45 @@ try {
  Need ($health.ok -eq $true -and $health.studio_concurrent_render_trial -eq $true -and $health.supabase_pipeline_writes -eq $true -and $health.studio_write_source -ceq 'supabase')
  AssertIdle (GetWork) (GetRender) $false
  AssertHeadroom
- $phase='stage'
- Need (!(Test-Path -LiteralPath $scratch))
- New-Item -ItemType Directory -Path $scratch|Out-Null
- $zip=Join-Path $scratch 'source.zip'
- & git.exe -C $repo archive --format=zip "--output=$zip" $source services/remotion-renderer
- Need ($LASTEXITCODE -eq 0)
- Expand-Archive -LiteralPath $zip -DestinationPath $scratch
+ $phase='staged_identity'
+ # The original attempt failed before launch. Reuse only the independently
+ # verified scratch tree; do not repeat copying or create a second fixture.
+ $stamp=[DateTimeOffset]::Parse('2026-12-11T19:44:00.6846736Z').UtcDateTime
+ $dirs=@(Get-ChildItem -LiteralPath $env:TEMP -Directory -Force|Where-Object {$_.Name -cmatch '^issue4403-fixture-[a-f0-9]{32}$' -and $_.CreationTimeUtc -eq $stamp})
+ Need ($dirs.Count -eq 1 -and (($dirs[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0))
+ $scratch=$dirs[0].FullName
  $root=Join-Path $scratch 'services\remotion-renderer'
- $lock=Join-Path $root 'package-lock.json'
- $expected=& git.exe -C $repo rev-parse ($source+':services/remotion-renderer/package-lock.json')
- Need ($LASTEXITCODE -eq 0 -and $expected -cmatch '^[a-f0-9]{40}$')
- $actual=& git.exe -C $repo hash-object '--path=services/remotion-renderer/package-lock.json' (Join-Path $rt 'package-lock.json')
- Need ($LASTEXITCODE -eq 0 -and $actual -ceq $expected)
- # Copy only installed dependencies into scratch; never share a writable runtime tree.
  $dep=Join-Path $root 'node_modules'
- $fromArg='"'+(Join-Path $rt 'node_modules')+'"';$toArg='"'+$dep+'"'
- $copy=Start-Process -FilePath 'robocopy.exe' -ArgumentList @($fromArg,$toArg,'/E','/XJ','/R:0','/W:0','/NFL','/NDL','/NJH','/NJS','/NP') -PassThru -WindowStyle Hidden
- if(!$copy.WaitForExit(60000)){$copy.Kill();throw 'dependency_copy_timeout'}
- Need ($copy.ExitCode -lt 8 -and (Test-Path -LiteralPath (Join-Path $dep '.bin\remotion.cmd')))
+ foreach($p in @((Join-Path $scratch 'services'),$root,$dep)){
+  Need ((Test-Path -LiteralPath $p -PathType Container) -and (((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0))
+ }
+ foreach($p in @('fixture.cjs','fixture.stdout','fixture.stderr','tmp')){Need (!(Test-Path -LiteralPath (Join-Path $scratch $p)))}
+ $phase='source_inventory'
+ $entries=@(& git.exe -C $repo ls-tree -r --full-tree $source -- services/remotion-renderer)
+ Need ($LASTEXITCODE -eq 0 -and $entries.Count -ge 50)
+ $prefix='services/remotion-renderer/'
+ foreach($entry in $entries){
+  Need ($entry -cmatch '^100(644|755) blob ([0-9a-f]{40})\tservices/remotion-renderer/(.+)$')
+  $expected=$Matches[2];$rel=$Matches[3]
+  Need ($rel -notmatch '(^[\\/]|[:\x00-\x1f]|(^|[\\/])\.\.?([\\/]|$))')
+  $f=$root
+  foreach($part in ($rel -split '/')){
+   $f=Join-Path $f $part
+   Need (((Get-Item -LiteralPath $f -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)
+  }
+  $bytes=[IO.File]::ReadAllBytes($f)
+  $header=[Text.Encoding]::ASCII.GetBytes("blob $($bytes.Length)"+[char]0)
+  $sha=[Security.Cryptography.SHA1]::Create()
+  try{$actual=([BitConverter]::ToString($sha.ComputeHash([byte[]]($header+$bytes)))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+  Need ($actual -ceq $expected)
+ }
+ $phase='staged_dependencies'
+ Need (@(Get-ChildItem -LiteralPath $dep -Directory -Force).Count -eq 272)
+ foreach($p in @('.bin\remotion.cmd','@remotion\cli\package.json','remotion\package.json','express\package.json')){
+  $a=Join-Path (Join-Path $rt 'node_modules') $p;$b=Join-Path $dep $p
+  Need ((Test-Path -LiteralPath $b -PathType Leaf) -and (Get-FileHash -LiteralPath $a).Hash -ceq (Get-FileHash -LiteralPath $b).Hash)
+ }
+ Write-Host ('WINDOWS4403_STAGED_SOURCE_VERIFIED='+(@{managed_blobs=$entries.Count;dependency_directories=272;source_commit=$source;stage_reused=$true}|ConvertTo-Json -Compress))
  $node=(Get-Command node.exe -CommandType Application).Source
  $fixture=Join-Path $scratch 'fixture.cjs'
  # Wrapper injects the exact reviewed file as a separate scratch input.
@@ -115,7 +135,7 @@ try {
  AssertIdle (GetWork) (GetRender) $true
  $success=$true
 } catch {
- Write-Output ('WINDOWS4403_FIXTURE_FAILED='+$phase)
+ Write-Host ('WINDOWS4403_FIXTURE_FAILED='+$phase)
 } finally {
  # Only release leases acquired by this invocation, never another owner's.
  $renderRelease=$false;$runnerRelease=$false
@@ -123,6 +143,6 @@ try {
  if($runnerAttempt){try{$g=ChangeGate 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' $rh @{action='end';token=$owner};$runnerRelease=($g.ok -eq $true)}catch{}}
  $released=$false;$h=$null
  try{$h=GetRender;$w=GetWork;$released=($h.ok -eq $true -and $w.ok -eq $true -and !$h.admissionFence.admissionClosed -and !$w.smv1_maintenance_active)}catch{}
- Write-Output ('WINDOWS4403_POSTFLIGHT='+(@{fixture_success=$success;renderer_lease_acquired=$rendererLease;runner_lease_acquired=$runnerLease;renderer_release=$renderRelease;runner_release=$runnerRelease;normal_admission=$released;cap=$h.remotionMaxConcurrent;production_writes=0;production_render_submissions=0;production_restarts=0;scratch_retained=$true}|ConvertTo-Json -Compress))
+ Write-Output ('WINDOWS4403_POSTFLIGHT='+(@{fixture_success=$success;renderer_lease_acquired=$rendererLease;runner_lease_acquired=$runnerLease;renderer_release=$renderRelease;runner_release=$runnerRelease;normal_admission=$released;cap=$h.remotionMaxConcurrent;production_writes=0;production_render_submissions=0;production_restarts=0;scratch_retained=([bool]$scratch)}|ConvertTo-Json -Compress))
  if(!$success -or !$released -or !$renderRelease -or !$runnerRelease){exit 1}
 }
