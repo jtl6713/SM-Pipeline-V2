@@ -195,7 +195,7 @@ jobs:
                   print('PRODUCER4403_JOB_OBSERVATION='+json.dumps(dict(at_utc=utc(now),jobs=rows,counts=counts,resources=resources,read_only=True)),flush=True)
                   if i<4: time.sleep(5)
           '@
-          & python -c $code $db
+          $code | & python - $db
           if($LASTEXITCODE -ne 0){throw 'readonly_observation_failed'}
           PS
           jq -Rs '{command:.,confirm:true}' /tmp/stage.ps1 >/tmp/stage-request.json
@@ -219,8 +219,11 @@ jobs:
           import json
           j=json.load(open('/tmp/stage-job.json'))['job']
           lines=[x for x in j.get('log','').splitlines() if x.startswith('PRODUCER4403_JOB_OBSERVATION=')]
-          assert j['status']=='ok' and len(lines)==5,'exact producer readback failed; do not guess'
+          import re
+          log=j.get('log','')
+          print('PRODUCER4403_DIAGNOSTIC='+json.dumps({'job_id':j['id'],'status':j['status'],'exit_code':j.get('exitCode'),'samples':len(lines),'markers':[m for m in ['governor_path_missing','governor_path_invalid','SyntaxError','OperationalError','unable to open database','no such column','readonly_observation_failed','Access is denied'] if m in log]}))
           for line in lines: print(line)
+          assert j['status']=='ok' and len(lines)==5,'exact producer readback failed; do not guess'
           PY
       - name: Resume exact partial dependency staging without maintenance
         if: ${{ false }} # completed with exact read-only comparison; do not repeat
