@@ -23,7 +23,7 @@ jobs:
           $tokens=$null
           $errors=$null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'deploy/local-services/Confirm-PipelineRunnerLocalReceipt.ps1'),[ref]$tokens,[ref]$errors)
-          if($errors.Count -ne 0){throw 'PowerShell parser error'}
+          if($errors.Count -ne 0){$errors|ForEach-Object {Write-Host ($_.Message+' line='+$_.Extent.StartLineNumber)};throw 'PowerShell parser error'}
           & ./deploy/local-services/Confirm-PipelineRunnerLocalReceipt.ps1 -SelfTest
       - name: Exercise bounded launcher with isolated Windows process fixtures
         shell: powershell
