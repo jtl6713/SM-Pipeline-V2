@@ -37,8 +37,23 @@
  *     YT0/YT1 → advance to YT2 so YTS2/YTS3 can finalize (4947/7591).
  * 17) asset_hold_rebook — TikTok Needs Asset Repair / 9:16, blank FB Story media, or
  *     FB Photo source_location_mismatch → rebook +24h (7878 / 11507 / 10929).
+ * 18) fb_story_rtp_cdn_graph_arm — FB Story already Ready to Publish with CDN but
+ *     blank/non-Ready-for-Assets FB status and no media id → auto_publish + Ready
+ *     for Assets so FB-STORY-GRAPH admits (8025).
+ * 19) tiktok_waiting_schedule_cdn_advance — TT Video Waiting for Schedule + CDN
+ *     → Ready for Assets (TTD0+; NEVER stamp Published) (8410).
+ * 20) ig_reel_media_id_poll_arm — IG Reel past due with Platform_Media_ID still
+ *     Ready to Publish → Publishing so orch polls (11614).
+ * 21) youtube_package_ready_yt0_arm — YT Short past due with CDN/Drive package but
+ *     blank YouTube_Video_ID → force YT0 + CDN publish URL for YTS dispatch
+ *     (11207 / 7570).
+ * 22) ig_carousel_ap0c_rearm — IG Carousel past due with children_ready=0 /
+ *     Retry Pending / Not Created parent → Ready for Asset Prep so AP0C can run
+ *     (10052 / 11047).
  *
  * Never calls Graph / Make. Never invents media.
+ * Cron harden: raise scan/limit, prefer rows without receipts, isolate per-row
+ * PATCH failures so one bad tip cannot starve the rest (zero-receipt class).
  */
 import { supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
 import { predueRecoverableMediaUrl } from "./predue-hygiene.mjs";
@@ -341,6 +356,86 @@ export function pastDueAssetHoldRebookCandidate(row, nowMs = Date.now()) {
     && !String(bag.Platform_Media_ID || "").trim()
     && !String(row.studio_preview_url || row.publish_asset_url || row.final_file_url || "").trim()) {
     return true;
+  }
+  return false;
+}
+
+/** FB Story already RTP + CDN but Graph never armed (Ready for Assets missing). */
+export function pastDueFbStoryRtpCdnGraphArmCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (row.platform !== "Facebook") return false;
+  if (!/Story/i.test(String(row.platform_output_type || row.format || ""))) return false;
+  if (String(row.publish_status || "").trim() !== "Ready to Publish") return false;
+  const bag = bagOf(row);
+  if (/^[0-9]{6,}$/.test(String(bag.Platform_Media_ID || "").trim())) return false;
+  const pub = String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim();
+  const preview = String(row.studio_preview_url || bag.Studio_Preview_URL || "").trim();
+  if (!/^https:\/\/media\.chicagoshining\.com\//i.test(pub)
+    && !/^https:\/\/media\.chicagoshining\.com\//i.test(preview)) {
+    return false;
+  }
+  const fbStatus = String(row.fb_publish_status || bag.FB_Publish_Status || "").trim();
+  if (/^Ready for Assets$/i.test(fbStatus) && row.auto_publish_enabled === true) return false;
+  return true;
+}
+
+/** TikTok Video Waiting for Schedule with CDN — promote draft to Ready for Assets. */
+export function pastDueTikTokWaitingScheduleCdnAdvanceCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (row.platform !== "TikTok") return false;
+  if (!/Video/i.test(String(row.platform_output_type || row.studio_output_type || ""))) return false;
+  const bag = bagOf(row);
+  if (String(bag.TikTok_Draft_Email_Sent_At || "").trim()) return false;
+  const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
+  if (!/^Waiting for Schedule$/i.test(draft)) return false;
+  const pub = String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim();
+  const preview = String(row.studio_preview_url || bag.Studio_Preview_URL || "").trim();
+  return /^https:\/\/media\.chicagoshining\.com\/.+\.mp4(\?|$)/i.test(pub)
+    || /^https:\/\/media\.chicagoshining\.com\/.+\.mp4(\?|$)/i.test(preview);
+}
+
+/** IG Reel has container media id but is still Ready to Publish — needs poll. */
+export function pastDueIgReelMediaIdPollArmCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (row.platform !== "Instagram") return false;
+  if (!/Reel/i.test(String(row.platform_output_type || ""))) return false;
+  if (String(row.publish_status || "").trim() !== "Ready to Publish") return false;
+  const bag = bagOf(row);
+  return Boolean(String(bag.Platform_Media_ID || row.platform_media_id || "").trim());
+}
+
+/** YT Short past due with package media but no video id — force YT0. */
+export function pastDueYoutubePackageReadyYt0ArmCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (row.platform !== "YouTube") return false;
+  if (!/Short/i.test(String(row.platform_output_type || row.format || "YouTube Short"))) return false;
+  const bag = bagOf(row);
+  if (String(bag.YouTube_Video_ID || row.youtube_video_id || "").trim()) return false;
+  const pub = String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim();
+  const preview = String(row.studio_preview_url || bag.Studio_Preview_URL || "").trim();
+  const finalUrl = String(row.final_file_url || "").trim();
+  return Boolean(pub || preview || finalUrl);
+}
+
+/** IG Carousel stuck pre-AP0C (Retry Pending / Not Created, children_ready=0). */
+export function pastDueIgCarouselAp0cRearmCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (row.platform !== "Instagram") return false;
+  if (!/Carousel/i.test(String(row.platform_output_type || row.format || ""))) return false;
+  const bag = bagOf(row);
+  if (String(bag.IG_Carousel_Parent_ID || "").trim()) return false;
+  const childrenReady = Number(row.ig_carousel_children_ready_count
+    ?? bag.IG_Carousel_Children_Ready
+    ?? bag.IG_Carousel_Children_Ready_Count
+    ?? 0);
+  if (Number.isFinite(childrenReady) && childrenReady > 0) return false;
+  const status = String(row.ig_carousel_status || bag.IG_Carousel_Status || "").trim();
+  if (/^Ready for Asset Prep$/i.test(status)) return false;
+  if (/^(Retry Pending|Not Created|Assets Ready|Failed)?$/i.test(status) || !status) {
+    const clips = unwrapRenderClipList(row);
+    const hasSelected = Boolean(String(bag.Selected_Clip_1_URL || "").trim())
+      || (Array.isArray(clips) && clips.length >= 2);
+    return hasSelected;
   }
   return false;
 }
@@ -804,6 +899,163 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
       key: "PAST_DUE_YOUTUBE_VIDEO_ID_STAGE_CATCHUP",
     };
   }
+  if (pastDueFbStoryRtpCdnGraphArmCandidate(row, nowMs)) {
+    const pub = String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim();
+    const preview = String(row.studio_preview_url || bag.Studio_Preview_URL || "").trim();
+    const cdn = /^https:\/\/media\.chicagoshining\.com\//i.test(pub) ? pub : preview;
+    const nextBag = {
+      ...bag,
+      Publish_Asset_URL: cdn,
+      Studio_Preview_URL: bag.Studio_Preview_URL || preview || cdn,
+      FB_Publish_Status: "Ready for Assets",
+      Publish_Error_Stage: "",
+      Publish_Error_Message: "",
+      Studio_Publish_Dispatch_Note:
+        "past-due-arm: FB Story RTP + CDN → Ready for Assets for FB-STORY-GRAPH",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "fb_story_rtp_cdn_graph_arm",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        publish_asset_url: cdn,
+        publish_status: "Ready to Publish",
+        publish_retry_eligible: true,
+        auto_publish_enabled: true,
+        fb_publish_status: "Ready for Assets",
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_FB_STORY_RTP_CDN_GRAPH_ARM",
+    };
+  }
+  if (pastDueTikTokWaitingScheduleCdnAdvanceCandidate(row, nowMs)) {
+    const pub = String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim();
+    const preview = String(row.studio_preview_url || bag.Studio_Preview_URL || "").trim();
+    const cdn = /^https:\/\/media\.chicagoshining\.com\/.+\.mp4(\?|$)/i.test(pub) ? pub : preview;
+    const nextBag = {
+      ...bag,
+      Publish_Asset_URL: cdn,
+      TikTok_Draft_Type: "Video",
+      TikTok_Draft_Status: "Ready for Assets",
+      Studio_Publish_Dispatch_Note:
+        "past-due-arm: TT Waiting for Schedule + CDN → Ready for Assets (no premature Published)",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "tiktok_waiting_schedule_cdn_advance",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        publish_asset_url: cdn,
+        tiktok_draft_type: "Video",
+        tiktok_draft_status: "Ready for Assets",
+        publish_status: "Ready to Publish",
+        publish_retry_eligible: true,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_TIKTOK_WAITING_SCHEDULE_CDN_ADVANCE",
+    };
+  }
+  if (pastDueIgReelMediaIdPollArmCandidate(row, nowMs)) {
+    const nextBag = {
+      ...bag,
+      Publish_Error_Stage: "",
+      Publish_Error_Message: "",
+      Publish_Retry_Eligible: true,
+      Studio_Publish_Dispatch_Note:
+        "past-due-arm: IG Reel Platform_Media_ID + RTP → Publishing for poll",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "ig_reel_media_id_poll_arm",
+        media_id: String(bag.Platform_Media_ID || "").slice(0, 40),
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        publish_status: "Publishing",
+        publish_retry_eligible: true,
+        publish_next_retry_at: null,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_IG_REEL_MEDIA_ID_POLL_ARM",
+    };
+  }
+  if (pastDueYoutubePackageReadyYt0ArmCandidate(row, nowMs)) {
+    const pub = String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim();
+    const preview = String(row.studio_preview_url || bag.Studio_Preview_URL || "").trim();
+    const cdn = /^https:\/\/media\.chicagoshining\.com\//i.test(pub)
+      ? pub
+      : (/^https:\/\/media\.chicagoshining\.com\//i.test(preview) ? preview : pub);
+    const nextBag = {
+      ...bag,
+      YouTube_Stage: "YT0",
+      YouTube_Video_ID: "",
+      Publish_Asset_URL: cdn || bag.Publish_Asset_URL || "",
+      Publish_Error_Stage: "",
+      Publish_Error_Message: "",
+      Studio_Publish_Dispatch_Note: "past-due-arm: YT Short no video id → YT0 for YTS",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "youtube_package_ready_yt0_arm",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        ...(cdn ? { publish_asset_url: cdn } : {}),
+        publish_status: "Ready to Publish",
+        publish_retry_eligible: true,
+        auto_publish_enabled: true,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_YOUTUBE_PACKAGE_READY_YT0_ARM",
+    };
+  }
+  if (pastDueIgCarouselAp0cRearmCandidate(row, nowMs)) {
+    const nextBag = {
+      ...bag,
+      IG_Carousel_Status: "Ready for Asset Prep",
+      IG_Carousel_Error_Stage: "",
+      IG_Carousel_Error_Message: "",
+      IG_Carousel_Next_Retry_At: null,
+      Publish_Next_Retry_At: null,
+      Studio_Publish_Dispatch_Note:
+        "past-due-arm: IG Carousel children_ready=0 → Ready for Asset Prep (AP0C)",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "ig_carousel_ap0c_rearm",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    delete nextBag.IG_Carousel_Next_Retry_At;
+    delete nextBag.Publish_Next_Retry_At;
+    return {
+      body: {
+        ig_carousel_status: "Ready for Asset Prep",
+        ig_carousel_children_ready_count: 0,
+        ig_carousel_next_retry_at: null,
+        publish_next_retry_at: null,
+        publish_status: "Ready to Publish",
+        publish_retry_eligible: true,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_IG_CAROUSEL_AP0C_REARM",
+    };
+  }
   if (pastDueAssetHoldRebookCandidate(row, nowMs)) {
     const rebookIso = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
     const stage = String(bag.Publish_Error_Stage || "").trim()
@@ -835,9 +1087,10 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
 
 export async function studioHealPastDueProactiveArm(env, options = {}) {
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
-    return { healed: [], dirtyIds: [] };
+    return { healed: [], dirtyIds: [], scanned: 0, matched: 0, failed: [] };
   }
-  const limit = Math.max(1, Math.min(8, Number(options.limit || 6)));
+  // Home Past Due waves often exceed the old limit-6 / scan-48 window; raise both.
+  const limit = Math.max(1, Math.min(16, Number(options.limit || 12)));
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const due = encodeURIComponent(new Date(nowMs).toISOString());
   const select = [
@@ -846,12 +1099,12 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     "do_not_publish", "test_run_id", "published_at", "platform_post_url",
     "scheduled_post_date", "publish_asset_url", "final_file_url", "studio_preview_url",
     "selected_assets", "render_clip_list", "error_messages", "ig_carousel_status",
-    "ig_carousel_next_retry_at", "publish_next_retry_at", "tiktok_draft_type",
+    "ig_carousel_next_retry_at", "ig_carousel_children_ready_count",
+    "publish_next_retry_at", "tiktok_draft_type",
     "tiktok_draft_status", "fb_publish_status", "image_output_selected",
     "auto_publish_enabled",
   ].join(",");
-  // Raise scan budget: overnight Past Due often exceeds 24 tips across cities.
-  const scanLimit = Math.max(limit * 6, 48);
+  const scanLimit = Math.max(limit * 10, 120);
   const rows = await supabaseRest(env,
     "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
@@ -861,31 +1114,70 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     + "publish_status.eq." + encodeURIComponent("Ready to Schedule") + ","
     + "publish_status.eq.Failed,"
     + "publish_status.eq." + encodeURIComponent("Ready to Publish") + ","
-    + "and(publish_status.eq.Publishing,platform.eq.Instagram),"
-    + "and(publish_status.eq.Publishing,platform.eq.Facebook)"
+    + "publish_status.eq.Publishing,"
+    + "publish_status.eq." + encodeURIComponent("Package Ready") + ","
+    + "publish_status.eq." + encodeURIComponent("Waiting for Schedule")
     + ")"
     + "&select=" + select
     + "&order=scheduled_post_date.asc&limit=" + scanLimit);
   if (!Array.isArray(rows)) throw new Error("past_due_proactive_arm_inventory_unavailable");
 
+  // Prefer tips that never received a receipt so a prior partial wave cannot starve new shapes.
+  const ordered = [...rows].sort((a, b) => {
+    const aHas = Boolean(bagOf(a)[PAST_DUE_PROACTIVE_ARM_RECEIPT]);
+    const bHas = Boolean(bagOf(b)[PAST_DUE_PROACTIVE_ARM_RECEIPT]);
+    if (aHas !== bHas) return aHas ? 1 : -1;
+    return Date.parse(String(a.scheduled_post_date || "")) - Date.parse(String(b.scheduled_post_date || ""));
+  });
+
   const healed = [];
   const dirtyIds = [];
-  for (const row of rows) {
+  const failed = [];
+  let matched = 0;
+  for (const row of ordered) {
     if (healed.length >= limit) break;
-    const patch = pastDueProactiveArmPatch(row, nowMs);
+    let patch = null;
+    try {
+      patch = pastDueProactiveArmPatch(row, nowMs);
+    } catch (error) {
+      failed.push({
+        id: row.airtable_record_id,
+        output_id: row.output_number ?? null,
+        error: String(error?.message || error).slice(0, 180),
+        phase: "patch",
+      });
+      continue;
+    }
     if (!patch) continue;
-    await supabaseRest(env,
-      "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
-      { method: "PATCH", body: patch.body });
-    dirtyIds.push(row.airtable_record_id);
-    healed.push({
-      key: patch.key,
-      id: row.airtable_record_id,
-      output_id: row.output_number ?? null,
-    });
+    matched += 1;
+    try {
+      await supabaseRest(env,
+        "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
+        { method: "PATCH", body: patch.body });
+      dirtyIds.push(row.airtable_record_id);
+      healed.push({
+        key: patch.key,
+        id: row.airtable_record_id,
+        output_id: row.output_number ?? null,
+      });
+    } catch (error) {
+      // One bad PATCH must not abort the rest of the wave (zero-receipt class).
+      failed.push({
+        id: row.airtable_record_id,
+        output_id: row.output_number ?? null,
+        key: patch.key,
+        error: String(error?.message || error).slice(0, 180),
+        phase: "write",
+      });
+    }
   }
-  if (healed.length) {
-    console.info("Studio Past Due proactive arm heal", JSON.stringify({ count: healed.length, healed }));
-  }
-  return { healed, dirtyIds: [...new Set(dirtyIds)] };
+  console.info("Studio Past Due proactive arm heal", JSON.stringify({
+    count: healed.length,
+    scanned: rows.length,
+    matched,
+    failed: failed.length,
+    healed,
+    failed_rows: failed.slice(0, 8),
+  }));
+  return { healed, dirtyIds: [...new Set(dirtyIds)], scanned: rows.length, matched, failed };
 }

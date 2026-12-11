@@ -1523,7 +1523,8 @@ export default {
           // Previous release: 0.10.1224-fb-story-rts-cdn-arm-975a
           // Previous release: 0.10.1225-tt-handoff-manual-975a
           // Previous release: 0.10.1226-concurrent-dispatch-4403
-          version: "0.10.1229-story-remix-4324",
+          // Previous release: 0.10.1229-story-remix-4324
+          version: "0.10.1230-pastdue-proactive-starve-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5832,6 +5833,26 @@ export default {
       .catch(error => console.warn("SCHEDULING_APPROVAL_TECHNICAL_PREFLIGHT unavailable",
         error instanceof Error ? error.message : String(error))));
 
+    // Past Due proactive arm MUST run early. Late waitUntil placement after
+    // TTD/FB3/carousel reconcile starved the heal (zero Studio_Past_Due_Proactive
+    // _Arm_Heal_v1 receipts despite matching RTP candidates on Worker 0.10.1229).
+    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 12 })
+      .then(async (healed) => {
+        if (!healed?.dirtyIds?.length) {
+          if (healed?.matched || healed?.scanned) {
+            console.info("Past Due proactive arm heal idle", JSON.stringify({
+              scanned: healed.scanned, matched: healed.matched, failed: healed.failed?.length || 0,
+            }));
+          }
+          return;
+        }
+        await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+          records: healed.dirtyIds.map((id) => ({ id })),
+        });
+        console.info("Past Due proactive arm heal", JSON.stringify(healed));
+      })
+      .catch((error) => console.warn("Past Due proactive arm heal unavailable", error)));
+
     // Production approval recovery must not sit behind dozens of unrelated
     // awaited publish/Factory jobs. Schedule one independent bounded sweep,
     // before the main cron workload, or stalled Submitted requests never move.
@@ -5960,16 +5981,17 @@ export default {
         console.info("FB Reel Ready-to-Render public heal", JSON.stringify(healed));
       })
       .catch((error) => console.warn("FB Reel Ready-to-Render public heal unavailable", error)));
-    // Past-due Ready to Schedule / RESCUE_SKIP container poll (6835 / 11419 class).
+    // Past Due proactive arm also runs early (above) so waitUntil budget cannot
+    // starve receipts; keep a light late pass for tips that tip mid-tick.
     ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 6 })
       .then(async (healed) => {
         if (!healed?.dirtyIds?.length) return;
         await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
           records: healed.dirtyIds.map((id) => ({ id })),
         });
-        console.info("Past Due proactive arm heal", JSON.stringify(healed));
+        console.info("Past Due proactive arm heal late", JSON.stringify(healed));
       })
-      .catch((error) => console.warn("Past Due proactive arm heal unavailable", error)));
+      .catch((error) => console.warn("Past Due proactive arm heal late unavailable", error)));
     // Existing YouTube upload-job YTS1 GET polls were stranded late behind
     // heavy maintenance. Confirm the EXACT saved job ID; never upload again.
     // Light-only, bounded and independent of the heavy YTS1 pipeline sweep.
