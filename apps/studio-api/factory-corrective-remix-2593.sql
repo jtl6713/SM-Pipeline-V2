@@ -259,4 +259,44 @@ END $guard$;
 DROP TRIGGER IF EXISTS zz_guard_corrective_remix_2593 ON public.platform_outputs;
 CREATE TRIGGER zz_guard_corrective_remix_2593 BEFORE UPDATE ON public.platform_outputs
 FOR EACH ROW EXECUTE FUNCTION public.guard_corrective_remix_output_2593();
+
+CREATE OR REPLACE FUNCTION public.studio_2593_reserve_corrective_artifact(
+ p_revision uuid,p_expected jsonb,p_candidate text,p_binding jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s' AS $reserve$
+DECLARE o public.platform_outputs%ROWTYPE; r public.factory_scoped_mix_4324%ROWTYPE; saved jsonb;
+BEGIN
+ SELECT * INTO o FROM public.platform_outputs WHERE id=(p_expected->>'id')::uuid FOR UPDATE;
+ IF NOT FOUND OR to_jsonb(o) IS DISTINCT FROM p_expected THEN RETURN jsonb_build_object('accepted',false); END IF;
+ SELECT * INTO r FROM public.factory_scoped_mix_4324 WHERE revision_id=p_revision AND output_id=o.id FOR UPDATE;
+ IF NOT FOUND OR NOT (r.mix ? 'corrective') OR r.source_snapshot IS NOT NULL OR r.state IS DISTINCT FROM 'attached'
+ OR o.error_messages->'Studio_Scoped_Mix_4324'->>'revision_id' IS DISTINCT FROM p_revision::text
+ OR o.error_messages->'Studio_Scoped_Mix_4324'->>'state' IS DISTINCT FROM 'attached'
+ OR o.error_messages->'Studio_Scoped_Mix_4324'->>'corrective' IS DISTINCT FROM 'true'
+ OR o.selected_assets IS DISTINCT FROM r.mix->'corrective'->'selected_assets'
+ OR r.payload IS DISTINCT FROM r.mix->'corrective'->'plan'->'payload'
+ OR o.do_not_publish IS DISTINCT FROM true OR o.publish_hold_source IS DISTINCT FROM 'factory-scoped-mix-4324'
+ OR o.publish_status IS DISTINCT FROM 'Not Ready' OR o.auto_publish_enabled IS TRUE
+ OR o.render_status IS DISTINCT FROM 'Rendering' OR o.remotion_job_id IS DISTINCT FROM r.job_id
+ OR o.final_file_storage_status IS DISTINCT FROM 'Uploading'
+ OR o.remotion_props IS DISTINCT FROM r.payload OR coalesce(o.final_file_url,'')<>'' OR coalesce(o.studio_preview_url,'')<>''
+ OR jsonb_typeof(p_binding) IS DISTINCT FROM 'object'
+ OR p_binding->>'job_id' IS DISTINCT FROM r.job_id OR p_binding->>'filename' IS DISTINCT FROM o.output_filename
+ OR coalesce(p_binding->>'folder_id','') !~ '^[A-Za-z0-9_-]{10,200}$'
+ OR coalesce(p_binding->>'sha256','') !~ '^[a-f0-9]{64}$'
+ OR jsonb_typeof(p_binding->'size_bytes') IS DISTINCT FROM 'number'
+ OR p_binding ? 'drive_id' THEN RETURN jsonb_build_object('accepted',false); END IF;
+ IF (p_binding->>'size_bytes')::numeric<=1000 THEN RETURN jsonb_build_object('accepted',false); END IF;
+ IF r.artifact_reservation IS NOT NULL THEN
+  IF r.artifact_reservation-'drive_id' IS DISTINCT FROM p_binding THEN RETURN jsonb_build_object('accepted',false); END IF;
+  RETURN jsonb_build_object('accepted',true,'reservation',r.artifact_reservation);
+ END IF;
+ IF coalesce(p_candidate,'') !~ '^[A-Za-z0-9_-]{10,200}$'
+ OR p_candidate IS NOT DISTINCT FROM r.mix->'corrective'->'previous'->'error_messages'->>'Final_File_ID'
+ THEN RETURN jsonb_build_object('accepted',false); END IF;
+ saved:=p_binding||jsonb_build_object('drive_id',p_candidate);
+ UPDATE public.factory_scoped_mix_4324 SET artifact_reservation=saved WHERE revision_id=p_revision;
+ RETURN jsonb_build_object('accepted',true,'reservation',saved);
+END $reserve$;
+REVOKE ALL ON FUNCTION public.studio_2593_reserve_corrective_artifact(uuid,jsonb,text,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_2593_reserve_corrective_artifact(uuid,jsonb,text,jsonb) TO service_role;
 COMMIT;
