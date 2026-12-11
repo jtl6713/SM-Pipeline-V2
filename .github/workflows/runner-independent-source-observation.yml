@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/scripts/issue3396-remote-source-observation.ps1'
       - '.github/scripts/verify-3396-remote-source.py'
+      - '.github/scripts/verify-3396-owner-local-pair.py'
+      - '.github/scripts/verify-3396-owner-local-worker-compatibility.sh'
+      - '.github/workflows/deploy-cloudflare-worker-production.yml'
       - '.github/workflows/runner-independent-source-observation.yml'
 permissions:
   contents: read
@@ -32,6 +35,10 @@ jobs:
           if($s.Length -gt 8000 -or $s -match '(?i)-Method\s+Post|Stop-Process|Set-Content|Remove-Item|Start-Process|New-Item|Set-Acl|Out-File'){throw 'not read-only'}
           python3 .github/scripts/verify-3396-remote-source.py --self-test
           if($LASTEXITCODE -ne 0){throw 'fixtures failed'}
+          python3 .github/scripts/verify-3396-owner-local-pair.py --self-test
+          if($LASTEXITCODE -ne 0){throw 'pair fixtures failed'}
+          bash -n .github/scripts/verify-3396-owner-local-worker-compatibility.sh
+          if($LASTEXITCODE -ne 0){throw 'invalid shell syntax'}
       - name: Read deployed source and process generation through existing authenticated Ops
         env:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
