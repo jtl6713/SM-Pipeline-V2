@@ -1,6 +1,7 @@
 # Controlled non-publishing isolated renderer fixture. Never restart a production service.
 $ErrorActionPreference='Stop'
 $phase='preflight'
+$clock=[Diagnostics.Stopwatch]::StartNew()
 $base='D:\Content Creation\ChicagoShining Pipeline'
 $repo=Join-Path $base 'Source Control\SM-Pipeline-V2'
 $rt=Join-Path $base 'Services\Remotion_Renderer'
@@ -81,6 +82,7 @@ try {
  [IO.File]::WriteAllText($server,$raw.Replace($old,"app.listen(PORT, '127.0.0.1',"),[Text.UTF8Encoding]::new($false))
  New-Item -ItemType Directory -Path (Join-Path $scratch 'tmp')|Out-Null
  $phase='exclusive_gate'
+ Need ($clock.Elapsed.TotalSeconds -lt 80)
  AssertIdle (GetWork) (GetRender) $false
  AssertHeadroom
  $runnerAttempt=$true
@@ -95,13 +97,14 @@ try {
  AssertHeadroom
  Need (@(Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe' OR Name='ffprobe.exe'").Count -eq 0)
  $phase='fixture'
+ Need ($clock.Elapsed.TotalSeconds -lt 115)
  $env:QA4403_WINDOWS_ISOLATED='1'
  $env:QA4403_FIXTURE_ROOT=$root
  $stdout=Join-Path $scratch 'fixture.stdout'
  $stderr=Join-Path $scratch 'fixture.stderr'
  $fixtureArg='"'+$fixture+'"'
  $fixtureProc=Start-Process -FilePath $node -ArgumentList @($fixtureArg) -WorkingDirectory $scratch -RedirectStandardOutput $stdout -RedirectStandardError $stderr -WindowStyle Hidden -PassThru
- if(!$fixtureProc.WaitForExit(145000)){
+ if(!$fixtureProc.WaitForExit(120000)){
   & taskkill.exe /PID $fixtureProc.Id /T /F | Out-Null
   throw 'fixture_timeout'
  }
