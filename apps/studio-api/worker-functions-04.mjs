@@ -116,6 +116,7 @@ import {
 import {
   READY_PRODUCTION_MAX_CONCURRENCY,
   readyProductionClaim,
+  readyProductionRecordAdmissionDeferral,
   readyProductionRead,
   readyProductionEnqueue,
   readyProductionRecoverVerifiedVibeBridge,
@@ -14537,13 +14538,22 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   stage = "claim";
   const claims = [];
   const deferredByGovernor = [];
+  const deferAdmission = async (job, reason) => {
+    deferredByGovernor.push({ idea_id: job.idea_id, reason });
+    try {
+      await readyProductionRecordAdmissionDeferral(env.STUDIO_MEDIA, job, reason);
+    } catch {
+      // An unavailable journal is not permission to admit or drop this job.
+      console.warn("Ready-production denial journal unavailable", job.idea_id);
+    }
+  };
   for (const job of selected) {
     const owner = crypto.randomUUID();
     // The Windows runner is the existing local shared limiter. Its durable
     // claim is obtained before any R2 Ready-production claim.
     const admission = await runnerWorkerLease(env, "claim", job.idea_id, owner);
     if (!admission.admitted) {
-      deferredByGovernor.push({ idea_id: job.idea_id, reason: admission.reason });
+      await deferAdmission(job, admission.reason);
       continue;
     }
     let lease = null;
@@ -14559,11 +14569,11 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
             { ttlSeconds: 600 },
           );
         } catch {
-          deferredByGovernor.push({ idea_id: job.idea_id, reason: "global_rpc_unconfirmed" });
+          await deferAdmission(job, "global_rpc_unconfirmed");
           continue;
         }
         if (!globalClaim.accepted) {
-          deferredByGovernor.push({ idea_id: job.idea_id, reason: "global_capacity_denied" });
+          await deferAdmission(job, "global_capacity_denied");
           continue;
         }
       }
@@ -14648,6 +14658,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     draft_backfilled: backfilled,
     claimed: claims.length,
     deferred_global_admission: deferredByGovernor.length,
+    admission_deferrals: deferredByGovernor,
     max_concurrency: READY_PRODUCTION_MAX_CONCURRENCY,
     results: settled,
     final_approval: "human_only",
@@ -14657,6 +14668,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     discovered: outcome.discovered, enqueued: outcome.enqueued,
     claimed: outcome.claimed,
     optional_draft_read_errors: draftReadErrors,
+    admission_deferrals: outcome.admission_deferrals,
     results: outcome.results.map(row => ({
       idea_id: row.idea_id, status: row.status,
       stage: row.stage || null, error: String(row.error || "").slice(0, 180) || null,
@@ -14700,6 +14712,9 @@ export async function getStudioReadyProductionDiagnostic(request, env, url) {
       return {
         idea_id: id, found: true, status: job.status || null, stage: job.stage || null,
         attempts: Number(job.attempts || 0),
+        consecutive_admission_deferrals: Number(job.consecutive_admission_deferrals || 0),
+        last_admission_denial: job.last_admission_denial || null,
+        last_admission_denied_at: job.last_admission_denied_at || null,
         last_error: String(job.last_error || "").slice(0, 220) || null,
         production_request_id: job.production_request_id || null,
         updated_at: job.updated_at || null, next_attempt_ms: Number(job.next_attempt_ms || 0),
