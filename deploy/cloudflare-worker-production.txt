@@ -2282,3 +2282,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-11 UTC — Worker 0.10.1231-failed-stale-job-requeue-975a: widen R4_FAILED_REQUEUE to Failed tips that still hold a stale Remotion_Job_ID (drive-media Download failed 500 / Supabase mutation not confirmed). Prefer R5 finalize when Remotion completed; else clear stale job + Ready for Render + pulse R4 when package recoverable. Never invent Graph publish. Clear Home Failed tips 11575 / 11507.
 
 2026-12-11 UTC — Worker 0.10.1232-pastdue-tt-drive-waiting-975a: past-due proactive arm advances TikTok Waiting for Schedule with Drive-only finals (or CDN/R2 key) to Ready for Assets before generic RTS; never premature Published. Clear Home tips Miami 7564 YT0, NYC 8317 IG poll, NYC 10841 TT Drive.
+
+2026-12-11 CT — Redeploy Worker 0.10.1232-pastdue-tt-drive-waiting-975a after verify-bridge idea_mode_capability 500 flake/rollback on run 48829990569.
