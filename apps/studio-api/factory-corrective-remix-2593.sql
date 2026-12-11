@@ -2,6 +2,8 @@
 -- Uses the #4324 durable receipt; no separate render queue or parent mutation.
 -- Activate only after the protected release and independent QA completion path.
 BEGIN;
+ALTER TABLE public.factory_scoped_mix_4324 ADD COLUMN IF NOT EXISTS corrective_technical_qa jsonb,
+ ADD COLUMN IF NOT EXISTS corrective_creative_qa jsonb;
 CREATE OR REPLACE FUNCTION public.studio_2593_accept_corrective_remix(
  p_expected jsonb,p_revision uuid,p_actor text,p_plan jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s' AS $fn$
@@ -196,7 +198,7 @@ BEGIN
    'background_music_mode',CASE WHEN wants_music THEN 'Yes' ELSE 'No' END,'voiceover_duration_seconds',CASE WHEN wants_voice THEN (evidence->'voiceover'->>'duration_seconds')::numeric ELSE 0 END);
  UPDATE public.platform_outputs SET
    output_status='In Production',review_status='Changes Requested',render_status='Ready for Render',publish_status='Not Ready',
-   do_not_publish=true,auto_publish_enabled=false,publish_hold_source='factory-scoped-mix-4324',
+   do_not_publish=true,auto_publish_enabled=false,production_approved_at=NULL,publish_hold_source='factory-scoped-mix-4324',
    publish_hold_reason='Corrective video revision requires independent creative QA and fresh human review',publish_hold_actor=p_actor,
    scheduled_post_date=NULL,studio_scheduled_at=NULL,youtube_scheduled_publish_at=NULL,
    final_file_url=NULL,publish_asset_url=NULL,studio_preview_url=NULL,remotion_job_id=NULL,remotion_props=NULL,remotion_props_text=NULL,final_file_storage_status=NULL,
@@ -231,7 +233,12 @@ BEGIN
  OR NEW.output_record_id IS DISTINCT FROM OLD.output_record_id OR NEW.previous_job IS DISTINCT FROM OLD.previous_job
  OR NEW.previous_final IS DISTINCT FROM OLD.previous_final OR NEW.previous_preview IS DISTINCT FROM OLD.previous_preview
  OR (NEW.payload IS NOT NULL AND NEW.payload IS DISTINCT FROM OLD.mix->'corrective'->'plan'->'payload')
- OR NEW.state='completed'
+ OR (OLD.corrective_technical_qa IS NOT NULL AND NEW.corrective_technical_qa IS DISTINCT FROM OLD.corrective_technical_qa)
+ OR (OLD.corrective_creative_qa IS NOT NULL AND NEW.corrective_creative_qa IS DISTINCT FROM OLD.corrective_creative_qa)
+ OR (NEW.corrective_technical_qa IS DISTINCT FROM OLD.corrective_technical_qa AND current_setting('studio.corrective_technical_qa',true) IS DISTINCT FROM OLD.revision_id::text)
+ OR (NEW.corrective_creative_qa IS DISTINCT FROM OLD.corrective_creative_qa AND current_setting('studio.corrective_creative_qa',true) IS DISTINCT FROM OLD.revision_id::text)
+ OR (NEW.state='completed' AND (current_setting('studio.corrective_complete',true) IS DISTINCT FROM OLD.revision_id::text
+     OR OLD.corrective_technical_qa IS NULL OR OLD.corrective_creative_qa IS NULL))
  THEN RAISE EXCEPTION 'corrective revision is immutable and awaits independent creative QA completion'; END IF;
  RETURN NEW;
 END $guard$;
@@ -245,12 +252,19 @@ CREATE OR REPLACE FUNCTION public.guard_corrective_remix_output_2593() RETURNS t
 LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $guard$
 BEGIN
  IF OLD.error_messages->'Studio_Scoped_Mix_4324'->>'corrective' IS DISTINCT FROM 'true' THEN RETURN NEW; END IF;
+ IF OLD.error_messages->'Studio_Scoped_Mix_4324'->>'state'='completed' THEN
+   IF NEW.error_messages->'Studio_Scoped_Mix_4324' IS DISTINCT FROM OLD.error_messages->'Studio_Scoped_Mix_4324'
+    OR NEW.error_messages->'SM_Corrective_QA_Receipt_2593' IS DISTINCT FROM OLD.error_messages->'SM_Corrective_QA_Receipt_2593'
+   THEN RAISE EXCEPTION 'completed corrective QA history cannot be erased'; END IF;
+   RETURN NEW;
+ END IF;
+ IF current_setting('studio.corrective_complete',true)=OLD.error_messages->'Studio_Scoped_Mix_4324'->>'revision_id' THEN RETURN NEW; END IF;
  IF NEW.selected_assets IS DISTINCT FROM OLD.selected_assets
  OR NEW.studio_effective_voiceover_mode IS DISTINCT FROM OLD.studio_effective_voiceover_mode
  OR NEW.studio_effective_background_music_mode IS DISTINCT FROM OLD.studio_effective_background_music_mode
  OR NEW.error_messages->'SM_Creative_QA_Hold' IS DISTINCT FROM OLD.error_messages->'SM_Creative_QA_Hold'
  OR NEW.error_messages->'SM_Creative_QA_Hold_2593' IS DISTINCT FROM OLD.error_messages->'SM_Creative_QA_Hold_2593'
- OR NEW.error_messages ? 'SM_Factory_Supabase_Approval_Receipt'
+ OR NEW.error_messages ? 'SM_Factory_Supabase_Approval_Receipt' OR NEW.production_approved_at IS NOT NULL
  OR NEW.do_not_publish IS DISTINCT FROM true OR NEW.auto_publish_enabled IS TRUE
  OR NEW.scheduled_post_date IS NOT NULL OR NEW.studio_scheduled_at IS NOT NULL OR NEW.youtube_scheduled_publish_at IS NOT NULL
  THEN RAISE EXCEPTION 'corrective output requires independent creative QA; no authorization or source changes'; END IF;
@@ -299,4 +313,93 @@ BEGIN
 END $reserve$;
 REVOKE ALL ON FUNCTION public.studio_2593_reserve_corrective_artifact(uuid,jsonb,text,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.studio_2593_reserve_corrective_artifact(uuid,jsonb,text,jsonb) TO service_role;
+
+-- Validate an independently retrieved, exact rendered artifact before any QA
+-- observation. The generic #4324 technical completion is still fenced.
+CREATE OR REPLACE FUNCTION public.studio_2593_corrective_render_proof(p_row jsonb,p_receipt jsonb)
+RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $proof$
+DECLARE b jsonb:=p_row->'error_messages'; m jsonb:=b->'Studio_Scoped_Mix_4324'; p jsonb; a jsonb:=p_receipt->'artifact_reservation'; k text;
+BEGIN
+ IF jsonb_typeof(b->'Studio_Media_Contract_Receipt_JSON')='object' THEN p:=b->'Studio_Media_Contract_Receipt_JSON';
+ ELSE p:=(b->>'Studio_Media_Contract_Receipt_JSON')::jsonb; END IF;
+ k:='studio/previews/'||(p_row->>'airtable_record_id')||'/jobs/'||(p_row->>'remotion_job_id')||'.mp4';
+ RETURN coalesce(
+   p_receipt->'mix' ? 'corrective' AND p_receipt->>'state'='attached'
+   AND p_receipt->>'output_id'=p_row->>'id' AND p_receipt->>'output_record_id'=p_row->>'airtable_record_id'
+   AND m->>'corrective'='true' AND m->>'state'='attached' AND m->>'revision_id'=p_receipt->>'revision_id'
+   AND m->>'job_id'=p_row->>'remotion_job_id' AND p_receipt->>'job_id'=p_row->>'remotion_job_id'
+   AND p_receipt->>'previous_job'<>p_row->>'remotion_job_id'
+   AND p_row->>'render_status'='Rendered' AND p_row->>'output_status'='Ready for Review'
+   AND p_row->>'do_not_publish'='true' AND p_row->>'auto_publish_enabled'='false'
+   AND p_row->>'publish_hold_source'='factory-scoped-mix-4324' AND p_row->>'publish_status'='Not Ready'
+   AND p_row->>'studio_scheduled_at' IS NULL AND p_row->>'scheduled_post_date' IS NULL AND p_row->>'youtube_scheduled_publish_at' IS NULL
+   AND p_row->>'published_at' IS NULL AND coalesce(p_row->>'platform_post_url','')=''
+   AND p_row->>'production_approved_at' IS NULL AND NOT(b ? 'SM_Factory_Supabase_Approval_Receipt')
+   AND p_row->'selected_assets'=p_receipt->'mix'->'corrective'->'selected_assets'
+   AND p_row->'remotion_props'=p_receipt->'payload' AND p_receipt->'payload'=p_receipt->'mix'->'corrective'->'plan'->'payload'
+   AND p->>'version'='1' AND p->>'job_id'=p_row->>'remotion_job_id' AND p->>'sha256' ~ '^[a-f0-9]{64}$'
+   AND jsonb_typeof(p->'size_bytes')='number' AND (p->>'size_bytes')::numeric BETWEEN 1001 AND 33554432
+   AND p->>'sha256'=a->>'sha256' AND p->>'size_bytes'=a->>'size_bytes' AND a->>'job_id'=p_row->>'remotion_job_id'
+   AND a->>'filename'=p_row->>'output_filename' AND a->>'drive_id'=p->>'drive_file_id'
+   AND p->>'drive_file_id'=b->>'Final_File_ID'
+   AND p_row->>'final_file_url'='https://drive.google.com/file/d/'||(a->>'drive_id')||'/view'
+   AND p_row->>'final_file_url'<>p_receipt->>'previous_final'
+   AND p_row->>'studio_preview_url'<>p_receipt->>'previous_preview'
+   AND p_row->>'studio_preview_url'='https://media.chicagoshining.com/'||k AND p->>'preview_url'=p_row->>'studio_preview_url'
+   AND b->>'Studio_Preview_R2_Key'=k AND (b->>'Studio_Preview_Updated_At')::timestamptz >= (p_receipt->>'accepted_at')::timestamptz
+   AND p->'renderer_terminal_proof'->>'schema'='studio.selected-photo-terminal.1'
+   AND p->'renderer_terminal_proof'->>'ok'='true' AND p->'renderer_terminal_proof'->>'status'='completed'
+   AND p->'renderer_terminal_proof'->>'claim_id'=p_receipt->>'revision_id' AND p->'renderer_terminal_proof'->>'job_id'=p_receipt->>'job_id'
+   AND p->'renderer_terminal_proof'->'artifact'->>'sha256'=p->>'sha256'
+   AND p->'renderer_terminal_proof'->'artifact'->>'size_bytes'=p->>'size_bytes'
+   AND p->'r2_preview_proof'->>'schema'='studio.r2-render-preview.1' AND p->'r2_preview_proof'->>'key'=k
+   AND p->'r2_preview_proof'->>'sha256'=p->>'sha256' AND p->'r2_preview_proof'->>'size_bytes'=p->>'size_bytes'
+   AND p->'contract'->>'frames'=p_row->>'render_total_frames'
+   AND p->'contract'->>'fps'=p_row->'remotion_props'->>'fps'
+   AND p->'contract'->'required_audio'=p_receipt->'mix'->'corrective'->'plan'->'required_audio'
+   AND p->'encoded'->>'width'='1080' AND p->'encoded'->>'height'='1920'
+   AND p->'encoded'->>'audio_streams'='1' AND (p->'encoded'->>'peak_db')::numeric > -35
+   AND (p->'encoded'->>'mean_db')::numeric > -50, false);
+EXCEPTION WHEN OTHERS THEN RETURN false;
+END $proof$;
+REVOKE ALL ON FUNCTION public.studio_2593_corrective_render_proof(jsonb,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_2593_corrective_render_proof(jsonb,jsonb) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.studio_2593_record_technical_qa(p_expected jsonb,p_revision uuid,p_evidence jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s' AS $qa$
+DECLARE o public.platform_outputs%ROWTYPE; r public.factory_scoped_mix_4324%ROWTYPE; p jsonb;
+BEGIN
+ SELECT * INTO o FROM public.platform_outputs WHERE id=(p_expected->>'id')::uuid FOR UPDATE;
+ IF NOT FOUND OR to_jsonb(o) IS DISTINCT FROM p_expected THEN RETURN jsonb_build_object('accepted',false); END IF;
+ SELECT * INTO r FROM public.factory_scoped_mix_4324 WHERE revision_id=p_revision AND output_id=o.id FOR UPDATE;
+ IF NOT FOUND OR NOT public.studio_2593_corrective_render_proof(to_jsonb(o),to_jsonb(r)) THEN RETURN jsonb_build_object('accepted',false); END IF;
+ p:=(o.error_messages->>'Studio_Media_Contract_Receipt_JSON')::jsonb;
+ IF jsonb_typeof(p_evidence) IS DISTINCT FROM 'object'
+ OR p_evidence->>'schema' IS DISTINCT FROM 'studio.corrective-technical-qa.1'
+ OR p_evidence->>'actor' IS DISTINCT FROM 'service:studio-quality-agent'
+ OR coalesce(p_evidence->>'github_run_id','') !~ '^[0-9]{1,20}$'
+ OR coalesce(p_evidence->>'github_sha','') !~ '^[a-f0-9]{40}$'
+ OR p_evidence->>'revision_id' IS DISTINCT FROM p_revision::text OR p_evidence->>'job_id' IS DISTINCT FROM r.job_id
+ OR p_evidence->>'sha256' IS DISTINCT FROM p->>'sha256' OR p_evidence->>'size_bytes' IS DISTINCT FROM p->>'size_bytes'
+ OR p_evidence->'creative_approval' IS DISTINCT FROM 'false'::jsonb OR p_evidence->'publishing_authorized' IS DISTINCT FROM 'false'::jsonb
+ OR p_evidence->'decode_ok' IS DISTINCT FROM 'true'::jsonb
+ OR p_evidence->>'width' IS DISTINCT FROM '1080' OR p_evidence->>'height' IS DISTINCT FROM '1920'
+ OR p_evidence->>'audio_streams' IS DISTINCT FROM '1'
+ OR jsonb_typeof(p_evidence->'integrated_lufs') IS DISTINCT FROM 'number' OR (p_evidence->>'integrated_lufs')::numeric NOT BETWEEN -24 AND 0
+ OR jsonb_typeof(p_evidence->'true_peak_db') IS DISTINCT FROM 'number' OR (p_evidence->>'true_peak_db')::numeric NOT BETWEEN -100 AND 0
+ OR jsonb_typeof(p_evidence->'duration_seconds') IS DISTINCT FROM 'number'
+ OR abs((p_evidence->>'duration_seconds')::numeric-o.render_total_frames/(o.remotion_props->>'fps')::numeric)>.08
+ THEN RETURN jsonb_build_object('accepted',false); END IF;
+ IF r.corrective_technical_qa IS NOT NULL THEN
+   IF r.corrective_technical_qa IS DISTINCT FROM p_evidence THEN RETURN jsonb_build_object('accepted',false); END IF;
+ ELSE
+   PERFORM set_config('studio.corrective_technical_qa',p_revision::text,true);
+   UPDATE public.factory_scoped_mix_4324 SET corrective_technical_qa=p_evidence WHERE revision_id=p_revision RETURNING * INTO r;
+   PERFORM set_config('studio.corrective_technical_qa','',true);
+ END IF;
+ RETURN jsonb_build_object('accepted',true,'revision_id',p_revision,'receipt',r.corrective_technical_qa);
+END $qa$;
+REVOKE ALL ON FUNCTION public.studio_2593_record_technical_qa(jsonb,uuid,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_2593_record_technical_qa(jsonb,uuid,jsonb) TO service_role;
+
 COMMIT;
