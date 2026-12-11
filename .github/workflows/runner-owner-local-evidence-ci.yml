@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'deploy/local-services/Confirm-PipelineRunnerLocalReceipt.ps1'
+      - 'deploy/local-services/Deploy-SMService.ps1'
       - '.github/workflows/runner-owner-local-evidence-ci.yml'
 permissions:
   contents: read
@@ -24,3 +25,36 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'deploy/local-services/Confirm-PipelineRunnerLocalReceipt.ps1'),[ref]$tokens,[ref]$errors)
           if($errors.Count -ne 0){throw 'PowerShell parser error'}
           & ./deploy/local-services/Confirm-PipelineRunnerLocalReceipt.ps1 -SelfTest
+      - name: Exercise bounded launcher with isolated Windows process fixtures
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null
+          $errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'deploy/local-services/Deploy-SMService.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count -ne 0){throw 'Deploy PowerShell parser error'}
+          $fn=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-BoundedRunnerLauncher'},$true)
+          if(-not $fn){throw 'Bounded launcher missing'}
+          . ([scriptblock]::Create($fn.Extent.Text))
+          $tmp=Join-Path $env:RUNNER_TEMP ('runner3396-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $tmp|Out-Null
+          try{
+            $fixture=Join-Path $tmp 'launcher fixture.ps1'
+            'param($Service); if($Service -ne "pipeline-runner"){exit 9}; exit 0'|Set-Content -LiteralPath $fixture
+            Invoke-BoundedRunnerLauncher -Launcher $fixture -LogDirectory $tmp -TimeoutMilliseconds 15000
+            if($script:RunnerLaunchUncertain){throw 'Successful launch marked uncertain'}
+            'param($Service); exit 7'|Set-Content -LiteralPath $fixture
+            $failed=$false
+            try{Invoke-BoundedRunnerLauncher -Launcher $fixture -LogDirectory $tmp -TimeoutMilliseconds 15000}catch{$failed=$true}
+            if(-not $failed -or -not $script:RunnerLaunchUncertain){throw 'Nonzero wrapper exit not fenced'}
+            'param($Service); Start-Sleep -Seconds 30'|Set-Content -LiteralPath $fixture
+            $timer=[Diagnostics.Stopwatch]::StartNew()
+            $failed=$false
+            try{Invoke-BoundedRunnerLauncher -Launcher $fixture -LogDirectory $tmp -TimeoutMilliseconds 1000}catch{$failed=$true}
+            if(-not $failed -or -not $script:RunnerLaunchUncertain -or $timer.Elapsed.TotalSeconds -gt 15){throw 'Hung wrapper failed bounded timeout'}
+            $source=Get-Content -LiteralPath 'deploy/local-services/Deploy-SMService.ps1' -Raw
+            $guard=$source.IndexOf("if ("+'$Service'+" -eq 'pipeline-runner' -and "+'$script:RunnerLaunchUncertain'+")")
+            $rollback=$source.IndexOf("Automatic rollback starting", $guard)
+            if($guard -lt 0 -or $rollback -lt $guard){throw 'Uncertain launch rollback fence missing'}
+            Write-Output 'RUNNER3396_BOUNDED_LAUNCH_FIXTURES=PASS'
+          }finally{Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue}
