@@ -41,7 +41,7 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue4403-windows-isolated-fixture.ps1'),[ref]$t,[ref]$e)
           if($e.Count){$e|ForEach-Object {Write-Host $_.Message};throw 'parse_invalid'}
       - name: Run one bounded Windows scratch fixture using existing protected Ops
-        if: steps.pin.outputs.execute == 'true'
+        if: ${{ false }} # consumed one-shot; reconcile exact terminal Ops receipt before any new execution
         env:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
           OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
@@ -113,4 +113,33 @@ jobs:
           batches=[json.loads(x.split('=',1)[1]) for x in lines if x.startswith('4403_BATCH=')]
           assert any(b['requested']==3 and b['accepted']==3 and b['peakPhysical']==3 and len({x['pid'] for x in b['physicalEvidence']})==3 for b in batches)
           print('WINDOWS4403_PHYSICAL_TRIPLE_VERIFIED')
+          PY
+      - name: Reconcile exact original fixture receipt without another shell job
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$base/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          job=866cbe76-833d-425d-b3d9-202997575540
+          curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/original.json
+          python3 - <<'PY'
+          import json,re
+          j=json.load(open('/tmp/original.json'))['job']
+          assert j['id']=='866cbe76-833d-425d-b3d9-202997575540' and j['status'] in ('ok','failed')
+          log=j.get('log','')
+          phase=re.findall(r'WINDOWS4403_FIXTURE_FAILED=([a-z_]+)',log)
+          markers=['dependency_copy_timeout','fixture_timeout','fixture_not_accepted','source_hash_mismatch','unverified','Access is denied','Cannot find path','robocopy','git.exe','Expand-Archive','exit code']
+          result={'job_id':j['id'],'status':j['status'],'exit_code':j.get('exitCode'),'failure_phase':phase,'known_markers':[m for m in markers if m.lower() in log.lower()],'log_length':len(log),'postflight':[json.loads(m) for m in re.findall(r'WINDOWS4403_POSTFLIGHT=(\{[^\r\n]+\})',log)]}
+          print('WINDOWS4403_ORIGINAL_RECEIPT='+json.dumps(result))
+          assert len(result['postflight'])==1 and result['postflight'][0]['normal_admission'] is True
           PY
