@@ -3,6 +3,16 @@ name: Deploy Studio API Worker Production
 on:
   workflow_dispatch:
     inputs:
+      owner_local_runner_confirmation:
+        description: 'One-time #3396 recovery: enter VERIFY-OWNER-LOCAL-RUNNER only after elevated local evidence'
+        required: false
+        type: string
+        default: ''
+      owner_local_runner_evidence:
+        description: 'Exact nonsecret RUNNER3396_LOCAL_EVIDENCE JSON from reviewed helper (expires after 30 minutes)'
+        required: false
+        type: string
+        default: ''
       bootstrap_schedule_reservation_namespace:
         description: 'Provision the dormant atomic scheduling Durable Object namespace (flag remains false)'
         required: false
@@ -92,7 +102,19 @@ jobs:
             jq -e --arg context "$context" 'map(select(.context==$context)) | .[0].state=="success"' /tmp/4324-initial-statuses.json >/dev/null
           done
           echo "scoped_mix_initial_release_verified=$prior"
+      - name: Verify owner-local exact source-compatible Runner for scoped recovery
+        if: github.event_name == 'workflow_dispatch' && (inputs.owner_local_runner_confirmation != '' || inputs.owner_local_runner_evidence != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+          OWNER_LOCAL_CONFIRMATION: ${{ inputs.owner_local_runner_confirmation }}
+          OWNER_LOCAL_EVIDENCE: ${{ inputs.owner_local_runner_evidence }}
+        shell: bash
+        run: bash .github/scripts/verify-3396-owner-local-worker-compatibility.sh
       - name: Require exact verified scoped mix Runner before Worker
+        if: github.event_name != 'workflow_dispatch' || (inputs.owner_local_runner_confirmation == '' && inputs.owner_local_runner_evidence == '')
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -602,6 +624,17 @@ jobs:
           fi
           echo 'incident2670_global_worker_flag=ABSENT_IN_ACTIVE_AND_STAGED_VERSIONS'
 
+      - name: Recheck owner-local Runner process generation immediately before Worker upload
+        if: github.event_name == 'workflow_dispatch' && (inputs.owner_local_runner_confirmation != '' || inputs.owner_local_runner_evidence != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+          OWNER_LOCAL_CONFIRMATION: ${{ inputs.owner_local_runner_confirmation }}
+          OWNER_LOCAL_EVIDENCE: ${{ inputs.owner_local_runner_evidence }}
+        shell: bash
+        run: bash .github/scripts/verify-3396-owner-local-worker-compatibility.sh
       - name: Deploy source with preserved vars secrets and explicit R2 binding
         id: deploy_source
         shell: bash
