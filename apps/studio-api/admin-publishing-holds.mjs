@@ -83,6 +83,12 @@ export function classifyAdminPublishingHold(row) {
   const block = note => ({ releasable:false, block_reason:note, reason, reason_source:source });
   if (!yes(row?.do_not_publish)) return block("This output is not on hold");
   if (str(row?.test_run_id)) return block("Test output: this is a permanent publishing restriction");
+  // A creative QA hold is owned by the corrective-media workflow, not the
+  // generic administrator release control. An existing approval may refer to
+  // the very artifact that failed QA; it cannot establish a corrected revision.
+  if (/^quality_assurance(?:_|$)|(?:^|_)creative_qa(?:_|$)/i.test(str(row?.publish_hold_source))) {
+    return block("Protected creative QA hold: resolve the failed media revision and independently verify corrected media in its owning workflow");
+  }
   if (markers.some(key=>/native_gallery.*(?:rehold|re_hold)/i.test(key))) {
     return block("Native-gallery recovery hold: review and finally approve the exact slides in Factory before release (see issue #2294)");
   }
