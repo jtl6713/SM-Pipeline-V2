@@ -206,3 +206,50 @@ jobs:
           assert j['status']=='ok' and len(lines)==1,'scratch readback failed; do not guess'
           print(lines[0])
           PY
+      - name: Resume exact partial dependency staging without maintenance
+        if: steps.pin.outputs.execute == 'true'
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          script=.github/scripts/issue4403-resume-scratch-stage.ps1
+          test "$(git rev-parse HEAD:$script)" = e082a37c0b662cc360145bc8d6569430c95d32bf
+          base=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$base/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          jq -Rs '{command:.,confirm:true}' "$script" >/tmp/stage-resume.json
+          job=''
+          for i in $(seq 1 12); do
+            if curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$base/api/status" | jq -e '.ok==true and has("activeJobId") and .activeJobId==null' >/dev/null; then
+              code=$(curl -sS --max-time 15 -o /tmp/start.json -w '%{http_code}' -X POST "$base/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/stage-resume.json)
+              if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/start.json); break; fi
+              [[ "$code" == 409 ]] || exit 1
+            fi
+            sleep 5
+          done
+          test -n "$job"
+          echo "WINDOWS4403_STAGE_OPS_JOB=$job"
+          for i in $(seq 1 105); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/resume-job.json
+            state=$(jq -r '.job.status' /tmp/resume-job.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python3 - <<'PY'
+          import json,re
+          j=json.load(open('/tmp/resume-job.json'))['job']
+          log=j.get('log','')
+          ready=[json.loads(x.split('=',1)[1]) for x in log.splitlines() if x.startswith('WINDOWS4403_STAGE_READY=')]
+          for phase in re.findall(r'WINDOWS4403_STAGE_FAILED=([a-z_]+);',log):
+              print('WINDOWS4403_STAGE_FAILED_PHASE='+phase)
+          for x in ready: print('WINDOWS4403_STAGE_READY='+json.dumps(x))
+          assert j['status']=='ok' and len(ready)==1 and ready[0]['normal_admission'] and ready[0]['readonly_compare_exit']==0
+          assert ready[0]['production_render_submissions']==ready[0]['production_writes']==ready[0]['production_restarts']==0 and ready[0]['maintenance_acquired'] is False
+          PY
