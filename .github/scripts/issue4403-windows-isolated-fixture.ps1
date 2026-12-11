@@ -11,6 +11,8 @@ $owner=[guid]::NewGuid().ToString('N')
 $scratch=Join-Path $env:TEMP ('issue4403-fixture-'+$owner)
 $runnerLease=$false
 $rendererLease=$false
+$runnerAttempt=$false
+$rendererAttempt=$false
 $fixtureProc=$null
 $success=$false
 function Need([bool]$ok){if(!$ok){throw 'unverified'}}
@@ -29,7 +31,7 @@ function AssertHeadroom {
  $c=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/internal/render-capacity' -Headers $ah -TimeoutSec 10
  $m=$c.sample
  $age=([DateTimeOffset]::UtcNow-([DateTimeOffset]$m.sampledAtUtc)).TotalSeconds
- Need ($c.ok -eq $true -and $age -ge 0 -and $age -le 15 -and $m.logicalCpu -ge 6 -and $m.cpuBusy -lt 0.8 -and $m.freeMemory -ge 10GB -and $m.freeDisk -ge 35GB -and $c.memory.cooldownActive -eq $false)
+ Need ($c.ok -eq $true -and $age -ge 0 -and $age -le 15 -and $null -ne $m.cpuBusy -and $m.logicalCpu -ge 6 -and $m.cpuBusy -ge 0 -and $m.cpuBusy -lt 0.8 -and $m.freeMemory -ge 10GB -and $m.freeDisk -ge 35GB -and $c.memory.cooldownActive -eq $false)
 }
 try {
  $mf=Get-Content -LiteralPath (Join-Path $rt '.smv2-deployment.json') -Raw|ConvertFrom-Json
@@ -62,7 +64,8 @@ try {
  Need ($LASTEXITCODE -eq 0 -and $actual -ceq $expected)
  # Copy only installed dependencies into scratch; never share a writable runtime tree.
  $dep=Join-Path $root 'node_modules'
- $copy=Start-Process -FilePath 'robocopy.exe' -ArgumentList @('"'+(Join-Path $rt 'node_modules')+'"','"'+$dep+'"','/E','/XJ','/R:0','/W:0','/NFL','/NDL','/NJH','/NJS','/NP') -PassThru -WindowStyle Hidden
+ $fromArg='"'+(Join-Path $rt 'node_modules')+'"';$toArg='"'+$dep+'"'
+ $copy=Start-Process -FilePath 'robocopy.exe' -ArgumentList @($fromArg,$toArg,'/E','/XJ','/R:0','/W:0','/NFL','/NDL','/NJH','/NJS','/NP') -PassThru -WindowStyle Hidden
  if(!$copy.WaitForExit(60000)){$copy.Kill();throw 'dependency_copy_timeout'}
  Need ($copy.ExitCode -lt 8 -and (Test-Path -LiteralPath (Join-Path $dep '.bin\remotion.cmd')))
  $node=(Get-Command node.exe -CommandType Application).Source
@@ -80,20 +83,24 @@ try {
  $phase='exclusive_gate'
  AssertIdle (GetWork) (GetRender) $false
  AssertHeadroom
+ $runnerAttempt=$true
  $g=ChangeGate 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' $rh @{action='begin';token=$owner}
  Need ($g.ok -eq $true)
  $runnerLease=$true
+ $rendererAttempt=$true
  $g=ChangeGate 'http://127.0.0.1:3333/admin/admission-fence' $ah @{action='begin';owner=$owner}
  Need ($g.ok -eq $true)
  $rendererLease=$true
  AssertIdle (GetWork) (GetRender) $true
  AssertHeadroom
+ Need (@(Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe' OR Name='ffprobe.exe'").Count -eq 0)
  $phase='fixture'
  $env:QA4403_WINDOWS_ISOLATED='1'
  $env:QA4403_FIXTURE_ROOT=$root
  $stdout=Join-Path $scratch 'fixture.stdout'
  $stderr=Join-Path $scratch 'fixture.stderr'
- $fixtureProc=Start-Process -FilePath $node -ArgumentList @('"'+$fixture+'"') -WorkingDirectory $scratch -RedirectStandardOutput $stdout -RedirectStandardError $stderr -WindowStyle Hidden -PassThru
+ $fixtureArg='"'+$fixture+'"'
+ $fixtureProc=Start-Process -FilePath $node -ArgumentList @($fixtureArg) -WorkingDirectory $scratch -RedirectStandardOutput $stdout -RedirectStandardError $stderr -WindowStyle Hidden -PassThru
  if(!$fixtureProc.WaitForExit(145000)){
   & taskkill.exe /PID $fixtureProc.Id /T /F | Out-Null
   throw 'fixture_timeout'
@@ -109,8 +116,8 @@ try {
 } finally {
  # Only release leases acquired by this invocation, never another owner's.
  $renderRelease=$false;$runnerRelease=$false
- if($rendererLease){try{$g=ChangeGate 'http://127.0.0.1:3333/admin/admission-fence' $ah @{action='end';owner=$owner};$renderRelease=($g.ok -eq $true)}catch{}}
- if($runnerLease){try{$g=ChangeGate 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' $rh @{action='end';token=$owner};$runnerRelease=($g.ok -eq $true)}catch{}}
+ if($rendererAttempt){try{$g=ChangeGate 'http://127.0.0.1:3333/admin/admission-fence' $ah @{action='end';owner=$owner};$renderRelease=($g.ok -eq $true)}catch{}}
+ if($runnerAttempt){try{$g=ChangeGate 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' $rh @{action='end';token=$owner};$runnerRelease=($g.ok -eq $true)}catch{}}
  $released=$false;$h=$null
  try{$h=GetRender;$w=GetWork;$released=($h.ok -eq $true -and $w.ok -eq $true -and !$h.admissionFence.admissionClosed -and !$w.smv1_maintenance_active)}catch{}
  Write-Output ('WINDOWS4403_POSTFLIGHT='+(@{fixture_success=$success;renderer_lease_acquired=$rendererLease;runner_lease_acquired=$runnerLease;renderer_release=$renderRelease;runner_release=$runnerRelease;normal_admission=$released;cap=$h.remotionMaxConcurrent;production_writes=0;production_render_submissions=0;production_restarts=0;scratch_retained=$true}|ConvertTo-Json -Compress))
