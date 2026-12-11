@@ -1,3 +1,4 @@
+import {prepareCorrectiveRemix,acceptCorrectiveRemix,CORRECTIVE_REMIX_RELEASE_ENABLED} from "./factory-corrective-remix-2593.mjs";
 import {loadScopedMixOutput,scopedMixInput,acceptScopedMix,scopedMixReceipt,reconcileScopedMixes,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
 import {phase6AudioMixFieldsFromPayload as scopedAudioFields,mapPhase6CreativeOutput as scopedMapOutput} from "./worker-functions-03.mjs";
 import {resolveWorkingContentProfile as scopedAuthorizeProfile} from "./worker-functions-01.mjs";
@@ -4764,6 +4765,23 @@ export default {
         assertWriteRequest(request, env);
         requirePermission(authorization, "outputs_review");
         const input=await request.clone().json().catch(()=>null);
+        if(input?.action==="plan_corrective_remix_single"||input?.action==="apply_corrective_remix_single"){
+          try {
+            const id=url.pathname.split("/")[3], actor=authorization?.user?.email||authorization?.email;
+            let profile;
+            const authorize=async p=>{await scopedAuthorizeProfile(env,authorization,p);profile=p;};
+            const row=await loadScopedMixOutput(env,id,authorize);
+            const plan=await prepareCorrectiveRemix(env,{row,profile,revisionId:input.revision_id,actor,input});
+            if(input.action==="plan_corrective_remix_single"){
+              // Preview only; never return private source URLs or a reusable write payload.
+              return respond(request,env,{ok:true,revision_id:plan.revision_id,output_record_id:id,expected_job_id:plan.expected_job_id,
+                required_audio:plan.required_audio,source_corrections:plan.evidence.sources.map(s=>s.clip_id),
+                fresh_human_review_required:true,publication_authorized:false,release_enabled:CORRECTIVE_REMIX_RELEASE_ENABLED});
+            }
+            const result=await acceptCorrectiveRemix(env,{row,plan});
+            return respond(request,env,{ok:true,...result,message:"Corrective revision accepted; only this output will render, and publication remains held."});
+          }catch(error){throw new HttpError(error?.status||503,String(error?.message||error));}
+        }
         if(input?.action==="apply_audio_mix_single"||input?.action==="check_audio_mix_single"){
           try {
             const id=url.pathname.split("/")[3], actor=authorization?.user?.email||authorization?.email;
