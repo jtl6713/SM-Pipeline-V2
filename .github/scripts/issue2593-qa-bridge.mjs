@@ -17,11 +17,12 @@ export async function handle(request,env,now=Date.now()){
  if(url.search||url.hash)return denied(404,"exact_route_required");
  const desk=url.pathname==="/api/factory/desk";
  const match=/^\/api\/factory\/outputs\/(rec[A-Za-z0-9]{14})\/preview$/.exec(url.pathname);
- if(!desk&&(!match||!Object.hasOwn(TARGETS,match[1])))return denied(404,"exact_route_required");
+ const creative=/^\/api\/outputs\/(rec[A-Za-z0-9]{14})\/creative$/.exec(url.pathname);
+ if(!desk&&!(match&&Object.hasOwn(TARGETS,match[1]))&&!(creative&&Object.hasOwn(TARGETS,creative[1])))return denied(404,"exact_route_required");
  const range=request.headers.get("Range");
- if(range&&(desk||range!=="bytes=0-0"))return denied(400,"unsupported_range");
+ if(range&&(desk||creative||range!=="bytes=0-0"))return denied(400,"unsupported_range");
  const h={"Cf-Access-Authenticated-User-Email":env.QA_ACTOR,"Origin":"https://studio.chicagoshining.com",
-   Accept:desk?"application/json":"video/mp4","Cache-Control":"no-cache"};
+   Accept:desk||creative?"application/json":"video/mp4","Cache-Control":"no-cache"};
  if(range)h.Range=range;
  // Reuse established protected service binding identity, never forwarded caller headers.
  const upstream=await env.STUDIO_API.fetch(new Request("https://studio.chicagoshining.com"+url.pathname,
@@ -39,6 +40,16 @@ export async function handle(request,env,now=Date.now()){
          can_preview:c.can_preview,do_not_publish:c.do_not_publish,auto_publish_enabled:c.auto_publish_enabled}));
    }
    return Response.json({ok:true,read_source:"supabase",lanes},{headers});
+ }
+ if(creative){
+   if(upstream.status!==200)return denied(502,"creative_http_"+upstream.status);
+   const d=await upstream.json().catch(()=>null),o=d?.output,t=TARGETS[creative[1]];
+   if(d?.ok!==true||o?.id!==creative[1]||Number(o.output_id)!==t.number||!o.remotion_job_id||!o.final_file_id)
+     return denied(502,"creative_identity_unverified");
+   return Response.json({ok:true,id:o.id,output_id:t.number,job_id:o.remotion_job_id,final_file_id:o.final_file_id,
+     preview_updated_at:o.studio_preview_updated_at||null,revision_id:o.scoped_mix?.revision_id||null,
+     corrective:o.scoped_mix?.corrective===true,render_status:o.render_status,review_status:o.review_status,
+     do_not_publish:o.do_not_publish,auto_publish_enabled:o.auto_publish_enabled},{headers});
  }
  if(upstream.status!==(range?206:200))return denied(502,"preview_http_"+upstream.status);
  if(!/^video\/mp4(?:;|$)/i.test(upstream.headers.get("Content-Type")||""))return denied(502,"preview_mime_unverified");
