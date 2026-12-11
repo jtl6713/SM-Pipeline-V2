@@ -20,7 +20,7 @@ from studio_produce.selected_photo_identity import (
 from studio_produce.selected_photo_recovery import (
     blocked_selected_photo_job, selected_photo_resume_reason, prepare_selected_photo_resume,
 )
-from studio_produce.steps import STEP_HANDLERS, StepBlocked, StepWait, pick_resume_step, render_progress_detail
+from studio_produce.steps import STEP_HANDLERS, DurableRenderWait, StepBlocked, StepWait, pick_resume_step, render_progress_detail
 from vibe_cut import is_vibe_cut_notes
 
 logger = logging.getLogger("pipeline-runner.studio-produce")
@@ -354,6 +354,7 @@ def _run_governed(request_id: str, token: str) -> None:
     requeue = False
     progressed = False
     maintenance_yield = False
+    downstream_wait = False
     try:
         if not governor.job_valid(request_id, token):
             return
@@ -373,12 +374,14 @@ def _run_governed(request_id: str, token: str) -> None:
                     global_lease_stopped=global_guard.lost,
                 )
                 maintenance_yield = outcome == "maintenance_yield"
-                requeue = outcome in {"yielded", "yielded_progressed", "maintenance_yield"}
+                downstream_wait = outcome == "downstream_wait"
+                requeue = outcome in {"yielded", "yielded_progressed", "maintenance_yield", "downstream_wait"}
                 progressed = outcome in {"yielded_progressed", "completed_progressed"}
                 if global_guard.lost.is_set():
                     # Never claim global recovery success after a lost fence.
                     requeue = True
                     progressed = False
+                    downstream_wait = False
                 elif progressed:
                     global_guard.mark_progress()
     except SelectedPhotoJobConflict:
@@ -413,7 +416,10 @@ def _run_governed(request_id: str, token: str) -> None:
                 logger.exception("unable to persist governed producer failure; retaining job request=%s", request_id)
                 requeue = True
     finally:
-        governor.finish_job(request_id, token, requeue=requeue, progressed=progressed, maintenance_yield=maintenance_yield)
+        if downstream_wait:
+            governor.finish_job(request_id, token, requeue=True, downstream_wait=True)
+        else:
+            governor.finish_job(request_id, token, requeue=requeue, progressed=progressed, maintenance_yield=maintenance_yield)
 
 
 def _run_safe(request_id: str) -> None:
@@ -532,6 +538,11 @@ def _run(
                 return "yielded_progressed" if advanced else "yielded"
             assert_current_attempt()
             _write_owned_job_if_changed(client, request, read_job(request), with_step(job, step, detail=str(exc.detail), bump_attempt=False))
+            if (lease_token and probe_epoch is None and isinstance(exc, DurableRenderWait)
+                    and governor.job_valid(request_id, lease_token)
+                    and not (heartbeat_stopped and heartbeat_stopped.is_set())
+                    and not (global_lease_stopped and global_lease_stopped.is_set())):
+                return "downstream_wait"
             wait_streak += 1
             # A render that is waiting on media cannot monopolize the sole
             # half-open probe slot. Give another FIFO request its own fenced

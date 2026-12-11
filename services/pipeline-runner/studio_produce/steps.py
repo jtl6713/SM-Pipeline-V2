@@ -46,6 +46,46 @@ class StepWait(RuntimeError):
         self.detail = detail
 
 
+class DurableRenderWait(StepWait):
+    """Exact downstream ownership or explicit admission refusal, not failure."""
+
+
+def _durable_render_wait(request, outputs, shared_plan, capacity_deferred):
+    from studio_produce.selected_photo_render import (
+        request_render_identity, source_receipt, render_receipt,
+    )
+    identity = request_render_identity(request)
+    if identity is None:
+        return False
+    by_id = {row["id"]: row for row in outputs}
+
+    def waiting(row):
+        if source_receipt(row) != identity:
+            return False
+        status = field_str(row, "Render_Status")
+        job_id = field_str(row, "Remotion_Job_ID")
+        status_url = field_str(row, "Remotion_Status_URL")
+        if job_id or status_url:
+            return bool(status.lower() == "rendering" and job_id and status_url
+                        and render_receipt(row) == identity)
+        return bool(capacity_deferred and status in {"Ready for Render", "Waiting in Render Queue"})
+
+    pending = [row for row in outputs if not _output_file_ready(row)]
+    if not pending:
+        return False
+    for row in pending:
+        meta = shared_plan.get(row["id"]) or {}
+        if source_receipt(row) != identity:
+            return False
+        if meta.get("role") == "sibling":
+            canonical = by_id.get(meta.get("canonical_id"))
+            if canonical is None or not waiting(canonical):
+                return False
+        elif not waiting(row):
+            return False
+    return True
+
+
 CONTENT_PROFILES_TABLE = "tblNYg2QB0BmmVACy"
 
 
@@ -1947,6 +1987,9 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         detail = render_progress_detail(ctx["outputs"])
         if prelaunch_waits:
             detail += " (" + ", ".join(sorted(set(prelaunch_waits))) + ")"
+        if (adaptive_selected and not transient and not prelaunch_waits
+                and _durable_render_wait(ctx["request"], ctx["outputs"], shared_plan, capacity_deferred)):
+            raise DurableRenderWait(detail)
         raise StepWait(detail)
     raise StepBlocked("Outputs are stamped but none are eligible for R3/R4/letter")
 

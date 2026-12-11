@@ -184,3 +184,21 @@ def test_saved_valid_audio_and_cover_advance_without_provider_call(monkeypatch):
         "Thumbnail_URL": "https://media.chicagoshining.com/studio/previews/thumbnails/cover-9x16.png",
     }}
     assert steps.step_audio(object(), {"parent": parent, "request": {"fields": {}}, "outputs": []}) == "images"
+
+
+def test_durable_render_wait_requires_exact_attachment_or_capacity(monkeypatch):
+    from studio_produce import steps, selected_photo_render as receipts
+    identity = {"revision": "test"}
+    monkeypatch.setattr(receipts, "request_render_identity", lambda _: identity)
+    monkeypatch.setattr(receipts, "source_receipt", lambda row: row.get("source"))
+    monkeypatch.setattr(receipts, "render_receipt", lambda row: row.get("render"))
+    monkeypatch.setattr(steps, "_output_file_ready", lambda _: False)
+    attached = {"id": "a", "source": identity, "render": identity, "fields": {
+        "Render_Status": "Rendering", "Remotion_Job_ID": "job-a", "Remotion_Status_URL": "https://example.com/job-a"}}
+    queued = {"id": "b", "source": identity, "fields": {"Render_Status": "Waiting in Render Queue"}}
+    assert steps._durable_render_wait({}, [attached], {}, False)
+    assert not steps._durable_render_wait({}, [attached, queued], {}, False)
+    assert steps._durable_render_wait({}, [attached, queued], {}, True)
+    assert not steps._durable_render_wait({}, [{**attached, "render": None}], {}, True)
+    assert not steps._durable_render_wait({}, [{**attached, "fields": {**attached["fields"], "Render_Status": "Failed"}}], {}, True)
+    assert not steps._durable_render_wait({}, [{**queued, "fields": {**queued["fields"], "Remotion_Job_ID": "partial"}}], {}, True)
