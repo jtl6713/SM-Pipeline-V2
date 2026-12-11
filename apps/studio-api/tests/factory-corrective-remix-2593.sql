@@ -16,7 +16,7 @@ INSERT INTO public.media_assets VALUES
  '{"rights_status":"Owned","content_profile_airtable_id":"recPPPPPPPPPPPPPP","source_master_drive_id":"sourceMasterID123"}');
 DO $test$
 DECLARE old jsonb; other_rows jsonb; parents jsonb; plan jsonb; payload jsonb; clips jsonb; selection jsonb; mix jsonb;
- row_now jsonb; res jsonb; receipt jsonb; j text:='job-20261211123456-aaaaaaaa-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+ row_now jsonb; res jsonb; receipt jsonb; proof jsonb; tech jsonb; visual jsonb; key text; j text:='job-20261211123456-aaaaaaaa-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
  rev uuid:='25930000-0000-4000-8000-000000000001'; rev2 uuid:='25930000-0000-4000-8000-000000000002';
  target uuid:='30000000-0000-0000-0000-000000000099';
 BEGIN
@@ -87,7 +87,56 @@ BEGIN
   UPDATE public.factory_scoped_mix_4324 SET state='completed' WHERE revision_id=rev;
   RAISE EXCEPTION 'technical-only completion accepted';
  EXCEPTION WHEN OTHERS THEN IF SQLERRM NOT LIKE 'corrective revision is immutable%' THEN RAISE; END IF; END;
+ key:='studio/previews/recOOOOOOOOOOOOOO/jobs/'||j||'.mp4';
+ proof:=jsonb_build_object('version',1,'job_id',j,'sha256',repeat('d',64),'size_bytes',2000,'drive_file_id','newDriveFileID123','preview_url','https://media.chicagoshining.com/'||key,
+ 'renderer_terminal_proof',jsonb_build_object('ok',true,'schema','studio.selected-photo-terminal.1','claim_id',rev,'job_id',j,'status','completed','artifact',jsonb_build_object('sha256',repeat('d',64),'size_bytes',2000)),
+ 'r2_preview_proof',jsonb_build_object('schema','studio.r2-render-preview.1','key',key,'sha256',repeat('d',64),'size_bytes',2000),
+ 'contract',jsonb_build_object('frames',900,'fps',30,'width',1080,'height',1920,'required_audio',jsonb_build_object('music',true,'voiceover',true)),
+ 'encoded',jsonb_build_object('duration_seconds',30,'encoded_frames',900,'width',1080,'height',1920,'audio_streams',1,'peak_db',-4,'mean_db',-20));
+ UPDATE public.platform_outputs SET render_status='Rendered',output_status='Ready for Review',review_status='Review Sent',final_file_storage_status='Uploaded',
+ final_file_url='https://drive.google.com/file/d/newDriveFileID123/view',studio_preview_url='https://media.chicagoshining.com/'||key,
+ error_messages=error_messages||jsonb_build_object('Final_File_ID','newDriveFileID123','Studio_Media_Contract_Receipt_JSON',proof,'Studio_Preview_R2_Key',key,'Studio_Preview_Updated_At',clock_timestamp())
+ WHERE id=target;
+ SELECT to_jsonb(o) INTO row_now FROM public.platform_outputs o WHERE id=target;
+ res:=public.studio_2593_complete_corrective_qa(row_now,rev);
+ IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'QA completion without observations'; END IF;
+ tech:=jsonb_build_object('schema','studio.corrective-technical-qa.1','actor','service:studio-quality-agent','github_run_id','12345','github_sha',repeat('a',40),
+ 'revision_id',rev,'job_id',j,'sha256',repeat('d',64),'size_bytes',2000,'creative_approval',false,'publishing_authorized',false,
+ 'decode_ok',true,'width',1080,'height',1920,'audio_streams',1,'integrated_lufs',-17.5,'true_peak_db',-2,'duration_seconds',30);
+ res:=public.studio_2593_record_technical_qa(row_now,rev,tech||'{"integrated_lufs":-90}');
+ IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'silent media accepted'; END IF;
+ res:=public.studio_2593_record_technical_qa(row_now,rev,tech||jsonb_build_object('sha256',repeat('b',64)));
+ IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'wrong byte identity accepted'; END IF;
+ res:=public.studio_2593_record_technical_qa(row_now,rev,tech);
+ IF res->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'exact technical evidence rejected: %',res; END IF;
+ res:=public.studio_2593_complete_corrective_qa(row_now,rev);
+ IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'technical-only hold release'; END IF;
+ visual:=jsonb_build_object('schema','studio.corrective-creative-observation.1','actor','service:studio-quality-agent','github_run_id','12346','github_sha',repeat('b',40),
+ 'revision_id',rev,'job_id',j,'sha256',repeat('d',64),'technical_run_id','12345','assessment_method','reviewed_actual_audio_visual_inspection',
+ 'audio_verified',true,'visual_verified',true,'source_order_verified',true,'watermark_verified',true,'publishing_authorized',false,
+ 'audio_notes','Synthetic test fixture: narration and music inspected.','visual_notes','Synthetic test fixture: source order and watermark inspected.',
+ 'evidence_reference','https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/12345');
+ res:=public.studio_2593_record_creative_qa(row_now,rev,visual||'{"github_run_id":"12345"}');
+ IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'same-run creative attestation accepted'; END IF;
+ res:=public.studio_2593_record_creative_qa(row_now,rev,visual||'{"watermark_verified":false}');
+ IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'failed watermark accepted'; END IF;
+ res:=public.studio_2593_record_creative_qa(row_now,rev,visual);
+ IF res->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'reviewed creative evidence rejected: %',res; END IF;
+ res:=public.studio_2593_complete_corrective_qa(row_now,rev);
+ IF res->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'exact independent QA completion rejected: %',res; END IF;
+ SELECT to_jsonb(o) INTO row_now FROM public.platform_outputs o WHERE id=target;
+ IF row_now->>'do_not_publish' IS DISTINCT FROM 'false' OR row_now->>'auto_publish_enabled' IS DISTINCT FROM 'false'
+ OR row_now->>'publish_status' IS DISTINCT FROM 'Not Ready' OR row_now->>'review_status' IS DISTINCT FROM 'Review Sent'
+ OR row_now->>'studio_scheduled_at' IS NOT NULL OR row_now->>'production_approved_at' IS NOT NULL
+ OR row_now->'error_messages' ? 'SM_Factory_Supabase_Approval_Receipt' OR row_now->'error_messages' ? 'SM_Creative_QA_Hold'
+ OR row_now->'error_messages' ? 'SM_Creative_QA_Hold_2593'
+ OR row_now->'error_messages'->'SM_Corrective_QA_Receipt_2593'->>'sha256' IS DISTINCT FROM repeat('d',64)
+ THEN RAISE EXCEPTION 'QA return improperly approved or scheduled'; END IF;
+ BEGIN
+  UPDATE public.platform_outputs SET error_messages=error_messages-'SM_Corrective_QA_Receipt_2593' WHERE id=target;
+  RAISE EXCEPTION 'completed corrective history erased';
+ EXCEPTION WHEN OTHERS THEN IF SQLERRM NOT LIKE 'completed corrective QA history%' THEN RAISE; END IF; END;
  IF (SELECT jsonb_agg(to_jsonb(o) ORDER BY id) FROM public.platform_outputs o WHERE id<>target) IS DISTINCT FROM other_rows
  OR (SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM public.production_requests p) IS DISTINCT FROM parents THEN RAISE EXCEPTION 'sibling or parent changed'; END IF;
- RAISE NOTICE 'Historical correction admission, frozen claim, artifact reservation and no-release fences verified';
+ RAISE NOTICE 'Historical correction, frozen claim, reserved artifact, independent technical and creative QA, fresh review and sibling isolation verified';
 END $test$;

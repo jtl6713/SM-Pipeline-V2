@@ -49,7 +49,7 @@ BEGIN
  OR coalesce(bag->>'Factory_Review_Handoff_Safety_Hold_At','')<>''
  OR EXISTS(SELECT 1 FROM jsonb_each_text(bag) j(k,v) WHERE
     (k ~* '^(Platform_(Post|Media)_ID|Publish_(Started|Locked)_At|Publish_Locked_By|Studio_Publish_Dispatch_(At|Count)|IG_Story_(Container|Post)_ID|IG_(Carousel|Reel)_Container_ID|FB_(Post|Video|Reel)_ID|YouTube_(Video_ID|Upload_ID)|TikTok_(Publish_ID|Draft_ID|Draft_Publish_ID|Upload_ID)|Last_Publish_Attempt_At|.*(Publish|Draft|Story|Reel|Carousel)_Attempt_Count)$'
-    OR k ~ '^Studio_(Selected_Photo_|Concurrent_Render_Claim)') AND coalesce(v,'') NOT IN ('','0','false','null'))
+    OR k ~ '^Studio_(Selected_Photo_|Concurrent_Render_Claim|R4_Render_Claim_4403|Shared_Render_Receipt_4403)') AND coalesce(v,'') NOT IN ('','0','false','null'))
  OR coalesce(o.selected_assets,'{}'::jsonb) ? 'selected_photo_render_identity'
  OR coalesce(o.remotion_props,'{}'::jsonb) ? 'selected_photo_render_identity'
  OR EXISTS(SELECT 1 FROM public.factory_scoped_mix_4324 WHERE output_id=o.id AND state<>'completed')

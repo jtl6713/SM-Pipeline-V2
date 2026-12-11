@@ -12214,10 +12214,13 @@ export async function getStudioOperationsQueue(request, env, authorization) {
     // A held wrong-location/wrong-season image must be visibly repairable in
     // Factory, never offered as a ready-to-approve or scheduled item.
     const creativeQaMarker = f(record, "SM_2618_Creative_QA_Hold");
-    const creativeQa = f(record, "Do_Not_Publish") === true
-      && creativeQaMarker?.publishing_permitted === false;
+    const qaFailedRevision = f(record,"SM_Creative_QA_Hold_2593") || f(record,"SM_Creative_QA_Hold");
+    const correctiveMix = f(record,"Studio_Scoped_Mix_4324");
+    const correctivePending = correctiveMix?.corrective === true && correctiveMix.state !== "completed";
+    const creativeQa = (f(record, "Do_Not_Publish") === true && creativeQaMarker?.publishing_permitted === false)
+      || Boolean(qaFailedRevision) || correctivePending;
     const creativeQaReason = creativeQa
-      ? String(creativeQaMarker.evidence || "Media or location correction pending").slice(0, 450)
+      ? String(qaFailedRevision?.reason || (correctivePending ? "Selected-output correction awaits independent audio and visual QA" : creativeQaMarker?.evidence) || "Media or location correction pending").slice(0, 450)
       : null;
     // #2294: an exact pending draft-slide inventory can be offered for
     // inspection while its formal media/package review remains incomplete.
@@ -12391,7 +12394,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
         ? [resolveCandidate ? "Human review required — use Review & Resolve" : "Studio must verify source artwork, branding and rights before final review"]
         : readiness.missing_requirements,
       review_package_reason: creativeQa
-        ? "creative_qa_hold_2618"
+        ? (qaFailedRevision || correctivePending ? "creative_qa_hold_2593" : "creative_qa_hold_2618")
         : candidateGalleryReview
         ? "unverified_native_candidate_visual_review_only" : readiness.reason,
       updated_at: outputUpdatedAt,
