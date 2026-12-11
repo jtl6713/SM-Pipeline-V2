@@ -18,7 +18,17 @@ export function renderingReviewHoldPresent(readField) {
   const active = readField(RENDER_REVIEW_HOLD_FIELDS[0]);
   const checked = active === true || active === 1 ||
     (typeof active === "string" && active.trim().toLowerCase() === "true");
-  return checked || RENDER_REVIEW_HOLD_FIELDS.slice(1).some(
+  // A failed creative QA artifact may have a historical Factory approval.
+  // This explicit active marker is removed only by its owning corrective
+  // workflow after revision-specific verification and required human review.
+  // Never infer resolution from a mutable publishing checkbox or approval.
+  const creativeHold = ["SM_Creative_QA_Hold", "SM_Creative_QA_Hold_2593"].some(field => {
+    const value = readField(field);
+    if (value == null || value === false || value === 0) return false;
+    if (typeof value === "string") return !["", "false", "0", "null", "none"].includes(value.trim().toLowerCase());
+    return true;
+  });
+  return checked || creativeHold || RENDER_REVIEW_HOLD_FIELDS.slice(1).some(
     field => String(readField(field) ?? "").trim().length > 0
   );
 }
