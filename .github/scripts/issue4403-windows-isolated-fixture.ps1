@@ -136,18 +136,25 @@ try {
  $stderr=Join-Path $scratch 'fixture.stderr'
  $fixtureArg='"'+$fixture+'"'
  $fixtureProc=Start-Process -FilePath $node -ArgumentList @($fixtureArg) -WorkingDirectory $scratch -RedirectStandardOutput $stdout -RedirectStandardError $stderr -WindowStyle Hidden -PassThru
+ $retainedProcessHandle=$fixtureProc.Handle
+ Need ($retainedProcessHandle -ne [IntPtr]::Zero)
  if(!$fixtureProc.WaitForExit(120000)){
   & taskkill.exe /PID $fixtureProc.Id /T /F | Out-Null
   throw 'fixture_timeout'
  }
  Get-Content -LiteralPath $stdout|Where-Object {$_ -match '^4403_(BATCH|MEDIA|HOST|CAPACITY_BLOCKED|ISOLATED_TRIPLE_PASS|ADAPTIVE_PARTIAL)='}
- if($fixtureProc.ExitCode -ne 0){throw 'fixture_not_accepted'}
+ # Windows PowerShell can lose ExitCode unless the process handle is retained.
+ $fixtureProc.Refresh()
+ $exitCode=$fixtureProc.ExitCode
+ Write-Host ('WINDOWS4403_PROCESS_EXIT='+(@{pid=$fixtureProc.Id;has_exited=$fixtureProc.HasExited;exit_code=$exitCode}|ConvertTo-Json -Compress))
+ if($null -eq $exitCode -or $exitCode -ne 0){throw 'fixture_not_accepted'}
  Need (@(Get-Content -LiteralPath $stdout|Where-Object {$_ -match '^4403_ISOLATED_TRIPLE_PASS='}).Count -eq 1)
  $phase='postflight'
  AssertIdle (GetWork) (GetRender) $true
  $success=$true
 } catch {
  Write-Host ('WINDOWS4403_FIXTURE_FAILED='+$phase)
+ if($_.Exception.Message -eq 'fixture_not_accepted'){Write-Host 'WINDOWS4403_EXIT_UNVERIFIED'}
  if($_.Exception.Message -match '^inventory_mismatch:[A-Za-z0-9_./-]+$'){Write-Host ('WINDOWS4403_INVENTORY_MISMATCH='+$_.Exception.Message)}
 } finally {
  # Only release leases acquired by this invocation, never another owner's.
