@@ -147,7 +147,7 @@ jobs:
           assert len(result['postflight'])==1 and result['postflight'][0]['normal_admission'] is True
           PY
       - name: Recover owner-authorized exact 11781 completed artifact via guarded R5
-        if: steps.pin.outputs.execute == 'true' # single exact harvest only; no launch or publication
+        if: ${{ false }} # exact 11781 harvest consumed and verified; no repeat
         env:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
           OPS_TOKEN_B: ${{ secrets.OPS_TOKEN }}
