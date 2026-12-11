@@ -89,13 +89,14 @@ def test_queued_output_is_admitted_before_timing_processor(monkeypatch):
     assert [e[0] for e in events] == ["update", "timing", "render"]
 
 
-@pytest.mark.parametrize("adaptive,existing,expected", [
-    (False, False, ["recA"]),
-    (True, False, ["recA", "recB", "recC"]),
-    (False, True, []),
-    (True, True, ["recA", "recB", "recC"]),
+@pytest.mark.parametrize("adaptive,existing,unprepared,expected", [
+    (False, False, False, ["recA"]),
+    (True, False, False, ["recA", "recB", "recC"]),
+    (False, True, False, []),
+    (True, True, False, ["recA", "recB", "recC"]),
+    (True, False, True, ["recA", "recB", "recC"]),
 ])
-def test_selected_photo_producer_uses_real_capacity_not_first_started_job(monkeypatch, adaptive, existing, expected):
+def test_selected_photo_producer_uses_real_capacity_not_first_started_job(monkeypatch, adaptive, existing, unprepared, expected):
     from copy import deepcopy
     from studio_produce import steps, shared_render, story_voiceover, selected_photo_render
     from render import concurrent_claim
@@ -108,6 +109,16 @@ def test_selected_photo_producer_uses_real_capacity_not_first_started_job(monkey
     }} for rid in ("recA", "recB", "recC", "recD")}
     launches = []
     harvested = []
+    if unprepared:
+        from r3 import processor as select_render
+        from t1 import processor as timing
+        for rid in ("recC", "recD"):
+            rows[rid]["fields"].update(Render_Status="", Asset_Selection_Status="Selected")
+        def r3(**kwargs):
+            rows[kwargs["output_record_id"]]["fields"]["Render_Status"] = "Ready for Render"
+            return {"processed": True}
+        monkeypatch.setattr(select_render, "process_one", r3)
+        monkeypatch.setattr(timing, "process_one", lambda **kw: {"processed": True})
     if existing:
         rows = {"recExisting": {"id": "recExisting", "fields": {
             "Render_Status": "Rendering", "Remotion_Job_ID": "existing-job",
@@ -196,9 +207,13 @@ def test_durable_render_wait_requires_exact_attachment_or_capacity(monkeypatch):
     attached = {"id": "a", "source": identity, "render": identity, "fields": {
         "Render_Status": "Rendering", "Remotion_Job_ID": "job-a", "Remotion_Status_URL": "https://example.com/job-a"}}
     queued = {"id": "b", "source": identity, "fields": {"Render_Status": "Waiting in Render Queue"}}
-    assert steps._durable_render_wait({}, [attached], {}, False)
-    assert not steps._durable_render_wait({}, [attached, queued], {}, False)
-    assert steps._durable_render_wait({}, [attached, queued], {}, True)
-    assert not steps._durable_render_wait({}, [{**attached, "render": None}], {}, True)
-    assert not steps._durable_render_wait({}, [{**attached, "fields": {**attached["fields"], "Render_Status": "Failed"}}], {}, True)
-    assert not steps._durable_render_wait({}, [{**queued, "fields": {**queued["fields"], "Remotion_Job_ID": "partial"}}], {}, True)
+    assert steps._durable_render_wait({}, [attached], {}, set())
+    assert not steps._durable_render_wait({}, [attached, queued], {}, set())
+    assert steps._durable_render_wait({}, [attached, queued], {}, {"b"})
+    assert not steps._durable_render_wait({}, [attached, queued], {}, {"unrelated"})
+    assert not steps._durable_render_wait({}, [attached, {**queued, "fields": {
+        **queued["fields"], "Remotion_Job_ID": "partial"}}],
+        {"b": {"role": "sibling", "canonical_id": "a"}}, {"b"})
+    assert not steps._durable_render_wait({}, [{**attached, "render": None}], {}, {"b"})
+    assert not steps._durable_render_wait({}, [{**attached, "fields": {**attached["fields"], "Render_Status": "Failed"}}], {}, {"b"})
+    assert not steps._durable_render_wait({}, [{**queued, "fields": {**queued["fields"], "Remotion_Job_ID": "partial"}}], {}, {"b"})

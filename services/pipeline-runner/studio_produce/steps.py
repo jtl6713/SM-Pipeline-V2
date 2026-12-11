@@ -50,7 +50,7 @@ class DurableRenderWait(StepWait):
     """Exact downstream ownership or explicit admission refusal, not failure."""
 
 
-def _durable_render_wait(request, outputs, shared_plan, capacity_deferred):
+def _durable_render_wait(request, outputs, shared_plan, capacity_wait_ids):
     from studio_produce.selected_photo_render import (
         request_render_identity, source_receipt, render_receipt,
     )
@@ -68,7 +68,7 @@ def _durable_render_wait(request, outputs, shared_plan, capacity_deferred):
         if job_id or status_url:
             return bool(status.lower() == "rendering" and job_id and status_url
                         and render_receipt(row) == identity)
-        return bool(capacity_deferred and status in {"Ready for Render", "Waiting in Render Queue"})
+        return bool(row["id"] in capacity_wait_ids and status in {"Ready for Render", "Waiting in Render Queue"})
 
     pending = [row for row in outputs if not _output_file_ready(row)]
     if not pending:
@@ -77,7 +77,8 @@ def _durable_render_wait(request, outputs, shared_plan, capacity_deferred):
         meta = shared_plan.get(row["id"]) or {}
         if source_receipt(row) != identity:
             return False
-        if meta.get("role") == "sibling":
+        if (meta.get("role") == "sibling" and not field_str(row, "Remotion_Job_ID")
+                and not field_str(row, "Remotion_Status_URL")):
             canonical = by_id.get(meta.get("canonical_id"))
             if canonical is None or not waiting(canonical):
                 return False
@@ -1724,6 +1725,29 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
     adaptive_selected = bool(not test_run_id and not exact_targets and trial_enabled()
                              and request_render_identity(ctx["request"]) is not None)
     capacity_deferred = False
+    capacity_wait_ids = set()
+
+    def note_admission(result, output_id):
+        nonlocal started_r4, busy_rendering, capacity_deferred
+        result = result or {}
+        if result.get("processed"):
+            started_r4 = True
+            busy_rendering = True
+        elif result.get("reason") == "waiting_for_remotion_slot":
+            busy_rendering = True
+            capacity_deferred = True
+            capacity_wait_ids.add(output_id)
+        elif result.get("reason") in {
+            "waiting_for_voiceover", "waiting_for_story_voiceover",
+            "story_voiceover_blocked", "waiting_for_timing",
+            "stale_render_package", "unfetchable_render_source",
+        }:
+            prelaunch_waits.append(result["reason"])
+        elif result.get("reason"):
+            raise StepWait(f"Rendering ({result.get('reason')})")
+        elif not result.get("processed"):
+            prelaunch_waits.append("unverified_render_admission")
+
     for output in ordered_outputs:
         fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
         assert_source_receipt(ctx["request"], fresh)
@@ -1862,6 +1886,8 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                     remaining.append(fresh["id"])
                     continue
                 if capacity_deferred or ((busy_rendering or started_r4) and not adaptive_selected):
+                    if capacity_deferred:
+                        capacity_wait_ids.add(fresh["id"])
                     if render_status != "Waiting in Render Queue":
                         client.update_record(
                             PLATFORM_OUTPUTS_TABLE,
@@ -1919,33 +1945,29 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                     fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
                     if not reservation_only_render_candidate(fresh):
                         raise StepBlocked("Queued independent render publication or reservation fence changed")
-                r4 = process_r4(output_record_id=fresh["id"], test_run_id=test_run_id) or {}
-                if r4.get("processed"):
-                    started_r4 = True
-                    busy_rendering = True
-                elif r4.get("reason") == "waiting_for_remotion_slot":
-                    busy_rendering = True
-                    capacity_deferred = True
-                elif r4.get("reason") in {
-                    "waiting_for_voiceover", "waiting_for_story_voiceover",
-                    "story_voiceover_blocked", "waiting_for_timing",
-                    "stale_render_package", "unfetchable_render_source",
-                }:
-                    # These are explicit PRE-launch failures/deferments. They
-                    # cannot consume a renderer slot. Keep their exact reason
-                    # and let other independent outputs make progress.
-                    prelaunch_waits.append(r4["reason"])
-                elif not r4.get("processed") and r4.get("reason"):
-                    remaining.append(fresh["id"])
-                    # Unknown or ambiguous provider/claim outcomes retain the
-                    # existing family fence. Never infer a free slot from them.
-                    raise StepWait(f"Rendering ({r4.get('reason')})")
+                note_admission(process_r4(output_record_id=fresh["id"], test_run_id=test_run_id), fresh["id"])
                 remaining.append(fresh["id"])
                 continue
             if field_str(fresh, "Asset_Selection_Status") == "Selected" and not render_status:
                 process_r3(output_record_id=fresh["id"], test_run_id=test_run_id)
                 process_t1(output_record_id=fresh["id"], test_run_id=test_run_id)
-                process_r4(output_record_id=fresh["id"], test_run_id=test_run_id)
+                if adaptive_selected:
+                    fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
+                    assert_source_receipt(ctx["request"], fresh)
+                    if (field_str(fresh, "Remotion_Job_ID") or field_str(fresh, "Remotion_Status_URL")
+                            or field_str(fresh, "Render_Status") != "Ready for Render"):
+                        remaining.append(fresh["id"])
+                        continue
+                    if meta.get("reservation_only") and not reservation_only_render_candidate(fresh):
+                        raise StepBlocked("Queued independent render publication or reservation fence changed")
+                    if capacity_deferred:
+                        client.update_record(PLATFORM_OUTPUTS_TABLE, fresh["id"],
+                                             {"Render_Status": "Waiting in Render Queue"}, typecast=True)
+                        capacity_wait_ids.add(fresh["id"])
+                    else:
+                        note_admission(process_r4(output_record_id=fresh["id"], test_run_id=test_run_id), fresh["id"])
+                else:
+                    process_r4(output_record_id=fresh["id"], test_run_id=test_run_id)
                 remaining.append(fresh["id"])
                 continue
             remaining.append(fresh["id"])
@@ -1988,7 +2010,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         if prelaunch_waits:
             detail += " (" + ", ".join(sorted(set(prelaunch_waits))) + ")"
         if (adaptive_selected and not transient and not prelaunch_waits
-                and _durable_render_wait(ctx["request"], ctx["outputs"], shared_plan, capacity_deferred)):
+                and _durable_render_wait(ctx["request"], ctx["outputs"], shared_plan, capacity_wait_ids)):
             raise DurableRenderWait(detail)
         raise StepWait(detail)
     raise StepBlocked("Outputs are stamped but none are eligible for R3/R4/letter")
