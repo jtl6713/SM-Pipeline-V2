@@ -143,3 +143,66 @@ jobs:
           print('WINDOWS4403_ORIGINAL_RECEIPT='+json.dumps(result))
           assert len(result['postflight'])==1 and result['postflight'][0]['normal_admission'] is True
           PY
+      - name: Inspect failed scratch staging read-only without acquiring production gates
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.OPS_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$base/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          cat > /tmp/stage.ps1 <<'PS'
+          $ErrorActionPreference='Stop'
+          $after=[DateTimeOffset]::Parse('2026-12-11T19:43:58Z').UtcDateTime
+          $before=[DateTimeOffset]::Parse('2026-12-11T19:45:06Z').UtcDateTime
+          $dirs=@(Get-ChildItem -LiteralPath $env:TEMP -Directory -Force|Where-Object {$_.Name -cmatch '^issue4403-fixture-[a-f0-9]{32}$' -and $_.CreationTimeUtc -ge $after -and $_.CreationTimeUtc -le $before})
+          if($dirs.Count -ne 1){throw 'exact_scratch_identity_not_verified'}
+          $d=$dirs[0]
+          if(($d.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'scratch_reparse'}
+          $root=Join-Path $d.FullName 'services\remotion-renderer'
+          $dep=Join-Path $root 'node_modules'
+          $src=Join-Path $d.FullName 'source.zip'
+          $rt='D:\Content Creation\ChicagoShining Pipeline\Services\Remotion_Renderer'
+          $flags=@{}
+          foreach($rel in @('package-lock.json','render-server.js','src\Root.tsx','node_modules','.bin\remotion.cmd','node_modules\.bin\remotion.cmd','node_modules\@remotion\cli\package.json','node_modules\remotion\package.json','node_modules\express\package.json')){
+            $flags[$rel]=[bool](Test-Path -LiteralPath (Join-Path $root $rel))
+          }
+          $files=@(Get-ChildItem -LiteralPath $d.FullName -Force|ForEach-Object {$_.Name}|Where-Object {$_ -in @('source.zip','services','fixture.cjs','fixture.stdout','fixture.stderr','tmp')})
+          $destCount=if(Test-Path -LiteralPath $dep){@(Get-ChildItem -LiteralPath $dep -Directory -Force).Count}else{0}
+          $sourceCount=@(Get-ChildItem -LiteralPath (Join-Path $rt 'node_modules') -Directory -Force).Count
+          $currentCopies=@(Get-CimInstance Win32_Process -Filter "Name='robocopy.exe'"|Where-Object {$_.CommandLine -and $_.CommandLine.Contains($d.Name)}).Count
+          $h=Invoke-RestMethod 'http://127.0.0.1:3333/health' -TimeoutSec 10
+          $out=@{schema='studio.4403.scratch-stage-readback.1';read_only=$true;exact_scratch_count=1;created_utc=$d.CreationTimeUtc.ToString('o');flags=$flags;top_level=$files;dependency_directories=$destCount;runtime_dependency_directories=$sourceCount;copy_processes=$currentCopies;renderer_ok=$h.ok;renderer_cap=$h.remotionMaxConcurrent;renderer_fenced=$h.admissionFence.admissionClosed;render_submissions=0}
+          Write-Output ('WINDOWS4403_STAGE_READBACK='+($out|ConvertTo-Json -Depth 4 -Compress))
+          PS
+          jq -Rs '{command:.,confirm:true}' /tmp/stage.ps1 >/tmp/stage-request.json
+          job=''
+          for i in $(seq 1 8); do
+            if curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$base/api/status" | jq -e '.ok==true and has("activeJobId") and .activeJobId==null' >/dev/null; then
+              code=$(curl -sS --max-time 15 -o /tmp/start.json -w '%{http_code}' -X POST "$base/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/stage-request.json)
+              if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/start.json); break; fi
+              [[ "$code" == 409 ]] || exit 1
+            fi
+            sleep 5
+          done
+          test -n "$job"
+          for i in $(seq 1 20); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/stage-job.json
+            state=$(jq -r '.job.status' /tmp/stage-job.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python3 - <<'PY'
+          import json
+          j=json.load(open('/tmp/stage-job.json'))['job']
+          lines=[x for x in j.get('log','').splitlines() if x.startswith('WINDOWS4403_STAGE_READBACK=')]
+          assert j['status']=='ok' and len(lines)==1,'scratch readback failed; do not guess'
+          print(lines[0])
+          PY
