@@ -596,7 +596,7 @@ test("#3094 selected-photo broker deferral retains exact identity, yields fairly
   const bucket = new FakeR2();
   const ideaId = "recReadyIdea000003";
   const profileId = "recReadyProfile001";
-  const identity = { production_request_id: "recReadyReq0000001",
+  const identity = { production_request_id: "recReadyReq000001",
     selection_revision: "bc95ff59-9c38-4795-9934-eb7e2b709771" };
   const { job } = await readyProductionEnqueue(bucket, { ideaId, profileId, selectedPhotoIdentity: identity });
   const other = (await readyProductionEnqueue(bucket, { ideaId: "recReadyIdea000004", profileId })).job;
