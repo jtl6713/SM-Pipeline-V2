@@ -8,7 +8,10 @@ function candidate(o){return ["Approved for Publishing","Changes Requested"].inc
 function inputFor(o,v,revision){return {action:"plan_corrective_remix_single",revision_id:revision,expected_job_id:o.expected_job_id,expected_updated_at:o.expected_updated_at,reason:v.reason.trim(),voiceover:v.voiceover,background_music:v.background_music,music_asset_id:v.background_music?v.music_asset_id:null,restore_original_clip_ids:v.clips,mix:{music:v.music,ducked:v.ducked,voice:v.voice,ducking:v.ducking,fade:v.fade}};}
 function confirmed(r,id,rev){return r?.accepted===true&&r.output_record_id===id&&r.revision_id===rev;}
 function mount({output,outputId,api,current,refresh}){
- reset();const p=panel();if(!p||!outputId||!candidate(output))return;
+ reset();const p=panel();if(!p||!outputId)return;
+ const pendingKey='studio-corrective-remix-2593-'+outputId;
+ let pendingExists=false;try{pendingExists=Boolean(localStorage.getItem(pendingKey));}catch{}
+ if(!candidate(output)&&!pendingExists)return;
  const gen=generation,alive=()=>gen===generation&&current()===outputId;
  const path="/api/outputs/"+encodeURIComponent(outputId)+"/creative/review",key="studio-corrective-remix-2593-"+outputId;
  const post=body=>api(path,{method:"POST",body:JSON.stringify(body),retries:1,timeoutMs:45000});

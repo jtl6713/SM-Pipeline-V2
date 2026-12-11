@@ -15,6 +15,6 @@ test("historical UI sends exact identity and intent without sibling or publicati
 });
 test("corrective controls are separate from ordinary Remix",()=>{
  const html=readFileSync(new URL("./index.html",import.meta.url),"utf8");
- assert.match(html,/id="creativeCorrectiveRemix"/);assert.match(html,/factory-corrective-remix-2593.js\?v=1/);
+ assert.match(html,/id="creativeCorrectiveRemix"/);assert.match(html,/factory-corrective-remix-2593.js\?v=0\.6\.1185-corrective-remix-2593/);
  assert.doesNotMatch(source,/saveActiveCreative|collectCreativeSchedulePayload|approve_for_publishing/);
 });
