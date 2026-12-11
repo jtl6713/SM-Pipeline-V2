@@ -641,3 +641,16 @@ test("#4038 virgin schedule-miss ok:false still fences/dispatches",async()=>{
   assert.equal(result.status,"dispatch_returned");
   assert.equal(h.calls(),1);
 });
+
+test("#2593 active creative QA evidence blocks approved video even after mutable hold flag clears",async()=>{
+  for(const key of ["SM_Creative_QA_Hold","SM_Creative_QA_Hold_2593"]){
+    const e=fixture();
+    e.record.fields[key]={status:"failed",render_job_id:"prior-failed-render"};
+    assert.equal(e.row.do_not_publish,false);
+    assert.equal(freshVideoEntryGate(e,at).ok,false);
+    const h=harness();h.deps.read=async()=>e;
+    assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"no_eligible_fresh_video");
+    assert.equal(h.calls(),0);
+    assert.equal(h.storage.has(FRESH_VIDEO_FENCE_PREFIX+id+".json"),false);
+  }
+});
