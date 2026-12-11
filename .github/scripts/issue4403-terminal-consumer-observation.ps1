@@ -31,15 +31,21 @@ for($i=0;$i -lt $ids.Count;$i+=16){
  $batch=@($ids[$i..([Math]::Min($i+15,$ids.Count-1))])
  $filter=[Uri]::EscapeDataString('in.('+($batch -join ',')+')')
  $uri=$project+'/rest/v1/platform_outputs?remotion_job_id='+$filter+'&select=id,remotion_job_id,render_status,output_status,final_file_url,studio_preview_url&limit=501'
- $rows=@(Invoke-RestMethod -Uri $uri -Headers $headers -TimeoutSec 15)
+ $phase='consumer_query'
+ $response=Invoke-RestMethod -Uri $uri -Headers $headers -TimeoutSec 15
+ $rows=@($response | Where-Object {$null -ne $_})
+ $phase='consumer_bound'
  if($rows.Count -gt 500){throw 'consumer_bound'}
  foreach($r in $rows){
+  $phase='consumer_identity'
   if(-not $r.id -or $r.remotion_job_id -cnotin $batch -or $seen.ContainsKey([string]$r.id)){throw 'consumer_identity'}
   $seen[[string]$r.id]=$true;$refs++
+  $phase='consumer_state'
   $j=$by[$r.remotion_job_id]
   $final=[bool]$r.final_file_url;$preview=[bool]$r.studio_preview_url
   $ok=if($j.status -eq 'completed'){($r.render_status -ceq 'Rendered' -and $final -and $preview)}else{($r.render_status -ceq 'Failed' -and -not $final -and -not $preview)}
   if(-not $ok){
+   $phase='consumer_media'
    $name=[string]$j.filename
    $exists=$false;$bytes=0
    if($name -cmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,240}\.mp4$' -and -not $name.Contains('..')){
