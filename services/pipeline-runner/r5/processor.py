@@ -747,7 +747,7 @@ def _process_one_output(
                                                      reserved_id=reservation["drive_id"])
             if drive_file.get("id") != reservation["drive_id"]:
                 return {"processed": False, "reason": "selected_photo_drive_receipt_unverified", **preview}
-        elif scoped and scoped_marker.get("source_identity") is not None:
+        elif scoped and (scoped_marker.get("source_identity") is not None or scoped_marker.get("corrective") is True):
             from render.scoped_mix_4324 import reserve_story_artifact
             try:
                 reservation = reserve_story_artifact(
