@@ -67,11 +67,18 @@ for($i=0;$i -lt 4;$i++){
   $j2=@($h2.remotionJobs|Where-Object {$_.jobId -ceq $child.job_id -and $_.status -ceq 'rendering' -and $_.holdsRemotionSlot -eq $true})
   if($alive -and $alive.CreationDate.ToUniversalTime().ToString('o') -ceq $child.created -and $alive.ParentProcessId -eq $pr.ProcessId -and $j2.Count -eq 1){$verified+=$child}
  }
- $physical=@($verified|Select-Object -ExpandProperty pid -Unique).Count
+ $physical=@($verified|ForEach-Object {$_.pid}|Sort-Object -Unique).Count
  $ss+=@{at_utc=[DateTime]::UtcNow.ToString('o');sample_age_s=[math]::Round($age,2);fresh=$fresh;logical_cpu=$m.logicalCpu;cpu_busy=$m.cpuBusy;free_memory_bytes=$m.freeMemory;free_disk_bytes=$m.freeDisk;memory_cooldown=$c.memory.cooldownActive;configured=$c.execution.configured;effective=$c.execution.effective;available=$c.execution.available;reserved=$c.execution.reserved;reason=$c.recommendation.reason;active=$h.remotionActiveRenders;preparing=$h.remotionPreparingJobs;queued=$h.remotionQueuedRenders;verified_child_count=$physical;children=$verified;producer_active=$w.active_jobs;producer_queued=$w.queued_jobs;producer_paused=$w.paused_jobs;producer_cap=$w.max_jobs;maintenance=$w.smv1_maintenance_active;admission_paused=$w.admission_paused;renderer_fenced=$h.admissionFence.admissionClosed;circuit=$w.database_circuit_phase;process_completed=$c.processLifetime.completed;process_failed=$c.processLifetime.failed}
  if($i -lt 3){Start-Sleep -Seconds 5}
 }
-$ph='recheck'
-if(!(SameProcess $pr (Listener 3333 'node.exe')) -or !(SameProcess $rp (Listener 3350 'python.exe'))){throw 'listener_changed'}
-$out=@{schema='studio.4403.adaptive-live-observation.2';read_only=$true;render_submissions=0;activation_authorized=$false;runner_receipt=$rc;renderer_commit=$mf.deployed_commit;renderer_core_blob=$rendererBlob;renderer_version=$h.version;cap=3;listener_session=$pr.SessionId;peak_verified_children=($ss|Measure-Object -Property verified_child_count -Maximum).Maximum;samples=$ss}
+$ph='renderer_listener_recheck'
+$pr2=Listener 3333 'node.exe'
+if(!(SameProcess $pr $pr2)){throw 'renderer_listener_changed'}
+$ph='runner_listener_recheck'
+$rp2=Listener 3350 'python.exe'
+if(!(SameProcess $rp $rp2)){throw 'runner_listener_changed'}
+$ph='aggregate'
+$peak=0
+foreach($sample in $ss){$peak=[Math]::Max($peak,[int]$sample.verified_child_count)}
+$out=@{schema='studio.4403.adaptive-live-observation.2';read_only=$true;render_submissions=0;activation_authorized=$false;runner_receipt=$rc;renderer_commit=$mf.deployed_commit;renderer_core_blob=$rendererBlob;renderer_version=$h.version;cap=3;listener_session=$pr.SessionId;peak_verified_children=$peak;samples=$ss}
 Write-Output ('triple4403_preflight='+($out|ConvertTo-Json -Depth 7 -Compress))
