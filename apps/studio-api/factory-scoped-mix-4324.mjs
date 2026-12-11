@@ -67,6 +67,9 @@ export async function scopedMixReceipt(env,id,revisionId,actor,authorize,rest=su
  return rows.length?single(rows):null;
 }
 export function scopedMixQuality(row,receipt){
+ // Corrective historical revisions require separate independent creative
+ // acceptance; the technical-only legacy completion may not release them.
+ if(receipt.mix?.corrective)return false;
  const bag=row.error_messages||{},marker=json(bag[KEY]),proof=json(bag.Studio_Media_Contract_Receipt_JSON);
  const props=row.remotion_props||json(row.remotion_props_text);
  if(!marker||marker.revision_id!==receipt.revision_id||receipt.state!=="attached"||
@@ -121,6 +124,11 @@ export async function reconcileScopedMixes(env,rest=supabaseRest){
   try{
    const row=single(await rest(env,"platform_outputs?id=eq."+receipt.output_id+"&select=*&limit=2"));
    const marker=json(row.error_messages?.[KEY]);
+   if(receipt.mix?.corrective&&marker?.revision_id===receipt.revision_id&&
+      receipt.state==="attached"&&row.render_status==="Rendered"&&row.remotion_job_id===receipt.job_id){
+     results.push({revision_id:receipt.revision_id,action:"awaiting_independent_creative_qa"});
+     continue;
+   }
    const quality=scopedMixQuality(row,receipt);
    const terminal=["Failed","Blocked","Error"].includes(row.render_status);
    const overdue=Date.now()-Date.parse(receipt.accepted_at)>2*60*60*1000;
