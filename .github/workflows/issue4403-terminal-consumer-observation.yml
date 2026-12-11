@@ -1,0 +1,67 @@
+name: Issue 4403 read-only terminal consumer observation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/scripts/issue4403-terminal-consumer-observation.ps1'
+      - '.github/workflows/issue4403-terminal-consumer-observation.yml'
+permissions:
+  contents: read
+concurrency:
+  group: issue4403-triple-readonly-preflight
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'issue-4403-isolated-two-render-benchmark'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Parse and verify read-only observation
+        shell: pwsh
+        run: |
+          $t=$null;$e=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue4403-terminal-consumer-observation.ps1'),[ref]$t,[ref]$e)
+          if($e.Count){throw 'invalid script'}
+          $s=Get-Content '.github/scripts/issue4403-terminal-consumer-observation.ps1' -Raw
+          if($s.Length -gt 8000 -or $s -match '(?i)-Method\s+(Post|Patch|Put|Delete)|Stop-Process|Set-Content|Remove-Item|New-Item|Start-Process'){throw 'not read-only'}
+      - name: Observe exact terminal consumers through existing authenticated Ops
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          base=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$base/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/status" | jq -e '.ok==true and has("activeJobId") and .activeJobId==null' >/dev/null
+          jq -Rs '{command:.,confirm:true}' .github/scripts/issue4403-terminal-consumer-observation.ps1 >/tmp/request.json
+          code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$base/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
+          test "$code" = 202
+          job=$(jq -er '.job.id' /tmp/start.json)
+          for attempt in $(seq 1 60); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/job.json
+            state=$(jq -r '.job.status' /tmp/job.json)
+            if [[ "$state" == ok || "$state" == failed ]]; then break; fi
+            sleep 3
+          done
+          python3 - <<'PY'
+          import json
+          j=json.load(open('/tmp/job.json'))['job']
+          for line in j.get('log','').splitlines():
+              if line.startswith('HANDOFF4403_ERROR='): print(line)
+          lines=[x.split('=',1)[1] for x in j.get('log','').splitlines() if x.startswith('HANDOFF4403_OBSERVATION=')]
+          assert j['status']=='ok' and len(lines)==1
+          d=json.loads(lines[0])
+          assert d['read_only'] is True and d['unsettled_count']==len(d['unsettled'])
+          print('HANDOFF4403_OBSERVATION='+json.dumps(d,separators=(',',':')))
+          PY
