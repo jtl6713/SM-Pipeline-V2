@@ -134,7 +134,7 @@ export async function prepareCorrectiveRemix(env,{row,profile,revisionId,actor,i
  payload.filename=row.output_filename.slice(0,-4).slice(0,120)+"-correction-"+revisionId+".mp4";
  const mix={music:m.music,ducked:m.ducked,voice:m.voice,ducking:m.ducking,fade:m.fade};
  return {revision_id:revisionId,output_record_id:row.airtable_record_id,expected_job_id:row.remotion_job_id,
-   reason:input.reason.trim(),actor,mix,payload,evidence,required_audio:{music:input.background_music,voiceover:input.voiceover},
+   reason:input.reason.trim(),actor,profile,mix,payload,evidence,required_audio:{music:input.background_music,voiceover:input.voiceover},
    fresh_human_review_required:true,publication_authorized:false};
 }
 export async function acceptCorrectiveRemix(env,{row,plan},rest=supabaseRest){
