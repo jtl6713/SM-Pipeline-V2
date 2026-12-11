@@ -41,7 +41,9 @@
  *     blank/non-Ready-for-Assets FB status and no media id → auto_publish + Ready
  *     for Assets so FB-STORY-GRAPH admits (8025).
  * 19) tiktok_waiting_schedule_cdn_advance — TT Video Waiting for Schedule + CDN
- *     → Ready for Assets (TTD0+; NEVER stamp Published) (8410).
+ *     or Drive final → Ready for Assets (TTD0+; NEVER stamp Published)
+ *     (8410 CDN; 10841 Drive-only). Runs before generic ready_to_schedule so
+ *     RTP-only arms cannot strand Waiting-for-Schedule drafts.
  * 20) ig_reel_media_id_poll_arm — IG Reel past due with Platform_Media_ID still
  *     Ready to Publish → Publishing so orch polls (11614).
  * 21) youtube_package_ready_yt0_arm — YT Short past due with CDN/Drive package but
@@ -379,7 +381,55 @@ export function pastDueFbStoryRtpCdnGraphArmCandidate(row, nowMs = Date.now()) {
   return true;
 }
 
-/** TikTok Video Waiting for Schedule with CDN — promote draft to Ready for Assets. */
+const CDN_MP4_RE = /^https:\/\/media\.chicagoshining\.com\/.+\.mp4(\?|$)/i;
+const DRIVE_FILE_RE = /drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?.*id=)([A-Za-z0-9_-]+)/i;
+
+function cdnMp4Url(value) {
+  const url = String(value || "").trim();
+  return CDN_MP4_RE.test(url) ? url : "";
+}
+
+function driveFileIdFromUrl(value) {
+  const url = String(value || "").trim();
+  const match = url.match(DRIVE_FILE_RE);
+  return match ? match[1] : "";
+}
+
+/**
+ * Resolve a usable TT Video asset for Waiting-for-Schedule advance.
+ * Prefer live CDN publish/preview; else Drive Final_File (TTD0 stages public MP4);
+ * else reconstruct CDN from Studio_Preview_R2_Key when no Drive master exists.
+ */
+export function resolveTikTokWaitingScheduleAsset(row, bag = bagOf(row)) {
+  const cdnPub = cdnMp4Url(row.publish_asset_url || bag.Publish_Asset_URL);
+  if (cdnPub) return { url: cdnPub, kind: "cdn", driveId: "" };
+  const cdnPreview = cdnMp4Url(row.studio_preview_url || bag.Studio_Preview_URL);
+  if (cdnPreview) return { url: cdnPreview, kind: "cdn", driveId: "" };
+
+  const driveId = String(bag.Final_File_ID || "").trim()
+    || driveFileIdFromUrl(row.final_file_url)
+    || driveFileIdFromUrl(bag.Output_URL)
+    || driveFileIdFromUrl(bag.Publish_Asset_URL)
+    || driveFileIdFromUrl(row.publish_asset_url);
+  const driveUrl = String(row.final_file_url || "").trim()
+    || String(bag.Output_URL || "").trim()
+    || (driveId ? `https://drive.google.com/file/d/${driveId}/view` : "");
+  if (driveId || /drive\.google\.com/i.test(driveUrl)) {
+    return {
+      url: driveUrl || `https://drive.google.com/file/d/${driveId}/view`,
+      kind: "drive",
+      driveId: driveId || driveFileIdFromUrl(driveUrl),
+    };
+  }
+
+  const r2Key = String(bag.Studio_Preview_R2_Key || "").trim().replace(/^\/+/, "");
+  if (r2Key && /\.mp4$/i.test(r2Key)) {
+    return { url: `https://media.chicagoshining.com/${r2Key}`, kind: "cdn", driveId: "" };
+  }
+  return null;
+}
+
+/** TikTok Video Waiting for Schedule with CDN or Drive final → Ready for Assets. */
 export function pastDueTikTokWaitingScheduleCdnAdvanceCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
   if (row.platform !== "TikTok") return false;
@@ -388,10 +438,14 @@ export function pastDueTikTokWaitingScheduleCdnAdvanceCandidate(row, nowMs = Dat
   if (String(bag.TikTok_Draft_Email_Sent_At || "").trim()) return false;
   const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
   if (!/^Waiting for Schedule$/i.test(draft)) return false;
-  const pub = String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim();
-  const preview = String(row.studio_preview_url || bag.Studio_Preview_URL || "").trim();
-  return /^https:\/\/media\.chicagoshining\.com\/.+\.mp4(\?|$)/i.test(pub)
-    || /^https:\/\/media\.chicagoshining\.com\/.+\.mp4(\?|$)/i.test(preview);
+  return Boolean(resolveTikTokWaitingScheduleAsset(row, bag));
+}
+
+/** Alias kept for call sites / docs that name the Drive gap explicitly. */
+export function pastDueTikTokWaitingScheduleDriveAdvanceCandidate(row, nowMs = Date.now()) {
+  if (!pastDueTikTokWaitingScheduleCdnAdvanceCandidate(row, nowMs)) return false;
+  const asset = resolveTikTokWaitingScheduleAsset(row, bagOf(row));
+  return asset?.kind === "drive";
 }
 
 /** IG Reel has container media id but is still Ready to Publish — needs poll. */
@@ -512,6 +566,50 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
         updated_at: new Date(nowMs).toISOString(),
       },
       key: "PAST_DUE_FB_STORY_READY_TO_SCHEDULE_CDN_ARM",
+    };
+  }
+  // Before generic RTS — TT Waiting for Schedule needs Ready for Assets + usable asset
+  // (CDN or Drive). Generic RTS alone strands Waiting drafts; TTD0 stages Drive masters.
+  // NEVER stamp Published (blocks Studio URL entry after inbox email).
+  if (pastDueTikTokWaitingScheduleCdnAdvanceCandidate(row, nowMs)) {
+    const asset = resolveTikTokWaitingScheduleAsset(row, bag);
+    const pubUrl = asset?.url || "";
+    const nextBag = {
+      ...bag,
+      Publish_Asset_URL: pubUrl || bag.Publish_Asset_URL || "",
+      TikTok_Draft_Type: "Video",
+      TikTok_Draft_Status: "Ready for Assets",
+      Publish_Error_Stage: "",
+      Publish_Error_Message: "",
+      Studio_Publish_Dispatch_Note: asset?.kind === "drive"
+        ? "past-due-arm: TT Waiting for Schedule + Drive final → Ready for Assets (no premature Published)"
+        : "past-due-arm: TT Waiting for Schedule + CDN → Ready for Assets (no premature Published)",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: asset?.kind === "drive"
+          ? "tiktok_waiting_schedule_drive_advance"
+          : "tiktok_waiting_schedule_cdn_advance",
+        asset_kind: asset?.kind || null,
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    if (asset?.driveId) nextBag.Final_File_ID = asset.driveId;
+    return {
+      body: {
+        ...(pubUrl ? { publish_asset_url: pubUrl } : {}),
+        ...(asset?.kind === "drive" && pubUrl ? { final_file_url: pubUrl } : {}),
+        tiktok_draft_type: "Video",
+        tiktok_draft_status: "Ready for Assets",
+        publish_status: "Ready to Publish",
+        publish_retry_eligible: true,
+        auto_publish_enabled: true,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: asset?.kind === "drive"
+        ? "PAST_DUE_TIKTOK_WAITING_SCHEDULE_DRIVE_ADVANCE"
+        : "PAST_DUE_TIKTOK_WAITING_SCHEDULE_CDN_ADVANCE",
     };
   }
   if (pastDueReadyToScheduleArmCandidate(row, nowMs)) {
@@ -930,37 +1028,6 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
         updated_at: new Date(nowMs).toISOString(),
       },
       key: "PAST_DUE_FB_STORY_RTP_CDN_GRAPH_ARM",
-    };
-  }
-  if (pastDueTikTokWaitingScheduleCdnAdvanceCandidate(row, nowMs)) {
-    const pub = String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim();
-    const preview = String(row.studio_preview_url || bag.Studio_Preview_URL || "").trim();
-    const cdn = /^https:\/\/media\.chicagoshining\.com\/.+\.mp4(\?|$)/i.test(pub) ? pub : preview;
-    const nextBag = {
-      ...bag,
-      Publish_Asset_URL: cdn,
-      TikTok_Draft_Type: "Video",
-      TikTok_Draft_Status: "Ready for Assets",
-      Studio_Publish_Dispatch_Note:
-        "past-due-arm: TT Waiting for Schedule + CDN → Ready for Assets (no premature Published)",
-      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
-        at: new Date(nowMs).toISOString(),
-        arm: "tiktok_waiting_schedule_cdn_advance",
-        output_number: row.output_number ?? null,
-        airtable_record_id: row.airtable_record_id,
-      },
-    };
-    return {
-      body: {
-        publish_asset_url: cdn,
-        tiktok_draft_type: "Video",
-        tiktok_draft_status: "Ready for Assets",
-        publish_status: "Ready to Publish",
-        publish_retry_eligible: true,
-        error_messages: nextBag,
-        updated_at: new Date(nowMs).toISOString(),
-      },
-      key: "PAST_DUE_TIKTOK_WAITING_SCHEDULE_CDN_ADVANCE",
     };
   }
   if (pastDueIgReelMediaIdPollArmCandidate(row, nowMs)) {
