@@ -126,7 +126,11 @@ export async function reconcileScopedMixes(env,rest=supabaseRest){
    const marker=json(row.error_messages?.[KEY]);
    if(receipt.mix?.corrective&&marker?.revision_id===receipt.revision_id&&
       receipt.state==="attached"&&row.render_status==="Rendered"&&row.remotion_job_id===receipt.job_id){
-     results.push({revision_id:receipt.revision_id,action:"awaiting_independent_creative_qa"});
+     if(receipt.corrective_technical_qa&&receipt.corrective_creative_qa){
+       const result=await rest(env,"rpc/studio_2593_complete_corrective_qa",{method:"POST",headers:{Prefer:"return=representation"},
+         body:{p_revision:receipt.revision_id,p_expected:row}});
+       results.push({revision_id:receipt.revision_id,action:"complete_independent_corrective_qa",result});
+     }else results.push({revision_id:receipt.revision_id,action:receipt.corrective_technical_qa?"awaiting_independent_creative_qa":"awaiting_signed_technical_qa"});
      continue;
    }
    const quality=scopedMixQuality(row,receipt);

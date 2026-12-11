@@ -2,7 +2,7 @@ name: Issue 2593 independent media acceptance
 on:
   pull_request:
     branches: [main]
-    paths: ['.github/workflows/issue2593-media-acceptance.yml', '.github/scripts/issue2593-*', 'apps/studio-api/factory-corrective-remix-2593*', 'apps/studio-api/admin-publishing-holds*', 'apps/studio-api/rendering-review-publication-hold*', 'apps/studio-api/staged-fresh-video-policy.test.mjs']
+    paths: ['.github/workflows/issue2593-media-acceptance.yml', '.github/scripts/issue2593-*', 'scripts/studio*qa*.py', 'scripts/studio-qa-agent-bridge.mjs', 'apps/studio-api/qa-agent-auth*', 'apps/studio-api/quality-corrective-media-2593*', '.github/workflows/studio-qa-agent.yml', 'apps/studio-api/factory-corrective-remix-2593*', 'apps/studio-api/admin-publishing-holds*', 'apps/studio-api/rendering-review-publication-hold*', 'apps/studio-api/staged-fresh-video-policy.test.mjs']
   push:
     branches: [main]
     paths: ['.github/workflows/issue2593-media-acceptance.yml', '.github/scripts/issue2593-*']
@@ -19,7 +19,8 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: node --test apps/studio-api/admin-publishing-holds.test.mjs apps/studio-api/rendering-review-publication-hold.test.mjs apps/studio-api/staged-fresh-video-policy.test.mjs apps/studio-api/factory-corrective-remix-2593.test.mjs .github/scripts/issue2593-qa-bridge.test.mjs
+      - run: node --test apps/studio-api/admin-publishing-holds.test.mjs apps/studio-api/rendering-review-publication-hold.test.mjs apps/studio-api/staged-fresh-video-policy.test.mjs apps/studio-api/factory-corrective-remix-2593.test.mjs .github/scripts/issue2593-qa-bridge.test.mjs apps/studio-api/qa-agent-auth.test.mjs apps/studio-api/quality-corrective-media-2593.test.mjs
+      - run: python -m unittest discover -s scripts -p 'test_studio_corrective_qa.py' -v
       - run: |
           bash -n .github/scripts/issue2593-protected-qa.sh
           bash -n .github/scripts/issue2593-media-probe.sh
