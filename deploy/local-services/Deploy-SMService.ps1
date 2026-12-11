@@ -914,6 +914,10 @@ function Invoke-BoundedRunnerLauncher {
     $wrapper=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $args -WindowStyle Hidden -RedirectStandardOutput ($prefix+'.out.log') -RedirectStandardError ($prefix+'.err.log') -PassThru
     $script:RunnerLaunchUncertain=$true
     try {
+        # Retain the native process handle before waiting. Windows PowerShell
+        # Start-Process -PassThru can otherwise expose a null ExitCode after
+        # a fast child exits (verified in the isolated launcher fixture).
+        $null=$wrapper.Handle
         if(-not $wrapper.WaitForExit($TimeoutMilliseconds)){
             # Process.Kill targets this exact wrapper handle only. Do not use
             # taskkill /T, Stop-LocalService, or attempt rollback on uncertainty.
