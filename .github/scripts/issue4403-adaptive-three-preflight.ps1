@@ -25,7 +25,7 @@ function BlobMatches([string]$commit,[string]$rel,[string]$file){
 $pr=Listener 3333 'node.exe'
 $rp=Listener 3350 'python.exe'
 $rc=@{commit=$rm.deployed_commit;manifest=($rm.schema_version -eq 1 -and $rm.service -ceq 'pipeline-runner' -and $rm.runtime_path -ieq $rr -and $rm.deployed_commit -ceq 'a3ef265fad737b674a71efd0e20fd7661be80d63');status_authorized=$false;owner_privilege_verified=$false}
-$rc.core_blobs=(@('app.py','config.py','requirements.txt')|ForEach-Object {BlobMatches $rm.deployed_commit ('services/pipeline-runner/'+$_) (Join-Path $rr $_)}) -notcontains $false
+$rc.core_blobs=(@('app.py','config.py','requirements.txt','studio_produce/processor.py','studio_produce/steps.py','studio_produce/workload_governor.py')|ForEach-Object {BlobMatches $rm.deployed_commit ('services/pipeline-runner/'+$_) (Join-Path $rr $_)}) -notcontains $false
 $rendererBlob=BlobMatches $mf.deployed_commit 'services/remotion-renderer/render-server.js' (Join-Path $rt 'render-server.js')
 $ph='authorization'
 $cr=Get-Content -LiteralPath (Join-Path $rr '.env.remotion-housekeeping') -Raw|ConvertFrom-Json
@@ -68,7 +68,7 @@ for($i=0;$i -lt 4;$i++){
   if($alive -and $alive.CreationDate.ToUniversalTime().ToString('o') -ceq $child.created -and $alive.ParentProcessId -eq $pr.ProcessId -and $j2.Count -eq 1){$verified+=$child}
  }
  $physical=@($verified|ForEach-Object {$_.pid}|Sort-Object -Unique).Count
- $ss+=@{at_utc=[DateTime]::UtcNow.ToString('o');sample_age_s=[math]::Round($age,2);fresh=$fresh;logical_cpu=$m.logicalCpu;cpu_busy=$m.cpuBusy;free_memory_bytes=$m.freeMemory;free_disk_bytes=$m.freeDisk;memory_cooldown=$c.memory.cooldownActive;configured=$c.execution.configured;effective=$c.execution.effective;available=$c.execution.available;reserved=$c.execution.reserved;reason=$c.recommendation.reason;active=$h.remotionActiveRenders;preparing=$h.remotionPreparingJobs;queued=$h.remotionQueuedRenders;verified_child_count=$physical;children=$verified;producer_active=$w.active_jobs;producer_queued=$w.queued_jobs;producer_paused=$w.paused_jobs;producer_cap=$w.max_jobs;maintenance=$w.smv1_maintenance_active;admission_paused=$w.admission_paused;renderer_fenced=$h.admissionFence.admissionClosed;circuit=$w.database_circuit_phase;process_completed=$c.processLifetime.completed;process_failed=$c.processLifetime.failed}
+ $ss+=@{at_utc=[DateTime]::UtcNow.ToString('o');sample_age_s=[math]::Round($age,2);fresh=$fresh;logical_cpu=$m.logicalCpu;cpu_busy=$m.cpuBusy;free_memory_bytes=$m.freeMemory;free_disk_bytes=$m.freeDisk;memory_cooldown=$c.memory.cooldownActive;configured=$c.execution.configured;effective=([int]$c.execution.available+[int]$c.execution.reserved);recommended_effective=$c.recommendation.effectiveCap;available=$c.execution.available;reserved=$c.execution.reserved;reason=$c.execution.reason;recommendation_reason=$c.recommendation.reason;active=$h.remotionActiveRenders;preparing=$h.remotionPreparingJobs;queued=$h.remotionQueuedRenders;verified_child_count=$physical;children=$verified;producer_active=$w.active_jobs;producer_queued=$w.queued_jobs;producer_paused=$w.paused_jobs;producer_cap=$w.max_jobs;maintenance=$w.smv1_maintenance_active;admission_paused=$w.admission_paused;renderer_fenced=$h.admissionFence.admissionClosed;circuit=$w.database_circuit_phase;process_completed=$c.processLifetime.completed;process_failed=$c.processLifetime.failed}
  if($i -lt 3){Start-Sleep -Seconds 5}
 }
 $ph='renderer_listener_recheck'
