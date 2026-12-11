@@ -52,4 +52,4 @@ export async function handle(request,env,now=Date.now()){
  }
  return new Response(upstream.body,{status:upstream.status,headers:responseHeaders});
 }
-export default {fetch:handle};
+export default {fetch(request,env){return handle(request,env);}};
