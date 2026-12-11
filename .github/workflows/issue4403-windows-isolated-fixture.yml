@@ -41,7 +41,7 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue4403-windows-isolated-fixture.ps1'),[ref]$t,[ref]$e)
           if($e.Count){$e|ForEach-Object {Write-Host $_.Message};throw 'parse_invalid'}
       - name: Run one bounded Windows scratch fixture using existing protected Ops
-        if: steps.pin.outputs.execute == 'true' # owner-authorized post-11781 completion benchmark
+        if: ${{ false }} # completed physical triple; reconcile existing receipt, never rerun consumed fixture
         env:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
           OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
@@ -133,12 +133,12 @@ jobs:
             if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
           done
           test -n "$selected"
-          job=b7078d88-d4eb-44a9-bb1d-1e840175e068
+          job=10ad94ef-9d0d-43d8-9aee-06658b7b6a3c
           curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/original.json
           python3 - <<'PY'
           import json,re
           j=json.load(open('/tmp/original.json'))['job']
-          assert j['id']=='b7078d88-d4eb-44a9-bb1d-1e840175e068' and j['status'] in ('ok','failed')
+          assert j['id']=='10ad94ef-9d0d-43d8-9aee-06658b7b6a3c' and j['status'] in ('ok','failed')
           log=j.get('log','')
           phase=re.findall(r'WINDOWS4403_FIXTURE_FAILED=([a-z_]+)',log)
           markers=['dependency_copy_timeout','fixture_timeout','fixture_not_accepted','source_hash_mismatch','unverified','Access is denied','Cannot find path','robocopy','git.exe','Expand-Archive','exit code']
@@ -146,8 +146,8 @@ jobs:
           print('WINDOWS4403_ORIGINAL_RECEIPT='+json.dumps(result))
           assert len(result['postflight'])==1 and result['postflight'][0]['normal_admission'] is True
           PY
-      - name: Recover owner-authorized exact 11781 completed artifact via guarded R5
-        if: ${{ false }} # exact 11781 harvest consumed and verified; no repeat
+      - name: Reconcile retained exact triple scratch logs and artifact hashes read-only
+        if: steps.pin.outputs.execute == 'true' # exact completed fixture inspection only
         env:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
           OPS_TOKEN_B: ${{ secrets.OPS_TOKEN }}
@@ -162,38 +162,50 @@ jobs:
             if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
           done
           test -n "$selected"
-          python3 - <<'PY'
-          import ast,hashlib,json,subprocess
+          cat > /tmp/stage.ps1 <<'PS'
+          $ErrorActionPreference='Stop'
+          $stamp=[DateTimeOffset]::Parse('2026-12-11T19:44:00.6846736Z').UtcDateTime
+          $dirs=@(Get-ChildItem -LiteralPath $env:TEMP -Directory -Force|Where-Object {$_.Name -cmatch '^issue4403-fixture-[a-f0-9]{32}$' -and $_.CreationTimeUtc -eq $stamp})
+          if($dirs.Count -ne 1 -or ($dirs[0].Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'scratch_identity'}
+          $root=$dirs[0].FullName
+          $code=@'
+          import json,sys,re,hashlib,os
           from pathlib import Path
-          source=Path('repair/scripts/issue4403-exact-11781-harvest.py')
-          data=source.read_bytes()
-          tree=ast.parse(data)
-          s=data.decode()
-          assert s.count('requests.post(')==1 and s.count('requests.patch(')==1
-          assert 'expected_existing_job_id' in s and 'marker.open("x"' in s and '93b620bf-8287-483a-bd2e-5485a333ccfe' in s
-          assert not any(v in s for v in ('/stages/r4','/publish-now','/jobs/studio-produce/resume','UPDATE producer_jobs','requests.delete('))
-          sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
-          expected=hashlib.sha256(data).hexdigest()
-          url='https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/'+sha+'/'+source.as_posix()
-          command=("$ErrorActionPreference='Stop';"
-            "$tmp=Join-Path $env:TEMP ('issue4403-11781-'+[guid]::NewGuid().ToString('N')+'.py');"
-            f"Invoke-WebRequest -Uri '{url}' -OutFile $tmp -UseBasicParsing -TimeoutSec 30;"
-            f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};"
-            "try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'exact_harvest_unverified'}}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
-          Path('/tmp/stage-request.json').write_text(json.dumps({'command':command,'confirm':True}))
-          PY
+          root=Path(sys.argv[1])
+          out=root/'services'/'remotion-renderer'/'out'
+          lines=(root/'fixture.stdout').read_text(encoding='utf-8-sig').splitlines()
+          err=(root/'fixture.stderr').read_text(encoding='utf-8-sig',errors='replace')
+          def entries(prefix):return [json.loads(l.split('=',1)[1]) for l in lines if l.startswith(prefix+'=')]
+          batches=entries('4403_BATCH');media=entries('4403_MEDIA');passes=entries('4403_ISOLATED_TRIPLE_PASS')
+          assert len(batches)==4 and len(media)==7 and len(passes)==1 and passes[0]['realSimultaneousJobs']==3
+          verified=[]
+          for m in media:
+              j=m['jobId']; assert re.fullmatch(r'job-[A-Za-z0-9_-]+',j)
+              files=list(out.glob('managed-v1-'+j+'-*.mp4'))
+              assert len(files)==1 and not files[0].is_symlink()
+              content=files[0].read_bytes()
+              assert hashlib.sha256(content).hexdigest()==m['sha256'] and len(content)==m['bytes']
+              verified.append(j)
+          # Only classify known teardown errors; never echo arbitrary stderr.
+          marks=[k for k in ['taskkill.exe','Command failed','No running instance','not found','Access is denied','ERR_SERVER_NOT_RUNNING','EPERM','ESRCH','ETIMEDOUT','ENOENT'] if k.lower() in err.lower()]
+          print('WINDOWS4403_RECONCILED='+json.dumps(dict(physical_triple=passes[0],verified_artifacts=len(verified),batches=[dict(requested=b['requested'],peakPhysical=b['peakPhysical'],seconds=b['seconds']) for b in batches],stderr_bytes=len(err.encode()),stderr_markers=marks,stderr_sha256=hashlib.sha256(err.encode()).hexdigest(),read_only=True)),flush=True)
+          '@
+          $code | & python - $root
+          if($LASTEXITCODE -ne 0){throw 'retained_fixture_unverified'}
+          PS
+          jq -Rs '{command:.,confirm:true}' /tmp/stage.ps1 >/tmp/stage-request.json
           job=''
           for i in $(seq 1 8); do
             if curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$base/api/status" | jq -e '.ok==true and has("activeJobId") and .activeJobId==null' >/dev/null; then
               code=$(curl -sS --max-time 15 -o /tmp/start.json -w '%{http_code}' -X POST "$base/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/stage-request.json)
               if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/start.json); break; fi
-              echo "EXACT11781_ADMISSION_HTTP=$code"
+              echo "RECONCILE4403_ADMISSION_HTTP=$code"
               [[ "$code" == 409 ]] || exit 1
             fi
             sleep 5
           done
           test -n "$job"
-          echo "EXACT11781_OPS_JOB=$job"
+          echo "RECONCILE4403_OPS_JOB=$job"
           for i in $(seq 1 105); do
             curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/stage-job.json
             state=$(jq -r '.job.status' /tmp/stage-job.json)
@@ -201,13 +213,12 @@ jobs:
             sleep 3
           done
           python3 - <<'PY'
-          import json,re
+          import json
           j=json.load(open('/tmp/stage-job.json'))['job']
-          lines=j.get('log','').splitlines()
-          for line in lines:
-              if re.fullmatch(r'KEYED_R5_4403=\{.*\}|KEYED_R5_4403_UNRESOLVED=\d+',line): print(line)
-          print('EXACT11781_TERMINAL='+json.dumps({'id':j['id'],'state':j['status'],'exit_code':j.get('exitCode')}))
-          assert j['status']=='ok' and 'KEYED_R5_4403_UNRESOLVED=0' in lines
+          lines=[l for l in j.get('log','').splitlines() if l.startswith('WINDOWS4403_RECONCILED=')]
+          print('RECONCILE4403_STATUS='+json.dumps({'id':j['id'],'status':j['status'],'exit_code':j.get('exitCode'),'proofs':len(lines)}))
+          for l in lines:print(l)
+          assert j['status']=='ok' and len(lines)==1
           PY
       - name: Resume exact partial dependency staging without maintenance
         if: ${{ false }} # completed with exact read-only comparison; do not repeat
