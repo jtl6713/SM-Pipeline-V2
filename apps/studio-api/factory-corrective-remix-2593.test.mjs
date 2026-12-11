@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {correctiveEligibility,prepareCorrectiveRemix,acceptCorrectiveRemix} from "./factory-corrective-remix-2593.mjs";
+import {correctiveRemixOptions,correctiveEligibility,prepareCorrectiveRemix,acceptCorrectiveRemix} from "./factory-corrective-remix-2593.mjs";
 const rev="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",profile="recPPPPPPPPPPPPPP",id="11111111-1111-1111-1111-111111111111",content="22222222-2222-2222-2222-222222222222",pid="33333333-3333-3333-3333-333333333333",aid="44444444-4444-4444-4444-444444444444";
 const clip={id:"studio-source-1",mediaAssetRecordId:"recAAAAAAAAAAAAAA",googleDriveFileId:"variantDriveID123",order:1,startFrame:0,durationFrames:900,mediaKind:"photo",url:"https://media.chicagoshining.com/studio/previews/photo.jpg",src:"https://media.chicagoshining.com/studio/previews/photo.jpg",caption:"preserve"};
 function fixture(approved=true){return {id,airtable_record_id:"recOOOOOOOOOOOOOO",content_item_id:content,content_profile_id:pid,updated_at:"2026-12-11T12:00:00Z",platform:approved?"Instagram":"YouTube",studio_output_type:approved?"Reel":"Slideshow Video",output_status:approved?"Approved for Publishing":"Changes Requested",review_status:approved?"Approved":"Changes Requested",render_status:"Rendered",remotion_job_id:"old-job",final_file_url:"old-final",studio_preview_url:"old-preview",output_filename:"studio-original.mp4",do_not_publish:approved,auto_publish_enabled:approved,publish_hold_source:approved?"quality_assurance_2593":null,publish_hold_reason:approved?"failed":null,studio_scheduled_at:approved?"2026-12-23T00:00:00Z":null,render_total_frames:approved?900:null,
@@ -29,4 +29,14 @@ test("published, stale, unrelated hold, provider attempt, source order and sourc
 });
 test("unreleased correction cannot mutate production even with valid plan",async()=>{
  let calls=0;await assert.rejects(acceptCorrectiveRemix({}, {row:fixture(),plan:await plan()},async()=>{calls++;}),/protected SQL/);assert.equal(calls,0);
+});
+
+test("read-only choices exclude unknown rights and expose no private media URLs",async()=>{
+ const bad={...catalog("Music"),id:"55555555-5555-5555-5555-555555555555",metadata:{...catalog("Music").metadata,rights_status:"Unknown"}};
+ const row=fixture(),before=structuredClone(row);
+ const choices=await correctiveRemixOptions({}, {row,profile},async(e,p)=>p.startsWith("media_assets?asset_role=")?[{...catalog("Music"),asset_name:"Test music"},bad]:read(e,p));
+ assert.equal(choices.eligible,true);assert.equal(choices.release_enabled,false);assert.equal(choices.narration_available,true);
+ assert.deepEqual(choices.music.map(a=>a.id),[aid]);assert.deepEqual(choices.clips.map(a=>a.id),[clip.id]);assert.deepEqual(row,before);
+ assert.doesNotMatch(JSON.stringify(choices),/DriveID|https:\/\//);
+ assert.equal((await correctiveRemixOptions({}, {row:{...row,published_at:"now"},profile},()=>{throw Error("must not read")})).eligible,false);
 });

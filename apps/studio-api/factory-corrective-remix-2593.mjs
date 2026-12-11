@@ -76,6 +76,44 @@ function catalogAsset(a,role,profile){
    ["Owned","Licensed"].includes(a.metadata?.rights_status)&&DRIVE.test(a.google_drive_file_id||"")&&
    (!a.metadata?.content_profile_airtable_id||a.metadata.content_profile_airtable_id===profile);
 }
+// Profile-scoped read-only options; the planner revalidates every choice.
+export async function correctiveRemixOptions(env,{row,profile},read=supabaseRest){
+ const eligibility=correctiveEligibility(row);
+ if(!eligibility.eligible)return {eligible:false,reason:eligibility.reason,release_enabled:false};
+ const seconds=eligibility.frames/row.remotion_props.fps;
+ const content=one(await read(env,"content_items?id=eq."+row.content_item_id+"&select=id,content_profile_id,voiceover_status,extras&limit=2"),"canonical narration");
+ const e=content.extras||{},id=e.Voiceover_Google_Drive_File_ID,duration=Number(e.Voiceover_Duration_Seconds);
+ let url;try{url=new URL(e.Voiceover_URL);}catch{}
+ const narration_available=content.id===row.content_item_id&&content.content_profile_id===row.content_profile_id&&content.voiceover_status==="Generated"&&
+   e.Voiceover_Normalization_Status==="Normalized"&&DRIVE.test(id||"")&&safeMedia(e.Voiceover_URL)&&url?.searchParams.get("id")===id&&
+   Number.isFinite(duration)&&duration>0&&duration<=seconds;
+ const music=[];
+ for(let offset=0;offset<10000;offset+=100){
+   const assets=await read(env,"media_assets?asset_role=eq.Music&active=eq.true&do_not_use=eq.false&asset_status=eq.Available&select=id,asset_name,asset_role,asset_status,active,do_not_use,google_drive_file_id,metadata&order=id.asc&limit=100&offset="+offset);
+   if(!Array.isArray(assets)||assets.length>100)fail("music catalog unavailable");
+   for(const a of assets){
+     const probe=a.metadata?.music_duration_probe_v1;
+     if(DBID.test(a.id||"")&&catalogAsset(a,"Music",profile)&&sha.test(probe?.sha256||"")&&probe.drive_file_id===a.google_drive_file_id&&Number(probe.duration_seconds)>=seconds)
+       music.push({id:a.id,name:String(a.asset_name||"Catalog track").slice(0,180),rights:a.metadata.rights_status,duration_seconds:Number(probe.duration_seconds)});
+   }
+   if(assets.length<100)break;
+   if(offset===9900)fail("music catalog exceeds safe inspection limit");
+ }
+ const clips=[];
+ for(const c of row.remotion_props.clips){
+   const rows=await read(env,"media_assets?airtable_record_id=eq."+c.mediaAssetRecordId+"&select=*&limit=2");
+   const a=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+   const master=a?.metadata?.source_master_drive_id||
+     /(?:^|\n)\[watermarked:[^\n]+\] Source master Drive ID: ([A-Za-z0-9_-]{10,200})(?:\s|$)/.exec(a?.metadata?.asset_description||"")?.[1];
+   if(a?.airtable_record_id===c.mediaAssetRecordId&&catalogAsset(a,"Raw Photo",profile)&&a.metadata?.rights_status==="Owned"&&
+      a.metadata?.content_profile_airtable_id===profile&&DRIVE.test(master||"")&&master!==c.googleDriveFileId&&master!==a.google_drive_file_id&&
+      row.remotion_props.watermarkRequired&&safeMedia(row.remotion_props.watermarkUrl))
+     clips.push({id:c.id,order:c.order,name:String(a.asset_name||"Selected photo").slice(0,180)});
+ }
+ return {eligible:true,release_enabled:CORRECTIVE_REMIX_RELEASE_ENABLED,output_record_id:row.airtable_record_id,
+   expected_job_id:row.remotion_job_id,expected_updated_at:row.updated_at,narration_available:Boolean(narration_available),music,clips,
+   fresh_human_review_required:true,publication_authorized:false};
+}
 export async function prepareCorrectiveRemix(env,{row,profile,revisionId,actor,input},read=supabaseRest){
  const eligibility=correctiveEligibility(row);
  if(!eligibility.eligible)fail(eligibility.reason);
