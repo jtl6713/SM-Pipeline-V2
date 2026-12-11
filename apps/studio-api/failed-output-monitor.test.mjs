@@ -5,7 +5,19 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 // Include bounded Meta 368 autoscheduling QA contracts in the existing test job.
 import "./meta-spam-autonomous-schedule.test.mjs";
-import { FAILED_OUTPUT_FORMULA, scanOutstandingFailedOutputs, describeFailedOutput, failedOutputRetryGate, facebookRateLimitResetReason, facebookSpamHeldRescheduleReason } from "./failed-output-monitor.mjs";
+import {
+  FAILED_OUTPUT_FORMULA,
+  scanOutstandingFailedOutputs,
+  describeFailedOutput,
+  failedOutputRetryGate,
+  facebookRateLimitResetReason,
+  facebookSpamHeldRescheduleReason,
+  failedRenderShouldFinalizeViaR5,
+  failedRenderPackageReady,
+  failedRenderRequeueFields,
+  failedRenderRemotionTerminalFailed,
+} from "./failed-output-monitor.mjs";
+import { deskFailedNeedsHeal, errorClassFromText, deskTransientRenderError } from "./desk-inventory.mjs";
 import {maeScheduleNextSlot,maeScheduleConflicts,maeIsBlackoutLocalTime} from "./mae-schedule.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -112,7 +124,98 @@ test("render recovery counts only eligible failed-render attempts and remains bo
   assert.ok(loop.includes("const current = await airtableFetch(env, outputTable, row.id)"));
   assert.match(loop, /skipped: "ambiguous_or_changed_render"/);
   assert.ok(loop.indexOf('const current = await airtableFetch') < loop.indexOf('method: "PATCH"'));
-  assert.ok(loop.indexOf('failedRenderRetries += 1;') > loop.indexOf('method: "PATCH"'));
+  // R5 finalize may increment before the R4 PATCH; the R4 path still increments only after PATCH.
+  const patchAt = loop.indexOf('method: "PATCH"');
+  const r4IncrementAt = loop.indexOf("failedRenderRetries += 1;", patchAt);
+  assert.ok(r4IncrementAt > patchAt);
+  assert.match(loop, /R5_FAILED_FINALIZE/);
+  assert.match(loop, /failedRenderPackageReady\(current\)/);
+  assert.match(loop, /failedRenderRequeueFields\(current\)/);
+  assert.match(healing, /\{Render_Status\}="Failed",\{Final_File_URL\}=""/);
+  assert.doesNotMatch(healing, /\{Render_Status\}="Failed",\{Remotion_Job_ID\}="",\{Final_File_URL\}=""/);
+});
+
+test("Home Failed stale-job shapes: drive-media 500 requeues; mutation-not-confirmed finalizes via R5", () => {
+  const reel = record("recSwBadUCOvGD2O3", {
+    Output_ID: 11575,
+    Platform: "Facebook",
+    Studio_Output_Type: "Reel",
+    Render_Status: "Failed",
+    Remotion_Job_ID: "job-20261208212348-a143c20d-03485f77b317e5684b80c398059710ee",
+    Final_File_URL: "",
+    Composition_ID: "ChicagoShiningPhotoSequence",
+    Output_Filename: "studio-PR-20261208210042-7PFYCV-facebook-reel.mp4",
+    Render_Clip_List_JSON: JSON.stringify([{ src: "https://media.chicagoshining.com/clip.jpg", durationFrames: 30 }]),
+    Render_Total_Frames: 1776,
+    Remotion_Error_Message: "Download failed 500: http://127.0.0.1:3350/internal/drive-media/1kZvQgeJSIjlfBV50FfiAKrX0y87Au7JS",
+    Final_File_Error_Message: "Render failed before Google Drive upload: Download failed 500: http://127.0.0.1:3350/internal/drive-media/1kZvQgeJSIjlfBV50FfiAKrX0y87Au7JS",
+    Render_Server_URL: "https://render.chicagoshining.com/out/missing.mp4",
+  });
+  const story = record("recf7tWSubUEjSgWL", {
+    Output_ID: 11507,
+    Platform: "Facebook",
+    Studio_Output_Type: "Story",
+    Format: "Story",
+    Render_Status: "Failed",
+    Remotion_Job_ID: "job-20261210232127-52fec3c6-a89bdde36ca6db65771c9dea7a0612c3",
+    Remotion_Status_URL: "https://render.chicagoshining.com/status/job-20261210232127-52fec3c6-a89bdde36ca6db65771c9dea7a0612c3",
+    Final_File_URL: "",
+    Composition_ID: "ChicagoShiningPhotoSequence",
+    Output_Filename: "studio-PR-20261207180059-LUJ9J1-facebook-story.mp4",
+    Render_Clip_List_JSON: JSON.stringify([{ src: "https://media.chicagoshining.com/story.jpg", durationFrames: 300 }]),
+    Render_Total_Frames: 300,
+    Final_File_Storage_Status: "Uploading",
+    Final_File_Error_Message: "Supabase mutation not confirmed for tblrlPeboBthkplH0",
+    Render_Server_URL: "https://render.chicagoshining.com/out/managed-v1-job.mp4",
+    Publish_Status: "Not Ready",
+    Publish_Error_Stage: "FB_STORY_NO_MEDIA",
+  });
+
+  assert.equal(errorClassFromText(reel.fields.Remotion_Error_Message), "transient_http");
+  assert.equal(deskTransientRenderError(reel.fields.Remotion_Error_Message), true);
+  assert.equal(deskFailedNeedsHeal({ render_error: reel.fields.Remotion_Error_Message, last_modified: "2026-12-08T21:12:01Z" }), true);
+  assert.equal(failedRenderRemotionTerminalFailed(reel), true);
+  assert.equal(failedRenderShouldFinalizeViaR5(reel), false);
+  assert.equal(failedRenderPackageReady(reel), true);
+  assert.deepEqual(failedRenderRequeueFields(reel), {
+    Render_Status: "Ready for Render",
+    Remotion_Error_Message: "",
+    Final_File_Error_Message: "",
+    Remotion_Job_ID: "",
+    Remotion_Status_URL: "",
+    Final_File_Storage_Status: null,
+  });
+
+  assert.equal(errorClassFromText(story.fields.Final_File_Error_Message), "transient_http");
+  assert.equal(deskTransientRenderError(story.fields.Final_File_Error_Message), true);
+  assert.equal(failedRenderRemotionTerminalFailed(story), false);
+  assert.equal(failedRenderShouldFinalizeViaR5(story), true);
+  assert.equal(failedRenderPackageReady(story), true);
+  // R5 path preferred; requeue fields still clear the stale job if finalize falls through.
+  assert.equal(failedRenderRequeueFields(story).Remotion_Job_ID, "");
+
+  const blankJob = record("recBlank", {
+    Render_Status: "Failed",
+    Remotion_Job_ID: "",
+    Final_File_URL: "",
+    Composition_ID: "ChicagoShiningPhotoSequence",
+    Output_Filename: "out.mp4",
+    Render_Clip_List_JSON: "[]",
+    Render_Total_Frames: 30,
+  });
+  assert.equal(failedRenderShouldFinalizeViaR5(blankJob), false);
+  assert.deepEqual(failedRenderRequeueFields(blankJob), {
+    Render_Status: "Ready for Render",
+    Remotion_Error_Message: "",
+    Final_File_Error_Message: "",
+  });
+  assert.equal(failedRenderPackageReady(record("recMissing", {
+    Render_Status: "Failed",
+    Composition_ID: "",
+    Output_Filename: "out.mp4",
+    Render_Clip_List_JSON: "[]",
+    Render_Total_Frames: 30,
+  })), false);
 });
 
 test("Facebook rate-limit failures can return to Approved only with safe publication and media evidence", () => {
