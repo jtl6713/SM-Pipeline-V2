@@ -41,7 +41,7 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue4403-windows-isolated-fixture.ps1'),[ref]$t,[ref]$e)
           if($e.Count){$e|ForEach-Object {Write-Host $_.Message};throw 'parse_invalid'}
       - name: Run one bounded Windows scratch fixture using existing protected Ops
-        if: steps.pin.outputs.execute == 'true' # newly pinned staged fixture, original attempt submitted no renders
+        if: ${{ false }} # exact staged attempt consumed; receipt reconciliation only
         env:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
           OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
@@ -130,12 +130,12 @@ jobs:
             if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
           done
           test -n "$selected"
-          job=866cbe76-833d-425d-b3d9-202997575540
+          job=bef25eff-d980-4e49-921b-ca3d1c83c355
           curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/original.json
           python3 - <<'PY'
           import json,re
           j=json.load(open('/tmp/original.json'))['job']
-          assert j['id']=='866cbe76-833d-425d-b3d9-202997575540' and j['status'] in ('ok','failed')
+          assert j['id']=='bef25eff-d980-4e49-921b-ca3d1c83c355' and j['status'] in ('ok','failed')
           log=j.get('log','')
           phase=re.findall(r'WINDOWS4403_FIXTURE_FAILED=([a-z_]+)',log)
           markers=['dependency_copy_timeout','fixture_timeout','fixture_not_accepted','source_hash_mismatch','unverified','Access is denied','Cannot find path','robocopy','git.exe','Expand-Archive','exit code']
@@ -144,6 +144,7 @@ jobs:
           assert len(result['postflight'])==1 and result['postflight'][0]['normal_admission'] is True
           PY
       - name: Inspect failed scratch staging read-only without acquiring production gates
+        if: ${{ false }} # prior staging identity proven; no competing shell
         env:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
           OPS_TOKEN_B: ${{ secrets.OPS_TOKEN }}
