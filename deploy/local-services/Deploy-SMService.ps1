@@ -902,6 +902,38 @@ function Get-AdaptiveTwoLaunchEnv([bool]$activate,[ValidateSet(2,3)][int]$target
     if($target -eq 3){return @{REMOTION_MAX_CONCURRENT='2';REMOTION_RESOURCE_CAPACITY_TRIAL='1'}}
     return @{REMOTION_MAX_CONCURRENT='1';REMOTION_RESOURCE_CAPACITY_TRIAL='0'}
 }
+# A native synchronous call from ISE may wait on inherited host pipes long
+# after the hidden launcher printed health ok. Wait on the wrapper process
+# handle only, redirect its streams to files, and never kill its process tree.
+$script:RunnerLaunchUncertain=$false
+function Invoke-BoundedRunnerLauncher {
+    param([string]$Launcher,[string]$LogDirectory,[int]$TimeoutMilliseconds=120000)
+    New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null
+    $prefix=Join-Path $LogDirectory ('runner-launch-wrapper-'+[guid]::NewGuid().ToString('N'))
+    $args=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"' + $Launcher + '"'),'-Service','pipeline-runner')
+    $wrapper=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $args -WindowStyle Hidden -RedirectStandardOutput ($prefix+'.out.log') -RedirectStandardError ($prefix+'.err.log') -PassThru
+    $script:RunnerLaunchUncertain=$true
+    try {
+        # Retain the native process handle before waiting. Windows PowerShell
+        # Start-Process -PassThru can otherwise expose a null ExitCode after
+        # a fast child exits (verified in the isolated launcher fixture).
+        $null=$wrapper.Handle
+        if(-not $wrapper.WaitForExit($TimeoutMilliseconds)){
+            # Process.Kill targets this exact wrapper handle only. Do not use
+            # taskkill /T, Stop-LocalService, or attempt rollback on uncertainty.
+            try { if(-not $wrapper.HasExited){$wrapper.Kill()} } catch {}
+            throw "Runner launcher exceeded bounded wait; runtime may be healthy. No restart or rollback; reconcile receipt. Wrapper logs: $prefix"
+        }
+        $exitCode=$wrapper.ExitCode
+        if($exitCode -ne 0){
+            # An exited wrapper can still have launched a live service.
+            throw "Runner launcher exited $exitCode; runtime state uncertain. Wrapper logs: $prefix"
+        }
+        $script:RunnerLaunchUncertain=$false
+        Write-Host "PASS Runner launcher returned; checking local/public health. Wrapper logs: $prefix"
+    } finally { $wrapper.Dispose() }
+}
+
 function Start-LocalService {
     param(
         [string]$ServiceName,
@@ -914,6 +946,10 @@ function Start-LocalService {
         throw "Missing hidden launcher: $hidden"
     }
     Write-Host "Starting $($Config.DisplayName) hidden (no extra console window)." -ForegroundColor Yellow
+    if($ServiceName -eq 'pipeline-runner'){
+        Invoke-BoundedRunnerLauncher -Launcher $hidden -LogDirectory $LogBase
+        return
+    }
     if($RemotionAdaptiveTwoTrial -and $ServiceName -eq 'remotion-renderer'){
         $trialEnv=Get-AdaptiveTwoLaunchEnv $script:RemotionAdaptiveTwoLaunch $adaptiveNextCap
         $savedTrialEnv=@{}
@@ -1469,6 +1505,13 @@ try {
         Write-Host ''
         Write-Host "DEPLOYMENT FAILED: $($deploymentFailure.Exception.Message)" -ForegroundColor Red
 
+        if ($Service -eq 'pipeline-runner' -and $script:RunnerLaunchUncertain) {
+            Write-Warning 'Runner launch completion uncertain; preserving installed runtime and prior deployment receipt. Use owner-local reconciliation after verifying service identity, source and health. Maintenance release still runs.'
+            Write-DeploymentHistory -Record @{
+                action='deployment_launch_unconfirmed';service=$Service;completed_at_utc=(Get-Date).ToUniversalTime().ToString('o');target_commit=$ResolvedCommit;prior_commit=$PriorCommit;backup=$BackupRoot;result='UNCONFIRMED'
+            }
+            throw $deploymentFailure
+        }
         if ($Modified -or $Stopped) {
             $script:RemotionAdaptiveTwoLaunch=$false
             Write-Host 'Automatic rollback starting...' -ForegroundColor Yellow
