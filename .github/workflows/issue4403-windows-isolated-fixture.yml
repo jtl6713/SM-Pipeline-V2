@@ -26,7 +26,7 @@ jobs:
           set -euo pipefail
           script=.github/scripts/issue4403-windows-isolated-fixture.ps1
           harness=.github/scripts/issue4403-isolated-dual-render.cjs
-          test "$(git rev-parse HEAD:$script)" = d626373a33b3e182a99b573d7c8d5d0fdbff3221
+          test "$(git rev-parse HEAD:$script)" = f1edce72d93252bf0804b06d5bf7c1a11bd793d5
           test "$(git rev-parse HEAD:$harness)" = 91f7ad049b104d672cac7a38c093199976031779
           node --check "$harness"
           if git diff --name-only HEAD^ HEAD | grep -Fxq '.github/workflows/issue4403-windows-isolated-fixture.yml'; then
@@ -41,7 +41,7 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue4403-windows-isolated-fixture.ps1'),[ref]$t,[ref]$e)
           if($e.Count){$e|ForEach-Object {Write-Host $_.Message};throw 'parse_invalid'}
       - name: Run one bounded Windows scratch fixture using existing protected Ops
-        if: ${{ false }} # consumed one-shot; reconcile exact terminal Ops receipt before any new execution
+        if: steps.pin.outputs.execute == 'true' # newly pinned staged fixture, original attempt submitted no renders
         env:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
           OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
@@ -100,7 +100,7 @@ jobs:
           import json
           job=json.load(open('/tmp/job.json'))['job']
           lines=job.get('log','').splitlines()
-          prefixes=('4403_BATCH=','4403_MEDIA=','4403_HOST=','4403_CAPACITY_BLOCKED=','4403_ISOLATED_TRIPLE_PASS=','4403_ADAPTIVE_PARTIAL=','WINDOWS4403_POSTFLIGHT=','WINDOWS4403_FIXTURE_FAILED=')
+          prefixes=('4403_BATCH=','4403_MEDIA=','4403_HOST=','4403_CAPACITY_BLOCKED=','4403_ISOLATED_TRIPLE_PASS=','4403_ADAPTIVE_PARTIAL=','WINDOWS4403_POSTFLIGHT=','WINDOWS4403_FIXTURE_FAILED=','WINDOWS4403_STAGED_SOURCE_VERIFIED=')
           for line in lines:
               if line.startswith(prefixes): print(line)
           post=[json.loads(x.split('=',1)[1]) for x in lines if x.startswith('WINDOWS4403_POSTFLIGHT=')]
@@ -207,7 +207,7 @@ jobs:
           print(lines[0])
           PY
       - name: Resume exact partial dependency staging without maintenance
-        if: steps.pin.outputs.execute == 'true'
+        if: ${{ false }} # completed with exact read-only comparison; do not repeat
         env:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
           OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
