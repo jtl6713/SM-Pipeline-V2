@@ -171,7 +171,7 @@ jobs:
           $rr=Join-Path $base 'Services\pipeline-runner\service'
           $source='43abd5b7240f56ecda4e7118ace04458aa9a2c36'
           $entries=@(& git.exe -C $repo ls-tree -r --full-tree $source -- services/remotion-renderer)
-          if($LASTEXITCODE -ne 0 -or $entries.Count -ne 53){throw 'tree_inventory'}
+          if($LASTEXITCODE -ne 0 -or $entries.Count -ne 55){throw 'tree_inventory'}
           $fail=@();$normalized=@();$rawPass=0
           foreach($entry in $entries){
             if($entry -cnotmatch '^100(644|755) blob ([0-9a-f]{40})\tservices/remotion-renderer/(.+)$'){throw 'tree_entry_format'}
