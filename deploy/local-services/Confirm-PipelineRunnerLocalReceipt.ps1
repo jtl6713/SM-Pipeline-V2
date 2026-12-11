@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-  Read-only owner-local Runner deployment evidence. No service changes,
-  job submissions, ACL changes, or GitHub deployment status writes.
+  Owner-local Runner evidence; read-only by default. Explicit interrupted
+  reconciliation mode writes local deployment receipt/history only after full
+  verification. No service changes, job submissions, ACL or GitHub status writes.
 #>
 [CmdletBinding()]
 param(
@@ -235,7 +236,7 @@ try{
     $now=[DateTime]::UtcNow.ToString('o')
     $record=@{schema_version=1;service='pipeline-runner';display_name='Pipeline Runner';deployed_commit=$Commit;deployed_commit_short=$Commit.Substring(0,12);deployed_at_utc=$now;repo_path='services\pipeline-runner';runtime_path=$runtime;backup_path=$matched[0].Path;managed_files=@($expected.Keys|Sort-Object);local_health='http://127.0.0.1:3350/health';public_health='https://pipeline.chicagoshining.com/health';receipt_kind='owner_local_interrupted_deployment_reconciliation';prior_deployed_commit=$PriorCommit;listener_created_utc=$p.CreationDate.ToUniversalTime().ToString('o');inventory_digest=$inventoryDigest;protected_status_authorized=$false}
     $temp=$manifestPath+'.reconcile-'+[guid]::NewGuid().ToString('N')+'.tmp'
-    $priorCopy=$manifestPath+'.prior-'+[guid]::NewGuid().ToString('N')+'.json'
+    $priorCopy=Join-Path $matched[0].Path ('prior-reconciliation-'+[guid]::NewGuid().ToString('N')+'.json')
     try{
       $record|ConvertTo-Json -Depth 10|Set-Content -LiteralPath $temp -Encoding UTF8
       Require ((Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash -ceq $originalManifestHash)
