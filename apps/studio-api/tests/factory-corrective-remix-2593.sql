@@ -1,5 +1,6 @@
 -- Disposable PostgreSQL fixtures only. Runs after the #4324 fixture suite.
 \set ON_ERROR_STOP on
+ALTER TABLE public.platform_outputs ADD COLUMN production_approved_at timestamptz;
 ALTER TABLE public.content_items ADD COLUMN content_profile_id uuid, ADD COLUMN voiceover_status text, ADD COLUMN extras jsonb;
 CREATE TABLE public.content_profiles(id uuid PRIMARY KEY,airtable_record_id text NOT NULL);
 CREATE TABLE public.media_assets(id uuid PRIMARY KEY,airtable_record_id text,asset_role text,asset_status text,active boolean,do_not_use boolean,google_drive_file_id text,metadata jsonb);
