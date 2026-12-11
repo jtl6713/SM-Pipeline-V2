@@ -20,6 +20,8 @@ import {
   pastDueAssetHoldRebookCandidate,
   pastDueFbStoryRtpCdnGraphArmCandidate,
   pastDueTikTokWaitingScheduleCdnAdvanceCandidate,
+  pastDueTikTokWaitingScheduleDriveAdvanceCandidate,
+  resolveTikTokWaitingScheduleAsset,
   pastDueIgReelMediaIdPollArmCandidate,
   pastDueYoutubePackageReadyYt0ArmCandidate,
   pastDueIgCarouselAp0cRearmCandidate,
@@ -421,6 +423,57 @@ test("TikTok Waiting for Schedule + CDN advances to Ready for Assets", () => {
   assert.equal(patch.key, "PAST_DUE_TIKTOK_WAITING_SCHEDULE_CDN_ADVANCE");
   assert.equal(patch.body.tiktok_draft_status, "Ready for Assets");
   assert.notEqual(patch.body.publish_status, "Published");
+});
+
+test("TikTok Waiting for Schedule + Drive-only advances before generic RTS", () => {
+  const drive = "https://drive.google.com/file/d/1wXLbNj0ag143etMEiFXxH5uXeYaKersC/view";
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    studio_output_type: "Video Draft",
+    publish_status: "Ready to Schedule",
+    tiktok_draft_status: "Waiting for Schedule",
+    publish_asset_url: null,
+    studio_preview_url: null,
+    final_file_url: drive,
+    error_messages: { Final_File_ID: "1wXLbNj0ag143etMEiFXxH5uXeYaKersC" },
+  });
+  assert.equal(pastDueTikTokWaitingScheduleCdnAdvanceCandidate(r, NOW), true);
+  assert.equal(pastDueTikTokWaitingScheduleDriveAdvanceCandidate(r, NOW), true);
+  assert.equal(resolveTikTokWaitingScheduleAsset(r)?.kind, "drive");
+  // Must win over generic Ready to Schedule arm (which would leave Waiting).
+  assert.equal(pastDueReadyToScheduleArmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_WAITING_SCHEDULE_DRIVE_ADVANCE");
+  assert.equal(patch.body.tiktok_draft_status, "Ready for Assets");
+  assert.equal(patch.body.tiktok_draft_type, "Video");
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+  assert.equal(patch.body.auto_publish_enabled, true);
+  assert.equal(patch.body.publish_asset_url, drive);
+  assert.equal(patch.body.error_messages.Final_File_ID, "1wXLbNj0ag143etMEiFXxH5uXeYaKersC");
+  assert.notEqual(patch.body.publish_status, "Published");
+  assert.match(patch.body.error_messages.Studio_Publish_Dispatch_Note, /Drive final/);
+});
+
+test("TikTok Waiting reconstructs CDN from Studio_Preview_R2_Key when no Drive", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Ready to Schedule",
+    tiktok_draft_status: "Waiting for Schedule",
+    publish_asset_url: null,
+    studio_preview_url: null,
+    final_file_url: null,
+    error_messages: {
+      Studio_Preview_R2_Key: "studio/previews/recM51TruD5yq6Wtr/jobs/job-20261121083135-9862b492.mp4",
+    },
+  });
+  const asset = resolveTikTokWaitingScheduleAsset(r);
+  assert.equal(asset?.kind, "cdn");
+  assert.match(asset.url, /^https:\/\/media\.chicagoshining\.com\/studio\/previews\//);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_WAITING_SCHEDULE_CDN_ADVANCE");
+  assert.equal(patch.body.tiktok_draft_status, "Ready for Assets");
 });
 
 test("IG Reel media id + RTP arms Publishing for poll", () => {
