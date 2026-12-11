@@ -24,8 +24,8 @@ function BlobMatches([string]$commit,[string]$rel,[string]$file){
 }
 $pr=Listener 3333 'node.exe'
 $rp=Listener 3350 'python.exe'
-$rc=@{commit=$rm.deployed_commit;manifest=($rm.schema_version -eq 1 -and $rm.service -ceq 'pipeline-runner' -and $rm.runtime_path -ieq $rr -and $rm.deployed_commit -ceq 'a3ef265fad737b674a71efd0e20fd7661be80d63');status_authorized=$false;owner_privilege_verified=$false}
-$rc.core_blobs=(@('app.py','config.py','requirements.txt','studio_produce/processor.py','studio_produce/steps.py','studio_produce/workload_governor.py')|ForEach-Object {BlobMatches $rm.deployed_commit ('services/pipeline-runner/'+$_) (Join-Path $rr $_)}) -notcontains $false
+$rc=@{commit=$rm.deployed_commit;manifest=($rm.schema_version -eq 1 -and $rm.service -ceq 'pipeline-runner' -and $rm.runtime_path -ieq $rr -and $rm.deployed_commit -ceq '541af3f9fff23cb183e5798c32e48a7ff0708440');status_authorized=$false;owner_privilege_verified=$false}
+$rc.core_blobs=(@('app.py','config.py','requirements.txt','studio_produce/processor.py','studio_produce/steps.py','studio_produce/workload_governor.py','r4/processor.py','r5/processor.py','render/scoped_mix_4324.py')|ForEach-Object {BlobMatches $rm.deployed_commit ('services/pipeline-runner/'+$_) (Join-Path $rr $_)}) -notcontains $false
 $rendererBlob=BlobMatches $mf.deployed_commit 'services/remotion-renderer/render-server.js' (Join-Path $rt 'render-server.js')
 $ph='authorization'
 $cr=Get-Content -LiteralPath (Join-Path $rr '.env.remotion-housekeeping') -Raw|ConvertFrom-Json
