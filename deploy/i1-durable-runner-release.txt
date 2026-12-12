@@ -214,3 +214,5 @@ Deploy 2026-11-15 runner 2026-11-15-zcloseout-slides-patch: Carousel Slides PATC
 2026-12-11: Redeploy pipeline-runner after c9ee395. Image path and command line are both empty for the python.exe listener and its python parent. The authenticated workload drain already proved port 3350 is the runner and is idle. Stop that single Python listener. Do not stop any other process.
 
 2026-12-11: Redeploy pipeline-runner after the drain-proven stop. taskkill /T of the hidden python listener returned exit 255 and the process stayed up. It is the Session 0 boot listener. Retry taskkill without the tree, and if the listener is in another session run taskkill of that one PID from a one-shot S4U Limited task, then delete the task. Do not stop any other process.
+
+2026-12-11: Redeploy pipeline-runner after 7c64ecf. The listener and the deploy are both session 1. taskkill of PID 82344 was denied. Stop that one PID with a Highest task, and if Windows will not register it, a consented taskkill that expires. Clear a Run-as-administrator flag on the service venv Python so the replacement stays stoppable. Do not stop any other process.
