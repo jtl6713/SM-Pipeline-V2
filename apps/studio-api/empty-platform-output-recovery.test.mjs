@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { readStudioWorkerSource } from "./worker-source-reader.mjs";
 import {mapAirtableOutputToSupabase,airtableShapedOutputFromSupabase,deskHealOutputFilter} from "./supabase-pipeline-reads.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
+import {stagedMetaGallery4522,metaGalleryStageFields4522} from "./native-gallery-lifecycle-4522.mjs";
 import {selectedPhotoReviewFanout,reviewSeedFields} from "./selected-photo-fanout-review.mjs";
 
 const worker=fs.readFileSync(new URL("./worker.js",import.meta.url),"utf8");
@@ -79,7 +80,7 @@ test("execute real seed: ordinary recovery cannot arm publication; legacy and te
    f:(r,k)=>r?.fields?.[k],
    HttpError:class extends Error{constructor(status,message){super(message);this.status=status;}},
    productionRequestRevisionOpen:r=>Boolean(r.fields.revision),
-   selectedPhotoReviewFanout,reviewSeedFields,
+   selectedPhotoReviewFanout,reviewSeedFields,stagedMetaGallery4522,metaGalleryStageFields4522,
    item4PlanItemForOutput:()=>({}),
    studioOutputIsNativePhotoRoute:()=>false,
    storySeedRenderStatus:()=> "Ready for Render",
