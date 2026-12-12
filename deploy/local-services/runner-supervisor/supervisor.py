@@ -9,6 +9,8 @@ import re
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from control_server import ControlServer
 from journal import Journal
 from lifecycle import Lifecycle, Refused
@@ -20,6 +22,8 @@ CONTROL = Path(os.environ["ProgramData"]) / "SM-Pipeline-V2-Runner-Supervisor"
 def main():
     # Provisioner must restrict the state and secret directories to the
     # approved account and admins; no secret is accepted via CLI or environment.
+    if not (CONTROL / "active.json").is_file():
+        raise RuntimeError("supervisor not activated")
     secret = (CONTROL / "private" / "control.key").read_text(encoding="ascii").strip()
     if not re.fullmatch("[0-9a-f]{64}", secret):
         raise RuntimeError("invalid supervisor credential")
