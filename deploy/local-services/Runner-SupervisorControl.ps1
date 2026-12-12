@@ -8,12 +8,51 @@ function Assert-RunnerSupervisorTask {
     param([switch]$RequireRunning)
     $root=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'SM-Pipeline-V2-Runner-Supervisor'
     $code=Join-Path $root 'code'
+    $markerPath=Join-Path $root 'active.json'
+    $marker=Get-Content -LiteralPath $markerPath -Raw -ErrorAction Stop|ConvertFrom-Json
+    if($marker.schema -ne 1 -or $marker.supervisor_commit -cnotmatch '^[0-9a-f]{40}$' -or
+        $marker.initial_runner_commit -cnotmatch '^[0-9a-f]{40}$' -or $marker.inventory_digest -cnotmatch '^[0-9a-f]{64}$'){
+        throw 'Runner supervisor activation marker invalid'
+    }
+    $repo='D:\Content Creation\ChicagoShining Pipeline\Source Control\SM-Pipeline-V2'
+    & git.exe -C $repo merge-base --is-ancestor $marker.supervisor_commit origin/main
+    if($LASTEXITCODE -ne 0){throw 'Supervisor code commit not approved main ancestry'}
+    $trusted=@('S-1-5-32-544','S-1-5-18')
+    $currentSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $writeMask=[Security.AccessControl.FileSystemRights]::Write -bor [Security.AccessControl.FileSystemRights]::Delete -bor [Security.AccessControl.FileSystemRights]::ChangePermissions -bor [Security.AccessControl.FileSystemRights]::TakeOwnership -bor [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles
+    function Assert-ControlReadOnly([string]$path,[bool]$directory){
+        $item=Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        $acl=Get-Acl -LiteralPath $path
+        $owner=Resolve-ControlSid $acl.Owner
+        if($item.PSIsContainer -ne $directory -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $owner -notin $trusted -or ($directory -and -not $acl.AreAccessRulesProtected)){
+            throw 'Supervisor protected path unverified'
+        }
+        foreach($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+            if($rule.AccessControlType -ne 'Allow'){continue}
+            if($rule.IdentityReference.Value -notin ($trusted+@($currentSid)) -or ($rule.IdentityReference.Value -notin $trusted -and ($rule.FileSystemRights -band $writeMask))){
+                throw 'Supervisor protected path ACL unverified'
+            }
+        }
+    }
     $entry=Join-Path $code 'supervisor.py'
     $task=Get-ScheduledTask -TaskName 'SM-Pipeline Runner Supervisor' -TaskPath '\' -ErrorAction Stop
     $boot=Get-ScheduledTask -TaskName 'SM-Pipeline Boot Startup' -TaskPath '\' -ErrorAction Stop
     function Resolve-ControlSid([string]$name){
         if($name -match '^S-1-'){return ([Security.Principal.SecurityIdentifier]::new($name)).Value}
         return ([Security.Principal.NTAccount]::new($name)).Translate([Security.Principal.SecurityIdentifier]).Value
+    }
+    foreach($path in @($root,$code,(Join-Path $root 'private'))){Assert-ControlReadOnly $path $true}
+    foreach($path in @($markerPath,(Join-Path $root 'private\control.key'))){Assert-ControlReadOnly $path $false}
+    foreach($file in @('owned_job.py','lifecycle.py','source_identity.py','windows_runner.py','journal.py','control_server.py','supervisor.py','verify_boot_source.py')){
+        $path=Join-Path $code $file
+        Assert-ControlReadOnly $path $false
+        $expected=@(& git.exe --no-pager -C $repo rev-parse ($marker.supervisor_commit+':deploy/local-services/runner-supervisor/'+$file))
+        if($LASTEXITCODE -ne 0 -or $expected.Count -ne 1 -or $expected[0] -cnotmatch '^[0-9a-f]{40}$'){throw 'Supervisor approved blob unavailable'}
+        $bytes=[IO.File]::ReadAllBytes($path)
+        $prefix=[Text.Encoding]::ASCII.GetBytes("blob $($bytes.Length)"+[char]0)
+        $sha=[Security.Cryptography.SHA1]::Create()
+        try{$actual=([BitConverter]::ToString($sha.ComputeHash([byte[]]($prefix+$bytes)))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+        if($actual -cne $expected[0]){throw 'Supervisor protected source mismatch'}
     }
     $expectedSid=Resolve-ControlSid $boot.Principal.UserId
     $currentSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
