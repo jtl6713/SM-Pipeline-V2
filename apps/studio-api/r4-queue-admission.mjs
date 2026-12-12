@@ -87,3 +87,20 @@ export function r4DeferredClaimCursorAllowed(payload,headId,manualPriority=false
     && run?.processed===false && run?.output_record_id===headId
     && run?.reason==="canonical_render_launch_requires_reconciliation";
 }
+
+/** Match the existing canonical ordinary claim's hold policy, never release a hold. */
+export function r4QueueAdmissionHoldEligible(record, field = (row, name) => row?.fields?.[name]) {
+  const reason = String(field(record, "Publish_Hold_Reason") || "");
+  if (reason === "Recovery fanout requires separate safety verification before publishing.") return true;
+  return !reason && field(record, "Do_Not_Publish") !== true;
+}
+
+/** These two exact R4 outcomes happen before claim/renderer submission.
+ * Rotate only with a matching output and explicit processed:false receipt.
+ */
+export function r4StoryPreparationSkipped(payload, headId) {
+  const run = payload?.details?.run;
+  return payload?.stage === "r4" && payload?.status === "skipped" &&
+    run?.processed === false && run?.output_record_id === headId &&
+    ["waiting_for_story_voiceover", "story_voiceover_blocked"].includes(run?.reason);
+}

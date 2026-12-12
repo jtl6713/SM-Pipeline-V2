@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder, r4DeferredClaimCursorAllowed } from "./r4-queue-admission.mjs";
+import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder, r4DeferredClaimCursorAllowed, r4QueueAdmissionHoldEligible, r4StoryPreparationSkipped } from "./r4-queue-admission.mjs";
 
 test("HTTP 200 skipped or deferred Runner stage is never counted as Remotion admission", () => {
   for (const status of ["skipped", "deferred", "error"]) {
@@ -141,4 +141,32 @@ test("#4403 ambiguous exact claim yields only the next wake, never another same-
   assert.match(tail,/await assertOwned\(\)/);
   assert.match(tail,/admitted: false, reason: "r4_launch_not_confirmed"/);
   assert.doesNotMatch(tail,/\bcontinue\b|item4PulseR4Python\(/);
+});
+
+test("#4273 excludes real render holds but preserves review-only recovery fanout", () => {
+  const row = (held, reason) => ({fields:{Do_Not_Publish:held,Publish_Hold_Reason:reason}});
+  assert.equal(r4QueueAdmissionHoldEligible(row(false,null)),true);
+  assert.equal(r4QueueAdmissionHoldEligible(row(true,"Recovery fanout requires separate safety verification before publishing.")),true);
+  assert.equal(r4QueueAdmissionHoldEligible(row(true,null)),false);
+  assert.equal(r4QueueAdmissionHoldEligible(row(false,"Music duration not verified; repair before rendering.")),false);
+  assert.equal(r4QueueAdmissionHoldEligible(row(true,"Voiceover URL missing; repair before rendering.")),false);
+});
+test("#4273 exact Story preparation deferrals yield without counting a render", () => {
+  for(const reason of ["waiting_for_story_voiceover","story_voiceover_blocked"]){
+    const p={stage:"r4",status:"skipped",details:{run:{processed:false,output_record_id:"story",reason}}};
+    assert.equal(r4StoryPreparationSkipped(p,"story"),true);
+    assert.equal(r4StoryPreparationSkipped(p,"other"),false);
+    assert.equal(r4StartConfirmed(p),false);
+    assert.equal(r4StoryPreparationSkipped({...p,status:"error"},"story"),false);
+  }
+  assert.equal(r4StoryPreparationSkipped({stage:"r4",status:"skipped",details:{run:{processed:false,output_record_id:"story",reason:"canonical_render_launch_requires_reconciliation"}}},"story"),false);
+});
+test("#4273 queue hold exclusion is scoped to admission, not inventory",async()=>{
+  const {deskHealOutputFilter}=await import("./supabase-pipeline-reads.mjs");
+  const scan=decodeURIComponent(deskHealOutputFilter("render_queue",{admissionOnly:true}));
+  assert.match(scan,/output_status=eq\.In Production/);
+  assert.match(scan,/published_at=is\.null/);
+  assert.ok(scan.includes('publish_hold_reason.eq."Recovery fanout requires separate safety verification before publishing."'));
+  assert.ok(scan.includes('or(do_not_publish.is.null,do_not_publish.eq.false)'));
+  assert.ok(!deskHealOutputFilter("render_queue").includes("publish_hold_reason"));
 });
