@@ -111,10 +111,10 @@ foreach($t in $tips){
     }elseif($t.kind -eq 'tt_manual'){
       # NEVER stamp Published before inbox URL entry.
       $email=[string]$bag.TikTok_Draft_Email_Sent_At;if(-not $email){$email=(Get-Date).ToUniversalTime().ToString('o')}
-      PatchBag $t.id @{publish_status='Manual Publish Required';tiktok_draft_status='Draft Delivered — Manual Action Required';publish_retry_eligible=$false} @{TikTok_Draft_Email_Sent_At=$email;TikTok_Draft_Status='Draft Delivered — Manual Action Required';Manual_Completion_Status='Required';Studio_Publish_Dispatch_Note='home-pd-surge: TT Draft Delivered → Manual Publish Required (await URL)'}
+      PatchBag $t.id @{publish_status='Manual Publish Required';tiktok_draft_status='Draft Delivered - Manual Action Required';publish_retry_eligible=$false} @{TikTok_Draft_Email_Sent_At=$email;TikTok_Draft_Status='Draft Delivered - Manual Action Required';Manual_Completion_Status='Required';Studio_Publish_Dispatch_Note='home-pd-surge: TT Draft Delivered -> Manual Publish Required (await URL)'}
       [void]$out.Add(@{n=$t.n;action='tt_manual_park'})
     }elseif($t.kind -eq 'ig_ambiguous'){
-      # Poll existing media_id first — do not Graph-create a duplicate.
+      # Poll existing media_id first - do not Graph-create a duplicate.
       $media=[string]$bag.Platform_Media_ID
       if($media -and ([string]$bag.Studio_Publish_Dispatch_Note -notmatch 'IG_REEL_AMBIGUOUS_RECONCILE')){
         if(-not $cdn){$cdn=[string]$row.studio_preview_url}
