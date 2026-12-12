@@ -32,8 +32,8 @@ export async function ownerPhotoSetReplanContext(env, current, idea, pick, {
   const masters=item4AssetManifest(current);
   const ownerPhotoPlan=ownerPhotoSetPlan(type,targets.length?targets:canonicalProductionPlatforms(f(current,"Target_Platforms")||[]),masters.length,{hasVideo:item4PlanHasVideo(current,masters)});
   const plan=record=>String(f(record,"Studio_Output_Plan_JSON")||"");
-  const ownerPlanMismatch=!ownerPhotoSetPlanMatches(item4ParseJson(plan(current),null)?.items,ownerPhotoPlan.expected);
-  if(ownerPlanMismatch||!["Photo Set","Carousel"].includes(f(current,"Master_Content_Type"))){
+  const ownerPlanMismatch=!ownerPhotoSetPlanMatches(item4ParseJson(plan(current),null)?.items,ownerPhotoPlan.expected)||!["Photo Set","Carousel"].includes(f(current,"Master_Content_Type"));
+  if(ownerPlanMismatch){
     const latest=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,current.id);
     const rows=await outputRowsForProductionRequest(env,current.id,{includeInactive:true});
     if(String(f(latest,"Request_Status")||"")!=="Draft"||
@@ -69,19 +69,20 @@ export function ownerPhotoPrepareEvidence(idea, request, f, parseJson) {
       !["Draft","Ready"].includes(f(request,"Request_Status")) ||
       !["Photo Set","Carousel","Vertical Short Video"].includes(f(request,"Master_Content_Type")) ||
       f(request,"Studio_Master_Asset_Status")!=="Ready" ||
+      f(idea,"Studio_Photo_Wait_Status")==="Waiting" ||
       (f(request,"Promoted_Content_Item")||[]).length ||
       (f(idea,"Content Items")||[]).length || f(idea,"Promoted_Content_Record_ID") ||
       /\[factory-revision/i.test(String(f(request,"Production_Notes")||"")))return false;
   const owner=recordIds(f(request,"Idea_Candidate"));
-  if(owner.length!==1||owner[0]!==idea.id)return false;
+  if(owner.length!==1||owner[0]!==idea.id||recordIds(f(request,"Created_By")).length!==1)return false;
   const ids=recordIds(f(idea,"Studio_Matched_Media_Assets"));
   const masters=parseJson(f(request,"Studio_Master_Assets_JSON"),[]);
   const notesIds=recordIds((String(f(idea,"Production_Config_Notes")||"").match(/^media_asset_ids=([^\r\n]+)$/m)?.[1]||"").split(","));
   const targets=f(idea,"Production_Target_Platforms"), requestTargets=f(request,"Target_Platforms");
-  return ids.length>=2&&ids.join(",")===notesIds.join(",")&&
+  return ids.length>=1&&ids.join(",")===notesIds.join(",")&&
     Number(f(request,"Studio_Master_Asset_Count"))===ids.length&&Array.isArray(masters)&&masters.length===ids.length&&
     masters.every((a,i)=>a.media_asset_record_id===ids[i]&&a.source==="library"&&a.media_kind==="photo"&&/^image\//.test(a.mime_type||"")&&a.google_drive_file_id)&&
-    Array.isArray(targets)&&targets.length>0&&targets.every(p=>Object.hasOwn(PHOTO_TYPES,p))&&new Set(targets).size===targets.length&&
+    Array.isArray(targets)&&targets.length>0&&targets.every(p=>Object.hasOwn(ids.length===1?SINGLE_TYPES:PHOTO_TYPES,p))&&new Set(targets).size===targets.length&&
     Array.isArray(requestTargets)&&[...new Set(requestTargets)].sort().join(",")===[...targets].sort().join(",");
 }
 export async function enqueueOwnerPhotoPrepare(env, idea, request, {f,item4ParseJson,readyProductionEnqueue,firstLinkedRecordId,listSupabaseOpenProductionRequestsForIdea,HttpError}) {
