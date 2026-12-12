@@ -138,7 +138,9 @@ test("Worker continuously dispatches every Airtable-ready profile but never perf
   assert.match(functions, /Studio_Photo_Wait_Status}='Ready'/);
   const plan = functions.slice(functions.indexOf("function readyProductionIdeaPlan("),
     functions.indexOf("async function monitorReadyProductionRequest("));
-  assert.match(plan, /PR_PLATFORMS\.has\(platform\)/,
+  assert.match(plan, /selectedAdmissionPlan\(idea,requestRecord,\{f,canonicalProductionPlatforms,PR_PLATFORMS,/);
+  const implementation = await readFile(new URL("./idea-auto-selected-admission.mjs", import.meta.url), "utf8");
+  assert.match(implementation, /PR_PLATFORMS\.has\(platform\)/,
     "retired suggestions must never break an existing photo-ready draft");
   const dispatcher = functions.slice(
     functions.indexOf("async function studioReadyProductionCronResume"),
@@ -205,7 +207,9 @@ test("P0 #907 platform filtering imports PR_PLATFORMS across the Worker split", 
     "without this import, every eligible Ready idea fails with ReferenceError");
   const planner = functions.slice(functions.indexOf("function readyProductionIdeaPlan("),
     functions.indexOf("async function monitorReadyProductionRequest("));
-  assert.match(planner, /PR_PLATFORMS\.has\(platform\)/);
+  assert.match(planner, /selectedAdmissionPlan\(idea,requestRecord,\{f,canonicalProductionPlatforms,PR_PLATFORMS,/);
+  const implementation = await readFile(new URL("./idea-auto-selected-admission.mjs", import.meta.url), "utf8");
+  assert.match(implementation, /PR_PLATFORMS\.has\(platform\)/);
 });
 
 test("P0 #907 immediately reclaims only the corrected platform-registry ReferenceError", async () => {
@@ -328,8 +332,10 @@ test("P0 #907 never treats an empty Ready plan as complete", async () => {
 
   const plan = worker04.slice(worker04.indexOf("function readyProductionIdeaPlan("),
     worker04.indexOf("async function monitorReadyProductionRequest("));
-  assert.match(plan, /autonomousItem4Platforms\(canonicalProductionPlatforms/);
-  assert.match(plan, /PR_PLATFORMS\.has\(platform\)/);
+  assert.match(plan, /selectedAdmissionPlan\(idea,requestRecord,\{f,canonicalProductionPlatforms,PR_PLATFORMS,/);
+  const implementation = await readFile(new URL("./idea-auto-selected-admission.mjs", import.meta.url), "utf8");
+  assert.match(implementation, /autonomousItem4Platforms\(canonicalProductionPlatforms/);
+  assert.match(implementation, /PR_PLATFORMS\.has\(platform\)/);
   assert.match(plan, /plan\.items\.length > 0/);
   const check = worker04.slice(worker04.indexOf("function autonomousHasUsableItem4Plan("),
     worker04.indexOf("async function monitorReadyProductionRequest("));

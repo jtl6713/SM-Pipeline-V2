@@ -1460,7 +1460,11 @@ export async function listSupabaseIdeaLane(env, { lane, limit = 100 } = {}) {
       // Legacy rows retain their existing gates; manual opt-in is excluded.
       filter += "&or=(production_mode.is.null,production_mode.neq.manual)";
     }
-    filter += `&payload->>Studio_Photo_Wait_Status=eq.${encodeDeskFilterValue("Ready")}`;
+    if (lane === "ready_production" && productionModeRoutingEnabled(env)) {
+      // Candidate Save retires photo-wait to Not Needed; include only the
+      // typed automatic selected-media lane for downstream strict validation.
+      filter += `&or=(payload->>Studio_Photo_Wait_Status.eq.Ready,and(payload->>Studio_Photo_Wait_Status.eq.${encodeDeskFilterValue("Not Needed")},production_mode.eq.automatic,production_source.eq.idea,payload->>Studio_Candidate_Manual_Selection.eq.true))`;
+    } else filter += `&payload->>Studio_Photo_Wait_Status=eq.${encodeDeskFilterValue("Ready")}`;
     filter += "&or=(payload->>Promoted_Content_Record_ID.is.null,payload->>Promoted_Content_Record_ID.eq.)";
     filter += "&status=neq.On Hold&status=neq.Rejected";
     if (lane === "ready_production") filter += "&status=neq.Promoted";

@@ -1087,3 +1087,5 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 2026-12-11 CT — UI 0.6.1186-ideas-live-counts: Ideas photo counts refresh every 20 seconds while the page is visible. Silent live read; no production or publishing changes. Pages-only release.
 
 2026-12-12 UTC — #4324 UI 0.6.1188-retired-producer-progress-4324: automatically clear authoritatively retired historical Producer activity on reconciliation or reload; preserve active and actionable revision cards, no production, approval, schedule or publishing mutations. Pages-only protected release; verify exact custom-domain version and BUILD_ID, coordinate pending shared release ordering.
+
+2026-12-12 CT — UI 0.6.1189-idea-prepare-4273: local Prepare feedback and supported automatic recommendations only when no operator settings exist. Require verified same-commit Worker and protected Pages deployment, exact Idea and Factory acceptance.

@@ -1,0 +1,107 @@
+import { ideaAutoListenContentType, ideaManagePhotoPauseActive, parseIdeaNotedMediaIds } from "./idea-photo-wait.mjs";
+import { candidateMediaEligible, candidateRequiresNewMedia } from "./idea-candidate-media.mjs";
+import { autonomousItem4Platforms } from "./autonomous-produce.mjs";
+
+// Use the existing automatic photo-format policy and supported Item 4 targets.
+export function automaticIdeaRouteDefaults(fields = {}) {
+  const configured = String(fields.Production_Content_Type || "").trim();
+  const platforms = Array.isArray(fields.Production_Target_Platforms) && fields.Production_Target_Platforms.length
+    ? autonomousItem4Platforms(fields.Production_Target_Platforms, {fallback:false})
+    : autonomousItem4Platforms(fields.Suggested_Platforms);
+  return {
+    content_type: configured || ideaAutoListenContentType({suggestedFormats: fields.Suggested_Format}),
+    platforms,
+  };
+}
+
+// Narrow automatic admission: existing-library selection is already committed
+// in both exact ordered projections. A watcher suggestion is NOT selection.
+// Legacy Explore/new-acquisition and narrated-video intake retain their
+// separate acceptance and source-validation contracts.
+export function automaticSelectedIdeaAdmission(fields = {}, now = Date.now()) {
+  if (fields.Studio_Production_Mode !== "automatic" || fields.Studio_Production_Source !== "idea" ||
+      !["Generated","Approved"].includes(fields.Candidate_Status) || !candidateMediaEligible(fields) ||
+      fields.Test_Run_ID || fields.Promoted_Content_Record_ID || fields["Content Items"]?.length ||
+      fields["Production Requests"]?.length || fields.Production_Request?.length ||
+      fields.Studio_Photo_Wait_Status !== "Not Needed" || fields.Studio_Candidate_Manual_Selection !== true ||
+      fields.Studio_Selected_VO_Pending || fields.Studio_Selected_VO_Receipt ||
+      ideaManagePhotoPauseActive(fields.Production_Config_Notes, now) ||
+      candidateRequiresNewMedia(fields) || fields.Asset_Sourcing_Mode === "explore") return null;
+  const ids = parseIdeaNotedMediaIds(fields.Production_Config_Notes);
+  const matched = fields.Studio_Matched_Media_Assets;
+  if (!Array.isArray(matched) || ids.length !== matched.length ||
+      ids.some((id,index)=>id!==matched[index] || !/^rec[A-Za-z0-9]{14}$/.test(id)) ||
+      new Set(ids).size!==ids.length || ids.length>50) return null;
+  const route = automaticIdeaRouteDefaults(fields);
+  if (!["Carousel","Photo Set","Feed Post"].includes(route.content_type) || !route.platforms.length) return null;
+  const minimum = Math.max(route.content_type==="Feed Post"?1:2,Number(fields.Required_New_Image_Count)||0,
+    Number(fields.Production_Carousel_Slide_Count_Min)||0,
+    fields.Production_Carousel_Slide_Count_Mode==="Exact"?Number(fields.Production_Carousel_Slide_Count)||0:0);
+  if (ids.length<minimum) return null;
+  return {...route, ids};
+}
+
+export function readyProductionIdeaPlan(idea, requestRecord, {f,canonicalProductionPlatforms,PR_PLATFORMS,linkedRecordIds,AUTONOMOUS_STANDARD_PLATFORMS}) {
+  // Filter retired platform values while preserving supported destinations.
+  const platforms = autonomousItem4Platforms(canonicalProductionPlatforms(
+    (Array.isArray(f(idea, "Production_Target_Platforms")) && f(idea, "Production_Target_Platforms").length)
+      ? f(idea, "Production_Target_Platforms")
+      : ((Array.isArray(f(requestRecord, "Target_Platforms")) && f(requestRecord, "Target_Platforms").length)
+        ? f(requestRecord, "Target_Platforms")
+        : ((Array.isArray(f(idea, "Suggested_Platforms")) && f(idea, "Suggested_Platforms").length)
+          ? f(idea, "Suggested_Platforms")
+          : AUTONOMOUS_STANDARD_PLATFORMS))
+  ).filter((platform) => PR_PLATFORMS.has(platform)));
+  const contentType = String(f(idea, "Production_Content_Type") || f(requestRecord, "Master_Content_Type") || "Vertical Short Video").trim()
+    || "Vertical Short Video";
+  const libraryIds = [...new Set([
+    ...linkedRecordIds(f(idea, "Studio_Matched_Media_Assets")),
+    ...parseIdeaNotedMediaIds(f(idea, "Production_Config_Notes")),
+  ].filter((id) => /^rec[A-Za-z0-9]+$/.test(String(id || ""))))];
+  return { platforms, contentType, libraryIds };
+}
+
+export async function validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason}) {
+    const profileId = firstLinkedRecordId(f(idea,"Content_Profile"));
+    const profile = profileId ? await airtableFetch(env,STUDIO_IDEA_PROFILE_TABLE_ID,profileId) : null;
+    if (!f(profile,"Active") || !f(profile,"Autonomous_Produce_Enabled"))
+      return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"blocked",stage:"profile_auto_produce_disabled",completed_reason:"profile_auto_produce_disabled"});
+    // Strictly revalidate the exact saved selection at the existing durable
+    // dispatcher. Never replace a restricted/wrong-profile asset silently.
+    for (const id of selectedAdmission.ids) {
+      const media = await airtableFetch(env,env.AIRTABLE_MEDIA_TABLE_ID,id);
+      if (media?.id!==id || firstLinkedRecordId(f(media,"Content_Profile"))!==profileId ||
+          f(media,"Media_Class")!=="Image" || ideaLibraryRejectReason(media))
+        return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"retry_wait",stage:"waiting_assets",retry_delay_ms:5*60*1000,last_error:"Saved selected media requires qualification"});
+    }
+    plan.libraryIds=selectedAdmission.ids;
+    plan.contentType=selectedAdmission.content_type;
+    plan.platforms=selectedAdmission.platforms;
+  return null;
+}
+
+export async function monitorReadyProductionRequest(env, requestRecord, {listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs}) {
+  const outputs = await listStudioContinuationCandidates(env, {
+    requestRecordId: requestRecord.id,
+    limit: 20,
+  });
+  if (readyProductionOutputsAwaitingFinalApproval(outputs)) {
+    return { complete: true, output_count: outputs.length };
+  }
+  if (productionNotesRevisionOpen(f(requestRecord, "Production_Notes"))) {
+    return { blocked: true, reason: "factory_revision_open", output_count: outputs.length };
+  }
+  const job = parseStudioProductionJob(requestRecord);
+  const step = String(job?.step || "").trim();
+  if (!job || step === "blocked") {
+    try { await enqueueStudioProductionJob(env, requestRecord.id, { resume: true }); } catch (error) {
+      console.warn("Ready-to-produce job enqueue/resume failed", requestRecord.id, error);
+    }
+  }
+  await advanceStudioProductionOutputs(env, { requestRecordId: requestRecord.id, waitMs: 0 });
+  return {
+    complete: false,
+    output_count: outputs.length,
+    produce_step: step || null,
+  };
+}
