@@ -794,6 +794,7 @@ import {
   studioHealAwaitingApprovalStaleRfr,
   studioHealPhantomRerender,
   studioHealSharedRenderStrand,
+  studioHealPartialRenderStall,
   studioHealLiveFailedPublishStatus,
   studioHealTtd0RouteBlankDraft,
   studioHealTtdProcessingMissingPublishId,
@@ -1528,7 +1529,8 @@ export default {
           // Previous release: 0.10.1232-pastdue-tt-drive-waiting-975a
           // Previous release: 0.10.1233-candidate-watch-volume
           // Previous release: 0.10.1234-pastdue-arm-guarded-975a
-          version: "0.10.1235-pastdue-native-gallery-rebook-975a",
+          // Previous release: 0.10.1235-pastdue-native-gallery-rebook-975a
+          version: "0.10.1236-partial-render-stall",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -6359,6 +6361,14 @@ export default {
       } catch (error) {
         console.warn("shared-render strand heal failed", error);
       }
+      // Parent job frozen at Rendering N/M after siblings finished. Resume
+      // unparks the governor so Story narration reconcile and the leftover
+      // Ready for Render row can continue. Does not Approve.
+      try {
+        await studioHealPartialRenderStall(env, { limit: 2 });
+      } catch (error) {
+        console.warn("partial render stall heal failed", error);
+      }
       // A3 has its own bounded minute-trigger owner above.
       // On heavy ticks only, examine bounded canonical pre-Factory candidates.
       // Do not regenerate assets or approve: this repairs a stale In Production
@@ -7888,6 +7898,8 @@ const AZ_SCHEDULE_LEAD_MS = 10 * 60 * 1000;
 /*__STUDIO_WORKER_EXTRACT:studioHealPhantomRerender__*/
 /** Shared 9:16 Reel/Short/Video Draft stranded without Final_File_URL after canonical finished. */
 /*__STUDIO_WORKER_EXTRACT:studioHealSharedRenderStrand__*/
+/** Rendering N/M with finished siblings and a Ready-for-Render or Story-narration leftover. */
+/*__STUDIO_WORKER_EXTRACT:studioHealPartialRenderStall__*/
 /** Publish_Status=Failed while Platform_Post_ID / Published_At already prove live. */
 /*__STUDIO_WORKER_EXTRACT:studioHealLiveFailedPublishStatus__*/
 /** TTD0_ROUTE with CDN MP4 but blank TikTok_Draft_Type. */
