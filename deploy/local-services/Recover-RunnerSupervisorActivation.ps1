@@ -230,7 +230,77 @@ function Assert-RendererIdle{
 }
 function Assert-OpsIdle{
     $h=FixedJson 'http://127.0.0.1:3361/api/status' 'GET' $opsHeaders
-    Need ($h.ok -eq $true -and $h.hostname -ieq 'JOE-GAMING' -and $null -ne $h.PSObject.Properties['activeJobId'] -and $null -eq $h.activeJobId) 'Ops job active or status unverified'
+    Need ($h.ok -is [bool] -and $h.ok -eq $true -and $h.hostname -ieq 'JOE-GAMING' -and $null -ne $h.PSObject.Properties['activeJobId']) 'Ops status unverified'
+    Need ($null -eq $h.activeJobId) 'Ops job active'
+}
+function Get-RecoveryFailureCode($record){
+    # Only fixed guard messages and numeric HTTP status. Never echo arbitrary
+    # exceptions, command arguments, response bodies or authentication data.
+    switch -Exact ($record.Exception.Message){
+        'Ops status unverified' {return 'ops_status_unverified'}
+        'Ops job active' {return 'ops_busy'}
+        'Additional child process present; preserve incumbent' {return 'additional_child'}
+        'Workload did not drain within bounded window' {return 'drain_timeout'}
+        'runner quiescence unverifiable' {return 'quiescence_unverified'}
+        'runner quiescence counters missing or invalid' {return 'counter_invalid'}
+        'runner quiescence counter collision' {return 'counter_collision'}
+        'Renderer health not verified' {return 'renderer_health_unverified'}
+        'Renderer counter not verified' {return 'renderer_counter_invalid'}
+        'Renderer not idle; no interruption' {return 'renderer_busy'}
+        'Maintenance ownership not confirmed' {return 'lease_unconfirmed'}
+        'Process tree changed before stop' {return 'process_tree_changed'}
+        'Original source changed during drain' {return 'source_changed'}
+        'Process tree changed after source verification' {return 'process_tree_changed'}
+        'Workload drain no longer proven' {return 'workload_not_idle'}
+        'Final drain no longer proven' {return 'workload_not_idle'}
+        'Maintenance too old for stop' {return 'lease_too_old'}
+        'Own maintenance release not acknowledged' {return 'lease_release_unconfirmed'}
+        'Own token release unconfirmed' {return 'lease_release_unconfirmed'}
+        'Admission release readback not confirmed' {return 'lease_release_readback_unconfirmed'}
+        'Protected replacement owner unverified' {return 'replacement_owner_unverified'}
+        'Protected replacement path unverified' {return 'replacement_path_unverified'}
+        'Unexpected replacement ACL grant' {return 'replacement_acl_unverified'}
+        'Replacement writable by limited identity' {return 'replacement_acl_unverified'}
+        'New retained ownership not proven; do not retry' {return 'owned_start_unverified'}
+    }
+    $e=$record.Exception
+    while($null -ne $e){
+        if($e -is [Net.WebException] -and $e.Response -is [Net.HttpWebResponse]){
+            return ('http_'+[int]$e.Response.StatusCode)
+        }
+        $e=$e.InnerException
+    }
+    return 'unclassified'
+}
+function Wait-RecoveryDrain($clock,[string]$stamp){
+    $last=''
+    do{
+        $counts=Get-RunnerDeploymentDrainCounts (FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers) $false
+        $renderer=Get-RecoveryRendererCounts
+        $busy=@($counts.Values|Where-Object {$_ -ne 0}).Count
+        $renderBusy=@($renderer.Values|Where-Object {$_ -ne 0}).Count
+        # Check the exact core tree every time. A normal transient child may
+        # finish after the workload counter reaches zero. Never terminate it.
+        Need ((TreeStamp (Get-RecoveryTree -AllowAdditionalChildren)) -ceq $stamp) 'Process tree changed before stop'
+        $children='not_checked'
+        if($busy -eq 0 -and $renderBusy -eq 0){
+            try{
+                Need ((TreeStamp (Get-RecoveryTree)) -ceq $stamp) 'Process tree changed before stop'
+                $children='clear'
+            }catch{
+                if((Get-RecoveryFailureCode $_) -ne 'additional_child'){throw}
+                $children='busy'
+            }
+        }
+        $summary=('active_jobs='+$counts.active_jobs+' busy_counters='+$busy+' renderer_busy_counters='+$renderBusy+' children='+$children)
+        if($summary -cne $last){Write-Host ('RUNNER3396_DRAIN_PROGRESS '+$summary);$last=$summary}
+        if($busy -eq 0 -and $renderBusy -eq 0 -and $children -eq 'clear'){
+            Need ($clock.Elapsed.TotalSeconds -lt 480) 'Workload did not drain within bounded window'
+            return
+        }
+        Start-Sleep -Seconds 3
+    }while($clock.Elapsed.TotalSeconds -lt 480)
+    throw 'Workload did not drain within bounded window'
 }
 Need ($env:COMPUTERNAME -ieq 'JOE-GAMING' -and ([Security.Principal.WindowsPrincipal]$who).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -and [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0) 'Owner-local Administrator maintenance required'
 Need ($PreflightOnly -or ($ConfirmMaintenanceWindow -and $ConfirmLegacyLaunchersFenced)) 'Apply requires explicit maintenance and launcher fencing confirmations'
@@ -277,7 +347,7 @@ Need ($snapshot.smv1_maintenance_active -is [bool] -and $snapshot.smv1_maintenan
 $initialCounts=Get-RunnerDeploymentDrainCounts $snapshot $true
 $initialRendererCounts=Get-RecoveryRendererCounts
 $token=[guid]::NewGuid().ToString('N')
-$leased=$false;$stopAttempted=$false;$verified=$false;$handles=@();$stage='preflight'
+$leaseAttempted=$false;$leased=$false;$stopAttempted=$false;$verified=$false;$handles=@();$stage='preflight'
 try{
     foreach($p in $tree){
         $proc=Get-Process -Id $p.ProcessId -ErrorAction Stop
@@ -291,32 +361,38 @@ try{
         Write-Output 'RUNNER3396_RECOVERY_READ_ONLY=COMPLETE no_lease=true no_stop=true no_install=true'
         return
     }
-    $stage='drain'
-    $gate=FixedJson 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' 'POST' $headers @{action='begin';token=$token}
-    Need ($gate.ok -eq $true) 'Maintenance ownership not confirmed'
-    $leased=$true
-    $clock=[Diagnostics.Stopwatch]::StartNew()
-    do{
-        $counts=Get-RunnerDeploymentDrainCounts (FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers) $false
-        if(@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0){
-            # Renderer may have an independently active job; do not interrupt it.
-            try{Assert-RendererIdle;break}catch{}
-        }
-        Start-Sleep -Seconds 3
-    }while($clock.Elapsed.TotalSeconds -lt 480)
-    Need ($clock.Elapsed.TotalSeconds -lt 480) 'Workload did not drain within bounded window'
-    Assert-RendererIdle
+    $stage='lease-begin'
     Assert-OpsIdle
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $leaseAttempted=$true
+    $gate=FixedJson 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' 'POST' $headers @{action='begin';token=$token}
+    Need ($gate.ok -is [bool] -and $gate.ok -eq $true) 'Maintenance ownership not confirmed'
+    $leased=$true
+    Write-Host 'RUNNER3396_MAINTENANCE_ACQUIRED=PASS'
+    $stage='drain-wait'
+    Wait-RecoveryDrain $clock $stamp
+    $stage='drain-renderer'
+    Assert-RendererIdle
+    $stage='drain-ops'
+    Assert-OpsIdle
+    $stage='drain-task'
     $null=Assert-RunnerSupervisorTask -RequireRunning
     $null=Assert-OldIntent
     Assert-OriginalStatus
     Assert-LegacyFenced
+    $stage='drain-process-tree'
     Need ((TreeStamp (Get-RecoveryTree)) -ceq $stamp) 'Process tree changed before stop'
+    $stage='drain-counts'
     $counts=Get-RunnerDeploymentDrainCounts (FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers) $false
     Need (@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0) 'Workload drain no longer proven'
+    $stage='drain-source'
     $again=@(& $exe -I -B (Join-Path $code 'verify_boot_source.py') $source)
     Need ($LASTEXITCODE -eq 0 -and $again.Count -eq 1 -and $again[0] -ceq $sourceResult[0]) 'Original source changed during drain'
+    $stage='drain-final-tree'
     Need ((TreeStamp (Get-RecoveryTree)) -ceq $stamp) 'Process tree changed after source verification'
+    $stage='drain-final-ops'
+    Assert-OpsIdle
+    $stage='drain-final-counts'
     $counts=Get-RunnerDeploymentDrainCounts (FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers) $false
     Need (@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0) 'Final drain no longer proven'
     Need ($clock.Elapsed.TotalSeconds -lt 600) 'Maintenance too old for stop'
@@ -390,19 +466,31 @@ try{
 }catch{
     # No automatic retry or rollback after a potentially accepted stop/start.
     # Never release someone else's token or delete a pending journal/marker.
-    if($leased -and -not $stopAttempted){
+    $failure=$_
+    $failureCode=Get-RecoveryFailureCode $failure
+    $failureLine=$failure.InvocationInfo.ScriptLineNumber
+    # An HTTP response can be lost after the begin transaction commits. Our
+    # exact token can release only our lease, never a different owner's.
+    if($leaseAttempted -and -not $stopAttempted){
         try{
             Need ((TreeStamp (Get-RecoveryTree -AllowAdditionalChildren)) -ceq $stamp) 'Incumbent changed'
-            $end=FixedJson 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' 'POST' $headers @{action='end';token=$token}
-            Need ($end.ok -eq $true) 'Own token release unconfirmed'
-        }catch{Write-Warning 'Own maintenance release unconfirmed; bounded lease remains'}
+            $snapshot=FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers
+            Need ($snapshot.smv1_maintenance_active -is [bool]) 'Maintenance ownership not confirmed'
+            if($snapshot.smv1_maintenance_active){
+                $end=FixedJson 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' 'POST' $headers @{action='end';token=$token}
+                Need ($end.ok -is [bool] -and $end.ok -eq $true) 'Own token release unconfirmed'
+                $snapshot=FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers
+                Need ($snapshot.smv1_maintenance_active -is [bool] -and $snapshot.smv1_maintenance_active -eq $false) 'Admission release readback not confirmed'
+            }
+            Write-Host 'RUNNER3396_MAINTENANCE_INACTIVE=CONFIRMED'
+        }catch{Write-Warning ('RUNNER3396_MAINTENANCE_RELEASE=UNCONFIRMED reason='+(Get-RecoveryFailureCode $_))}
     }
     if($stage -eq 'preflight'){
         # All explicit guard messages are fixed text; raw exception details may
         # contain local paths or credentials. Show only safe fixed diagnostics.
-        throw "RUNNER3396_RECOVERY_PREFLIGHT=REFUSED exception=$($_.Exception.GetType().Name) line=$($_.InvocationInfo.ScriptLineNumber); no service mutation"
+        throw "RUNNER3396_RECOVERY_PREFLIGHT=REFUSED reason=$failureCode line=$failureLine exception=$($failure.Exception.GetType().Name); no service mutation"
     }
-    throw "RUNNER3396_RECOVERY_UNCONFIRMED stage=$stage stop_attempted=$stopAttempted verified=$verified exception=$($_.Exception.GetType().Name); do not retry blindly"
+    throw "RUNNER3396_RECOVERY_UNCONFIRMED stage=$stage stop_attempted=$stopAttempted verified=$verified reason=$failureCode line=$failureLine exception=$($failure.Exception.GetType().Name); do not retry blindly"
 }finally{
     foreach($handle in $handles){$handle.Dispose()}
 }
