@@ -81,6 +81,11 @@ jq -c . "$tmp/plan.json" | tee evidence-2593-canary/preflight.json
 phase=exact_accept_once
 # No curl retry, no payload, no caller-controlled output ID. An ambiguous
 # result is a failure, not authority to create a replacement revision.
-curl --fail --silent --show-error --max-time 120 -H "Authorization: Bearer $QA_TOKEN" -X POST "$QA_BASE/accept" -o "$tmp/receipt.json"
+code=$(curl --silent --show-error --max-time 120 -H "Authorization: Bearer $QA_TOKEN" -H "Content-Length: 0" -X POST "$QA_BASE/accept" -o "$tmp/receipt.json" -w '%{http_code}')
+if [[ "$code" != 200 ]]; then
+  echo "2593_ACCEPT_HTTP=$code"
+  jq -c '{ok,reason}' "$tmp/receipt.json" || true
+  exit 1
+fi
 jq -e '.ok==true and .output==11035 and .revision_id=="95e073e5-08bc-4c4a-a46c-110350002593" and .publication_authorized==false and (.state|IN("accepted","claimed","attached","completed","needs_attention"))' "$tmp/receipt.json" >/dev/null
 jq -c . "$tmp/receipt.json" | tee evidence-2593-canary/receipt.json
