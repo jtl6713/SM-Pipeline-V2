@@ -1536,7 +1536,8 @@ export default {
           // Previous release: 0.10.1238-partial-render-priority
           // Previous release: 0.10.1239-pastdue-surge-clear-975a
           // Previous release: 0.10.1240-short-music-continues
-          version: "0.10.1241-inprod-blank-render-requeue-975a",
+          // Previous release: 0.10.1241-inprod-blank-render-requeue-975a
+          version: "0.10.1242-miami-gallery-prod-count-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
