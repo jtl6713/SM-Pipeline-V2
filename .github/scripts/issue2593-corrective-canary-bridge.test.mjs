@@ -42,3 +42,15 @@ test("Cloudflare zero-byte non-null POST stream is not a caller payload",async()
  assert.equal((await handle(bad,other.env,1000)).status,405);
  assert.equal(other.calls.length,0);
 });
+
+test("RPC rejection diagnostic returns SQLSTATE only, never raw private details",async()=>{
+ const {env}=fixture(),upstream=env.STUDIO_API.fetch;
+ env.STUDIO_API.fetch=async req=>{
+  if(req.method==="POST"&&(await req.clone().json()).action==="apply_corrective_remix_single")
+   return Response.json({ok:false,error:'Supabase POST https://example.supabase.co/rest/v1/rpc/studio_2593_accept_corrective_remix failed 400: {"code":"P0001","message":"corrective admission readback failed","details":"PRIVATE raw metadata"}'},{status:400});
+  return upstream(req);
+ };
+ const r=await handle(request("/accept","POST"),env,1000),d=await r.json();
+ assert.equal(r.status,502);assert.equal(d.reason,"studio_http_400_sqlstate_P0001_admission_readback");
+ assert.doesNotMatch(JSON.stringify(d),/PRIVATE|example.supabase/);
+});
