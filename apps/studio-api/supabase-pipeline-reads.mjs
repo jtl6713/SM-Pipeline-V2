@@ -5865,6 +5865,25 @@ export function studioTypedRenderColumns(fields = {}) {
   return columns;
 }
 
+// #4522: canonical create and sparse patch must persist source identity in
+// the SAME write as the lifecycle status. Lean list projection deliberately
+// omits these fields; omitted values must not erase an existing package.
+export function studioTypedSourcePackageColumns(fields = {}) {
+  const columns = {};
+  for (const key of ["Selected_Assets_JSON", "Render_Clip_List_JSON"]) {
+    if (!Object.prototype.hasOwnProperty.call(fields, key)) continue;
+    const raw = fields[key];
+    if (raw == null || raw === "") {
+      columns[OUTPUT_JSON_COLUMNS[key]] = null;
+      continue;
+    }
+    const parsed = jsonColumn(raw);
+    if (!parsed) throw Error("Invalid source package JSON: " + key);
+    columns[OUTPUT_JSON_COLUMNS[key]] = parsed;
+  }
+  return columns;
+}
+
 export function mapAirtableOutputToSupabase(record, { profileUuid, contentUuidByAirtableId, fullRecord = false }) {
   const fields = record?.fields || {};
   const contentAirtableId = firstLink(fields.Content_Item);
@@ -6828,6 +6847,7 @@ export function buildPresentOutputColumnPatch(record, {
   if (present("Remotion_Job_ID")) body.remotion_job_id = fields.Remotion_Job_ID || null;
   if (present("Selected_Clip_Count")) body.selected_clip_count = fields.Selected_Clip_Count ?? null;
   Object.assign(body, studioTypedRenderColumns(fields));
+  Object.assign(body, studioTypedSourcePackageColumns(fields));
   if (present("Publish_Next_Retry_At")) body.publish_next_retry_at = fields.Publish_Next_Retry_At || null;
   if (present("YouTube_Stage")) body.youtube_stage = selectName(fields.YouTube_Stage);
   if (present("TikTok_Draft_Status")) body.tiktok_draft_status = selectName(fields.TikTok_Draft_Status);
@@ -6968,6 +6988,7 @@ export async function syncAirtableOutputRowToSupabase(env, record, options = {})
       contentUuidByAirtableId,
       fullRecord: false,
     });
+    Object.assign(row, studioTypedSourcePackageColumns(record.fields || {}));
     row.updated_at = new Date().toISOString();
     await upsertChunk(env, "platform_outputs", [row]);
     await patchRenderHealColumns(env, record).catch((error) => {

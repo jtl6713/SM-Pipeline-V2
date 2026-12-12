@@ -11262,13 +11262,19 @@ export async function studioContinuationStampPackage(env, po, context) {
     fields.Output_Notes = az
       ? `origin=az-finished-video; ez-input=finished-video. Story teaser: first ${FINISHED_STORY_TEASER_SECONDS}s of the finished file, keep original audio (keepSourceAudio). Skip P1/voiceover/library music. az-auto-queue=1.${modeStamp}`
       : `origin=ez-wizard; ez-input=finished-video. Story teaser: first ${FINISHED_STORY_TEASER_SECONDS}s of the finished file, keep original audio (keepSourceAudio). Skip P1/voiceover/library music.`;
-  } else if (nativePhoto && (sourcePackage?.clips || []).length) {
+  } else if (nativePhoto && (sourcePackage?.clips || []).length && seed.Output_Status === "Ready for Review") {
     fields.Output_Status = "Ready for Review";
     fields.Render_Status = "Native Photo Route";
     fields.Asset_Selection_Status = null;
     fields.Studio_Preview_URL = seed.Studio_Preview_URL;
     fields.Composition_ID = null;
     fields.Output_Filename = null;
+    if (effective.platform === "TikTok") {
+      for (const key of ["Image_Output_Selected", "Asset_Aspect_Family", "Image_Count", "TikTok_Draft_Type",
+        "Image_Output_Type", "Image_Publish_Mode", "Review_Status", "Publish_Status", "Auto_Publish_Enabled"]) {
+        if (Object.prototype.hasOwnProperty.call(seed, key)) fields[key] = seed[key];
+      }
+    }
   } else if (nativePhoto) {
     fields.Output_Status = "In Production";
     fields.Render_Status = null;

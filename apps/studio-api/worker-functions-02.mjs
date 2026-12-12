@@ -1,3 +1,4 @@
+import { nativeTikTokPreparationFields } from "./native-tiktok-preparation-4522.mjs";
 import { readFactoryRevisionProgressReceipt } from "./factory-revision-atomic.mjs";
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { windowsOutageProductionPaused, windowsOutageState } from "./windows-outage-control.mjs";
@@ -7459,7 +7460,7 @@ export function item4StudioSourcePackageForOutput(requestRecord, outputRow, effe
     const master = item4MasterForSource(masters, source);
     const looksVideo = item4LooksLikeVideoAsset(source) || item4LooksLikeVideoAsset(variant) || item4LooksLikeVideoAsset(master);
     const driveId = String(
-      (!looksVideo && !storyTeaser && item4PublicCdnUrl(master?.preview_url)
+      (!looksVideo && !storyTeaser && !(platform === "TikTok" && nativePhotoRouteEarly) && item4PublicCdnUrl(master?.preview_url)
         ? master?.google_drive_file_id
         : (variant?.google_drive_file_id || extractGoogleDriveFileId(variant?.google_drive_url) || master?.google_drive_file_id)
       )
@@ -7472,7 +7473,7 @@ export function item4StudioSourcePackageForOutput(requestRecord, outputRow, effe
       looksVideo
         ? (variant?.preview_url || studioClipPublicCdnUrl(variant?.google_drive_url || variant?.google_drive_file_id) || "")
         : (
-          (!storyTeaser && item4PublicCdnUrl(master?.preview_url))
+          (!storyTeaser && !(platform === "TikTok" && nativePhotoRouteEarly) && item4PublicCdnUrl(master?.preview_url))
           || variant?.preview_url
           || studioClipPublicCdnUrl(variant?.google_drive_url || variant?.google_drive_file_id)
           || ""
@@ -7548,7 +7549,9 @@ export function item4StudioSourcePackageForOutput(requestRecord, outputRow, effe
 
   const nativePhotoRoute = studioOutputIsNativePhotoRoute(platform, outputType, null);
   const aiCover = studioAiThumbnailUrl(f(parentContentItem, "Thumbnail_URL"));
-  if (aiCover && nativePhotoRoute && clips.length) {
+  // TikTok keeps its designed cover separate; a synthetic order-zero cover
+  // is not a selected Drive source and fails the exact ordered-photo guard.
+  if (aiCover && nativePhotoRoute && platform !== "TikTok" && clips.length) {
     const already = clips.some((clip) => String(clip.url || clip.src || "").trim() === aiCover);
     if (!already && (outputType === "Single Image" || outputType === "Single Photo")) {
       clips[0] = { ...clips[0], url: aiCover, src: aiCover, asset_name: clips[0].asset_name || "ai-grid-cover.jpg" };
@@ -7853,8 +7856,11 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
     effective.output_type,
     planItem.mapping_type || route.proven_mapping
   );
-  const nativeReady = nativePhoto && clips.length > 0;
-  const nativeMissing = nativePhoto && clips.length === 0;
+  // Ordinary TikTok photo sets must have the package that Factory will require.
+  const ordinaryTikTokNative = effective.platform === "TikTok" && nativePhoto && !sourcePackage?.finished;
+  const tiktokPreparation = ordinaryTikTokNative ? nativeTikTokPreparationFields(sourcePackage) : null;
+  const nativeReady = nativePhoto && clips.length > 0 && (!ordinaryTikTokNative || Boolean(tiktokPreparation));
+  const nativeMissing = nativePhoto && !nativeReady;
   const remotionReady = !nativePhoto && sourcePackage?.status === "Ready" && Boolean(sourcePackage?.selected_assets_json);
   // A normal autonomous library promotion can commit before its acknowledgement.
   // The existing source authority and formal approval gate are sufficient; a
@@ -8000,6 +8006,10 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
       ? (String(f(parentContentItem, "Voiceover_URL") || "").trim() || null)
       : null,
     ...(sourcePackage?.story_teaser ? {} : studioFinishedSeedOverlay(requestRecord, clips, nativeReady)),
+    ...(ordinaryTikTokNative ? (tiktokPreparation || {
+      Output_Status: "In Production", Review_Status: "Pending Review", Publish_Status: "Not Ready",
+      Auto_Publish_Enabled: false, Asset_Selection_Notes: "TikTok native photo package requires complete ordered 9:16 source identity",
+    }) : {}),
     ...(selectedPhotoReview ? reviewSeedFields() : {}),
     ...(function scheduledStamp() {
       if (selectedPhotoReview) return {};
