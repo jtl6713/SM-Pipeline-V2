@@ -149,10 +149,15 @@ function Replace-Protected([string]$dest,[byte[]]$bytes){
     $tmp=$dest+'.recovery-'+[guid]::NewGuid().ToString('N')+'.tmp'
     $backup=$dest+'.pre-recovery-'+[guid]::NewGuid().ToString('N')+'.bak'
     [IO.File]::WriteAllBytes($tmp,$bytes)
-    [IO.File]::Replace($tmp,$dest,$backup)
-    $acl=Get-Acl -LiteralPath $dest
+    $acl=Get-Acl -LiteralPath $tmp
     $acl.SetOwner($admins)
-    Set-Acl -LiteralPath $dest -AclObject $acl
+    Set-Acl -LiteralPath $tmp -AclObject $acl
+    [IO.File]::Replace($tmp,$dest,$backup)
+    foreach($path in @($dest,$backup)){
+        $acl=Get-Acl -LiteralPath $path
+        $acl.SetOwner($admins)
+        Set-Acl -LiteralPath $path -AclObject $acl
+    }
     Need ((BlobHash ([IO.File]::ReadAllBytes($dest))) -ceq (BlobHash $bytes) -and (Test-Path -LiteralPath $backup -PathType Leaf)) 'Protected replacement not confirmed'
 }
 function Assert-Health($h,[string]$version){
@@ -172,7 +177,6 @@ function Assert-OpsIdle{
     Need ($h.ok -eq $true -and $h.hostname -ieq 'JOE-GAMING' -and $null -ne $h.PSObject.Properties['activeJobId'] -and $null -eq $h.activeJobId) 'Ops job active or status unverified'
 }
 Need ($env:COMPUTERNAME -ieq 'JOE-GAMING' -and ([Security.Principal.WindowsPrincipal]$who).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -and $ConfirmMaintenanceWindow -and $ConfirmLegacyLaunchersFenced) 'Owner-local Administrator maintenance required'
-Need ((Get-Location).Path -ne '') 'Local execution unavailable'
 $origin=@(GitRead @('remote','get-url','origin'))
 Need ($origin.Count -eq 1 -and $origin[0] -match '(?i)github\.com[/:]jtl6713/SM-Pipeline-V2(?:\.git)?$') 'Git origin unverified'
 $main=@(GitRead @('rev-parse','origin/main'))
@@ -223,7 +227,7 @@ try{
         $proc=Get-Process -Id $p.ProcessId -ErrorAction Stop
         $handles+=@($proc)
         $null=$proc.Handle
-        Need (-not $proc.HasExited -and $proc.SessionId -eq 0 -and $proc.StartTime.ToUniversalTime().Ticks -eq $p.CreationDate.ToUniversalTime().Ticks) 'Retained process identity changed'
+        Need (-not $proc.HasExited -and $proc.SessionId -eq 0 -and [Math]::Abs(($proc.StartTime.ToUniversalTime()-$p.CreationDate.ToUniversalTime()).TotalMilliseconds) -lt 1) 'Retained process identity changed'
     }
     Need ((TreeStamp (Get-RecoveryTree)) -ceq $stamp) 'Process tree changed before drain'
     $stage='drain'
@@ -249,6 +253,11 @@ try{
     Need ((TreeStamp (Get-RecoveryTree)) -ceq $stamp) 'Process tree changed before stop'
     $counts=Get-RunnerDeploymentDrainCounts (FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers) $false
     Need (@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0) 'Workload drain no longer proven'
+    $again=@(& $exe -I -B (Join-Path $code 'verify_boot_source.py') $source)
+    Need ($LASTEXITCODE -eq 0 -and $again.Count -eq 1 -and $again[0] -ceq $sourceResult[0]) 'Original source changed during drain'
+    Need ((TreeStamp (Get-RecoveryTree)) -ceq $stamp) 'Process tree changed after source verification'
+    $counts=Get-RunnerDeploymentDrainCounts (FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers) $false
+    Need (@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0) 'Final drain no longer proven'
     Need ($clock.Elapsed.TotalSeconds -lt 600) 'Maintenance too old for stop'
     Write-Output 'RUNNER3396_RECOVERY_DRAIN=PASS'
     $stage='exact-stop'
@@ -271,7 +280,8 @@ try{
     Assert-EmptyPorts
     foreach($file in $files){Replace-Protected (Join-Path $code $file) ([byte[]]$approved[$file])}
     $nonce=[guid]::NewGuid().ToString('N')
-    $marker=@{schema=1;supervisor_commit=$Commit;initial_runner_commit=$source;inventory_digest=$identity.digest;initial_activation_recovery=@{prior_supervisor=$prior;source=$source;nonce=$nonce}}|ConvertTo-Json -Compress
+    $expires=[DateTimeOffset]::UtcNow.AddMinutes(5).ToUnixTimeSeconds()
+    $marker=@{schema=1;supervisor_commit=$Commit;initial_runner_commit=$source;inventory_digest=$identity.digest;initial_activation_recovery=@{prior_supervisor=$prior;source=$source;nonce=$nonce;expires_utc=$expires}}|ConvertTo-Json -Compress
     Replace-Protected $active ([Text.Encoding]::ASCII.GetBytes($marker))
     # Journal remains pending until new supervisor owns and verifies its child.
     $journal=Get-Content -LiteralPath $journalPath -Raw|ConvertFrom-Json
