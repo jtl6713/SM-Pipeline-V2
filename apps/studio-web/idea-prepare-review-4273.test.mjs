@@ -32,6 +32,23 @@ test("#4273 actual click and display share one decision",()=>{
  const start=app.indexOf('$("prepareIdeaToReviewButton")?.addEventListener');
  const click=app.slice(start,app.indexOf('$("promoteIdeaButton").addEventListener',start));
  assert.match(click,/prepareReviewState\(idea\)/);assert.match(click,/createAutomaticSelectedVo\(idea, \{fromPrepare: true\}\)/);
- assert.match(click,/setManageMessage\(state.reason/);
+ assert.match(click,/setPrepareReviewMessage\(state.reason/);
  assert.match(app,/syncPrepareReviewControl\(idea\)/);
+});
+
+test("unconfigured automatic Idea exposes a recommended route, not a dead click",()=>{
+ const {ctx}=fixture();
+ const unset={...idea,content_type:"",photo_wait_status:"Not Needed",prepare_default_content_type:"Vertical Short Video",prepare_default_platforms:["Instagram","Facebook","TikTok","YouTube"]};
+ assert.equal(ctx.prepareReviewState(unset).route,"selected-vo");
+ ctx.syncPrepareReviewControl(unset);
+ assert.match(ctx.$("prepareIdeaToReviewHint").textContent,/Automatic master: Vertical Short Video/);
+ const missing={...unset,prepare_default_content_type:""};
+ assert.equal(ctx.prepareReviewState(missing).route,"");
+ assert.match(ctx.prepareReviewState(missing).reason,/Choose a master/);
+});
+test("Prepare feedback is local to the control and defaults do not overwrite saved routes",()=>{
+ const html=readFileSync(new URL("./index.html",import.meta.url),"utf8");
+ assert.match(html,/id="prepareIdeaToReviewButton"[\s\S]{0,500}id="prepareIdeaToReviewFeedback"/);
+ assert.match(app,/!idea\.content_type && idea\.prepare_default_content_type/);
+ assert.match(app,/!idea\.platforms\?\.length && Array\.isArray\(idea\.prepare_default_platforms\)/);
 });

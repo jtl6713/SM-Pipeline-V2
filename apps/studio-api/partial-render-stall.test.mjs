@@ -100,5 +100,6 @@ test("guarded minute cron resumes the stalled producer and does not approve", ()
   assert.match(heal, /partialRenderStallDecision\(/);
   assert.doesNotMatch(heal, /Output_Status:\s*"Approved/);
   assert.doesNotMatch(heal, /item4PulseR4Python/);
-  assert.match(worker, /version: "0\.10\.1242-miami-gallery-prod-count-975a"/);
+  assert.match(worker, /version: "0\.10\.(\d+)-[^"]+"/);
+  assert.ok(Number(worker.match(/version: "0\.10\.(\d+)-[^"]+"/)?.[1]) >= 1243);
 });
