@@ -810,8 +810,9 @@ function Stop-LocalService {
         throw "Port $port is still listening after stop attempt."
     }
     if ($Service -eq 'pipeline-runner') {
-        # Windows venv launchers can spawn a separate Python listener.
-        # Resolve and recheck exact identity; do not kill by port alone.
+        # Windows venv launchers can spawn a separate Python listener, and a
+        # hidden watchdog can own the port as pythonw.exe. Resolve and recheck
+        # exact identity; do not kill by port alone.
         $owners = @($listeners | Select-Object -ExpandProperty OwningProcess -Unique)
         if ($owners.Count -eq 0) { return }
         if ($owners.Count -ne 1) { throw 'multiple runner listener owners; stop deferred' }
@@ -819,19 +820,25 @@ function Stop-LocalService {
         $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$listenerPid" -ErrorAction Stop
         $runtime = Join-Path $PipelineRoot $Config.RuntimePath
         $expectedLauncher = Join-Path $runtime '.venv\Scripts\python.exe'
+        $expectedLauncherW = Join-Path $runtime '.venv\Scripts\pythonw.exe'
         $expectedApp = Join-Path $runtime 'app.py'
         $appArg = '(^|[\\/\s"])app\.py([\s"]|$)'
-        if (-not $proc -or $proc.Name -ne 'python.exe' -or
-            ([string]$proc.CommandLine -notmatch $appArg)) {
+        $command = [string]$proc.CommandLine
+        $namesApp = $command -match $appArg
+        $procIsPython = $proc.Name -eq 'python.exe' -or $proc.Name -eq 'pythonw.exe'
+        $procIsLauncher = $proc.ExecutablePath -eq $expectedLauncher -or $proc.ExecutablePath -eq $expectedLauncherW
+        $parent = $null
+        if ($proc) {
+            $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.ParentProcessId)" -ErrorAction SilentlyContinue
+        }
+        $parentIsPython = $parent -and ($parent.Name -eq 'python.exe' -or $parent.Name -eq 'pythonw.exe')
+        $parentIsLauncher = $parent -and ($parent.ExecutablePath -eq $expectedLauncher -or $parent.ExecutablePath -eq $expectedLauncherW)
+        Write-Host ("runner_listener_identity name={0} app_py={1} venv_launcher={2} parent_name={3} parent_launcher={4}" -f [string]$proc.Name, [int][bool]$namesApp, [int][bool]$procIsLauncher, [string]$parent.Name, [int][bool]$parentIsLauncher)
+        if (-not $proc -or -not $procIsPython -or -not ($namesApp -or $procIsLauncher -or $parentIsLauncher)) {
             throw 'runner listener process identity unverified; stop deferred'
         }
-        $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.ParentProcessId)" -ErrorAction SilentlyContinue
-        $parentOwned = $parent -and $parent.Name -eq 'python.exe' -and
-            $parent.ExecutablePath -eq $expectedLauncher -and
-            ([string]$parent.CommandLine -match $appArg) -and
-            $parent.CreationDate -le $proc.CreationDate
-        $childOwned = $proc.ExecutablePath -eq $expectedLauncher -or
-            ([string]$proc.CommandLine).IndexOf($expectedApp,[System.StringComparison]::OrdinalIgnoreCase) -ge 0
+        $parentOwned = $parentIsPython -and $parentIsLauncher -and $parent.CreationDate -le $proc.CreationDate
+        $childOwned = $procIsLauncher -or $command.IndexOf($expectedApp,[System.StringComparison]::OrdinalIgnoreCase) -ge 0
         if (-not ($childOwned -or $parentOwned)) { throw 'runner runtime identity unverified; stop deferred' }
         $killPid = $listenerPid
         if ($parentOwned) { $killPid = [int]$parent.ProcessId }
@@ -843,7 +850,8 @@ function Stop-LocalService {
         if ($ownersNow.Count -ne 1 -or $ownersNow[0] -ne $listenerPid) { throw 'runner port ownership changed; stop deferred' }
         if ($parentOwned) {
             $parentNow = Get-CimInstance Win32_Process -Filter "ProcessId=$killPid" -ErrorAction Stop
-            if (-not $parentNow -or $parentNow.CreationDate -ne $parent.CreationDate -or $parentNow.ExecutablePath -ne $expectedLauncher) {
+            $parentStillLauncher = $parentNow -and ($parentNow.ExecutablePath -eq $expectedLauncher -or $parentNow.ExecutablePath -eq $expectedLauncherW)
+            if (-not $parentNow -or $parentNow.CreationDate -ne $parent.CreationDate -or -not $parentStillLauncher) {
                 throw 'runner launcher identity changed; stop deferred'
             }
         }
