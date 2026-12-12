@@ -43,6 +43,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Ensure independent media decoder is available
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
       - name: Exact authenticated read-only media evidence
         run: bash .github/scripts/issue2593-protected-qa.sh
       - name: Ensure expiring bridge deleted
