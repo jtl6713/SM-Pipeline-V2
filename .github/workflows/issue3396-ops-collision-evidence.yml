@@ -1,0 +1,87 @@
+name: Issue 3396 one-shot Ops collision evidence (read only)
+on:
+  push:
+    branches: [diag/3396-ops-collision-20261212]
+    paths: ['.github/workflows/issue3396-ops-collision-evidence.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/diag/3396-ops-collision-20261212'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+    steps:
+      - name: Read sanitized Ops job metadata and local audit/child identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$OPS_TOKEN"
+          BASE=https://ops.chicagoshining.com
+          curl -fsS --max-time 25 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/status" -o /tmp/status.json
+          jq -e '.ok==true and (.hostname|ascii_upcase)=="JOE-GAMING" and has("activeJobId")' /tmp/status.json >/dev/null
+          job=$(jq -r '.activeJobId // empty' /tmp/status.json)
+          if [[ -n "$job" ]]; then
+            [[ "$job" =~ ^[a-f0-9-]{36}$ ]]
+            curl -fsS --max-time 15 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/current.json
+            jq -c '.job|{id,action,service,status,startedAt,endedAt}' /tmp/current.json
+            echo 'RUNNER3396_AUDIT=BUSY_NO_SUBMISSION'
+            exit 0
+          fi
+          cat >/tmp/read-only.ps1 <<'PS'
+          $ErrorActionPreference='Stop'
+          $path='D:\Content Creation\ChicagoShining Pipeline\Deployment Logs\Local Services\ops-shell-audit.log'
+          $start=[DateTimeOffset]::Parse('2026-12-12T16:28:00Z')
+          $end=[DateTimeOffset]::Parse('2026-12-12T16:36:00Z')
+          foreach($line in @(Get-Content -LiteralPath $path -Tail 600)){
+              if($line -notmatch '^\[([^\]]+)\] (.+)$'){continue}
+              $at=[DateTimeOffset]::Parse($Matches[1])
+              if($at -lt $start -or $at -gt $end){continue}
+              $event=$Matches[2]|ConvertFrom-Json
+              if($event.event -notin @('start','finish') -or $event.jobId -notmatch '^[a-f0-9-]{36}$'){continue}
+              $category='unknown'
+              if($event.event -eq 'start'){
+                  $command=[string]$event.command
+                  if($command -match 'RUNNER3396_OBSERVATION_ONLY'){ $category='3396_observer' }
+                  elseif($command -match '(?i)4403|concurrent.render|render.capacity'){ $category='concurrent_rendering' }
+                  elseif($command -match '(?i)4056|facebook.reel|fb0|fb1'){ $category='facebook_recovery' }
+                  elseif($command -match '(?i)Deploy-SMService|Invoke-OpsDashboardAction'){ $category='deployment' }
+                  elseif($command -match '(?i)11793|11811|4522|4527|native.gallery'){ $category='native_gallery' }
+                  elseif($command -match '(?i)factory|approval.batch'){ $category='factory' }
+                  elseif($command -match '(?i)ame.unattended'){ $category='ame' }
+              }
+              $safe=[ordered]@{at=$at.UtcDateTime.ToString('o');event=$event.event;id=$event.jobId;category=$category}
+              if($event.event -eq 'finish' -and $event.status -in @('ok','failed')){$safe.status=$event.status}
+              Write-Output ('RUNNER3396_AUDIT_EVENT='+($safe|ConvertTo-Json -Compress))
+          }
+          $owners=@(Get-NetTCPConnection -State Listen|Where-Object {$_.LocalPort -in @(3350,3351)}|Select-Object -ExpandProperty OwningProcess -Unique)
+          $all=@(Get-CimInstance Win32_Process)
+          $core=@($all|Where-Object {$_.ProcessId -in $owners})
+          $coreIds=@($core.ProcessId)+@($core.ParentProcessId)
+          foreach($p in @($all|Where-Object {$_.ProcessId -in $coreIds -or $_.ParentProcessId -in $coreIds})){
+              $name=[string]$p.Name
+              if($name -notmatch '^[A-Za-z0-9_.-]{1,80}$'){$name='unavailable'}
+              $row=[ordered]@{pid=$p.ProcessId;parent=$p.ParentProcessId;name=$name;session=$p.SessionId;created=$p.CreationDate.ToUniversalTime().ToString('o');core=($p.ProcessId -in $coreIds)}
+              Write-Output ('RUNNER3396_CHILD_OBSERVATION='+($row|ConvertTo-Json -Compress))
+          }
+          Write-Output 'RUNNER3396_AUDIT=COMPLETE'
+          PS
+          test "$(wc -m < /tmp/read-only.ps1)" -le 8000
+          jq -Rs '{command:.,confirm:true}' /tmp/read-only.ps1 >/tmp/request.json
+          code=$(curl -sS --max-time 25 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
+          echo "ops_audit_submit_http=$code"
+          if [[ "$code" == 409 ]]; then
+            jq -c '.job|{id,action,service,status,startedAt}' /tmp/start.json
+            exit 0
+          fi
+          test "$code" = 202
+          job=$(jq -er '.job.id' /tmp/start.json)
+          for n in $(seq 1 30); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/job.json
+            state=$(jq -r '.job.status // ""' /tmp/job.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 2
+          done
+          jq -r '.job.log // ""' /tmp/job.json | tr -d '\r' | grep -E '^RUNNER3396_(AUDIT_EVENT|CHILD_OBSERVATION)=\{.*\}$|^RUNNER3396_AUDIT=COMPLETE$' || true
+          jq -e '.job.status=="ok"' /tmp/job.json >/dev/null
