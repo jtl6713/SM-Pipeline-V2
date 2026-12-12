@@ -1327,12 +1327,9 @@ function Complete-RunnerSupervisorDeployment {
     Write-Host 'RUNNER3396_SUPERVISOR_DEPLOYMENT=PASS'
 }
 if ($Service -eq 'pipeline-runner' -and -not $PlanOnly) {
-    $supervisorTask=Get-ScheduledTask -TaskName 'SM-Pipeline Runner Supervisor' -TaskPath '\' -ErrorAction SilentlyContinue
-    if ($supervisorTask) {
-        if ($supervisorTask.State -ne 'Running' -or $supervisorTask.Principal.LogonType -ne 'S4U' -or $supervisorTask.Principal.RunLevel -ne 'Limited') {
-            throw 'Runner supervisor task installed but not operational; no legacy fallback'
-        }
-        . (Join-Path $PSScriptRoot 'Runner-SupervisorControl.ps1')
+    . (Join-Path $PSScriptRoot 'Runner-SupervisorControl.ps1')
+    if (Test-RunnerSupervisorActivated) {
+        $null=Assert-RunnerSupervisorTask -RequireRunning
         $supervisorState=Invoke-RunnerSupervisorControl -Operation status
         $priorReceipt=Get-Content -LiteralPath $SourceManifestPath -Raw|ConvertFrom-Json
         if ($supervisorState.state -ne 'running' -or $supervisorState.deployment_fenced -ne $false -or
@@ -1598,6 +1595,12 @@ try {
         if ($answer -ne 'DEPLOY') { throw 'Deployment cancelled.' }
     }
 
+    # Acquire lifecycle authority before taking a source backup, so a
+    # competing supervisor deployment cannot change the backup's baseline.
+    if ($script:RunnerSupervisorEnabled) {
+        $script:RunnerSupervisorTarget=$ResolvedCommit
+        Enter-Smv1DeploymentMaintenance $RuntimeRoot
+    }
     $Timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $BackupRoot = Join-Path (Join-Path $BackupBase $Service) ($Timestamp + '-' + $ShortCommit)
     New-Item -ItemType Directory -Force -Path $BackupRoot | Out-Null
@@ -1628,7 +1631,7 @@ try {
     try {
         Write-Step '5/8  Stop only the selected service'
         if ($script:RunnerSupervisorEnabled) { $script:RunnerSupervisorTarget=$ResolvedCommit }
-        if ($Service -eq 'pipeline-runner') { Enter-Smv1DeploymentMaintenance $RuntimeRoot }
+        if ($Service -eq 'pipeline-runner' -and -not $script:RunnerSupervisorEnabled) { Enter-Smv1DeploymentMaintenance $RuntimeRoot }
         if ($Service -eq 'remotion-renderer') { Assert-RemotionDeploymentDrain }
         Stop-LocalService -Config $Config
         $Stopped = $true
