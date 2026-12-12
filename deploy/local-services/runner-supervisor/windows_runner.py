@@ -83,6 +83,7 @@ class WindowsRunner:
         self.job = None
         self.identity = None
         self.maintenance = None
+        self.maintenance_started = None
 
     def observe_listener(self):
         # TCP table only, not foreign process introspection. Refuse ambiguity
@@ -156,6 +157,12 @@ class WindowsRunner:
         if self.job is not None:
             need(self.child_exited(), "prior child exit unproven")
             self.job.close()
+        if self.maintenance is not None:
+            # The existing persistent admission lease expires after 30 min.
+            # Do not start from a deployment that may have outlived its lease.
+            need(self.maintenance_started is not None and
+                 time.monotonic() - self.maintenance_started < 1500,
+                 "maintenance lease too old for safe restart")
         exe = safe_file(self.root, ".venv/Scripts/python.exe")
         env = dict(os.environ, PORT="3350", PYTHONDONTWRITEBYTECODE="1")
         self.log.parent.mkdir(parents=True, exist_ok=True)
@@ -175,7 +182,7 @@ class WindowsRunner:
     def child_exited(self):
         if self.job is None:
             return False
-        return not self.job._alive(self.job.root) and not self.job._alive(self.job.listener)
+        return self.job.empty()
 
     def _secret(self):
         lines = safe_file(self.root, ".env").read_text(encoding="utf-8-sig").splitlines()
@@ -197,6 +204,7 @@ class WindowsRunner:
         secret = self._secret()
         if self.maintenance is None:
             self.maintenance = secrets.token_hex(16)
+        self.maintenance_started = time.monotonic()
         gate = request(LOCAL, MAINT, secret, {"action": "begin", "token": self.maintenance})
         need(gate.get("ok") is True, "admission begin unconfirmed")
         deadline = time.monotonic() + 480
