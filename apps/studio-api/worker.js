@@ -1533,7 +1533,8 @@ export default {
           // Previous release: 0.10.1236-partial-render-stall
           // Previous release: 0.10.1237-partial-render-guard
           // Previous release: 0.10.1238-partial-render-priority
-          version: "0.10.1239-pastdue-surge-clear-975a",
+          // Previous release: 0.10.1239-pastdue-surge-clear-975a
+          version: "0.10.1240-short-music-continues",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,

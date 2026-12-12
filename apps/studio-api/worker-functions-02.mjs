@@ -6271,16 +6271,18 @@ export async function buildOutputWorkItemEffective(env, outputRow, requestRecord
   }
   if (studioIsFinishedPassthrough(requestRecord)) effective.thumbnail_mode = "Yes";
   effective.issues = outputWorkItemIssues(outputRow, route, effective);
-  // Requesting music must never silently fall back to a silent render.
+  // A missing catalog track still stops the output. A track that is present
+  // but shorter than the video does not: drop the bed and continue.
   if (effective.background_music_mode === "Yes" && !String(effective.music?.url || "").trim()) {
     if (options.recoveryHold === true) effective.recovery_media_issue =
       "Music required; select a verified licensed track before rendering.";
     else effective.issues.push("Background music requested but no approved catalog URL is available.");
   } else if (effective.background_music_mode === "Yes"
+      && Number(effective.video_duration_seconds || 0) > 0
       && Number(effective.music?.duration_seconds || 0) < Number(effective.video_duration_seconds || 0)) {
-    if (options.recoveryHold === true) effective.recovery_media_issue =
-      "Music duration not verified; repair before rendering.";
-    else effective.issues.push("Music source is shorter than the video or its duration cannot be verified.");
+    effective.music_omitted_reason = "Soundtrack does not cover this video, so this output continues without background music.";
+    effective.background_music_mode = "No";
+    effective.music = emptyStudioMusic();
   }
   if (effective.voiceover_mode === "Yes"
       && String(f(parentContentItem, "Voiceover_Status") || "").trim() === "Generated"
@@ -7930,6 +7932,7 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
       effective.output_type === "Story"
         ? `Companion 10-second Story teaser from the first photo, slight zoom, independently timed audio per requested defaults. After the matching ${effective.platform} main post is live, attach that post URL as the Story link.`
         : "",
+      effective.music_omitted_reason || "",
     ].filter(Boolean).join(" "),
     Asset_Need_Status: "Not Needed",
     Production_Request_Output: [outputRow.id],
