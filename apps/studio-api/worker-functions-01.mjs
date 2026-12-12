@@ -1,3 +1,4 @@
+import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { ownerMayOverride, overrideReviewFields, overlayOnlyHold, readOverrideAsset, executeOwnerPhotoOverride, ownerOverrideReceiptCurrent, protectedPhotoRunnerFetch } from "./existing-photo-overlay-override.mjs";
 import { describeRestrictedIdeaAsset } from "./idea-library-restriction-display.mjs";
@@ -9241,6 +9242,8 @@ export function studioPublishIsDue(record, graceMs = 120000) {
 /*__STUDIO_WORKER_END:studioPublishIsDue__*/
 
 export function studioPublishCanDispatchNow(record) {
+  // #3094: a missing schedule is not authority to arm unapproved production.
+  if (isUnapprovedProductionOutput(record)) return false;
   // A Completed Video Publish Now approval remains held until every output in
   // the operator's group has passed preflight and the Airtable batch is released.
   const publishNotes = [f(record, "Output_Notes"), f(record, "Review_Notes")].map(String).join("\n");
@@ -9262,6 +9265,7 @@ export function studioPublishCanDispatchNow(record) {
 /*__STUDIO_WORKER_END:studioPublishCanDispatchNow__*/
 
 export async function studioPromoteDuePublishStatus(env, record) {
+  if (isUnapprovedProductionOutput(record)) return record;
   const id = String(record?.id || "").trim();
   if (!id) return record;
   const platform = String(f(record, "Platform") || "").trim();
