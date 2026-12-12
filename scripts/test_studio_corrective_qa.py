@@ -1,9 +1,9 @@
 import unittest
 from copy import deepcopy
 try:
-    from .studio_corrective_qa import validate_media_manifest
+    from .studio_corrective_qa import validate_media_manifest, safe_failure_detail
 except ImportError:
-    from studio_corrective_qa import validate_media_manifest
+    from studio_corrective_qa import validate_media_manifest, safe_failure_detail
 
 class ManifestTests(unittest.TestCase):
     def test_baseline_and_current_revision(self):
@@ -24,5 +24,14 @@ class ManifestTests(unittest.TestCase):
         for patch in [{"audio_notes":""},{"watermark_verified":False},{"evidence_reference":"https://other.example"},{"assessment_method":"automatic"}]:
             bad=deepcopy(b);bad["creative_reviews"][0].update(patch)
             with self.assertRaises(ValueError):validate_media_manifest(bad)
+
+class FailureDiagnosticsTests(unittest.TestCase):
+    def test_known_protocol_failures_are_bounded(self):
+        self.assertEqual(safe_failure_detail(RuntimeError("QA endpoint rejected request: HTTP 403 (transport=verified) (signature)")), "http_403_verified_signature")
+        self.assertEqual(safe_failure_detail(RuntimeError("QA endpoint rejected request: HTTP 409 (transport=verified)")), "http_409_verified")
+        self.assertEqual(safe_failure_detail(RuntimeError("Independent media length conflict")), "preview_length_mismatch")
+    def test_unknown_data_is_never_disclosed(self):
+        for msg in ("secret-token https://private.example/asset", "QA endpoint rejected request: HTTP 403 (transport=verified) (secret-token)", "QA response unverified secret-token"):
+            self.assertEqual(safe_failure_detail(RuntimeError(msg)), "unclassified")
 
 if __name__=="__main__":unittest.main()
