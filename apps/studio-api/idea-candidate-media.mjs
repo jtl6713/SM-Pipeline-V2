@@ -4,6 +4,11 @@ import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs
 import { mergeIdeaProductionNotes, parseIdeaNotedMediaIds } from "./idea-photo-wait.mjs";
 
 const ID = /^rec[A-Za-z0-9]+$/;
+// Each minute the listener ranks this many ideas, oldest scan first. Twelve
+// turns a queue of about thirty listening ideas in roughly three minutes.
+// Ideas that already have a Production request are inspected but do not use
+// one of these rank slots.
+export const CANDIDATE_WATCH_MINUTE_RANK_LIMIT = 12;
 const EDITABLE = new Set(["Generated", "Sent for Review", "Tune Requested", "On Hold"]);
 const fail = (status, message) => Object.assign(new Error(message), {status});
 const arr = value => Array.isArray(value) ? value : [];
@@ -297,7 +302,7 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
     "&select=" + candidateSelect(env) + (exact?"&limit=2":"&order=updated_at.asc&limit=100"));
   if (!Array.isArray(rows)) throw fail(503,"Candidate listener inventory unavailable");
   if (exact && (rows.length > 1 || rows.some(row=>row.airtable_record_id!==initialIdeaId || row.content_profile_id!==profileUuid))) throw fail(409,"Initial scan identity could not be verified");
-  const maxRank = Math.min(exact?1:2,Math.max(0,Number(limit)||0));
+  const maxRank = Math.min(exact?1:CANDIDATE_WATCH_MINUTE_RANK_LIMIT,Math.max(0,Number(limit)||0));
   if (!maxRank) return {scanned:0,errors:0};
   const lastScan = row => {
     const value=Date.parse(candidateWatchState(row.payload).last_scan_at || "");
@@ -314,7 +319,7 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
   let scanned=0, errors=0, ranked=0, initialRecord=null;
   // Bound authority checks as well as expensive rankings. Locked or already
   // owned requests do not consume a rank slot.
-  for(const row of due.slice(0,8)) {
+  for(const row of due.slice(0, exact?1:maxRank*4)) {
     if(ranked>=maxRank || !healthy())break;
     const record=airtableShapedIdeaFromSupabase(row), fields=record.fields;
     if(!candidateMediaEligible(fields) || !candidatePhotoWatchEligible(fields) || !row.updated_at) continue;
