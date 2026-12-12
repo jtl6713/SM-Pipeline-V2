@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1185-corrective-remix-2593";
+  const BUILD_ID = "item4-0.6.1186-ideas-live-counts";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -19725,6 +19725,95 @@ function timedScriptAssetLabel(asset, index) {
       ideasCache = [];
       populateIdeaExistingSelect([]);
       target.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`;
+    } finally {
+      if (profile === selectedProfileId && ideasPageActive()) scheduleIdeasPoll();
+    }
+  }
+
+  // Photo listening writes counts on the Worker minute cadence. The Ideas
+  // list used to stay on the snapshot from page open, so 0/8 remained after
+  // the listener had already attached photos. Refresh the live list while
+  // Ideas is visible, at the same interval as Production, without replacing
+  // the table when nothing counted changed and without interrupting a save,
+  // a mode change, an open action menu, or a field the operator is editing.
+  const IDEAS_POLL_MS = 20000;
+  let ideasPollTimer = null;
+  let ideasPollInFlight = false;
+
+  function ideasPageActive() {
+    return Boolean($("page-ideas")?.classList.contains("active"));
+  }
+
+  function ideaCountFingerprint(records) {
+    return JSON.stringify((records || []).map((record) => [
+      record?.id,
+      record?.status,
+      record?.photo_wait_status,
+      record?.asset_readiness,
+      record?.required_new_image_count,
+      record?.production_mode,
+      record?.is_on_hold,
+      record?.selected_vo_pending?.status || "",
+      Array.isArray(record?.library_asset_ids) ? record.library_asset_ids.join(",") : "",
+      record?.library_asset_kinds ? JSON.stringify(record.library_asset_kinds) : "",
+      record?.candidate_media_watch?.enabled === true,
+      record?.candidate_media_watch?.status || "",
+      record?.candidate_media_watch?.last_scan_at || "",
+      Array.isArray(record?.candidate_media_watch?.match_ids) ? record.candidate_media_watch.match_ids.join(",") : "",
+    ]));
+  }
+
+  function ideasCountsBusy() {
+    if (candidateMediaBusy || ideaRowWatchInFlight.size || ideaRowDeletesInFlight.size || ideaModeInFlight.size) return true;
+    const list = $("ideasList");
+    if (list?.querySelector(".idea-more-actions[open]")) return true;
+    const active = document.activeElement;
+    if (!active || active === document.body) return false;
+    if (active.id === "ideaExistingSelect") return true;
+    return Boolean(list?.contains(active) && active.matches("input, textarea, select"));
+  }
+
+  function stopIdeasPoll() {
+    if (ideasPollTimer) {
+      clearTimeout(ideasPollTimer);
+      ideasPollTimer = null;
+    }
+  }
+
+  function scheduleIdeasPoll() {
+    stopIdeasPoll();
+    if (!ideasPageActive() || document.hidden) return;
+    ideasPollTimer = setTimeout(() => {
+      ideasPollTimer = null;
+      refreshIdeasCounts().finally(scheduleIdeasPoll);
+    }, IDEAS_POLL_MS);
+  }
+
+  async function refreshIdeasCounts() {
+    if (ideasPollInFlight || !ideasPageActive() || document.hidden) return;
+    ideasPollInFlight = true;
+    const profile = selectedProfileId;
+    const target = $("ideasList");
+    try {
+      const result = await api("/api/ideas?limit=100&unpromoted=1&fresh=1", { timeoutMs: 20000, retries: 0 });
+      if (profile !== selectedProfileId || !ideasPageActive() || document.hidden) return;
+      if (result?.live !== true || !Array.isArray(result.records)) return;
+      if (ideasCountsBusy()) return;
+      const before = ideaCountFingerprint(ideasCache);
+      ideasCache = result.records;
+      populateIdeaExistingSelect(result.records);
+      if (before === ideaCountFingerprint(result.records) || !target) return;
+      const windowY = window.scrollY;
+      const body = target.querySelector(".idea-window-body");
+      const bodyTop = body ? body.scrollTop : 0;
+      renderIdeasTable(target, result.records);
+      window.scrollTo(0, windowY);
+      const nextBody = target.querySelector(".idea-window-body");
+      if (nextBody) nextBody.scrollTop = bodyTop;
+    } catch {
+      // Keep the last confirmed list. The next tick retries.
+    } finally {
+      ideasPollInFlight = false;
     }
   }
 
@@ -31353,6 +31442,7 @@ function timedScriptAssetLabel(asset, index) {
       startIntakeFormRefresh();
       startOperationsQualityPoll();
     }
+    if (page !== "ideas") stopIdeasPoll();
     if (page === "home" || page === "dashboard") return loadDashboard();
     if (page === "ideas") return loadIdeas();
     if (page === "content") return loadContent();
@@ -32000,12 +32090,14 @@ function timedScriptAssetLabel(asset, index) {
       stopPipelinePoll();
       stopProductionPoll();
       stopDashboardPoll();
+      stopIdeasPoll();
       if (pipelinePageActive()) setPipelineLiveHint("Paused while this tab is in the background");
       if (productionPageActive()) setProductionLiveHint("Paused while this tab is in the background");
       return;
     }
     if (pipelinePageActive()) refreshPipelineOutputs({ silent: true }).finally(schedulePipelinePoll);
     if (productionPageActive()) refreshProductionPage({ silent: true }).finally(scheduleProductionPoll);
+    if (ideasPageActive()) refreshIdeasCounts().finally(scheduleIdeasPoll);
     if (homePageActive()) loadDashboard(true);
   });
 

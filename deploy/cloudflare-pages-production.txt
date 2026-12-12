@@ -1083,3 +1083,5 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 2026-12-09 UTC — #4384 UI 0.6.1183-photo-save-handoff-4384: full acquisition selection offers Save & prepare video with explicit destination confirmation; ordinary media save remains available for incomplete/manual/held Ideas. Verify same-commit protected Worker deployment before Pages.
 
 2026-12-10 CT — #4324 UI 0.6.1184-story-remix-4324: selected-output Remix saves audio alone, confirms exact receipt, retains rejected/unconfirmed draft, restores it on reopen, and never marks a rejected request saved. Protected same-commit Worker before Pages.
+
+2026-12-11 CT — UI 0.6.1186-ideas-live-counts: Ideas photo counts refresh every 20 seconds while the page is visible. Silent live read; no production or publishing changes. Pages-only release.
