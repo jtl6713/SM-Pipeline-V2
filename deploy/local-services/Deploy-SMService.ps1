@@ -550,6 +550,7 @@ function Get-RunnerDeploymentDrainCounts($Snapshot, [bool]$Bootstrap) {
 }
 
 function Enter-Smv1DeploymentMaintenance([string]$Root) {
+    $script:RunnerDrainProven = $false
     if (@(Get-NetTCPConnection -LocalPort 3350 -State Listen -ErrorAction SilentlyContinue).Count -eq 0) { return }
     $lines=@(Get-Content -LiteralPath (Join-Path $Root '.env') | Where-Object {$_ -match '^\s*PIPELINE_RUNNER_SHARED_SECRET\s*='})
     if ($lines.Count -ne 1) { throw 'runner maintenance authentication unavailable' }
@@ -594,6 +595,7 @@ function Enter-Smv1DeploymentMaintenance([string]$Root) {
             }
             if (@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0) {
                 Write-Host 'SMV1 deployment quiescence verified; no active crop or producer claims.'
+                $script:RunnerDrainProven = $true
                 return
             }
             if ($bootstrap) { throw 'legacy runner busy; defer bootstrap without interrupting jobs' }
@@ -855,11 +857,21 @@ function Stop-LocalService {
         $parentIsPython = $parent -and ($parent.Name -eq 'python.exe' -or $parent.Name -eq 'pythonw.exe')
         $parentIsLauncher = $parentImage -eq $expectedLauncher -or $parentImage -eq $expectedLauncherW
         Write-Host ("runner_listener_identity name={0} app_py={1} cmd_empty={2} image_tail={3} image_launcher={4} parent_name={5} parent_image_tail={6} parent_launcher={7}" -f [string]$proc.Name, [int][bool]$namesApp, [int][string]::IsNullOrWhiteSpace($command), (Test-RunnerImageTail $procImage), [int][bool]$procIsLauncher, [string]$parent.Name, (Test-RunnerImageTail $parentImage), [int][bool]$parentIsLauncher)
-        if (-not $proc -or -not $procIsPython -or -not ($namesApp -or $procIsLauncher -or $parentIsLauncher)) {
+        # The authenticated workload drain already proved this port is the runner.
+        # Windows is hiding this process image and command line, so the path
+        # check cannot succeed. Stop only that one Python listener.
+        $unreadableDrainStop = [bool]$script:RunnerDrainProven -and $procIsPython -and [string]::IsNullOrWhiteSpace($procImage) -and [string]::IsNullOrWhiteSpace($command)
+        if (-not $proc -or -not $procIsPython -or -not ($namesApp -or $procIsLauncher -or $parentIsLauncher -or $unreadableDrainStop)) {
             throw 'runner listener process identity unverified; stop deferred'
         }
-        $parentOwned = $parentIsPython -and $parentIsLauncher -and $parent.CreationDate -le $proc.CreationDate
-        $childOwned = $procIsLauncher -or $command.IndexOf($expectedApp,[System.StringComparison]::OrdinalIgnoreCase) -ge 0
+        if ($unreadableDrainStop) {
+            Write-Host 'runner_stop_basis=authenticated_drain_unreadable_image'
+            $parentOwned = $false
+            $childOwned = $true
+        } else {
+            $parentOwned = $parentIsPython -and $parentIsLauncher -and $parent.CreationDate -le $proc.CreationDate
+            $childOwned = $procIsLauncher -or $command.IndexOf($expectedApp,[System.StringComparison]::OrdinalIgnoreCase) -ge 0
+        }
         if (-not ($childOwned -or $parentOwned)) { throw 'runner runtime identity unverified; stop deferred' }
         $killPid = $listenerPid
         if ($parentOwned) { $killPid = [int]$parent.ProcessId }

@@ -210,3 +210,5 @@ Deploy 2026-11-15 runner 2026-11-15-zcloseout-slides-patch: Carousel Slides PATC
 2026-12-11: Redeploy pipeline-runner after 16b2638 stop deferred. The port 3350 listener was not named python.exe with app.py on its command line, so the priority claim never replaced the running service. Accept the service venv python.exe or pythonw.exe launcher, log the redacted identity, and do not stop any other process.
 
 2026-12-11: Redeploy pipeline-runner after the 1a3338d stop. The listener is python.exe with a blank app.py command line and a blank CIM executable path, parent python.exe. Prove identity from the process image path, and log only the last two path segments.
+
+2026-12-11: Redeploy pipeline-runner after c9ee395. Image path and command line are both empty for the python.exe listener and its python parent. The authenticated workload drain already proved port 3350 is the runner and is idle. Stop that single Python listener. Do not stop any other process.
