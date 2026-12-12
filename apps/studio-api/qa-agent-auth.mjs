@@ -60,12 +60,12 @@ export async function verifyAgentToken(token,{fetchKeys=(...args)=>globalThis.fe
   return {user:{record_id:AGENT_ID},qaAgent:true,githubRunId:p.run_id,githubSha:p.sha};
  }catch{throw fail(403,"Verified Quality Agent workflow required ("+stage+")");}
 }
-export async function handleQaAgentRoute({request,url,env,respond}){
+export async function handleQaAgentRoute({request,url,env,respond,fetchHistoricalDrive}){
  if(env.STUDIO_QA_AGENT_DISABLED==="true")throw fail(503,"Quality Agent disabled");
  const path=url.pathname.slice("/api/internal/qa-agent/".length);
  if(!allowedAgentPath(request.method,path))throw fail(403,"Quality Agent operation denied");
  const authorization=await verifyAgentToken((request.headers.get("Authorization")||"").replace(/^Bearer /,""));
- if(correctiveAgentPath(request.method,path))return serveCorrectiveAgentMedia({request,url,env,authorization,respond});
+ if(correctiveAgentPath(request.method,path))return serveCorrectiveAgentMedia({request,url,env,authorization,respond,fetchHistoricalDrive});
  const internal=new URL(url);internal.pathname="/api/admin/qa/"+path;
  // No user/admin header is read or forwarded. Only the existing QA ledger
  // handler is reachable; approval, waiver, repair and publication routes are excluded.
