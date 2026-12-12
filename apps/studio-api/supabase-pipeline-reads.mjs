@@ -1,3 +1,4 @@
+import {FACTORY_2593_IDS,factory2593InspectionSourceRow} from "./factory-creative-qa-2593.mjs";
 import {historicalTikTokCatchupIds} from "./historical-backlog-mae.mjs";
 import { newCandidatePhotoWatch } from "./candidate-photo-watch-default.mjs";
 import { assertCandidateSelectionWrite } from "./idea-photo-wait.mjs";
@@ -5229,7 +5230,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
   // Changes Requested. Without this, protected recovery media vanishes from
   // Factory even when its source images have been restored.
   let mediaReworkScanWarning = null;
-  const [outputRows, reviewReadyRows, originalHeldReworkRows, newHeldReworkRows, metaHeldRows, creativeQaHeldRows, requestRows, ideaRows, profileRows] = await Promise.all([
+  const [outputRows, reviewReadyRows, originalHeldReworkRows, newHeldReworkRows, metaHeldRows, creativeQaHeldRows, correctiveInspectionRows, requestRows, ideaRows, profileRows] = await Promise.all([
     supabaseRest(
       env,
       `platform_outputs?do_not_publish=eq.false&output_status=neq.Published&output_status=neq.Cancelled`
@@ -5305,6 +5306,20 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
       const warning = "Creative QA hold inventory unavailable; held repairs are not cleared";
       mediaReworkScanWarning = mediaReworkScanWarning ? mediaReworkScanWarning + " · " + warning : warning;
       console.warn("Supabase Factory #2618 creative QA scan failed", String(error?.message || error));
+      return [];
+    }),
+    // Exact incident discovery must not depend on the capped newest-output
+    // sample or exclude an existing approved output solely because it is held.
+    supabaseRest(env,
+      "platform_outputs?airtable_record_id=in.("+FACTORY_2593_IDS.join(",")+")"
+      +"&select="+OUTPUT_SELECT+",publish_hold_source&limit=4"
+    ).then(rows=>{
+      if(!Array.isArray(rows)||rows.length>3||new Set(rows.map(r=>r.airtable_record_id)).size!==rows.length)
+        throw Error("Exact corrective inspection inventory unavailable");
+      return rows.filter(factory2593InspectionSourceRow);
+    }).catch(error=>{
+      const warning="Corrective media inspection inventory unavailable; held repairs are not cleared";
+      mediaReworkScanWarning=mediaReworkScanWarning?mediaReworkScanWarning+" · "+warning:warning;
       return [];
     }),
     supabaseRest(
@@ -5396,15 +5411,17 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
       && !row?.published_at && !row?.platform_post_url);
   // Only canonical, still-held, unpublished records with an explicit exact
   // source marker qualify. Never show test, scheduled or published candidates.
-  for (const row of [...(outputRows || []), ...(reviewReadyRows || []), ...protectedReworkRows, ...metaRecoveredRows, ...creativeQaRows]) {
+  for (const row of [...(outputRows || []), ...(reviewReadyRows || []), ...correctiveInspectionRows, ...protectedReworkRows, ...metaRecoveredRows, ...creativeQaRows]) {
     if (row?.airtable_record_id) outputById.set(row.airtable_record_id, row);
   }
+  const correctiveInspectionIds=new Set(correctiveInspectionRows.map(row=>row.airtable_record_id));
   const nativeInventory = await readFactoryNativeSlideInventory(env, [...outputById.values()]);
   const rawShapedOutputs = [...outputById.values()]
     .map(flattenOutputRow)
     .filter((row) => !String(row.test_run_id || "").trim())
     .map((row) => {
       const shaped = airtableShapedOutputFromSupabase(row);
+      if(correctiveInspectionIds.has(row.airtable_record_id))shaped.fields.SM_2593_Factory_Inspection=true;
       const inventory = nativeInventory.get(row.airtable_record_id);
       if (inventory) shaped.fields.SM_Factory_Native_Gallery_Inventory_2890 = inventory;
       const slideIds = candidateGalleryByOutputId.get(row.airtable_record_id);
@@ -5433,6 +5450,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
   const reviewOutputs = shapedOutputs.filter((row) =>
     matchesOpsQueueReviewFormula(row.fields) || protectedMediaReworkShapedRecord(row)
     || metaReviewRecoveryShapedRecord(row)
+    || row.fields?.SM_2593_Factory_Inspection===true
     || (row.fields?.Do_Not_Publish === true
       && row.fields?.SM_2618_Creative_QA_Hold?.publishing_permitted === false));
   const activeHolds = await listSupabaseDeskHealOutputs(env, { kind: "render_active", limit: 16 }).catch(() => []);
@@ -5441,7 +5459,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
   // their parent from Supabase by the durable promoted-content key; do not
   // require the parent to remain an active request/production job.
   // These parents enrich review cards only, not the active production lane.
-  const reviewContentIds = [...new Set([...(reviewReadyRows || []), ...metaRecoveredRows, ...creativeQaRows]
+  const reviewContentIds = [...new Set([...correctiveInspectionRows, ...(reviewReadyRows || []), ...metaRecoveredRows, ...creativeQaRows]
     .map((row) => String(
       row?.content_items?.airtable_record_id
       || row?.error_messages?.Content_Item?.[0]

@@ -197,6 +197,12 @@ function isManualLane(row) {
   // Their original scheduling history is not permission to publish.
   if (row?.kind === "output" && row?.creative_qa_hold === true
     && row?.do_not_publish === true) return true;
+  // #2593: rejected but unarmed original output is inspection-only too.
+  if(row?.kind==="output"&&row?.creative_qa_hold===true&&
+     row.review_package_reason==="creative_qa_hold_2593"&&
+     row.output_status==="Changes Requested"&&row.review_status==="Changes Requested"&&
+     row.publish_status==="Not Ready"&&row.auto_publish_enabled!==true&&
+     !row.published_at&&!row.platform_post_url)return true;
   // A Do_Not_Publish output cannot enter the autonomous render or publication
   // lane. Keep it visible as a Studio-owned safety exception, not as a task
   // requiring an operator to click through hundreds of In Production rows.
