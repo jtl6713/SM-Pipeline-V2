@@ -27,7 +27,7 @@ import { NYC_20261121_EXACT_HANDOFF, selectExactNycHandoffSlot, exactNycHandoffP
 import { vibeAutoReviewVerifiedSource } from "./vibe-auto-review.mjs";
 import { parseStoryFirstNotes, storyFirstReadiness, validateStoryFirstSelectedMedia } from "./idea-first-storyboard.mjs";
 import { reconcileApprovedStoryFirstSourcePlan } from "./story-first-production-plan-integrity.mjs";
-import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder, r4DeferredClaimCursorAllowed } from "./r4-queue-admission.mjs";
+import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder, r4DeferredClaimCursorAllowed, r4QueueAdmissionHoldEligible, r4StoryPreparationSkipped } from "./r4-queue-admission.mjs";
 import { storySeedRenderStatus } from "./story-render-admission.mjs";
 import { ideaProducerDirection, mergeIdeaProducerDirection } from "./idea-producer-direction.mjs";
 import { scriptedShortPublishableTitle, scriptedShortExplicitTitle } from "./scripted-short-title.mjs";
@@ -1340,10 +1340,10 @@ export async function writeOpsQueueControls(env, controls, actor = null) {
 }
 /*__STUDIO_WORKER_END:writeOpsQueueControls__*/
 
-export async function studioLoadRenderQueueCandidates(env, { limit = 80, fields = null, controls = null } = {}) {
+export async function studioLoadRenderQueueCandidates(env, { limit = 80, fields = null, controls = null, admissionOnly = false } = {}) {
   const fieldList = Array.isArray(fields) ? fields.filter(Boolean) : [];
   const rows = (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env))
-    ? await listSupabaseDeskHealOutputs(env, { kind: "render_queue", limit, sortDirection: "asc" }).catch(() => [])
+    ? await listSupabaseDeskHealOutputs(env, { kind: "render_queue", limit, sortDirection: "asc", admissionOnly }).catch(() => [])
     : await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
       limit,
       sortField: "Output_ID",
@@ -1402,6 +1402,7 @@ export async function studioAdmitRenderQueue(env, options = {}) {
   const candidates = await studioLoadRenderQueueCandidates(env, {
     limit: Number(options.limit || 80),
     controls,
+    admissionOnly: trial,
   });
   if (!candidates.length) {
     return { admitted: false, reason: "no_candidates", waiting: 0, started: null, controls };
@@ -1530,6 +1531,13 @@ export async function studioAdmitRenderQueue(env, options = {}) {
       await env.STUDIO_MEDIA.put(cursorKey, head.id).catch(() => null);
       continue;
     }
+    // Recheck the same canonical hold policy against the fresh record before
+    // any status stamp or R4 pulse; preserve the explicit publish-only recovery hold.
+    if (trial && !r4QueueAdmissionHoldEligible(latest, f)) {
+      skipped.push({ id: head.id, reason: "render_hold" });
+      await env.STUDIO_MEDIA.put(cursorKey, head.id).catch(() => null);
+      continue;
+    }
     const missingAudio = studioRenderAudioPreflight(latest);
     if (missingAudio) {
       skipped.push({ id: head.id, reason: missingAudio });
@@ -1584,7 +1592,8 @@ export async function studioAdmitRenderQueue(env, options = {}) {
     }
 
     const skipReason = String(started?.details?.run?.reason || started?.details?.reason || "").trim();
-    if (started?.status === "skipped" && safeSkippedReasons.has(skipReason)) {
+    if ((started?.status === "skipped" && safeSkippedReasons.has(skipReason)) ||
+        r4StoryPreparationSkipped(started, head.id)) {
       skipped.push({ id: head.id, reason: skipReason });
       await env.STUDIO_MEDIA.put(cursorKey, head.id).catch(() => null);
       continue;
