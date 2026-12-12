@@ -304,6 +304,8 @@ BEGIN
  THEN RAISE EXCEPTION 'duration retry readback failed'; END IF;
  RETURN jsonb_build_object('accepted',true,'revision_id',p_retry,'state','accepted','output_record_id',o.airtable_record_id);
 END $retry$;
+REVOKE ALL ON FUNCTION public.studio_2593_accept_corrective_remix(jsonb,uuid,text,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_2593_accept_corrective_remix(jsonb,uuid,text,jsonb) TO service_role;
 REVOKE ALL ON FUNCTION public.studio_2593_retry_corrective_duration(jsonb,uuid,uuid) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.studio_2593_retry_corrective_duration(jsonb,uuid,uuid) TO service_role;
 COMMIT;
