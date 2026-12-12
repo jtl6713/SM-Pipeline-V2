@@ -1,3 +1,4 @@
+import {correctiveRemixOptions,prepareCorrectiveRemix,acceptCorrectiveRemix,CORRECTIVE_REMIX_RELEASE_ENABLED} from "./factory-corrective-remix-2593.mjs";
 import {loadScopedMixOutput,scopedMixInput,acceptScopedMix,scopedMixReceipt,reconcileScopedMixes,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
 import {phase6AudioMixFieldsFromPayload as scopedAudioFields,mapPhase6CreativeOutput as scopedMapOutput} from "./worker-functions-03.mjs";
 import {resolveWorkingContentProfile as scopedAuthorizeProfile} from "./worker-functions-01.mjs";
@@ -5,7 +6,7 @@ import {airtableShapedOutputFromSupabase as scopedShape} from "./supabase-pipeli
 import { runPublishedReservationRecovery } from "./published-reservation-recovery.mjs";
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { concurrentRenderReleaseEnv, concurrentRenderTrial, CONCURRENT_RENDER_MAX } from "./render-refill.mjs";
-import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron } from "./idea-candidate-media.mjs";
+import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron, CANDIDATE_WATCH_MINUTE_RANK_LIMIT } from "./idea-candidate-media.mjs";
 import { runSelectedVoPending } from "./selected-voiceover-pending.mjs";
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
@@ -1525,7 +1526,8 @@ export default {
           // Previous release: 0.10.1226-concurrent-dispatch-4403
           // Previous release: 0.10.1229-story-remix-4324
           // Previous release: 0.10.1230-pastdue-proactive-starve-975a
-          version: "0.10.1232-pastdue-tt-drive-waiting-975a",
+          // Previous release: 0.10.1232-pastdue-tt-drive-waiting-975a
+          version: "0.10.1233-candidate-watch-volume",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -4764,6 +4766,24 @@ export default {
         assertWriteRequest(request, env);
         requirePermission(authorization, "outputs_review");
         const input=await request.clone().json().catch(()=>null);
+        if(input?.action==="corrective_remix_options"||input?.action==="plan_corrective_remix_single"||input?.action==="apply_corrective_remix_single"){
+          try {
+            const id=url.pathname.split("/")[3], actor=authorization?.user?.email||authorization?.email;
+            let profile;
+            const authorize=async p=>{await scopedAuthorizeProfile(env,authorization,p);profile=p;};
+            const row=await loadScopedMixOutput(env,id,authorize);
+            if(input.action==="corrective_remix_options")return respond(request,env,{ok:true,...await correctiveRemixOptions(env,{row,profile})});
+            const plan=await prepareCorrectiveRemix(env,{row,profile,revisionId:input.revision_id,actor,input});
+            if(input.action==="plan_corrective_remix_single"){
+              // Preview only; never return private source URLs or a reusable write payload.
+              return respond(request,env,{ok:true,revision_id:plan.revision_id,output_record_id:id,expected_job_id:plan.expected_job_id,
+                required_audio:plan.required_audio,source_corrections:plan.evidence.sources.map(s=>s.clip_id),
+                fresh_human_review_required:true,publication_authorized:false,release_enabled:CORRECTIVE_REMIX_RELEASE_ENABLED});
+            }
+            const result=await acceptCorrectiveRemix(env,{row,plan});
+            return respond(request,env,{ok:true,...result,message:"Corrective revision accepted; only this output will render, and publication remains held."});
+          }catch(error){throw new HttpError(error?.status||503,String(error?.message||error));}
+        }
         if(input?.action==="apply_audio_mix_single"||input?.action==="check_audio_mix_single"){
           try {
             const id=url.pathname.split("/")[3], actor=authorization?.user?.email||authorization?.email;
@@ -4936,7 +4956,7 @@ export default {
       if (env.STUDIO_MEDIA && candidateWatchHealthy()) ctx.waitUntil(
         runNormalCapacityMaintenance(env.STUDIO_MEDIA,"candidate-media-watch",()=>scanCandidateMediaWatches(env,{
           rank:idea=>rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true}),
-          limit:collectorCron==="* * * * *"?2:1,minuteCadence:collectorCron==="* * * * *",healthy:candidateWatchHealthy,
+          limit:collectorCron==="* * * * *"?CANDIDATE_WATCH_MINUTE_RANK_LIMIT:1,minuteCadence:collectorCron==="* * * * *",healthy:candidateWatchHealthy,
         }),{healthy:candidateWatchHealthy})
         .then(result=>console.info("CANDIDATE_MEDIA_WATCH_3334",JSON.stringify(result)))
         .catch(()=>console.warn("CANDIDATE_MEDIA_WATCH_3334 unavailable")));

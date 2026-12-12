@@ -268,6 +268,10 @@ def process_one(
     # A verified selected-photo Story remix uses the accepted immutable
     # source snapshot, never the parent's selected-photo launch/recovery lane.
     scoped = scoped_mix_marker(output)
+    if scoped and scoped.get("corrective") is True:
+        if selected_identity is not None or scoped.get("state") not in ("accepted", "claimed") or dry_run:
+            return {"processed": False, "reason": "corrective_remix_source_fenced", "output_record_id": output["id"]}
+        return launch_scoped_mix(client, RemotionClient(get_render_server_url(client)), output)
     if scoped and scoped.get("source_identity") is not None and scoped.get("state") != "completed":
         from studio_produce.selected_photo_r4_launch import launch_claim
         if (selected_identity != scoped["source_identity"] or launch_claim(output) is not None

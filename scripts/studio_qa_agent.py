@@ -15,6 +15,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+try:
+    from .studio_corrective_qa import validate_media_manifest, run_media_manifest
+except ImportError:
+    from studio_corrective_qa import validate_media_manifest, run_media_manifest
+
 ROOT = pathlib.Path("docs/qa-test-center/agent-requests")
 SAFE = {"QA-DIAG-001", "QA-CAT-001", "QA-AT-001"}
 
@@ -28,7 +33,13 @@ def load_manifest(path):
     if p.stat().st_size > 48000:
         raise ValueError("QA request exceeds budget")
     data = json.loads(p.read_text())
-    if not isinstance(data, dict) or set(data) - {"request_id", "run_id", "results", "execute"}:
+    if not isinstance(data, dict):
+        raise ValueError("Invalid QA request fields")
+    if "media" in data or "creative_reviews" in data:
+        if data.get("request_id") != p.stem:
+            raise ValueError("Request ID must match filename")
+        return validate_media_manifest(data)
+    if set(data) - {"request_id", "run_id", "results", "execute"}:
         raise ValueError("Invalid QA request fields")
     rid = data.get("request_id")
     if not isinstance(rid, str) or rid != p.stem:
@@ -86,6 +97,9 @@ class CurlOpener:
     Credentials and nonce travel via stdin, never command arguments or logs.
     Do not follow redirects or relax TLS, origin or application authorization.
     """
+    def __init__(self, max_bytes=8388608):
+        self.max_bytes = max_bytes
+
     def open(self, request, timeout):
         req = urllib.request.Request(request) if isinstance(request, str) else request
         if urllib.parse.urlsplit(req.full_url).scheme != "https":
@@ -107,7 +121,7 @@ class CurlOpener:
                 result = subprocess.run(
                     ["curl", "-q", "--config", "-", "--silent", "--proto", "=https",
                      "--max-redirs", "0", "--max-time", str(timeout),
-                     "--max-filesize", "8388608", "--output", str(body_path),
+                     "--max-filesize", str(self.max_bytes), "--output", str(body_path),
                      "--dump-header", str(headers_path), "--write-out", "%{http_code}"],
                     input=("\n".join(config)+"\n").encode(), capture_output=True,
                     timeout=timeout+5, check=False)
@@ -199,6 +213,24 @@ def main():
                     raise RuntimeError("QA endpoint rejected request: HTTP "+str(e.code)+reason) from None
                 if attempt==2: raise RuntimeError("QA endpoint unavailable after bounded retry") from None
                 time.sleep(3*(attempt+1))
+    if "media" in data or "creative_reviews" in data:
+        media_opener = CurlOpener(max_bytes=32*1024*1024)
+        def download(path):
+            req=urllib.request.Request(endpoint+"/api/internal/qa-agent/"+path,
+                headers={"X-Studio-QA-OIDC":token(),"Accept":"video/mp4"})
+            try:
+                with media_opener.open(req,timeout=90) as response:
+                    if response.headers.get("X-Studio-QA-Transport")!="v2" or response.headers.get("Content-Type")!="video/mp4":
+                        raise RuntimeError("Independent media transport unverified")
+                    digest=response.headers.get("X-Studio-QA-SHA256","")
+                    content=response.read(32*1024*1024+1)
+                    if response.headers.get("Content-Length")!=str(len(content)):
+                        raise RuntimeError("Independent media length conflict")
+                    return content,digest
+            except (urllib.error.HTTPError,urllib.error.URLError,TimeoutError):
+                raise RuntimeError("Independent media transport unavailable") from None
+        run_media_manifest(data,call,download)
+        return
     catalog=call("catalog")
     if not isinstance(catalog.get("tests"),list) or not catalog["tests"]: raise RuntimeError("Authenticated catalog unavailable")
     print("Authenticated QA catalog verified",flush=True)

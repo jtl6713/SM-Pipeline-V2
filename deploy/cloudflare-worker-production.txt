@@ -2286,3 +2286,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-11 CT — Redeploy Worker 0.10.1232-pastdue-tt-drive-waiting-975a after verify-bridge idea_mode_capability 500 flake/rollback on run 48829990569.
 
 2026-12-11 CT — #2593 deploy merged #4455 creative QA publication safeguards (eb67a04517f8b1d6dc6d556ae519232f2d9c9c15, 11/11 pre-merge CI success). Existing protected Worker release and rollback; no Runner restart, no new media jobs, no release of QA holds, no publication or scheduling changes. Verify active Worker source and Supabase authority; exact media and authenticated UI acceptance remain separate.
+
+2026-12-11 CT — Worker 0.10.1233-candidate-watch-volume: photo listener ranks 12 ideas per minute instead of 2. Oldest scan first. Production-request rows still do not consume a rank slot. No publish, approve, or schedule changes.

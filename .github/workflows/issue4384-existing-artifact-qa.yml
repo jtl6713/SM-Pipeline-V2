@@ -1,0 +1,46 @@
+name: Issue 4384 independent existing artifact QA
+on:
+  pull_request:
+    branches: [main]
+    paths: ['repair/scripts/issue4384-existing-artifact-qa.py', 'repair/scripts/issue4384_protected_manifest.py', '.github/workflows/issue4384-existing-artifact-qa.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/issue4384-existing-artifact-qa.py', 'repair/scripts/issue4384_protected_manifest.py', '.github/workflows/issue4384-existing-artifact-qa.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue4384-existing-artifact-qa
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+          python -m py_compile repair/scripts/issue4384-existing-artifact-qa.py repair/scripts/issue4384_protected_manifest.py
+          python repair/scripts/issue4384-existing-artifact-qa.py --self-test
+  audit:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SUPABASE_URL: ${{ vars.SUPABASE_URL || secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+      - name: Sequential existing preview verification; no production host or writes
+        run: python -u repair/scripts/issue4384-existing-artifact-qa.py

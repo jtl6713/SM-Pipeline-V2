@@ -652,6 +652,11 @@ def _process_one_output(
             },
         )
 
+    # Ordinary legacy R5 (including older scoped mixes without their own
+    # reservation) uses one durable Drive identity. Canonically keyed R5,
+    # selected-photo R5 and newer scoped/corrective reservations stay separate.
+    ordinary_reservation = None
+    ordinary_attempt = False
     try:
         if keyed_binding is not None:
             try:
@@ -747,7 +752,7 @@ def _process_one_output(
                                                      reserved_id=reservation["drive_id"])
             if drive_file.get("id") != reservation["drive_id"]:
                 return {"processed": False, "reason": "selected_photo_drive_receipt_unverified", **preview}
-        elif scoped and scoped_marker.get("source_identity") is not None:
+        elif scoped and (scoped_marker.get("source_identity") is not None or scoped_marker.get("corrective") is True):
             from render.scoped_mix_4324 import reserve_story_artifact
             try:
                 reservation = reserve_story_artifact(
@@ -761,7 +766,41 @@ def _process_one_output(
             except Exception:
                 return {"processed": False, "reason": "scoped_story_artifact_unverified", **preview}
         else:
-            drive_file = drive.upload_file(folder_id, filename, mp4_bytes, "video/mp4")
+            ordinary_attempt = True
+            from r5.final_artifact_reservation import reserve_artifact, verify_reservation
+            ordinary_args = dict(output_record_id=output["id"], job_id=job_id,
+                                 status_url=expected_status_url, folder_id=folder_id,
+                                 filename=filename, content=mp4_bytes)
+            try:
+                current, stale_error = _current_or_stale(
+                    client, output["id"], expected_job_id=expected_job_id,
+                    expected_status_url=expected_status_url, expected_selected_identity=None)
+                if stale_error:
+                    return {"processed": False, "reason": "stale_render_completion",
+                            "error": stale_error, **preview}
+                # A pre-existing unbound artifact is ambiguous, not permission
+                # to create a second file. Leave it for exact reconciliation.
+                if any(field_str(current, k) for k in (
+                        "Final_File_ID", "Final_File_URL", "Studio_Preview_URL")):
+                    return {"processed": False, "reason": "r5_existing_artifact_requires_reconciliation", **preview}
+                ordinary_reservation = reserve_artifact(
+                    client, allocate_id=drive.generate_file_id, **ordinary_args)
+                current, stale_error = _current_or_stale(
+                    client, output["id"], expected_job_id=expected_job_id,
+                    expected_status_url=expected_status_url, expected_selected_identity=None)
+                if stale_error:
+                    return {"processed": False, "reason": "stale_render_completion",
+                            "error": stale_error, **preview}
+                verify_reservation(client, ordinary_reservation, **ordinary_args)
+                drive_file = drive.ensure_reserved_video(
+                    folder_id, filename, mp4_bytes, reserved_id=ordinary_reservation["drive_id"])
+                if drive_file.get("id") != ordinary_reservation["drive_id"]:
+                    return {"processed": False, "reason": "r5_drive_receipt_unverified", **preview}
+            except Exception as exc:
+                # Lost reservation/provider acknowledgments must not demote or
+                # clear the saved job. A later exact poll reuses the same ID.
+                return {"processed": False, "reason": "r5_artifact_reservation_unverified",
+                        "error": str(exc), **preview}
         file_id = str(drive_file.get("id") or "")
         drive_link = f"https://drive.google.com/file/d/{file_id}/view" if file_id else ""
 
@@ -863,6 +902,20 @@ def _process_one_output(
                         "error": str(exc), "drive_file_id": file_id,
                         "orphan_preview_key": preview_key, **preview}
         else:
+            if ordinary_reservation is not None:
+                try:
+                    verify_reservation(client, ordinary_reservation, **ordinary_args)
+                    if file_id != ordinary_reservation["drive_id"]:
+                        raise RuntimeError("ordinary R5 reserved Drive identity changed")
+                    if preview_proof is not None and (
+                            preview_proof.get("sha256") != ordinary_reservation["sha256"]
+                            or preview_proof.get("size_bytes") != ordinary_reservation["size_bytes"]
+                            or preview_proof.get("key") != preview_key):
+                        raise RuntimeError("ordinary R5 preview identity changed")
+                except Exception as exc:
+                    return {"processed": False, "reason": "r5_finalization_reservation_unverified",
+                            "error": str(exc), "drive_file_id": file_id,
+                            "orphan_preview_key": preview_key, **preview}
             if expected_existing_job_id is not None and not _exact_existing_completion_allowed(current, expected_existing_job_id):
                 return {"processed":False,"reason":"r5_exact_completion_precondition_changed",
                         "drive_file_id":file_id,"orphan_preview_key":preview_key,**preview}
@@ -919,10 +972,13 @@ def _process_one_output(
                     cleanup,
                     typecast=True,
                 )
-            try:
-                remotion.cleanup_job(job_id, filename=field_str(current, "Output_Filename") or None)
-            except Exception:
-                pass
+            # Retain exact reserved media for reconciliation. Existing
+            # selective stale-pointer compensation remains in force.
+            if ordinary_reservation is None:
+                try:
+                    remotion.cleanup_job(job_id, filename=field_str(current, "Output_Filename") or None)
+                except Exception:
+                    pass
             return {
                 "processed": False,
                 "reason": "stale_render_completion_post_write",
@@ -932,6 +988,18 @@ def _process_one_output(
                 "stale_artifacts_compensated": bool(cleanup),
                 **preview,
             }
+
+        if ordinary_reservation is not None:
+            from render.media_quality import committed_render_receipt_matches
+            if (field_str(committed, "Final_File_ID") != file_id
+                    or field_str(committed, "Final_File_URL") != drive_link
+                    or field_str(committed, "Studio_Preview_URL") != preview_url
+                    or field_str(committed, "Studio_Preview_R2_Key") != preview_key
+                    or field_str(committed, "Final_File_Storage_Status") != "Uploaded"
+                    or field_str(committed, "Render_Status") != "Rendered"
+                    or not committed_render_receipt_matches(committed, job_id=job_id)):
+                return {"processed": False, "reason": "r5_finalization_readback_unverified",
+                        "drive_file_id": file_id, **preview}
 
         # A release is optional housekeeping and must never reverse a durable
         # finalization. Exact canonical and provider readback is required.
@@ -960,6 +1028,11 @@ def _process_one_output(
         except Exception:
             __import__("logging").getLogger("pipeline-runner.quality-artifact-release").warning("QA_ARTIFACT_RELEASE_3498 state=enqueue_or_readback_unverified deletion_authority=false")
     except Exception as exc:
+        if ordinary_attempt:
+            # The provider or canonical write may have succeeded despite a lost
+            # acknowledgement. Do not fall through to legacy Failed/cleanup.
+            return {"processed": False, "reason": "r5_reserved_artifact_reconciliation_required",
+                    "error": str(exc), **preview}
         message = str(exc) or "Render completed, but final Google Drive upload did not complete."
         current, stale_error = _current_or_stale(
             client,

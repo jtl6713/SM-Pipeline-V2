@@ -1,3 +1,4 @@
+import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
 import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl, preparedLibraryDraftPriority } from "./ready-production-delivery.mjs";
 import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
@@ -12213,12 +12214,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
     // #2618: creative correctness is independent of technical CDN readiness.
     // A held wrong-location/wrong-season image must be visibly repairable in
     // Factory, never offered as a ready-to-approve or scheduled item.
-    const creativeQaMarker = f(record, "SM_2618_Creative_QA_Hold");
-    const creativeQa = f(record, "Do_Not_Publish") === true
-      && creativeQaMarker?.publishing_permitted === false;
-    const creativeQaReason = creativeQa
-      ? String(creativeQaMarker.evidence || "Media or location correction pending").slice(0, 450)
-      : null;
+    const {creativeQa,creativeQaReason,correctiveQa}=factoryCreativeQaState(record,f);
     // #2294: an exact pending draft-slide inventory can be offered for
     // inspection while its formal media/package review remains incomplete.
     // Never convert this inspection-only marker into approval readiness.
@@ -12391,7 +12387,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
         ? [resolveCandidate ? "Human review required — use Review & Resolve" : "Studio must verify source artwork, branding and rights before final review"]
         : readiness.missing_requirements,
       review_package_reason: creativeQa
-        ? "creative_qa_hold_2618"
+        ? (correctiveQa ? "creative_qa_hold_2593" : "creative_qa_hold_2618")
         : candidateGalleryReview
         ? "unverified_native_candidate_visual_review_only" : readiness.reason,
       updated_at: outputUpdatedAt,

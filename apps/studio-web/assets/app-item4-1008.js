@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1185-ideas-live-counts";
+  const BUILD_ID = "item4-0.6.1186-ideas-live-counts";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -22553,6 +22553,7 @@ function timedScriptAssetLabel(asset, index) {
     }
     creativeTitleLock = data.title_lock || data.output?.creative_settings?.title_lock || null;
     const output = activeCreativeOutput || {};
+    window.StudioCorrectiveRemix?.mount({output,outputId:activeCreativeOutputId,api,current:()=>activeCreativeOutputId,refresh:()=>openCreativeEditor(activeCreativeOutputId)});
     const titleLocked = Boolean(creativeTitleLock?.locked);
     $("creativeEditorTitle").textContent = creativeEditorOutputHeading(output);
     $("creativeEditorSubtitle").textContent = `${creativeIsFinishedVideo(output) ? "Uploaded video" : (output.platform_output_type || output.format || "Photo sequence")}${output.aspect_ratio ? ` · ${output.aspect_ratio}` : ""} · creative review`;
@@ -22694,6 +22695,7 @@ function timedScriptAssetLabel(asset, index) {
       creativeSlideCollapsed.clear();
       creativeVisualScript = null;
     }
+    window.StudioCorrectiveRemix?.reset();
     activeCreativeOutputId = recordId;
     $("creativeEditorPanel").hidden = false;
     window.scrollTo(0, 0);
@@ -31458,6 +31460,7 @@ function timedScriptAssetLabel(asset, index) {
   $("closeCreativeEditor")?.addEventListener("click", () => {
     if (!phase6ConfirmDiscardUnsaved("close the editor")) return;
     creativeHandoffPollToken += 1;
+    window.StudioCorrectiveRemix?.reset();
     $("creativeEditorPanel").hidden = true;
     $("creativeEditorPanel").classList.remove("story-teaser-mode", "simple-video-review", "no-voiceover-review", "native-still-review");
     activeCreativeOutputId = null;

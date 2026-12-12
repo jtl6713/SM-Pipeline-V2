@@ -4,6 +4,8 @@ on:
     paths:
       - 'apps/studio-api/factory-revision-*'
       - 'apps/studio-api/factory-scoped-mix-*'
+      - 'apps/studio-api/factory-corrective-remix-2593*'
+      - 'apps/studio-api/tests/factory-corrective-remix-2593.sql'
       - 'apps/studio-api/migrations/20261207_factory_scoped_mix_4324.sql'
       - 'apps/studio-api/migrations/20261210_factory_scoped_story_mix_4324.sql'
       - 'services/pipeline-runner/r5/processor.py'
@@ -20,6 +22,7 @@ on:
       - 'apps/studio-api/supabase-pipeline-reads.mjs'
       - 'apps/studio-web/assets/factory-*.js'
       - 'apps/studio-web/factory-revision-4324.test.mjs'
+      - 'apps/studio-web/factory-corrective-remix-2593.test.mjs'
       - '.github/workflows/factory-revision-atomic-ci.yml'
 permissions:
   contents: read
@@ -48,12 +51,12 @@ jobs:
           node-version: '22'
       - name: Hermetic Worker and browser contract
         run: |
-          node --test apps/studio-api/factory-scoped-mix-4324.test.mjs apps/studio-api/factory-revision-atomic.test.mjs apps/studio-api/factory-producer-workflow.test.mjs apps/studio-web/factory-revision-4324.test.mjs
+          node --test apps/studio-api/factory-corrective-remix-2593.test.mjs apps/studio-api/factory-scoped-mix-4324.test.mjs apps/studio-api/factory-revision-atomic.test.mjs apps/studio-api/factory-producer-workflow.test.mjs apps/studio-web/factory-revision-4324.test.mjs apps/studio-web/factory-corrective-remix-2593.test.mjs
       - name: Isolated PostgreSQL rollback and authorization test
         env:
           PGPASSWORD: synthetic-ci-only
         run: |
-          psql -h 127.0.0.1 -U postgres -d revision_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/factory-revision-atomic-4324.sql -f apps/studio-api/tests/factory-scoped-mix-4324.sql
+          psql -h 127.0.0.1 -U postgres -d revision_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/factory-revision-atomic-4324.sql -f apps/studio-api/tests/factory-scoped-mix-4324.sql -f apps/studio-api/tests/factory-corrective-remix-2593.sql
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

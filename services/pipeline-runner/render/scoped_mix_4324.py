@@ -78,8 +78,43 @@ def _mix_payload(payload, receipt):
     return payload
 
 
+def corrective_payload(row, receipt):
+    """Historical video correction: exact immutable plan, not parent rebuild."""
+    correction = (receipt.get("mix") or {}).get("corrective")
+    if not isinstance(correction, dict):
+        return None
+    plan = correction.get("plan") or {}
+    body = plan.get("payload")
+    live = (row.get("error_messages") or {}).get(KEY) or {}
+    required = plan.get("required_audio") or {}
+    if (live.get("corrective") is not True
+            or live.get("revision_id") != receipt.get("revision_id")
+            or plan.get("revision_id") != receipt.get("revision_id")
+            or plan.get("output_record_id") != receipt.get("output_record_id")
+            or plan.get("expected_job_id") != receipt.get("previous_job")
+            or plan.get("actor") != receipt.get("actor")
+            or row.get("selected_assets") != correction.get("selected_assets")
+            or row.get("studio_effective_voiceover_mode") != ("Yes" if required.get("voiceover") is True else "No")
+            or row.get("studio_effective_background_music_mode") != ("Yes" if required.get("music") is True else "No")
+            or not isinstance(body, dict) or body.get("filename") != row.get("output_filename")
+            or body.get("clips") != row.get("render_clip_list")
+            or body.get("durationInFrames") != row.get("render_total_frames")
+            or body.get("studio_selected_photo_admission_v1")
+            or live.get("source_identity")
+            or receipt.get("source_snapshot") is not None):
+        raise RuntimeError("Corrective Remix frozen source or plan changed")
+    return body
+
+
 def selected_story_source_matches(row, receipt):
     """Canonical source snapshot is produced only by the atomic acceptance RPC."""
+    if (receipt.get("mix") or {}).get("corrective") is not None:
+        try:
+            return corrective_payload(row, receipt) is not None
+        except RuntimeError:
+            return False
+    if ((row.get("error_messages") or {}).get(KEY) or {}).get("corrective"):
+        return False
     snapshot = receipt.get("source_snapshot")
     if snapshot is None:
         return not (row.get("error_messages") or {}).get(KEY, {}).get("source_identity")
@@ -127,7 +162,9 @@ def launch_scoped_mix(client, remotion, output, payload=None, *, rest_output=_ou
         if not remotion.selected_photo_admission_ready():
             return {**result, "reason": "scoped_mix_keyed_renderer_unavailable"}
         if receipt["state"] == "accepted":
-            if receipt.get("source_snapshot") is not None:
+            if (receipt.get("mix") or {}).get("corrective") is not None:
+                body = corrective_payload(row, receipt)
+            elif receipt.get("source_snapshot") is not None:
                 body = _selected_story_payload(row, receipt)
             else:
                 if not isinstance(payload, dict) or payload.get("filename") != row.get("output_filename"):
@@ -143,6 +180,8 @@ def launch_scoped_mix(client, remotion, output, payload=None, *, rest_output=_ou
         if not isinstance(body, dict) or body.get("filename") != row.get("output_filename"):
             return result
         if receipt.get("source_snapshot") is not None and body != _selected_story_payload(row, receipt):
+            return result
+        if (receipt.get("mix") or {}).get("corrective") is not None and body != corrective_payload(row, receipt):
             return result
         # The local renderer verifies claim+canonical payload, including across
         # process restart. No newly allocated claim on transport failure.
@@ -175,6 +214,8 @@ def attached_binding(client, output, job_id, status_url, *, rest_output=_output,
             or not selected_story_source_matches(row, receipt)
             or (receipt.get("source_snapshot") is not None
                 and receipt.get("payload") != _selected_story_payload(row, receipt))
+            or ((receipt.get("mix") or {}).get("corrective") is not None
+                and receipt.get("payload") != corrective_payload(row, receipt))
             or row.get("do_not_publish") is not True
             or row.get("publish_hold_source") != "factory-scoped-mix-4324"
             or row.get("publish_status") != "Not Ready" or row.get("auto_publish_enabled") is True):
@@ -192,7 +233,8 @@ def reserve_story_artifact(client, output, *, job_id, status_url, folder_id, fil
     binding = attached_binding(client, output, job_id, status_url)
     row = _output(client, output["id"])
     receipt = _receipt(client, binding["claim_id"])
-    if (receipt.get("source_snapshot") is None or not selected_story_source_matches(row, receipt)
+    corrective = (receipt.get("mix") or {}).get("corrective") is not None
+    if ((receipt.get("source_snapshot") is None and not corrective) or not selected_story_source_matches(row, receipt)
             or row.get("remotion_job_id") != job_id or receipt.get("job_id") != job_id
             or receipt.get("payload") != row.get("remotion_props")):
         raise RuntimeError("Scoped Story artifact authority changed")
@@ -200,7 +242,8 @@ def reserve_story_artifact(client, output, *, job_id, status_url, folder_id, fil
                 "sha256": hashlib.sha256(content).hexdigest(), "size_bytes": len(content)}
     prior = receipt.get("artifact_reservation")
     candidate = None if prior is not None else allocate_id()
-    saved = _rest(client, "rpc/studio_4324_reserve_story_mix_artifact", "POST", {
+    rpc = "rpc/studio_2593_reserve_corrective_artifact" if corrective else "rpc/studio_4324_reserve_story_mix_artifact"
+    saved = _rest(client, rpc, "POST", {
         "p_revision": binding["claim_id"], "p_expected": row,
         "p_candidate": candidate, "p_binding": expected,
     })

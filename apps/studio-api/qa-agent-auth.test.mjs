@@ -72,3 +72,14 @@ test("legacy Workers compatibility: no unsupported redirect error mode, no redir
  }}),e=>e.status===403&&e.message.endsWith("(key_service_http_302)"));
  assert.deepEqual(calls,["https://token.actions.githubusercontent.com/.well-known/jwks"]);
 });
+
+test("corrective media route only admits exact signed observation or read paths, never completion or approval",()=>{
+ const p="corrective-media/recXlCf1u9NOY5TRK/";
+ assert.equal(allowedAgentPath("GET",p+"identity"),true);
+ assert.equal(allowedAgentPath("GET",p+"preview"),true);
+ assert.equal(allowedAgentPath("POST",p+"observation"),true);
+ assert.equal(allowedAgentPath("POST",p+"creative-observation"),true);
+ for(const [m,s] of [["GET","observation"],["GET","creative-observation"],["POST","preview"],["POST","complete"],["POST","approve"],["POST","publish"],["DELETE","identity"]])
+   assert.equal(allowedAgentPath(m,p+s),false);
+ assert.equal(allowedAgentPath("GET","corrective-media/invalid/preview"),false);
+});

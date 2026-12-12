@@ -65,6 +65,14 @@ jobs:
       - name: Record and independently read back QA results
         shell: bash
         run: python scripts/studio_qa_agent.py "$QA_MANIFEST"
+      - name: Preserve exact corrective media evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-corrective-media-evidence
+          path: evidence-2593-agent/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Remove ephemeral transport
         if: always()
         shell: bash

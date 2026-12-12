@@ -131,6 +131,34 @@ class ScopedMixTests(unittest.TestCase):
         assert not self.launch()["processed"]
         assert not self.renderer.calls
 
+    def test_corrective_remix_frozen_body_and_lost_ack(self):
+        body = {**self.payload, "clips": [{"src": "canonical-master", "durationFrames": 900}], "durationInFrames": 900}
+        selection = {"selected_clips": [{"id": "same-source"}]}
+        self.row.update(selected_assets=selection, render_clip_list=body["clips"], render_total_frames=900,
+                        studio_effective_voiceover_mode="Yes", studio_effective_background_music_mode="Yes")
+        self.row["error_messages"][KEY]["corrective"] = True
+        self.receipt.update(actor="operator", previous_job="old-render")
+        self.receipt["mix"]["corrective"] = {"selected_assets": deepcopy(selection), "plan": {
+            "revision_id": REV, "output_record_id": ID, "expected_job_id": "old-render", "actor": "operator",
+            "required_audio": {"music": True, "voiceover": True}, "payload": deepcopy(body)}}
+        assert not self.launch({"filename": "tampered.mp4"})["processed"]
+        assert self.receipt["state"] == "claimed"
+        assert self.launch()["processed"]
+        assert self.renderer.calls == [(body, REV), (body, REV)]
+        assert isolated(self.output())
+
+    def test_corrective_remix_refuses_changed_source_or_audio(self):
+        body = {**self.payload, "clips": [{"src": "canonical-master"}], "durationInFrames": 900}
+        self.row.update(selected_assets={"selected_clips": []}, render_clip_list=body["clips"], render_total_frames=900,
+                        studio_effective_voiceover_mode="No", studio_effective_background_music_mode="Yes")
+        self.row["error_messages"][KEY]["corrective"] = True
+        self.receipt.update(actor="operator", previous_job="old-render")
+        self.receipt["mix"]["corrective"] = {"selected_assets": deepcopy(self.row["selected_assets"]), "plan": {
+            "revision_id": REV, "output_record_id": ID, "expected_job_id": "old-render", "actor": "operator",
+            "required_audio": {"music": True, "voiceover": True}, "payload": body}}
+        assert not self.launch()["processed"]
+        assert not self.renderer.calls
+
     def test_completed_revision_stays_isolated_from_old_shared_plans(self):
         from studio_produce.shared_render import is_shared_render_eligible, propagate_render_result
         output = {"id": ID, "fields": {"Aspect_Ratio": "9:16", "Studio_Output_Type": "Reel",
