@@ -98,11 +98,37 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $tokens=$null;$errors=$null
-          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Deploy-SMService.ps1'),[ref]$tokens,[ref]$errors)
-          if($errors.Count){throw 'Deployment parser error'}
-          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-RunnerDeploymentDrainCounts'},$true))
-          if($defs.Count -ne 1){throw 'Drain gate fixture definition ambiguous'}
-          . ([scriptblock]::Create($defs[0].Extent.Text))
+          # Exercise the actual recovery import, not ParseFile on the target.
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerSupervisorActivation.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Recovery parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','GitRead','BlobHash','Read-Approved','Convert-ApprovedScriptText','Get-ApprovedDrainGuard')},$true))
+          if($defs.Count -ne 6){throw 'Recovery source import definitions ambiguous'}
+          foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
+          $repo=(Resolve-Path '../../..').Path
+          $Commit=(& git.exe -C $repo rev-parse HEAD).Trim()
+          if($LASTEXITCODE -ne 0){throw 'Fixture checkout identity unavailable'}
+          [byte[]]$bytes=Read-Approved 'deploy/local-services/Deploy-SMService.ps1'
+          $utf=[Text.UTF8Encoding]::new($false,$true)
+          $legacy=$utf.GetString($bytes)
+          if($legacy[0] -ne [char]0xFEFF){throw 'Original incident BOM fixture missing'}
+          $tokens=$null;$errors=$null
+          $null=[System.Management.Automation.Language.Parser]::ParseInput($legacy,[ref]$tokens,[ref]$errors)
+          if($errors.Count -eq 0){throw 'Original owner parser failure not reproduced'}
+          Write-Host ('RUNNER3396_LEGACY_BOM_PARSE=REPRODUCED '+$errors[0].ErrorId)
+          $text=Convert-ApprovedScriptText $bytes
+          if($text[0] -eq [char]0xFEFF -or $text -cne $legacy.Substring(1)){throw 'BOM decoding modified source'}
+          $guard=Get-ApprovedDrainGuard $bytes
+          $without=Get-ApprovedDrainGuard ($utf.GetBytes($text))
+          if($guard.ToString() -cne $without.ToString()){throw 'BOM/non-BOM drain guards differ'}
+          foreach($bad in @('function Get-RunnerDeploymentDrainCounts {','function Other {}','function Get-RunnerDeploymentDrainCounts {} function Get-RunnerDeploymentDrainCounts {}')){
+            $refused=$false
+            try{Get-ApprovedDrainGuard ($utf.GetBytes($bad))|Out-Null}catch{$refused=$true}
+            if(-not $refused){throw 'Invalid or ambiguous drain guard accepted'}
+          }
+          $control=Convert-ApprovedScriptText (Read-Approved 'deploy/local-services/Runner-SupervisorControl.ps1')
+          $null=[scriptblock]::Create($control)
+          . $guard
+          Write-Host 'RUNNER3396_APPROVED_BYTE_IMPORT=PASS'
           $names=@('worker_heavy','smv1_drain','photo_group','transfer','ratio','supabase_read','supabase_write','library_image_upload','library_image_classify')
           $slots=[ordered]@{}
           foreach($name in $names){$slots[$name]=0}
