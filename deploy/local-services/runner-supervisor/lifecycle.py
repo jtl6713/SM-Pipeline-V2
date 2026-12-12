@@ -33,6 +33,9 @@ class Lifecycle:
         self.failures = 0
         self.retry_at = 0
         self.journal = journal
+        self._boot_pending = False
+        self._stage = "initialize"
+        self.last_failure = None
         if journal is not None:
             previous = journal.load()
             if previous["pending"] or self.state == "uncertain":
@@ -48,16 +51,79 @@ class Lifecycle:
         if self.journal is not None:
             self.journal.save(self.source, pending)
 
+    def record_failure(self, exc):
+        # Never report str(exc), paths, process output, raw HTTP or credentials.
+        self.last_failure = {"stage": self._stage, "exception": type(exc).__name__}
+        for key in ("winerror", "errno"):
+            value = getattr(exc, key, None)
+            if type(value) is int:
+                self.last_failure[key] = value
+        if self._stage == "verify-running":
+            health = getattr(self.adapter, "last_health", None)
+            if isinstance(health, dict):
+                self.last_failure["health"] = health
+
     def boot(self):
         """Restart only a previously verified source after a clean, empty-port boot."""
         with self.lock:
             if self.state != "stopped" or self.source is None or self.lease:
                 raise Refused("boot source or ownership uncertain")
-            self._persist(True)
-            self._start(self.source)
-            self._receipt()
-            self._persist(False)
+            try:
+                self._stage = "persist-boot-intent"
+                self._persist(True)
+                self._boot_pending = True
+                self._start(self.source)
+                self._stage = "verify-receipt"
+                self._receipt()
+                self._stage = "commit-boot-intent"
+                self._persist(False)
+            except Exception as exc:
+                self.state = "uncertain"
+                self.record_failure(exc)
+                raise
+            self._boot_pending = False
+            self.last_failure = None
             return self._status()
+
+    def _reconcile_startup(self):
+        """Confirm only this instance's interrupted boot with its retained job.
+
+        Never reconcile a fresh instance, an interrupted deployment, or a live
+        orphan. Do not acquire/release external maintenance or launch/stop.
+        """
+        if (self.state != "uncertain" or self.lease or not self._boot_pending
+                or self.journal is None or self.source is None):
+            raise Refused("same-instance pending startup required")
+        expected = {"schema": 1, "source": self.source, "pending": True}
+        try:
+            self._stage = "reconcile-journal"
+            if self.journal.load() != expected:
+                raise Refused("startup journal changed")
+            self._stage = "reconcile-retained-job"
+            if self.adapter.running_observation() is not True:
+                raise Refused("retained owned listener not proven")
+            self._stage = "verify-running"
+            if self.adapter.verify_running(self.source) is not True:
+                raise Refused("running identity or health unverified")
+            self._stage = "verify-receipt"
+            if self.adapter.verify_receipt(self.source) is not True:
+                raise Refused("deployment receipt unverified")
+            self._stage = "reconcile-retained-job"
+            evidence = self.adapter.evidence()
+            if (evidence.get("session") != 0
+                    or self.adapter.running_observation() is not True):
+                raise Refused("retained Session 0 listener not proven")
+            self._stage = "commit-boot-intent"
+            if self.journal.load() != expected:
+                raise Refused("startup journal changed")
+            self._persist(False)
+        except Exception as exc:
+            self.record_failure(exc)
+            raise
+        self.state = "running"
+        self._boot_pending = False
+        self.last_failure = None
+        return self._status()
 
     def _auth(self, supplied):
         if not isinstance(supplied, str) or not hmac.compare_digest(
@@ -78,6 +144,8 @@ class Lifecycle:
         result = {"state": state, "source": self.source,
                   "deployment_fenced": self.lease is not None,
                   "recovery_failures": self.failures}
+        if self.last_failure is not None:
+            result["last_failure"] = self.last_failure
         evidence = getattr(self.adapter, "evidence", None)
         if state == "running" and evidence is not None:
             result["owned_listener"] = evidence()
@@ -88,6 +156,8 @@ class Lifecycle:
         with self.lock:
             if operation == "status":
                 return self._status()
+            if operation == "reconcile-startup":
+                return self._reconcile_startup()
             if operation == "begin":
                 if self.lease or self.state not in ("running", "stopped"):
                     raise Refused("lifecycle busy or uncertain")
@@ -141,11 +211,14 @@ class Lifecycle:
             raise Refused("start requires proven empty port")
         if not isinstance(source, str) or len(source) != 40 or any(c not in "0123456789abcdef" for c in source):
             raise Refused("exact source commit required")
+        self._stage = "verify-source"
         if self.adapter.verify_source(source) is not True:
             raise Refused("source identity not verified")
         try:
+            self._stage = "start-owned"
             if self.adapter.start_owned(source) is not True:
                 raise Refused("owned launch unverified")
+            self._stage = "verify-running"
             if self.adapter.verify_running(source) is not True:
                 raise Refused("running identity or health unverified")
         except BaseException:
@@ -178,9 +251,13 @@ class Lifecycle:
             # than retrying a possibly live or partially initialized child.
             try:
                 self._start(self.source)
+                self._stage = "verify-receipt"
                 self._receipt()
+                self._stage = "commit-recovery-intent"
                 self._persist(False)
-            except Exception:
+            except Exception as exc:
                 self.state = "uncertain"
+                self.record_failure(exc)
                 return False
+            self.last_failure = None
             return True
