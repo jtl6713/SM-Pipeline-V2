@@ -131,6 +131,11 @@ export async function prepareCorrectiveRemix(env,{row,profile,revisionId,actor,i
     typeof input.voiceover!=="boolean"||typeof input.background_music!=="boolean"||(!input.voiceover&&!input.background_music))
    fail("explicit correction, fresh render identity and audio intent required");
  const original=row.remotion_props, payload=copy(original);
+ // Corrective edits retain the already-validated timeline, even when the
+ // replacement narration is much shorter. Renderer authoritative timing
+ // preserves the individual clip boundaries, not merely total duration.
+ payload.timingMode="authoritative";
+ payload.durationIsExplicit=true;
  const m=input.mix||{};
  if(![m.music,m.ducked,m.voice,m.fade].every(Number.isFinite)||m.music<0||m.music>1||m.ducked<0||m.ducked>m.music||
     m.voice<0||m.voice>1.25||!Number.isInteger(m.fade)||m.fade<0||m.fade>90||typeof m.ducking!=="boolean"||
