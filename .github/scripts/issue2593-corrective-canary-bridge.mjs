@@ -15,7 +15,16 @@ async function call(env,path,body=null){
  let response;
  try{response=await env.STUDIO_API.fetch(new Request("https://studio.chicagoshining.com"+path,{method:body?"POST":"GET",headers:h,body:body?JSON.stringify(body):undefined,redirect:"manual"}));}
  catch{throw fail("studio_transport_unconfirmed",502);}
- if(response.status!==200)throw fail("studio_http_"+response.status,502);
+ if(response.status!==200){
+  // Preserve the PostgREST SQLSTATE only. Never expose SQL details, raw
+  // messages, request payload, private asset references or credentials.
+  const d=await response.json().catch(()=>null);
+  const error=typeof d?.error==="string"?d.error:"";
+  const match=/^Supabase POST https:\/\/[^/]+\/rest\/v1\/rpc\/studio_2593_accept_corrective_remix failed [45][0-9]{2}:.*?"code"\s*:\s*"([A-Z0-9]{5,8})"/s.exec(error);
+  const categories=[["corrective admission readback failed","admission_readback"],["corrective output requires independent creative QA","corrective_output_guard"],["scoped mix","scoped_mix_guard"],["invalid input syntax","invalid_input"],["operator does not exist","operator_type"],["column reference","column_ambiguity"],["violates","constraint"],["does not exist","missing_schema"]];
+  const category=match?categories.find(([x])=>error.toLowerCase().includes(x))?.[1]||"unclassified":null;
+  throw fail("studio_http_"+response.status+(match?"_sqlstate_"+match[1]+"_"+category:""),502);
+ }
  const result=await response.json().catch(()=>null);
  if(result?.ok!==true)throw fail("studio_response_unverified");
  return result;
