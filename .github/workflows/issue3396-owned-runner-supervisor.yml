@@ -179,8 +179,8 @@ jobs:
           $tokens=$null;$errors=$null
           $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerSupervisorActivation.ps1'),[ref]$tokens,[ref]$errors)
           if($errors.Count){throw 'Recovery parser error'}
-          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','Get-RecoveryTree','TreeStamp','Assert-Health')},$true))
-          if($defs.Count -ne 4){throw 'Recovery fixture definitions ambiguous'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','Get-RecoveryTree','TreeStamp','Assert-Health','Get-RecoveryRendererCounts','Assert-RendererIdle')},$true))
+          if($defs.Count -ne 6){throw 'Recovery fixture definitions ambiguous'}
           foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
           function Refused([scriptblock]$check){
             $rejected=$false
@@ -225,6 +225,37 @@ jobs:
             $health.ok='true';Refused {Assert-Health $health 'v'};$health.ok=$true
             $health.studio_concurrent_render_claim_protocol=$true;Refused {Assert-Health $health 'v'};$health.studio_concurrent_render_claim_protocol=1
             $health.studio_write_source='legacy';Refused {Assert-Health $health 'v'}
+            # Real preflight renderer count functions: activity is observable,
+            # not authorization to stop; missing/malformed data is refused.
+            $renderer=[pscustomobject]@{ok=$true;remotionActiveRenders=2;remotionInFlightJobs=2;remotionPreparingJobs=0;remotionQueuedRenders=1}
+            function FixedJson([string]$url){
+              if($url -ne 'http://127.0.0.1:3333/health'){throw 'Unexpected fixture URL'}
+              return $renderer
+            }
+            $counts=Get-RecoveryRendererCounts
+            if($counts.remotionActiveRenders -ne 2 -or $counts.remotionQueuedRenders -ne 1){throw 'Busy renderer preflight lost counts'}
+            Refused {Assert-RendererIdle}
+            $renderer.remotionActiveRenders=0;$renderer.remotionInFlightJobs=0;$renderer.remotionQueuedRenders=0
+            Assert-RendererIdle
+            $renderer.remotionPreparingJobs=$false;Refused {Get-RecoveryRendererCounts}
+            $renderer.remotionPreparingJobs=0
+            $renderer.PSObject.Properties.Remove('remotionQueuedRenders');Refused {Get-RecoveryRendererCounts}
+            # Exercise the real read-only return branch from the recovery AST,
+            # with sentinels before/after the mutation boundary.
+            $branch=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -eq '$PreflightOnly'},$true))
+            if($branch.Count -ne 1){throw 'Read-only entry guard ambiguous'}
+            $preflight=$branch[0].Extent.Text
+            $run=[scriptblock]::Create($preflight+[Environment]::NewLine+"throw 'Mutation sentinel reached'")
+            $PreflightOnly=$true
+            $out=@(& $run)
+            if($out.Count -ne 1 -or $out[0] -cne 'RUNNER3396_RECOVERY_READ_ONLY=COMPLETE no_lease=true no_stop=true no_install=true'){throw 'Read-only path did not return'}
+            $PreflightOnly=$false
+            Refused {& $run}
+            $scriptText=$ast.Extent.Text
+            $cut=$scriptText.IndexOf($preflight)
+            $firstLease=$scriptText.IndexOf('$gate=FixedJson')
+            if($cut -lt 0 -or $firstLease -lt $cut){throw 'Read-only guard must precede first mutation'}
+            Write-Host 'RUNNER3396_READ_ONLY_BOUNDARY_FIXTURES=PASS'
             Write-Host 'RUNNER3396_ORIGINAL_ACTIVATION_RECOVERY_FIXTURES=PASS'
           }finally{
             Remove-Item -LiteralPath $fixture -Recurse -Force
