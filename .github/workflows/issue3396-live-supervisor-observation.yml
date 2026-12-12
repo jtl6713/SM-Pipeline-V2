@@ -1,0 +1,65 @@
+name: Issue 3396 live supervisor upgrade preflight (read only)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/scripts/issue3396-supervisor-observe.ps1'
+      - '.github/workflows/issue3396-live-supervisor-observation.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/scripts/issue3396-supervisor-observe.ps1'
+      - '.github/workflows/issue3396-live-supervisor-observation.yml'
+permissions:
+  contents: read
+concurrency:
+  group: issue3396-supervisor-observation
+  cancel-in-progress: false
+jobs:
+  fixture:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Parse exact observer and exercise nine-counter fixture on PS5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($path in @('.github/scripts/issue3396-supervisor-observe.ps1','deploy/local-services/Runner-SupervisorControl.ps1')){
+            $tokens=$null;$errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path),[ref]$tokens,[ref]$errors)
+            if($errors.Count){throw 'Observer parse failure'}
+          }
+          $env:RUNNER3396_OBSERVE_FIXTURE='1'
+          & ./.github/scripts/issue3396-supervisor-observe.ps1
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Read current supervisor task, journal, retained job status and drain counts through Ops
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${OPS_TOKEN:-}"
+          BASE=https://ops.chicagoshining.com
+          { cat deploy/local-services/Runner-SupervisorControl.ps1; printf '\n'; cat .github/scripts/issue3396-supervisor-observe.ps1; } | jq -Rs '{command:.,confirm:true}' >/tmp/request.json
+          code=$(curl -sS --max-time 25 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
+          test "$code" = 202
+          job=$(jq -er '.job.id' /tmp/start.json)
+          for attempt in $(seq 1 35); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" >/tmp/job.json
+            state=$(jq -r '.job.status' /tmp/job.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          jq -r '.job.log // ""' /tmp/job.json | tr -d '\r' | grep -E '^RUNNER3396_[A-Z0-9_]+=[A-Za-z0-9_:-]+$'
+          jq -e '.job.status=="ok"' /tmp/job.json >/dev/null
+          jq -er '.job.log' /tmp/job.json | tr -d '\r' | grep -qx 'RUNNER3396_OBSERVATION_ONLY=COMPLETE'
