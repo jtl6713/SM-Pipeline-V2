@@ -65,6 +65,11 @@ BEGIN
  UPDATE public.media_assets SET metadata=metadata||'{"rights_status":"Licensed"}' WHERE asset_role='Music';
  res:=public.studio_2593_accept_corrective_remix(old,rev,'operator',plan);
  IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'unlocked timeline accepted'; END IF;
+ BEGIN
+  res:=public.studio_2593_accept_corrective_remix(old,rev,'operator',jsonb_set(plan,'{payload}',payload||'{"timingMode":"authoritative","durationIsExplicit":true}'::jsonb));
+  IF res->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'locked timeline rejected: %',res; END IF;
+  RAISE EXCEPTION 'rollback_locked_fixture';
+ EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'rollback_locked_fixture' THEN RAISE; END IF; END;
  res:=public.studio_2593_test_legacy_accept(old,rev,'operator',plan);
  IF res->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'legacy fixture not admitted: %',res; END IF;
  SELECT to_jsonb(o) INTO row_now FROM public.platform_outputs o WHERE id=target;
