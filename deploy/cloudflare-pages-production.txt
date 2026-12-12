@@ -1085,3 +1085,5 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 2026-12-10 CT — #4324 UI 0.6.1184-story-remix-4324: selected-output Remix saves audio alone, confirms exact receipt, retains rejected/unconfirmed draft, restores it on reopen, and never marks a rejected request saved. Protected same-commit Worker before Pages.
 
 2026-12-11 CT — UI 0.6.1186-ideas-live-counts: Ideas photo counts refresh every 20 seconds while the page is visible. Silent live read; no production or publishing changes. Pages-only release.
+
+2026-12-12 CT — UI 0.6.1187-idea-prepare-4273: local Prepare feedback and supported automatic recommendations only when no operator settings exist. Require verified same-commit Worker and protected Pages deployment, exact Idea and Factory acceptance.
