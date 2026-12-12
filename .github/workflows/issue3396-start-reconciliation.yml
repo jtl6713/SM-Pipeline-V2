@@ -1,0 +1,108 @@
+name: Issue 3396 read-only limited start reconciliation
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue3396-start-reconciliation.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3396-start-reconciliation.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3396-readonly-reconciliation
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'Read-only fixed loopback service health; no process mutation'
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - name: Read only local listener and HTTP health via protected Ops
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          cat >/tmp/health.ps1 <<'PS'
+          $ErrorActionPreference='Stop'
+          $who=[Security.Principal.WindowsIdentity]::GetCurrent()
+          $admin=([Security.Principal.WindowsPrincipal]$who).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          Write-Output "HEALTH_CALLER_ELEVATED=$admin"
+          $runtime='D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service'
+          $expected=Join-Path $runtime '.venv\Scripts\python.exe'
+          $task=Get-ScheduledTask -TaskName 'SM-Pipeline Runner Limited Start' -ErrorAction Stop
+          $info=Get-ScheduledTaskInfo -TaskName $task.TaskName -ErrorAction Stop
+          Write-Output "HEALTH_TASK_STATE=$($task.State)"
+          Write-Output "HEALTH_TASK_RESULT=$($info.LastTaskResult)"
+          Write-Output "HEALTH_TASK_LAST_RUN=$($info.LastRunTime.ToString('s'))"
+          $listeners=@(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -eq 3350 | Select-Object -ExpandProperty OwningProcess -Unique)
+          Write-Output "HEALTH_LISTENER_COUNT=$($listeners.Count)"
+          foreach($id in $listeners){
+            $p=Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction Stop
+            $parent=Get-CimInstance Win32_Process -Filter "ProcessId=$($p.ParentProcessId)" -ErrorAction Stop
+            Write-Output "HEALTH_LISTENER_PID=$id"
+            Write-Output "HEALTH_LISTENER_SESSION=$($p.SessionId)"
+            Write-Output "HEALTH_LISTENER_IMAGE_READABLE=$([bool]$p.ExecutablePath)"
+            Write-Output "HEALTH_LISTENER_EXACT_VENV=$($p.ExecutablePath -eq $expected)"
+            Write-Output "HEALTH_LISTENER_APP_PY=$([bool]($p.CommandLine -match '\bapp\.py\b'))"
+            Write-Output "HEALTH_PARENT_PRESENT=$([bool]$parent)"
+            if($parent){
+              Write-Output "HEALTH_PARENT_IMAGE_READABLE=$([bool]$parent.ExecutablePath)"
+              Write-Output "HEALTH_PARENT_EXACT_VENV=$($parent.ExecutablePath -eq $expected)"
+              Write-Output "HEALTH_PARENT_SESSION=$($parent.SessionId)"
+              Write-Output "HEALTH_PARENT_CHRONOLOGY=$($parent.CreationDate -le $p.CreationDate)"
+            }
+            Write-Output "HEALTH_LISTENER_CREATED=$($p.CreationDate.ToString('s'))"
+            Write-Output "HEALTH_LISTENER_AFTER_TASK=$($p.CreationDate -ge $info.LastRunTime.AddSeconds(-2))"
+            try{
+              $owner=Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction Stop
+              Write-Output "HEALTH_LISTENER_OWNER_RESULT=$($owner.ReturnValue)"
+              Write-Output "HEALTH_LISTENER_OWNER_MATCH=$($owner.Sid -eq $who.User.Value)"
+            }catch{Write-Output 'HEALTH_LISTENER_OWNER_RESULT=unavailable'}
+          }
+          try{
+            $h=Invoke-RestMethod 'http://127.0.0.1:3350/health' -TimeoutSec 12
+            Write-Output "HEALTH_RUNNER_OK=$($h.ok -eq $true)"
+            Write-Output "HEALTH_EXPECTED_VERSION=$($h.version -eq '2026-12-12-empty-port-start-4498')"
+            Write-Output "HEALTH_SUPABASE=$($h.studio_write_source -eq 'supabase' -and $h.supabase_pipeline_writes -eq $true)"
+          }catch{Write-Output 'HEALTH_RUNNER_OK=unavailable'}
+          foreach($name in @('SM-Pipeline Local Service Watchdog','SM-Pipeline AME Unattended Test','SM-Pipeline Boot Startup','SM-Pipeline Boot Verification')){
+            $t=Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+            if($t){
+              $i=Get-ScheduledTaskInfo -TaskName $name
+              $tag=switch -Wildcard ($name){'*Watchdog'{'WATCHDOG'} '*AME*'{'AME'} '*Boot Startup'{'BOOT'} '*Boot Verification'{'BOOTVERIFY'}}
+              Write-Output ('HEALTH_'+$tag+'_LOGON='+$t.Principal.LogonType)
+              Write-Output ('HEALTH_'+$tag+'_STATE='+$t.State)
+              Write-Output ('HEALTH_'+$tag+'_RESULT='+$i.LastTaskResult)
+            }
+          }
+          PS
+          jq -Rs '{command:.,confirm:true}' /tmp/health.ps1 >/tmp/request.json
+          code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
+          test "$code" = 202
+          job=$(jq -er '.job.id' /tmp/start.json)
+          for attempt in $(seq 1 35); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" >/tmp/job.json
+            state=$(jq -r '.job.status' /tmp/job.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          jq -r '.job.log // ""' /tmp/job.json | grep -E '^HEALTH_[A-Z0-9_]+=[A-Za-z0-9_:\-]+
+          jq -e '.job.status=="ok"' /tmp/job.json >/dev/null
+
+          jq -e '.job.status=="ok"' /tmp/job.json >/dev/null
