@@ -1530,7 +1530,8 @@ export default {
           // Previous release: 0.10.1233-candidate-watch-volume
           // Previous release: 0.10.1234-pastdue-arm-guarded-975a
           // Previous release: 0.10.1235-pastdue-native-gallery-rebook-975a
-          version: "0.10.1236-partial-render-stall",
+          // Previous release: 0.10.1236-partial-render-stall
+          version: "0.10.1237-partial-render-guard",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5048,6 +5049,11 @@ export default {
         if (collectorMinute % 5 === 2 && env.STUDIO_PRODUCE_WATCHDOG_INDEPENDENT_ENABLED !== "false" && !recoverySupabaseCircuitOpen()) {
           ctx.waitUntil(resumeStaleStudioProductionJobs(env, { maxCandidates: 4, scheduledTime: scheduledAt || Date.now() })
             .catch(error => console.warn("3159 staged production watchdog deferred", String(error?.message || error))));
+          // The legacy light-cron copy of this heal sits below the guarded
+          // return and does not run. Resume Rendering N/M leftovers here.
+          ctx.waitUntil(studioHealPartialRenderStall(env, { limit: 2 })
+            .then(rows => console.info("Partial render stall heal", JSON.stringify(rows)))
+            .catch(error => console.warn("partial render stall heal failed", String(error?.message || error))));
         }
         // #4090: the guarded return bypasses the legacy Submitted fanout sweep.
         // Restore only the versioned preapproval lane, not the broad legacy

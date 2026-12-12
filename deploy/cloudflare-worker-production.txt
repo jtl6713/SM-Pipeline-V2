@@ -2295,3 +2295,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 # deploy trigger 2026-12-12T01:25:53Z
 
 2026-12-12 CT — Worker 0.10.1236-partial-render-stall: resume a Promoted produce job stuck at Rendering N/M when every unfinished output is Ready for Render or a paid Story narration reconcile and a sibling already has a final file. Chicago Content 2377 Facebook Reel 11575 and Content 2384 Stories 11612/11613. Does not Approve or publish.
+
+2026-12-12 CT — Worker 0.10.1237-partial-render-guard: run that stall resume on the guarded minute cron. The 0.10.1236 call sat below the guarded return and never executed, so Chicago 11575, 11612, and 11613 stayed In Production.

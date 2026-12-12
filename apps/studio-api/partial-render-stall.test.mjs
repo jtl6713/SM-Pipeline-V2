@@ -87,15 +87,18 @@ test("a live Rendering sibling, a fresh job, and a different block stay parked",
   assert.equal(partialRenderStallDecision(job(), [ready], NOW, "recNoSibling"), null);
 });
 
-test("light cron resumes the stalled producer and does not approve", () => {
+test("guarded minute cron resumes the stalled producer and does not approve", () => {
   const worker = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
   const heal = readFileSync(new URL("./worker-functions-01.mjs", import.meta.url), "utf8")
     .split("export async function studioHealPartialRenderStall")[1]
     ?.split("/*__STUDIO_WORKER_END:studioHealPartialRenderStall__*/")[0] || "";
-  assert.match(worker, /await studioHealPartialRenderStall\(env, \{ limit: 2 \}\)/);
+  const guarded = worker.split("if (windowsOutageGuardedScheduler())")[1]
+    ?.split("// #2853: verified independent")[0] || "";
+  assert.match(guarded, /studioHealPartialRenderStall\(env, \{ limit: 2 \}\)/);
+  assert.ok(guarded.indexOf("studioHealPartialRenderStall") < guarded.lastIndexOf("return;"));
   assert.match(heal, /enqueueStudioProductionJob\(env, requestId, \{ resume: true \}\)/);
   assert.match(heal, /partialRenderStallDecision\(/);
   assert.doesNotMatch(heal, /Output_Status:\s*"Approved/);
   assert.doesNotMatch(heal, /item4PulseR4Python/);
-  assert.match(worker, /version: "0\.10\.1236-partial-render-stall"/);
+  assert.match(worker, /version: "0\.10\.1237-partial-render-guard"/);
 });
