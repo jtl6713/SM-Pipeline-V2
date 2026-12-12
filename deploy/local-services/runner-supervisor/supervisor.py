@@ -24,7 +24,7 @@ def main():
     if not re.fullmatch("[0-9a-f]{64}", secret):
         raise RuntimeError("invalid supervisor credential")
     adapter = WindowsRunner(BASE)
-    lifecycle = Lifecycle(adapter, secret, journal=Journal(CONTROL / "private" / "intent.json"))
+    lifecycle = Lifecycle(adapter, secret, journal=Journal(CONTROL / "private" / "state" / "intent.json"))
     # Bind the single-instance socket BEFORE any boot or launch mutation.
     with ControlServer(lifecycle) as server:
         if lifecycle.state == "stopped" and lifecycle.source:
