@@ -601,6 +601,15 @@ finally:
 
 function Enter-Smv1DeploymentMaintenance([string]$Root) {
     $script:RunnerDrainProven = $false
+    if ($script:RunnerSupervisorEnabled) {
+        if ($script:RunnerSupervisorLease) { throw 'Runner supervisor deployment already fenced' }
+        $script:RunnerLaunchUncertain=$true
+        $result=Invoke-RunnerSupervisorControl -Operation begin
+        $script:RunnerSupervisorLease=$result.token
+        $script:RunnerLaunchUncertain=$false
+        Write-Host 'Runner supervisor exclusive deployment fence acquired.'
+        return
+    }
     $listening = $false
     try {
         $listening = @(Get-NetTCPConnection -LocalPort 3350 -State Listen -ErrorAction Stop).Count -gt 0
@@ -847,6 +856,20 @@ function Stop-LocalService {
     $port = [int]$Config.Port
     Write-Host "Stopping $($Config.DisplayName) on port $port..." -ForegroundColor Yellow
 
+    if ($Service -eq 'pipeline-runner' -and $script:RunnerSupervisorEnabled) {
+        if (-not $script:RunnerSupervisorLease) { throw 'Runner supervisor deployment lease missing' }
+        $script:RunnerLaunchUncertain=$true
+        $state=Invoke-RunnerSupervisorControl -Operation status
+        if ($state.state -eq 'running') {
+            $state=Invoke-RunnerSupervisorControl -Operation stop -Token $script:RunnerSupervisorLease
+        }
+        if ($state.state -ne 'stopped' -or $state.deployment_fenced -ne $true) {
+            throw 'Runner supervisor stop not proven; runtime unchanged'
+        }
+        $script:RunnerLaunchUncertain=$false
+        Write-Host 'Runner supervisor authenticated drain and owned stop verified.'
+        return
+    }
     $listeners = @()
     try {
         $listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop)
@@ -1095,7 +1118,17 @@ function Start-LocalService {
     }
     Write-Host "Starting $($Config.DisplayName) hidden (no extra console window)." -ForegroundColor Yellow
     if($ServiceName -eq 'pipeline-runner'){
-        if ($script:RunnerLimitedControl) {
+        if ($script:RunnerSupervisorEnabled) {
+            if (-not $script:RunnerSupervisorLease -or $script:RunnerSupervisorTarget -cnotmatch '^[a-f0-9]{40}$') {
+                throw 'Runner supervisor target or lease missing'
+            }
+            $script:RunnerLaunchUncertain=$true
+            $state=Invoke-RunnerSupervisorControl -Operation start -Token $script:RunnerSupervisorLease -Source $script:RunnerSupervisorTarget
+            if ($state.state -ne 'running' -or $state.source -cne $script:RunnerSupervisorTarget -or $state.deployment_fenced -ne $true) {
+                throw 'Runner supervisor exact owned launch not verified'
+            }
+            $script:RunnerLaunchUncertain=$false
+        } elseif ($script:RunnerLimitedControl) {
             $script:RunnerLaunchUncertain=$true
             & $script:RunnerLimitedControl -Mode Start
             $script:RunnerLaunchUncertain=$false
@@ -1279,7 +1312,35 @@ $SourceManifestPath = Join-Path $RuntimeRoot '.smv2-deployment.json'
 # Provisioned owner-local task is a fixed, least-privilege start path. No
 # implicit fallback to elevated child launch after owner migration.
 $script:RunnerLimitedControl=$null
+$script:RunnerSupervisorEnabled=$false
+$script:RunnerSupervisorLease=$null
+$script:RunnerSupervisorTarget=$null
+function Complete-RunnerSupervisorDeployment {
+    if (-not $script:RunnerSupervisorEnabled) { return }
+    $script:RunnerLaunchUncertain=$true
+    $state=Invoke-RunnerSupervisorControl -Operation finish -Token $script:RunnerSupervisorLease
+    if ($state.state -ne 'running' -or $state.source -cne $script:RunnerSupervisorTarget -or $state.deployment_fenced -ne $false) {
+        throw 'Runner supervisor final receipt or fence release unverified'
+    }
+    $script:RunnerSupervisorLease=$null
+    $script:RunnerLaunchUncertain=$false
+    Write-Host 'RUNNER3396_SUPERVISOR_DEPLOYMENT=PASS'
+}
 if ($Service -eq 'pipeline-runner' -and -not $PlanOnly) {
+    $supervisorTask=Get-ScheduledTask -TaskName 'SM-Pipeline Runner Supervisor' -TaskPath '\' -ErrorAction SilentlyContinue
+    if ($supervisorTask) {
+        if ($supervisorTask.State -ne 'Running' -or $supervisorTask.Principal.LogonType -ne 'S4U' -or $supervisorTask.Principal.RunLevel -ne 'Limited') {
+            throw 'Runner supervisor task installed but not operational; no legacy fallback'
+        }
+        . (Join-Path $PSScriptRoot 'Runner-SupervisorControl.ps1')
+        $supervisorState=Invoke-RunnerSupervisorControl -Operation status
+        $priorReceipt=Get-Content -LiteralPath $SourceManifestPath -Raw|ConvertFrom-Json
+        if ($supervisorState.state -ne 'running' -or $supervisorState.deployment_fenced -ne $false -or
+            $supervisorState.source -cne $priorReceipt.deployed_commit) {
+            throw 'Runner supervisor or prior receipt not reconciled; no legacy fallback'
+        }
+        $script:RunnerSupervisorEnabled=$true
+    } else {
     $task = Get-ScheduledTask -TaskName 'SM-Pipeline Runner Limited Start' -TaskPath '\' -ErrorAction SilentlyContinue
     $isElevated=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     if ($task) {
@@ -1288,6 +1349,7 @@ if ($Service -eq 'pipeline-runner' -and -not $PlanOnly) {
         & $script:RunnerLimitedControl -Mode Check
     } elseif ($isElevated) {
         throw 'Runner limited start task must be provisioned before elevated deployment; no changes made'
+    }
     }
 }
 
@@ -1330,6 +1392,7 @@ if ($RollbackLatest) {
     }
 
     try {
+        if ($script:RunnerSupervisorEnabled) { $script:RunnerSupervisorTarget=[string]$backupManifest.prior_deployed_commit }
         if ($Service -eq 'pipeline-runner') { Enter-Smv1DeploymentMaintenance $RuntimeRoot }
         if ($Service -eq 'remotion-renderer') { Assert-RemotionDeploymentDrain }
         Stop-LocalService -Config $Config
@@ -1337,6 +1400,7 @@ if ($RollbackLatest) {
         Install-Dependencies -Config $Config -RuntimeRoot $RuntimeRoot -ForceInstall
         Start-LocalService -ServiceName $Service -Config $Config -RuntimeRoot $RuntimeRoot
         Wait-ServiceHealth -Config $Config -Seconds 90
+        Complete-RunnerSupervisorDeployment
     } finally {
         Exit-Smv1DeploymentMaintenance
     }
@@ -1563,6 +1627,7 @@ try {
 
     try {
         Write-Step '5/8  Stop only the selected service'
+        if ($script:RunnerSupervisorEnabled) { $script:RunnerSupervisorTarget=$ResolvedCommit }
         if ($Service -eq 'pipeline-runner') { Enter-Smv1DeploymentMaintenance $RuntimeRoot }
         if ($Service -eq 'remotion-renderer') { Assert-RemotionDeploymentDrain }
         Stop-LocalService -Config $Config
@@ -1652,6 +1717,7 @@ try {
         }
         $deploymentRecord | ConvertTo-Json -Depth 10 |
             Set-Content -LiteralPath $SourceManifestPath -Encoding UTF8
+        Complete-RunnerSupervisorDeployment
 
         Write-DeploymentHistory -Record @{
             action = 'deploy'
@@ -1687,9 +1753,14 @@ try {
             Write-Host 'Automatic rollback starting...' -ForegroundColor Yellow
             try {
                 Stop-LocalService -Config $Config
-            } catch {}
+            } catch {
+                if ($script:RunnerSupervisorEnabled) {
+                    throw 'Supervisor rollback stop unverified; preserving runtime and deployment fence'
+                }
+            }
 
             try {
+                if ($script:RunnerSupervisorEnabled) { $script:RunnerSupervisorTarget=$PriorCommit }
                 Restore-SourceBackup -RuntimeRoot $RuntimeRoot -Config $Config -BackupRoot $BackupRoot
                 Install-Dependencies -Config $Config -RuntimeRoot $RuntimeRoot -ForceInstall
                 Start-LocalService -ServiceName $Service -Config $Config -RuntimeRoot $RuntimeRoot
@@ -1702,6 +1773,7 @@ try {
                     }
                 }
 
+                Complete-RunnerSupervisorDeployment
                 Write-DeploymentHistory -Record @{
                     action = 'automatic_rollback'
                     service = $Service
