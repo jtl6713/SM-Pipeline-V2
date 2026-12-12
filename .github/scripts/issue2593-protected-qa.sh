@@ -69,10 +69,7 @@ for attempt in 1 2 3 4 5 6; do
   sleep 3
 done
 test "$ready" = true
-phase=ffmpeg_available
-command -v ffmpeg >/dev/null
-command -v ffprobe >/dev/null
 export QA_BASE="$base" QA_TOKEN="$token"
-phase=authenticated_media_probe
+phase=authenticated_factory_readback
 echo '2593_BOOTSTRAP=verified'
-bash .github/scripts/issue2593-media-probe.sh
+bash .github/scripts/issue2593-factory-readback.sh
