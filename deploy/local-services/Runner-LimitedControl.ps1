@@ -82,8 +82,13 @@ function Assert-NoForcedElevation {
 }
 function Get-Owners {
     # Enumerate all listeners: a port-not-found CIM error must not be confused
-    # with a failed inspection.
-    return @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -eq 3350 | Select-Object -ExpandProperty OwningProcess -Unique)
+    # with a failed inspection. An empty listen table is that same CIM error.
+    try {
+        return @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -eq 3350 | Select-Object -ExpandProperty OwningProcess -Unique)
+    } catch {
+        if ($_.Exception.Message -match 'No matching') { return @() }
+        throw
+    }
 }
 function Assert-Installed {
     Assert-Launcher

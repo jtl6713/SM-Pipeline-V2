@@ -179,6 +179,20 @@ def test_elevated_owner_migration_requires_fixed_limited_start_before_mutation()
     assert "$info.LastTaskResult -ne 0" in control
     assert "RunLevel Highest" not in control and "taskkill.exe" not in control
     assert "-Verb RunAs" not in control
+    assert "No matching" in control and "return @()" in control
+
+
+def test_empty_listen_table_releases_the_port_and_clears_orphaned_maintenance():
+    from pathlib import Path
+    script=(Path(__file__).resolve().parents[3]/"deploy/local-services/Deploy-SMService.ps1").read_text(encoding="utf-8")
+    enter=script.split("function Enter-Smv1DeploymentMaintenance",1)[1].split("function Assert-RemotionDeploymentDrain",1)[0]
+    assert "No matching" in enter
+    assert "Clear-OrphanedRunnerMaintenance -Root $Root" in enter
+    clear=script.split("function Clear-OrphanedRunnerMaintenance",1)[1].split("function Enter-Smv1DeploymentMaintenance",1)[0]
+    assert "DELETE FROM smv1_maintenance WHERE singleton=1" in clear
+    assert "STUDIO_GOVERNOR_DB_PATH" in clear
+    stop=script.split("function Stop-LocalService",1)[1].split("if ($Service -eq 'remotion-renderer')",1)[0]
+    assert "No matching" in stop
 
 
 def test_settled_local_failure_recovers_without_process_exit():
