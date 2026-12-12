@@ -47,6 +47,18 @@ jobs:
           [[ "$manifest" =~ ^docs/qa-test-center/agent-requests/[a-z0-9][a-z0-9-]{2,79}\.json$ && -f "$manifest" && ! -L "$manifest" ]]
           python -c 'import sys; from scripts.studio_qa_agent import load_manifest; load_manifest(sys.argv[1])' "$manifest"
           printf 'QA_MANIFEST=%s\n' "$manifest" >> "$GITHUB_ENV"
+      - name: Verify independent media decoder prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y ffmpeg
+          fi
+          command -v ffmpeg >/dev/null
+          command -v ffprobe >/dev/null
+          ffmpeg -version | sed -n '1p'
+          ffprobe -version | sed -n '1p'
       - name: Open ephemeral service-binding transport
         shell: bash
         run: |
