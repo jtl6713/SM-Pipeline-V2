@@ -1,4 +1,6 @@
 """Fixed Windows Runner host adapter. No arbitrary executable or PID input."""
+import ctypes
+from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -62,8 +64,17 @@ def request(base, path, secret=None, body=None):
         need(isinstance(result, dict), "invalid response")
         return result
 
+def process_session(pid):
+    session = wintypes.DWORD()
+    fn = ctypes.windll.kernel32.ProcessIdToSessionId
+    fn.argtypes = (wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+    fn.restype = wintypes.BOOL
+    need(fn(pid, ctypes.byref(session)), "owned process session unavailable")
+    return session.value
+
 class WindowsRunner:
     def __init__(self, base):
+        need(process_session(os.getpid()) == 0, "supervisor must run in Session 0")
         self.base = Path(base)
         self.root = self.base / "Services/pipeline-runner/service"
         self.repo = self.base / "Source Control/SM-Pipeline-V2"
@@ -132,6 +143,14 @@ class WindowsRunner:
     def running_observation(self):
         return self.job is not None and self.job.owns_listener(self.observe_listener())
 
+    def evidence(self):
+        need(self.running_observation(), "owned listener not proven")
+        pid = self.job.listener_pid
+        need(process_session(pid) == 0, "owned listener session mismatch")
+        return {"listener_pid": pid, "launcher_pid": self.job.root_pid,
+                "supervisor_pid": os.getpid(), "session": 0,
+                "inventory_digest": self.identity["digest"]}
+
     def start_owned(self, source):
         need(self.port_empty() and self.identity and self.identity["commit"] == source, "launch precondition failed")
         if self.job is not None:
@@ -146,6 +165,7 @@ class WindowsRunner:
             pid = self.observe_listener()
             if pid is not None:
                 self.job.bind_listener(pid)
+                need(process_session(pid) == 0 and process_session(self.job.root_pid) == 0, "owned child not in Session 0")
                 return True
             if self.child_exited():
                 raise RuntimeError("owned launcher exited before bind")
