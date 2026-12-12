@@ -94,11 +94,11 @@ test("guarded minute cron resumes the stalled producer and does not approve", ()
     ?.split("/*__STUDIO_WORKER_END:studioHealPartialRenderStall__*/")[0] || "";
   const guarded = worker.split("if (windowsOutageGuardedScheduler())")[1]
     ?.split("// #2853: verified independent")[0] || "";
-  assert.match(guarded, /studioHealPartialRenderStall\(env, \{ limit: 2 \}\)/);
+  assert.match(guarded, /studioHealPartialRenderStall\(env, \{ limit: 4 \}\)/);
   assert.ok(guarded.indexOf("studioHealPartialRenderStall") < guarded.lastIndexOf("return;"));
   assert.match(heal, /enqueueStudioProductionJob\(env, requestId, \{ resume: true \}\)/);
   assert.match(heal, /partialRenderStallDecision\(/);
   assert.doesNotMatch(heal, /Output_Status:\s*"Approved/);
   assert.doesNotMatch(heal, /item4PulseR4Python/);
-  assert.match(worker, /version: "0\.10\.1237-partial-render-guard"/);
+  assert.match(worker, /version: "0\.10\.1238-partial-render-priority"/);
 });

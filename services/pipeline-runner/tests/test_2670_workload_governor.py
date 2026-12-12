@@ -195,6 +195,22 @@ def test_no_progress_yields_are_backed_off_and_parked(isolated_governor):
     assert g.claimed_resume_requested(*restarted) is True
 
 
+def test_resume_is_claimed_before_an_older_queued_job(isolated_governor):
+    g = isolated_governor
+    assert g.enqueue("recStamp")
+    assert g.enqueue("recRender")
+    with g._connect() as db:
+        db.execute(
+            "UPDATE producer_jobs SET state='paused', available_at=0, enqueued_at=0 "
+            "WHERE request_id='recRender'"
+        )
+        db.execute("UPDATE producer_jobs SET available_at=0, enqueued_at=0 WHERE request_id='recStamp'")
+    assert g.enqueue("recRender", resume=True) is False
+    claim = g.claim_next()
+    assert claim and claim[0] == "recRender"
+    assert g.claimed_resume_requested(*claim) is True
+
+
 def test_governed_start_never_mutates_before_claim(isolated_governor, monkeypatch):
     from studio_produce import processor
     class Client:

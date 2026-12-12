@@ -1531,7 +1531,8 @@ export default {
           // Previous release: 0.10.1234-pastdue-arm-guarded-975a
           // Previous release: 0.10.1235-pastdue-native-gallery-rebook-975a
           // Previous release: 0.10.1236-partial-render-stall
-          version: "0.10.1237-partial-render-guard",
+          // Previous release: 0.10.1237-partial-render-guard
+          version: "0.10.1238-partial-render-priority",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5051,7 +5052,7 @@ export default {
             .catch(error => console.warn("3159 staged production watchdog deferred", String(error?.message || error))));
           // The legacy light-cron copy of this heal sits below the guarded
           // return and does not run. Resume Rendering N/M leftovers here.
-          ctx.waitUntil(studioHealPartialRenderStall(env, { limit: 2 })
+          ctx.waitUntil(studioHealPartialRenderStall(env, { limit: 4 })
             .then(rows => console.info("Partial render stall heal", JSON.stringify(rows)))
             .catch(error => console.warn("partial render stall heal failed", String(error?.message || error))));
         }
@@ -6371,7 +6372,7 @@ export default {
       // unparks the governor so Story narration reconcile and the leftover
       // Ready for Render row can continue. Does not Approve.
       try {
-        await studioHealPartialRenderStall(env, { limit: 2 });
+        await studioHealPartialRenderStall(env, { limit: 4 });
       } catch (error) {
         console.warn("partial render stall heal failed", error);
       }
