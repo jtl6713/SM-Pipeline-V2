@@ -133,6 +133,9 @@ def safe_failure_detail(error):
     match = re.fullmatch(r"QA endpoint rejected request: HTTP ([1-5][0-9]{2}) \(transport=(verified|unverified)\)(?: \((encoding|header|identity|key_service(?:_network|_payload|_http_(?:[1-5][0-9]{2}|unknown))?|key_selection|signature)\))?", message)
     if match:
         return "_".join(part for part in ("http", *match.groups()) if part)
+    preview = re.fullmatch(r"Independent media preview HTTP ([1-5][0-9]{2}) (unclassified|qa_preview_(?:identity_missing|length_invalid|body_missing|read_failed|digest_mismatch)|exact_preview_(?:size_unverified|bytes_unavailable)|preview_hash_does_not_match_render_receipt|preview_revision_changed_during_verification)", message)
+    if preview:
+        return "preview_http_"+preview.group(1)+"_"+preview.group(2)
     return "unclassified"
 
 

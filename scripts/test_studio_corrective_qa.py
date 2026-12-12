@@ -30,6 +30,9 @@ class FailureDiagnosticsTests(unittest.TestCase):
         self.assertEqual(safe_failure_detail(RuntimeError("QA endpoint rejected request: HTTP 403 (transport=verified) (signature)")), "http_403_verified_signature")
         self.assertEqual(safe_failure_detail(RuntimeError("QA endpoint rejected request: HTTP 409 (transport=verified)")), "http_409_verified")
         self.assertEqual(safe_failure_detail(RuntimeError("Independent media length conflict")), "preview_length_mismatch")
+        self.assertEqual(safe_failure_detail(RuntimeError("Independent media preview HTTP 502 qa_preview_length_invalid")), "preview_http_502_qa_preview_length_invalid")
+        self.assertEqual(safe_failure_detail(RuntimeError("Independent media preview HTTP 409 exact_preview_bytes_unavailable")), "preview_http_409_exact_preview_bytes_unavailable")
+        self.assertEqual(safe_failure_detail(RuntimeError("Independent media preview HTTP 502 private-token")), "unclassified")
     def test_unknown_data_is_never_disclosed(self):
         for msg in ("secret-token https://private.example/asset", "QA endpoint rejected request: HTTP 403 (transport=verified) (secret-token)", "QA response unverified secret-token"):
             self.assertEqual(safe_failure_detail(RuntimeError(msg)), "unclassified")
