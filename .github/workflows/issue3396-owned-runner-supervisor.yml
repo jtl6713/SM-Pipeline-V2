@@ -5,6 +5,7 @@ on:
     paths:
       - 'deploy/local-services/runner-supervisor/**'
       - 'deploy/local-services/Runner-SupervisorControl.ps1'
+      - 'deploy/local-services/Runner-SupervisorProvision.ps1'
       - 'deploy/local-services/Deploy-SMService.ps1'
       - '.github/workflows/issue3396-owned-runner-supervisor.yml'
 permissions:
@@ -32,7 +33,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
-          foreach($file in @('../Runner-SupervisorControl.ps1','../Deploy-SMService.ps1')){
+          foreach($file in @('../Runner-SupervisorControl.ps1','../Runner-SupervisorProvision.ps1','../Deploy-SMService.ps1')){
             $tokens=$null;$errors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
             if($errors.Count){$errors|ForEach-Object {Write-Host $_.Message};throw 'PowerShell parser error'}
