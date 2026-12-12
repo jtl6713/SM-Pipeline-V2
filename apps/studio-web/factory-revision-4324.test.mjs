@@ -5,14 +5,14 @@ import vm from "node:vm";
 const source=readFileSync(new URL("./assets/factory-producer-progress.js",import.meta.url),"utf8");
 const requestId="recfbJmLJqm1xvK95";
 const id="fpr-"+"a".repeat(32);
-function harness({startedAgo=0}={}){
+function harness({startedAgo=0,initialRows=null}={}){
   const list={innerHTML:"",replaceChildren(){this.innerHTML=""}};
   const panel={hidden:true};
-  let saved=startedAgo?JSON.stringify([{request_id:requestId,title:"Griffith",started_at:Date.now()-startedAgo,status:"uncertain",revision_id:id,phase:0}]):"[]", record={id:requestId}, reads=0;
+  let saved=initialRows ? JSON.stringify(initialRows) : startedAgo?JSON.stringify([{request_id:requestId,title:"Griffith",started_at:Date.now()-startedAgo,status:"uncertain",revision_id:id,phase:0}]):"[]", record={id:requestId}, reads=0;
   const window={crypto:{randomUUID:()=>"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}};
   const context={window,document:{getElementById(key){return key==="factoryProducerProgress"?panel:key==="factoryProducerProgressList"?list:null},addEventListener(){}},localStorage:{getItem(){return saved},setItem(k,v){saved=v}},setInterval(){},fetch:async()=>{reads++;return {ok:true,json:async()=>({ok:true,record})}}};
   vm.runInNewContext(source,context);
-  return {api:window.StudioFactoryProducerProgress,list,rows:()=>JSON.parse(saved),setRecord:r=>record={id:requestId,...r},reads:()=>reads};
+  return {api:window.StudioFactoryProducerProgress,list,panel,rows:()=>JSON.parse(saved),setRecord:r=>record={id:requestId,...r},reads:()=>reads};
 }
 test("pending and definitively rejected submissions never claim Received",async()=>{
   const h=harness();
@@ -152,4 +152,42 @@ test("rejected or mismatched remix retains draft and never falsely marks saved",
   assert.equal(h.saved(),0);assert.equal(h.stored.size,1);
   assert.match(h.messages.at(-1)[0],/Remix not confirmed/);
  }
+});
+
+test("matching historical retirement automatically clears Factory activity and saved entry",async()=>{
+ const h=harness({startedAgo:60*1000});
+ const started=h.rows()[0].started_at;
+ h.setRecord({historical_disposition:{status:"retired_unconfirmed",started_epoch_second:Math.floor(started/1000)}});
+ await h.api.refresh(true);
+ assert.equal(h.rows().length,0);
+ assert.equal(h.panel.hidden,true);
+ assert.equal(h.list.innerHTML,"");
+ await h.api.refresh(true);
+ assert.equal(h.reads(),1);
+});
+test("already-retired historical card disappears on reload without a status fetch",async()=>{
+ const h=harness({initialRows:[{request_id:requestId,title:"Griffith",started_at:Date.now()-5*86400000,status:"retired_unconfirmed",phase:0}]});
+ assert.equal(h.rows().length,0);
+ assert.equal(h.panel.hidden,true);
+ await h.api.refresh(true);
+ assert.equal(h.reads(),0);
+});
+test("retired card cleanup preserves other active and actionable entries",()=>{
+ const started_at=Date.now()-1000;
+ const rows=[{request_id:requestId,status:"retired_unconfirmed",started_at},{request_id:"recNewActive",status:"queued",started_at,revision_id:id},{request_id:"recNeedsAttention",status:"needs_attention",started_at,revision_id:id},{request_id:"recComplete",status:"completed",started_at,revision_id:id}];
+ const h=harness({initialRows:rows});
+ assert.equal(h.panel.hidden,false);
+ assert.deepEqual(h.rows().map(r=>r.request_id),rows.slice(1).map(r=>r.request_id));
+ assert.doesNotMatch(h.list.innerHTML,/Closed without confirmation/);
+});
+test("unmatched historical retirement cannot remove a new request",async()=>{
+ const h=harness({startedAgo:60*1000});
+ const started=h.rows()[0].started_at;
+ h.setRecord({historical_disposition:{status:"retired_unconfirmed",started_epoch_second:Math.floor(started/1000)-3600}});
+ await h.api.refresh(true);
+ assert.equal(h.rows()[0].status,"uncertain");
+ assert.equal(h.panel.hidden,false);
+ h.setRecord({historical_disposition:{status:"retired_unconfirmed",started_epoch_second:Math.floor(started/1000)},receipt:{id,producer_queued:true},revision:{id,state:"pending"}});
+ await h.api.refresh(true);
+ assert.equal(h.rows()[0].status,"queued");
 });
