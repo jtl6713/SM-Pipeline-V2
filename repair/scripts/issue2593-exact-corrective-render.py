@@ -8,7 +8,9 @@ PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
 LOCAL="http://127.0.0.1:3350"
 RENDER="http://127.0.0.1:3333"
 RECORD="rec41qXdPgUTOF3p9"
-REVISION="95e073e5-08bc-4c4a-a46c-110350002593"
+REVISION="95e073e5-08bc-4c4a-a46c-110350012593"
+FAILED_REVISION="95e073e5-08bc-4c4a-a46c-110350002593"
+FAILED_JOB="job-20261212034558-f393669e-ba67b4e933b65b3d3f997b35373972c2"
 OLD_JOB="job-20261122042645-03be763f"
 
 def require(value, reason):
@@ -35,6 +37,11 @@ def main():
         marker=(o.get("error_messages") or {}).get("Studio_Scoped_Mix_4324") or {}
         require(o["output_number"]==11035 and o["content_number"]==2146 and m["output_id"]==o["id"]
                 and m["output_record_id"]==RECORD and m["previous_job"]==OLD_JOB
+                and (m.get("mix") or {}).get("corrective",{}).get("duration_retry_of")==FAILED_REVISION
+                and (m.get("mix") or {}).get("corrective",{}).get("failed_job_id")==FAILED_JOB
+                and m["mix"]["corrective"]["plan"]["payload"].get("timingMode")=="authoritative"
+                and m["mix"]["corrective"]["plan"]["payload"].get("durationIsExplicit") is True
+                and m["mix"]["corrective"]["plan"]["payload"].get("durationInFrames")==900
                 and marker.get("revision_id")==REVISION and marker.get("corrective") is True
                 and o["do_not_publish"] is True and o["auto_publish_enabled"] is False
                 and o["publish_status"]=="Not Ready" and not o.get("studio_scheduled_at")
@@ -52,7 +59,7 @@ def main():
                 and w.get("database_circuit_phase")=="closed" and w.get("admission_paused") is False
                 and w.get("smv1_maintenance_active") is False,"governor_fence")
     def stage(name,extra):
-        require(name=="r5","stage_fence")
+        require(name in ("r4","r5"),"stage_fence")
         res=requests.post(LOCAL+"/stages/"+name,headers=rh,
             json={"output_record_id":RECORD,"extra":{"max_runs":1,**extra}},timeout=180)
         data=res.json()
@@ -63,11 +70,18 @@ def main():
         print("CORRECTIVE_STAGE="+json.dumps({"stage":name,"http":res.status_code,"reason":reason if re.fullmatch(r"[a-z0-9_]+",reason) else "unclassified","processed":run.get("processed") is True}),flush=True)
         return run
     o,m=state()
-    require(m["state"] in ("attached","completed"),"harvest_only_no_launch")
+    failed=one("factory_scoped_mix_4324",{"revision_id":"eq."+FAILED_REVISION})
+    require(failed["state"]=="superseded" and failed["job_id"]==FAILED_JOB and failed["output_id"]==o["id"]
+            and not failed.get("artifact_reservation"),"failed_receipt_fence")
+    if m["state"] in ("accepted","claimed"):
+        require(o["render_status"]=="Ready for Render" and not o.get("remotion_job_id")
+                and not o.get("final_file_url") and not o.get("studio_preview_url"),"launch_fence")
+        health()
+        stage("r4",{"dry_run":False})
     o,m=state()
     job=m.get("job_id")
     require(m["state"] in ("attached","completed") and job==o.get("remotion_job_id")
-            and job!=OLD_JOB and re.fullmatch(r"job-[0-9]{14}-[a-f0-9]{8}(?:-[a-f0-9]{32})?",job or ""),"attach_not_verified")
+            and job not in (OLD_JOB,FAILED_JOB) and re.fullmatch(r"job-[0-9]{14}-[a-f0-9]{8}(?:-[a-f0-9]{32})?",job or ""),"attach_not_verified")
     print("CORRECTIVE_ATTACHED="+job,flush=True)
     for _ in range(24):
         o,m=state()
