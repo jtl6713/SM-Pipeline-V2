@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { producerOwnsMetaGallery4522, completedMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { evaluateReviewPackage } from "./review-package-readiness.mjs";
 import { scopedMixPending } from "./factory-scoped-mix-4324.mjs";
 
@@ -24,7 +25,7 @@ function stampHarness() {
     studioAiThumbnailUrl:value=>String(value||"").startsWith(CDN)?String(value):"",
     studioOutputIsNativePhotoRoute:()=>true,
     item4UrlIsStudioPhotoCrop:()=>false,
-    evaluateReviewPackage,
+    evaluateReviewPackage, producerOwnsMetaGallery4522, completedMetaGallery4522,
     airtableFetch:async (_env,_table,id,payload)=>{writes.push({id,payload});return {id}},
   };
   return {
@@ -94,4 +95,13 @@ test("Phase6 ready restoration never resurrects a skipped output even with old r
     {id:"recScoped",fields:{Output_Status:"In Production",Review_Status:"Changes Requested",Render_Status:"Rendered",Studio_Scoped_Mix_4324:{state:"attached",revision_id:"pending"}}},
   ])assert.equal(await fn({},row),row);
   assert.equal(calls,0);
+});
+
+test("ordinary owned Meta cover hydration cannot promote candidate photos",async()=>{
+  const h=stampHarness();
+  const row=photo({Production_Request_Output:["rec00000000000099"],Selected_Clip_Count:2,
+    Selected_Assets_JSON:JSON.stringify({authority:"studio_owner_uploaded_exact_source",selected_clips:[{url:CDN+"studio/previews/one.jpg"},{url:CDN+"studio/previews/two.jpg"}]}),
+    Studio_Preview_URL:CDN+"studio/previews/one.jpg"});
+  assert.equal(await h.stamp({AIRTABLE_OUTPUT_TABLE_ID:"test"},row,parent),true);
+  assert.equal(JSON.parse(h.writes[0].payload.body).fields.Output_Status,undefined);
 });
