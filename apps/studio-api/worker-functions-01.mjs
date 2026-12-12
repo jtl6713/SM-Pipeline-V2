@@ -1,3 +1,4 @@
+import { producerOwnsMetaGallery4522, completedMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { automaticIdeaRouteDefaults } from "./idea-auto-selected-admission.mjs";
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
@@ -2185,6 +2186,9 @@ export async function studioPatchExistingNativeSlides(env, record, slideIds, cli
 /*__STUDIO_WORKER_END:studioPatchExistingNativeSlides__*/
 
 export async function studioEnsureNativePublishSlides(env, record) {
+  // The exact Studio producer owns both pending and final linked inventory.
+  // Never create synthetic Final Approved slides or mutate its package here.
+  if (producerOwnsMetaGallery4522(record?.fields)) return record;
   const clips = selectedVisualClips(record);
   const igCarousel = String(f(record, "Platform") || "").trim() === "Instagram"
     && /carousel/i.test(String(f(record, "Platform_Output_Type") || f(record, "Studio_Output_Type") || ""));
@@ -9401,6 +9405,8 @@ export function studioNeedsAiThumbnail(parent, requestRecord) {
 /*__STUDIO_WORKER_END:studioNeedsAiThumbnail__*/
 
 export async function studioStampParentAiCoverOnOutput(env, po, parent) {
+  // The final gallery binds its cover to the first verified image.
+  if (completedMetaGallery4522(po?.fields)) return false;
   const ai = studioAiThumbnailUrl(f(parent || {}, "Thumbnail_URL"));
   const caption = String(f(parent || {}, "Caption") || "").trim();
   const currentCaption = String(f(po, "Output_Caption") || "").trim();
@@ -9445,7 +9451,7 @@ export async function studioStampParentAiCoverOnOutput(env, po, parent) {
     fields.Thumbnail_URL = ai;
   }
   if (needsCaption) fields.Output_Caption = caption;
-  if (native && !isStory && !/^ready for review$/i.test(String(f(po, "Output_Status") || ""))) {
+  if (native && !isStory && !producerOwnsMetaGallery4522(po?.fields) && !/^ready for review$/i.test(String(f(po, "Output_Status") || ""))) {
     // Writing a cover/caption is not itself completion of a native-photo
     // package. Promote only when the resulting full Airtable record would
     // pass the same exact completeness gate used by Factory Approve.

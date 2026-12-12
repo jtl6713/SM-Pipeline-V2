@@ -166,6 +166,11 @@ def process_one(
         return {"processed": False, "reason": "no_eligible_platform_output"}
 
     output = outputs[0]
+    # Exact owned Meta galleries use the governed native producer; the legacy
+    # lettering endpoint must never race or rewrite a verified package.
+    from studio_produce.native_gallery import owned_gallery
+    if owned_gallery(output):
+        return {"processed": False, "reason": "native_gallery_owned_by_producer", "output_record_id": output["id"]}
     json_field, clips = _clips_from_output(output)
     if not clips:
         return {

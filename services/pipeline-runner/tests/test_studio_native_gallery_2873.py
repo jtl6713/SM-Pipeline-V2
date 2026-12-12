@@ -209,7 +209,7 @@ def test_build_both_native_siblings_as_exact_unapproved_packages(monkeypatch, du
 def test_native_tiktok_stamps_missing_typed_ratio_without_truncating_photos():
     from studio_produce.stamp import stamp_fields
     clips = [{"order": i+1, "url": f"https://media.chicagoshining.com/studio/previews/item4/example/{i}.jpg",
-              "media_asset_record_id": f"rec{i:014d}", "aspect_ratio": "9:16",
+              "media_asset_record_id": f"rec{i:014d}", "google_drive_file_id": f"drive_{i:020d}", "aspect_ratio": "9:16",
               "media_kind": "photo", "durationFrames": 30} for i in range(19)]
     package = {"native": True, "ratio": "9:16", "clips": clips, "clip_count": 19,
                "total_frames": 570, "effective": {"platform": "TikTok", "output_type": "Multi-Photo"},
@@ -219,6 +219,9 @@ def test_native_tiktok_stamps_missing_typed_ratio_without_truncating_photos():
     fields = stamp_fields(package, None, existing={"fields": {"Platform": "TikTok", "Studio_Output_Type": "Multi-Photo"}})
     assert fields["Aspect_Ratio"] == "9:16"
     assert fields["Selected_Clip_Count"] == 19
+    assert fields["Image_Count"] == 19 and fields["Image_Output_Selected"] is True
+    assert fields["TikTok_Draft_Type"] == "Photo Carousel" and fields["Publish_Status"] == "Not Ready"
+    assert fields["Auto_Publish_Enabled"] is False
     assert fields["Output_Status"] == "Ready for Review"
     assert len(json.loads(fields["Selected_Assets_JSON"])["selected_clips"]) == 19
     assert "Aspect_Ratio" not in stamp_fields(package, None, existing={"fields": {"Aspect_Ratio": "9:16"}})
@@ -276,3 +279,30 @@ def test_exact_pipeline_fanout_hold_is_producer_recoverable_not_generic_release(
     assert g.pending_gallery(shaped)
     assert pick_resume_step({},[shaped])=="render"
     assert not g.pending_gallery({"fields":{**shaped["fields"],"Copyright_Hold":True}})
+
+def test_4522_missing_manifest_cannot_complete_linked_gallery():
+    row={"id":"rec"+"x"*14,"fields":{
+        "Platform":"Instagram","Studio_Output_Type":"Carousel","Platform_Output_Type":"Instagram Carousel",
+        "Production_Request_Output":["rec"+"p"*14],"Output_Status":"Ready for Review",
+        "Render_Status":"Native Photo Route","Studio_Preview_URL":g.CDN+"studio/previews/old.jpg",
+        "Selected_Clip_Count":4}}
+    assert not _output_file_ready(row)
+    assert not g.native_review_manifest_ready(row)
+
+
+def test_4522_matching_manifest_and_marker_are_both_required():
+    clips=[{"order":i,"media_asset_record_id":"rec"+str(i).zfill(14),
+            "google_drive_file_id":"drive"+str(i).zfill(15),
+            "url":g.CDN+"studio/previews/"+str(i)+".jpg"} for i in range(1,3)]
+    package={"authority":g.AUTHORITY,"selected_clips":clips}
+    row={"id":"rec"+"x"*14,"fields":{
+        "Platform":"Facebook","Studio_Output_Type":"Multi-Image Post","Output_Status":"Ready for Review",
+        "Render_Status":"Native Photo Route","Selected_Clip_Count":2,
+        "Selected_Assets_JSON":json.dumps(package),"Render_Clip_List_JSON":json.dumps(clips)}}
+    assert g.native_review_manifest_ready(row) and not _output_file_ready(row)
+    package[g.KEY]={"complete":True,"human_approval_required":True,"provider_writes":0,
+                    "slide_count":2,"package_sha256":"a"*64}
+    row["fields"]["Selected_Assets_JSON"]=json.dumps(package)
+    assert g.verified_gallery(row) and _output_file_ready(row)
+    row["fields"]["Render_Clip_List_JSON"]=json.dumps(clips[::-1])
+    assert not g.native_review_manifest_ready(row) and not _output_file_ready(row)

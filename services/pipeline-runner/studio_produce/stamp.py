@@ -1700,7 +1700,7 @@ def stamp_fields(
         })
         return fields
     if native:
-        from studio_produce.native_gallery import meta_gallery, AUTHORITY
+        from studio_produce.native_gallery import meta_gallery, AUTHORITY, native_review_manifest_ready
         selection = parse_json(field({"fields":{"Selected_Assets_JSON":package.get("selected_assets_json")}}, "Selected_Assets_JSON"), {}) or {}
         # The selected platform variant is authoritative for owned native stills.
         # Persist its ratio on the output itself; Creative GET reads this typed
@@ -1724,6 +1724,28 @@ def stamp_fields(
             "Composition_ID": None,
             "Output_Filename": None,
         })
+        if needs_links:
+            fields.update({"Review_Status":"Pending Review","Publish_Status":"Not Ready",
+                           "Auto_Publish_Enabled":False,"Publish_Retry_Eligible":False,
+                           "Studio_Preview_URL":None})
+        if (selection.get("authority") == AUTHORITY
+                and package.get("effective", {}).get("platform") == "TikTok"):
+            # Timing must not retain a stale render list on the native photo path.
+            fields["Render_Clip_List_JSON"] = package.get("render_clip_list_json")
+            count = package.get("clip_count") or 0
+            if (ratio == "9:16" and selection.get("aspect_ratio") == ratio
+                    and 1 <= count <= 34 and native_review_manifest_ready({"fields":fields})):
+                draft = "Single Photo" if count == 1 else "Photo Carousel"
+                fields.update({"Image_Output_Selected":True,"Image_Count":count,
+                               "Asset_Aspect_Family":"9:16","TikTok_Draft_Type":draft,
+                               "Image_Output_Type":draft,"Image_Publish_Mode":"TikTok Draft",
+                               "Review_Status":"Review Sent","Publish_Status":"Not Ready",
+                               "Auto_Publish_Enabled":False,"Publish_Retry_Eligible":False})
+            else:
+                fields.update({"Output_Status":"In Production","Render_Status":None,
+                               "Studio_Preview_URL":None,"Review_Status":"Pending Review",
+                               "Publish_Status":"Not Ready","Auto_Publish_Enabled":False,
+                               "Asset_Selection_Notes":"TikTok native photo package requires complete ordered 9:16 source identity"})
     else:
         fields.update({
             "Output_Status": "In Production",
@@ -1782,6 +1804,11 @@ def stamp_outputs(
     missing = []
     for output in outputs:
         status = field_str(output, "Output_Status")
+        from studio_produce.native_gallery import owned_gallery, verified_gallery
+        # Restamping a committed gallery would replace its verified revision.
+        if status == "Ready for Review" and owned_gallery(output) and verified_gallery(output):
+            stamped += 1
+            continue
         if status in {"Ready for Review", "Approved for Publishing", "Published"} and (
             field_str(output, "Final_File_URL") or field_str(output, "Studio_Preview_URL") or field_str(output, "Render_Status") == "Native Photo Route"
         ):
