@@ -549,6 +549,7 @@ def health():
             "studio_concurrent_render_claim_protocol": 1,
             "studio_native_gallery_companion_2873": True,
             "studio_native_gallery_distinct_recovery_2873": True,
+            "studio_native_gallery_fanout_release_4522": True,
             "airtable_activity": airtable_activity,
             "studio_write_source": settings.get("studio_write_source") or "airtable",
             "studio_phase6_write_source": settings.get("studio_phase6_write_source") or "airtable",
