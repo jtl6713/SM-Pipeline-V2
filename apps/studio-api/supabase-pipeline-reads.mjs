@@ -3927,6 +3927,22 @@ export function deskHealOutputFilter(kind, options = {}) {
       + "&output_filename=not.is.null&render_total_frames=gt.0&or=(final_file_url.is.null,final_file_url.eq.)"
       + "&and(error_messages->>Composition_ID.not.is.null,error_messages->>Composition_ID.neq.)";
   }
+  if (kind === "inprod_blank_render") {
+    // Blank Render_Status + Selected package never matched Ready|Waiting queue.
+    // Waiting without Remotion_Job_ID is included so heal can stamp Ready.
+    const statuses = [
+      encodeDeskFilterValue("Ready for Render"),
+      encodeDeskFilterValue("Ready to Render"),
+      encodeDeskFilterValue("Waiting in Render Queue"),
+    ].join(",");
+    return "test_run_id=is.null&published_at=is.null&do_not_publish=eq.false"
+      + `&output_status=eq.${encodeDeskFilterValue("In Production")}`
+      + `&error_messages->>Asset_Selection_Status.eq.${encodeDeskFilterValue("Selected")}`
+      + `&or=(render_status.is.null,render_status.eq.,render_status.in.(${statuses}))`
+      + "&or=(remotion_job_id.is.null,remotion_job_id.eq.)&render_clip_list=not.is.null"
+      + "&output_filename=not.is.null&render_total_frames=gt.0&or=(final_file_url.is.null,final_file_url.eq.)"
+      + "&and(error_messages->>Composition_ID.not.is.null,error_messages->>Composition_ID.neq.)";
+  }
   if (kind === "render_stale_final") {
     // Match Airtable: uploaded final + live Remotion status, OR blank/Rendered
     // Render_Status with Final_File_URL while Output_Status is still In Production.
@@ -4139,7 +4155,9 @@ function deskHealSelect(kind) {
   if (kind === "render_vo" || kind === "render_unfetchable" || kind === "inventory_unfetchable") {
     return `${OUTPUT_SELECT},render_clip_list,remotion_props`;
   }
-  if (kind === "render_queue") return `${OUTPUT_SELECT},render_heal_fields`;
+  if (kind === "render_queue" || kind === "inprod_blank_render") {
+    return `${OUTPUT_SELECT},render_heal_fields,render_clip_list,output_filename,render_total_frames`;
+  }
   if (kind === "render_failed") {
     return `${OUTPUT_SELECT},render_clip_list,output_filename,render_total_frames,final_file_storage_status`;
   }

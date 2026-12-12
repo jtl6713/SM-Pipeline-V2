@@ -1,6 +1,10 @@
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { partialRenderStallDecision, partialRenderStallOutputView } from "./partial-render-stall.mjs";
+import {
+  inProdBlankRenderRequeueDecision,
+  inProdBlankRenderOutputView,
+} from "./inprod-blank-render-requeue.mjs";
 import { ownerMayOverride, overrideReviewFields, overlayOnlyHold, readOverrideAsset, executeOwnerPhotoOverride, ownerOverrideReceiptCurrent, protectedPhotoRunnerFetch } from "./existing-photo-overlay-override.mjs";
 import { describeRestrictedIdeaAsset } from "./idea-library-restriction-display.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
@@ -578,6 +582,7 @@ import {
   STUDIO_READ_SNAPSHOT_FRESH_MS,
   PHASE6_CAROUSEL_SLIDES_TABLE,
   STUDIO_RENDER_QUEUE_CANDIDATE_FORMULA,
+  STUDIO_INPROD_BLANK_RENDER_FORMULA,
   STUDIO_RFR_MISSING_COVER_FORMULA,
   STUDIO_IDEA_PROFILE_TABLE_ID,
   STUDIO_PIPELINE_SETTINGS_TABLE_ID,
@@ -13809,9 +13814,63 @@ export async function healStuckStudioRenders(env, { skipR4Admission = false } = 
     }
   }
 
+  // In Production + Selected + clip package + blank job/file with blank /
+  // Waiting / Ready status never entered R4 when Render_Status was blank
+  // (Joseph 2026-12-12 seven-tip inventory). Promote blank/Waiting to Ready
+  // for Render so the existing T1 + queue admit path can take over. Never Approve.
+  const blankPackageRows = await studioListDeskHealOutputs(env, "inprod_blank_render", {
+    limit: 24,
+    sortField: "Output_ID",
+    sortDirection: "asc",
+    filterFormula: STUDIO_INPROD_BLANK_RENDER_FORMULA,
+  }).catch(() => []);
+  let blankPackageRepairs = 0;
+  for (const row of blankPackageRows || []) {
+    if (blankPackageRepairs >= 8) break;
+    const decision = inProdBlankRenderRequeueDecision(inProdBlankRenderOutputView(row, f));
+    if (!decision) continue;
+    try {
+      const current = await airtableFetch(env, outputTable, row.id);
+      const confirmed = inProdBlankRenderRequeueDecision(inProdBlankRenderOutputView(current, f));
+      if (!confirmed) {
+        pulses.push({ key: "R4_INPROD_BLANK_REQUEUE", id: row.id, skipped: "no_longer_eligible" });
+        continue;
+      }
+      if (confirmed.set_ready) {
+        await airtableFetch(env, outputTable, row.id, {
+          method: "PATCH",
+          body: JSON.stringify({
+            fields: {
+              Render_Status: "Ready for Render",
+              Remotion_Error_Message: "",
+              Final_File_Error_Message: "",
+            },
+            typecast: true,
+          }),
+        });
+      }
+      blankPackageRepairs += 1;
+      pulses.push({
+        key: "R4_INPROD_BLANK_REQUEUE",
+        id: row.id,
+        repaired: true,
+        set_ready: confirmed.set_ready,
+        fingerprint: confirmed.fingerprint,
+      });
+    } catch (error) {
+      pulses.push({
+        key: "R4_INPROD_BLANK_REQUEUE",
+        id: row.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   // Prep VO/timing for queue candidates, then admit at most one Remotion start.
   // Do not pulse R4 for every Ready row — that stamped many "Rendering" / Trying Again
   // labels while Remotion can only run one job.
+  // Waiting in Render Queue without Remotion_Job_ID is included so Timing Pending
+  // rows get T1 instead of idling forever under a Waiting label.
   const readyNoJob = await studioListDeskHealOutputs(env, "render_queue", {
     limit: 24,
     sortField: "Output_ID",
