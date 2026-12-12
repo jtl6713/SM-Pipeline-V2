@@ -12,6 +12,7 @@ import {
   pastDueFbReelVideoReadyCdnCandidate,
   pastDueTikTokEmailHandoffPublishedCandidate,
   pastDueIgStoryContainerPollArmCandidate,
+  pastDueIgStoryRtpCdnCreateArmCandidate,
   pastDueFbStoryMediaIdPublishedCandidate,
   pastDueFbStoryCdnPreviewArmCandidate,
   pastDueFbStoryReadyToScheduleCdnArmCandidate,
@@ -89,6 +90,22 @@ test("RESCUE_SKIP container_in_progress with media id clears for poll", () => {
   assert.equal(patch.key, "PAST_DUE_IG_REEL_CONTAINER_POLL");
   assert.equal(patch.body.error_messages.Publish_Error_Stage, "");
   assert.equal(patch.body.publish_status, "Publishing");
+});
+
+test("blank stage + container_in_progress note still arms IG Reel poll (11716)", () => {
+  const r = row({
+    publish_status: "Publishing",
+    error_messages: {
+      Publish_Error_Stage: "",
+      Publish_Error_Message: "",
+      Studio_Publish_Dispatch_Note: "skipped: container_in_progress",
+      Platform_Media_ID: "18131269531917943",
+    },
+  });
+  assert.equal(pastDueIgReelContainerPollCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_REEL_CONTAINER_POLL");
+  assert.equal(patch.body.publish_retry_eligible, true);
 });
 
 test("RESCUE_SKIP without media id is not healed here", () => {
@@ -267,6 +284,27 @@ test("IG Story with container arms Publishing for AP1-IGS-POLL", () => {
   const patch = pastDueProactiveArmPatch(r, NOW);
   assert.equal(patch.key, "PAST_DUE_IG_STORY_CONTAINER_POLL_ARM");
   assert.equal(patch.body.publish_status, "Publishing");
+});
+
+test("IG Story RTP + CDN without container arms AP1-IGS create (8269)", () => {
+  const r = row({
+    platform_output_type: "Instagram Story",
+    publish_status: "Ready to Publish",
+    publish_asset_url: URL,
+    studio_preview_url: URL,
+    auto_publish_enabled: false,
+    error_messages: {},
+  });
+  assert.equal(pastDueIgStoryRtpCdnCreateArmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_STORY_RTP_CDN_CREATE_ARM");
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+  assert.equal(patch.body.auto_publish_enabled, true);
+  assert.equal(patch.body.publish_asset_url, URL);
+  assert.equal(pastDueIgStoryRtpCdnCreateArmCandidate({
+    ...r,
+    error_messages: { IG_Story_Container_ID: "18130803964917943" },
+  }, NOW), false);
 });
 
 test("FB Story Platform_Media_ID stamps Published", () => {
