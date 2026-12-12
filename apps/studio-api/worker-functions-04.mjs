@@ -29,6 +29,7 @@ import { PREFLIGHT_KEY, verifiedSchedulingPreflight } from "./scheduling-approva
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { autonomousPlanOutputSpilloverRepair } from "./autonomous-plan-output-recovery.mjs";
 import { item4DestinationParity } from "./item4-plan-integrity.mjs";
+import { ownerPhotoSetPlan, ownerPhotoSetPlanMatches, ownerPhotoSetResumeType } from "./owner-photo-set-plan-4522.mjs";
 import { vibeAutoReviewVerifiedSource } from "./vibe-auto-review.mjs";
 import { verifyFactoryRenderedMedia } from "./factory-producer-render-evidence.mjs";
 import { appendVerifiedLibraryAssets } from "./factory-producer-library-append.mjs";
@@ -13883,12 +13884,14 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
     });
   }
 
-  // Plan operator platforms before finishAutonomous defaults to Reels.
+  // Explicit Photo Set uses native slides; default autonomous video stays unchanged.
+  const ownerPhotoPlan = ownerPhotoSetPlan(contentType, platforms, libraryIds.length);
   if (!autonomousHasUsableItem4Plan(requestRecord)) {
     const planCall = studioInternalJsonRequest(`/api/production-requests/${requestRecord.id}/plan`, {
       platforms,
       overrides: autonomousPlanOverrides(contentType),
       extras: autonomousPlanExtras(),
+      ...(ownerPhotoPlan ? {package:ownerPhotoPlan.package, overrides:ownerPhotoPlan.overrides, extras:ownerPhotoPlan.extras} : {}),
       skip_fbs1_guard: true,
     });
     await buildItem4OutputPlan(planCall.request, env, planCall.url, authorization);
@@ -14291,11 +14294,13 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       }),
     });
   }
+  const ownerPhotoPlan = acceptedEz ? null : ownerPhotoSetPlan(plan.contentType, plan.platforms, plan.libraryIds.length);
   if (!autonomousHasUsableItem4Plan(requestRecord)) {
     const planCall = studioInternalJsonRequest(`/api/production-requests/${requestRecord.id}/plan`, {
       platforms: plan.platforms,
       overrides: acceptedEz?acceptedEz.destination.overrides:autonomousPlanOverrides(plan.contentType),
       extras: acceptedEz?acceptedEz.destination.extras:autonomousPlanExtras(),
+      ...(ownerPhotoPlan ? {package:ownerPhotoPlan.package, overrides:ownerPhotoPlan.overrides, extras:ownerPhotoPlan.extras} : {}),
       skip_fbs1_guard: true,
     });
     await buildItem4OutputPlan(planCall.request, env, planCall.url, authorization);
@@ -15432,11 +15437,33 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     await attachItem4LibraryAssetIds(env, requestId, incoming, authorization);
     current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
   }
-  if (!autonomousHasUsableItem4Plan(current)) {
+  // Preserve explicit owner stills across initial admission and durable resume.
+  const photoType = ownerPhotoSetResumeType(f(current,"Production_Notes"), f(idea,"Production_Content_Type"), f(current,"Master_Content_Type"), pick.content_type);
+  const photoPlatforms = canonicalProductionPlatforms(arrayOrEmpty(f(idea,"Production_Target_Platforms")));
+  const photoMasters = item4AssetManifest(current);
+  const ownerPhotoPlan = acceptedEz ? null : ownerPhotoSetPlan(photoType, photoPlatforms.length ? photoPlatforms : canonicalProductionPlatforms(arrayOrEmpty(f(current,"Target_Platforms"))), photoMasters.length, {
+    hasVideo:photoMasters.some(asset=>/video|clip/i.test(String(asset.media_kind||asset.mime_type||""))),
+  });
+  const ownerPlanMismatch = ownerPhotoPlan && !ownerPhotoSetPlanMatches(item4ParseJson(f(current,"Studio_Output_Plan_JSON"),null)?.items,ownerPhotoPlan.expected);
+  if (ownerPlanMismatch && autonomousHasUsableItem4Plan(current)) {
+    // Only replan an unpromoted, untouched draft. Never reset real output rows.
+    const latest = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
+    const rows = await outputRowsForProductionRequest(env,requestId,{includeInactive:true});
+    if (String(f(latest,"Request_Status")||"")!=="Draft" ||
+        linkedRecordIds(f(latest,"Promoted_Content_Item")).length ||
+        productionNotesRevisionOpen(f(latest,"Production_Notes")) ||
+        Object.keys(parseStudioProductionJob(latest)||{}).length ||
+        rows.some(row=>linkedRecordIds(f(row,"Platform_Output")).length) ||
+        String(f(latest,"Studio_Output_Plan_JSON")||"")!==String(f(current,"Studio_Output_Plan_JSON")||""))
+      throw new HttpError(409,"Photo Set destination mismatch; existing production preserved for review");
+    current=latest;
+  }
+  if (!autonomousHasUsableItem4Plan(current) || ownerPlanMismatch) {
     const planCall = studioInternalJsonRequest(`/api/production-requests/${requestId}/plan`, {
       platforms: acceptedEz?acceptedEz.destination.platforms:[...AUTONOMOUS_STANDARD_PLATFORMS],
       overrides: acceptedEz?acceptedEz.destination.overrides:autonomousPlanOverrides(pick.content_type),
       extras: acceptedEz?acceptedEz.destination.extras:autonomousPlanExtras(),
+      ...(ownerPhotoPlan ? {platforms:ownerPhotoPlan.platforms,package:ownerPhotoPlan.package,overrides:ownerPhotoPlan.overrides,extras:ownerPhotoPlan.extras} : {}),
       skip_fbs1_guard: true,
     });
     await buildItem4OutputPlan(planCall.request, env, planCall.url, authorization);
@@ -15444,7 +15471,9 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
   }
   if(acceptedEz&&!automaticEzDestinationPlanMatches(current,acceptedEz.destination))
     throw new HttpError(409,"Saved automatic EZ destination plan does not match acceptance");
-  if (pick.content_type) {
+  if (ownerPhotoPlan && !ownerPhotoSetPlanMatches(item4ParseJson(f(current,"Studio_Output_Plan_JSON"),null)?.items,ownerPhotoPlan.expected))
+    throw new HttpError(409,"Photo Set destination plan not verified");
+  if (pick.content_type && !ownerPhotoPlan) {
     current = await alignAutonomousDraftContentType(env, current, pick.content_type);
   }
 
@@ -15515,6 +15544,8 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     await verifyAutomaticMode(current);
     if(acceptedEz&&!automaticEzDestinationPlanMatches(current,acceptedEz.destination))
       throw new HttpError(409,"Automatic EZ destination plan changed before promotion");
+    if(ownerPhotoPlan && !ownerPhotoSetPlanMatches(item4ParseJson(f(current,"Studio_Output_Plan_JSON"),null)?.items,ownerPhotoPlan.expected))
+      throw new HttpError(409,"Photo Set destination plan changed before promotion");
     const preflight = await item4SourceToProductionBridgePreflight(env, current, idea);
     if (!preflight.ready) {
       const blockers = (preflight.issues || []).filter((issue) => !/preview image is still catching up/i.test(String(issue || "")));
@@ -15979,13 +16010,13 @@ export async function resumeAutonomousDrafts(env, authorization, ctx, drafts, ch
         results.push({production_request_id:requestRecord.id,status:"skipped",skip_reason:"manual_production"});
         continue;
       }
-      const contentType = autonomousCanonicalContentType(
+      const contentType = ownerPhotoSetResumeType(f(requestRecord,"Production_Notes"), f(idea,"Production_Content_Type"), f(requestRecord,"Master_Content_Type"), autonomousCanonicalContentType(
         String(f(idea, "Production_Content_Type") || "Vertical Short Video").trim()
-      );
+      ));
       // Serialize Remotion: only the first asset-ready draft enqueues produce in this pass.
       const deferProduce = baseDeferProduce || enqueuedProduce || index > 0;
       try {
-        await alignAutonomousDraftContentType(env, requestRecord, contentType);
+        if(contentType!=="Photo Set") await alignAutonomousDraftContentType(env, requestRecord, contentType);
         const finished = await finishAutonomousProductionRequest(env, authorization, ctx, idea, requestRecord, {
           content_type: contentType,
           media_asset_ids: mediaAssetIds,
