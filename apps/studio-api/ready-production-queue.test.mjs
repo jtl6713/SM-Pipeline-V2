@@ -349,7 +349,7 @@ test("P0 #907 never treats an empty Ready plan as complete", async () => {
     "linked Draft with an empty Ready plan must be rebuilt before preparing variants");
   const finish = worker04.slice(worker04.indexOf("export async function finishAutonomousProductionRequest("),
     worker04.indexOf("/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/"));
-  assert.match(finish, /if \(!autonomousHasUsableItem4Plan\(current\)\)/,
+  assert.match(finish, /if \(!autonomousHasUsableItem4Plan\(current\)(?: \|\| ownerPlanMismatch)?\)/,
     "automatic continuation must not skip invalid Ready plans");
   const manual = worker04.slice(worker04.indexOf("export async function prepareIdeaToReview("),
     worker04.indexOf("/*__STUDIO_WORKER_END:prepareIdeaToReview__*/"));
