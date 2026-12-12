@@ -381,6 +381,27 @@ test("FB Photo source_location_mismatch rebooks +24h", () => {
   const patch = pastDueProactiveArmPatch(r, NOW);
   assert.equal(patch.key, "PAST_DUE_ASSET_HOLD_REBOOK");
   assert.match(String(patch.body.scheduled_post_date || ""), /^2026-12-09T/);
+  assert.equal(patch.body.studio_scheduled_at, patch.body.scheduled_post_date);
+});
+
+test("FB Photo native_gallery hold rebooks +24h", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    scheduled_post_date: "2026-12-08T01:00:00.000Z",
+    error_messages: {
+      Publish_Error_Stage: "native_gallery_hold",
+      Publish_Error_Message: "native_gallery_selected_render_manifest_missing_or_inconsistent",
+    },
+  });
+  assert.equal(pastDueAssetHoldRebookCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_ASSET_HOLD_REBOOK");
+  assert.equal(patch.body.error_messages.Publish_Error_Stage, "native_gallery_hold");
+  assert.equal(patch.body.studio_scheduled_at, patch.body.scheduled_post_date);
 });
 
 test("FB Photo Set missing Image_Output_Selected arms FB0", () => {

@@ -2290,3 +2290,6 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-11 CT — Worker 0.10.1233-candidate-watch-volume: photo listener ranks 12 ideas per minute instead of 2. Oldest scan first. Production-request rows still do not consume a rank slot. No publish, approve, or schedule changes.
 
 2026-12-12 UTC — Worker 0.10.1234-pastdue-arm-guarded-975a: move Past Due proactive arm (+ TT handoff / FB reel public / missing-slideshow) onto guarded minute path; broaden IG Reel container_in_progress poll without RESCUE_SKIP; IG Story RTP CDN create arm; raise early/late limits. Clear Home Past Due wave CHI/MIA/NYC/LA + ~2h predue.
+
+# 0.10.1235-pastdue-native-gallery-rebook-975a — native_gallery asset-hold rebook + studio_scheduled_at; guarded-minute arm baseline retained
+# deploy trigger 2026-12-12T01:25:53Z

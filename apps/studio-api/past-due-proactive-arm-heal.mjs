@@ -35,8 +35,9 @@
  *     Image_Output_Selected → set true so FB0 admits (10931).
  * 16) youtube_video_id_stage_catchup — YT Short with YouTube_Video_ID but stage still
  *     YT0/YT1 → advance to YT2 so YTS2/YTS3 can finalize (4947/7591).
- * 17) asset_hold_rebook — TikTok Needs Asset Repair / 9:16, blank FB Story media, or
- *     FB Photo source_location_mismatch → rebook +24h (7878 / 11507 / 10929).
+ * 17) asset_hold_rebook — TikTok Needs Asset Repair / 9:16, blank FB Story media,
+ *     FB Photo source_location_mismatch, or native_gallery / facebook_not_ready
+ *     photo holds → rebook +24h (also sets studio_scheduled_at) (7878 / 9777).
  * 18) fb_story_rtp_cdn_graph_arm — FB Story already Ready to Publish with CDN but
  *     blank/non-Ready-for-Assets FB status and no media id → auto_publish + Ready
  *     for Assets so FB-STORY-GRAPH admits (8025).
@@ -378,11 +379,15 @@ export function pastDueAssetHoldRebookCandidate(row, nowMs = Date.now()) {
   const bag = bagOf(row);
   const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
   const stage = String(bag.Publish_Error_Stage || row.publish_error_stage || "").trim();
+  const errMsg = String(bag.Publish_Error_Message || row.publish_error_message || "").trim();
   if (row.platform === "TikTok" && /Needs Asset Repair/i.test(draft)) return true;
-  if (/TIKTOK_9X16|ASSET_DURATION|FB_STORY_NO_MEDIA|source_location_mismatch/i.test(stage)) return true;
+  if (/TIKTOK_9X16|ASSET_DURATION|FB_STORY_NO_MEDIA|source_location_mismatch|native_gallery/i.test(stage)) {
+    return true;
+  }
+  if (/native_gallery|facebook_not_ready_for_photo_media/i.test(errMsg)) return true;
   if (row.platform === "Facebook"
     && /Photo Set|Multi-Image/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""}`)
-    && /source_location_mismatch/i.test(String(bag.Publish_Error_Message || row.publish_error_message || ""))) {
+    && /source_location_mismatch|native_gallery|facebook_not_ready_for_photo_media/i.test(errMsg)) {
     return true;
   }
   if (row.platform === "Facebook"
@@ -1189,7 +1194,11 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
   if (pastDueAssetHoldRebookCandidate(row, nowMs)) {
     const rebookIso = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
     const stage = String(bag.Publish_Error_Stage || "").trim()
-      || (row.platform === "TikTok" ? "TIKTOK_9X16_REQUIRED" : "FB_STORY_NO_MEDIA");
+      || (row.platform === "TikTok" ? "TIKTOK_9X16_REQUIRED"
+        : /native_gallery|facebook_not_ready_for_photo_media/i.test(
+          String(bag.Publish_Error_Message || ""),
+        ) ? "native_gallery_hold"
+          : "FB_STORY_NO_MEDIA");
     const nextBag = {
       ...bag,
       Publish_Error_Stage: stage,
@@ -1206,6 +1215,7 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
         publish_status: "Ready to Schedule",
         publish_retry_eligible: false,
         scheduled_post_date: rebookIso,
+        studio_scheduled_at: rebookIso,
         error_messages: nextBag,
         updated_at: new Date(nowMs).toISOString(),
       },
