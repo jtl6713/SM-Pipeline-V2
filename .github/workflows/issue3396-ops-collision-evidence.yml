@@ -65,6 +65,16 @@ jobs:
               $row=[ordered]@{pid=$p.ProcessId;parent=$p.ParentProcessId;name=$name;session=$p.SessionId;created=$p.CreationDate.ToUniversalTime().ToString('o');core=($p.ProcessId -in $coreIds)}
               Write-Output ('RUNNER3396_CHILD_OBSERVATION='+($row|ConvertTo-Json -Compress))
           }
+          $systemConhost=Join-Path $env:SystemRoot 'System32\conhost.exe'
+          $signature=Get-AuthenticodeSignature -LiteralPath $systemConhost
+          $signed=($signature.Status -eq 'Valid' -and $signature.SignerCertificate.Subject -match 'Microsoft Windows|Microsoft Corporation')
+          foreach($p in @($all|Where-Object {$_.Name -ieq 'conhost.exe' -and $_.ParentProcessId -in $owners+$core.ParentProcessId})){
+              $parent=@($all|Where-Object {$_.ProcessId -eq $p.ParentProcessId})|Select-Object -First 1
+              $owner=Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid
+              $parentOwner=Invoke-CimMethod -InputObject $parent -MethodName GetOwnerSid
+              $row=[ordered]@{pid=$p.ProcessId;parent=$p.ParentProcessId;session=$p.SessionId;exact_system_path=($p.ExecutablePath -ieq $systemConhost);valid_system_signature=$signed;owner_matches=($owner.ReturnValue -eq 0 -and $parentOwner.ReturnValue -eq 0 -and $owner.Sid -eq $parentOwner.Sid);created_after_parent=($p.CreationDate -ge $parent.CreationDate);age_from_parent_ms=[math]::Round(($p.CreationDate-$parent.CreationDate).TotalMilliseconds);command_line_available=![string]::IsNullOrWhiteSpace($p.CommandLine);console_argument_shape=([string]$p.CommandLine -match '(?i)conhost\.exe"?\s+0x[0-9a-f]+(?:\s+-ForceV1)?\s*$');direct_children=@($all|Where-Object ParentProcessId -eq $p.ProcessId).Count}
+              Write-Output ('RUNNER3396_CONSOLE_IDENTITY='+($row|ConvertTo-Json -Compress))
+          }
           Write-Output 'RUNNER3396_AUDIT=COMPLETE'
           PS
           test "$(wc -m < /tmp/read-only.ps1)" -le 8000
@@ -83,5 +93,5 @@ jobs:
             [[ "$state" == ok || "$state" == failed ]] && break
             sleep 2
           done
-          jq -r '.job.log // ""' /tmp/job.json | tr -d '\r' | grep -E '^RUNNER3396_(AUDIT_EVENT|CHILD_OBSERVATION)=\{.*\}$|^RUNNER3396_AUDIT=COMPLETE$' || true
+          jq -r '.job.log // ""' /tmp/job.json | tr -d '\r' | grep -E '^RUNNER3396_(AUDIT_EVENT|CHILD_OBSERVATION|CONSOLE_IDENTITY)=\{.*\}$|^RUNNER3396_AUDIT=COMPLETE$' || true
           jq -e '.job.status=="ok"' /tmp/job.json >/dev/null
