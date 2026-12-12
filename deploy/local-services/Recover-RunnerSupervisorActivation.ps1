@@ -4,8 +4,9 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$Commit,
-    [Parameter(Mandatory)][switch]$ConfirmMaintenanceWindow,
-    [Parameter(Mandatory)][switch]$ConfirmLegacyLaunchersFenced
+    [switch]$ConfirmMaintenanceWindow,
+    [switch]$ConfirmLegacyLaunchersFenced,
+    [switch]$PreflightOnly
 )
 $ErrorActionPreference='Stop'
 $prior='0c61c2e64e9dbdc25b75928491341f3c210d5d28'
@@ -26,8 +27,11 @@ $admins=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
 $files=@('owned_job.py','lifecycle.py','source_identity.py','windows_runner.py','journal.py','control_server.py','supervisor.py','verify_boot_source.py')
 function Need([bool]$ok,[string]$why){if(-not $ok){throw $why}}
 function GitRead([string[]]$argv){
-    $rows=@(& git.exe --no-pager -C $repo @argv)
-    Need ($LASTEXITCODE -eq 0) 'Approved Git read failed'
+    $ErrorActionPreference='Continue'
+    $rows=@(& git.exe --no-pager -C $repo @argv 2>&1)
+    $exitCode=$LASTEXITCODE
+    Need ($exitCode -eq 0) 'Approved Git read failed'
+    Need (@($rows|Where-Object {$_ -is [System.Management.Automation.ErrorRecord]}).Count -eq 0) 'Unexpected Git diagnostic; approved read not confirmed'
     return $rows
 }
 function BlobHash([byte[]]$bytes){
@@ -209,19 +213,27 @@ function Assert-Health($h,[string]$version){
     Need (($p -is [int] -or $p -is [long]) -and $p -eq 1) 'Runner claim protocol not verified'
     foreach($key in @('studio_write_source','studio_phase6_write_source','studio_runner_output_read_source','studio_runner_content_read_source')){Need ($h.$key -ceq 'supabase') 'Runner authority not verified'}
 }
-function Assert-RendererIdle{
+function Get-RecoveryRendererCounts{
     $h=FixedJson 'http://127.0.0.1:3333/health'
-    Need ($h.ok -eq $true) 'Renderer health not verified'
+    Need ($h.ok -is [bool] -and $h.ok -eq $true) 'Renderer health not verified'
+    $counts=[ordered]@{}
     foreach($key in @('remotionActiveRenders','remotionInFlightJobs','remotionPreparingJobs','remotionQueuedRenders')){
         $v=$h.$key
-        Need (($v -is [int] -or $v -is [long]) -and $v -eq 0) 'Renderer not idle; no interruption'
+        Need (($v -is [int] -or $v -is [long]) -and $v -ge 0) 'Renderer counter not verified'
+        $counts[$key]=$v
     }
+    return $counts
+}
+function Assert-RendererIdle{
+    $counts=Get-RecoveryRendererCounts
+    Need (@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0) 'Renderer not idle; no interruption'
 }
 function Assert-OpsIdle{
     $h=FixedJson 'http://127.0.0.1:3361/api/status' 'GET' $opsHeaders
     Need ($h.ok -eq $true -and $h.hostname -ieq 'JOE-GAMING' -and $null -ne $h.PSObject.Properties['activeJobId'] -and $null -eq $h.activeJobId) 'Ops job active or status unverified'
 }
-Need ($env:COMPUTERNAME -ieq 'JOE-GAMING' -and ([Security.Principal.WindowsPrincipal]$who).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -and $ConfirmMaintenanceWindow -and $ConfirmLegacyLaunchersFenced -and [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0) 'Owner-local Administrator maintenance required'
+Need ($env:COMPUTERNAME -ieq 'JOE-GAMING' -and ([Security.Principal.WindowsPrincipal]$who).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -and [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0) 'Owner-local Administrator maintenance required'
+Need ($PreflightOnly -or ($ConfirmMaintenanceWindow -and $ConfirmLegacyLaunchersFenced)) 'Apply requires explicit maintenance and launcher fencing confirmations'
 $origin=@(GitRead @('remote','get-url','origin'))
 Need ($origin.Count -eq 1 -and $origin[0] -match '(?i)github\.com[/:]jtl6713/SM-Pipeline-V2(?:\.git)?$') 'Git origin unverified'
 $main=@(GitRead @('rev-parse','origin/main'))
@@ -239,7 +251,7 @@ Need ($task.Settings.RestartCount -eq 0) 'Unexpected automatic task restart poli
 Assert-LegacyFenced
 $oldMarker=Assert-OldIntent
 Assert-OriginalStatus
-$tree=Get-RecoveryTree
+$tree=Get-RecoveryTree -AllowAdditionalChildren
 $stamp=TreeStamp $tree
 $sourceResult=@(& $exe -I -B (Join-Path $code 'verify_boot_source.py') $source)
 Need ($LASTEXITCODE -eq 0 -and $sourceResult.Count -eq 1 -and $sourceResult[0].StartsWith('RUNNER3396_ACTIVATION_SOURCE=')) 'Original installed source/receipt not verified'
@@ -259,7 +271,11 @@ Need ($opsKey.Length -gt 0) 'Ops authentication invalid'
 $opsHeaders=@{Authorization=('Bearer '+$opsKey)}
 Assert-OpsIdle
 $snapshot=FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers
-Need ($snapshot.smv1_maintenance_active -eq $false) 'Another maintenance owner or unavailable state; no change'
+Need ($snapshot.smv1_maintenance_active -is [bool] -and $snapshot.smv1_maintenance_active -eq $false) 'Another maintenance owner or unavailable state; no change'
+# Before acquiring any lease, prove the exact current counter contracts.
+# Bootstrap=true is observation only: the mutation path below always uses false.
+$initialCounts=Get-RunnerDeploymentDrainCounts $snapshot $true
+$initialRendererCounts=Get-RecoveryRendererCounts
 $token=[guid]::NewGuid().ToString('N')
 $leased=$false;$stopAttempted=$false;$verified=$false;$handles=@();$stage='preflight'
 try{
@@ -269,7 +285,12 @@ try{
         $null=$proc.Handle
         Need (-not $proc.HasExited -and $proc.SessionId -eq 0 -and [Math]::Abs(($proc.StartTime.ToUniversalTime()-$p.CreationDate.ToUniversalTime()).TotalMilliseconds) -lt 1) 'Retained process identity changed'
     }
-    Need ((TreeStamp (Get-RecoveryTree)) -ceq $stamp) 'Process tree changed before drain'
+    Need ((TreeStamp (Get-RecoveryTree -AllowAdditionalChildren)) -ceq $stamp) 'Process tree changed before drain'
+    Write-Output ('RUNNER3396_RECOVERY_PREFLIGHT=PASS active_jobs='+$initialCounts.active_jobs+' renderer_active='+$initialRendererCounts.remotionActiveRenders+' maintenance_active=false')
+    if($PreflightOnly){
+        Write-Output 'RUNNER3396_RECOVERY_READ_ONLY=COMPLETE no_lease=true no_stop=true no_install=true'
+        return
+    }
     $stage='drain'
     $gate=FixedJson 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' 'POST' $headers @{action='begin';token=$token}
     Need ($gate.ok -eq $true) 'Maintenance ownership not confirmed'
@@ -371,10 +392,15 @@ try{
     # Never release someone else's token or delete a pending journal/marker.
     if($leased -and -not $stopAttempted){
         try{
-            Need ((TreeStamp (Get-RecoveryTree)) -ceq $stamp) 'Incumbent changed'
+            Need ((TreeStamp (Get-RecoveryTree -AllowAdditionalChildren)) -ceq $stamp) 'Incumbent changed'
             $end=FixedJson 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' 'POST' $headers @{action='end';token=$token}
             Need ($end.ok -eq $true) 'Own token release unconfirmed'
         }catch{Write-Warning 'Own maintenance release unconfirmed; bounded lease remains'}
+    }
+    if($stage -eq 'preflight'){
+        # All explicit guard messages are fixed text; raw exception details may
+        # contain local paths or credentials. Show only safe fixed diagnostics.
+        throw "RUNNER3396_RECOVERY_PREFLIGHT=REFUSED exception=$($_.Exception.GetType().Name) line=$($_.InvocationInfo.ScriptLineNumber); no service mutation"
     }
     throw "RUNNER3396_RECOVERY_UNCONFIRMED stage=$stage stop_attempted=$stopAttempted verified=$verified exception=$($_.Exception.GetType().Name); do not retry blindly"
 }finally{
