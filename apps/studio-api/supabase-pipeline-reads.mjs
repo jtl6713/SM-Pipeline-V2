@@ -5202,24 +5202,29 @@ export async function readFactoryNativeSlideInventory(env, parents, { read = pat
     /carousel|multi[\s-]?image|photo[\s-]?set/i.test(String(p.studio_output_type || "") + " " + String(p.platform_output_type || "")) &&
     ["Ready for Review"].includes(p.output_status) && !p.test_run_id
   ).map(p => [p.airtable_record_id,p])).values()];
-  for (let start = 0; start < candidates.length; start += 20) {
-    const chunk = candidates.slice(start,start+20);
-    const numbers = [...new Set(chunk.map(p=>Number(p.output_number)).filter(n=>Number.isSafeInteger(n)&&n>0))];
+  // One proven contains-filter per output. The batched
+  // `or=(fields->PO_Output_ID.cs.[n],...)` form does not match the filter
+  // every other gallery read uses (`fields->PO_Output_ID=cs.[n]`). A full
+  // page or a 400 then marked every carousel in the chunk unavailable, Home
+  // kept the previous production snapshot, and these Ready-for-Review
+  // galleries stayed in the In Production count while Overview still listed
+  // them in Approval Factory.
+  for (const parent of candidates) {
+    const number = Number(parent.output_number);
     let rows = null;
-    if (numbers.length) {
+    if (Number.isSafeInteger(number) && number > 0) {
       try {
-        const filters = numbers.map(n=>"fields->PO_Output_ID.cs."+encodeURIComponent(JSON.stringify([n]))).join(",");
-        const limit = numbers.length * 12;
-        const response = await read("carousel_slides?deleted_from_carousel=eq.false&or=("+filters+")"+
-          "&select=airtable_record_id,current_order,deleted_from_carousel,fields&order=airtable_record_id.asc&limit="+limit);
-        if (Array.isArray(response) && response.length < limit) rows=response;
-      } catch { /* fail closed for this chunk only */ }
+        const response = await read(
+          "carousel_slides?deleted_from_carousel=eq.false"
+          + "&fields->PO_Output_ID=cs." + encodeURIComponent(JSON.stringify([number]))
+          + "&select=airtable_record_id,current_order,deleted_from_carousel,fields"
+          + "&order=current_order.asc,airtable_record_id.asc&limit=12"
+        );
+        // 12 is above the gallery max of 10. A full page is not this output's inventory.
+        if (Array.isArray(response) && response.length < 12) rows = response;
+      } catch { /* fail closed for this output only */ }
     }
-    for (const parent of chunk) {
-      const subset = rows === null ? null : rows.filter(r=>Array.isArray(r?.fields?.PO_Output_ID) &&
-        r.fields.PO_Output_ID.includes(Number(parent.output_number)));
-      result.set(parent.airtable_record_id,inspectFactoryNativeSlideInventory(parent,subset));
-    }
+    result.set(parent.airtable_record_id, inspectFactoryNativeSlideInventory(parent, rows));
   }
   return result;
 }
