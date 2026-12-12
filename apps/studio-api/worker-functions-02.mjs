@@ -3971,7 +3971,7 @@ export async function maybeHealDraftNarrationVoice(env, record, idea, authorizat
 }
 /*__STUDIO_WORKER_END:maybeHealDraftNarrationVoice__*/
 
-export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null, directModeLease = false, finishedMaeAuthorized = false, expectedAutomaticSelection = null } = {}) {
+export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null, directModeLease = false, finishedMaeAuthorized = false, expectedAutomaticSelection = null, requireNoExistingRequest = false } = {}) {
   const now = new Date().toISOString();
   const defaults = productionRequestDefaultsFromIdea(idea);
   // HTML/EZ defaults send Kate. Treat that as unset unless the operator explicitly
@@ -4045,7 +4045,7 @@ export async function createDraftForIdea(env, idea, authorization, input = null,
     method: "POST",
     body: JSON.stringify({ fields, typecast: true }),
   });
-  if (expectedAutomaticSelection && (!directModeLease || !scopedIdeaModeTransitionEnabled(env)))
+  if ((expectedAutomaticSelection || requireNoExistingRequest) && (!directModeLease || !scopedIdeaModeTransitionEnabled(env)))
     throw new HttpError(503,"Automatic selected-media admission lease unavailable");
   if (!directModeLease || !scopedIdeaModeTransitionEnabled(env)) return save();
   const token = crypto.randomUUID();
@@ -4060,9 +4060,11 @@ export async function createDraftForIdea(env, idea, authorization, input = null,
       if (!selected || JSON.stringify(selected)!==JSON.stringify(expectedAutomaticSelection) ||
           firstLinkedRecordId(f(current,"Content_Profile"))!==ideaProfileId)
         throw new HttpError(409,"Automatic selected media or route changed before admission");
+    }
+    if (expectedAutomaticSelection || requireNoExistingRequest) {
       const canonical = await listSupabaseOpenProductionRequestsForIdea(env, idea.id);
-      if (!Array.isArray(canonical) || canonical.length)
-        throw new HttpError(409,"Existing Production ownership must be reconciled before admission");
+      if (!Array.isArray(canonical)) throw new HttpError(503,"Production ownership unavailable; check progress before retrying");
+      if (canonical.length) throw new HttpError(409,"An existing Production request owns this Idea. Check its progress before retrying.");
     }
     if (!(await runnerWorkerLease(env,"renew",idea.id,token)).admitted)
       throw new HttpError(409,"Idea production admission lease lost");
