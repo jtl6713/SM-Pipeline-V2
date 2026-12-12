@@ -117,9 +117,20 @@ class WindowsRunner:
         self.verify_source(source)
         need(previous == self.identity, "source changed during launch")
         version = self.identity["version"]
-        need(all(health_matches(request(base, "/health"), version) for base in (LOCAL, PUBLIC)),
-             "local/public health or authority mismatch")
-        return self.job.owns_listener(self.observe_listener())
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            need(self.job.owns_listener(self.observe_listener()), "owned listener changed")
+            try:
+                healthy = all(health_matches(request(base, "/health"), version) for base in (LOCAL, PUBLIC))
+            except (OSError, ValueError, RuntimeError):
+                healthy = False
+            if healthy:
+                return self.job.owns_listener(self.observe_listener())
+            time.sleep(2)
+        raise RuntimeError("local/public health or authority mismatch")
+
+    def running_observation(self):
+        return self.job is not None and self.job.owns_listener(self.observe_listener())
 
     def start_owned(self, source):
         need(self.port_empty() and self.identity and self.identity["commit"] == source, "launch precondition failed")
