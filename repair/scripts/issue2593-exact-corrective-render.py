@@ -52,7 +52,7 @@ def main():
                 and w.get("database_circuit_phase")=="closed" and w.get("admission_paused") is False
                 and w.get("smv1_maintenance_active") is False,"governor_fence")
     def stage(name,extra):
-        require(name in ("r4","r5"),"stage_fence")
+        require(name=="r5","stage_fence")
         res=requests.post(LOCAL+"/stages/"+name,headers=rh,
             json={"output_record_id":RECORD,"extra":{"max_runs":1,**extra}},timeout=180)
         data=res.json()
@@ -60,16 +60,10 @@ def main():
         runs=d.get("runs") or [d.get("run") or {}]
         run=runs[0] if len(runs)==1 else {}
         reason=str(run.get("reason") or "none")
-        print("CORRECTIVE_STAGE="+json.dumps({"stage":name,"http":res.status_code,"reason":reason if re.fullmatch(r"[a-z_]+",reason) else "unclassified","processed":run.get("processed") is True}),flush=True)
+        print("CORRECTIVE_STAGE="+json.dumps({"stage":name,"http":res.status_code,"reason":reason if re.fullmatch(r"[a-z0-9_]+",reason) else "unclassified","processed":run.get("processed") is True}),flush=True)
         return run
     o,m=state()
-    if m["state"] in ("accepted","claimed"):
-        require(o["render_status"]=="Ready for Render" and not o.get("remotion_job_id")
-                and not o.get("final_file_url") and not o.get("studio_preview_url"),"launch_fence")
-        health()
-        # This corrective route intentionally rejects dry-run. Existing immutable
-        # receipt + native keyed claim is the preflight and duplicate fence.
-        stage("r4",{"dry_run":False})
+    require(m["state"] in ("attached","completed"),"harvest_only_no_launch")
     o,m=state()
     job=m.get("job_id")
     require(m["state"] in ("attached","completed") and job==o.get("remotion_job_id")
@@ -86,11 +80,22 @@ def main():
         require(data.get("jobId")==job,"provider_identity")
         if str(data.get("status","")).lower() in ("completed","complete","done","rendered") and data.get("renderUrl"):
             health()
-            dry=stage("r5",{"dry_run":True,"expected_existing_job_id":job})
+            # The generic expected_existing_job_id gate only accepts a public
+            # status URL. This corrective revision has an exact authenticated
+            # loopback keyed binding; native scoped R5 validates that binding,
+            # terminal proof and immutable reservation. Do not use legacy gate.
+            require(m["state"]=="attached" and m["status_url"]==RENDER+"/status/"+job
+                    and (o.get("error_messages") or {}).get("Remotion_Status_URL")==m["status_url"]
+                    and o["render_status"]=="Rendering" and not o.get("final_file_url")
+                    and not o.get("studio_preview_url"),"exact_scoped_loopback_binding")
+            dry=stage("r5",{"dry_run":True})
             if dry.get("dry_run") is True and dry.get("route")=="complete" and dry.get("output_record_id")==RECORD:
                 o,m=state()
                 if o["render_status"]!="Rendered":
-                    stage("r5",{"dry_run":False,"expected_existing_job_id":job})
+                    require(m["state"]=="attached" and m["job_id"]==job and o.get("remotion_job_id")==job
+                            and m["status_url"]==RENDER+"/status/"+job
+                            and (o.get("error_messages") or {}).get("Remotion_Status_URL")==m["status_url"],"job_drift")
+                    stage("r5",{"dry_run":False})
             o,m=state()
             if o["render_status"]=="Rendered" and o.get("final_file_url") and m.get("artifact_reservation"):
                 print("CORRECTIVE_HARVESTED="+job,flush=True)
