@@ -6,7 +6,7 @@ import {airtableShapedOutputFromSupabase as scopedShape} from "./supabase-pipeli
 import { runPublishedReservationRecovery } from "./published-reservation-recovery.mjs";
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { concurrentRenderReleaseEnv, concurrentRenderTrial, CONCURRENT_RENDER_MAX } from "./render-refill.mjs";
-import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron } from "./idea-candidate-media.mjs";
+import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron, CANDIDATE_WATCH_MINUTE_RANK_LIMIT } from "./idea-candidate-media.mjs";
 import { runSelectedVoPending } from "./selected-voiceover-pending.mjs";
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
@@ -1526,7 +1526,8 @@ export default {
           // Previous release: 0.10.1226-concurrent-dispatch-4403
           // Previous release: 0.10.1229-story-remix-4324
           // Previous release: 0.10.1230-pastdue-proactive-starve-975a
-          version: "0.10.1232-pastdue-tt-drive-waiting-975a",
+          // Previous release: 0.10.1232-pastdue-tt-drive-waiting-975a
+          version: "0.10.1233-candidate-watch-volume",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -4955,7 +4956,7 @@ export default {
       if (env.STUDIO_MEDIA && candidateWatchHealthy()) ctx.waitUntil(
         runNormalCapacityMaintenance(env.STUDIO_MEDIA,"candidate-media-watch",()=>scanCandidateMediaWatches(env,{
           rank:idea=>rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true}),
-          limit:collectorCron==="* * * * *"?2:1,minuteCadence:collectorCron==="* * * * *",healthy:candidateWatchHealthy,
+          limit:collectorCron==="* * * * *"?CANDIDATE_WATCH_MINUTE_RANK_LIMIT:1,minuteCadence:collectorCron==="* * * * *",healthy:candidateWatchHealthy,
         }),{healthy:candidateWatchHealthy})
         .then(result=>console.info("CANDIDATE_MEDIA_WATCH_3334",JSON.stringify(result)))
         .catch(()=>console.warn("CANDIDATE_MEDIA_WATCH_3334 unavailable")));

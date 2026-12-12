@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {assertCandidateSelectionWrite} from "./idea-photo-wait.mjs";
-import {enrichIdeaAssignedMediaKinds,candidateMediaEligible,candidateRequiresNewMedia,candidateAssetIsNew,candidateMediaPatch,candidateMediaIds,validateCandidateSelection,candidateWatchState,candidateUploadEligible,commitCandidateMedia,setCandidateMediaWatch,scanCandidateMediaWatches,shouldRunCandidateMediaWatchCron} from "./idea-candidate-media.mjs";
+import {enrichIdeaAssignedMediaKinds,candidateMediaEligible,candidateRequiresNewMedia,candidateAssetIsNew,candidateMediaPatch,candidateMediaIds,validateCandidateSelection,candidateWatchState,candidateUploadEligible,commitCandidateMedia,setCandidateMediaWatch,scanCandidateMediaWatches,shouldRunCandidateMediaWatchCron,CANDIDATE_WATCH_MINUTE_RANK_LIMIT} from "./idea-candidate-media.mjs";
 for(const profile of ["recChicago","recLA","recMiami","recNewYork"]) {
   for(const mode of ["manual","automatic"]) test(profile+" "+mode+" held candidate media is independent of lifecycle",()=>{
     const fields={Candidate_Status:"On Hold",Studio_Production_Source:"idea",Studio_Production_Mode:mode,Content_Profile:[profile],Studio_Photo_Wait_Status:"Not Needed",Production_Config_Notes:"owner brief"};
@@ -194,6 +195,28 @@ test("listener prioritizes oldest scans over unrelated row edits and retains sug
  assert.deepEqual(calls,["recNever","recOld"]);assert.deepEqual(writes,calls);
  assert.equal(result.scanned,2);assert.equal(result.errors,0);
  assert.ok(rows.every(row=>!row.payload.Studio_Matched_Media_Assets));
+});
+
+test("minute listener ranks twelve oldest due ideas and does not spend slots on owned requests",async()=>{
+  assert.equal(CANDIDATE_WATCH_MINUTE_RANK_LIMIT,12);
+  const worker=readFileSync(new URL("./worker.js",import.meta.url),"utf8");
+  assert.match(worker,/limit:collectorCron==="\* \* \* \* \*"\?CANDIDATE_WATCH_MINUTE_RANK_LIMIT:1/);
+  const profile="recChicago",uuid="profile",now=Date.parse("2026-12-11T21:00:00Z");
+  const make=(id,scan)=>({airtable_record_id:id,content_profile_id:uuid,status:"Generated",production_mode:null,production_source:null,updated_at:"2026-11-26T00:00:00Z",created_at:"2026-11-26T00:00:00Z",payload:{Content_Profile:[profile],Candidate_Status:"Generated",Production_Content_Type:"Carousel",Studio_Candidate_Photo_Watch:{enabled:true,status:"waiting",match_ids:[],last_scan_at:scan}}});
+  const rows=[];
+  for(let i=0;i<4;i++) rows.push(make("recLock"+i,new Date(now-(40-i)*60000).toISOString()));
+  for(let i=0;i<20;i++) rows.push(make("recDue"+String(i).padStart(2,"0"),new Date(now-(30-i)*60000).toISOString()));
+  rows.push(make("recFresh",new Date(now-30000).toISOString()));
+  const calls=[];
+  const deps={resolveProfile:async()=>uuid,openRequests:async(_env,id)=>id.startsWith("recLock")?[{id:"recRequest"}]:[],rest:async(_env,url,opts={})=>{
+    if(opts.method!=="PATCH") return structuredClone(rows);
+    const row=rows.find(r=>url.includes("airtable_record_id=eq."+r.airtable_record_id));
+    return [{...row,...opts.body}];
+  }};
+  const result=await scanCandidateMediaWatches(env,{now,limit:50,minuteCadence:true,rank:async idea=>{calls.push(idea.id);return [];}},deps);
+  assert.equal(result.scanned,12);
+  assert.equal(result.errors,0);
+  assert.deepEqual(calls,Array.from({length:12},(_,i)=>"recDue"+String(i).padStart(2,"0")));
 });
 
 
