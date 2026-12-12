@@ -14948,7 +14948,96 @@ export async function studioHealFailedStatuses(env, options = {}) {
     if (status !== "Failed" && !deskTransientPublishError(err) && !needsHeal) continue;
     if (status === "Failed" && !needsHeal) continue;
     retried += 1;
-    const corruptUpload = /2207082|media upload has failed/i.test(err);
+    // LA 11281 class: ambiguous Meta ERROR with Platform_Media_ID — poll first,
+    // never Graph-create a duplicate. After one poll receipt still ERROR, clear
+    // media once and requeue with CDN (single requeue receipt fences storms).
+    const mediaId = String(f(row, "Platform_Media_ID") || "").trim();
+    const igReelAmbiguous = String(f(row, "Platform") || "") === "Instagram"
+      && /Reel/i.test(String(f(row, "Platform_Output_Type") || ""))
+      && status === "Failed"
+      && mediaId
+      && /ambiguous|provider reconciliation|status_code:\s*ERROR|2207076|2207082|media upload has failed/i.test(err);
+    if (igReelAmbiguous) {
+      const bagNote = String(f(row, "Studio_Publish_Dispatch_Note") || "");
+      const reconcileDone = /IG_REEL_AMBIGUOUS_RECONCILE/i.test(bagNote);
+      const requeueDone = /IG_REEL_AMBIGUOUS_REQUEUE/i.test(bagNote);
+      try {
+        if (!reconcileDone) {
+          await airtableFetch(env, outputTable, row.id, {
+            method: "PATCH",
+            body: JSON.stringify({
+              fields: {
+                Publish_Status: "Publishing",
+                Publish_Retry_Eligible: true,
+                Publish_Next_Retry_At: null,
+                Manual_Fallback_Required: false,
+                Publish_Locked_By: "",
+                Publish_Locked_At: null,
+                Publish_Error_Message: "",
+                Platform_Media_ID: mediaId,
+                Studio_Publish_Dispatch_Note:
+                  "IG_REEL_AMBIGUOUS_RECONCILE: poll existing media_id (no Graph create)",
+              },
+              typecast: true,
+            }),
+          });
+          const refreshed = await airtableFetch(env, outputTable, row.id).catch(() => row);
+          const dispatched = await studioDispatchApprovedPublishNow(env, refreshed);
+          pulses.push({
+            key: "IG_REEL_AMBIGUOUS_RECONCILE",
+            id: row.id,
+            ok: dispatched?.ok !== false,
+            target: dispatched?.target || dispatched?.skipped || null,
+            media_id: mediaId.slice(0, 40),
+          });
+        } else if (!requeueDone) {
+          const cdn = String(f(row, "Studio_Preview_URL") || f(row, "Publish_Asset_URL") || "").trim();
+          const cdnOk = /^https:\/\/media\.chicagoshining\.com\//i.test(cdn);
+          await airtableFetch(env, outputTable, row.id, {
+            method: "PATCH",
+            body: JSON.stringify({
+              fields: {
+                Publish_Status: "Ready to Publish",
+                Publish_Retry_Eligible: true,
+                Publish_Next_Retry_At: null,
+                Manual_Fallback_Required: false,
+                Publish_Error_Message: "",
+                Publish_Error_Stage: "",
+                Publish_Locked_By: "",
+                Publish_Locked_At: null,
+                Platform_Media_ID: "",
+                ...(cdnOk ? { Publish_Asset_URL: cdn } : {}),
+                Studio_Publish_Dispatch_Note:
+                  "IG_REEL_AMBIGUOUS_REQUEUE: cleared ERROR media_id; one CDN create",
+              },
+              typecast: true,
+            }),
+          });
+          const refreshed = await airtableFetch(env, outputTable, row.id).catch(() => row);
+          const dispatched = await studioDispatchApprovedPublishNow(env, refreshed);
+          pulses.push({
+            key: "IG_REEL_AMBIGUOUS_REQUEUE",
+            id: row.id,
+            ok: dispatched?.ok !== false,
+            target: dispatched?.target || dispatched?.skipped || null,
+          });
+        } else {
+          pulses.push({
+            key: "IG_REEL_AMBIGUOUS_FENCED",
+            id: row.id,
+            skipped: "already_reconciled_and_requeued",
+          });
+        }
+      } catch (error) {
+        pulses.push({
+          key: "IG_REEL_AMBIGUOUS_HEAL",
+          id: row.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      continue;
+    }
+    const corruptUpload = /2207082|2207076|media upload has failed/i.test(err);
     const alreadyRetried = Number(f(row, "Publish_Attempt_Count") || 0) >= 2
       || Number(f(row, "Studio_Publish_Dispatch_Count") || 0) >= 2;
     if (corruptUpload && alreadyRetried && String(f(row, "Render_Status") || "") !== "Rendering") {

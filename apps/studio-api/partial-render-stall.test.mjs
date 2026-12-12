@@ -100,5 +100,5 @@ test("guarded minute cron resumes the stalled producer and does not approve", ()
   assert.match(heal, /partialRenderStallDecision\(/);
   assert.doesNotMatch(heal, /Output_Status:\s*"Approved/);
   assert.doesNotMatch(heal, /item4PulseR4Python/);
-  assert.match(worker, /version: "0\.10\.1238-partial-render-priority"/);
+  assert.match(worker, /version: "0\.10\.1239-pastdue-surge-clear-975a"/);
 });
