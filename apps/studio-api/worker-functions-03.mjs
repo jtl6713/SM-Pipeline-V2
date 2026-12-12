@@ -1,3 +1,4 @@
+import { stagedMetaGallery4522, metaGalleryStageFields4522, completedMetaGallery4522, producerOwnsMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
 import {scopedMixHandoff,scopedMixPending,scopedMixMarker,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
@@ -11097,6 +11098,9 @@ export async function studioContinuationOpenReadyForReview(env, po, reason) {
     return { action: "stop", reason: "terminal" };
   }
   const status = String(f(live, "Output_Status") || "");
+  if (producerOwnsMetaGallery4522(live.fields) && !completedMetaGallery4522(live.fields)) {
+    return { action: "wait_variants", reason: "native_gallery_producer_verification" };
+  }
   if (/^ready for review$/i.test(status)) {
     return { action: "reviewable", reason: reason || "already_ready" };
   }
@@ -11283,6 +11287,11 @@ export async function studioContinuationStampPackage(env, po, context) {
         if (Object.prototype.hasOwnProperty.call(seed, key)) fields[key] = seed[key];
       }
     }
+  } else if (stagedMetaGallery4522(effective.platform,effective.output_type,effective.route?.proven_mapping || f(po,"Platform_Output_Type"),sourcePackage)) {
+    Object.assign(fields,metaGalleryStageFields4522(sourcePackage));
+    fields.Composition_ID=null;
+    fields.Output_Filename=null;
+    fields.Asset_Selection_Status=null;
   } else if (nativePhoto) {
     fields.Output_Status = "In Production";
     fields.Render_Status = null;
@@ -11317,6 +11326,16 @@ export async function studioContinuationStampPackage(env, po, context) {
 
 export async function studioContinuationInspectOutput(env, po, cache) {
   if (studioOutputIsTerminalForContinuation(po)) return { action: "stop", reason: "terminal" };
+  if (producerOwnsMetaGallery4522(po.fields)) {
+    if (completedMetaGallery4522(po.fields)) return {action:"reviewable",reason:"verified_native_gallery"};
+    if (String(f(po,"Render_Status")||"")==="Native Photo Route") {
+      // The governed request owner, not the generic lettering watchdog, builds
+      // the gallery. A normal pulse is deduplicated; never reset a terminal job.
+      const context=await studioContinuationLoadContext(env,po,cache).catch(()=>null);
+      if(context?.requestRecord?.id) await item4PulseStudioProduceJob(env,context.requestRecord.id).catch(()=>null);
+      return {action:"wait_variants",reason:"native_gallery_producer_verification"};
+    }
+  }
   // Finished-video Stories render a short teaser via Remotion — not full-file passthrough.
   if (studioIsFinishedVideoFilePassthrough(po) || (
     studioIsFinishedPassthrough(po) && !studioAzIsStory(studioOutputTypeLabel(po))
@@ -11576,6 +11595,10 @@ export async function studioContinuationInspectOutput(env, po, cache) {
 
   if (hasClips || nativePhoto || studioOutputWrongVideoSelectorPath(po) || studioOutputIsPhotoSequenceRoute(po)) {
     await studioContinuationStampPackage(env, po, context);
+    if (stagedMetaGallery4522(context.effective.platform,context.effective.output_type,context.effective.route?.proven_mapping || f(po,"Platform_Output_Type"),sourcePackage)) {
+      if(hasClips) await item4PulseStudioProduceJob(env,context.requestRecord.id).catch(()=>null);
+      return {action:"wait_variants",reason:"native_gallery_producer_verification"};
+    }
     if (nativePhoto && hasClips) {
       const lettering = await item4PulseLetterPython(env, { outputRecordId: po.id }).catch((error) => ({
         error: error instanceof Error ? error.message : String(error),
@@ -11770,6 +11793,7 @@ export async function pulseStudioContinuationJobs(env, options = {}) {
 
 export async function studioContinuationMediaGate(env, po, cache) {
   if (studioOutputIsTerminalForContinuation(po)) return { action: "stop", reason: "terminal" };
+  if (completedMetaGallery4522(po.fields)) return {action:"media_ok",reason:"verified_native_gallery"};
   const parentId = studioFirstLinkedId(f(po, "Content_Item"));
   if (!parentId) return { action: "skip", reason: "no_parent" };
   if (!cache.parents.has(parentId)) {
