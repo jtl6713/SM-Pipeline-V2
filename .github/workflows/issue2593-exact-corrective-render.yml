@@ -1,4 +1,4 @@
-name: Issue 2593 exact corrective render and harvest
+name: Issue 2593 exact corrective harvest
 on:
   pull_request:
     branches: [main]
@@ -29,8 +29,8 @@ jobs:
           python - <<'PY'
           from pathlib import Path
           s=Path('repair/scripts/issue2593-exact-corrective-render.py').read_text()
-          assert s.count('requests.post(')==1
-          for token in ('95e073e5-08bc-4c4a-a46c-110350002593','rec41qXdPgUTOF3p9','expected_existing_job_id','exact_revision_or_publication_fence','artifact_reservation','job_drift'):
+          assert s.count('requests.post(')==1 and 'stage("r4"' not in s
+          for token in ('95e073e5-08bc-4c4a-a46c-110350002593','rec41qXdPgUTOF3p9','exact_scoped_loopback_binding','exact_revision_or_publication_fence','artifact_reservation','job_drift'):
               assert token in s
           for token in ('requests.patch','requests.put','requests.delete','/publish-now','/rpc/'):
               assert token not in s
