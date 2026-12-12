@@ -161,6 +161,57 @@ def _video_jpegs(content: bytes, filename: str) -> list[bytes]:
         return samples
 
 
+def review_existing_photo_overlay(*, content: bytes, filename: str, mime_type: str,
+                                  profile_name: str, initial: dict[str, Any]) -> dict[str, Any]:
+    """Resolve ambiguous first-pass photo evidence without masking any pixels.
+
+    This is a second, higher-resolution review, not a rights or hold override.
+    Explicit third-party blocks and unavailable/invalid initial screens stay held.
+    """
+    if (initial.get("decision") != "review" or initial.get("frames_checked") != 1
+            or not initial.get("indicators") or not initial.get("evidence")
+            or not str(mime_type or "").lower().startswith("image/")):
+        return initial
+    try:
+        with Image.open(io.BytesIO(content)) as src:
+            im=ImageOps.exif_transpose(src).convert("RGB")
+            w,h=im.size
+            if w*h>MAX_IMAGE_PIXELS or min(w,h)<512:
+                return initial
+            # Four overlapping quadrants preserve every pixel in the frame.
+            # Higher-resolution crops reveal small marks lost in the overview.
+            crops=[(0,0,(w*3+3)//5,(h*3+3)//5),
+                   (w*2//5,0,w,(h*3+3)//5),
+                   (0,h*2//5,(w*3+3)//5,h),
+                   (w*2//5,h*2//5,w,h)]
+            samples=[_photo_jpeg(content,filename)]
+            for bounds in crops:
+                tile=im.crop(bounds)
+                tile.thumbnail((1600,1600))
+                out=io.BytesIO()
+                tile.save(out,format="JPEG",quality=92)
+                samples.append(out.getvalue())
+        prompt=(_PROMPT+"\nIndependent detailed review of ONE photo: image 1 is the full overview; "
+                "images 2–5 are overlapping top-left, top-right, bottom-left and bottom-right crops. "
+                "Examine the whole image and all crops. Resolve any ambiguous visible overlay with "
+                "specific location and actual text or scene context. A clean answer must explicitly "
+                "explain why the apparent mark is an allowed first-party mark or physical scene content, "
+                "or why no overlay exists. Never assume an illegible mark is first-party. "
+                "Any disallowed or unresolved mark remains blocked/review. "
+                "Profile context: "+str(profile_name or "Unspecified")[:100])
+        result=classify_asset(prompt,image_urls=[
+            "data:image/jpeg;base64,"+base64.b64encode(b).decode("ascii") for b in samples],
+            max_output_tokens=550)
+        detailed=normalize_screen_result(result.get("parsed"),frames_checked=1)
+        if detailed["decision"]=="clean":
+            detailed["evidence"]=("Detailed full-photo + four overlapping crop review: "+
+                                  detailed["evidence"])[:300]
+        return detailed
+    except Exception as exc:
+        logger.warning("%s detailed review unavailable: %s",SIGNATURE,type(exc).__name__)
+        return initial
+
+
 def screen_asset(*, content: bytes, filename: str, mime_type: str = "",
                  profile_name: str = "") -> dict[str, Any]:
     """Screen a new source upload before sharing/cataloging it.

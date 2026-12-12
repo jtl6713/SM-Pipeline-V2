@@ -192,3 +192,28 @@ def test_video_folder_backfill_requires_clean_screen(monkeypatch, decision, expe
         drive.share_anyone_reader.assert_not_called()
     else:
         drive.share_anyone_reader.assert_called_once_with("videoDrive")
+
+
+def test_existing_photo_review_uses_full_image_and_four_crops_without_overriding_block(monkeypatch):
+    from asset.visual_screen import review_existing_photo_overlay
+    out=io.BytesIO()
+    Image.new("RGB",(1800,1600),"white").save(out,format="JPEG")
+    calls=[]
+    def model(prompt, *, image_urls, max_output_tokens):
+        calls.append((prompt,image_urls))
+        return {"parsed":{"decision":"clean","indicators":[],
+                          "evidence":"Apparent logo is a physical storefront sign in upper right."}}
+    monkeypatch.setattr("asset.visual_screen.classify_asset",model)
+    initial={"decision":"review","indicators":["logo"],"evidence":"uncertain logo","frames_checked":1}
+    args={"content":out.getvalue(),"filename":"scene.jpg","mime_type":"image/jpeg","profile_name":"ChicagoShining"}
+    result=review_existing_photo_overlay(**args,initial=initial)
+    assert result["decision"]=="clean"
+    assert len(calls)==1 and len(calls[0][1])==5
+    assert "four overlapping crop review" in result["evidence"]
+    blocked={**initial,"decision":"blocked"}
+    assert review_existing_photo_overlay(**args,initial=blocked)==blocked
+    outage={**initial,"indicators":[]}
+    assert review_existing_photo_overlay(**args,initial=outage)==outage
+    assert len(calls)==1
+    monkeypatch.setattr("asset.visual_screen.classify_asset",lambda *a,**k:{"parsed":None})
+    assert review_existing_photo_overlay(**args,initial=initial)["decision"]=="review"
