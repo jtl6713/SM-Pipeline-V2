@@ -106,7 +106,7 @@ function Invoke-RunnerSupervisorControl {
     if($Operation -eq 'begin'){
         if($result.token -cnotmatch '^[a-f0-9]{64}$'){throw 'Runner supervisor lease unverified'}
     }else{
-        if($result.state -notin @('running','stopped','uncertain')){throw 'Runner supervisor state unverified'}
+        if($result.state -notin @('running','stopped','uncertain','recovering')){throw 'Runner supervisor state unverified'}
     }
     return $result
 }
