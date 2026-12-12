@@ -1,0 +1,44 @@
+name: Issue 4384 final Story voice source acceptance
+on:
+  pull_request:
+    branches: [main]
+    paths: ['repair/scripts/issue4384-story-voice-final.py', '.github/workflows/issue4384-story-voice-final.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/issue4384-story-voice-final.py', '.github/workflows/issue4384-story-voice-final.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue4384-existing-artifact-qa
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          python -m pip install numpy scipy
+          python -m py_compile repair/scripts/issue4384-story-voice-final.py
+          python repair/scripts/issue4384-story-voice-final.py --self-test
+  audit:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+          python -m pip install numpy scipy
+      - name: Exact Story stems and full-length mixed-waveform evidence (hosted GET only)
+        run: python -u repair/scripts/issue4384-story-voice-final.py
