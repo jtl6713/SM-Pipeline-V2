@@ -70,7 +70,12 @@ class Lifecycle:
             raise Refused("exclusive lifecycle lease required")
 
     def _status(self):
-        return {"state": self.state, "source": self.source,
+        state = self.state
+        if state == "running":
+            observe = getattr(self.adapter, "running_observation", None)
+            if observe is not None and observe() is not True:
+                state = "recovering" if not self.lease else "uncertain"
+        return {"state": state, "source": self.source,
                 "deployment_fenced": self.lease is not None,
                 "recovery_failures": self.failures}
 
@@ -155,7 +160,11 @@ class Lifecycle:
             if self.adapter.port_empty() is not True:
                 self.state = "uncertain"
                 return False
-            if self.failures >= 3 or self.clock() < self.retry_at:
+            if self.failures >= 3:
+                self.state = "uncertain"
+                self._persist(True)
+                return False
+            if self.clock() < self.retry_at:
                 return False
             self.failures += 1
             self.retry_at = self.clock() + 30 * 2 ** (self.failures - 1)
