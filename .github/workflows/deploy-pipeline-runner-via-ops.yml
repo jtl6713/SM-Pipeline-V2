@@ -191,6 +191,13 @@ jobs:
           code=$(curl -sS --max-time 25 -o /tmp/pre-deploy-runner-health.json -w '%{http_code}' \
             'https://pipeline.chicagoshining.com/health' || true)
           echo "runner_predeploy_health_http=$code"
+          if [[ "$code" == "502" || "$code" == "000" ]]; then
+            # No origin answered. A live 200 is still required to prove Supabase
+            # authority and an idle Airtable archive. 502 and 000 are the public
+            # edge with nothing behind it. The Windows deploy drains a local
+            # listener before copying files, and starts one when the port is empty.
+            echo "runner_predeploy_origin_down=$code"
+          else
           test "$code" = "200"
           # Report only enumerated booleans and numeric counts, never raw health
           # response, environment values, request URLs, or credentials.
@@ -217,6 +224,7 @@ jobs:
             and .airtable_activity.any_read==false
             and .airtable_activity.any_write==false' /tmp/pre-deploy-runner-health.json >/dev/null
           echo "runner_supabase_authority_and_airtable_archive_idle=PASS"
+          fi
 
       - name: Deploy Pipeline Runner through allowlisted Ops action
         shell: bash

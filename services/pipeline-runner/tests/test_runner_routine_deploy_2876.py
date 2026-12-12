@@ -36,13 +36,18 @@ def test_deploy_still_requires_tests_supabase_only_and_actual_live_version():
         "production/pipeline-runner",
     ):
         assert critical in text, critical
+    step = text.split("Fail closed unless runner is Supabase-only", 1)[1].split("- name: Deploy Pipeline Runner", 1)[0]
+    assert '[[ "$code" == "502" || "$code" == "000" ]]' in step
+    assert "runner_predeploy_origin_down=$code" in step
+    assert step.index("else") < step.index('test "$code" = "200"') < step.index('.studio_write_source=="supabase"')
+    assert "503" not in step[step.index("runner_predeploy_origin_down"):step.index("else")]
 
 
 def test_current_release_pins_a_verifiable_runner_cutover():
     version = CONFIG.read_text(encoding="utf-8")
     # This release advances the version without removing the #2876 prompt
     # safety tests or the live version comparison in the deploy workflow.
-    assert 'PIPELINE_RUNNER_CODE_VERSION = "2026-12-11-r5-reserved-drive-2847"' in version
+    assert 'PIPELINE_RUNNER_CODE_VERSION = "2026-12-12-empty-port-start-4498"' in version
     # The deploy must derive its expected live version from this exact source.
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert "grep '^PIPELINE_RUNNER_CODE_VERSION = ' services/pipeline-runner/config.py" in workflow
