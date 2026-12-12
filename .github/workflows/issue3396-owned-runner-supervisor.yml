@@ -92,6 +92,38 @@ jobs:
             Remove-Item -LiteralPath $fixture -Recurse -Force
           }
 
+      - name: Exercise protected nine-counter drain gate on Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Deploy-SMService.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Deployment parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-RunnerDeploymentDrainCounts'},$true))
+          if($defs.Count -ne 1){throw 'Drain gate fixture definition ambiguous'}
+          . ([scriptblock]::Create($defs[0].Extent.Text))
+          $names=@('worker_heavy','smv1_drain','photo_group','transfer','ratio','supabase_read','supabase_write','library_image_upload','library_image_classify')
+          $slots=[ordered]@{}
+          foreach($name in $names){$slots[$name]=0}
+          $fixture=[pscustomobject]@{ok=$true;enabled=$true;smv1_maintenance_active=$true;active_jobs=0;active_resource_slots=[pscustomobject]$slots}
+          $counts=Get-RunnerDeploymentDrainCounts $fixture $false
+          if($counts.Count -ne 10 -or @($counts.Values|Where-Object {$_ -ne 0}).Count){throw 'Nine-slot zero fixture failed'}
+          foreach($name in $names){
+            $fixture.active_resource_slots.$name=1
+            $counts=Get-RunnerDeploymentDrainCounts $fixture $false
+            if($counts[$name] -ne 1){throw 'Busy slot lost'}
+            $fixture.active_resource_slots.$name=0
+            $fixture.active_resource_slots.PSObject.Properties.Remove($name)
+            $refused=$false
+            try{Get-RunnerDeploymentDrainCounts $fixture $false|Out-Null}catch{$refused=$true}
+            if(-not $refused){throw 'Missing slot accepted'}
+            $fixture.active_resource_slots|Add-Member -NotePropertyName $name -NotePropertyValue 0
+          }
+          $fixture.active_resource_slots|Add-Member -NotePropertyName future_scope -NotePropertyValue 1
+          $counts=Get-RunnerDeploymentDrainCounts $fixture $false
+          if($counts.future_scope -ne 1){throw 'Future busy slot lost'}
+          Write-Host 'RUNNER3396_NINE_DRAIN_SLOTS=PASS'
+
       - name: Assert activation and legacy fencing contract
         shell: powershell
         run: |
@@ -140,7 +172,7 @@ jobs:
               throw "Hosted S4U fixture failed: result=$($i.LastTaskResult) state=$($t.State)"
             }
             $evidence=Get-Content -LiteralPath $result -Raw|ConvertFrom-Json
-            if($evidence.ok -ne $true -or $evidence.session -ne 0 -or $evidence.owned_job_fixture -ne $true){throw 'S4U evidence not verified'}
+            if($evidence.ok -ne $true -or $evidence.session -ne 0 -or $evidence.owned_job_fixture -ne $true -or $evidence.startup_reconciliation_fixture -ne $true){throw 'S4U evidence not verified'}
             Write-Host 'RUNNER3396_HOSTED_S4U=PASS'
           } finally {
             $task=Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue

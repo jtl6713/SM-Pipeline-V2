@@ -537,8 +537,17 @@ function Get-RunnerDeploymentDrainCounts($Snapshot, [bool]$Bootstrap) {
         throw 'runner quiescence unverifiable'
     }
     $counts=[ordered]@{active_jobs=$Snapshot.active_jobs}
-    foreach ($scope in @('worker_heavy','smv1_drain','photo_group','transfer','ratio')) {
-        $counts[$scope]=$Snapshot.active_resource_slots.$scope
+    $slots=$Snapshot.active_resource_slots
+    foreach ($scope in @('worker_heavy','smv1_drain','photo_group','transfer','ratio','supabase_read','supabase_write','library_image_upload','library_image_classify')) {
+        if ($null -eq $slots -or $null -eq $slots.PSObject.Properties[$scope]) {
+            throw 'runner quiescence counters missing or invalid'
+        }
+        $counts[$scope]=$slots.PSObject.Properties[$scope].Value
+    }
+    # A future additive slot must not silently escape the drain check.
+    foreach ($property in $slots.PSObject.Properties) {
+        if ($property.Name -eq 'active_jobs') { throw 'runner quiescence counter collision' }
+        if (-not $counts.Contains($property.Name)) { $counts[$property.Name]=$property.Value }
     }
     foreach ($key in @($counts.Keys)) {
         $value=$counts[$key]

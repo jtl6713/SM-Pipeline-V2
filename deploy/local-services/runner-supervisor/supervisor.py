@@ -3,6 +3,7 @@
 No command-line parameters. Task registration must run this reviewed copy
 under the existing limited principal, not SYSTEM or a generic shell.
 """
+import json
 import os
 from pathlib import Path
 import re
@@ -36,15 +37,18 @@ def main():
                 lifecycle.boot()
             except Exception:
                 lifecycle.state = "uncertain"
-                print("RUNNER_SUPERVISOR_BOOT=UNCONFIRMED", flush=True)
+                print("RUNNER_SUPERVISOR_BOOT=UNCONFIRMED " + json.dumps(lifecycle.last_failure, separators=(",", ":")), flush=True)
         print("RUNNER_SUPERVISOR_READY=1", flush=True)
         while True:
             server.handle_request()
+            prior_failure = lifecycle.last_failure
             try:
                 lifecycle.recover()
-            except Exception:
+            except Exception as exc:
                 lifecycle.state = "uncertain"
-                print("RUNNER_SUPERVISOR_RECOVERY=UNCONFIRMED", flush=True)
+                lifecycle.record_failure(exc)
+            if lifecycle.last_failure is not None and lifecycle.last_failure is not prior_failure:
+                print("RUNNER_SUPERVISOR_RECOVERY=UNCONFIRMED " + json.dumps(lifecycle.last_failure, separators=(",", ":")), flush=True)
             time.sleep(.05)
 
 if __name__ == "__main__":
@@ -52,5 +56,6 @@ if __name__ == "__main__":
         sys.exit("No parameters accepted")
     try:
         main()
-    except Exception:
-        sys.exit("Supervisor initialization failed; no automatic retry")
+    except Exception as exc:
+        # No exception messages/tracebacks, which can contain protected paths.
+        sys.exit("Supervisor initialization failed; exception=" + type(exc).__name__ + "; no automatic retry")
