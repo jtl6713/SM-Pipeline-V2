@@ -92,7 +92,10 @@ test("Submitted replay fans out only missing rows and preserves existing Remotio
 
 test("cron independently recovers stale Submitted approvals even when request parent backlink is missing", () => {
   const healer = sliceBetween(worker03, "export async function studioHealPromotedMissingFanout", "/*__STUDIO_WORKER_END:studioHealPromotedMissingFanout__*/");
-  assert.match(healer, /\{Request_Status\}="Submitted"/);
+  // Ordinary scan is Supabase SoR (Airtable listRecords left stamp-waits unscanned).
+  assert.match(healer, /request_status=eq\.Submitted/);
+  assert.match(healer, /Waiting for complete committed platform destination handoff/);
+  assert.doesNotMatch(healer, /filterFormula: 'AND\(\{Test_Run_ID\}=BLANK\(\),\{Active\}=1,\{Request_Status\}="Submitted"\)'/);
   assert.doesNotMatch(healer, /\{Request_Status\}="Submitted",\{Promoted_Content_Item\}!=BLANK\(\)/);
   assert.match(healer, /submittedApprovalAge\(/);
   assert.match(healer, /verifySubmittedPromotionOwnership\(/);
