@@ -75,9 +75,13 @@ class Lifecycle:
             observe = getattr(self.adapter, "running_observation", None)
             if observe is not None and observe() is not True:
                 state = "recovering" if not self.lease else "uncertain"
-        return {"state": state, "source": self.source,
-                "deployment_fenced": self.lease is not None,
-                "recovery_failures": self.failures}
+        result = {"state": state, "source": self.source,
+                  "deployment_fenced": self.lease is not None,
+                  "recovery_failures": self.failures}
+        evidence = getattr(self.adapter, "evidence", None)
+        if state == "running" and evidence is not None:
+            result["owned_listener"] = evidence()
+        return result
 
     def command(self, auth, operation, *, token=None, source=None):
         self._auth(auth)
