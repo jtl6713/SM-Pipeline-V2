@@ -757,7 +757,7 @@
               list.push(field==="images"?{asset_id:asset.id,role}:{asset_id:asset.id});
             }
           }
-          render();report("Reference selected. It will be sent to ElevenLabs ONLY after credit approval.");
+          render();report("Reference selected. It will be sent to ElevenLabs only after you confirm this video.");
         },row);
         matches.appendChild(row);
       }
@@ -771,7 +771,7 @@
   function videoSceneIdentity(index) {
     return String(current.record?.id || "unsaved") + ":" + index;
   }
-  function updateVideoRequestProgress(index, message, busyLabel = "Reviewing video…") {
+  function updateVideoRequestProgress(index, message, busyLabel = "Preparing video…") {
     current.videoRequestStatus[index] = message;
     const progress = $("storyFirstVideoProgress-" + index);
     if (progress) {
@@ -790,7 +790,7 @@
       control.disabled = current.videoRequestBusy || uncertain;
       const activeScene = current.videoRequestBusy && sceneIndex === index;
       control.textContent = activeScene ? busyLabel :
-        uncertain ? "Check existing video job first" : "Review Video Cost & Generate";
+        uncertain ? "Check existing video job first" : "Generate video";
       control.setAttribute("aria-busy", String(activeScene));
     });
     report(message);
@@ -804,22 +804,21 @@
     const card = node("div", "story-first-video-cost");
     card.setAttribute("role", "dialog");
     card.setAttribute("aria-modal", "true");
-    card.setAttribute("aria-label", error ? "AI video cost unavailable" : "AI video cost");
+    card.setAttribute("aria-label", error ? "AI video unavailable" : "Generate AI video");
     if (error) {
-      card.appendChild(node("p", "story-first-video-cost-title", "Video cost could not be checked"));
+      card.appendChild(node("p", "story-first-video-cost-title", "Video was not started"));
       card.appendChild(node("p", "", "No paid generation was started. " + error));
       button("Close", "primary-button", () => overlay.remove(), card);
     } else {
       const quoted = offer.quote;
-      card.appendChild(node("p", "story-first-video-cost-title",
-        "Estimated cost: " + quoted.estimated_credits + " ElevenLabs credits"));
+      card.appendChild(node("p", "story-first-video-cost-title", "Generate this video"));
       card.appendChild(node("p", "",
-        "One " + quoted.duration_secs + "-second " + quoted.aspect_ratio + " " +
+        "ElevenLabs does not return a credit cost before this video starts. One " +
+        quoted.duration_secs + "-second " + quoted.aspect_ratio + " " +
         quoted.resolution + " " + quoted.model_id +
-        (quoted.generate_audio ? " with sound" : " without sound") +
+        (quoted.generate_audio ? " clip with sound" : " clip without sound") +
         (offer.refCount ? ". " + offer.refCount + " reference(s) will be transferred from Asset Manager." : ".") +
-        " Reviewed " + quoted.price_reviewed_at +
-        ". Actual billing may vary. Nothing is charged until you generate this one video."));
+        " Confirming charges your ElevenLabs account for this one clip."));
       const costActions = node("div", "story-first-video-cost-actions");
       button("Generate this video", "primary-button", () =>
         submitApprovedSceneVideo(index).catch(e => report(e.message, true)), costActions);
@@ -859,7 +858,7 @@
     current.videoRequestBusy = true;
     const number = index + 1;
     let offered = false;
-    updateVideoRequestProgress(index, "Scene " + number + ": Saving storyboard before cost review…", "Saving storyboard…");
+    updateVideoRequestProgress(index, "Scene " + number + ": Saving storyboard before generation…", "Saving storyboard…");
     try {
       await save();
       const opts = videoOptions(index), profile = assertProfile();
@@ -867,21 +866,19 @@
         duration_secs: opts.duration_secs, aspect_ratio: opts.aspect_ratio, resolution: opts.resolution,
         generate_audio: opts.generate_audio, negative_prompt: opts.negative_prompt,
         references: opts.references, content_profile_id: profile };
-      updateVideoRequestProgress(index, "Scene " + number + ": Checking ElevenLabs video cost. No paid generation submitted.",
-        "Checking cost…");
+      updateVideoRequestProgress(index, "Scene " + number + ": Checking this clip. No paid generation submitted.",
+        "Checking clip…");
       const quoted = await call(sceneUrl(index, "video/quote") + "?profile=" + encodeURIComponent(profile), {
         method: "POST", body: JSON.stringify(request),
       });
       const quote = quoted.quote;
       if (!quote?.enabled || !quote.quote_id) {
-        throw new Error(quote?.reason || "AI video pricing is unavailable. No paid generation was submitted.");
+        throw new Error(quote?.reason || "AI video is unavailable. No paid generation was submitted.");
       }
       const refCount = Object.values(quote.references || {}).flat().filter(Boolean).length;
-      // Keep the estimate on the page, not inside the scene. A status refresh
-      // rebuilds the scene and was discarding the cost before it could be seen.
       current.videoCostOffer = { index, quote, request, profile, refCount };
-      current.videoRequestStatus[index] = "Scene " + number + ": Estimated cost is " +
-        quote.estimated_credits + " ElevenLabs credits. Approve the cost below. Nothing has been charged.";
+      current.videoRequestStatus[index] = "Scene " + number +
+        ": Confirm generation below. ElevenLabs does not quote credits first. Nothing has been charged.";
       offered = true;
     } catch (error) {
       current.videoCostOffer = null;
@@ -898,7 +895,7 @@
   async function submitApprovedSceneVideo(index) {
     const offer = current.videoCostOffer;
     if (!offer || offer.index !== index || !offer.quote?.quote_id) {
-      throw new Error("Review the video cost again before generating. No paid generation was submitted.");
+      throw new Error("Confirm this video again before generating. No paid generation was submitted.");
     }
     if (current.busy || current.videoRequestBusy ||
       current.videoSubmissionUncertain[videoSceneIdentity(index)]) return;
@@ -1527,10 +1524,6 @@
         }
         if (videoJob && !["none", "declined", "failed"].includes(videoJob.state)) {
           actions.appendChild(node("p", "story-first-asset-heading", videoJobLabel(videoJob)));
-          if (videoJob.estimated_credits) {
-            actions.appendChild(node("p", "subtle", "Approved estimate: " +
-              videoJob.estimated_credits + " ElevenLabs credits · attempt " + videoJob.attempted));
-          }
           if (videoJob.message || videoJob.error) {
             actions.appendChild(node("p", "form-message", videoJob.message || videoJob.error));
           }
@@ -1607,7 +1600,7 @@
           prompt.maxLength=8000;prompt.rows=3;
           prompt.oninput=()=>{shot.ai_prompt=prompt.value;markEditing();};
           if(shot.media==="clip")actions.appendChild(node("p","subtle",
-            "The AI Image button creates a still. Use Review Video Cost & Generate below for real moving footage, or explicitly override the clip requirement when accepting an AI still."));
+            "The AI Image button creates a still. Use Generate video below for real moving footage, or explicitly override the clip requirement when accepting an AI still."));
           button("Generate this AI image","secondary-button",()=>generateSceneImage(index).catch(e=>report(e.message,true)),actions);
           const opts=videoOptions(index);
           const model=label(actions,"ElevenLabs video model","","select");
@@ -1693,14 +1686,14 @@
           }
           actions.appendChild(refPanel);
           actions.appendChild(node("p","subtle",
-            "Model-specific settings. Native sound is optional and may conflict with Studio narration. All references require approval and a matching credit estimate."));
-          const generateButton = button("Review Video Cost & Generate","secondary-button",()=>
+            "Model-specific settings. Native sound is optional and may conflict with Studio narration. References are sent only after you confirm this video."));
+          const generateButton = button("Generate video","secondary-button",()=>
             generateSceneVideo(index).catch(e=>report(e.message,true)),actions);
           generateButton.dataset.storyVideoGenerate = String(index);
           const uncertain = !!current.videoSubmissionUncertain[videoSceneIdentity(index)];
           generateButton.disabled = current.videoRequestBusy || uncertain;
           generateButton.setAttribute("aria-busy", String(current.videoRequestBusy));
-          if (current.videoRequestBusy) generateButton.textContent = "Video review in progress…";
+          if (current.videoRequestBusy) generateButton.textContent = "Preparing video…";
           else if (uncertain) generateButton.textContent = "Check existing video job first";
           const progressMessage = current.videoRequestStatus[index] || (uncertain ?
             "Paid submission may have reached ElevenLabs. Check the existing job; do not resubmit." : "");
@@ -1717,7 +1710,7 @@
           if (!videoJob) button("Check Existing Video Job","secondary-button",()=>
             checkSceneVideo(index).catch(e=>report(e.message,true)),actions);
           else if (videoJob.state==="failed") actions.appendChild(node("p","form-message error-text",
-            "Previous video failed. A new attempt requires fresh credit approval. " + (videoJob.error||"")));
+            "Previous video failed. A new attempt requires a fresh confirmation. " + (videoJob.error||"")));
           else if (videoJob.state==="declined") actions.appendChild(node("p","subtle",
             "Previous clip declined. A new paid generation requires fresh approval."));
           button("I'll Supply the Media","secondary-button",()=>{

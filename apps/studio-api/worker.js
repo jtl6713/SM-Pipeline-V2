@@ -1538,7 +1538,9 @@ export default {
           // Previous release: 0.10.1240-short-music-continues
           // Previous release: 0.10.1241-inprod-blank-render-requeue-975a
           // Previous release: 0.10.1242-idea-auto-admission-3094
-          version: "0.10.1244-prepare-preserve-media-4273",
+          // Previous release: 0.10.1243-miami-gallery-prod-count-975a
+          // Previous release: 0.10.1244-prepare-preserve-media-4273
+          version: "0.10.1245-no-stored-video-quote",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
