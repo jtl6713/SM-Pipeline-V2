@@ -15,9 +15,22 @@ test("gallery readiness fails closed for missing, partial, unavailable and wrong
 });
 test("bounded inventory read excludes video and held candidates, returns exact output status",async()=>{
  const calls=[];
- const result=await readFactoryNativeSlideInventory({},[p,{...p,airtable_record_id:"recOtherOutput001",studio_output_type:"Reel"},{...p,airtable_record_id:"recHeldOutput0001",do_not_publish:true}],{read:async path=>{calls.push(path);return [slide(1),slide(2)];}});
- assert.equal(calls.length,1);assert.match(calls[0],/carousel_slides/);
- assert.equal(result.size,1);assert.equal(result.get(p.airtable_record_id).verified,true);
+  const result=await readFactoryNativeSlideInventory({},[p,{...p,airtable_record_id:"recOtherOutput001",studio_output_type:"Reel"},{...p,airtable_record_id:"recHeldOutput0001",do_not_publish:true}],{read:async path=>{calls.push(path);return [slide(1),slide(2)];}});
+  assert.equal(calls.length,1);assert.match(calls[0],/carousel_slides/);
+  assert.match(calls[0],/fields->PO_Output_ID=cs\./);
+  assert.doesNotMatch(calls[0],/or=\(fields->PO_Output_ID\.cs\./);
+  assert.equal(result.size,1);assert.equal(result.get(p.airtable_record_id).verified,true);
+  const second={...p,airtable_record_id:"recBBBBBBBBBBBBBB",output_number:11138};
+  const paired=[];
+  const both=await readFactoryNativeSlideInventory({},[p,second],{read:async path=>{
+    paired.push(path);
+    const n=Number(JSON.parse(decodeURIComponent(path.split("=cs.")[1].split("&")[0]))[0]);
+    const id=n===second.output_number?second.airtable_record_id:p.airtable_record_id;
+    return [1,2].map(i=>({current_order:i,deleted_from_carousel:false,fields:{"Platform Output":[id],PO_Output_ID:[n],"Final Image URL":"https://media.chicagoshining.com/studio/previews/test/"+n+"-"+i+".jpg"}}));
+  }});
+  assert.equal(paired.length,2);
+  assert.equal(both.get(p.airtable_record_id).verified,true);
+  assert.equal(both.get(second.airtable_record_id).verified,true);
  const unavailable=await readFactoryNativeSlideInventory({},[p],{read:async()=>{throw Error("timeout")}});
  assert.equal(unavailable.get(p.airtable_record_id).verified,false);
 });
