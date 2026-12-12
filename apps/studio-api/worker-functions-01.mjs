@@ -1,3 +1,4 @@
+import { automaticIdeaRouteDefaults } from "./idea-auto-selected-admission.mjs";
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { partialRenderStallDecision, partialRenderStallOutputView } from "./partial-render-stall.mjs";
@@ -2741,6 +2742,8 @@ export function mapIdea(record) {
     priority_score: f(record, "Priority_Score"),
     content_type: f(record, "Production_Content_Type"),
     platforms: f(record, "Production_Target_Platforms") || [],
+    prepare_default_content_type: automaticIdeaRouteDefaults(record.fields).content_type,
+    prepare_default_platforms: automaticIdeaRouteDefaults(record.fields).platforms,
     carousel_slide_count: f(record, "Production_Carousel_Slide_Count"),
     carousel_slide_count_mode: f(record, "Production_Carousel_Slide_Count_Mode") || null,
     carousel_slide_count_min: f(record, "Production_Carousel_Slide_Count_Min"),
