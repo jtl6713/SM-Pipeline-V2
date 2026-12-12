@@ -1,0 +1,20 @@
+{
+  "request_id": "issue2593-signed-decoder-acceptance-20261212",
+  "media": [
+    {
+      "record_id": "recXlCf1u9NOY5TRK",
+      "job_id": "job-20261122034621-5ec6d85a",
+      "revision_id": null
+    },
+    {
+      "record_id": "rec41qXdPgUTOF3p9",
+      "job_id": "job-20261122042645-03be763f",
+      "revision_id": null
+    },
+    {
+      "record_id": "rec85K1JEs728lA8s",
+      "job_id": "job-20261122042808-14781746",
+      "revision_id": null
+    }
+  ]
+}
