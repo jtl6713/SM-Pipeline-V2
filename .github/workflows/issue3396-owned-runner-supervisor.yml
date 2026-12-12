@@ -261,6 +261,104 @@ jobs:
             Remove-Item -LiteralPath $fixture -Recurse -Force
           }
 
+      - name: Exercise actual drain and token cleanup sequence (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerSupervisorActivation.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Recovery parse failed'}
+          $names=@('Need','Get-RecoveryFailureCode','Wait-RecoveryDrain','Confirm-RecoveryMaintenanceReleased','Assert-OpsIdle','Get-RecoveryRendererCounts')
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names},$true))
+          if($defs.Count -ne $names.Count){throw 'Drain sequence definitions ambiguous'}
+          foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
+          $deploy=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Deploy-SMService.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Deployment parser failure'}
+          $guard=@($deploy.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-RunnerDeploymentDrainCounts'},$true))
+          if($guard.Count -ne 1){throw 'Drain guard ambiguous'}
+          . ([scriptblock]::Create($guard[0].Extent.Text))
+          $headers=@{};$opsHeaders=@{}
+          $token='a'*32
+          $stamp='fixture-stamp'
+          $slots=[ordered]@{}
+          foreach($name in @('worker_heavy','smv1_drain','photo_group','transfer','ratio','supabase_read','supabase_write','library_image_upload','library_image_classify')){$slots[$name]=0}
+          $script:fixtureMode='busy_then_child_then_idle'
+          $script:reads=0;$script:sleeps=0;$script:posts=0
+          $script:clock=[pscustomobject]@{Elapsed=[pscustomobject]@{TotalSeconds=0}}
+          $script:lease=$true
+          $script:foreignLease=$false
+          function FixedJson([string]$url,[string]$method='GET',[hashtable]$headers=@{},$body=$null){
+            switch ($url){
+              'http://127.0.0.1:3361/api/status' {
+                $job=$null
+                if($script:fixtureMode -eq 'ops_busy'){$job='fixture-job'}
+                if($script:fixtureMode -eq 'bad_ops'){return [pscustomobject]@{ok=$true;hostname='JOE-GAMING'}}
+                return [pscustomobject]@{ok=$true;hostname='JOE-GAMING';activeJobId=$job}
+              }
+              'http://127.0.0.1:3350/admin/workload' {
+                $script:reads++
+                $active=0
+                if($script:fixtureMode -eq 'busy_then_child_then_idle' -and $script:reads -eq 1){$active=2}
+                if($script:fixtureMode -eq 'timeout'){$active=1}
+                if($script:fixtureMode -eq 'invalid_counter'){$active=$false}
+                return [pscustomobject]@{ok=$true;enabled=$true;smv1_maintenance_active=$script:lease;active_jobs=$active;active_resource_slots=[pscustomobject]$slots}
+              }
+              'http://127.0.0.1:3333/health' {
+                return [pscustomobject]@{ok=$true;remotionActiveRenders=0;remotionInFlightJobs=0;remotionPreparingJobs=0;remotionQueuedRenders=0}
+              }
+              'http://127.0.0.1:3350/admin/workload/smv1-maintenance' {
+                $script:posts++
+                if($method -ne 'POST' -or $body.action -ne 'end' -or $body.token -cne $token){throw 'Wrong maintenance mutation'}
+                if($script:foreignLease){return [pscustomobject]@{ok=$false}}
+                $script:lease=$false
+                return [pscustomobject]@{ok=$true}
+              }
+              default {throw 'Unexpected fixture endpoint'}
+            }
+          }
+          function Get-RecoveryTree([switch]$AllowAdditionalChildren){
+            if(-not $AllowAdditionalChildren -and $script:fixtureMode -eq 'busy_then_child_then_idle' -and $script:reads -eq 2){
+              throw 'Additional child process present; preserve incumbent'
+            }
+            if($script:fixtureMode -eq 'tree_changed'){return 'replacement'}
+            return 'incumbent'
+          }
+          function TreeStamp($tree){if($tree -eq 'incumbent'){return 'fixture-stamp'};return 'different'}
+          function Start-Sleep([int]$Seconds){
+            if($Seconds -ne 3){throw 'Unexpected polling interval'}
+            $script:sleeps++
+            $script:clock.Elapsed.TotalSeconds+=3
+            if($script:fixtureMode -eq 'timeout'){$script:clock.Elapsed.TotalSeconds=480}
+          }
+          function Assert-Refusal([scriptblock]$call,[string]$expected){
+            $actual=''
+            try{& $call|Out-Null}catch{$actual=Get-RecoveryFailureCode $_}
+            if($actual -cne $expected){throw "Expected refusal $expected, actual=$actual"}
+          }
+          Wait-RecoveryDrain $script:clock $stamp
+          if($script:reads -ne 3 -or $script:sleeps -ne 2 -or $script:posts -ne 0){throw 'Busy/child/idle sequence failed'}
+          $script:fixtureMode='ops_busy';Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'ops_busy'
+          $script:fixtureMode='bad_ops';Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'ops_status_unverified'
+          $script:fixtureMode='invalid_counter';Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'counter_invalid'
+          $script:fixtureMode='tree_changed';Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'process_tree_changed'
+          $script:fixtureMode='timeout';Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'drain_timeout'
+          $script:fixtureMode='idle';$script:lease=$false
+          Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'quiescence_unverified'
+          if($script:posts -ne 0){throw 'Drain observation mutated lease'}
+          Confirm-RecoveryMaintenanceReleased $stamp $token
+          if($script:posts -ne 0){throw 'Inactive lease received mutation'}
+          $script:lease=$true;$script:foreignLease=$true
+          Assert-Refusal {Confirm-RecoveryMaintenanceReleased $stamp $token} 'lease_release_unconfirmed'
+          if($script:posts -ne 1 -or -not $script:lease){throw 'Foreign lease changed'}
+          $script:foreignLease=$false
+          Confirm-RecoveryMaintenanceReleased $stamp $token
+          if($script:posts -ne 2 -or $script:lease){throw 'Own lease release/readback failed'}
+          $script:lease=$true;$script:fixtureMode='tree_changed'
+          Assert-Refusal {Confirm-RecoveryMaintenanceReleased $stamp $token} 'process_tree_changed'
+          if($script:posts -ne 2 -or -not $script:lease){throw 'Changed incumbent release attempted'}
+          Assert-Refusal {throw 'fixture-secret-never-print'} 'unclassified'
+          Write-Host 'RUNNER3396_DRAIN_SEQUENCE_AND_RELEASE_FIXTURES=PASS'
+
       - name: Hosted Session 0 S4U ownership canary
         shell: powershell
         run: |
