@@ -5411,7 +5411,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
       && !row?.published_at && !row?.platform_post_url);
   // Only canonical, still-held, unpublished records with an explicit exact
   // source marker qualify. Never show test, scheduled or published candidates.
-  for (const row of [...(outputRows || []), ...(reviewReadyRows || []), ...protectedReworkRows, ...correctiveInspectionRows, ...metaRecoveredRows, ...creativeQaRows]) {
+  for (const row of [...(outputRows || []), ...(reviewReadyRows || []), ...correctiveInspectionRows, ...protectedReworkRows, ...metaRecoveredRows, ...creativeQaRows]) {
     if (row?.airtable_record_id) outputById.set(row.airtable_record_id, row);
   }
   const correctiveInspectionIds=new Set(correctiveInspectionRows.map(row=>row.airtable_record_id));
@@ -5459,7 +5459,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
   // their parent from Supabase by the durable promoted-content key; do not
   // require the parent to remain an active request/production job.
   // These parents enrich review cards only, not the active production lane.
-  const reviewContentIds = [...new Set([...(reviewReadyRows || []), ...correctiveInspectionRows, ...metaRecoveredRows, ...creativeQaRows]
+  const reviewContentIds = [...new Set([...correctiveInspectionRows, ...(reviewReadyRows || []), ...metaRecoveredRows, ...creativeQaRows]
     .map((row) => String(
       row?.content_items?.airtable_record_id
       || row?.error_messages?.Content_Item?.[0]
