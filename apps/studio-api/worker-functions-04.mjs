@@ -15436,7 +15436,7 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     await attachItem4LibraryAssetIds(env, requestId, incoming, authorization);
     current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
   }
-  const photo = acceptedEz ? {} : await ownerPhotoSetReplanContext(env,current,idea,pick,{f,canonicalProductionPlatforms,item4AssetManifest,item4PlanHasVideo,item4ParseJson,autonomousHasUsableItem4Plan,airtableFetch,PRODUCTION_REQUEST_TABLE,outputRowsForProductionRequest,linkedRecordIds,productionNotesRevisionOpen,parseStudioProductionJob,HttpError});
+  const photo = acceptedEz ? {} : await ownerPhotoSetReplanContext(env,current,idea,pick,{f,canonicalProductionPlatforms,item4AssetManifest,item4PlanHasVideo,item4ParseJson,autonomousHasUsableItem4Plan,airtableFetch,PRODUCTION_REQUEST_TABLE,outputRowsForProductionRequest,linkedRecordIds,productionNotesRevisionOpen,parseStudioProductionJob,HttpError,alignAutonomousDraftContentType});
   const {ownerPhotoPlan,ownerPlanMismatch}=photo;
   current=photo.current||current;
   if (!autonomousHasUsableItem4Plan(current) || ownerPlanMismatch) {
