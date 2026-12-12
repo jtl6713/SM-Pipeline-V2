@@ -1,4 +1,5 @@
 """Independent, bounded GET-only encoded-media audit of the exact #4384 cohort."""
+import base64
 import hashlib
 import json
 import math
@@ -8,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import zlib
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
@@ -129,8 +131,27 @@ def audit_row(row):
         result=probe(path,c)
     return {"output":row["output_number"],"technical":"verified",**result}
 
-def main():
+def export_manifest():
+    # Only on the already-authorized Ops host. Never export credentials or the full error bag.
+    from dotenv import load_dotenv
+    load_dotenv(Path(r"D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service\.env"),override=False)
     rows=read_rows()
+    clean=[]
+    for row in rows:
+        p=receipt(row)
+        clean.append({**{k:v for k,v in row.items() if k!="error_messages"},
+            "error_messages":{"Studio_Media_Contract_Receipt_JSON":{
+                k:p[k] for k in ("sha256","size_bytes","contract","preview_url")}}})
+    print(base64.b64encode(zlib.compress(json.dumps(clean,separators=(",",":")).encode())).decode())
+
+def audit_rows():
+    if os.environ.get("SUPABASE_SERVICE_ROLE_KEY"):
+        return read_rows()
+    from issue4384_protected_manifest import collect
+    return validate_rows(collect(Path(__file__)))
+
+def main():
+    rows=audit_rows()
     results=[]
     for row in rows:
         try:
@@ -141,7 +162,7 @@ def main():
                     "reason":reason if isinstance(exc,ValueError) and re.fullmatch(r"[a-z_]+",reason) else type(exc).__name__}
         results.append(result)
         print("QA4384_OUTPUT="+json.dumps(result,sort_keys=True),flush=True)
-    after=read_rows()
+    after=audit_rows()
     stable=all((binding(a),a["studio_preview_url"],receipt(a)["contract"])==
                (binding(b),b["studio_preview_url"],receipt(b)["contract"]) for a,b in zip(rows,after))
     passed=sum(r["technical"]=="verified" for r in results)
@@ -173,5 +194,6 @@ def self_test():
 
 if __name__=="__main__":
     if sys.argv[1:]==["--self-test"]: self_test()
+    elif sys.argv[1:]==["--export-manifest"]: export_manifest()
     elif not sys.argv[1:]: main()
     else: raise SystemExit("invalid arguments")
