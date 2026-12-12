@@ -24,7 +24,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD:.github/scripts/issue4403-full-length-fixture.ps1)" = f9c1b7c9672656826d23a899236bf4aae11acd64
+          test "$(git rev-parse HEAD:.github/scripts/issue4403-full-length-fixture.ps1)" = cea29c03e7e9daa5902748261f54f362a78ffa00
           test "$(git rev-parse HEAD:.github/scripts/issue4403-full-length-replay.cjs)" = 7a6c82a34fbd95590e1c62e36d1c238a903f34dc
           node --check .github/scripts/issue4403-full-length-replay.cjs
           if git diff --name-only HEAD^ HEAD | grep -Fxq '.github/workflows/issue4403-full-length-replay.yml'; then echo 'execute=true' >> "$GITHUB_OUTPUT"; else echo 'execute=false' >> "$GITHUB_OUTPUT"; fi
@@ -34,6 +34,7 @@ jobs:
           $t=$null;$e=$null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue4403-full-length-fixture.ps1'),[ref]$t,[ref]$e)
           if($e.Count){$e|ForEach-Object {Write-Host $_.Message};throw 'parse_invalid'}
+      # Requalification after exact owner-local 9842bcb verification; unchanged idle/headroom fences.
       - name: Stage exact original assets then run single dual triple batches under separate bounded leases
         if: steps.pin.outputs.execute == 'true'
         shell: bash
@@ -96,7 +97,7 @@ jobs:
           from pathlib import Path
           mode=os.environ['MODE'];job=json.load(open('/tmp/full-job.json'))['job']
           lines=job.get('log','').splitlines()
-          prefixes=('4403_BATCH=','4403_MEDIA=','4403_FULL_LENGTH_PASS=','4403_CAPACITY_BLOCKED=','WINDOWS4403_FULL_STAGE=','WINDOWS4403_PROCESS_EXIT=','WINDOWS4403_FIXTURE_FAILED=','WINDOWS4403_POSTFLIGHT=','WINDOWS4403_EXIT_UNVERIFIED')
+          prefixes=('4403_BATCH=','4403_MEDIA=','4403_FULL_LENGTH_PASS=','4403_CAPACITY_BLOCKED=','WINDOWS4403_FULL_STAGE=','WINDOWS4403_PROCESS_EXIT=','WINDOWS4403_FIXTURE_FAILED=','WINDOWS4403_POSTFLIGHT=','WINDOWS4403_EXIT_UNVERIFIED','WINDOWS4403_INVENTORY_MISMATCH=')
           for line in lines:
               if line.startswith(prefixes):print(line)
           def entries(prefix):return [json.loads(line.split('=',1)[1]) for line in lines if line.startswith(prefix+'=')]

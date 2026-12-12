@@ -8,7 +8,7 @@ $repo=Join-Path $base 'Source Control\SM-Pipeline-V2'
 $rt=Join-Path $base 'Services\Remotion_Renderer'
 $rr=Join-Path $base 'Services\pipeline-runner\service'
 $source='43abd5b7240f56ecda4e7118ace04458aa9a2c36'
-$runnerSource='541af3f9fff23cb183e5798c32e48a7ff0708440'
+$runnerSource='9842bcb3479a51b6adc1bddc25ba687740a8b9a5'
 $owner=[guid]::NewGuid().ToString('N')
 $scratch=$null
 $runnerLease=$false
@@ -36,9 +36,11 @@ function AssertHeadroom {
  Need ($c.ok -eq $true -and $age -ge 0 -and $age -le 15 -and $null -ne $m.cpuBusy -and $m.logicalCpu -ge 6 -and $m.cpuBusy -ge 0 -and $m.cpuBusy -lt 0.8 -and $m.freeMemory -ge 10GB -and $m.freeDisk -ge 35GB -and $c.memory.cooldownActive -eq $false)
 }
 try {
+ $phase='preflight_exact_source'
  $mf=Get-Content -LiteralPath (Join-Path $rt '.smv2-deployment.json') -Raw|ConvertFrom-Json
  $rm=Get-Content -LiteralPath (Join-Path $rr '.smv2-deployment.json') -Raw|ConvertFrom-Json
  Need ($mf.deployed_commit -ceq $source -and $rm.deployed_commit -ceq $runnerSource)
+ $phase='preflight_admission_credentials'
  $cr=Get-Content -LiteralPath (Join-Path $rr '.env.remotion-housekeeping') -Raw|ConvertFrom-Json
  Need ($cr.version -eq 1 -and $cr.admission -cmatch '^[a-f0-9]{64}$')
  $ah=@{Authorization=('Bearer '+$cr.admission)}
@@ -47,9 +49,12 @@ try {
  $key=([string]($line[0] -split '=',2)[1]).Trim().Trim('"').Trim([char]39)
  Need ($key.Length -ge 24)
  $rh=@{'X-Pipeline-Secret'=$key}
+ $phase='preflight_runner_health'
  $health=Invoke-RestMethod 'http://127.0.0.1:3350/health' -TimeoutSec 10
  Need ($health.ok -eq $true -and $health.studio_concurrent_render_trial -eq $true -and $health.supabase_pipeline_writes -eq $true -and $health.studio_write_source -ceq 'supabase')
+ $phase='preflight_idle'
  AssertIdle (GetWork) (GetRender) $false
+ $phase='preflight_headroom'
  AssertHeadroom
  $phase='full_length_scratch_identity'
  $scratch=Join-Path $env:TEMP 'issue4403-fixture-8a17d7a70e1f41ea9912a64bc2b06003'
@@ -216,9 +221,9 @@ try {
  AssertIdle (GetWork) (GetRender) $true
  $success=$true
 } catch {
- Write-Host ('WINDOWS4403_FIXTURE_FAILED='+$phase)
+ Write-Output ('WINDOWS4403_FIXTURE_FAILED='+$phase)
  if($_.Exception.Message -eq 'fixture_not_accepted'){Write-Host 'WINDOWS4403_EXIT_UNVERIFIED'}
- if($_.Exception.Message -match '^inventory_mismatch:[A-Za-z0-9_./-]+$'){Write-Host ('WINDOWS4403_INVENTORY_MISMATCH='+$_.Exception.Message)}
+ if($_.Exception.Message -match '^inventory_mismatch:[A-Za-z0-9_./-]+$'){Write-Output ('WINDOWS4403_INVENTORY_MISMATCH='+$_.Exception.Message)}
 } finally {
  # Only release leases acquired by this invocation, never another owner's.
  $renderRelease=$false;$runnerRelease=$false
