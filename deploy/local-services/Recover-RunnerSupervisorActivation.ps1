@@ -105,7 +105,7 @@ function Assert-OldIntent{
     $marker=Get-Content -LiteralPath $active -Raw|ConvertFrom-Json
     $journal=Get-Content -LiteralPath $journalPath -Raw|ConvertFrom-Json
     Need ($marker.schema -eq 1 -and $marker.supervisor_commit -ceq $prior -and $marker.initial_runner_commit -ceq $source -and $marker.inventory_digest -cmatch '^[a-f0-9]{64}$' -and $null -eq $marker.initial_activation_recovery) 'Original activation marker not verified'
-    Need ($journal.schema -eq 1 -and $journal.source -ceq $source -and $journal.pending -eq $true -and @($journal.PSObject.Properties).Count -eq 3) 'Exact pending original intent not verified'
+    Need ($journal.schema -eq 1 -and $journal.source -ceq $source -and $journal.pending -is [bool] -and $journal.pending -eq $true -and @($journal.PSObject.Properties).Count -eq 3) 'Exact pending original intent not verified'
     Need (-not (Test-Path -LiteralPath (Join-Path $state 'initial-activation-recovery.used'))) 'Recovery already attempted'
     return $marker
 }
@@ -145,10 +145,25 @@ function Get-RecoveryTree{
 function TreeStamp($tree){
     return (($tree|ForEach-Object {"$($_.ProcessId):$($_.ParentProcessId):$($_.CreationDate.ToUniversalTime().Ticks):$($_.ExecutablePath)"}) -join '|')
 }
+function Assert-RecoveryProtectedFile([string]$path){
+    $item=Get-Item -LiteralPath $path -Force
+    Need (-not $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Protected replacement path unverified'
+    $acl=Get-Acl -LiteralPath $path
+    $trusted=@('S-1-5-32-544','S-1-5-18')
+    $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    Need ($owner -in $trusted) 'Protected replacement owner unverified'
+    $mask=[Security.AccessControl.FileSystemRights]::Write -bor [Security.AccessControl.FileSystemRights]::Delete -bor [Security.AccessControl.FileSystemRights]::ChangePermissions -bor [Security.AccessControl.FileSystemRights]::TakeOwnership
+    foreach($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+        if($rule.AccessControlType -ne 'Allow'){continue}
+        Need ($rule.IdentityReference.Value -in ($trusted+@($sid))) 'Unexpected replacement ACL grant'
+        if($rule.IdentityReference.Value -notin $trusted){Need (-not ($rule.FileSystemRights -band $mask)) 'Replacement writable by limited identity'}
+    }
+}
 function Replace-Protected([string]$dest,[byte[]]$bytes){
     # All files are preverified. Existing ACL/owner are retained and checked.
     $tmp=$dest+'.recovery-'+[guid]::NewGuid().ToString('N')+'.tmp'
     $backup=$dest+'.pre-recovery-'+[guid]::NewGuid().ToString('N')+'.bak'
+    Assert-RecoveryProtectedFile $dest
     [IO.File]::WriteAllBytes($tmp,$bytes)
     $acl=Get-Acl -LiteralPath $tmp
     $acl.SetOwner($admins)
@@ -158,11 +173,20 @@ function Replace-Protected([string]$dest,[byte[]]$bytes){
         $acl=Get-Acl -LiteralPath $path
         $acl.SetOwner($admins)
         Set-Acl -LiteralPath $path -AclObject $acl
+        Assert-RecoveryProtectedFile $path
     }
     Need ((BlobHash ([IO.File]::ReadAllBytes($dest))) -ceq (BlobHash $bytes) -and (Test-Path -LiteralPath $backup -PathType Leaf)) 'Protected replacement not confirmed'
 }
 function Assert-Health($h,[string]$version){
-    Need ($h.ok -eq $true -and $h.version -ceq $version -and $h.supabase_pipeline_writes -eq $true -and $h.workload_governor_enabled -eq $true -and $h.recovery_read_only -eq $false -and $h.recovery_producer_only_enabled -eq $false -and $h.studio_concurrent_render_trial -eq $true -and $h.studio_concurrent_render_claim_protocol -eq 1) 'Runner health/version/protocol not verified'
+    Need ($h.version -ceq $version) 'Runner version not verified'
+    foreach($key in @('ok','supabase_pipeline_writes','workload_governor_enabled','studio_concurrent_render_trial')){
+        Need ($h.$key -is [bool] -and $h.$key -eq $true) 'Runner positive health field not verified'
+    }
+    foreach($key in @('recovery_read_only','recovery_producer_only_enabled')){
+        Need ($h.$key -is [bool] -and $h.$key -eq $false) 'Runner recovery mode not verified'
+    }
+    $p=$h.studio_concurrent_render_claim_protocol
+    Need (($p -is [int] -or $p -is [long]) -and $p -eq 1) 'Runner claim protocol not verified'
     foreach($key in @('studio_write_source','studio_phase6_write_source','studio_runner_output_read_source','studio_runner_content_read_source')){Need ($h.$key -ceq 'supabase') 'Runner authority not verified'}
 }
 function Assert-RendererIdle{
@@ -177,7 +201,7 @@ function Assert-OpsIdle{
     $h=FixedJson 'http://127.0.0.1:3361/api/status' 'GET' $opsHeaders
     Need ($h.ok -eq $true -and $h.hostname -ieq 'JOE-GAMING' -and $null -ne $h.PSObject.Properties['activeJobId'] -and $null -eq $h.activeJobId) 'Ops job active or status unverified'
 }
-Need ($env:COMPUTERNAME -ieq 'JOE-GAMING' -and ([Security.Principal.WindowsPrincipal]$who).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -and $ConfirmMaintenanceWindow -and $ConfirmLegacyLaunchersFenced) 'Owner-local Administrator maintenance required'
+Need ($env:COMPUTERNAME -ieq 'JOE-GAMING' -and ([Security.Principal.WindowsPrincipal]$who).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -and $ConfirmMaintenanceWindow -and $ConfirmLegacyLaunchersFenced -and [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0) 'Owner-local Administrator maintenance required'
 $origin=@(GitRead @('remote','get-url','origin'))
 Need ($origin.Count -eq 1 -and $origin[0] -match '(?i)github\.com[/:]jtl6713/SM-Pipeline-V2(?:\.git)?$') 'Git origin unverified'
 $main=@(GitRead @('rev-parse','origin/main'))
@@ -292,8 +316,10 @@ try{
     Assert-LegacyFenced
     Need ($clock.Elapsed.TotalSeconds -lt 900) 'Maintenance window too old to start'
     Enable-ScheduledTask -TaskName $taskName -TaskPath '\'|Out-Null
-    $null=Assert-RunnerSupervisorTask
-    Assert-EmptyPorts
+    try{$null=Assert-RunnerSupervisorTask;Assert-EmptyPorts}catch{
+        if((Get-ScheduledTask -TaskName $taskName -TaskPath '\').State -eq 'Ready'){Disable-ScheduledTask -TaskName $taskName -TaskPath '\'|Out-Null}
+        throw
+    }
     $stage='new-owned-start'
     Start-ScheduledTask -TaskName $taskName -TaskPath '\'
     $deadline=[DateTime]::UtcNow.AddSeconds(240)
