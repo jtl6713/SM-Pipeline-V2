@@ -44,6 +44,17 @@ function Assert-ProtectedFolder {
             $rule.IdentityReference.Value -notin @('S-1-5-32-544','S-1-5-18')) { throw 'Runner control directory allows unprivileged writes' }
     }
 }
+function Get-NormalizedLauncherSha256([string]$Path) {
+    # A Windows checkout may store CR LF while the protected copy was taken
+    # from an LF blob, or the reverse. Newline bytes are not a different script.
+    # Every other byte still fails closed.
+    $text=[IO.File]::ReadAllText($Path)
+    $normalized=$text.Replace("`r`n","`n").Replace("`r","`n")
+    $bytes=[Text.Encoding]::UTF8.GetBytes($normalized)
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-','') }
+    finally { $sha.Dispose() }
+}
 function Assert-Launcher {
     Assert-ProtectedFolder
     $item=Get-Item -LiteralPath $Launcher -ErrorAction Stop
@@ -56,8 +67,10 @@ function Assert-Launcher {
         if ($rule.AccessControlType -eq 'Allow' -and ($rule.FileSystemRights -band $writeMask) -and
             $rule.IdentityReference.Value -notin @('S-1-5-32-544','S-1-5-18')) { throw 'Runner launcher allows unprivileged writes' }
     }
-    if ((Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash) {
-        throw 'Runner protected launcher differs from reviewed source; owner reinstall required'
+    $installedText=Get-NormalizedLauncherSha256 $Launcher
+    $reviewedText=Get-NormalizedLauncherSha256 $Source
+    if ($installedText -cne $reviewedText) {
+        throw "Runner protected launcher differs from reviewed source; owner reinstall required installed=$installedText reviewed=$reviewedText"
     }
 }
 function Get-RunnerPythonImages([string]$RuntimePath) {
@@ -150,6 +163,20 @@ if ($Mode -eq 'SelfTest') {
         $rejected=$false
         try {Assert-TaskContract $copy $Sid $Exe $Arguments $Runtime} catch {$rejected=$true}
         if(-not $rejected){throw "Unsafe task fixture accepted: $case"}
+    }
+    $fixture=Join-Path ([IO.Path]::GetTempPath()) ('runner3396-launcher-'+[guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $fixture | Out-Null
+    try {
+        $lf=Join-Path $fixture 'lf.ps1'
+        $crlf=Join-Path $fixture 'crlf.ps1'
+        $changed=Join-Path $fixture 'changed.ps1'
+        [IO.File]::WriteAllText($lf,"Write-Output 'same'`n")
+        [IO.File]::WriteAllText($crlf,"Write-Output 'same'`r`n")
+        [IO.File]::WriteAllText($changed,"Write-Output 'other'`n")
+        if ((Get-NormalizedLauncherSha256 $lf) -cne (Get-NormalizedLauncherSha256 $crlf)) { throw 'CRLF launcher falsely differs' }
+        if ((Get-NormalizedLauncherSha256 $lf) -ceq (Get-NormalizedLauncherSha256 $changed)) { throw 'Changed launcher falsely matches' }
+    } finally {
+        Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue
     }
     Write-Output 'RUNNER3396_LIMITED_CONTROL_FIXTURES=PASS'
     return
