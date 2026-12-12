@@ -16,6 +16,7 @@ import {
   selectLegacyIdeaListenerCandidates,
   ideaManagePhotoPauseUntil,
   ideaProductionConfigFields,
+  assertCandidateSelectionWrite,
   mergeIdeaProductionNotes,
   parseIdeaNotedMediaIds,
   mergeProductionRequestNotes,
@@ -712,4 +713,23 @@ test("empty Manage destination controls never emit a destructive route update (#
   assert.equal(Object.hasOwn(fields,"Production_Content_Type"),false);
   assert.equal(Object.hasOwn(fields,"Production_Target_Platforms"),false);
   assert.equal(fields.Production_Config_Notes,"Updated notes");
+});
+
+
+test("#4273 confirmed candidate media survives Prepare settings save with legacy AI image-mode default", () => {
+  const ids = Array.from({length:9},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
+  const notes = "media_asset_ids="+ids.join(",");
+  const prior = {Studio_Candidate_Manual_Selection:true,Studio_Matched_Media_Assets:ids,Studio_Photo_Wait_Status:"Not Needed",Production_Config_Notes:notes};
+  const payload = {save_production_config:true,content_type:"Feed Post",platforms:["Instagram","Facebook","TikTok","YouTube"],carousel_slide_count:5,carousel_slide_count_mode:"Exact",carousel_image_mode:"Make AI Generated",production_notes:"Updated notes"};
+  for (const imageMode of ["Make AI Generated","Wait for matching photos","Manual Upload"]) {
+    const fields=ideaProductionConfigFields({...payload,carousel_image_mode:imageMode},notes,{status:"Not Needed",selectedAssetCount:9,preserveCandidateMedia:true});
+    assert.deepEqual(parseIdeaNotedMediaIds(fields.Production_Config_Notes),ids);
+    assert.equal(fields.Production_Content_Type,"Feed Post");
+    assert.deepEqual(fields.Production_Target_Platforms,payload.platforms);
+    for(const key of ["Studio_Matched_Media_Assets","Studio_Photo_Wait_Status","Studio_Photo_Match_JSON"]) assert.equal(Object.hasOwn(fields,key),false);
+    assert.doesNotThrow(()=>assertCandidateSelectionWrite(prior,fields));
+  }
+  const legacy=ideaProductionConfigFields(payload,notes,{status:"Not Needed",selectedAssetCount:9});
+  assert.deepEqual(legacy.Studio_Matched_Media_Assets,[]);
+  assert.throws(()=>assertCandidateSelectionWrite(prior,legacy));
 });
