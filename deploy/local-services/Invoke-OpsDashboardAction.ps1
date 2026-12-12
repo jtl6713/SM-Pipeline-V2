@@ -199,6 +199,12 @@ $PortGuard = Join-Path $ToolsRoot '_startup_helpers\00-port-guard.ps1'
 
 $code = 0
 try {
+. (Join-Path $RepoRoot 'deploy\local-services\Runner-SupervisorControl.ps1')
+if (Test-RunnerSupervisorActivated) {
+    if ($Action -eq 'stop-all' -or ($Service -eq 'pipeline-runner' -and $Action -in @('stop-one','restart-one'))) {
+        throw 'Generic stop/restart refused while Runner supervisor is active; use controlled deployment'
+    }
+}
 switch ($Action) {
     'start-all' {
         $code = Invoke-Ps1 $HiddenAll @()
