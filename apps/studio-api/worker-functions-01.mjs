@@ -1,5 +1,6 @@
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
+import { partialRenderStallDecision, partialRenderStallOutputView } from "./partial-render-stall.mjs";
 import { ownerMayOverride, overrideReviewFields, overlayOnlyHold, readOverrideAsset, executeOwnerPhotoOverride, ownerOverrideReceiptCurrent, protectedPhotoRunnerFetch } from "./existing-photo-overlay-override.mjs";
 import { describeRestrictedIdeaAsset } from "./idea-library-restriction-display.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
@@ -14360,6 +14361,83 @@ export async function studioHealSharedRenderStrand(env, options = {}) {
   return healed;
 }
 /*__STUDIO_WORKER_END:studioHealSharedRenderStrand__*/
+
+/**
+ * Siblings already finished while the parent job is still step=render with no
+ * error. The ordinary produce watchdog enqueues without resume, so a paused
+ * governor row never unparks. Resume only when every unfinished output is a
+ * Ready-for-Render leftover or a paid Story narration reconcile. Never Approve.
+ */
+export async function studioHealPartialRenderStall(env, options = {}) {
+  const limit = Math.max(1, Math.min(4, Number(options.limit || 2)));
+  const now = Number(options.now) || Date.now();
+  if (studioPhase6WriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
+    return [{ key: "PARTIAL_RENDER_STALL", skipped: "authoritative_configuration_unavailable" }];
+  }
+  const rows = await listSupabaseRequestsWithProductionJob(env, {
+    limit: 80,
+    statuses: ["Promoted"],
+    unfinishedOnly: true,
+    createdSince: "2026-11-22T12:48:45Z",
+  }).catch(() => null);
+  if (!Array.isArray(rows)) {
+    return [{ key: "PARTIAL_RENDER_STALL", skipped: "authoritative_candidates_unavailable" }];
+  }
+  const healed = [];
+  let resumed = 0;
+  for (const row of rows) {
+    if (resumed >= limit) break;
+    const requestId = String(row?.id || "").trim();
+    if (!requestId.startsWith("rec")) continue;
+    const preview = parseStudioProductionJob(row);
+    if (String(preview?.step || "") !== "render" || preview?.error || preview?.paused || preview?.selected_photo_identity) continue;
+    const contentId = studioFirstLinkedId(f(row, "Promoted_Content_Item"))
+      || studioFirstLinkedId(f(row, "Content Items"));
+    if (!contentId) continue;
+    try {
+      const listed = await listSupabaseContentPlatformOutputs(env, contentId, { limit: 40 });
+      const views = (listed || []).map((record) => partialRenderStallOutputView(record, f));
+      if (!partialRenderStallDecision(preview, views, now, requestId)) continue;
+      const fresh = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
+      if (String(f(fresh, "Request_Status") || "").trim() !== "Promoted" || String(f(fresh, "Test_Run_ID") || "").trim()) {
+        healed.push({ key: "PARTIAL_RENDER_STALL", request: requestId, skipped: "request_no_longer_eligible" });
+        continue;
+      }
+      const job = parseStudioProductionJob(fresh);
+      const liveOutputs = await listSupabaseContentPlatformOutputs(env, contentId, { limit: 40 });
+      const confirmed = partialRenderStallDecision(
+        job,
+        (liveOutputs || []).map((record) => partialRenderStallOutputView(record, f)),
+        now,
+        requestId,
+      );
+      if (!confirmed || job?.job_id !== preview?.job_id || selectedPhotoProducerVersioned(fresh, job)) {
+        healed.push({ key: "PARTIAL_RENDER_STALL", request: requestId, skipped: "job_changed" });
+        continue;
+      }
+      const payload = await enqueueStudioProductionJob(env, requestId, { resume: true });
+      const accepted = payload?.payload?.accepted === true || payload?.accepted === true;
+      if (accepted) resumed += 1;
+      healed.push({
+        key: "PARTIAL_RENDER_STALL",
+        request: requestId,
+        fingerprint: confirmed.fingerprint,
+        leftover_ids: confirmed.leftover_ids,
+        resumed: accepted,
+        ...(accepted ? {} : { skipped: payload?.skipped || payload?.payload?.reason || "runner_acceptance_unverified" }),
+      });
+    } catch (error) {
+      healed.push({
+        key: "PARTIAL_RENDER_STALL",
+        request: requestId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  if (healed.length) console.log("Studio partial-render stall heal", JSON.stringify({ count: healed.length, healed }));
+  return healed;
+}
+/*__STUDIO_WORKER_END:studioHealPartialRenderStall__*/
 
 export async function studioHealLiveFailedPublishStatus(env, options = {}) {
   const limit = Math.max(1, Math.min(12, Number(options.limit || 8)));
