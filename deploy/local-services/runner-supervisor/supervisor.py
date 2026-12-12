@@ -1,0 +1,52 @@
+"""Fixed local supervisor entry point; not yet provisioned on the production host.
+
+No command-line parameters. Task registration must run this reviewed copy
+under the existing limited principal, not SYSTEM or a generic shell.
+"""
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+from control_server import ControlServer
+from journal import Journal
+from lifecycle import Lifecycle, Refused
+from windows_runner import WindowsRunner
+
+BASE = Path(r"D:\Content Creation\ChicagoShining Pipeline")
+CONTROL = Path(os.environ["ProgramData"]) / "SM-Pipeline-V2-Runner-Supervisor"
+
+def main():
+    # Provisioner must restrict the state and secret directories to the
+    # approved account and admins; no secret is accepted via CLI or environment.
+    secret = (CONTROL / "private" / "control.key").read_text(encoding="ascii").strip()
+    if not re.fullmatch("[0-9a-f]{64}", secret):
+        raise RuntimeError("invalid supervisor credential")
+    adapter = WindowsRunner(BASE)
+    lifecycle = Lifecycle(adapter, secret, journal=Journal(CONTROL / "private" / "intent.json"))
+    # Bind the single-instance socket BEFORE any boot or launch mutation.
+    with ControlServer(lifecycle) as server:
+        if lifecycle.state == "stopped" and lifecycle.source:
+            try:
+                lifecycle.boot()
+            except Exception:
+                lifecycle.state = "uncertain"
+                print("RUNNER_SUPERVISOR_BOOT=UNCONFIRMED", flush=True)
+        print("RUNNER_SUPERVISOR_READY=1", flush=True)
+        while True:
+            server.handle_request()
+            try:
+                lifecycle.recover()
+            except Exception:
+                lifecycle.state = "uncertain"
+                print("RUNNER_SUPERVISOR_RECOVERY=UNCONFIRMED", flush=True)
+            time.sleep(.05)
+
+if __name__ == "__main__":
+    if len(sys.argv) != 1:
+        sys.exit("No parameters accepted")
+    try:
+        main()
+    except Exception:
+        sys.exit("Supervisor initialization failed; no automatic retry")
