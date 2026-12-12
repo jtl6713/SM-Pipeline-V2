@@ -1,0 +1,330 @@
+# One-time recovery of the exact Dec 12 interrupted initial #3396 activation.
+# Run only on JOE-GAMING, in owner-local Administrator PowerShell, from the
+# approved checkout. No remote elevation, arbitrary PID/source, or journal edit.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$Commit,
+    [Parameter(Mandatory)][switch]$ConfirmMaintenanceWindow,
+    [Parameter(Mandatory)][switch]$ConfirmLegacyLaunchersFenced
+)
+$ErrorActionPreference='Stop'
+$prior='0c61c2e64e9dbdc25b75928491341f3c210d5d28'
+$source='ef1bf617643a3063d4c8b05988714cfdbe0586be'
+$base='D:\Content Creation\ChicagoShining Pipeline'
+$repo=Join-Path $base 'Source Control\SM-Pipeline-V2'
+$runtime=Join-Path $base 'Services\pipeline-runner\service'
+$root=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'SM-Pipeline-V2-Runner-Supervisor'
+$code=Join-Path $root 'code'
+$state=Join-Path $root 'private\state'
+$active=Join-Path $root 'active.json'
+$journalPath=Join-Path $state 'intent.json'
+$taskName='SM-Pipeline Runner Supervisor'
+$exe='C:\Python314\python.exe'
+$who=[Security.Principal.WindowsIdentity]::GetCurrent()
+$sid=$who.User.Value
+$admins=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+$files=@('owned_job.py','lifecycle.py','source_identity.py','windows_runner.py','journal.py','control_server.py','supervisor.py','verify_boot_source.py')
+function Need([bool]$ok,[string]$why){if(-not $ok){throw $why}}
+function GitRead([string[]]$argv){
+    $rows=@(& git.exe --no-pager -C $repo @argv)
+    Need ($LASTEXITCODE -eq 0) 'Approved Git read failed'
+    return $rows
+}
+function BlobHash([byte[]]$bytes){
+    $hash=[Security.Cryptography.SHA1]::Create()
+    try{
+        $prefix=[Text.Encoding]::ASCII.GetBytes("blob $($bytes.Length)"+[char]0)
+        return ([BitConverter]::ToString($hash.ComputeHash([byte[]]($prefix+$bytes)))).Replace('-','').ToLowerInvariant()
+    }finally{$hash.Dispose()}
+}
+function Read-Approved([string]$path){
+    $want=@(GitRead @('rev-parse',($Commit+':'+$path)))
+    Need ($want.Count -eq 1 -and $want[0] -cmatch '^[a-f0-9]{40}$') 'Approved blob unavailable'
+    $bytes=[IO.File]::ReadAllBytes((Join-Path $repo $path))
+    if((BlobHash $bytes) -cne $want[0]){
+        $utf=[Text.UTF8Encoding]::new($false,$true)
+        $text=$utf.GetString($bytes)
+        Need (-not $text.Contains([char]0)) 'Invalid source encoding'
+        $bytes=$utf.GetBytes($text.Replace(([string][char]13+[char]10),[string][char]10))
+    }
+    Need ((BlobHash $bytes) -ceq $want[0]) 'Checkout differs from approved blob'
+    return ,$bytes
+}
+function FixedJson([string]$url,[string]$method='GET',[hashtable]$headers=@{},$body=$null){
+    $request=[Net.HttpWebRequest]::Create($url)
+    $request.Proxy=$null
+    $request.AllowAutoRedirect=$false
+    $request.Method=$method
+    $request.Timeout=15000
+    $request.ReadWriteTimeout=15000
+    $request.Accept='application/json'
+    $request.UserAgent='ChicagoShining-Runner-Health/1.0'
+    $request.Headers.Add('Cache-Control','no-cache')
+    foreach($k in $headers.Keys){$request.Headers.Add($k,[string]$headers[$k])}
+    if($null -ne $body){
+        $bytes=[Text.Encoding]::UTF8.GetBytes(($body|ConvertTo-Json -Compress))
+        $request.ContentType='application/json'
+        $request.ContentLength=$bytes.Length
+        $stream=$request.GetRequestStream()
+        try{$stream.Write($bytes,0,$bytes.Length)}finally{$stream.Dispose()}
+    }
+    $response=$request.GetResponse()
+    try{
+        Need ([int]$response.StatusCode -eq 200) 'HTTP status not confirmed'
+        $reader=[IO.StreamReader]::new($response.GetResponseStream())
+        try{
+            $buffer=New-Object char[] 1048577
+            $n=$reader.ReadBlock($buffer,0,$buffer.Length)
+            Need ($n -gt 0 -and $n -le 1048576) 'HTTP response length invalid'
+            return ((-join $buffer[0..($n-1)])|ConvertFrom-Json)
+        }finally{$reader.Dispose()}
+    }finally{$response.Dispose()}
+}
+function Get-PortOwners([int]$port){
+    try{$rows=@(Get-NetTCPConnection -State Listen -ErrorAction Stop)}
+    catch{if($_.FullyQualifiedErrorId -notmatch 'CmdletizationQuery_NotFound'){throw};$rows=@()}
+    return @($rows|Where-Object LocalPort -eq $port|Select-Object -ExpandProperty OwningProcess -Unique)
+}
+function Assert-EmptyPorts{
+    Need (@(Get-PortOwners 3350).Count -eq 0 -and @(Get-PortOwners 3351).Count -eq 0) 'Recovery ports not empty'
+}
+function Assert-LegacyFenced{
+    foreach($name in @('SM-Pipeline Runner Limited Start','SM-Pipeline Local Service Watchdog')){
+        Need ((Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop).State -eq 'Disabled') 'Legacy launcher not fenced'
+    }
+    $hourly=Get-ScheduledTask -TaskName 'ChicagoShining Desk Companion Hourly' -TaskPath '\' -ErrorAction SilentlyContinue
+    Need ($null -eq $hourly -or $hourly.State -eq 'Disabled') 'Hourly companion not fenced'
+    foreach($location in @([Environment]::GetFolderPath('Startup'),[Environment]::GetFolderPath('CommonStartup'))){
+        if($location){
+            $matches=@(Get-ChildItem -LiteralPath $location -File -ErrorAction Stop|Where-Object {$_.BaseName -match '(?i)start.*chicago.?shining.*services'})
+            Need ($matches.Count -eq 0) 'Legacy startup shortcut still present'
+        }
+    }
+}
+function Assert-OldIntent{
+    $marker=Get-Content -LiteralPath $active -Raw|ConvertFrom-Json
+    $journal=Get-Content -LiteralPath $journalPath -Raw|ConvertFrom-Json
+    Need ($marker.schema -eq 1 -and $marker.supervisor_commit -ceq $prior -and $marker.initial_runner_commit -ceq $source -and $marker.inventory_digest -cmatch '^[a-f0-9]{64}$' -and $null -eq $marker.initial_activation_recovery) 'Original activation marker not verified'
+    Need ($journal.schema -eq 1 -and $journal.source -ceq $source -and $journal.pending -eq $true -and @($journal.PSObject.Properties).Count -eq 3) 'Exact pending original intent not verified'
+    Need (-not (Test-Path -LiteralPath (Join-Path $state 'initial-activation-recovery.used'))) 'Recovery already attempted'
+    return $marker
+}
+function Assert-OriginalStatus{
+    $status=Invoke-RunnerSupervisorControl -Operation status
+    Need ($status.state -eq 'uncertain' -and $status.source -ceq $source -and $status.deployment_fenced -eq $false -and $status.recovery_failures -eq 0) 'Original uncertain supervisor is not eligible'
+}
+function Get-RecoveryTree{
+    $runnerIds=@(Get-PortOwners 3350);$superIds=@(Get-PortOwners 3351)
+    Need ($runnerIds.Count -eq 1 -and $superIds.Count -eq 1) 'Exact listeners unavailable'
+    $all=@(Get-CimInstance Win32_Process -ErrorAction Stop)
+    $listener=@($all|Where-Object ProcessId -eq $runnerIds[0])
+    $super=@($all|Where-Object ProcessId -eq $superIds[0])
+    Need ($listener.Count -eq 1 -and $super.Count -eq 1) 'Listener identity unavailable'
+    $listener=$listener[0];$super=$super[0]
+    $launcher=@($all|Where-Object ProcessId -eq $listener.ParentProcessId)
+    Need ($launcher.Count -eq 1) 'Launcher identity unavailable'
+    $launcher=$launcher[0]
+    Need ($launcher.ParentProcessId -eq $super.ProcessId -and $super.CreationDate -le $launcher.CreationDate -and $launcher.CreationDate -le $listener.CreationDate) 'Exact process ancestry not verified'
+    $expectedLauncher=Join-Path $runtime '.venv\Scripts\python.exe'
+    $homeLines=@(Get-Content -LiteralPath (Join-Path $runtime '.venv\pyvenv.cfg')|Where-Object {$_ -match '^\s*home\s*='})
+    Need ($homeLines.Count -eq 1) 'Venv base identity unavailable'
+    $basePython=Join-Path (($homeLines[0] -split '=',2)[1].Trim()) 'python.exe'
+    $entry=Join-Path $code 'supervisor.py'
+    $superArgs='^\s*(?:"'+[regex]::Escape($exe)+'"|'+[regex]::Escape($exe)+')\s+-I\s+-B\s+"'+[regex]::Escape($entry)+'"\s*$'
+    $runnerArgs='^\s*(?:"[^"]+"|\S+)\s+-B\s+(?:"app\.py"|app\.py)\s*$'
+    Need ($super.ExecutablePath -ieq $exe -and $super.CommandLine -match $superArgs -and $launcher.ExecutablePath -ieq $expectedLauncher -and $launcher.CommandLine -match $runnerArgs -and $listener.ExecutablePath -in @($basePython,$expectedLauncher) -and $listener.CommandLine -match $runnerArgs) 'Fixed process executable/arguments not verified'
+    foreach($p in @($super,$launcher,$listener)){
+        $owner=Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction Stop
+        Need ($p.SessionId -eq 0 -and $p.CreationDate -and $owner.ReturnValue -eq 0 -and $owner.Sid -eq $sid) 'Session 0 owner identity not verified'
+    }
+    $ids=@($super.ProcessId,$launcher.ProcessId,$listener.ProcessId)
+    Need (@($all|Where-Object {$_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids}).Count -eq 0) 'Additional child process present; preserve incumbent'
+    return @($super,$launcher,$listener)
+}
+function TreeStamp($tree){
+    return (($tree|ForEach-Object {"$($_.ProcessId):$($_.ParentProcessId):$($_.CreationDate.ToUniversalTime().Ticks):$($_.ExecutablePath)"}) -join '|')
+}
+function Replace-Protected([string]$dest,[byte[]]$bytes){
+    # All files are preverified. Existing ACL/owner are retained and checked.
+    $tmp=$dest+'.recovery-'+[guid]::NewGuid().ToString('N')+'.tmp'
+    $backup=$dest+'.pre-recovery-'+[guid]::NewGuid().ToString('N')+'.bak'
+    [IO.File]::WriteAllBytes($tmp,$bytes)
+    [IO.File]::Replace($tmp,$dest,$backup)
+    $acl=Get-Acl -LiteralPath $dest
+    $acl.SetOwner($admins)
+    Set-Acl -LiteralPath $dest -AclObject $acl
+    Need ((BlobHash ([IO.File]::ReadAllBytes($dest))) -ceq (BlobHash $bytes) -and (Test-Path -LiteralPath $backup -PathType Leaf)) 'Protected replacement not confirmed'
+}
+function Assert-Health($h,[string]$version){
+    Need ($h.ok -eq $true -and $h.version -ceq $version -and $h.supabase_pipeline_writes -eq $true -and $h.workload_governor_enabled -eq $true -and $h.recovery_read_only -eq $false -and $h.recovery_producer_only_enabled -eq $false -and $h.studio_concurrent_render_trial -eq $true -and $h.studio_concurrent_render_claim_protocol -eq 1) 'Runner health/version/protocol not verified'
+    foreach($key in @('studio_write_source','studio_phase6_write_source','studio_runner_output_read_source','studio_runner_content_read_source')){Need ($h.$key -ceq 'supabase') 'Runner authority not verified'}
+}
+function Assert-RendererIdle{
+    $h=FixedJson 'http://127.0.0.1:3333/health'
+    Need ($h.ok -eq $true) 'Renderer health not verified'
+    foreach($key in @('remotionActiveRenders','remotionInFlightJobs','remotionPreparingJobs','remotionQueuedRenders')){
+        $v=$h.$key
+        Need (($v -is [int] -or $v -is [long]) -and $v -eq 0) 'Renderer not idle; no interruption'
+    }
+}
+function Assert-OpsIdle{
+    $h=FixedJson 'http://127.0.0.1:3361/api/status' 'GET' $opsHeaders
+    Need ($h.ok -eq $true -and $h.hostname -ieq 'JOE-GAMING' -and $null -ne $h.PSObject.Properties['activeJobId'] -and $null -eq $h.activeJobId) 'Ops job active or status unverified'
+}
+Need ($env:COMPUTERNAME -ieq 'JOE-GAMING' -and ([Security.Principal.WindowsPrincipal]$who).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -and $ConfirmMaintenanceWindow -and $ConfirmLegacyLaunchersFenced) 'Owner-local Administrator maintenance required'
+Need ((Get-Location).Path -ne '') 'Local execution unavailable'
+$origin=@(GitRead @('remote','get-url','origin'))
+Need ($origin.Count -eq 1 -and $origin[0] -match '(?i)github\.com[/:]jtl6713/SM-Pipeline-V2(?:\.git)?$') 'Git origin unverified'
+$main=@(GitRead @('rev-parse','origin/main'))
+Need ($main.Count -eq 1 -and $main[0] -ceq $Commit -and $Commit -cne $prior) 'Exact current approved origin/main required'
+& git.exe -C $repo merge-base --is-ancestor $prior $Commit
+Need ($LASTEXITCODE -eq 0) 'Original supervisor ancestry unverified'
+$approved=@{}
+foreach($file in $files){$approved[$file]=Read-Approved ('deploy/local-services/runner-supervisor/'+$file)}
+$null=Read-Approved 'deploy/local-services/Recover-RunnerSupervisorActivation.ps1'
+$utf=[Text.UTF8Encoding]::new($false,$true)
+. ([scriptblock]::Create($utf.GetString((Read-Approved 'deploy/local-services/Runner-SupervisorControl.ps1'))))
+$tokens=$null;$errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseInput($utf.GetString((Read-Approved 'deploy/local-services/Deploy-SMService.ps1')),[ref]$tokens,[ref]$errors)
+Need ($errors.Count -eq 0) 'Approved drain guard parse failed'
+$defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-RunnerDeploymentDrainCounts'},$true))
+Need ($defs.Count -eq 1) 'Approved drain guard ambiguous'
+. ([scriptblock]::Create($defs[0].Extent.Text))
+$task=Assert-RunnerSupervisorTask -RequireRunning
+Need ($task.Settings.RestartCount -eq 0) 'Unexpected automatic task restart policy'
+Assert-LegacyFenced
+$oldMarker=Assert-OldIntent
+Assert-OriginalStatus
+$tree=Get-RecoveryTree
+$stamp=TreeStamp $tree
+$sourceResult=@(& $exe -I -B (Join-Path $code 'verify_boot_source.py') $source)
+Need ($LASTEXITCODE -eq 0 -and $sourceResult.Count -eq 1 -and $sourceResult[0].StartsWith('RUNNER3396_ACTIVATION_SOURCE=')) 'Original installed source/receipt not verified'
+$identity=$sourceResult[0].Substring('RUNNER3396_ACTIVATION_SOURCE='.Length)|ConvertFrom-Json
+Need ($identity.commit -ceq $source -and $identity.digest -ceq $oldMarker.inventory_digest -and $identity.version -ceq '2026-12-12-empty-port-start-4498') 'Original inventory changed'
+Assert-Health (FixedJson 'http://127.0.0.1:3350/health') $identity.version
+Assert-Health (FixedJson 'https://pipeline.chicagoshining.com/health') $identity.version
+$lines=@(Get-Content -LiteralPath (Join-Path $runtime '.env')|Where-Object {$_ -match '^\s*PIPELINE_RUNNER_SHARED_SECRET\s*='})
+Need ($lines.Count -eq 1) 'Runner authentication unavailable'
+$secret=($lines[0] -split '=',2)[1].Trim().Trim('"').Trim([char]39)
+Need ($secret.Length -ge 24) 'Runner authentication invalid'
+$headers=@{'X-Pipeline-Secret'=$secret}
+$opsLines=@(Get-Content -LiteralPath (Join-Path $base 'Services\ops-dashboard\.env')|Where-Object {$_ -match '^\s*DASHBOARD_TOKEN\s*='})
+Need ($opsLines.Count -eq 1) 'Ops authentication unavailable'
+$opsKey=($opsLines[0] -split '=',2)[1].Trim().Trim('"').Trim([char]39)
+Need ($opsKey.Length -gt 0) 'Ops authentication invalid'
+$opsHeaders=@{Authorization=('Bearer '+$opsKey)}
+Assert-OpsIdle
+$snapshot=FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers
+Need ($snapshot.smv1_maintenance_active -eq $false) 'Another maintenance owner or unavailable state; no change'
+$token=[guid]::NewGuid().ToString('N')
+$leased=$false;$stopAttempted=$false;$verified=$false;$handles=@();$stage='preflight'
+try{
+    foreach($p in $tree){
+        $proc=Get-Process -Id $p.ProcessId -ErrorAction Stop
+        $handles+=@($proc)
+        $null=$proc.Handle
+        Need (-not $proc.HasExited -and $proc.SessionId -eq 0 -and $proc.StartTime.ToUniversalTime().Ticks -eq $p.CreationDate.ToUniversalTime().Ticks) 'Retained process identity changed'
+    }
+    Need ((TreeStamp (Get-RecoveryTree)) -ceq $stamp) 'Process tree changed before drain'
+    $stage='drain'
+    $gate=FixedJson 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' 'POST' $headers @{action='begin';token=$token}
+    Need ($gate.ok -eq $true) 'Maintenance ownership not confirmed'
+    $leased=$true
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    do{
+        $counts=Get-RunnerDeploymentDrainCounts (FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers) $false
+        if(@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0){
+            # Renderer may have an independently active job; do not interrupt it.
+            try{Assert-RendererIdle;break}catch{}
+        }
+        Start-Sleep -Seconds 3
+    }while($clock.Elapsed.TotalSeconds -lt 480)
+    Need ($clock.Elapsed.TotalSeconds -lt 480) 'Workload did not drain within bounded window'
+    Assert-RendererIdle
+    Assert-OpsIdle
+    $null=Assert-RunnerSupervisorTask -RequireRunning
+    $null=Assert-OldIntent
+    Assert-OriginalStatus
+    Assert-LegacyFenced
+    Need ((TreeStamp (Get-RecoveryTree)) -ceq $stamp) 'Process tree changed before stop'
+    $counts=Get-RunnerDeploymentDrainCounts (FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers) $false
+    Need (@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0) 'Workload drain no longer proven'
+    Need ($clock.Elapsed.TotalSeconds -lt 600) 'Maintenance too old for stop'
+    Write-Output 'RUNNER3396_RECOVERY_DRAIN=PASS'
+    $stage='exact-stop'
+    $stopAttempted=$true
+    # Same retained-handle stop primitive as the reviewed normal deployment.
+    # No process tree kill, PID-only adoption or new stop authority.
+    $handles[2].Kill()
+    Need ($handles[2].WaitForExit(15000)) 'Exact listener exit not proven'
+    Need ($handles[1].WaitForExit(15000)) 'Exact launcher exit not proven'
+    Need (@(Get-PortOwners 3350).Count -eq 0 -and @(Get-PortOwners 3351).Count -eq 1 -and (Get-PortOwners 3351) -eq $tree[0].ProcessId) 'Replacement or missing supervisor listener'
+    Assert-OriginalStatus
+    $handles[0].Kill()
+    Need ($handles[0].WaitForExit(15000)) 'Exact old supervisor exit not proven'
+    Assert-EmptyPorts
+    Disable-ScheduledTask -TaskName $taskName -TaskPath '\'|Out-Null
+    Need ((Get-ScheduledTask -TaskName $taskName -TaskPath '\').State -eq 'Disabled') 'Task not disabled for code replacement'
+    Write-Output 'RUNNER3396_RECOVERY_EXACT_STOP=PASS'
+    $stage='protected-install'
+    $null=Assert-OldIntent
+    Assert-EmptyPorts
+    foreach($file in $files){Replace-Protected (Join-Path $code $file) ([byte[]]$approved[$file])}
+    $nonce=[guid]::NewGuid().ToString('N')
+    $marker=@{schema=1;supervisor_commit=$Commit;initial_runner_commit=$source;inventory_digest=$identity.digest;initial_activation_recovery=@{prior_supervisor=$prior;source=$source;nonce=$nonce}}|ConvertTo-Json -Compress
+    Replace-Protected $active ([Text.Encoding]::ASCII.GetBytes($marker))
+    # Journal remains pending until new supervisor owns and verifies its child.
+    $journal=Get-Content -LiteralPath $journalPath -Raw|ConvertFrom-Json
+    Need ($journal.source -ceq $source -and $journal.pending -eq $true) 'Pending intent changed during installation'
+    Assert-EmptyPorts
+    Assert-LegacyFenced
+    Need ($clock.Elapsed.TotalSeconds -lt 900) 'Maintenance window too old to start'
+    Enable-ScheduledTask -TaskName $taskName -TaskPath '\'|Out-Null
+    $null=Assert-RunnerSupervisorTask
+    Assert-EmptyPorts
+    $stage='new-owned-start'
+    Start-ScheduledTask -TaskName $taskName -TaskPath '\'
+    $deadline=[DateTime]::UtcNow.AddSeconds(240)
+    do{
+        Start-Sleep -Seconds 3
+        if(@(Get-PortOwners 3351).Count -eq 1){break}
+    }while([DateTime]::UtcNow -lt $deadline)
+    Need (@(Get-PortOwners 3351).Count -eq 1) 'New supervisor listener not confirmed'
+    $null=Assert-RunnerSupervisorTask -RequireRunning
+    $new=Invoke-RunnerSupervisorControl -Operation status
+    Need ($new.state -eq 'running' -and $new.source -ceq $source -and $new.deployment_fenced -eq $false -and $new.owned_listener.session -eq 0 -and $new.owned_listener.inventory_digest -ceq $identity.digest) 'New retained ownership not proven; do not retry'
+    $newTree=Get-RecoveryTree
+    Need ($new.owned_listener.supervisor_pid -eq $newTree[0].ProcessId -and $new.owned_listener.launcher_pid -eq $newTree[1].ProcessId -and $new.owned_listener.listener_pid -eq $newTree[2].ProcessId) 'Owned listener/port identity mismatch'
+    $journal=Get-Content -LiteralPath $journalPath -Raw|ConvertFrom-Json
+    Need ($journal.schema -eq 1 -and $journal.source -ceq $source -and $journal.pending -eq $false) 'Lifecycle journal not committed'
+    Need ((Get-Content -LiteralPath (Join-Path $state 'initial-activation-recovery.used') -Raw).Trim() -ceq $nonce) 'One-time consumption not proven'
+    Assert-Health (FixedJson 'http://127.0.0.1:3350/health') $identity.version
+    Assert-Health (FixedJson 'https://pipeline.chicagoshining.com/health') $identity.version
+    $counts=Get-RunnerDeploymentDrainCounts (FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers) $false
+    Need (@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0 -and $clock.Elapsed.TotalSeconds -lt 1500) 'Post-start maintenance not proven'
+    # Revoke the now-consumed permit. Preserve the activation marker and source.
+    $clean=@{schema=1;supervisor_commit=$Commit;initial_runner_commit=$source;inventory_digest=$identity.digest}|ConvertTo-Json -Compress
+    Replace-Protected $active ([Text.Encoding]::ASCII.GetBytes($clean))
+    $null=Assert-RunnerSupervisorTask -RequireRunning
+    $verified=$true
+    $stage='release-owned-maintenance'
+    $end=FixedJson 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' 'POST' $headers @{action='end';token=$token}
+    Need ($end.ok -eq $true) 'Own maintenance release not acknowledged'
+    $leased=$false
+    $snapshot=FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers
+    Need ($snapshot.smv1_maintenance_active -eq $false) 'Admission release readback not confirmed'
+    Write-Output "RUNNER3396_RECOVERY_ACCEPTANCE=PASS supervisor_commit=$Commit runner_source=$source journal_pending=false owned_session=0"
+}catch{
+    # No automatic retry or rollback after a potentially accepted stop/start.
+    # Never release someone else's token or delete a pending journal/marker.
+    if($leased -and -not $stopAttempted){
+        try{
+            Need ((TreeStamp (Get-RecoveryTree)) -ceq $stamp) 'Incumbent changed'
+            $end=FixedJson 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' 'POST' $headers @{action='end';token=$token}
+            Need ($end.ok -eq $true) 'Own token release unconfirmed'
+        }catch{Write-Warning 'Own maintenance release unconfirmed; bounded lease remains'}
+    }
+    throw "RUNNER3396_RECOVERY_UNCONFIRMED stage=$stage stop_attempted=$stopAttempted verified=$verified exception=$($_.Exception.GetType().Name); do not retry blindly"
+}finally{
+    foreach($handle in $handles){$handle.Dispose()}
+}
