@@ -7469,6 +7469,7 @@ export function item4StudioSourcePackageForOutput(requestRecord, outputRow, effe
   const omittedSourceIds = [];
   const eligibleSources = [];
   const nativePhotoRouteEarly = studioOutputIsNativePhotoRoute(platform, outputType, null);
+  const exactNativeCrop = nativePhotoRouteEarly && (platform==="TikTok" || isMetaGallery4522(platform,outputType,planItem?.mapping_type));
   for (const source of sourceRows) {
     const picked = item4PickSourceVariantForRatio(source, ratio, {
       allowFallback: !nativePhotoRouteEarly,
@@ -7477,7 +7478,7 @@ export function item4StudioSourcePackageForOutput(requestRecord, outputRow, effe
     const master = item4MasterForSource(masters, source);
     const looksVideo = item4LooksLikeVideoAsset(source) || item4LooksLikeVideoAsset(variant) || item4LooksLikeVideoAsset(master);
     const driveId = String(
-      (!looksVideo && !storyTeaser && !nativePhotoRouteEarly && item4PublicCdnUrl(master?.preview_url)
+      (!looksVideo && !storyTeaser && !exactNativeCrop && item4PublicCdnUrl(master?.preview_url)
         ? master?.google_drive_file_id
         : (variant?.google_drive_file_id || extractGoogleDriveFileId(variant?.google_drive_url) || master?.google_drive_file_id)
       )
@@ -7490,14 +7491,14 @@ export function item4StudioSourcePackageForOutput(requestRecord, outputRow, effe
       looksVideo
         ? (variant?.preview_url || studioClipPublicCdnUrl(variant?.google_drive_url || variant?.google_drive_file_id) || "")
         : (
-          (!storyTeaser && !nativePhotoRouteEarly && item4PublicCdnUrl(master?.preview_url))
+          (!storyTeaser && !exactNativeCrop && item4PublicCdnUrl(master?.preview_url))
           || variant?.preview_url
           || studioClipPublicCdnUrl(variant?.google_drive_url || variant?.google_drive_file_id)
           || ""
         )
     ).trim();
-    const mediaAssetId = String(variant?.media_asset_record_id || master?.media_asset_record_id || "").trim();
-    if (!url || !/^rec[A-Za-z0-9]+$/.test(mediaAssetId)) {
+    const mediaAssetId = String(variant?.media_asset_record_id || (exactNativeCrop ? "" : master?.media_asset_record_id) || "").trim();
+    if (!url || !/^rec[A-Za-z0-9]+$/.test(mediaAssetId) || (exactNativeCrop && (!variant?.google_drive_file_id || !variant?.preview_url || looksVideo))) {
       omittedSourceIds.push(String(source?.id || source?.name || "").trim() || "unknown");
       continue;
     }
@@ -8032,7 +8033,7 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
     }) : {}),
     ...(selectedPhotoReview ? reviewSeedFields() : {}),
     ...(function scheduledStamp() {
-      if (selectedPhotoReview || stagedMetaGallery) return {};
+      if (selectedPhotoReview || stagedMetaGallery || ordinaryTikTokNative) return {};
       if (studioIsAzFinishedVideo(requestRecord) && ["immediate", "mae"].includes(finishedPublishMode(studioRequestNotesText(requestRecord)))) return {};
       const raw = String(effective.scheduled_at || "").trim();
       if (!raw || Number.isNaN(Date.parse(raw))) return {};
