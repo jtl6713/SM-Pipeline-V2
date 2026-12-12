@@ -18,8 +18,9 @@ assert.ok(guardsBegin >= 0 && guardsEnd > guardsBegin, "Actual Idea modification
 const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;")
   .replace(/</g, "&lt;").replace(/>/g, "&gt;")
   .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+const progress = app.slice(app.indexOf("  function ideaAutomaticProgressText("),app.indexOf("  function updateIdeaDrawer("));
 const ideaRowHtml = vm.runInNewContext(
-  `(() => { ${app.slice(guardsBegin, guardsEnd)} ${app.slice(begin, end)}; return ideaRowHtml; })()`,
+  `(() => { ${app.slice(guardsBegin, guardsEnd)} ${progress} ${app.slice(begin, end)}; return ideaRowHtml; })()`,
   {
     ideaShowPromoteAction: () => false,
     candidateMediaUiAllowed: (idea) => idea?.candidate_media_editable === true,
