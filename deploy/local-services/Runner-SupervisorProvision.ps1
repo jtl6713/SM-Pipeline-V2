@@ -50,7 +50,7 @@ function Read-VerifiedCode([string]$file){
         $utf=[Text.UTF8Encoding]::new($false,$true)
         $text=$utf.GetString($bytes)
         Need (-not $text.Contains([char]0)) 'Invalid source encoding'
-        $bytes=$utf.GetBytes($text.Replace(("\r\n".Replace('\r',[string][char]13).Replace('\n',[string][char]10)),[string][char]10))
+        $bytes=$utf.GetBytes($text.Replace(([string][char]13+[char]10),[string][char]10))
     }
     Need ((BlobHash $bytes) -ceq $expected[0]) 'Local source differs from approved Git blob'
     return ,$bytes
