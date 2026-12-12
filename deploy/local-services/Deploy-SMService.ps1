@@ -779,6 +779,9 @@ function Wait-RemotionOwnerAssistedStop {
 # Port 3350 is a Session 0 boot listener. Interactive taskkill returns 255 and
 # leaves it running. A one-shot S4U Limited task runs as this same user in
 # Session 0 and terminates only the proven listener PID, then the task is removed.
+# A same-session listener that still returns Access is denied is elevated above
+# this deploy. Stop that one PID from a Highest task, or from a consented
+# taskkill that expires if it is not approved in time.
 function Test-RunnerPortReleased {
     param([int]$Port, [int]$ProcessId)
     $owners = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique)
@@ -788,6 +791,156 @@ function Test-RunnerPortReleased {
         throw 'runner port ownership changed; stop deferred'
     }
     return $false
+}
+
+function Clear-RunnerForcedElevation {
+    param([string]$RuntimeRoot)
+    $layers = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers'
+    $cleared = 0
+    try {
+        if (-not (Test-Path -LiteralPath $layers)) {
+            Write-Host 'runner_compat_runasadmin_cleared=0'
+            return
+        }
+        foreach ($name in @((Get-Item -LiteralPath $layers).Property)) {
+            $leaf = [IO.Path]::GetFileName($name)
+            if ($leaf -ne 'python.exe' -and $leaf -ne 'pythonw.exe') { continue }
+            $expected = Join-Path $RuntimeRoot ('.venv\Scripts\' + $leaf)
+            if ([string]::Compare($name, $expected, [StringComparison]::OrdinalIgnoreCase) -ne 0) { continue }
+            $value = [string](Get-ItemProperty -LiteralPath $layers -Name $name).PSObject.Properties[$name].Value
+            if ($value -notmatch 'RUNASADMIN') { continue }
+            $next = (($value -replace 'RUNASADMIN','') -replace '\s+',' ').Trim()
+            if ([string]::IsNullOrWhiteSpace($next) -or $next -in @('~','^','~ ^','^ ~')) {
+                Remove-ItemProperty -LiteralPath $layers -Name $name -ErrorAction Stop
+            } else {
+                Set-ItemProperty -LiteralPath $layers -Name $name -Value $next
+            }
+            $cleared = 1
+        }
+    } catch {
+        Write-Host 'runner_compat_runasadmin_cleared=failed'
+        return
+    }
+    Write-Host ("runner_compat_runasadmin_cleared={0}" -f $cleared)
+}
+
+function Stop-RunnerListenerElevated {
+    param([int]$Port, [int]$ProcessId)
+    $taskName = 'SMV2-Runner-Stop-' + ([guid]::NewGuid().ToString('N').Substring(0,12))
+    $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+    $argument = '/PID {0} /F' -f $ProcessId
+    $registered = $false
+    try {
+        $action = New-ScheduledTaskAction -Execute $taskkill -Argument $argument
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Highest
+        $settings = New-ScheduledTaskSettingsSet -AllowDemandStart -ExecutionTimeLimit (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Settings $settings -Principal $principal -ErrorAction Stop | Out-Null
+        $registered = $true
+        $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop
+        $exeOk = [IO.Path]::GetFileName([string]$task.Actions[0].Execute) -eq 'taskkill.exe'
+        $argOk = [string]$task.Actions[0].Arguments.Trim().Trim('"') -eq $argument
+        $level = [string]$task.Principal.RunLevel
+        if (-not $exeOk -or -not $argOk -or ($level -ne 'Highest' -and $level -ne '1')) {
+            Write-Host ("runner_elevated_task_mismatch level={0}" -f $level)
+            return $false
+        }
+        if (Test-RunnerPortReleased -Port $Port -ProcessId $ProcessId) {
+            Write-Host 'runner_stop_port_released=1'
+            return $true
+        }
+        Write-Host 'runner_stop_basis=elevated_task'
+        Start-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop | Out-Null
+        $deadline = (Get-Date).AddSeconds(20)
+        do {
+            try {
+                if (Test-RunnerPortReleased -Port $Port -ProcessId $ProcessId) {
+                    Write-Host 'runner_stop_port_released=1'
+                    return $true
+                }
+            } catch {
+                if ($_.Exception.Message -match 'runner port ownership changed') { throw }
+            }
+            Start-Sleep -Milliseconds 400
+        } while ((Get-Date) -lt $deadline)
+        return $false
+    } catch {
+        if ($_.Exception.Message -match 'runner port ownership changed') { throw }
+        $reason = 'other'
+        if ($_.Exception.Message -match 'Access is denied') { $reason = 'access_denied' }
+        Write-Host ("runner_elevated_task_failed={0}" -f $reason)
+        return $false
+    } finally {
+        if ($registered) {
+            try { Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false -ErrorAction Stop | Out-Null }
+            catch { Write-Host 'runner_stop_task_cleanup_unverified' }
+        }
+    }
+}
+
+function Start-RunnerConsentStop {
+    param([int]$Port, [int]$ProcessId)
+    $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+    $stamp = [guid]::NewGuid().ToString('N')
+    $allow = Join-Path $env:TEMP ("smv2-runner-stop-{0}.pid" -f $stamp)
+    $killScript = Join-Path $env:TEMP ("smv2-runner-stop-{0}.ps1" -f $stamp)
+    $wrapper = Join-Path $env:TEMP ("smv2-runner-stop-{0}-wrap.ps1" -f $stamp)
+    $deadlineUtc = [DateTime]::UtcNow.AddSeconds(75).ToString('o')
+    Set-Content -LiteralPath $allow -Value ("{0} {1}" -f $ProcessId, $deadlineUtc) -Encoding ASCII
+    @'
+param([string]$Allow, [int]$ProcessId, [string]$Taskkill)
+if (-not (Test-Path -LiteralPath $Allow)) { exit 0 }
+$raw = (Get-Content -LiteralPath $Allow -Raw).Trim()
+$parts = $raw -split ' ', 2
+if ($parts.Count -ne 2 -or $parts[0] -ne "$ProcessId") { exit 0 }
+$deadline = [DateTime]::Parse($parts[1], $null, [Globalization.DateTimeStyles]::RoundtripKind)
+if ([DateTime]::UtcNow -gt $deadline.ToUniversalTime()) { exit 0 }
+& $Taskkill /PID $ProcessId /F
+exit $LASTEXITCODE
+'@ | Set-Content -LiteralPath $killScript -Encoding ASCII
+    @'
+param([string]$KillScript, [string]$Allow, [int]$ProcessId, [string]$Taskkill)
+Start-Process -FilePath "$PSHOME\powershell.exe" -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$KillScript,'-Allow',$Allow,'-ProcessId',[string]$ProcessId,'-Taskkill',$Taskkill)
+'@ | Set-Content -LiteralPath $wrapper -Encoding ASCII
+    Write-Host 'runner_stop_basis=elevation_consent'
+    try {
+        $null = Start-Process -FilePath "$PSHOME\powershell.exe" -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$wrapper,'-KillScript',$killScript,'-Allow',$allow,'-ProcessId',[string]$ProcessId,'-Taskkill',$taskkill)
+        $deadline = (Get-Date).AddSeconds(90)
+        do {
+            try {
+                if (Test-RunnerPortReleased -Port $Port -ProcessId $ProcessId) {
+                    Write-Host 'runner_stop_port_released=1'
+                    return $true
+                }
+            } catch {
+                if ($_.Exception.Message -match 'runner port ownership changed') { throw }
+            }
+            Start-Sleep -Milliseconds 400
+        } while ((Get-Date) -lt $deadline)
+        return $false
+    } catch {
+        if ($_.Exception.Message -match 'runner port ownership changed') { throw }
+        Write-Host 'runner_consent_stop_failed'
+        return $false
+    } finally {
+        Remove-Item -LiteralPath $allow -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $killScript -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $wrapper -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Invoke-RunnerElevationStop {
+    param([int]$Port, [int]$ProcessId)
+    if (Stop-RunnerListenerElevated -Port $Port -ProcessId $ProcessId) { return $true }
+    try {
+        if (Test-RunnerPortReleased -Port $Port -ProcessId $ProcessId) {
+            Write-Host 'runner_stop_port_released=1'
+            return $true
+        }
+    } catch {
+        if ($_.Exception.Message -match 'runner port ownership changed') { throw }
+    }
+    return Start-RunnerConsentStop -Port $Port -ProcessId $ProcessId
 }
 
 function Stop-UnreadableRunnerListener {
@@ -823,7 +976,9 @@ function Stop-UnreadableRunnerListener {
     } catch {
         if ($_.Exception.Message -match 'runner port ownership changed') { throw }
     }
-    if ($ListenerSession -ge 0 -and $ListenerSession -eq $currentSession) { return $false }
+    if ($ListenerSession -ge 0 -and $ListenerSession -eq $currentSession) {
+        return Invoke-RunnerElevationStop -Port $Port -ProcessId $ProcessId
+    }
     $taskName = 'SMV2-Runner-Stop-' + ([guid]::NewGuid().ToString('N').Substring(0,12))
     $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
     $argument = '/PID {0} /F' -f $ProcessId
@@ -842,7 +997,8 @@ function Stop-UnreadableRunnerListener {
         $logon = [string]$task.Principal.LogonType
         if (-not $exeOk -or -not $argOk -or $level -ne 'Limited' -or $logon -ne 'S4U') {
             Write-Host ("runner_session_task_mismatch level={0} logon={1}" -f $level, $logon)
-            return $false
+            $elevatedStop = Invoke-RunnerElevationStop -Port $Port -ProcessId $ProcessId
+            return $elevatedStop
         }
         if (Test-RunnerPortReleased -Port $Port -ProcessId $ProcessId) {
             Write-Host 'runner_stop_port_released=1'
@@ -862,13 +1018,15 @@ function Stop-UnreadableRunnerListener {
             }
             Start-Sleep -Milliseconds 400
         } while ((Get-Date) -lt $deadline)
-        return $false
+        $elevatedStop = Invoke-RunnerElevationStop -Port $Port -ProcessId $ProcessId
+        return $elevatedStop
     } catch {
         if ($_.Exception.Message -match 'runner port ownership changed') { throw }
         $reason = 'other'
         if ($_.Exception.Message -match 'Access is denied') { $reason = 'access_denied' }
         Write-Host ("runner_session_task_failed={0}" -f $reason)
-        return $false
+        $elevatedStop = Invoke-RunnerElevationStop -Port $Port -ProcessId $ProcessId
+        return $elevatedStop
     } finally {
         if ($registered) {
             try { Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false -ErrorAction Stop | Out-Null }
@@ -957,11 +1115,25 @@ function Stop-LocalService {
         $procIsLauncher = $procImage -eq $expectedLauncher -or $procImage -eq $expectedLauncherW
         $parentIsPython = $parent -and ($parent.Name -eq 'python.exe' -or $parent.Name -eq 'pythonw.exe')
         $parentIsLauncher = $parentImage -eq $expectedLauncher -or $parentImage -eq $expectedLauncherW
+        Clear-RunnerForcedElevation -RuntimeRoot $runtime
         $listenerSession = -1
         if ($null -ne $proc -and $null -ne $proc.SessionId) { $listenerSession = [int]$proc.SessionId }
         $parentSession = -1
         if ($null -ne $parent -and $null -ne $parent.SessionId) { $parentSession = [int]$parent.SessionId }
         Write-Host ("runner_listener_identity name={0} app_py={1} cmd_empty={2} image_tail={3} image_launcher={4} parent_name={5} parent_image_tail={6} parent_launcher={7} session={8} parent_session={9}" -f [string]$proc.Name, [int][bool]$namesApp, [int][string]::IsNullOrWhiteSpace($command), (Test-RunnerImageTail $procImage), [int][bool]$procIsLauncher, [string]$parent.Name, (Test-RunnerImageTail $parentImage), [int][bool]$parentIsLauncher, $listenerSession, $parentSession)
+        $ownerReadable = 0
+        $sameUser = 0
+        $callerElevated = 0
+        try {
+            $callerElevated = [int]([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwner -ErrorAction Stop
+            if ($owner.ReturnValue -eq 0) {
+                $ownerReadable = 1
+                $ownerName = [string]$owner.Domain + '\' + [string]$owner.User
+                $sameUser = [int]$ownerName.Equals([Security.Principal.WindowsIdentity]::GetCurrent().Name, [StringComparison]::OrdinalIgnoreCase)
+            }
+        } catch {}
+        Write-Host ("runner_listener_owner readable={0} same_user={1} caller_elevated={2}" -f $ownerReadable, $sameUser, $callerElevated)
         # The authenticated workload drain already proved this port is the runner.
         # Windows is hiding this process image and command line, so the path
         # check cannot succeed. Stop only that one Python listener.

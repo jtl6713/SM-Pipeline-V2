@@ -161,6 +161,20 @@ def test_unreadable_runner_stop_uses_same_user_session_task_for_one_pid():
     assert "if ($unreadableDrainStop)" in caller
     assert "Stop-UnreadableRunnerListener -Port $port -ProcessId $killPid" in caller
 
+def test_same_session_access_denied_stops_only_that_pid_elevated():
+    from pathlib import Path
+    script=(Path(__file__).resolve().parents[3]/"deploy/local-services/Deploy-SMService.ps1").read_text(encoding="utf-8")
+    elevated=script.split("function Stop-RunnerListenerElevated",1)[1].split("function Start-RunnerConsentStop",1)[0]
+    consent=script.split("function Start-RunnerConsentStop",1)[1].split("function Invoke-RunnerElevationStop",1)[0]
+    same=script.split("runner_stop_session listener=",1)[1].split("LogonType S4U",1)[0]
+    assert "RunLevel Highest" in elevated and "LogonType Interactive" in elevated
+    assert "'/PID {0} /F' -f $ProcessId" in elevated and "/T" not in elevated
+    assert "UtcNow -gt $deadline.ToUniversalTime()" in consent
+    assert "& $Taskkill /PID $ProcessId /F" in consent and "/T" not in consent
+    assert "Remove-Item -LiteralPath $allow" in consent
+    assert "Invoke-RunnerElevationStop -Port $Port -ProcessId $ProcessId" in same
+    assert "Clear-RunnerForcedElevation -RuntimeRoot $runtime" in script
+
 def test_settled_local_failure_recovers_without_process_exit():
     stamp="2026-11-24T00:00:00+00:00"
     with g.resource_slot("transfer",key="recCrop",wait_seconds=0):
