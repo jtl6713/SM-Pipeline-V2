@@ -60,17 +60,21 @@ function Assert-Launcher {
         throw 'Runner protected launcher differs from reviewed source; owner reinstall required'
     }
 }
-function Assert-NoForcedElevation {
-    # Read-only. Do not clear registry values automatically.
-    $images=@((Join-Path $Runtime '.venv\Scripts\python.exe'),(Join-Path $Runtime '.venv\Scripts\pythonw.exe'))
-    $venvCfg=Join-Path $Runtime '.venv\pyvenv.cfg'
+function Get-RunnerPythonImages([string]$RuntimePath) {
+    $images=@((Join-Path $RuntimePath '.venv\Scripts\python.exe'),(Join-Path $RuntimePath '.venv\Scripts\pythonw.exe'))
+    $venvCfg=Join-Path $RuntimePath '.venv\pyvenv.cfg'
     if (Test-Path -LiteralPath $venvCfg -PathType Leaf) {
-        $home=@(Get-Content -LiteralPath $venvCfg | Where-Object { $_ -match '^\s*home\s*=' })
-        if ($home.Count -eq 1) {
-            $baseDir=($home[0] -split '=',2)[1].Trim()
+        $venvHomeLines=@(Get-Content -LiteralPath $venvCfg | Where-Object { $_ -match '^\s*home\s*=' })
+        if ($venvHomeLines.Count -eq 1) {
+            $baseDir=($venvHomeLines[0] -split '=',2)[1].Trim()
             if ($baseDir) { $images+=@((Join-Path $baseDir 'python.exe'),(Join-Path $baseDir 'pythonw.exe')) }
         }
     }
+    return $images
+}
+function Assert-NoForcedElevation {
+    # Read-only. Do not clear registry values automatically.
+    $images=@(Get-RunnerPythonImages $Runtime)
     foreach ($key in @('HKCU:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers','HKLM:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers')) {
         if (-not (Test-Path -LiteralPath $key)) { continue }
         $values=Get-ItemProperty -LiteralPath $key
@@ -113,6 +117,22 @@ function New-RestrictedAcl([bool]$Directory) {
     return $acl
 }
 if ($Mode -eq 'SelfTest') {
+    # Exercise the real venv configuration parser; $HOME is read-only in Windows PowerShell.
+    $fixtureRoot=Join-Path ([IO.Path]::GetTempPath()) ('runner3396-fixture-'+[guid]::NewGuid().ToString())
+    try {
+        $fixtureVenv=Join-Path $fixtureRoot '.venv'
+        $null=New-Item -ItemType Directory -Path $fixtureVenv -Force
+        $fixtureBase=Join-Path $fixtureRoot 'base python'
+        Set-Content -LiteralPath (Join-Path $fixtureVenv 'pyvenv.cfg') -Value "home = $fixtureBase" -Encoding ASCII
+        $originalHome=$HOME
+        $fixtureImages=@(Get-RunnerPythonImages $fixtureRoot)
+        if ($fixtureImages.Count -ne 4 -or (Join-Path $fixtureBase 'python.exe') -notin $fixtureImages -or
+            (Join-Path $fixtureBase 'pythonw.exe') -notin $fixtureImages -or $HOME -cne $originalHome) {
+            throw 'Runner venv home parser fixture failed'
+        }
+    } finally {
+        if (Test-Path -LiteralPath $fixtureRoot) { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force }
+    }
     $task=[pscustomobject]@{Principal=[pscustomobject]@{LogonType='S4U';RunLevel='Limited';UserId=$Sid};Actions=@([pscustomobject]@{Execute=$Exe;Arguments=$Arguments;WorkingDirectory=$Runtime});Triggers=@();Settings=[pscustomobject]@{MultipleInstances='IgnoreNew'};State='Ready'}
     Assert-TaskContract $task $Sid $Exe $Arguments $Runtime
     foreach ($case in @('highest','interactive','wrong_command','extra_action','trigger','parallel','disabled','wrong_user')) {
