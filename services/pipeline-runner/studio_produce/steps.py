@@ -29,7 +29,7 @@ from studio_produce.queue import (
     upsert_variant_queue,
 )
 from studio_produce.stamp import directive_yes, is_native_photo, stamp_outputs
-from studio_produce.native_gallery import pending_gallery, complete_gallery
+from studio_produce.native_gallery import pending_gallery, complete_gallery, owned_gallery, verified_gallery, native_review_manifest_ready
 from studio_produce.thumbnail import is_designed_cover_url, needs_grid_cover
 from vibe_cut import is_vibe_cut_notes
 
@@ -1245,6 +1245,27 @@ def _output_file_ready(output: dict[str, Any]) -> bool:
     if pending_gallery(output):
         return False
     status = field_str(output, "Output_Status")
+    if status == "Ready for Review" and field(output, "Do_Not_Publish") is not True:
+        platform = field_str(output, "Platform")
+        mapping = field_str(output, "Platform_Output_Type")
+        from studio_produce.native_gallery import meta_gallery
+        selected = parse_json(field(output, "Selected_Assets_JSON"), {}) or {}
+        # Never let a sparse manifest or an ordinary unverified native gallery
+        # satisfy the parent completion test by status/preview URL alone.
+        if (field_str(output, "Render_Status") == "Native Photo Route"
+                and (owned_gallery(output) or field(output, "Production_Request_Output"))
+                and isinstance(selected, dict)
+                and selected.get("authority") != "studio_finished_passthrough"):
+            if meta_gallery(platform, field_str(output, "Studio_Output_Type"), mapping):
+                return verified_gallery(output)
+            if platform == "TikTok" and mapping == "TikTok Slideshow":
+                return native_review_manifest_ready(output) and (
+                    field(output, "Image_Output_Selected") is True
+                    and field_str(output, "Asset_Aspect_Family") == "9:16"
+                    and str(field(output, "Image_Count")) == str(field(output, "Selected_Clip_Count"))
+                    and field_str(output, "TikTok_Draft_Type") ==
+                    ("Single Photo" if str(field(output, "Selected_Clip_Count")) == "1" else "Photo Carousel")
+                    and field_str(output, "Image_Publish_Mode") == "TikTok Draft")
     if status in {"Ready for Review", "Approved for Publishing", "Published"}:
         if field_str(output, "Final_File_URL") or field_str(output, "Studio_Preview_URL"):
             return True
@@ -1845,6 +1866,17 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             if native or render_status == "Native Photo Route":
                 if render_status != "Native Photo Route":
                     remaining.append(fresh["id"])
+                    continue
+                from studio_produce.native_gallery import meta_gallery
+                if (meta_gallery(field_str(fresh, "Platform"), field_str(fresh, "Studio_Output_Type"),
+                                 field_str(fresh, "Platform_Output_Type"))
+                        and (owned_gallery(fresh) or field(fresh, "Production_Request_Output"))
+                        and field(fresh, "Do_Not_Publish") is not True
+                        and not is_finished(ctx)):
+                    # A missing exact manifest is a production repair, never a
+                    # reason to fall through into the generic lettering route.
+                    if not verified_gallery(fresh):
+                        raise StepBlocked("Native gallery requires verified exact selection and linked final media")
                     continue
                 process_letter(output_record_id=fresh["id"], test_run_id=test_run_id)
                 if field_str(fresh, "Output_Status") != "Ready for Review":
