@@ -1,7 +1,7 @@
 # #3396 staged provisioning only. No process start, stop, reboot, or deployment.
 [CmdletBinding()]
 param(
-    [ValidateSet('Plan','Install','Check','Activate')][string]$Mode='Plan',
+    [ValidateSet('Plan','Install','Check','Activate','ResumeActivation')][string]$Mode='Plan',
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$Commit,
     [ValidatePattern('^[a-f0-9]{40}$')][string]$Source,
     [switch]$ConfirmMaintenanceWindow,
@@ -104,11 +104,22 @@ function Set-ProtectedFileOwner([string]$path){
     $acl.SetOwner($admins)
     Set-Acl -LiteralPath $path -AclObject $acl
 }
+function Save-InitialRunnerJournal([string]$tempPath,[string]$journalPath){
+    # Windows PowerShell 5.1 converts null string arguments to empty strings.
+    # Use a unique real backup path, retaining the prior clean journal.
+    $backupPath=$journalPath+'.pre-activation-'+[guid]::NewGuid().ToString('N')+'.bak'
+    [IO.File]::Replace($tempPath,$journalPath,$backupPath)
+    Need (Test-Path -LiteralPath $backupPath -PathType Leaf) 'Prior journal backup missing'
+}
 function Assert-Task($task){
     Need ($null -ne $task -and @($task.Actions).Count -eq 1) 'Supervisor task action unavailable'
     Need ((Resolve-Sid $task.Principal.UserId) -eq $sid.Value -and $task.Principal.LogonType -eq 'S4U' -and $task.Principal.RunLevel -eq 'Limited') 'Supervisor task principal unverified'
     Need ($task.Actions[0].Execute -ceq $exe -and $task.Actions[0].Arguments -ceq $argsLine -and $task.Actions[0].WorkingDirectory -ceq $code) 'Supervisor task executable contract unverified'
-    Need (@($task.Triggers|Where-Object {$_}).Count -eq 0 -and $task.Settings.MultipleInstances -eq 'IgnoreNew' -and $task.Settings.ExecutionTimeLimit -eq 'PT0S' -and $task.State -eq 'Ready') 'Supervisor staged task contract unverified'
+    Need ($task.Settings.MultipleInstances -eq 'IgnoreNew' -and $task.Settings.ExecutionTimeLimit -eq 'PT0S' -and $task.State -eq 'Ready') 'Supervisor staged task contract unverified'
+    $triggers=@($task.Triggers|Where-Object {$_})
+    if($Mode -eq 'ResumeActivation'){
+        Need ($triggers.Count -eq 1 -and $triggers[0].CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' -and $triggers[0].Enabled -eq $true -and $triggers[0].Delay -eq 'PT2M') 'Partial activation boot trigger unverified'
+    }else{Need ($triggers.Count -eq 0) 'Supervisor staged task unexpectedly has a trigger'}
 }
 $origin=@(GitRead @('remote','get-url','origin'))
 Need ($origin.Count -eq 1 -and $origin[0] -match '(?i)github\.com[/:]jtl6713/SM-Pipeline-V2(?:\.git)?$') 'Git origin unverified'
@@ -164,7 +175,7 @@ $keyPath=Join-Path $private 'control.key'
 Assert-ProtectedFile $keyPath
 Need (([IO.File]::ReadAllText($keyPath)) -cmatch '^[a-f0-9]{64}$') 'Control credential format invalid'
 Assert-Task (Get-ScheduledTask -TaskName $name -TaskPath '\')
-if($Mode -ne 'Activate'){
+if($Mode -notin @('Activate','ResumeActivation')){
     Write-Output "RUNNER3396_SUPERVISOR_STAGE=PASS commit=$Commit no_start=true no_stop=true no_boot_trigger=true"
     return
 }
@@ -192,6 +203,13 @@ foreach($location in @([Environment]::GetFolderPath('Startup'),[Environment]::Ge
 $journalPath=Join-Path $state 'intent.json'
 $intent=Get-Content -LiteralPath $journalPath -Raw|ConvertFrom-Json
 Need ($intent.schema -eq 1 -and $null -eq $intent.source -and $intent.pending -eq $false) 'Initial journal not clean'
+if($Mode -eq 'ResumeActivation'){
+    Need ($old.State -eq 'Disabled') 'Prior activation legacy fence unverified'
+    $temps=@(Get-ChildItem -LiteralPath $state -File | Where-Object {$_.Name -cmatch '^initial-[a-f0-9]{32}\.json$'})
+    Need ($temps.Count -eq 1 -and -not ($temps[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Partial activation journal candidate ambiguous'
+    $candidate=Get-Content -LiteralPath $temps[0].FullName -Raw|ConvertFrom-Json
+    Need ($candidate.schema -eq 1 -and $candidate.source -ceq $Source -and $candidate.pending -eq $false) 'Partial activation journal candidate does not match exact source'
+}
 $evidence=@(& $exe -I -B (Join-Path $code 'verify_boot_source.py') $Source)
 Need ($LASTEXITCODE -eq 0 -and $evidence.Count -eq 1 -and $evidence[0].StartsWith('RUNNER3396_ACTIVATION_SOURCE=')) 'Approved installed source/receipt not reconciled'
 $sourceEvidence=$evidence[0].Substring('RUNNER3396_ACTIVATION_SOURCE='.Length)|ConvertFrom-Json
@@ -204,11 +222,20 @@ Disable-ScheduledTask -TaskName 'SM-Pipeline Runner Limited Start' -TaskPath '\'
 Need ((Get-ScheduledTask -TaskName 'SM-Pipeline Runner Limited Start' -TaskPath '\').State -eq 'Disabled') 'Legacy fixed start task not disabled'
 $bootTrigger=New-ScheduledTaskTrigger -AtStartup
 $bootTrigger.Delay='PT2M'
-Set-ScheduledTask -TaskName $name -TaskPath '\' -Trigger $bootTrigger|Out-Null
+if($Mode -eq 'Activate'){
+    Set-ScheduledTask -TaskName $name -TaskPath '\' -Trigger $bootTrigger|Out-Null
+}
+# Explicit resume is allowed only for the pre-marker, clean-journal failure
+# after the exact boot trigger was registered. All source/ACL/port checks
+# above still apply; a running task or any existing marker is refused.
 $initial=@{schema=1;source=$Source;pending=$false}|ConvertTo-Json -Compress
-$tmp=Join-Path $state ('initial-'+[guid]::NewGuid().ToString('N')+'.json')
-[IO.File]::WriteAllText($tmp,$initial,[Text.Encoding]::ASCII)
-[IO.File]::Replace($tmp,$journalPath,$null)
+if($Mode -eq 'ResumeActivation'){
+    $tmp=$temps[0].FullName
+}else{
+    $tmp=Join-Path $state ('initial-'+[guid]::NewGuid().ToString('N')+'.json')
+    [IO.File]::WriteAllText($tmp,$initial,[Text.Encoding]::ASCII)
+}
+Save-InitialRunnerJournal $tmp $journalPath
 $marker=@{schema=1;supervisor_commit=$Commit;initial_runner_commit=$Source;inventory_digest=$sourceEvidence.digest}|ConvertTo-Json -Compress
 [IO.File]::WriteAllText($active,$marker,[Text.Encoding]::ASCII)
 Set-ProtectedFileOwner $active

@@ -65,6 +65,33 @@ jobs:
             if(-not $refused){throw 'invalid supervisor control request accepted'}
           }
 
+      - name: Exercise the real atomic activation journal replacement on PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Runner-SupervisorProvision.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Provisioner parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','Save-InitialRunnerJournal')},$true))
+          if($defs.Count -ne 2){throw 'Journal fixture function definitions ambiguous'}
+          foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
+          $fixture=Join-Path ([IO.Path]::GetTempPath()) ('smv2-activation-fixture-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $fixture|Out-Null
+          try {
+            $journal=Join-Path $fixture 'intent.json'
+            $candidate=Join-Path $fixture 'initial.json'
+            $original='{"schema":1,"source":null,"pending":false}'
+            $next='{"schema":1,"source":"fixture","pending":false}'
+            [IO.File]::WriteAllText($journal,$original,[Text.Encoding]::ASCII)
+            [IO.File]::WriteAllText($candidate,$next,[Text.Encoding]::ASCII)
+            Save-InitialRunnerJournal $candidate $journal
+            $backups=@(Get-ChildItem -LiteralPath $fixture -Filter 'intent.json.pre-activation-*.bak' -File)
+            if($backups.Count -ne 1 -or [IO.File]::ReadAllText($backups[0].FullName) -cne $original -or [IO.File]::ReadAllText($journal) -cne $next -or (Test-Path -LiteralPath $candidate)){throw 'Atomic activation journal fixture failed'}
+            Write-Host 'RUNNER3396_ATOMIC_ACTIVATION_JOURNAL=PASS'
+          } finally {
+            Remove-Item -LiteralPath $fixture -Recurse -Force
+          }
+
       - name: Assert activation and legacy fencing contract
         shell: powershell
         run: |
