@@ -70,7 +70,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: studio-corrective-media-evidence
-          path: evidence-2593-agent/
+          # Public repository: retain only sanitized technical measurements;
+          # never distribute unapproved media or contact sheets as Actions artifacts.
+          path: evidence-2593-agent/*.technical.json
           if-no-files-found: ignore
           retention-days: 7
       - name: Remove ephemeral transport
