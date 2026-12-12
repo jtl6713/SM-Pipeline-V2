@@ -55,6 +55,7 @@ import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.m
 import {runQualityGalleryHandoff} from "./quality-gallery-handoff-3743.mjs";
 import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus, runHistoricalDerivativeReconciliation, runRenderHousekeepingEvidence, runSharedPreviewEvidenceCensus } from "./quality-artifact-lifecycle.mjs";
 import { resumePilsenNativeCompanions } from "./studio-native-gallery-companion-recovery.mjs";
+import { resumeMiamiFanout4522 } from "./miami-fanout-recovery-4522.mjs";
 import { manualQualityCanaryTarget } from "./quality-native-manual-canary.mjs";
 import { loadAuthoritativeFactoryCorrection } from "./factory-correction-authority.mjs";
 import { readFactoryClaimsDiagnostic } from "./factory-timing-r2-inspector.mjs";
@@ -1534,6 +1535,7 @@ export default {
           // Previous release: 0.10.1237-partial-render-guard
           // Previous release: 0.10.1238-partial-render-priority
           // Previous release: 0.10.1239-pastdue-surge-clear-975a
+          // Previous release: 0.10.1240-short-music-continues
           version: "0.10.1241-inprod-blank-render-requeue-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
@@ -5736,6 +5738,23 @@ export default {
         resume:id=>enqueueStudioProductionJob(env,id,{resume:true}),
       }).then(result=>{if(!result.skipped)console.info("QA_NATIVE_GALLERY_COMPANIONS_2873",JSON.stringify(result));})
         .catch(()=>console.warn("QA_NATIVE_GALLERY_COMPANIONS_2873 unavailable")));
+    }
+    // #4522: exact held Miami galleries, only after the new Runner is live.
+    if (collectorCron === "* * * * *" && collectorMinute % 5 === 4
+        && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)
+        && env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true") {
+      ctx.waitUntil(resumeMiamiFanout4522({
+        read:path=>adminHoldSupabaseRest(env,path),bucket:env.STUDIO_MEDIA,
+        runnerReady:async()=>{
+          const root=String(env.PIPELINE_RUNNER_URL||"").trim().replace(/\/+$/,"");
+          if(!root)return false;
+          try {
+            const res=await fetch(root+"/health",{signal:AbortSignal.timeout(6000)}),h=await res.json();
+            return res.ok&&h.ok===true&&h.studio_native_gallery_fanout_release_4522===true&&h.studio_write_source==="supabase"&&h.supabase_pipeline_writes===true&&h.workload_governor_enabled===true&&h.recovery_read_only!==true;
+          }catch{return false;}
+        },resume:id=>enqueueStudioProductionJob(env,id,{resume:true}),
+      }).then(result=>{if(result.results?.length)console.info("QA_MIAMI_FANOUT_4522",JSON.stringify(result));})
+        .catch(()=>console.warn("QA_MIAMI_FANOUT_4522 unavailable")));
     }
     // Issue #2593: after Runner music-view fix, resume only the already-
     // recovered C2239's exact, no-publish-held Studio Produce job once.

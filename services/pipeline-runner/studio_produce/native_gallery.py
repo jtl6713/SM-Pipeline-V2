@@ -29,6 +29,28 @@ REC = re.compile(r"rec[A-Za-z0-9]{14}\Z")
 CDN = "https://media.chicagoshining.com/"
 TYPES = {"Instagram Carousel", "Facebook Photo Set"}
 SIZE = (1080, 1350)
+FANOUT_HOLD = "Recovery fanout requires separate safety verification before publishing."
+FANOUT_RECEIPT = "SM_4522_Fanout_Media_Verification"
+
+
+def _fanout_fields(fields):
+    if fields.get("Do_Not_Publish") is not True or fields.get("Publish_Hold_Reason") != FANOUT_HOLD:
+        return False
+    return not any(v for k,v in fields.items() if k not in ("Publish_Hold_Reason","Publish_Hold_Source","Publish_Hold_Set_At","Publish_Hold_Actor") and re.search(
+        r"(^|_)(hold|held|fence|rehold|re_hold)(_|$)|copyright|legal.?block|rights.?block|false_changes_requested_recovery", k, re.I))
+
+
+def _fanout_hold(row):
+    bag = row.get("error_messages") or {}
+    return (row.get("do_not_publish") is True and row.get("publish_hold_source") == "pipeline"
+            and row.get("publish_hold_reason") == FANOUT_HOLD and bool(row.get("publish_hold_set_at"))
+            and _fanout_fields({**bag, "Do_Not_Publish": True})
+            and row.get("auto_publish_enabled") is False and not row.get("publish_retry_eligible")
+            and not any(row.get(k) for k in ("scheduled_post_date","publish_asset_url","platform_publish_response_text"))
+            and not any(v for k,v in bag.items() if re.search(
+                r"(attempt|dispatch|retry)_count$|(_container_id|_media_id|_post_id|_publish_id)$|publish_(started|locked)_at|_dispatch_at$|approval_receipt",k,re.I))
+            and not bag.get(FANOUT_RECEIPT))
+
 
 
 def meta_gallery(platform, output_type, mapping=""):
@@ -44,7 +66,7 @@ def selected_body(clips):
 def pending_gallery(output):
     if (field_str(output, "Output_Status") not in {"In Production", "Ready for Review"}
             or field_str(output, "Render_Status") != "Native Photo Route"
-            or field(output, "Do_Not_Publish") is True
+            or (field(output, "Do_Not_Publish") is True and not _fanout_fields(output.get("fields") or {}))
             or field_str(output, "Review_Status") not in {"", "Pending", "Review Sent", "Pending Review"}
             or field_str(output, "Publish_Status") not in {"", "Not Ready"}):
         return False
@@ -84,7 +106,7 @@ def _safe_output(row):
             and row.get("render_status") == "Native Photo Route"
             and row.get("review_status") in {None, "", "Review Sent", "Pending", "Pending Review"}
             and row.get("publish_status") in {None, "", "Not Ready"}
-            and row.get("do_not_publish") is False and not row.get("auto_publish_enabled")
+            and (row.get("do_not_publish") is False or _fanout_hold(row)) and not row.get("auto_publish_enabled")
             and not any(row.get(k) for k in ("test_run_id", "studio_scheduled_at", "youtube_scheduled_publish_at",
                     "published_at", "platform_post_url", "platform_publish_response"))
             and not any(bag.get(k) for k in ("Studio_Render_Review_Hold_Active", "Factory_Review_Handoff_Safety_Hold_At",
@@ -334,6 +356,7 @@ def complete_gallery(client, request, parent, output):
     row = _one(read(f"platform_outputs?airtable_record_id=eq.{oid}&select=*&limit=2"))
     if not _safe_output(row):
         raise RuntimeError("Native gallery not an unapproved safe production output")
+    fanout = _fanout_hold(row)
     selected = row.get("selected_assets") or {}
     if selected.get("authority") != AUTHORITY or selected.get("production_request_record_id") != rid:
         raise RuntimeError("Native gallery original selection not verified")
@@ -343,6 +366,12 @@ def complete_gallery(client, request, parent, output):
             or parent_row.get("content_profile_id") != row.get("content_profile_id")
             or request_row.get("variant_status") != "Ready"):
         raise RuntimeError("Native gallery request/content/profile ownership mismatch")
+    if fanout:
+        link = _one(read(f"production_request_outputs?platform_output_id=eq.{row['id']}&select=production_request_id,content_item_id,platform,enabled,aspect_ratio&limit=2"))
+        if (link.get("production_request_id") != request_row["id"] or link.get("content_item_id") != parent_row["id"]
+                or link.get("platform") != row.get("platform") or link.get("enabled") is not True or link.get("aspect_ratio") != "4:5"
+                or parent_row.get("production_request_id") != request_row["id"]):
+            raise RuntimeError("Recovery fanout exact destination ownership unverified")
     profile = _one(read(f"content_profiles?id=eq.{row['content_profile_id']}&select=airtable_record_id&limit=2"))["airtable_record_id"]
     if not REC.fullmatch(profile):
         raise RuntimeError("Native gallery profile invalid")
@@ -383,8 +412,10 @@ def complete_gallery(client, request, parent, output):
         crop_map[key] = crop
     cover_drive = (parent_row.get("extras") or {}).get("Thumbnail_Google_Drive_File_ID")
     cover_url = str(parent_row.get("thumbnail_url") or "")
+    cover_status = (parent_row.get("extras") or {}).get("Thumbnail_Status")
+    recovered_cover = fanout and cover_status == "Not Needed" and bool((parent_row.get("extras") or {}).get("Thumbnail_Prompt"))
     if (not cover_drive or not cover_url.startswith(CDN + "studio/previews/thumbnails/" + pid + "/")
-            or (parent_row.get("extras") or {}).get("Thumbnail_Status") != "Generated"):
+            or (cover_status != "Generated" and not recovered_cover)):
         raise RuntimeError("Native gallery generated cover provenance missing")
     drive = GoogleDriveClient()
     uploader = R2UploadClient()
@@ -392,6 +423,17 @@ def complete_gallery(client, request, parent, output):
     cover_raw, _ = drive.download_file(cover_drive, timeout=60)
     if len(cover_raw) > 16 * 1024 * 1024:
         raise RuntimeError("Native cover byte budget exceeded")
+    if recovered_cover:
+        with requests.get(cover_url, stream=True, timeout=(5, 15), allow_redirects=False) as response:
+            if response.status_code != 200 or not response.headers.get("Content-Type", "").lower().startswith("image/"):
+                raise RuntimeError("Recovery fanout designed cover CDN unavailable")
+            received = bytearray()
+            for part in response.iter_content(65536):
+                received.extend(part)
+                if len(received) > 16 * 1024 * 1024:
+                    raise RuntimeError("Recovery fanout cover byte budget exceeded")
+        if hashlib.sha256(_cover_jpeg(bytes(received))).digest() != hashlib.sha256(_cover_jpeg(cover_raw)).digest():
+            raise RuntimeError("Recovery fanout cover Drive and CDN bytes differ")
     prior_cover = read("media_assets?google_drive_file_id=eq."+quote(cover_drive)
                        +"&select=airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,metadata&limit=2")
     if not isinstance(prior_cover, list) or len(prior_cover)>1:
@@ -435,7 +477,7 @@ def complete_gallery(client, request, parent, output):
         asset = _one(read(f"media_assets?airtable_record_id=eq.{asset_id}&select=airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,metadata&limit=2"))
         if not _owned(asset, profile, drive_id):
             raise RuntimeError("Native gallery source is unavailable or rights unverified")
-        if legacy and drive_id != clip.get("google_drive_file_id"):
+        if (legacy or fanout) and drive_id != clip.get("google_drive_file_id"):
             raise RuntimeError("Legacy gallery crop Drive provenance changed")
         raw, _ = drive.download_file(drive_id, timeout=60)
         try:
@@ -466,6 +508,8 @@ def complete_gallery(client, request, parent, output):
         final_hashes.add(sha)
         prepared.append(_clip(clip, len(prepared)+1, asset_id, drive_id, url, sha))
         ids.append(asset_id)
+    if fanout and (skipped_duplicates or len(prepared) != len(clips)+1):
+        raise RuntimeError("Recovery fanout must preserve every selected source in exact order")
     if len(prepared) != target_body + 1:
         raise RuntimeError(f"Native gallery insufficient distinct verified images: {len(prepared)} of {target_body+1}; {len(skipped_duplicates)} exact duplicates")
     if len(set(ids)) != len(ids) or len({c["url"] for c in prepared}) != len(prepared):
@@ -525,18 +569,34 @@ def complete_gallery(client, request, parent, output):
         bag[LEGACY_HOLD] = {**bag[LEGACY_HOLD], "verification_status":"verified_for_human_review",
                             "reconciled_at":at, "package_sha256":fingerprint,
                             "publishing_authorized":False}
-    # CAS on exact output revision. Never change the user's proposed date or any provider state.
+    release = {}
+    hold_filter = "&do_not_publish=eq.false"
+    if fanout:
+        bag[FANOUT_RECEIPT] = {"at":at,"request_id":rid,"package_sha256":fingerprint,
+                               "original_reason":bag.pop("Publish_Hold_Reason"),"original_set_at":row["publish_hold_set_at"],
+                               "human_approval_required":True,"provider_writes":0,"publishing_authorized":False}
+        release = {"do_not_publish":False,"publish_retry_eligible":False,
+                   "publish_hold_release_actor":"pipeline-native-gallery-4522",
+                   "publish_hold_release_note":"Owned source, exact linked review inventory and final media verified; fresh Factory approval required.",
+                   "image_output_selected":True,"image_count":len(prepared),"asset_aspect_family":"4:5",
+                   **({"fb_image_publish_mode":"Multi-Photo Collage"} if row.get("platform")=="Facebook" else {})}
+        hold_filter = "&do_not_publish=eq.true&publish_hold_set_at=eq."+quote(row["publish_hold_set_at"])
+    # CAS on exact output revision. No approval, schedule or publication.
     changed = write(f"platform_outputs?id=eq.{row['id']}&updated_at=eq."+quote(row["updated_at"])
-                    +"&do_not_publish=eq.false&published_at=is.null&studio_scheduled_at=is.null",
+                    +hold_filter+"&published_at=is.null&studio_scheduled_at=is.null",
                     "PATCH",{"selected_assets":package,"render_clip_list":prepared,"selected_clip_count":len(prepared),
                              "aspect_ratio":"4:5","thumbnail_url":prepared[0]["url"],"studio_preview_url":prepared[0]["url"],
                              "output_caption":caption,
                              "output_status":"Ready for Review","review_status":"Review Sent","publish_status":"Not Ready",
-                             "auto_publish_enabled":False,"error_messages":bag,"updated_at":at})
+                             "auto_publish_enabled":False,"error_messages":bag,"updated_at":at,**release})
     if not isinstance(changed,list) or len(changed)!=1:
         from studio_produce.workload_governor import AdmissionDeferred
         raise AdmissionDeferred("Native gallery changed during production; retry safely")
-    check = _one(read(f"platform_outputs?airtable_record_id=eq.{oid}&select=selected_assets,selected_clip_count,error_messages,output_status&limit=2"))
+    check = _one(read(f"platform_outputs?airtable_record_id=eq.{oid}&select=selected_assets,selected_clip_count,error_messages,output_status,do_not_publish,auto_publish_enabled,review_status,publish_status&limit=2"))
     if check.get("selected_clip_count") != len(slides) or check.get("error_messages",{}).get(KEY) != marker:
         raise RuntimeError("Native gallery output readback failed")
+    if fanout and (check.get("do_not_publish") is not False or check.get("auto_publish_enabled") is not False
+                   or check.get("review_status") != "Review Sent" or check.get("publish_status") != "Not Ready"
+                   or check.get("error_messages", {}).get(FANOUT_RECEIPT) != bag[FANOUT_RECEIPT]):
+        raise RuntimeError("Recovery fanout release readback failed")
     return marker
