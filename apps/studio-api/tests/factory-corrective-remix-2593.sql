@@ -104,7 +104,7 @@ BEGIN
  res:=public.studio_2593_retry_corrective_duration(row_now,rev,rev2);
  IF res->>'already_accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'retry lost acknowledgement'; END IF;
  IF (SELECT to_jsonb(r)-ARRAY['state','last_checked_at'] FROM public.factory_scoped_mix_4324 r WHERE revision_id=rev) IS DISTINCT FROM receipt-ARRAY['state','last_checked_at']
- OR (SELECT state FROM public.factory_scoped_mix_4324 WHERE revision_id=rev) IS DISTINCT FROM 'needs_attention'
+ OR (SELECT state FROM public.factory_scoped_mix_4324 WHERE revision_id=rev) IS DISTINCT FROM 'superseded'
  THEN RAISE EXCEPTION 'failed receipt was not preserved'; END IF;
  rev:=rev2;
  j:='job-20261211123456-cccccccc-dddddddddddddddddddddddddddddddd';
