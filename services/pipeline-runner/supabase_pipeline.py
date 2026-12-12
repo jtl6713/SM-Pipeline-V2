@@ -63,7 +63,7 @@ TYPED_OUTPUT = {
     "Output_ID", "Platform", "Format", "Platform_Output_Type", "Studio_Output_Type", "Aspect_Ratio",
     "Output_Status", "Render_Status", "Review_Status", "Publish_Status", "Publish_Method",
     "Do_Not_Publish", "Test_Run_ID", "Output_Title", "Output_Caption", "Output_Hashtags",
-    "Thumbnail_URL", "Final_File_URL", "Publish_Asset_URL", "Studio_Preview_URL", "Platform_Post_URL",
+    "Thumbnail_URL", "Final_File_URL", "Final_File_Storage_Status", "Publish_Asset_URL", "Studio_Preview_URL", "Platform_Post_URL",
     "Scheduled_Post_Date", "Studio_Scheduled_At", "YouTube_Scheduled_Publish_At", "Published_At",
     "Remotion_Job_ID", "Selected_Clip_Count", "Content_Item", "Content_Profile",
     "Publish_Next_Retry_At", "YouTube_Stage", "TikTok_Draft_Status", "Auto_Publish_Enabled",
@@ -96,6 +96,7 @@ OUTPUT_PATCH_COLUMNS = {
     "Output_Hashtags": "output_hashtags",
     "Thumbnail_URL": "thumbnail_url",
     "Final_File_URL": "final_file_url",
+    "Final_File_Storage_Status": "final_file_storage_status",
     "Publish_Asset_URL": "publish_asset_url",
     "Studio_Preview_URL": "studio_preview_url",
     "Platform_Post_URL": "platform_post_url",
@@ -445,6 +446,7 @@ def _output_row(record: dict, profile_uuid: str, content_uuid: str | None) -> di
         "error_messages": _projection_bag(bag, links, complete=complete),
     }
     optional = {
+        "Final_File_Storage_Status": ("final_file_storage_status", "select"),
         "Publish_Next_Retry_At": ("publish_next_retry_at", "time"),
         "YouTube_Stage": ("youtube_stage", "select"),
         "TikTok_Draft_Status": ("tiktok_draft_status", "select"),
@@ -533,7 +535,7 @@ def _partial_patch(record: dict, kind: str) -> dict:
         if airtable_key in {
             "Platform", "Format", "Platform_Output_Type", "Studio_Output_Type", "Aspect_Ratio",
             "Output_Status", "Render_Status", "Review_Status", "Publish_Status", "Publish_Method",
-            "Content_Status", "Voiceover_Status",
+            "Final_File_Storage_Status", "Content_Status", "Voiceover_Status",
             "YouTube_Stage", "TikTok_Draft_Status", "TikTok_Draft_Type", "Asset_Aspect_Family",
             "FB_Publish_Status", "FB_Image_Publish_Mode", "Studio_Effective_Voiceover_Mode",
             "Studio_Effective_Background_Music_Mode", "IG_Carousel_Status", "FB_Resolved_Publish_Mode",
