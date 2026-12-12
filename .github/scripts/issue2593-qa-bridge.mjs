@@ -37,7 +37,7 @@ export async function handle(request,env,now=Date.now()){
      lanes[lane]=rows.filter(c=>Object.hasOwn(TARGETS,c.id)&&Number(c.output_id)===TARGETS[c.id].number)
        .map(c=>({id:c.id,output_id:c.output_id,profile_id:c.profile_id,output_status:c.output_status,
          render_status:c.render_status,review_status:c.review_status,publish_status:c.publish_status,
-         can_preview:c.can_preview,do_not_publish:c.do_not_publish,auto_publish_enabled:c.auto_publish_enabled}));
+         can_preview:c.can_preview,can_approve:c.can_approve,can_retry:c.can_retry,can_publish:c.can_publish,creative_qa_hold:c.creative_qa_hold,review_package_ready:c.review_package_ready,do_not_publish:c.do_not_publish,auto_publish_enabled:c.auto_publish_enabled}));
    }
    return Response.json({ok:true,read_source:"supabase",lanes},{headers});
  }

@@ -20,7 +20,7 @@ test("rejects upstream redirects and HTML, verifies range shape",async()=>{
  const r=await handle(req(route,{headers:{Range:"bytes=0-0"}}),f.env,1000);assert.equal(r.status,206);assert.equal(r.headers.get("Content-Range"),"bytes 0-0/3000");
 });
 test("desk verifies canonical Supabase and redacts every unrelated output",async()=>{
- const f=fixture(()=>Response.json({ok:true,read_source:"supabase",lanes:{needs_eyes:[{id,output_id:11032,profile_id:"recT2rbKX3MF7cVFU",can_preview:true,secret:"do not return"},{id:"recZZZZZZZZZZZZZZ",output_id:3}]}}));
- const r=await handle(req("/api/factory/desk"),f.env,1000);const d=await r.json();assert.equal(d.lanes.needs_eyes.length,1);assert.equal(d.lanes.needs_eyes[0].secret,undefined);
+ const f=fixture(()=>Response.json({ok:true,read_source:"supabase",lanes:{needs_eyes:[{id,output_id:11032,profile_id:"recT2rbKX3MF7cVFU",can_preview:true,can_approve:false,can_retry:false,can_publish:false,creative_qa_hold:true,review_package_ready:false,secret:"do not return"},{id:"recZZZZZZZZZZZZZZ",output_id:3}]}}));
+ const r=await handle(req("/api/factory/desk"),f.env,1000);const d=await r.json();assert.equal(d.lanes.needs_eyes.length,1);assert.equal(d.lanes.needs_eyes[0].secret,undefined);assert.equal(d.lanes.needs_eyes[0].can_approve,false);assert.equal(d.lanes.needs_eyes[0].creative_qa_hold,true);
  const bad=fixture(()=>Response.json({ok:true,read_source:"airtable"}));assert.equal((await handle(req("/api/factory/desk"),bad.env,1000)).status,502);
 });
