@@ -114,6 +114,7 @@ function Assert-OriginalStatus{
     Need ($status.state -eq 'uncertain' -and $status.source -ceq $source -and $status.deployment_fenced -eq $false -and $status.recovery_failures -eq 0) 'Original uncertain supervisor is not eligible'
 }
 function Get-RecoveryTree{
+    param([switch]$AllowAdditionalChildren)
     $runnerIds=@(Get-PortOwners 3350);$superIds=@(Get-PortOwners 3351)
     Need ($runnerIds.Count -eq 1 -and $superIds.Count -eq 1) 'Exact listeners unavailable'
     $all=@(Get-CimInstance Win32_Process -ErrorAction Stop)
@@ -138,7 +139,7 @@ function Get-RecoveryTree{
         Need ($p.SessionId -eq 0 -and $p.CreationDate -and $owner.ReturnValue -eq 0 -and $owner.Sid -eq $sid) 'Session 0 owner identity not verified'
     }
     $ids=@($super.ProcessId,$launcher.ProcessId,$listener.ProcessId)
-    Need (@($all|Where-Object {$_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids}).Count -eq 0) 'Additional child process present; preserve incumbent'
+    Need ($AllowAdditionalChildren -or @($all|Where-Object {$_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids}).Count -eq 0) 'Additional child process present; preserve incumbent'
     return @($super,$launcher,$listener)
 }
 function TreeStamp($tree){
@@ -185,6 +186,7 @@ Need ($main.Count -eq 1 -and $main[0] -ceq $Commit -and $Commit -cne $prior) 'Ex
 Need ($LASTEXITCODE -eq 0) 'Original supervisor ancestry unverified'
 $approved=@{}
 foreach($file in $files){$approved[$file]=Read-Approved ('deploy/local-services/runner-supervisor/'+$file)}
+Need ($PSCommandPath -ieq (Join-Path $repo 'deploy\local-services\Recover-RunnerSupervisorActivation.ps1')) 'Run only the approved checkout recovery script'
 $null=Read-Approved 'deploy/local-services/Recover-RunnerSupervisorActivation.ps1'
 $utf=[Text.UTF8Encoding]::new($false,$true)
 . ([scriptblock]::Create($utf.GetString((Read-Approved 'deploy/local-services/Runner-SupervisorControl.ps1'))))
@@ -303,7 +305,7 @@ try{
     $null=Assert-RunnerSupervisorTask -RequireRunning
     $new=Invoke-RunnerSupervisorControl -Operation status
     Need ($new.state -eq 'running' -and $new.source -ceq $source -and $new.deployment_fenced -eq $false -and $new.owned_listener.session -eq 0 -and $new.owned_listener.inventory_digest -ceq $identity.digest) 'New retained ownership not proven; do not retry'
-    $newTree=Get-RecoveryTree
+    $newTree=Get-RecoveryTree -AllowAdditionalChildren
     Need ($new.owned_listener.supervisor_pid -eq $newTree[0].ProcessId -and $new.owned_listener.launcher_pid -eq $newTree[1].ProcessId -and $new.owned_listener.listener_pid -eq $newTree[2].ProcessId) 'Owned listener/port identity mismatch'
     $journal=Get-Content -LiteralPath $journalPath -Raw|ConvertFrom-Json
     Need ($journal.schema -eq 1 -and $journal.source -ceq $source -and $journal.pending -eq $false) 'Lifecycle journal not committed'
