@@ -24,16 +24,16 @@ export function ownerPhotoSetResumeType(notes, ideaType, requestType, fallback) 
 export async function ownerPhotoSetReplanContext(env, current, idea, pick, {
   f, canonicalProductionPlatforms, item4AssetManifest, item4PlanHasVideo,
   item4ParseJson, autonomousHasUsableItem4Plan, airtableFetch, PRODUCTION_REQUEST_TABLE,
-  outputRowsForProductionRequest, linkedRecordIds, productionNotesRevisionOpen, parseStudioProductionJob, HttpError,
+  outputRowsForProductionRequest, linkedRecordIds, productionNotesRevisionOpen, parseStudioProductionJob, HttpError, alignAutonomousDraftContentType,
 }) {
-  const type=ownerPhotoSetResumeType(f(current,"Production_Notes"),f(idea,"Production_Content_Type"),f(current,"Master_Content_Type"),pick.content_type);
+  const type=ownerPhotoPrepareEvidence(idea,current,f,item4ParseJson)?"Photo Set":ownerPhotoSetResumeType(f(current,"Production_Notes"),f(idea,"Production_Content_Type"),f(current,"Master_Content_Type"),pick.content_type);
   if(type!=="Photo Set")return {current,ownerPhotoPlan:null,ownerPlanMismatch:false};
   const targets=canonicalProductionPlatforms(f(idea,"Production_Target_Platforms")||[]);
   const masters=item4AssetManifest(current);
   const ownerPhotoPlan=ownerPhotoSetPlan(type,targets.length?targets:canonicalProductionPlatforms(f(current,"Target_Platforms")||[]),masters.length,{hasVideo:item4PlanHasVideo(current,masters)});
   const plan=record=>String(f(record,"Studio_Output_Plan_JSON")||"");
   const ownerPlanMismatch=!ownerPhotoSetPlanMatches(item4ParseJson(plan(current),null)?.items,ownerPhotoPlan.expected);
-  if(ownerPlanMismatch&&autonomousHasUsableItem4Plan(current)){
+  if(ownerPlanMismatch||!["Photo Set","Carousel"].includes(f(current,"Master_Content_Type"))){
     const latest=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,current.id);
     const rows=await outputRowsForProductionRequest(env,current.id,{includeInactive:true});
     if(String(f(latest,"Request_Status")||"")!=="Draft"||
@@ -44,6 +44,10 @@ export async function ownerPhotoSetReplanContext(env, current, idea, pick, {
         plan(latest)!==plan(current))
       throw new HttpError(409,"Photo Set destination mismatch; existing production preserved for review");
     current=latest;
+    if(!["Photo Set","Carousel"].includes(f(current,"Master_Content_Type"))){
+      if(!ownerPhotoPrepareEvidence(idea,current,f,item4ParseJson))throw new HttpError(409,"Legacy master type requires matching original Prepare evidence");
+      current=await alignAutonomousDraftContentType(env,current,"Photo Set");
+    }
   }
   return {current,ownerPhotoPlan,ownerPlanMismatch};
 }
@@ -63,7 +67,7 @@ export function ownerPhotoPrepareEvidence(idea, request, f, parseJson) {
       (f(idea,"Studio_Production_Source") && f(idea,"Studio_Production_Source")!=="idea") ||
       f(idea,"Test_Run_ID")||f(request,"Test_Run_ID")||!f(request,"Active") ||
       !["Draft","Ready"].includes(f(request,"Request_Status")) ||
-      !["Photo Set","Carousel"].includes(f(request,"Master_Content_Type")) ||
+      !["Photo Set","Carousel","Vertical Short Video"].includes(f(request,"Master_Content_Type")) ||
       f(request,"Studio_Master_Asset_Status")!=="Ready" ||
       (f(request,"Promoted_Content_Item")||[]).length ||
       (f(idea,"Content Items")||[]).length || f(idea,"Promoted_Content_Record_ID") ||
