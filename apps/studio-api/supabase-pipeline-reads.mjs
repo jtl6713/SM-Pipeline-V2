@@ -3926,10 +3926,16 @@ export function deskHealOutputFilter(kind, options = {}) {
       + "&and(error_messages->>Composition_ID.not.is.null,error_messages->>Composition_ID.neq.)";
   }
   if (kind === "render_queue") {
+    // #4273: match the ordinary claim's hold fence before selecting its queue heads.
+    // A recovery-fanout publish-only hold intentionally permits review rendering.
+    // Do not clear holds or remove these rows from the diagnostic inventory.
+    const admission = options.admissionOnly
+      ? `&output_status=eq.${encodeDeskFilterValue("In Production")}&published_at=is.null&or=(publish_hold_reason.eq.${encodeDeskLogicValue("Recovery fanout requires separate safety verification before publishing.")},and(or(do_not_publish.is.null,do_not_publish.eq.false),or(publish_hold_reason.is.null,publish_hold_reason.eq.)))`
+      : "";
     return `test_run_id=is.null&render_status=in.(${encodeDeskFilterValue("Ready for Render")},${encodeDeskFilterValue("Waiting in Render Queue")})`
       + "&or=(remotion_job_id.is.null,remotion_job_id.eq.)&render_clip_list=not.is.null"
       + "&output_filename=not.is.null&render_total_frames=gt.0&or=(final_file_url.is.null,final_file_url.eq.)"
-      + "&and(error_messages->>Composition_ID.not.is.null,error_messages->>Composition_ID.neq.)";
+      + "&and(error_messages->>Composition_ID.not.is.null,error_messages->>Composition_ID.neq.)" + admission;
   }
   if (kind === "inprod_blank_render") {
     // Blank Render_Status + Selected package never matched Ready|Waiting queue.
@@ -4160,7 +4166,7 @@ function deskHealSelect(kind) {
     return `${OUTPUT_SELECT},render_clip_list,remotion_props`;
   }
   if (kind === "render_queue" || kind === "inprod_blank_render") {
-    return `${OUTPUT_SELECT},render_heal_fields,render_clip_list,output_filename,render_total_frames`;
+    return `${OUTPUT_SELECT},publish_hold_reason,render_heal_fields,render_clip_list,output_filename,render_total_frames`;
   }
   if (kind === "render_failed") {
     return `${OUTPUT_SELECT},render_clip_list,output_filename,render_total_frames,final_file_storage_status`;
@@ -4220,6 +4226,7 @@ export async function listSupabaseDeskHealOutputs(env, {
   ordinaryOnly = false,
   cutoffIso = "",
   contentAirtableId = "",
+  admissionOnly = false,
 } = {}) {
   if (!studioSupabaseConfigured(env)) throw new Error("Supabase desk heal read is not configured");
   const capped = Math.max(1, Math.min(80, Number(limit) || 30));
@@ -4246,7 +4253,7 @@ export async function listSupabaseDeskHealOutputs(env, {
         ? `order=error_messages->>TikTok_Draft_Last_Checked_At.${direction}.nullsfirst`
         : `order=output_number.${direction}.nullslast`;
   const select = deskHealSelect(kind);
-  const filterOptions = { nowMs, requireAutoPublish, ordinaryOnly, cutoffIso, contentAirtableId };
+  const filterOptions = { nowMs, requireAutoPublish, ordinaryOnly, cutoffIso, contentAirtableId, admissionOnly };
   if (kind === "render_unfetchable" || kind === "inventory_unfetchable") {
     const matches = [];
     const pageSize = 40;
