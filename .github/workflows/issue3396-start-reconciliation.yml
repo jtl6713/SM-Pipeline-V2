@@ -15,7 +15,13 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
-      - run: echo 'Read-only fixed loopback service health; no process mutation'
+      - uses: actions/checkout@v6
+      - name: Validate actual observer shell syntax
+        shell: bash
+        run: |
+          sed -n '/^        run: |$/,$p' .github/workflows/issue3396-start-reconciliation.yml | tail -n +2 | sed -n '/^          set -euo pipefail/,$p' | sed 's/^          //' > /tmp/observer.sh
+          test -s /tmp/observer.sh
+          bash -n /tmp/observer.sh
   observe:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: validate
@@ -102,7 +108,5 @@ jobs:
             [[ "$state" == ok || "$state" == failed ]] && break
             sleep 3
           done
-          jq -r '.job.log // ""' /tmp/job.json | grep -E '^HEALTH_[A-Z0-9_]+=[A-Za-z0-9_:\-]+
-          jq -e '.job.status=="ok"' /tmp/job.json >/dev/null
-
+          jq -r '.job.log // ""' /tmp/job.json | tr -d '\r' | grep -E '^HEALTH_[A-Z0-9_]+=[A-Za-z0-9_:-]+$'
           jq -e '.job.status=="ok"' /tmp/job.json >/dev/null
