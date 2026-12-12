@@ -1,0 +1,27 @@
+name: Issue 3396 owned Runner supervisor fixtures
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'deploy/local-services/runner-supervisor/**'
+      - '.github/workflows/issue3396-owned-runner-supervisor.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-windows-fixtures:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    defaults:
+      run:
+        working-directory: deploy/local-services/runner-supervisor
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Compile and run isolated lifecycle and native ownership fixtures
+        run: |
+          python -m compileall -q .
+          python -m unittest -v test_lifecycle test_owned_job
