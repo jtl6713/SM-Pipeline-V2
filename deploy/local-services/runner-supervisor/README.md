@@ -63,3 +63,41 @@ for that incumbent separately; its existing process tree remains untouched.
 The hosted S4U fixture proves regression behavior only, not production
 acceptance. Live protected deploy, unattended startup, watchdog, companion,
 AME and coordinated reboot still require end-to-end evidence.
+
+## Exact original activation recovery
+
+The Dec 12 installed pre-correction supervisor is immutable to Ops, is
+uncertain and has a pending original startup intent. Its fixed control RPC
+cannot begin a deployment. The owner-local Administrator recovery script
+`Recover-RunnerSupervisorActivation.ps1` is scoped only to original
+supervisor 0c61c2e6 and Runner ef1bf617 on JOE-GAMING. It is not another
+deployment path or elevated remote service.
+
+After the exact approved main revision and existing protected task/ACLs,
+original receipt, pending intent, listener/launcher/supervisor identity,
+legacy launcher fencing, and no active Ops job are verified, it acquires
+only its own existing maintenance lease. It waits for all workload counters
+and the independent renderer to drain, rechecks source and process identity,
+and retains the exact process handles. It stops the drained listener, waits
+for its launcher, then stops the original supervisor and disables its
+scheduled task before replacing protected code and marker with backups.
+No PID adoption, arbitrary stop, journal reset, gate deletion or
+Cloudflare change is performed. An incomplete mutation must not be retried
+automatically.
+
+The replacement supervisor alone consumes a short-lived, protected
+original-activation permit before a single owned boot. It proves exact
+receipt and inventory digest, empty port, exact pending source, then runs
+the normal owned boot and commits the intent only after strict local/public
+health. The one-time consumption receipt prevents a replay after a failed
+launch or later pending deployment. The local script removes the consumed
+permit from the activation marker only after the live owned Session 0 tree,
+source, receipt, journal and maintenance readback pass. It releases only its
+own token. If the operation is uncertain after a stop, do not restart,
+reset the journal or release another owner's token.
+
+This is a one-time owner-local protected maintenance operation because
+the existing Ops account cannot modify Administrator-owned supervisor
+files. Subsequent ordinary Runner deployments use the existing non-elevated
+protected Ops path. The isolated fixtures do not certify the live recovery,
+AME, watchdog, reboot or downstream production acceptance.
