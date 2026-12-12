@@ -126,7 +126,7 @@ def pending_gallery(output):
                          field_str(output, "Platform_Output_Type"))
             and isinstance(selected, dict) and selected.get("authority") == AUTHORITY
             and isinstance(selected.get("selected_clips"), list)
-            and not verified_gallery(output))
+            and not (isinstance(selected.get(KEY), dict) and selected[KEY].get("complete") is True))
 
 
 def _one(rows):
