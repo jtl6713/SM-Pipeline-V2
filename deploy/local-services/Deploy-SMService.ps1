@@ -826,14 +826,35 @@ function Stop-LocalService {
         $command = [string]$proc.CommandLine
         $namesApp = $command -match $appArg
         $procIsPython = $proc.Name -eq 'python.exe' -or $proc.Name -eq 'pythonw.exe'
-        $procIsLauncher = $proc.ExecutablePath -eq $expectedLauncher -or $proc.ExecutablePath -eq $expectedLauncherW
+        # CIM ExecutablePath and CommandLine are often blank for this listener.
+        # The process image path is the proof that it is the service venv launcher.
+        function Resolve-RunnerImagePath([int]$processId, $cimRow) {
+            $image = ''
+            try {
+                $live = Get-Process -Id $processId -ErrorAction Stop
+                $image = [string]$live.Path
+            } catch {}
+            if ([string]::IsNullOrWhiteSpace($image) -and $cimRow) { $image = [string]$cimRow.ExecutablePath }
+            if ($image.StartsWith('\\?\')) { $image = $image.Substring(4) }
+            return $image
+        }
+        function Test-RunnerImageTail([string]$path) {
+            if ([string]::IsNullOrWhiteSpace($path)) { return 'empty' }
+            $parts = $path.TrimEnd('\') -split '\\'
+            if ($parts.Count -ge 2) { return ($parts[-2] + '\' + $parts[-1]) }
+            return $parts[-1]
+        }
         $parent = $null
         if ($proc) {
             $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.ParentProcessId)" -ErrorAction SilentlyContinue
         }
+        $procImage = Resolve-RunnerImagePath $listenerPid $proc
+        $parentImage = ''
+        if ($parent) { $parentImage = Resolve-RunnerImagePath ([int]$parent.ProcessId) $parent }
+        $procIsLauncher = $procImage -eq $expectedLauncher -or $procImage -eq $expectedLauncherW
         $parentIsPython = $parent -and ($parent.Name -eq 'python.exe' -or $parent.Name -eq 'pythonw.exe')
-        $parentIsLauncher = $parent -and ($parent.ExecutablePath -eq $expectedLauncher -or $parent.ExecutablePath -eq $expectedLauncherW)
-        Write-Host ("runner_listener_identity name={0} app_py={1} venv_launcher={2} parent_name={3} parent_launcher={4}" -f [string]$proc.Name, [int][bool]$namesApp, [int][bool]$procIsLauncher, [string]$parent.Name, [int][bool]$parentIsLauncher)
+        $parentIsLauncher = $parentImage -eq $expectedLauncher -or $parentImage -eq $expectedLauncherW
+        Write-Host ("runner_listener_identity name={0} app_py={1} cmd_empty={2} image_tail={3} image_launcher={4} parent_name={5} parent_image_tail={6} parent_launcher={7}" -f [string]$proc.Name, [int][bool]$namesApp, [int][string]::IsNullOrWhiteSpace($command), (Test-RunnerImageTail $procImage), [int][bool]$procIsLauncher, [string]$parent.Name, (Test-RunnerImageTail $parentImage), [int][bool]$parentIsLauncher)
         if (-not $proc -or -not $procIsPython -or -not ($namesApp -or $procIsLauncher -or $parentIsLauncher)) {
             throw 'runner listener process identity unverified; stop deferred'
         }
@@ -850,7 +871,8 @@ function Stop-LocalService {
         if ($ownersNow.Count -ne 1 -or $ownersNow[0] -ne $listenerPid) { throw 'runner port ownership changed; stop deferred' }
         if ($parentOwned) {
             $parentNow = Get-CimInstance Win32_Process -Filter "ProcessId=$killPid" -ErrorAction Stop
-            $parentStillLauncher = $parentNow -and ($parentNow.ExecutablePath -eq $expectedLauncher -or $parentNow.ExecutablePath -eq $expectedLauncherW)
+            $parentImageNow = Resolve-RunnerImagePath $killPid $parentNow
+            $parentStillLauncher = $parentImageNow -eq $expectedLauncher -or $parentImageNow -eq $expectedLauncherW
             if (-not $parentNow -or $parentNow.CreationDate -ne $parent.CreationDate -or -not $parentStillLauncher) {
                 throw 'runner launcher identity changed; stop deferred'
             }
