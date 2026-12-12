@@ -11,7 +11,7 @@ import socket
 HOST = "127.0.0.1"
 PORT = 3351
 MAX_BODY = 2048
-OPERATIONS = {"status", "begin", "start", "stop", "restart", "finish"}
+OPERATIONS = {"status", "begin", "start", "stop", "restart", "finish", "reconcile-startup"}
 
 def decode_command(raw):
     def unique(pairs):
@@ -26,7 +26,7 @@ def decode_command(raw):
         raise ValueError("invalid operation")
     op = data["operation"]
     expected = {"operation"}
-    if op not in ("status", "begin"):
+    if op not in ("status", "begin", "reconcile-startup"):
         expected.add("token")
     if op in ("start", "restart"):
         expected.add("source")
