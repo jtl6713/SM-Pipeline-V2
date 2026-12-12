@@ -1,3 +1,4 @@
+import { automaticSelectedIdeaAdmission } from "./idea-auto-selected-admission.mjs";
 import { readFactoryRevisionProgressReceipt } from "./factory-revision-atomic.mjs";
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { windowsOutageProductionPaused, windowsOutageState } from "./windows-outage-control.mjs";
@@ -3970,7 +3971,7 @@ export async function maybeHealDraftNarrationVoice(env, record, idea, authorizat
 }
 /*__STUDIO_WORKER_END:maybeHealDraftNarrationVoice__*/
 
-export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null, directModeLease = false, finishedMaeAuthorized = false } = {}) {
+export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null, directModeLease = false, finishedMaeAuthorized = false, expectedAutomaticSelection = null } = {}) {
   const now = new Date().toISOString();
   const defaults = productionRequestDefaultsFromIdea(idea);
   // HTML/EZ defaults send Kate. Treat that as unset unless the operator explicitly
@@ -4044,6 +4045,8 @@ export async function createDraftForIdea(env, idea, authorization, input = null,
     method: "POST",
     body: JSON.stringify({ fields, typecast: true }),
   });
+  if (expectedAutomaticSelection && (!directModeLease || !scopedIdeaModeTransitionEnabled(env)))
+    throw new HttpError(503,"Automatic selected-media admission lease unavailable");
   if (!directModeLease || !scopedIdeaModeTransitionEnabled(env)) return save();
   const token = crypto.randomUUID();
   if (!(await runnerWorkerLease(env,"claim",idea.id,token)).admitted)
@@ -4052,6 +4055,15 @@ export async function createDraftForIdea(env, idea, authorization, input = null,
     const current = await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
     if (current?.id !== idea.id || isExplicitManualIdea(current) || f(current,"Candidate_Status") === "On Hold")
       throw new HttpError(409,"Idea mode or hold changed; refresh before production");
+    if (expectedAutomaticSelection) {
+      const selected = automaticSelectedIdeaAdmission(current.fields);
+      if (!selected || JSON.stringify(selected)!==JSON.stringify(expectedAutomaticSelection) ||
+          firstLinkedRecordId(f(current,"Content_Profile"))!==ideaProfileId)
+        throw new HttpError(409,"Automatic selected media or route changed before admission");
+      const canonical = await listSupabaseOpenProductionRequestsForIdea(env, idea.id);
+      if (!Array.isArray(canonical) || canonical.length)
+        throw new HttpError(409,"Existing Production ownership must be reconciled before admission");
+    }
     if (!(await runnerWorkerLease(env,"renew",idea.id,token)).admitted)
       throw new HttpError(409,"Idea production admission lease lost");
     return await save();
