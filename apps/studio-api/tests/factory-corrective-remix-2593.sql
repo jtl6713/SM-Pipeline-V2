@@ -5,6 +5,10 @@ ALTER TABLE public.content_items ADD COLUMN content_profile_id uuid, ADD COLUMN 
 CREATE TABLE public.content_profiles(id uuid PRIMARY KEY,airtable_record_id text NOT NULL);
 CREATE TABLE public.media_assets(id uuid PRIMARY KEY,airtable_record_id text,asset_role text,asset_status text,active boolean,do_not_use boolean,google_drive_file_id text,metadata jsonb);
 \ir ../factory-corrective-remix-2593.sql
+-- Model the actual Supabase generated column before testing the deployed replacements.
+ALTER TABLE public.platform_outputs DROP COLUMN remotion_props_text;
+ALTER TABLE public.platform_outputs ADD COLUMN remotion_props_text text GENERATED ALWAYS AS (remotion_props::text) STORED;
+\ir ../migrations/20261212_factory_generated_render_props_2593_4324.sql
 INSERT INTO public.content_profiles VALUES('40000000-0000-0000-0000-000000000099','recPPPPPPPPPPPPPP');
 INSERT INTO public.content_items(id,content_profile_id,voiceover_status,extras) VALUES
  ('10000000-0000-0000-0000-000000000099','40000000-0000-0000-0000-000000000099','Generated',
@@ -77,6 +81,7 @@ BEGIN
  SELECT to_jsonb(o) INTO row_now FROM public.platform_outputs o WHERE id=target;
  res:=public.studio_4324_scoped_mix_launch(rev,row_now,'attach',payload,j,'http://127.0.0.1:3333/status/'||j,'http://127.0.0.1:3333/out/managed-v1-'||j||'-'||repeat('c',32)||'.mp4');
  IF res->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'keyed attach failed: %',res; END IF;
+ IF (SELECT remotion_props_text FROM public.platform_outputs WHERE id=target) IS DISTINCT FROM payload::text THEN RAISE EXCEPTION 'generated render props did not follow attached payload'; END IF;
  UPDATE public.platform_outputs SET final_file_storage_status='Uploading' WHERE id=target;
  SELECT to_jsonb(o) INTO row_now FROM public.platform_outputs o WHERE id=target;
  res:=public.studio_2593_reserve_corrective_artifact(rev,row_now,'newDriveFileID123',jsonb_build_object('job_id',j,'folder_id','testFolderID123','filename',payload->>'filename','sha256',repeat('d',64),'size_bytes',2000));
