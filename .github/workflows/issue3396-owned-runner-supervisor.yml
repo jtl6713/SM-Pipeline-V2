@@ -24,4 +24,4 @@ jobs:
       - name: Compile and run isolated lifecycle and native ownership fixtures
         run: |
           python -m compileall -q .
-          python -m unittest -v test_lifecycle test_owned_job
+          python -m unittest -v test_lifecycle test_owned_job test_integration
