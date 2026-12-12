@@ -39,6 +39,11 @@ class Lifecycle:
                 self.state = "uncertain"
             self.source = previous["source"]
 
+    def _receipt(self):
+        verify = getattr(self.adapter, "verify_receipt", None)
+        if verify is not None and verify(self.source) is not True:
+            raise Refused("deployment receipt unverified")
+
     def _persist(self, pending):
         if self.journal is not None:
             self.journal.save(self.source, pending)
@@ -50,6 +55,7 @@ class Lifecycle:
                 raise Refused("boot source or ownership uncertain")
             self._persist(True)
             self._start(self.source)
+            self._receipt()
             self._persist(False)
             return self._status()
 
@@ -76,6 +82,10 @@ class Lifecycle:
             if operation == "begin":
                 if self.lease or self.state not in ("running", "stopped"):
                     raise Refused("lifecycle busy or uncertain")
+                if self.state == "running":
+                    if self.adapter.verify_running(self.source) is not True:
+                        raise Refused("running source unverified")
+                    self._receipt()
                 self._persist(True)
                 self.lease = Lease(secrets.token_hex(32), "deployment")
                 return {"token": self.lease.token}
@@ -92,6 +102,7 @@ class Lifecycle:
             elif operation == "finish":
                 if self.state != "running" or self.adapter.verify_running(self.source) is not True:
                     raise Refused("cannot release deployment fence without verified running source")
+                self._receipt()
                 finish = getattr(self.adapter, "finish_maintenance", None)
                 if finish is not None and finish() is not True:
                     raise Refused("maintenance release unconfirmed")
@@ -154,6 +165,7 @@ class Lifecycle:
             # than retrying a possibly live or partially initialized child.
             try:
                 self._start(self.source)
+                self._receipt()
                 self._persist(False)
             except Exception:
                 self.state = "uncertain"
