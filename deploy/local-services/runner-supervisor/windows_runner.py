@@ -3,11 +3,13 @@ import ctypes
 from ctypes import wintypes
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
 import time
 import urllib.request
+import urllib.error
 
 from owned_job import OwnedJob
 from source_identity import verify, safe_file
@@ -15,7 +17,10 @@ from source_identity import verify, safe_file
 LOCAL = "http://127.0.0.1:3350"
 PUBLIC = "https://pipeline.chicagoshining.com"
 MAINT = "/admin/workload/smv1-maintenance"
-SCOPES = ("worker_heavy", "smv1_drain", "photo_group", "transfer", "ratio")
+PUBLIC_HEALTH_CLIENT = "ChicagoShining-Runner-Health/1.0"
+# Exact public snapshot contract in workload_governor.snapshot().
+SCOPES = ("worker_heavy", "smv1_drain", "photo_group", "transfer", "ratio",
+          "supabase_read", "supabase_write", "library_image_upload", "library_image_classify")
 AUTHORITY = ("studio_write_source", "studio_phase6_write_source",
              "studio_runner_output_read_source", "studio_runner_content_read_source")
 
@@ -28,7 +33,9 @@ def drain_idle(snapshot):
          snapshot.get("smv1_maintenance_active") is True, "admission fence not proven")
     slots = snapshot.get("active_resource_slots")
     need(isinstance(slots, dict), "resource slots missing")
-    values = [snapshot.get("active_jobs"), *(slots.get(k) for k in SCOPES)]
+    need(set(SCOPES).issubset(slots), "required resource counters missing")
+    # Fail closed for additional counters exposed by a newer Runner as well.
+    values = [snapshot.get("active_jobs"), *slots.values()]
     need(all(type(v) is int and v >= 0 for v in values), "drain counters invalid")
     return all(v == 0 for v in values)
 
@@ -49,6 +56,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def request(base, path, secret=None, body=None):
     headers = {"Cache-Control": "no-cache", "Accept": "application/json"}
+    if base == PUBLIC:
+        need(path == "/health" and secret is None and body is None, "public health only")
+        headers["User-Agent"] = PUBLIC_HEALTH_CLIENT
     if secret is not None:
         need(base == LOCAL, "secret cannot leave loopback")
         headers["X-Pipeline-Secret"] = secret
@@ -58,11 +68,37 @@ def request(base, path, secret=None, body=None):
         data = json.dumps(body).encode()
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     with opener.open(urllib.request.Request(base + path, data=data, headers=headers), timeout=15) as response:
+        if path == "/health":
+            need(response.status == 200, "health status mismatch")
         raw = response.read(1024*1024 + 1)
         need(len(raw) <= 1024*1024, "response oversized")
         result = json.loads(raw)
         need(isinstance(result, dict), "invalid response")
         return result
+
+def health_observation(base, version):
+    """Safe diagnostic fields only; do not log raw HTTP content or exceptions."""
+    try:
+        return {"result": "pass" if health_matches(request(base, "/health"), version)
+                else "strict_health_mismatch"}
+    except urllib.error.HTTPError as err:
+        result = {"result": "http_error", "status": err.code}
+        try:
+            ray = err.headers.get("cf-ray", "") if err.headers is not None else ""
+            if re.fullmatch(r"[0-9a-fA-F]{16}-[A-Z]{3}", ray):
+                result["cf_ray"] = ray
+            raw = err.read(4097)
+            if len(raw) <= 4096:
+                data = json.loads(raw)
+                if isinstance(data, dict) and str(data.get("error_code")) == "1010":
+                    result["classification"] = "cloudflare_browser_signature_banned"
+        except (OSError, ValueError, TypeError):
+            pass
+        finally:
+            err.close()
+        return result
+    except (OSError, ValueError, RuntimeError):
+        return {"result": "transport_or_response_error"}
 
 def process_session(pid):
     session = wintypes.DWORD()
@@ -84,6 +120,7 @@ class WindowsRunner:
         self.identity = None
         self.maintenance = None
         self.maintenance_started = None
+        self.last_health = None
 
     def observe_listener(self):
         # TCP table only, not foreign process introspection. Refuse ambiguity
@@ -124,6 +161,7 @@ class WindowsRunner:
         return True
 
     def verify_running(self, source):
+        self.last_health = None
         need(self.job is not None and self.job.owns_listener(self.observe_listener()), "owned listener missing")
         previous = self.identity
         self.verify_source(source)
@@ -132,11 +170,9 @@ class WindowsRunner:
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             need(self.job.owns_listener(self.observe_listener()), "owned listener changed")
-            try:
-                healthy = all(health_matches(request(base, "/health"), version) for base in (LOCAL, PUBLIC))
-            except (OSError, ValueError, RuntimeError):
-                healthy = False
-            if healthy:
+            self.last_health = {label: health_observation(base, version)
+                                for label, base in (("local", LOCAL), ("public", PUBLIC))}
+            if all(item["result"] == "pass" for item in self.last_health.values()):
                 return self.job.owns_listener(self.observe_listener())
             time.sleep(2)
         raise RuntimeError("local/public health or authority mismatch")
