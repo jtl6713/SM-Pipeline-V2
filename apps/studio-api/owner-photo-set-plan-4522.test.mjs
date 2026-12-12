@@ -49,7 +49,7 @@ test("production route reuses existing plan sync and verifies destination before
 test("replan accepts only the existing untouched Draft and refuses linked outputs",async()=>{
   const old={id:"request",Production_Notes:"origin=prepare-to-review",Master_Content_Type:"Photo Set",Request_Status:"Draft",Studio_Output_Plan_JSON:JSON.stringify({items:[{platform:"Instagram",output_type:"Reel"}]})};
   const idea={Production_Content_Type:"Photo Set",Production_Target_Platforms:["Instagram","Facebook","TikTok"]};
-  const deps={f:(r,k)=>r?.[k],canonicalProductionPlatforms:x=>x,item4AssetManifest:()=>Array(8).fill({}),item4PlanHasVideo:()=>false,item4ParseJson:JSON.parse,autonomousHasUsableItem4Plan:()=>true,airtableFetch:async()=>old,PRODUCTION_REQUEST_TABLE:"requests",outputRowsForProductionRequest:async()=>[],linkedRecordIds:x=>x||[],productionNotesRevisionOpen:()=>false,parseStudioProductionJob:()=>null,HttpError:Error};
+  const deps={f:(r,k)=>r?.[k],canonicalProductionPlatforms:x=>x,item4AssetManifest:()=>Array(8).fill({}),item4PlanHasVideo:()=>false,item4ParseJson:JSON.parse,autonomousHasUsableItem4Plan:()=>true,airtableFetch:async()=>old,PRODUCTION_REQUEST_TABLE:"requests",outputRowsForProductionRequest:async()=>[],linkedRecordIds:x=>x||[],productionNotesRevisionOpen:()=>false,parseStudioProductionJob:()=>null,HttpError:class extends Error { constructor(status,message){super(message);this.status=status;} }};
   const result=await ownerPhotoSetReplanContext({},old,idea,{content_type:"Photo Set"},deps);
   assert.equal(result.ownerPlanMismatch,true);
   assert.equal(result.ownerPhotoPlan.expected.length,3);
