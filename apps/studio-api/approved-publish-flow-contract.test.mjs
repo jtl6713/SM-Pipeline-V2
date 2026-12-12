@@ -94,3 +94,33 @@ test("Supabase fresh publisher processes oldest due first and paginates blocked 
   assert.ok(flow.indexOf("env.STUDIO_MEDIA.put(key") < flow.indexOf("studioDispatchApprovedPublishNow(env, current)"),
     "durable one-shot fence must remain ahead of every provider action");
 });
+
+test("#3094 preapproval outputs never arm or dispatch, including unscheduled Stories", async () => {
+  const {isUnapprovedProductionOutput}=await import("./preapproval-publish-guard.mjs");
+  const row=(output,review,extra={})=>({id:"fixture",fields:{Output_Status:output,Review_Status:review,...extra}});
+  for(const status of ["In Production","Ready for Review"]){
+    for(const review of ["","Pending Review","Review Sent","Changes Requested"]){
+      assert.equal(isUnapprovedProductionOutput(row(status,review,{Platform:"Facebook",Platform_Output_Type:"Facebook Story",Publish_Status:"Not Ready"})),true);
+      assert.equal(isUnapprovedProductionOutput(row(status,review,{Scheduled_Post_Date:"2026-01-01",Publish_Status:"Ready to Publish",Auto_Publish_Enabled:true})),true);
+    }
+  }
+  assert.equal(isUnapprovedProductionOutput(row("Approved for Publishing","Approved")),false);
+  assert.equal(isUnapprovedProductionOutput(row("In Production","Approved")),false);
+  assert.equal(isUnapprovedProductionOutput(row("Published","Approved")),false);
+  // Exercise the exact production function guard before its first dependency.
+  const a=fs.readFileSync(new URL("./worker-functions-01.mjs",import.meta.url),"utf8");
+  const b=fs.readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
+  const extract=(s,name)=>{
+    const start=s.indexOf("function "+name+"(");
+    const end=s.indexOf("/*__STUDIO_WORKER_END:"+name+"__*/",start);
+    assert.ok(start>=0 && end>start);
+    return s.slice(start,end).trim();
+  };
+  const current=row("In Production","Review Sent",{Publish_Status:"Not Ready"});
+  const canDispatch=new Function("isUnapprovedProductionOutput","return ("+extract(a,"studioPublishCanDispatchNow")+")")(isUnapprovedProductionOutput);
+  const promote=new Function("isUnapprovedProductionOutput","return (async "+extract(a,"studioPromoteDuePublishStatus")+")")(isUnapprovedProductionOutput);
+  const dispatch=new Function("isUnapprovedProductionOutput","return (async "+extract(b,"studioDispatchApprovedPublishNow")+")")(isUnapprovedProductionOutput);
+  assert.equal(canDispatch(current),false);
+  assert.equal(await promote({},current),current);
+  assert.equal((await dispatch({},current)).reason,"final_approval_required");
+});

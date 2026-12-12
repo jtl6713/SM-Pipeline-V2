@@ -1,3 +1,4 @@
+import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
 import {scopedMixHandoff,scopedMixPending,scopedMixMarker,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
 import {dispatchRestoredNativeTikTok} from "./restored-tiktok-native-dispatch.mjs";
@@ -14948,6 +14949,7 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
 /*__STUDIO_WORKER_END:studioDispatchOutageFreshVideo__*/
 
 export async function studioDispatchApprovedPublishNow(env, record, outagePermit=null) {
+  if (isUnapprovedProductionOutput(record)) return {ok:true,skipped:"scheduled-hold",reason:"final_approval_required",record};
   // #3096 historical YT0 recovery belongs only to the committed, fenced due-time scheduler.
   if(f(record,"Studio_YT0_Preparation_Evidence_3096")!=null)return {ok:false,skipped:"yt0_archive_requires_fenced_due_scheduler"};
   // #3159: no provider admission during the incident or from an expired reservation.
