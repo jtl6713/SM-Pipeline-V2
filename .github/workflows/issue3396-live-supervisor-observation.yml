@@ -50,8 +50,10 @@ jobs:
           set -euo pipefail
           test -n "${OPS_TOKEN:-}"
           BASE=https://ops.chicagoshining.com
-          { cat deploy/local-services/Runner-SupervisorControl.ps1; printf '\n'; cat .github/scripts/issue3396-supervisor-observe.ps1; } | jq -Rs '{command:.,confirm:true}' >/tmp/request.json
+          test "$(wc -m < .github/scripts/issue3396-supervisor-observe.ps1)" -le 8000
+          jq -Rs '{command:.,confirm:true}' .github/scripts/issue3396-supervisor-observe.ps1 >/tmp/request.json
           code=$(curl -sS --max-time 25 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
+          echo "ops_observe_submit_http=$code"
           test "$code" = 202
           job=$(jq -er '.job.id' /tmp/start.json)
           for attempt in $(seq 1 35); do

@@ -58,6 +58,18 @@ try{
     Write-Output ('RUNNER3396_JOURNAL_PENDING='+$journal.pending)
 }catch{Write-Output 'RUNNER3396_JOURNAL_OR_MARKER=unavailable'}
 try{
+    # Use the exact previously approved local read-only client, not a mutable checkout.
+    # The Ops API limits commands to 8000 characters; do not enlarge or bypass that limit.
+    $repo='D:\Content Creation\ChicagoShining Pipeline\Source Control\SM-Pipeline-V2'
+    $commit='0c61c2e64e9dbdc25b75928491341f3c210d5d28'
+    $object=$commit+':deploy/local-services/Runner-SupervisorControl.ps1'
+    & git.exe -C $repo merge-base --is-ancestor $commit origin/main
+    if($LASTEXITCODE -ne 0){throw 'Approved control ancestry unavailable'}
+    $blob=@(& git.exe -C $repo rev-parse $object)
+    if($LASTEXITCODE -ne 0 -or $blob.Count -ne 1 -or $blob[0] -cne 'c25de3ced98d68373e4395043edd48131d384f3d'){throw 'Approved control blob unavailable'}
+    $client=@(& git.exe -C $repo show $object)
+    if($LASTEXITCODE -ne 0 -or $client.Count -lt 1){throw 'Approved control source unavailable'}
+    . ([scriptblock]::Create(($client -join [Environment]::NewLine)))
     $null=Assert-RunnerSupervisorTask -RequireRunning
     Write-Output 'RUNNER3396_PROTECTED_TASK_INTEGRITY=True'
     $status=Invoke-RunnerSupervisorControl -Operation status
