@@ -41,7 +41,20 @@ jobs:
           foreach($file in @('../Runner-SupervisorControl.ps1','../Runner-SupervisorProvision.ps1','../Deploy-SMService.ps1','../Runner-LimitedControl.ps1','../Start-ChicagoShiningHidden.ps1','../Start-ChicagoShiningHiddenAll.ps1','../Invoke-OpsDashboardAction.ps1','../Invoke-DeskCompanion.ps1','../Run-DeskCompanionHourly.ps1')){
             $tokens=$null;$errors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
-            if($errors.Count){$errors|ForEach-Object {Write-Host $_.Message};throw 'PowerShell parser error'}
+            if($errors.Count){
+              foreach($e in $errors){
+                Write-Host ("{0}:{1}:{2} {3}: {4}" -f $file,$e.Extent.StartLineNumber,$e.Extent.StartColumnNumber,$e.ErrorId,$e.Message)
+              }
+              throw "PowerShell parser error in $file"
+            }
+            Write-Host "PARSE PASS: $file"
+            if($file -eq '../Runner-SupervisorProvision.ps1'){
+              $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
+              $names=@($ast.ParamBlock.Parameters|ForEach-Object {$_.Name.VariablePath.UserPath})
+              if(($names -join ',') -cne 'Mode,Commit,Source,ConfirmMaintenanceWindow,ConfirmLegacyLaunchersFenced'){throw 'Provisioner parameter contract mismatch'}
+              $definitions=@($ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Assert-Task'},$true))
+              if($definitions.Count -ne 1){throw 'Duplicate provisioner script body'}
+            }
           }
           . ../Runner-SupervisorControl.ps1
           foreach($case in @(@{Operation='stop';Token='bad'},@{Operation='start';Token=('a'*64);Source='main'})){
