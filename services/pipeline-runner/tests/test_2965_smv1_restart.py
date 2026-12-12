@@ -147,33 +147,39 @@ def test_deploy_script_fences_before_normal_stop_and_releases():
     assert "finally { Exit-Smv1DeploymentMaintenance }" in normal
     assert "legacy runner busy; defer bootstrap" in script
 
-def test_unreadable_runner_stop_uses_same_user_session_task_for_one_pid():
+def test_unreadable_runner_stop_defers_without_elevation_or_pid_only_task():
     from pathlib import Path
     script=(Path(__file__).resolve().parents[3]/"deploy/local-services/Deploy-SMService.ps1").read_text(encoding="utf-8")
-    body=script.split("function Stop-UnreadableRunnerListener",1)[1].split("function Stop-LocalService",1)[0]
-    assert "runner exact process termination failed; stop deferred" in script
-    assert "LogonType S4U" in body and "RunLevel Limited" in body
-    assert "Highest" not in body and "/T" not in body
-    assert "'/PID {0} /F' -f $ProcessId" in body
-    assert "runner_stop_basis=session0_task" in body
-    assert "Unregister-ScheduledTask -TaskName $taskName -TaskPath '\\' -Confirm:$false" in body
-    caller=script.split("runner_stop_listener_pid=",1)[1].split("foreach ($listener in $listeners)",1)[0]
-    assert "if ($unreadableDrainStop)" in caller
-    assert "Stop-UnreadableRunnerListener -Port $port -ProcessId $killPid" in caller
+    stop=script.split("function Stop-LocalService",1)[1].split("foreach ($listener in $listeners)",1)[0]
+    runner=stop.split("if ($Service -eq 'pipeline-runner')",1)[1]
+    assert "runner listener process identity unverified; stop deferred" in runner
+    assert "runner runtime identity unverified; stop deferred" in runner
+    assert runner.index("runner listener process identity unverified") < runner.index("$target.Kill()")
+    assert runner.index("$target.Handle") < runner.index("$currentOwners") < runner.index("$target.Kill()")
+    assert "runner launcher identity changed" in runner
+    assert "$current.CreationDate -ne $proc.CreationDate" in runner
+    assert "runner exact process termination failed; stop deferred" in runner
+    for old in ("Stop-UnreadableRunnerListener", "Stop-RunnerListenerElevated", "Start-RunnerConsentStop",
+                "unreadableDrainStop", "Clear-RunnerForcedElevation"):
+        assert old not in script
+    assert "taskkill.exe" not in runner
 
-def test_same_session_access_denied_stops_only_that_pid_elevated():
+def test_elevated_owner_migration_requires_fixed_limited_start_before_mutation():
     from pathlib import Path
-    script=(Path(__file__).resolve().parents[3]/"deploy/local-services/Deploy-SMService.ps1").read_text(encoding="utf-8")
-    elevated=script.split("function Stop-RunnerListenerElevated",1)[1].split("function Start-RunnerConsentStop",1)[0]
-    consent=script.split("function Start-RunnerConsentStop",1)[1].split("function Invoke-RunnerElevationStop",1)[0]
-    same=script.split("runner_stop_session listener=",1)[1].split("LogonType S4U",1)[0]
-    assert "RunLevel Highest" in elevated and "LogonType Interactive" in elevated
-    assert "'/PID {0} /F' -f $ProcessId" in elevated and "/T" not in elevated
-    assert "UtcNow -gt $deadline.ToUniversalTime()" in consent
-    assert "& $Taskkill /PID $ProcessId /F" in consent and "/T" not in consent
-    assert "Remove-Item -LiteralPath $allow" in consent
-    assert "Invoke-RunnerElevationStop -Port $Port -ProcessId $ProcessId" in same
-    assert "Clear-RunnerForcedElevation -RuntimeRoot $runtime" in script
+    root=Path(__file__).resolve().parents[3]/"deploy/local-services"
+    script=(root/"Deploy-SMService.ps1").read_text(encoding="utf-8")
+    control=(root/"Runner-LimitedControl.ps1").read_text(encoding="utf-8")
+    assert script.index("Runner limited start task must be provisioned") < script.index("Write-Step '4/8")
+    assert "RunnerLimitedControl -Mode Check" in script
+    assert "RunnerLimitedControl -Mode Start" in script
+    assert "LogonType S4U -RunLevel Limited" in control
+    assert "Start-ScheduledTask -TaskName $TaskName" in control
+    assert control.index("task busy or port occupied") < control.index("Start-ScheduledTask -TaskName $TaskName")
+    assert "$proc.SessionId -ne 0" in control and "$owner.Sid -ne $Sid" in control
+    assert "$info.LastTaskResult -ne 0" in control
+    assert "RunLevel Highest" not in control and "taskkill.exe" not in control
+    assert "-Verb RunAs" not in control
+
 
 def test_settled_local_failure_recovers_without_process_exit():
     stamp="2026-11-24T00:00:00+00:00"

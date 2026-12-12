@@ -1,0 +1,33 @@
+name: Issue 3396 fixed limited Runner service control
+on:
+  pull_request:
+    branches: [main]
+    paths: ['deploy/local-services/Runner-LimitedControl.ps1','deploy/local-services/Deploy-SMService.ps1','.github/workflows/issue3396-limited-runner-control.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: PowerShell 5.1 parser and fixed-task contract fixtures
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($file in @('deploy/local-services/Runner-LimitedControl.ps1','deploy/local-services/Deploy-SMService.ps1')){
+            $tokens=$null;$errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
+            if($errors.Count){$errors|ForEach-Object {Write-Host $_.Message};throw 'PowerShell parser error'}
+          }
+          & ./deploy/local-services/Runner-LimitedControl.ps1 -Mode SelfTest
+          $src=Get-Content deploy/local-services/Deploy-SMService.ps1 -Raw
+          foreach($bad in @('unreadableDrainStop','Start-RunnerConsentStop','Stop-RunnerListenerElevated','Clear-RunnerForcedElevation')){
+            if($src.Contains($bad)){throw "Unsafe fallback remains: $bad"}
+          }
+          foreach($required in @('runner listener identity changed','runner launcher identity changed','$target.Handle','$target.Kill()','Runner limited start task must be provisioned')){
+            if(-not $src.Contains($required)){throw "Missing identity fence: $required"}
+          }
+          Write-Output 'RUNNER3396_NO_ELEVATED_PID_FALLBACK=PASS'
