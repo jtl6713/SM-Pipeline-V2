@@ -53,7 +53,7 @@ import { withPhase5SyncLease } from "./supabase-sync-lease.mjs";
 import { homeApprovedExceptionKind, homeIsUnpublishedFailure, homeOutputInProduction, homeOwnerManualActionReason } from "./profile-summary-classification.mjs";
 import { productionDiagnosticsSummary } from "./production-output-diagnostics.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
-import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, autonomousLibraryOrigin, guardedAutonomousLibraryRecoveryEligible, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent } from "./submitted-approval-recovery.mjs";
+import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, autonomousLibraryOrigin, autonomousPhotoWaitOrigin, guardedAutonomousLibraryRecoveryEligible, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent } from "./submitted-approval-recovery.mjs";
 import {
   studioReadSource,
   studioPipelineReadSource,
@@ -10518,6 +10518,12 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
           + "&production_notes=like."+encodeURIComponent("origin=autonomous cited_trend=library*")
           + "&select=airtable_record_id,request_status,production_notes,production_job,publish_status,created_at,updated_at,idea_candidates(airtable_record_id)"
           + "&order=publish_status->>Studio_Approval_Recovery_Last_Attempt_At.asc.nullsfirst,updated_at.desc.nullslast&limit=8")
+        ,supabaseRest(env, "production_requests?request_status=eq.Submitted&publish_status->>Active=eq.true"
+          + "&or=(publish_status->>Test_Run_ID.is.null,publish_status->>Test_Run_ID.eq.)"
+          + "&production_job->>step=eq.stamp&production_job->>route=eq.uploaded%3Aphoto_sequence"
+          + "&production_notes=eq."+encodeURIComponent("origin=autonomous")
+          + "&select=airtable_record_id,request_status,production_notes,production_job,publish_status,created_at,updated_at,idea_candidates(airtable_record_id)"
+          + "&order=publish_status->>Studio_Approval_Recovery_Last_Attempt_At.asc.nullsfirst,updated_at.desc.nullslast&limit=8")
         ]).then(groups => {
           if (groups.some(rows=>!Array.isArray(rows))) throw new Error("Guarded production recovery scan unverified");
           return [...new Map(groups.flat().map(row=>[row.airtable_record_id,row])).values()].map(airtableShapedProductionRequestFromSupabase);
@@ -10540,7 +10546,8 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
   let attemptedSubmitted = false;
   for (const pendingRequest of orderSubmittedRecoveryRequests(pending, f)) {
     if (attemptedSubmitted) break; // one verified fanout attempt per cron tick
-    const libraryRecovery = guardedSelectedPhotoOnly && autonomousLibraryOrigin(f(pendingRequest,"Production_Notes"));
+    const photoWaitRecovery = guardedSelectedPhotoOnly && autonomousPhotoWaitOrigin(f(pendingRequest,"Production_Notes"));
+    const libraryRecovery = guardedSelectedPhotoOnly && (autonomousLibraryOrigin(f(pendingRequest,"Production_Notes")) || photoWaitRecovery);
     if (guardedSelectedPhotoOnly && (windowsOutageRetiredRequest(pendingRequest.id)
       || (!libraryRecovery && !selectedPhotoReviewFanout(f(pendingRequest,"Production_Notes"),f(pendingRequest,"Request_Status"))))) continue;
     let leaseIdeaId = null, leaseToken = null, leaseHeartbeat = null, recoveryProbe = false;
@@ -10661,7 +10668,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
           supabaseRest(env,"content_items?production_request_id=eq."+encodeURIComponent(nativeRequest.id)+"&select=*&limit=2"),
           supabaseRest(env,"production_requests?idea_candidate_id=eq."+encodeURIComponent(nativeRequest.idea_candidate_id)+"&request_status=in.(Draft,Ready,Submitted)&select=id&limit=2"),
         ]);
-        if (libraryRecovery && latestProof.repairParentOwner && latestProof.repairLink
+        if (libraryRecovery && !photoWaitRecovery && latestProof.repairParentOwner && latestProof.repairLink
             && nativeIdeas?.length===1 && nativeIdeas[0].airtable_record_id===currentIdea.id
             && nativeParents?.length===0 && siblings?.length===1 && siblings[0].id===nativeRequest.id) {
           leaseHeartbeat.assertOwned();
@@ -10756,7 +10763,8 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
       if (guardedSelectedPhotoOnly) leaseHeartbeat.assertOwned();
       const finalized = libraryRecovery
         ? await finalizeProductionRequestPromotion(env, latest.id, currentIdea, ctx,
-            {recoveryHold:true,recoveryReviewOnly:true,skipDirectiveSync:true})
+            {recoveryHold:true,recoveryReviewOnly:true,skipDirectiveSync:true,
+              resumeExistingProducerOnly:photoWaitRecovery})
         : await finalizeProductionRequestPromotion(env, latest.id, currentIdea, ctx);
       if (String(f(finalized?.requestRecord, "Request_Status") || "") === "Promoted") {
         // Only a confirmed Promoted readback clears the recovery error.
@@ -10772,7 +10780,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         }).catch((diagnosticError) => console.warn("Studio approval recovery success diagnostic failed", latest.id, diagnosticError));
         // I4 already exists. Resume only the existing, now-linked production
         // request; never create another content item or replay I3.
-        if (libraryRecovery || Number(finalized.outputFanout?.routed_count || 0) > 0) {
+        if (!photoWaitRecovery && (libraryRecovery || Number(finalized.outputFanout?.routed_count || 0) > 0)) {
           try { await enqueueStudioProductionJob(env, latest.id, { resume: true }); } catch {}
         }
         console.info("Studio Submitted approval independently recovered", latest.id, currentParent.id, {

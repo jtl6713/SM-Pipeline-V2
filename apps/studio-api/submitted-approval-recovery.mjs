@@ -202,13 +202,20 @@ export async function commitGuardedFanoutProbe({request,idea,parent,token,rest,c
 export function autonomousLibraryOrigin(notes) {
   return /^origin=autonomous cited_trend=library(?:\r?\n|$)/.test(String(notes || ""));
 }
+// The ordinary automatic photo-wait route persists its own source proof, not
+// the cited-library marker. Do not relabel it or infer authorization from a
+// title, a partial output, or the generic autonomous origin alone.
+export function autonomousPhotoWaitOrigin(notes) {
+  return String(notes || "").trim() === "origin=autonomous";
+}
 export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) {
   const bag=request?.publish_status||{}, fields=idea?.payload||{}, job=request?.production_job;
   const plan=request?.output_plan, assets=request?.master_assets;
+  const photoWait=autonomousPhotoWaitOrigin(request?.production_notes);
   if (!validId(request?.airtable_record_id)||windowsOutageRetiredRequest(request.airtable_record_id)
     || request.request_status!=="Submitted" || bag.Active!==true || bag.Test_Run_ID
     || bag.Approved_At || bag.Production_Approved_At
-    || !autonomousLibraryOrigin(request.production_notes)
+    || (!autonomousLibraryOrigin(request.production_notes) && !photoWait)
     || /\[factory-(?:revision-open|producer-revision)/.test(request.production_notes)
     || job?.schema_version!=="studio.production-job.1" || job.step!=="stamp"
     || job.route!=="uploaded:photo_sequence" || !job.job_id || job.selected_photo_identity
@@ -220,7 +227,7 @@ export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) 
     || (fields.Studio_Production_Mode && fields.Studio_Production_Mode!=="automatic")
     || (fields.Studio_Production_Source && fields.Studio_Production_Source!=="idea")
     || fields.Studio_Hold_At || fields.Test_Run_ID
-    || !["","Not Needed"].includes(String(fields.Studio_Photo_Wait_Status||""))
+    || !(photoWait ? fields.Studio_Photo_Wait_Status==="Ready" : ["","Not Needed"].includes(String(fields.Studio_Photo_Wait_Status||"")))
     || fields.Production_Content_Type!=="Vertical Short Video" || fields.Production_Include_Voiceover!=="Yes"
     || !parent?.id || !validId(parent.airtable_record_id) || parent.production_request_id!==request.id
     || !idea.content_profile_id || parent.content_profile_id!==idea.content_profile_id || parent.content_status==="Archived"
@@ -234,6 +241,21 @@ export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) 
     || plan?.production_request_record_id!==request.airtable_record_id || plan.source_asset_count!==assets.length
     || !["single-photo","multiple-photos"].includes(plan.photo_count_kind)
     || !Array.isArray(plan.items)||plan.items.length!==6) return false;
+  if (photoWait) {
+    // Photo-wait recovery is only for the already accepted, exact video
+    // configuration and ordered Drive-backed assets. Never reinterpret a
+    // Carousel or a conflicting/new selection as a video.
+    const matched=fields.Studio_Matched_Media_Assets;
+    const config=String(fields.Production_Config_Notes||"");
+    if (request.promoted_content_item_id!==parent.id ||
+        bag.Master_Content_Type!=="Vertical Short Video" || bag.Voiceover_Mode!=="Yes" ||
+        !config.startsWith("Approved via I2/I3 video configuration form. Content type=Vertical Short Video;") ||
+        !config.includes("platforms=Instagram,Facebook,TikTok,YouTube;") ||
+        !config.includes("include_voiceover=Yes;") ||
+        !Array.isArray(matched) || matched.length!==assets.length ||
+        matched.some((id,n)=>!validId(id)||id!==assets[n].media_asset_record_id) ||
+        assets.some((a,n)=>a.source!=="idea_photo_wait"||a.authoritative_storage!=="google_drive"||a.order!==n+1)) return false;
+  }
   const keys=plan.items.map(p=>p.platform+"::"+p.output_type);
   return keys.length===new Set(keys).size && ["Instagram::Reel","Instagram::Story","Facebook::Reel","Facebook::Story","YouTube::Short","TikTok::Video Draft"].every(k=>keys.includes(k));
 }
@@ -247,6 +269,7 @@ export function planAutonomousLibraryFanout({request,parent,plans,outputs}) {
   const expected=new Set(request.output_plan.items.map(key));
   const planByRecord=new Map(plans.map(p=>[p.airtable_record_id,p]));
   if(planByRecord.size!==6||new Set(plans.map(key)).size!==6 || plans.some(p=>!p.id||!validId(p.airtable_record_id)||p.enabled!==true||p.production_request_id!==request.id||!expected.has(key(p))||(p.content_item_id&&p.content_item_id!==parent.id)))return deny();
+  const photoWait=autonomousPhotoWaitOrigin(request.production_notes);
   const seen=new Set(), outputIds=new Set(), links=[];
   for(const o of outputs){
     const refs=o.error_messages?.Production_Request_Output;
@@ -254,10 +277,24 @@ export function planAutonomousLibraryFanout({request,parent,plans,outputs}) {
     if(!o.id||!validId(o.airtable_record_id)||outputIds.has(o.id)||!p||seen.has(p.id)
       ||o.content_item_id!==parent.id||o.content_profile_id!==parent.content_profile_id
       ||o.platform!==p.platform||o.studio_output_type!==p.output_type
-      ||o.test_run_id||o.published_at||o.platform_post_url||o.platform_publish_response||o.platform_publish_response_text
-      ||o.output_status!=="In Production"||!["",null,undefined,"Pending Review"].includes(o.review_status)
-      ||o.auto_publish_enabled===true
-      ||(p.platform_output_id&&p.platform_output_id!==o.id))return deny();
+      ||o.test_run_id||(p.platform_output_id&&p.platform_output_id!==o.id))return deny();
+    if(photoWait){
+      let typed;
+      try{typed=JSON.parse(o.production_request_output_text||"null");}catch{return deny();}
+      if(!Array.isArray(typed)||typed.length!==1||typed[0]!==p.airtable_record_id)return deny();
+    }
+    const preapproval=o.output_status==="In Production"&&["",null,undefined,"Pending Review"].includes(o.review_status)
+      &&o.auto_publish_enabled!==true&&!o.published_at&&!o.platform_post_url&&!o.platform_publish_response&&!o.platform_publish_response_text;
+    // A progressed sibling is evidence, never a seed or a repair target.
+    // Only the new photo-wait path accepts it, and only with both committed
+    // exact foreign keys and an existing review artifact. Unlinked advanced
+    // or conflicting outputs remain a hard stop.
+    const preserved=photoWait&&p.platform_output_id===o.id&&p.content_item_id===parent.id
+      &&Boolean(o.final_file_url||o.studio_preview_url)
+      &&((o.output_status==="Ready for Review"&&["",null,undefined,"Pending Review","Review Sent"].includes(o.review_status)&&o.auto_publish_enabled!==true&&!o.published_at&&!o.platform_post_url)
+        ||(o.output_status==="Approved for Publishing"&&o.review_status==="Approved"&&!o.published_at)
+        ||(o.output_status==="Published"&&o.review_status==="Approved"&&o.publish_status==="Published"&&Boolean(o.published_at)));
+    if(!preapproval&&!preserved)return deny();
     seen.add(p.id);outputIds.add(o.id);
     if(!p.platform_output_id)links.push({plan:p,output:o});
     else if(p.content_item_id!==parent.id)return deny();
@@ -274,6 +311,17 @@ export async function linkAutonomousLibraryFanout({request,parent,rest,assertOwn
   ]);
   const decision=planAutonomousLibraryFanout({request,parent,plans,outputs});
   if(!decision.ok)throw new Error("Automatic library destination ownership unverified");
+  if(autonomousPhotoWaitOrigin(request.production_notes)){
+    // Verify all existing forward owners, including already-approved
+    // siblings; no existing output or approval is patched here.
+    const linkedPlans=plans.filter(p=>p.platform_output_id);
+    if(linkedPlans.length){
+      const owners=await rest("production_request_outputs?platform_output_id=in.("+linkedPlans.map(p=>encodeURIComponent(p.platform_output_id)).join(",")+")&select=id,platform_output_id&limit=7");
+      if(!Array.isArray(owners)||owners.length!==linkedPlans.length||
+          linkedPlans.some(p=>owners.filter(o=>o.id===p.id&&o.platform_output_id===p.platform_output_id).length!==1))
+        throw new Error("Automatic photo-wait destination already claimed");
+    }
+  }
   for(const {plan,output} of decision.links){
     const competing=await rest("production_request_outputs?platform_output_id=eq."+encodeURIComponent(output.id)+"&select=id&limit=2");
     if(!Array.isArray(competing)||competing.length)throw new Error("Automatic library reverse destination already claimed");

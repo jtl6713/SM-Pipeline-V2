@@ -12809,17 +12809,27 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
   promotionTrace("promoted_write_complete");
 
   if (contentItemId) {
-    const continuation = completeProductionRequestPromotionSideEffects(
-      env,
-      requestRecordId,
-      requestRecord,
-      contentItemId,
-      {
-        skipRouting: true,
-        directiveBridge,
-        outputFanout,
-      }
-    ).catch((error) => {
+    // Photo-wait recovery already has a durable producer at stamp and may
+    // include approved/published siblings. Do not repeat parent arming,
+    // narration, P3 or directive stamping after filling missing destinations.
+    // The existing guarded producer owns the normal continuation.
+    const continuation = (options.resumeExistingProducerOnly === true
+      ? (async()=>{
+          const currentJob=parseStudioProductionJob(requestRecord);
+          if (currentJob?.step!=="stamp" || !currentJob.job_id) return null;
+          return enqueueStudioProductionJob(env, requestRecordId, {resume:true});
+        })()
+      : completeProductionRequestPromotionSideEffects(
+        env,
+        requestRecordId,
+        requestRecord,
+        contentItemId,
+        {
+          skipRouting: true,
+          directiveBridge,
+          outputFanout,
+        }
+      )).catch((error) => {
       console.warn("Studio promote post-routing side-effects deferred", requestRecordId, error);
       return null;
     });
