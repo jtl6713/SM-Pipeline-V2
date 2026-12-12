@@ -1,3 +1,4 @@
+import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
 import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl, preparedLibraryDraftPriority } from "./ready-production-delivery.mjs";
 import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
@@ -13805,6 +13806,15 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
     throw new HttpError(409, "Restore this idea before preparing it for review");
   }
 
+  // Automatic discovery and an operator click share one admission lease.
+  // Do not edit the configuration of a request that already owns this Idea.
+  const verifyNoExisting = productionModeRoutingEnabled(env);
+  if (verifyNoExisting) {
+    const canonical = await listSupabaseOpenProductionRequestsForIdea(env, ideaId);
+    if (!Array.isArray(canonical)) throw new HttpError(503, "Production ownership unavailable; check progress before retrying");
+    if (canonical.length) throw new HttpError(409, "An existing Production request owns this Idea. Check its progress before retrying.");
+  }
+
   const explicitlySelectedPlatforms = Array.isArray(payload.platforms) && payload.platforms.length > 0;
   const platforms = autonomousItem4Platforms(canonicalProductionPlatforms(
     explicitlySelectedPlatforms
@@ -13858,7 +13868,7 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
     video_duration: payload.video_duration || f(idea, "Production_Video_Duration") || 30,
     production_notes: stampPrepareToReviewNotes(payload.production_notes || f(idea, "Production_Notes") || ""),
   };
-  let requestRecord = await createDraftForIdea(env,idea,authorization,input,{directModeLease:true});
+  let requestRecord = await createDraftForIdea(env,idea,authorization,input,{directModeLease:true,requireNoExistingRequest:verifyNoExisting});
   await attachItem4LibraryAssetIds(env, requestRecord.id, libraryIds, authorization);
   requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
 
@@ -14057,6 +14067,7 @@ function readyProductionIdeaEligible(idea, requestRecord = null, env = null) {
     return status==="approved"&&hasStoryHandoffApproval(requestRecord)&&readyProductionExistingDraftEligible(idea,requestRecord);
   }
   if (String(f(idea, "Studio_Photo_Wait_Status") || "").trim() === "Ready") return true;
+  if (!requestRecord && productionModeRoutingEnabled(env) && automaticSelectedIdeaAdmission(idea.fields)) return true;
   return readyProductionExistingDraftEligible(idea, requestRecord);
 }
 
@@ -14121,23 +14132,7 @@ async function readyProductionRequestForIdea(env, idea) {
 }
 
 function readyProductionIdeaPlan(idea, requestRecord = null) {
-  // Filter retired platform values while preserving supported destinations.
-  const platforms = autonomousItem4Platforms(canonicalProductionPlatforms(
-    (Array.isArray(f(idea, "Production_Target_Platforms")) && f(idea, "Production_Target_Platforms").length)
-      ? f(idea, "Production_Target_Platforms")
-      : ((Array.isArray(f(requestRecord, "Target_Platforms")) && f(requestRecord, "Target_Platforms").length)
-        ? f(requestRecord, "Target_Platforms")
-        : ((Array.isArray(f(idea, "Suggested_Platforms")) && f(idea, "Suggested_Platforms").length)
-          ? f(idea, "Suggested_Platforms")
-          : AUTONOMOUS_STANDARD_PLATFORMS))
-  ).filter((platform) => PR_PLATFORMS.has(platform)));
-  const contentType = String(f(idea, "Production_Content_Type") || f(requestRecord, "Master_Content_Type") || "Vertical Short Video").trim()
-    || "Vertical Short Video";
-  const libraryIds = [...new Set([
-    ...linkedRecordIds(f(idea, "Studio_Matched_Media_Assets")),
-    ...parseIdeaNotedMediaIds(f(idea, "Production_Config_Notes")),
-  ].filter((id) => /^rec[A-Za-z0-9]+$/.test(String(id || ""))))];
-  return { platforms, contentType, libraryIds };
+  return selectedAdmissionPlan(idea,requestRecord,{f,canonicalProductionPlatforms,PR_PLATFORMS,linkedRecordIds,AUTONOMOUS_STANDARD_PLATFORMS});
 }
 
 /** A Ready status on an empty plan is legacy invalid data, not a valid plan. */
@@ -14147,30 +14142,8 @@ function autonomousHasUsableItem4Plan(requestRecord) {
     && Array.isArray(plan?.items) && plan.items.length > 0;
 }
 
-async function monitorReadyProductionRequest(env, requestRecord) {
-  const outputs = await listStudioContinuationCandidates(env, {
-    requestRecordId: requestRecord.id,
-    limit: 20,
-  });
-  if (readyProductionOutputsAwaitingFinalApproval(outputs)) {
-    return { complete: true, output_count: outputs.length };
-  }
-  if (productionNotesRevisionOpen(f(requestRecord, "Production_Notes"))) {
-    return { blocked: true, reason: "factory_revision_open", output_count: outputs.length };
-  }
-  const job = parseStudioProductionJob(requestRecord);
-  const step = String(job?.step || "").trim();
-  if (!job || step === "blocked") {
-    try { await enqueueStudioProductionJob(env, requestRecord.id, { resume: true }); } catch (error) {
-      console.warn("Ready-to-produce job enqueue/resume failed", requestRecord.id, error);
-    }
-  }
-  await advanceStudioProductionOutputs(env, { requestRecordId: requestRecord.id, waitMs: 0 });
-  return {
-    complete: false,
-    output_count: outputs.length,
-    produce_step: step || null,
-  };
+async function monitorReadyProductionRequest(env,requestRecord){
+  return monitorReadyProductionRequestImpl(env,requestRecord,{listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs});
 }
 
 async function reconcileAutonomousPlanOutputSpillover(env, requestRecord) {
@@ -14260,6 +14233,12 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   requestRecord=recovery.requestRecord;
   const libraryRecovery=recovery.libraryRecovery;
   const plan = readyProductionIdeaPlan(idea, requestRecord);
+  const selectedAdmission = !requestRecord && productionModeRoutingEnabled(env)
+    ? automaticSelectedIdeaAdmission(idea.fields) : null;
+  if(selectedAdmission){
+    const blocked=await validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason});
+    if(blocked)return blocked;
+  }
   if(libraryRecovery)plan.libraryIds=libraryRecovery.asset_ids;
   const acceptedEz=automaticEzIdeaKind(idea)?automaticEzAcceptedContext(requestRecord,idea):null;
   if(automaticEzIdeaKind(idea)&&!acceptedEz)throw new HttpError(409,"Accepted automatic EZ media receipt changed");
@@ -14296,7 +14275,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       video_duration: f(idea, "Production_Video_Duration") || 30,
       production_notes: stampPrepareToReviewNotes(f(idea, "Production_Notes")),
     };
-    requestRecord = await createDraftForIdea(env, idea, authorization, input);
+    requestRecord = await createDraftForIdea(env, idea, authorization, input, selectedAdmission ? {directModeLease:true,expectedAutomaticSelection:selectedAdmission} : {});
   }
   if (!manualAssetSelection) {
     if(!libraryRecovery)await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);
