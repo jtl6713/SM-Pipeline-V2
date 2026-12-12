@@ -94,7 +94,13 @@ try {
 
     if ($down.Count -gt 0) {
         Write-Host 'Public /health down. Calling stock START then VERIFY (no STOP ALL).'
-        $startCode = Invoke-StockBat $StartBat
+        . (Join-Path $PSScriptRoot 'Runner-SupervisorControl.ps1')
+        if (Test-RunnerSupervisorActivated) {
+            # Stock launcher is outside this repository and can start Runner
+            # independently. Use the guarded catalog instead.
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Start-ChicagoShiningHiddenAll.ps1')
+            $startCode=$LASTEXITCODE
+        } else { $startCode = Invoke-StockBat $StartBat }
         if ($startCode -ne 0) {
             Write-Host "WARN stock START exit=$startCode"
         }

@@ -1,0 +1,222 @@
+"""Fixed Windows Runner host adapter. No arbitrary executable or PID input."""
+import ctypes
+from ctypes import wintypes
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import time
+import urllib.request
+
+from owned_job import OwnedJob
+from source_identity import verify, safe_file
+
+LOCAL = "http://127.0.0.1:3350"
+PUBLIC = "https://pipeline.chicagoshining.com"
+MAINT = "/admin/workload/smv1-maintenance"
+SCOPES = ("worker_heavy", "smv1_drain", "photo_group", "transfer", "ratio")
+AUTHORITY = ("studio_write_source", "studio_phase6_write_source",
+             "studio_runner_output_read_source", "studio_runner_content_read_source")
+
+def need(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+def drain_idle(snapshot):
+    need(snapshot.get("ok") is True and snapshot.get("enabled") is True and
+         snapshot.get("smv1_maintenance_active") is True, "admission fence not proven")
+    slots = snapshot.get("active_resource_slots")
+    need(isinstance(slots, dict), "resource slots missing")
+    values = [snapshot.get("active_jobs"), *(slots.get(k) for k in SCOPES)]
+    need(all(type(v) is int and v >= 0 for v in values), "drain counters invalid")
+    return all(v == 0 for v in values)
+
+def health_matches(h, version):
+    return (h.get("ok") is True and h.get("version") == version
+            and h.get("supabase_pipeline_writes") is True
+            and h.get("workload_governor_enabled") is True
+            and h.get("recovery_read_only") is False
+            and h.get("recovery_producer_only_enabled") is False
+            and all(h.get(k) == "supabase" for k in AUTHORITY)
+            and h.get("studio_concurrent_render_trial") is True
+            and type(h.get("studio_concurrent_render_claim_protocol")) is int
+            and h["studio_concurrent_render_claim_protocol"] == 1)
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+def request(base, path, secret=None, body=None):
+    headers = {"Cache-Control": "no-cache", "Accept": "application/json"}
+    if secret is not None:
+        need(base == LOCAL, "secret cannot leave loopback")
+        headers["X-Pipeline-Secret"] = secret
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    with opener.open(urllib.request.Request(base + path, data=data, headers=headers), timeout=15) as response:
+        raw = response.read(1024*1024 + 1)
+        need(len(raw) <= 1024*1024, "response oversized")
+        result = json.loads(raw)
+        need(isinstance(result, dict), "invalid response")
+        return result
+
+def process_session(pid):
+    session = wintypes.DWORD()
+    fn = ctypes.windll.kernel32.ProcessIdToSessionId
+    fn.argtypes = (wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+    fn.restype = wintypes.BOOL
+    need(fn(pid, ctypes.byref(session)), "owned process session unavailable")
+    return session.value
+
+class WindowsRunner:
+    def __init__(self, base):
+        need(process_session(os.getpid()) == 0, "supervisor must run in Session 0")
+        self.base = Path(base)
+        self.root = self.base / "Services/pipeline-runner/service"
+        self.repo = self.base / "Source Control/SM-Pipeline-V2"
+        self.log = self.base / "Deployment Logs/Local Services/supervised-runner.log"
+        self.ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        self.job = None
+        self.identity = None
+        self.maintenance = None
+        self.maintenance_started = None
+
+    def observe_listener(self):
+        # TCP table only, not foreign process introspection. Refuse ambiguity
+        # or enumeration failure rather than treating it as an empty port.
+        script = (
+            "$ErrorActionPreference='Stop';"
+            "try{$rows=@(Get-NetTCPConnection -State Listen -ErrorAction Stop)}"
+            "catch{if($_.FullyQualifiedErrorId -notmatch 'CmdletizationQuery_NotFound'){throw};$rows=@()};"
+            "$ids=@($rows|Where-Object LocalPort -eq 3350|Select-Object -ExpandProperty OwningProcess -Unique);"
+            "if($ids.Count -gt 1){throw 'multiple listeners'};"
+            "if($ids.Count -eq 0){'EMPTY'}else{[string]$ids[0]}"
+        )
+        output = subprocess.check_output(
+            [str(self.ps), "-NoProfile", "-NonInteractive", "-Command", script],
+            timeout=15, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW
+        ).decode("ascii").strip()
+        if output == "EMPTY":
+            return None
+        need(output.isascii() and output.isdigit() and int(output) > 0, "listener observation invalid")
+        return int(output)
+
+    def port_empty(self):
+        return self.observe_listener() is None
+
+    def verify_source(self, source):
+        self.identity = verify(self.root, self.repo, source)
+        return True
+
+    def verify_receipt(self, source):
+        need(self.identity is not None and self.identity["commit"] == source, "source identity missing")
+        receipt = json.loads(safe_file(self.root, ".smv2-deployment.json").read_text(encoding="utf-8-sig"))
+        files = receipt.get("managed_files")
+        need(receipt.get("schema_version") == 1 and receipt.get("service") == "pipeline-runner"
+             and receipt.get("deployed_commit") == source
+             and isinstance(files, list) and all(isinstance(p, str) for p in files)
+             and sorted(p.replace("\\", "/") for p in files) == self.identity["managed_files"],
+             "deployment receipt does not match verified source")
+        return True
+
+    def verify_running(self, source):
+        need(self.job is not None and self.job.owns_listener(self.observe_listener()), "owned listener missing")
+        previous = self.identity
+        self.verify_source(source)
+        need(previous == self.identity, "source changed during launch")
+        version = self.identity["version"]
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            need(self.job.owns_listener(self.observe_listener()), "owned listener changed")
+            try:
+                healthy = all(health_matches(request(base, "/health"), version) for base in (LOCAL, PUBLIC))
+            except (OSError, ValueError, RuntimeError):
+                healthy = False
+            if healthy:
+                return self.job.owns_listener(self.observe_listener())
+            time.sleep(2)
+        raise RuntimeError("local/public health or authority mismatch")
+
+    def running_observation(self):
+        return self.job is not None and self.job.owns_listener(self.observe_listener())
+
+    def evidence(self):
+        need(self.running_observation(), "owned listener not proven")
+        pid = self.job.listener_pid
+        need(process_session(pid) == 0, "owned listener session mismatch")
+        return {"listener_pid": pid, "launcher_pid": self.job.root_pid,
+                "supervisor_pid": os.getpid(), "session": 0,
+                "inventory_digest": self.identity["digest"]}
+
+    def start_owned(self, source):
+        need(self.port_empty() and self.identity and self.identity["commit"] == source, "launch precondition failed")
+        if self.job is not None:
+            need(self.child_exited(), "prior child exit unproven")
+            self.job.close()
+        if self.maintenance is not None:
+            # The existing persistent admission lease expires after 30 min.
+            # Do not start from a deployment that may have outlived its lease.
+            need(self.maintenance_started is not None and
+                 time.monotonic() - self.maintenance_started < 1500,
+                 "maintenance lease too old for safe restart")
+        exe = safe_file(self.root, ".venv/Scripts/python.exe")
+        env = dict(os.environ, PORT="3350", PYTHONDONTWRITEBYTECODE="1")
+        self.log.parent.mkdir(parents=True, exist_ok=True)
+        self.job = OwnedJob([str(exe), "-B", "app.py"], self.root, env, self.log)
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            pid = self.observe_listener()
+            if pid is not None:
+                self.job.bind_listener(pid)
+                need(process_session(pid) == 0 and process_session(self.job.root_pid) == 0, "owned child not in Session 0")
+                return True
+            if self.child_exited():
+                raise RuntimeError("owned launcher exited before bind")
+            time.sleep(.5)
+        raise RuntimeError("owned launch timeout; reconcile before retry")
+
+    def child_exited(self):
+        if self.job is None:
+            return False
+        return self.job.empty()
+
+    def _secret(self):
+        lines = safe_file(self.root, ".env").read_text(encoding="utf-8-sig").splitlines()
+        vals = [s.split("=", 1)[1].strip().strip('"').strip("'") for s in lines
+                if "=" in s and s.split("=", 1)[0].strip() == "PIPELINE_RUNNER_SHARED_SECRET"]
+        need(len(vals) == 1 and len(vals[0]) >= 24, "Runner authentication unavailable")
+        return vals[0]
+
+    def finish_maintenance(self):
+        if self.maintenance is None:
+            return True
+        result = request(LOCAL, MAINT, self._secret(), {"action": "end", "token": self.maintenance})
+        need(result.get("ok") is True, "admission release unconfirmed")
+        self.maintenance = None
+        return True
+
+    def stop_drained(self):
+        need(self.job is not None and self.job.owns_listener(self.observe_listener()), "unowned listener")
+        secret = self._secret()
+        if self.maintenance is None:
+            self.maintenance = secrets.token_hex(16)
+        self.maintenance_started = time.monotonic()
+        gate = request(LOCAL, MAINT, secret, {"action": "begin", "token": self.maintenance})
+        need(gate.get("ok") is True, "admission begin unconfirmed")
+        deadline = time.monotonic() + 480
+        def idle():
+            return drain_idle(request(LOCAL, "/admin/workload", secret))
+        while time.monotonic() < deadline:
+            if idle():
+                # Recheck after the initial positive observation using the
+                # retained private job, under the same authenticated lease.
+                self.job.stop_drained(self.observe_listener, idle)
+                return True
+            time.sleep(3)
+        # Timeout does not authorize termination. Preserve incumbent.
+        self.finish_maintenance()
+        raise RuntimeError("workload drain timed out; incumbent preserved")

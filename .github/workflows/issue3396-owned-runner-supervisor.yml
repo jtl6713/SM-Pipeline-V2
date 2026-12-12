@@ -1,0 +1,122 @@
+name: Issue 3396 owned Runner supervisor fixtures
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'deploy/local-services/runner-supervisor/**'
+      - 'deploy/local-services/Runner-SupervisorControl.ps1'
+      - 'deploy/local-services/Runner-SupervisorProvision.ps1'
+      - 'deploy/local-services/Deploy-SMService.ps1'
+      - 'deploy/local-services/Runner-LimitedControl.ps1'
+      - 'deploy/local-services/Start-ChicagoShiningHidden*.ps1'
+      - 'deploy/local-services/Invoke-OpsDashboardAction.ps1'
+      - 'deploy/local-services/Invoke-DeskCompanion.ps1'
+      - 'deploy/local-services/Run-DeskCompanionHourly.ps1'
+      - '.github/workflows/issue3396-owned-runner-supervisor.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-windows-fixtures:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: deploy/local-services/runner-supervisor
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Compile and run isolated lifecycle and native ownership fixtures
+        run: |
+          python -m compileall -q .
+          python -m unittest -v test_lifecycle test_owned_job test_integration
+
+      - name: Parse protected deployment and fixed supervisor client (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($file in @('../Runner-SupervisorControl.ps1','../Runner-SupervisorProvision.ps1','../Deploy-SMService.ps1','../Runner-LimitedControl.ps1','../Start-ChicagoShiningHidden.ps1','../Start-ChicagoShiningHiddenAll.ps1','../Invoke-OpsDashboardAction.ps1','../Invoke-DeskCompanion.ps1','../Run-DeskCompanionHourly.ps1')){
+            $tokens=$null;$errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
+            if($errors.Count){
+              foreach($e in $errors){
+                Write-Host ("{0}:{1}:{2} {3}: {4}" -f $file,$e.Extent.StartLineNumber,$e.Extent.StartColumnNumber,$e.ErrorId,$e.Message)
+              }
+              throw "PowerShell parser error in $file"
+            }
+            Write-Host "PARSE PASS: $file"
+            if($file -eq '../Runner-SupervisorProvision.ps1'){
+              $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
+              $names=@($ast.ParamBlock.Parameters|ForEach-Object {$_.Name.VariablePath.UserPath})
+              if(($names -join ',') -cne 'Mode,Commit,Source,ConfirmMaintenanceWindow,ConfirmLegacyLaunchersFenced'){throw 'Provisioner parameter contract mismatch'}
+              $definitions=@($ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Assert-Task'},$true))
+              if($definitions.Count -ne 1){throw 'Duplicate provisioner script body'}
+            }
+          }
+          . ../Runner-SupervisorControl.ps1
+          foreach($case in @(@{Operation='stop';Token='bad'},@{Operation='start';Token=('a'*64);Source='main'})){
+            # Invalid calls are refused before any HTTP mutation (or if the
+            # intentionally unprovisioned fixture credential is absent).
+            $refused=$false
+            try{Invoke-RunnerSupervisorControl @case|Out-Null}catch{$refused=$true}
+            if(-not $refused){throw 'invalid supervisor control request accepted'}
+          }
+
+      - name: Assert activation and legacy fencing contract
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $files=@{
+            '../Start-ChicagoShiningHidden.ps1'=@('active.json','Invoke-RunnerSupervisorObservation','no generic stop')
+            '../Start-ChicagoShiningHiddenAll.ps1'=@('Test-RunnerSupervisorActivated','Invoke-RunnerSupervisorObservation')
+            '../Runner-LimitedControl.ps1'=@('active.json','Legacy Runner control disabled')
+            '../Invoke-OpsDashboardAction.ps1'=@('Test-RunnerSupervisorActivated','Generic stop/restart refused')
+            '../Invoke-DeskCompanion.ps1'=@('Test-RunnerSupervisorActivated','Invoke-RunnerSupervisorObservation')
+            '../Run-DeskCompanionHourly.ps1'=@('Test-RunnerSupervisorActivated','Start-ChicagoShiningHiddenAll.ps1')
+            '../Runner-SupervisorProvision.ps1'=@('Assert-PortsEmpty','ConfirmLegacyLaunchersFenced','verify_boot_source.py','Disable-ScheduledTask','Assert-RunnerSupervisorTask')
+            '../Deploy-SMService.ps1'=@('Test-RunnerSupervisorActivated','Assert-RunnerSupervisorTask -RequireRunning','Complete-RunnerSupervisorDeployment')
+          }
+          foreach($file in $files.Keys){
+            $text=Get-Content -LiteralPath $file -Raw
+            foreach($needle in $files[$file]){
+              if(-not $text.Contains($needle)){throw "Missing supervisor fence in $file"}
+            }
+          }
+
+      - name: Hosted Session 0 S4U ownership canary
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $id=[Security.Principal.WindowsIdentity]::GetCurrent()
+          $name='SMV2-CI-3396-'+[guid]::NewGuid().ToString('N')
+          $result=Join-Path (Get-Location).Path ($name+'.json')
+          $exe=(Get-Command python.exe -ErrorAction Stop).Source
+          $script=(Resolve-Path './test_s4u.py').Path
+          $action=New-ScheduledTaskAction -Execute $exe -Argument ('-I -B "'+$script+'" "'+$result+'"') -WorkingDirectory (Get-Location).Path
+          $principal=New-ScheduledTaskPrincipal -UserId $id.Name -LogonType S4U -RunLevel Limited
+          $settings=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+          try {
+            Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings|Out-Null
+            $prior=(Get-ScheduledTaskInfo -TaskName $name).LastRunTime
+            Start-ScheduledTask -TaskName $name
+            $deadline=(Get-Date).AddSeconds(100)
+            do {
+              Start-Sleep -Seconds 2
+              $t=Get-ScheduledTask -TaskName $name
+              $i=Get-ScheduledTaskInfo -TaskName $name
+              if($i.LastRunTime -gt $prior -and $t.State -eq 'Ready'){break}
+            }while((Get-Date) -lt $deadline)
+            if($i.LastRunTime -le $prior -or $t.State -ne 'Ready' -or $i.LastTaskResult -ne 0 -or -not (Test-Path -LiteralPath $result)){
+              throw "Hosted S4U fixture failed: result=$($i.LastTaskResult) state=$($t.State)"
+            }
+            $evidence=Get-Content -LiteralPath $result -Raw|ConvertFrom-Json
+            if($evidence.ok -ne $true -or $evidence.session -ne 0 -or $evidence.owned_job_fixture -ne $true){throw 'S4U evidence not verified'}
+            Write-Host 'RUNNER3396_HOSTED_S4U=PASS'
+          } finally {
+            $task=Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+            if($task){Unregister-ScheduledTask -TaskName $name -Confirm:$false}
+            if(Test-Path -LiteralPath $result){Remove-Item -LiteralPath $result -Force}
+          }
