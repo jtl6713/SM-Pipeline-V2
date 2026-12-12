@@ -20,7 +20,7 @@ class Lease:
 
 class Lifecycle:
     """Fail closed on uncertainty; no implicit resume after a partial deploy."""
-    def __init__(self, adapter, control_secret, clock=time.monotonic):
+    def __init__(self, adapter, control_secret, clock=time.monotonic, journal=None):
         if not isinstance(control_secret, str) or len(control_secret) < 32:
             raise ValueError("control secret too short")
         self.adapter = adapter
@@ -32,6 +32,26 @@ class Lifecycle:
         self.source = None
         self.failures = 0
         self.retry_at = 0
+        self.journal = journal
+        if journal is not None:
+            previous = journal.load()
+            if previous["pending"] or self.state == "uncertain":
+                self.state = "uncertain"
+            self.source = previous["source"]
+
+    def _persist(self, pending):
+        if self.journal is not None:
+            self.journal.save(self.source, pending)
+
+    def boot(self):
+        """Restart only a previously verified source after a clean, empty-port boot."""
+        with self.lock:
+            if self.state != "stopped" or self.source is None or self.lease:
+                raise Refused("boot source or ownership uncertain")
+            self._persist(True)
+            self._start(self.source)
+            self._persist(False)
+            return self._status()
 
     def _auth(self, supplied):
         if not isinstance(supplied, str) or not hmac.compare_digest(
@@ -56,6 +76,7 @@ class Lifecycle:
             if operation == "begin":
                 if self.lease or self.state not in ("running", "stopped"):
                     raise Refused("lifecycle busy or uncertain")
+                self._persist(True)
                 self.lease = Lease(secrets.token_hex(32), "deployment")
                 return {"token": self.lease.token}
             self._lease(token)
@@ -71,6 +92,10 @@ class Lifecycle:
             elif operation == "finish":
                 if self.state != "running" or self.adapter.verify_running(self.source) is not True:
                     raise Refused("cannot release deployment fence without verified running source")
+                finish = getattr(self.adapter, "finish_maintenance", None)
+                if finish is not None and finish() is not True:
+                    raise Refused("maintenance release unconfirmed")
+                self._persist(False)
                 self.lease = None
             else:
                 raise Refused("unsupported operation")
@@ -123,11 +148,13 @@ class Lifecycle:
                 return False
             self.failures += 1
             self.retry_at = self.clock() + 30 * 2 ** (self.failures - 1)
+            self._persist(True)
             self.state = "stopped"
             # On an ambiguous restart failure, stop for reconciliation rather
             # than retrying a possibly live or partially initialized child.
             try:
                 self._start(self.source)
+                self._persist(False)
             except Exception:
                 self.state = "uncertain"
                 return False
