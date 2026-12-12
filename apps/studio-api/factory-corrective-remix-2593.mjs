@@ -3,7 +3,16 @@
 // resolved catalog assets can produce a corrective revision.
 import {supabaseRest} from "./supabase-pipeline-reads.mjs";
 import {hasProviderEvidence} from "./quality-native-review-repair.mjs";
-export const CORRECTIVE_REMIX_RELEASE_ENABLED=false; // enable only after SQL/Runner/QA acceptance
+// Exact initial canary only. Protected original-media and Factory readback,
+// SQL ACL and fresh Runner inventory are accepted. Expand only after actual
+// independently reviewed corrected media. All other rows remain plan-only.
+export const CORRECTIVE_REMIX_RELEASE_ENABLED=false;
+export function correctiveRemixReleaseEnabled(row){
+ return CORRECTIVE_REMIX_RELEASE_ENABLED ||
+   (row?.airtable_record_id==="rec41qXdPgUTOF3p9"&&row.output_number===11035&&
+    row.remotion_job_id==="job-20261122042645-03be763f"&&
+    row.do_not_publish===true&&row.publish_hold_source==="quality_assurance_2593");
+}
 const REC=/^rec[A-Za-z0-9]{14}$/;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const DBID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -110,7 +119,7 @@ export async function correctiveRemixOptions(env,{row,profile},read=supabaseRest
       row.remotion_props.watermarkRequired&&safeMedia(row.remotion_props.watermarkUrl))
      clips.push({id:c.id,order:c.order,name:String(a.asset_name||"Selected photo").slice(0,180)});
  }
- return {eligible:true,release_enabled:CORRECTIVE_REMIX_RELEASE_ENABLED,output_record_id:row.airtable_record_id,
+ return {eligible:true,release_enabled:correctiveRemixReleaseEnabled(row),output_record_id:row.airtable_record_id,
    expected_job_id:row.remotion_job_id,expected_updated_at:row.updated_at,narration_available:Boolean(narration_available),music,clips,
    fresh_human_review_required:true,publication_authorized:false};
 }
@@ -176,7 +185,7 @@ export async function prepareCorrectiveRemix(env,{row,profile,revisionId,actor,i
    fresh_human_review_required:true,publication_authorized:false};
 }
 export async function acceptCorrectiveRemix(env,{row,plan},rest=supabaseRest){
- if(!CORRECTIVE_REMIX_RELEASE_ENABLED)fail("Corrective Remix awaits protected SQL, Runner and QA release");
+ if(!correctiveRemixReleaseEnabled(row))fail("Corrective Remix awaits protected SQL, Runner and QA release");
  const result=await rest(env,"rpc/studio_2593_accept_corrective_remix",{method:"POST",headers:{Prefer:"return=representation"},
    body:{p_expected:row,p_revision:plan.revision_id,p_actor:plan.actor,p_plan:plan}});
  if(result?.accepted!==true||result.revision_id!==plan.revision_id||result.output_record_id!==row.airtable_record_id)
