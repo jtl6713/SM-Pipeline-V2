@@ -137,8 +137,48 @@ function Assert-OriginalStatus{
     $status=Invoke-RunnerSupervisorControl -Operation status
     Need ($status.state -eq 'uncertain' -and $status.source -ceq $source -and $status.deployment_fenced -eq $false -and $status.recovery_failures -eq 0) 'Original uncertain supervisor is not eligible'
 }
+# Original activation has two long-lived OS console helpers, one per
+# supervisor/launcher, both born within 11 ms of their exact parent.
+# They are not business workloads. Accept only positively verified system
+# console infrastructure; never terminate these helper PIDs ourselves.
+function Test-RecoveryConsoleHost($child,$parent,$all){
+    if($null -eq $parent -or $child.Name -ine 'conhost.exe' -or
+        $child.SessionId -ne 0 -or $parent.SessionId -ne 0 -or
+        $child.ParentProcessId -ne $parent.ProcessId -or
+        -not $child.CreationDate -or -not $parent.CreationDate){return $false}
+    $delta=($child.CreationDate-$parent.CreationDate).TotalMilliseconds
+    if($delta -lt 0 -or $delta -gt 1000 -or @($all|Where-Object ParentProcessId -eq $child.ProcessId).Count -ne 0){return $false}
+    $expected=Join-Path $env:SystemRoot 'System32\conhost.exe'
+    $image=[string]$child.ExecutablePath
+    if([string]::IsNullOrWhiteSpace($image)){
+        # Elevated same-host query, identity correlated to the observed CIM
+        # creation time. No inference from a process name or missing path.
+        try{
+            $p=Get-Process -Id $child.ProcessId -ErrorAction Stop
+            try{
+                if($p.HasExited -or $p.SessionId -ne 0 -or
+                    [Math]::Abs(($p.StartTime.ToUniversalTime()-$child.CreationDate.ToUniversalTime()).TotalMilliseconds) -ge 1){return $false}
+                $image=[string]$p.Path
+            }finally{$p.Dispose()}
+        }catch{return $false}
+    }
+    if($image -ine $expected){return $false}
+    $sig=Get-AuthenticodeSignature -LiteralPath $expected -ErrorAction Stop
+    if($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or
+        $sig.SignerCertificate.Subject -notmatch '(^|,\s*)CN=Microsoft (Windows|Corporation)(,|$)'){return $false}
+    $owner=Invoke-CimMethod -InputObject $child -MethodName GetOwnerSid -ErrorAction Stop
+    if($owner.ReturnValue -ne 0 -or $owner.Sid -notin @($sid,'S-1-5-18')){return $false}
+    # An elevated read must establish the same process again after signature
+    # verification. Refuse PID reuse, an unexpected child, or missing evidence.
+    $again=@(Get-CimInstance Win32_Process -Filter ('ProcessId='+[int]$child.ProcessId) -ErrorAction Stop)
+    if($again.Count -ne 1 -or $again[0].ProcessId -ne $child.ProcessId -or
+        $again[0].ParentProcessId -ne $parent.ProcessId -or
+        $again[0].CreationDate -ne $child.CreationDate -or
+        $again[0].SessionId -ne 0 -or $again[0].Name -ine 'conhost.exe'){return $false}
+    return $true
+}
 function Get-RecoveryTree{
-    param([switch]$AllowAdditionalChildren)
+    param([switch]$AllowAdditionalChildren,[switch]$CheckConsoleHosts)
     $runnerIds=@(Get-PortOwners 3350);$superIds=@(Get-PortOwners 3351)
     Need ($runnerIds.Count -eq 1 -and $superIds.Count -eq 1) 'Exact listeners unavailable'
     $all=@(Get-CimInstance Win32_Process -ErrorAction Stop)
@@ -163,7 +203,22 @@ function Get-RecoveryTree{
         Need ($p.SessionId -eq 0 -and $p.CreationDate -and $owner.ReturnValue -eq 0 -and $owner.Sid -eq $sid) 'Session 0 owner identity not verified'
     }
     $ids=@($super.ProcessId,$launcher.ProcessId,$listener.ProcessId)
-    Need ($AllowAdditionalChildren -or @($all|Where-Object {$_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids}).Count -eq 0) 'Additional child process present; preserve incumbent'
+    if($CheckConsoleHosts -or -not $AllowAdditionalChildren){
+        $extras=@($all|Where-Object {$_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids})
+        $verifiedConsoleIds=@()
+        foreach($parent in @($super,$launcher)){
+            $hosts=@($extras|Where-Object {$_.ParentProcessId -eq $parent.ProcessId -and $_.Name -ieq 'conhost.exe' -and $_.CreationDate -and
+                ($_.CreationDate-$parent.CreationDate).TotalMilliseconds -ge 0 -and ($_.CreationDate-$parent.CreationDate).TotalMilliseconds -le 1000})
+            Need ($hosts.Count -le 1) 'Original console host identity unverified'
+            foreach($hostProcess in $hosts){
+                Need (Test-RecoveryConsoleHost $hostProcess $parent $all) 'Original console host identity unverified'
+                $verifiedConsoleIds+=@($hostProcess.ProcessId)
+            }
+        }
+        if($CheckConsoleHosts){Write-Host ('RUNNER3396_CONSOLE_HOSTS_VERIFIED='+$verifiedConsoleIds.Count)}
+        $otherChildren=@($extras|Where-Object {$_.ProcessId -notin $verifiedConsoleIds})
+        Need ($AllowAdditionalChildren -or $otherChildren.Count -eq 0) 'Additional child process present; preserve incumbent'
+    }
     return @($super,$launcher,$listener)
 }
 function TreeStamp($tree){
@@ -239,8 +294,10 @@ function Get-RecoveryFailureCode($record){
     switch -Exact ($record.Exception.Message){
         'Ops status unverified' {return 'ops_status_unverified'}
         'Ops job active' {return 'ops_busy'}
+        'Ops remained busy during bounded drain' {return 'ops_busy_timeout'}
         'Incumbent changed' {return 'process_tree_changed'}
         'Additional child process present; preserve incumbent' {return 'additional_child'}
+        'Original console host identity unverified' {return 'console_identity_unverified'}
         'Workload did not drain within bounded window' {return 'drain_timeout'}
         'runner quiescence unverifiable' {return 'quiescence_unverified'}
         'runner quiescence counters missing or invalid' {return 'counter_invalid'}
@@ -273,10 +330,29 @@ function Get-RecoveryFailureCode($record){
     }
     return 'unclassified'
 }
+function Wait-RecoveryOpsIdle {
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $reported=$false
+    do{
+        try{Assert-OpsIdle;return}catch{
+            if((Get-RecoveryFailureCode $_) -ne 'ops_busy'){throw}
+            if(-not $reported){Write-Host 'RUNNER3396_OPS_WAIT=BUSY_NO_MAINTENANCE';$reported=$true}
+        }
+        Start-Sleep -Seconds 3
+    }while($clock.Elapsed.TotalSeconds -lt 90)
+    throw 'Ops job active'
+}
 function Wait-RecoveryDrain($clock,[string]$stamp){
     $last=''
     do{
-        Assert-OpsIdle
+        try{Assert-OpsIdle}catch{
+            if((Get-RecoveryFailureCode $_) -ne 'ops_busy'){throw}
+            # No stop or source change while another job holds Ops. Its
+            # natural completion is followed by every original proof anew.
+            if($last -cne 'ops_busy'){Write-Host 'RUNNER3396_DRAIN_PROGRESS ops=busy awaiting_idle=true';$last='ops_busy'}
+            Start-Sleep -Seconds 3
+            continue
+        }
         $counts=Get-RunnerDeploymentDrainCounts (FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers) $false
         $renderer=Get-RecoveryRendererCounts
         $busy=@($counts.Values|Where-Object {$_ -ne 0}).Count
@@ -302,6 +378,7 @@ function Wait-RecoveryDrain($clock,[string]$stamp){
         }
         Start-Sleep -Seconds 3
     }while($clock.Elapsed.TotalSeconds -lt 480)
+    if($last -ceq 'ops_busy'){throw 'Ops remained busy during bounded drain'}
     throw 'Workload did not drain within bounded window'
 }
 function Confirm-RecoveryMaintenanceReleased([string]$stamp,[string]$token){
@@ -336,7 +413,7 @@ Need ($task.Settings.RestartCount -eq 0) 'Unexpected automatic task restart poli
 Assert-LegacyFenced
 $oldMarker=Assert-OldIntent
 Assert-OriginalStatus
-$tree=Get-RecoveryTree -AllowAdditionalChildren
+$tree=Get-RecoveryTree -AllowAdditionalChildren -CheckConsoleHosts
 $stamp=TreeStamp $tree
 $sourceResult=@(& $exe -I -B (Join-Path $code 'verify_boot_source.py') $source)
 Need ($LASTEXITCODE -eq 0 -and $sourceResult.Count -eq 1 -and $sourceResult[0].StartsWith('RUNNER3396_ACTIVATION_SOURCE=')) 'Original installed source/receipt not verified'
@@ -354,7 +431,7 @@ Need ($opsLines.Count -eq 1) 'Ops authentication unavailable'
 $opsKey=($opsLines[0] -split '=',2)[1].Trim().Trim('"').Trim([char]39)
 Need ($opsKey.Length -gt 0) 'Ops authentication invalid'
 $opsHeaders=@{Authorization=('Bearer '+$opsKey)}
-Assert-OpsIdle
+Wait-RecoveryOpsIdle
 $snapshot=FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers
 Need ($snapshot.smv1_maintenance_active -is [bool] -and $snapshot.smv1_maintenance_active -eq $false) 'Another maintenance owner or unavailable state; no change'
 # Before acquiring any lease, prove the exact current counter contracts.
@@ -377,7 +454,7 @@ try{
         return
     }
     $stage='lease-begin'
-    Assert-OpsIdle
+    Wait-RecoveryOpsIdle
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $leaseAttempted=$true
     $gate=FixedJson 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' 'POST' $headers @{action='begin';token=$token}

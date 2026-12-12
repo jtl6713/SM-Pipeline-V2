@@ -179,8 +179,8 @@ jobs:
           $tokens=$null;$errors=$null
           $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerSupervisorActivation.ps1'),[ref]$tokens,[ref]$errors)
           if($errors.Count){throw 'Recovery parser error'}
-          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','Get-RecoveryTree','TreeStamp','Assert-Health','Get-RecoveryRendererCounts','Assert-RendererIdle')},$true))
-          if($defs.Count -ne 6){throw 'Recovery fixture definitions ambiguous'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','Test-RecoveryConsoleHost','Get-RecoveryTree','TreeStamp','Assert-Health','Get-RecoveryRendererCounts','Assert-RendererIdle')},$true))
+          if($defs.Count -ne 7){throw 'Recovery fixture definitions ambiguous'}
           foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
           function Refused([scriptblock]$check){
             $rejected=$false
@@ -205,7 +205,21 @@ jobs:
             $rows=@($super,$launcher,$listener)
             $runnerIds=@(102)
             function Get-PortOwners([int]$port){if($port -eq 3350){return $runnerIds};if($port -eq 3351){return 100};throw 'Unexpected port'}
-            function Get-CimInstance{param($ClassName,$ErrorAction) return $rows}
+            function Get-CimInstance{
+              param($ClassName,$ErrorAction,$Filter)
+              if($Filter -match '^ProcessId=(\d+)$'){
+                if($script:replacementConsole){return @()}
+                return @($rows|Where-Object ProcessId -eq ([int]$Matches[1]))
+              }
+              return $rows
+            }
+            $script:signatureValid=$true
+            $script:replacementConsole=$false
+            function Get-AuthenticodeSignature{
+              param($LiteralPath,$ErrorAction)
+              $sigStatus='Valid';if(-not $script:signatureValid){$sigStatus='NotSigned'}
+              return [pscustomobject]@{Status=$sigStatus;SignerCertificate=[pscustomobject]@{Subject='CN=Microsoft Windows, O=Microsoft Corporation'}}
+            }
             function Invoke-CimMethod{param($InputObject,$MethodName,$ErrorAction) return [pscustomobject]@{ReturnValue=0;Sid=$InputObject.Owner}}
             $tree=@(Get-RecoveryTree)
             if($tree.Count -ne 3 -or $tree[2].ProcessId -ne 102){throw 'Exact process fixture failed'}
@@ -217,6 +231,29 @@ jobs:
             $listener.ParentProcessId=100;Refused {Get-RecoveryTree};$listener.ParentProcessId=101
             $listener.CommandLine='"C:\Python314\python.exe" other.py';Refused {Get-RecoveryTree};$listener.CommandLine='"C:\Python314\python.exe" -B app.py'
             $runnerIds=@(102,103);Refused {Get-RecoveryTree};$runnerIds=@(102)
+            # Actual incident topology: two persistent, signed system console
+            # helpers created with the original parents. Never exempt by name alone.
+            $conhostPath=Join-Path $env:SystemRoot 'System32\conhost.exe'
+            $console1=[pscustomobject]@{ProcessId=104;ParentProcessId=100;Name='conhost.exe';SessionId=0;CreationDate=$super.CreationDate.AddMilliseconds(10);ExecutablePath=$conhostPath;Owner=$sid}
+            $console2=[pscustomobject]@{ProcessId=105;ParentProcessId=101;Name='conhost.exe';SessionId=0;CreationDate=$launcher.CreationDate.AddMilliseconds(10);ExecutablePath=$conhostPath;Owner='S-1-5-18'}
+            $rows+=@($console1,$console2)
+            if(@(Get-RecoveryTree).Count -ne 3){throw 'Verified console infrastructure rejected'}
+            if(@(Get-RecoveryTree -AllowAdditionalChildren -CheckConsoleHosts).Count -ne 3){throw 'Console preflight failed'}
+            $console1.ExecutablePath='C:\Untrusted\conhost.exe';Refused {Get-RecoveryTree};Refused {Get-RecoveryTree -AllowAdditionalChildren -CheckConsoleHosts};$console1.ExecutablePath=$conhostPath
+            $script:signatureValid=$false;Refused {Get-RecoveryTree};$script:signatureValid=$true
+            $console1.Owner='S-1-5-19';Refused {Get-RecoveryTree};$console1.Owner=$sid
+            $console1.SessionId=1;Refused {Get-RecoveryTree};$console1.SessionId=0
+            $console1.CreationDate=$super.CreationDate.AddSeconds(15);Refused {Get-RecoveryTree};$console1.CreationDate=$super.CreationDate.AddMilliseconds(10)
+            $console1.ParentProcessId=102;Refused {Get-RecoveryTree};$console1.ParentProcessId=100
+            $script:replacementConsole=$true;Refused {Get-RecoveryTree};$script:replacementConsole=$false
+            $rows+=@([pscustomobject]@{ProcessId=106;ParentProcessId=104;Name='python.exe'})
+            Refused {Get-RecoveryTree}
+            $rows=@($rows|Where-Object ProcessId -ne 106)
+            $rows+=@([pscustomobject]@{ProcessId=106;ParentProcessId=100;Name='conhost.exe';CreationDate=$super.CreationDate.AddMilliseconds(12)})
+            Refused {Get-RecoveryTree}
+            $rows=@($rows|Where-Object ProcessId -ne 106)
+            if(@(Get-RecoveryTree).Count -ne 3){throw 'Verified console hosts not restored'}
+            Write-Host 'RUNNER3396_VERIFIED_CONSOLE_HOST_FIXTURES=PASS'
             $rows+=@([pscustomobject]@{ProcessId=103;ParentProcessId=102})
             Refused {Get-RecoveryTree}
             if(@(Get-RecoveryTree -AllowAdditionalChildren).Count -ne 3){throw 'Post-start owned tree fixture failed'}
@@ -283,7 +320,7 @@ jobs:
           $slots=[ordered]@{}
           foreach($name in @('worker_heavy','smv1_drain','photo_group','transfer','ratio','supabase_read','supabase_write','library_image_upload','library_image_classify')){$slots[$name]=0}
           $script:fixtureMode='busy_then_child_then_idle'
-          $script:reads=0;$script:sleeps=0;$script:posts=0
+          $script:reads=0;$script:sleeps=0;$script:posts=0;$script:opsReads=0
           $script:clock=[pscustomobject]@{Elapsed=[pscustomobject]@{TotalSeconds=0}}
           $script:lease=$true
           $script:foreignLease=$false
@@ -291,7 +328,8 @@ jobs:
             switch ($url){
               'http://127.0.0.1:3361/api/status' {
                 $job=$null
-                if($script:fixtureMode -eq 'ops_busy'){$job='fixture-job'}
+                $script:opsReads++
+                if($script:fixtureMode -eq 'ops_busy' -or ($script:fixtureMode -eq 'ops_busy_then_idle' -and $script:opsReads -le 2)){$job='fixture-job'}
                 if($script:fixtureMode -eq 'bad_ops'){return [pscustomobject]@{ok=$true;hostname='JOE-GAMING'}}
                 return [pscustomobject]@{ok=$true;hostname='JOE-GAMING';activeJobId=$job}
               }
@@ -328,7 +366,7 @@ jobs:
             if($Seconds -ne 3){throw 'Unexpected polling interval'}
             $script:sleeps++
             $script:clock.Elapsed.TotalSeconds+=3
-            if($script:fixtureMode -eq 'timeout'){$script:clock.Elapsed.TotalSeconds=480}
+            if($script:fixtureMode -in @('timeout','ops_busy')){$script:clock.Elapsed.TotalSeconds=480}
           }
           function Assert-Refusal([scriptblock]$call,[string]$expected){
             $actual=''
@@ -337,7 +375,12 @@ jobs:
           }
           Wait-RecoveryDrain $script:clock $stamp
           if($script:reads -ne 3 -or $script:sleeps -ne 2 -or $script:posts -ne 0){throw 'Busy/child/idle sequence failed'}
-          $script:fixtureMode='ops_busy';Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'ops_busy'
+          $script:fixtureMode='ops_busy_then_idle';$script:opsReads=0;$script:reads=0;$script:sleeps=0
+          Wait-RecoveryDrain $script:clock $stamp
+          if($script:opsReads -ne 3 -or $script:reads -ne 1 -or $script:sleeps -ne 2 -or $script:posts -ne 0){throw 'Ops busy-to-idle did not recheck all proof'}
+          $script:fixtureMode='ops_busy';Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'ops_busy_timeout'
+          $script:clock.Elapsed.TotalSeconds=0
+          $script:fixtureMode='ops_busy';Assert-Refusal {Assert-OpsIdle} 'ops_busy'
           $script:fixtureMode='bad_ops';Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'ops_status_unverified'
           $script:fixtureMode='invalid_counter';Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'counter_invalid'
           $script:fixtureMode='tree_changed';Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'process_tree_changed'
