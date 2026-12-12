@@ -31,3 +31,14 @@ test("denied token, supplied body, arbitrary route, stale gate and unsafe card n
  const result=await handle(r,f.env,now);assert.notEqual(result.status,200);assert.equal(f.calls.filter(c=>c.action==="apply_corrective_remix_single").length,0);
  }
 });
+
+test("Cloudflare zero-byte non-null POST stream is not a caller payload",async()=>{
+ const {env,calls}=fixture();
+ const empty=new Request("https://bridge.example/accept",{method:"POST",body:new Uint8Array(0),headers:{Authorization:"Bearer "+token,"Content-Length":"0"}});
+ assert.notEqual(empty.body,null);
+ const r=await handle(empty,env,1000);assert.equal(r.status,200);
+ assert.equal(calls.filter(x=>x.action==="apply_corrective_remix_single").length,1);
+ const other=fixture(),bad=new Request("https://bridge.example/accept",{method:"POST",body:new Uint8Array([1]),headers:{Authorization:"Bearer "+token,"Content-Length":"0"}});
+ assert.equal((await handle(bad,other.env,1000)).status,405);
+ assert.equal(other.calls.length,0);
+});

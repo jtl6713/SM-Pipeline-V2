@@ -59,7 +59,17 @@ export async function handle(request,env,now=Date.now()){
  if(!/^[a-f0-9]{64}$/.test(env.QA_TOKEN||"")||!Number.isFinite(Number(env.QA_EXPIRES))||now>=Number(env.QA_EXPIRES)||!env.QA_ACTOR||
   request.headers.get("Authorization")!=="Bearer "+env.QA_TOKEN)return reply({ok:false,reason:"protected_bridge_denied"},403);
  const u=new URL(request.url);
- if(u.search||u.hash||request.body||!((request.method==="GET"&&u.pathname==="/preflight")||(request.method==="POST"&&u.pathname==="/accept")))return reply({ok:false,reason:"exact_canary_route_required"},405);
+ if(u.search||u.hash||!((request.method==="GET"&&u.pathname==="/preflight")||(request.method==="POST"&&u.pathname==="/accept")))return reply({ok:false,reason:"exact_canary_route_required"},405);
+ // Workers can expose a non-null stream for an HTTP POST with zero bytes.
+ // Reject all supplied payloads, not the existence of an empty stream.
+ const length=request.headers.get("Content-Length");
+ if(length!==null&&length!=="0")return reply({ok:false,reason:"unexpected_canary_payload"},405);
+ if(request.body){
+   const reader=request.body.getReader();let empty=false;
+   try{for(let i=0;i<3;i++){const {done,value}=await reader.read();if(done){empty=true;break;}if(value?.byteLength)break;}
+   }finally{if(!empty)await reader.cancel();reader.releaseLock();}
+   if(!empty)return reply({ok:false,reason:"unexpected_canary_payload"},405);
+ }
  try{
   if(u.pathname==="/preflight"){
    const results=[];

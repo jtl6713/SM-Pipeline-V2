@@ -31,6 +31,7 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       GH_TOKEN: ${{ github.token }}
+      CANARY_WORKER_RELEASE_SHA: 33661a3f69b89bb150377b962dd50853f0179e51
     steps:
       - uses: actions/checkout@v6
         with:
@@ -45,12 +46,13 @@ jobs:
           # Signed baseline intentionally failed technical screen of the
           # original defective bytes. Its sanitized evidence is mandatory.
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/48918297376/artifacts" --jq '.artifacts[]|select(.id==16591522298 and .expired==false)|.name' | grep -Fx studio-corrective-media-evidence
-      - name: Require exact protected Worker deployment status
+      - name: Require exact protected canary Worker release status
         shell: bash
         run: |
           set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/compare/$CANARY_WORKER_RELEASE_SHA...$GITHUB_SHA" --jq '.status' | grep -Ex 'ahead|identical'
           for attempt in $(seq 1 48); do
-            status=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" --jq '[.statuses[]|select(.context=="production/studio-api-worker")][0].state // "pending"')
+            status=$(gh api "repos/$GITHUB_REPOSITORY/commits/$CANARY_WORKER_RELEASE_SHA/status" --jq '[.statuses[]|select(.context=="production/studio-api-worker")][0].state // "pending"')
             echo "corrective_canary_worker_status=$status"
             if [[ "$status" == success ]]; then exit 0; fi
             if [[ "$status" == failure || "$status" == error ]]; then exit 1; fi
