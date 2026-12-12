@@ -549,9 +549,68 @@ function Get-RunnerDeploymentDrainCounts($Snapshot, [bool]$Bootstrap) {
     return $counts
 }
 
+function Clear-OrphanedRunnerMaintenance {
+    param([string]$Root)
+    # The process that held the maintenance token is gone, and the token left
+    # with it. The row would block claims for the rest of its 30-minute lease.
+    $envFile = Join-Path $Root '.env'
+    if (-not (Test-Path -LiteralPath $envFile)) {
+        Write-Host 'runner_orphaned_maintenance_cleared=unconfigured'
+        return
+    }
+    $lines = @(Get-Content -LiteralPath $envFile | Where-Object { $_ -match '^\s*STUDIO_GOVERNOR_DB_PATH\s*=' })
+    if ($lines.Count -ne 1) {
+        Write-Host 'runner_orphaned_maintenance_cleared=unconfigured'
+        return
+    }
+    $db = ([string]($lines[0] -split '=', 2)[1]).Trim().Trim('"').Trim([char]39)
+    if ([string]::IsNullOrWhiteSpace($db) -or -not [IO.Path]::IsPathRooted($db) -or -not (Test-Path -LiteralPath $db)) {
+        Write-Host 'runner_orphaned_maintenance_cleared=0'
+        return
+    }
+    $py = Join-Path $Root '.venv\Scripts\python.exe'
+    if (-not (Test-Path -LiteralPath $py)) {
+        Write-Host 'runner_orphaned_maintenance_cleared=failed'
+        return
+    }
+    $tmp = Join-Path $env:TEMP ('smv2-maint-clear-' + [guid]::NewGuid().ToString('N') + '.py')
+    @'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1], timeout=5)
+try:
+    cur = con.execute("DELETE FROM smv1_maintenance WHERE singleton=1")
+    con.commit()
+    sys.stdout.write(str(int(cur.rowcount)))
+except sqlite3.OperationalError:
+    sys.stdout.write("0")
+finally:
+    con.close()
+'@ | Set-Content -LiteralPath $tmp -Encoding ASCII
+    try {
+        $out = & $py $tmp $db
+        if ($LASTEXITCODE -ne 0) { throw 'clear failed' }
+        $n = 0
+        if ($out) { $n = [int]("$out".Trim()) }
+        Write-Host ("runner_orphaned_maintenance_cleared={0}" -f $n)
+    } catch {
+        Write-Host 'runner_orphaned_maintenance_cleared=failed'
+    } finally {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Enter-Smv1DeploymentMaintenance([string]$Root) {
     $script:RunnerDrainProven = $false
-    if (@(Get-NetTCPConnection -LocalPort 3350 -State Listen -ErrorAction SilentlyContinue).Count -eq 0) { return }
+    $listening = $false
+    try {
+        $listening = @(Get-NetTCPConnection -LocalPort 3350 -State Listen -ErrorAction Stop).Count -gt 0
+    } catch {
+        if ($_.Exception.Message -notmatch 'No matching') { throw }
+    }
+    if (-not $listening) {
+        Clear-OrphanedRunnerMaintenance -Root $Root
+        return
+    }
     $lines=@(Get-Content -LiteralPath (Join-Path $Root '.env') | Where-Object {$_ -match '^\s*PIPELINE_RUNNER_SHARED_SECRET\s*='})
     if ($lines.Count -ne 1) { throw 'runner maintenance authentication unavailable' }
     $secret=([string]($lines[0] -split '=',2)[1]).Trim().Trim('"').Trim([char]39)
@@ -788,7 +847,12 @@ function Stop-LocalService {
     $port = [int]$Config.Port
     Write-Host "Stopping $($Config.DisplayName) on port $port..." -ForegroundColor Yellow
 
-    $listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+    $listeners = @()
+    try {
+        $listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop)
+    } catch {
+        if ($_.Exception.Message -notmatch 'No matching') { throw }
+    }
     if ($Service -eq 'remotion-renderer') {
         if ($RemotionOwnerAssistedStop -and -not $script:RemotionOwnerStopConsumed) {
             Wait-RemotionOwnerAssistedStop -Config $Config
