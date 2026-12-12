@@ -44,6 +44,16 @@ function Assert-ProtectedFolder {
             $rule.IdentityReference.Value -notin @('S-1-5-32-544','S-1-5-18')) { throw 'Runner control directory allows unprivileged writes' }
     }
 }
+function Get-LauncherCanonicalHash([string]$Path) {
+    # Git for Windows may materialize CRLF in the checkout. Normalize only
+    # CRLF to LF, preserving all other bytes (including BOM, spaces and lone CR).
+    $encoding=[Text.Encoding]::GetEncoding(28591)
+    $bytes=[IO.File]::ReadAllBytes($Path)
+    $canonical=$encoding.GetBytes($encoding.GetString($bytes).Replace("`r`n","`n"))
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($canonical)).Replace('-','') }
+    finally { $sha.Dispose() }
+}
 function Assert-Launcher {
     Assert-ProtectedFolder
     $item=Get-Item -LiteralPath $Launcher -ErrorAction Stop
@@ -56,7 +66,7 @@ function Assert-Launcher {
         if ($rule.AccessControlType -eq 'Allow' -and ($rule.FileSystemRights -band $writeMask) -and
             $rule.IdentityReference.Value -notin @('S-1-5-32-544','S-1-5-18')) { throw 'Runner launcher allows unprivileged writes' }
     }
-    if ((Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash) {
+    if ((Get-LauncherCanonicalHash $Launcher) -cne (Get-LauncherCanonicalHash $Source)) {
         throw 'Runner protected launcher differs from reviewed source; owner reinstall required'
     }
 }
@@ -124,6 +134,18 @@ if ($Mode -eq 'SelfTest') {
         $null=New-Item -ItemType Directory -Path $fixtureVenv -Force
         $fixtureBase=Join-Path $fixtureRoot 'base python'
         Set-Content -LiteralPath (Join-Path $fixtureVenv 'pyvenv.cfg') -Value "home = $fixtureBase" -Encoding ASCII
+        $lfPath=Join-Path $fixtureRoot 'launcher-lf.ps1'
+        $crlfPath=Join-Path $fixtureRoot 'launcher-crlf.ps1'
+        $alteredPath=Join-Path $fixtureRoot 'launcher-altered.ps1'
+        [IO.File]::WriteAllBytes($lfPath,[byte[]](65,10,66,10))
+        [IO.File]::WriteAllBytes($crlfPath,[byte[]](65,13,10,66,13,10))
+        [IO.File]::WriteAllBytes($alteredPath,[byte[]](65,13,10,67,13,10))
+        $canonical=Get-LauncherCanonicalHash $lfPath
+        if ($canonical -cne (Get-LauncherCanonicalHash $crlfPath) -or $canonical -ceq (Get-LauncherCanonicalHash $alteredPath)) {
+            throw 'Runner launcher canonical hash fixture failed'
+        }
+        [IO.File]::WriteAllBytes($alteredPath,[byte[]](239,187,191,65,10,66,10))
+        if ($canonical -ceq (Get-LauncherCanonicalHash $alteredPath)) { throw 'Runner launcher BOM fixture failed' }
         $originalHome=$HOME
         $fixtureImages=@(Get-RunnerPythonImages $fixtureRoot)
         if ($fixtureImages.Count -ne 4 -or (Join-Path $fixtureBase 'python.exe') -notin $fixtureImages -or
