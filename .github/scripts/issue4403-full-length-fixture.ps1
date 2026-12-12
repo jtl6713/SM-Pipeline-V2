@@ -1,5 +1,5 @@
 # Full-length production-media replay on isolated scratch only.
-param([Parameter(Mandatory=$true)][ValidateSet('stage','single','dual','triple')][string]$Mode)
+param([Parameter(Mandatory=$true)][ValidateSet('probe','stage','single','dual','triple')][string]$Mode)
 $ErrorActionPreference='Stop'
 $phase='preflight'
 $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -56,6 +56,7 @@ try {
  AssertIdle (GetWork) (GetRender) $false
  $phase='preflight_headroom'
  AssertHeadroom
+ if($Mode -eq 'probe'){$phase='preflight_complete';$success=$true;return}
  $phase='full_length_scratch_identity'
  $scratch=Join-Path $env:TEMP 'issue4403-fixture-8a17d7a70e1f41ea9912a64bc2b06003'
  $root=Join-Path $scratch 'services\remotion-renderer'
@@ -231,6 +232,6 @@ try {
  if($runnerAttempt){try{$g=ChangeGate 'http://127.0.0.1:3350/admin/workload/smv1-maintenance' $rh @{action='end';token=$owner};$runnerRelease=($g.ok -eq $true)}catch{}}
  $released=$false;$h=$null
  try{$h=GetRender;$w=GetWork;$released=($h.ok -eq $true -and $w.ok -eq $true -and !$h.admissionFence.admissionClosed -and !$w.smv1_maintenance_active)}catch{}
- Write-Output ('WINDOWS4403_POSTFLIGHT='+(@{fixture_success=$success;mode=$Mode;renderer_lease_acquired=$rendererLease;runner_lease_acquired=$runnerLease;renderer_release=$renderRelease;runner_release=$runnerRelease;normal_admission=$released;cap=$h.remotionMaxConcurrent;production_writes=0;production_render_submissions=0;production_restarts=0;scratch_retained=([bool]$scratch)}|ConvertTo-Json -Compress))
- if($Mode -eq 'stage'){if(!$success -or !$released){exit 1}}elseif(!$success -or !$released -or !$renderRelease -or !$runnerRelease){exit 1}
+ Write-Output ('WINDOWS4403_POSTFLIGHT='+(@{fixture_success=$success;mode=$Mode;phase=$phase;renderer_lease_acquired=$rendererLease;runner_lease_acquired=$runnerLease;renderer_release=$renderRelease;runner_release=$runnerRelease;normal_admission=$released;cap=$h.remotionMaxConcurrent;production_writes=0;production_render_submissions=0;production_restarts=0;scratch_retained=([bool]$scratch)}|ConvertTo-Json -Compress))
+ if($Mode -in @('probe','stage')){if(!$success -or !$released){exit 1}}elseif(!$success -or !$released -or !$renderRelease -or !$runnerRelease){exit 1}
 }
