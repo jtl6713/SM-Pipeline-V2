@@ -50,7 +50,10 @@ def main():
         return o,m
     def health():
         h=get(LOCAL+"/health")
-        require(h.get("ok") is True and h.get("studio_write_source")=="supabase"
+        require(h.get("ok") is True and h.get("version")=="2026-12-12-empty-port-start-4498"
+                and h.get("studio_concurrent_render_claim_protocol")==1
+                and h.get("studio_concurrent_render_trial") is True
+                and h.get("studio_write_source")=="supabase"
                 and h.get("supabase_pipeline_writes") is True
                 and h.get("recovery_read_only") is False and h.get("workload_governor_enabled") is True
                 and h.get("airtable_activity",{}).get("any_activity") is False,"runner_health")
