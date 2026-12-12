@@ -7,6 +7,8 @@ on:
     paths:
       - '.github/workflows/home-pastdue-arm-clear-wave-975a.yml'
       - 'repair/scripts/home-pastdue-arm-clear-wave-20261212.ps1'
+      - 'repair/scripts/home-pastdue-remain-five-20261212.ps1'
+      - 'repair/scripts/home-pastdue-auto-pulse-20261206.ps1'
 permissions:
   contents: read
 concurrency:
@@ -52,29 +54,34 @@ jobs:
           BASE: ${{ steps.ops.outputs.base }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          run_ps() {
+            local script="$1" marker="$2"
+            python3 - <<PY
           import json, pathlib
-          ps = pathlib.Path('repair/scripts/home-pastdue-arm-clear-wave-20261212.ps1').read_text()
+          ps = pathlib.Path('$script').read_text()
           payload = json.dumps({'command': ps, 'confirm': True})
           assert len(payload) < 28000, len(payload)
           pathlib.Path('/tmp/request.json').write_text(payload)
-          print('payload_bytes', len(payload))
+          print('payload_bytes', len(payload), '$script')
           PY
-          job=''
-          for attempt in $(seq 1 30); do
-            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
-            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
-            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
-            sleep 10
-          done
-          test -n "$job"
-          for attempt in $(seq 1 360); do
-            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
-            state=$(jq -r '.job.status' /tmp/status.json)
-            [[ "$state" == ok || "$state" == failed ]] && break
-            sleep 5
-          done
-          jq -r '.job.log // ""' /tmp/status.json | tail -n 160 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
-          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^HOME_PD_ARM_CLEAR=' | tail -1 | sed 's/^HOME_PD_ARM_CLEAR=//' || true)
-          echo "$line" | jq '{ok,results:[.results[]? | {n,stage,status,reason,skip,err,action,before,after}]}' || echo "$line"
-          [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
+            job=''
+            for attempt in $(seq 1 30); do
+              code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+              if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+              [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+              sleep 10
+            done
+            test -n "$job"
+            for attempt in $(seq 1 360); do
+              curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+              state=$(jq -r '.job.status' /tmp/status.json)
+              [[ "$state" == ok || "$state" == failed ]] && break
+              sleep 5
+            done
+            jq -r '.job.log // ""' /tmp/status.json | tail -n 120 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+            line=$(jq -r '.job.log // ""' /tmp/status.json | grep "^${marker}=" | tail -1 | sed "s/^${marker}=//" || true)
+            echo "$line" | jq '{ok,results:[.results[]? | {n,stage,status,reason,skip,err,action,before,after}]}' || echo "$line"
+            [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
+          }
+          run_ps repair/scripts/home-pastdue-arm-clear-wave-20261212.ps1 HOME_PD_ARM_CLEAR
+          run_ps repair/scripts/home-pastdue-remain-five-20261212.ps1 HOME_PD_REMAIN5
