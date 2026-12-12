@@ -8,33 +8,35 @@ import re
 import subprocess
 import tempfile
 import time
-from urllib.error import HTTPError
-from urllib.request import Request, build_opener, HTTPRedirectHandler
 import zlib
 
 BASE="https://ops.chicagoshining.com"
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-OPENER=build_opener(NoRedirect())
 
 def need(ok, reason):
     if not ok:
         raise ValueError(reason)
 
 def api(path,token,payload=None):
-    req=Request(BASE+path,headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},
-                data=json.dumps(payload).encode() if payload is not None else None,
-                method="POST" if payload is not None else "GET")
-    try:
-        with OPENER.open(req,timeout=25) as response:
-            data=response.read(512*1024+1)
-            need(len(data)<=512*1024,"ops_response_budget")
-            return response.status,json.loads(data)
-    except HTTPError as e:
-        return e.code,{}
+    # Use the same curl transport as the successfully exercised protected
+    # observation workflow. Never log authorization or response bodies.
+    need(re.fullmatch(r"/api/(?:catalog|shell|jobs/[a-f0-9-]{36})",path) is not None,"ops_path_invalid")
+    need(isinstance(token,str) and token and "\r" not in token and "\n" not in token,"ops_token_invalid")
+    with tempfile.TemporaryDirectory(prefix="qa4384-http-") as folder:
+        out=Path(folder)/"response.json"
+        args=["curl","-sS","--max-time","25","--max-filesize","524288",
+              "-o",str(out),"-w","%{http_code}","-H","Authorization: Bearer "+token]
+        data=None
+        if payload is not None:
+            args+=["-X","POST","-H","Content-Type: application/json","--data-binary","@-"]
+            data=json.dumps(payload).encode()
+        p=subprocess.run(args+[BASE+path],input=data,capture_output=True,timeout=30,check=False)
+        need(p.returncode==0 and re.fullmatch(rb"\d{3}",p.stdout) is not None,"ops_transport_failed")
+        status=int(p.stdout)
+        if status not in (200,202):
+            return status,{}
+        need(out.is_file() and out.stat().st_size<=524288,"ops_response_budget")
+        return status,json.loads(out.read_bytes())
+
 
 def openssl(args, data=None):
     p=subprocess.run(["openssl",*args],input=data,capture_output=True,timeout=30,check=False)
@@ -50,6 +52,7 @@ def collect(source):
         candidate=os.environ.get(name)
         if candidate:
             status,obj=api("/api/catalog",candidate)
+            print("QA4384_CATALOG_HTTP="+str(status),flush=True)
             if status==200 and obj.get("ok") is True:
                 token=candidate;break
     need(token,"protected_ops_unavailable")
