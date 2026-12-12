@@ -2312,3 +2312,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-12 CT — Worker 0.10.1240-short-music-continues: a soundtrack shorter than the video no longer blocks render or publish. The output continues without background music. A missing catalog track still stops. Does not Approve or publish.
 
 2026-12-12 UTC — In Production blank/Waiting package auto-requeue + Supabase Submitted stamp fanout scan + R4 #4403 claim eligibility. Worker 0.10.1241-inprod-blank-render-requeue-975a.
+
+2026-12-12 CT — Worker 0.10.1242-no-stored-video-quote: Script a Short no longer shows a stored credit number as the price of a clip. ElevenLabs does not return a cost before the paid video create. Confirmation names the exact clip and says the credit cost is unknown until ElevenLabs charges. Does not Approve or publish.

@@ -31,30 +31,27 @@ repository. The existing `ELEVENLABS_API_KEY` remains narration-only. `ELEVENLAB
 | --- | --- |
 | `STUDIO_ELEVENLABS_VIDEO_ENABLED` | Exactly `true` to enable paid requests |
 | `ELEVENLABS_VIDEO_API_KEY` | Dedicated managed video-only key, not the existing narration key; must be installed separately |
-| `STUDIO_ELEVENLABS_VIDEO_PRICE_REVIEWED_AT` | Actual reviewed pricing date YYYY-MM-DD; fails closed after 30 days |
-| `STUDIO_ELEVENLABS_VIDEO_CREDITS_4S_720P_9X16` | Positively verified, integer estimated credits for 4-second Veo 3.1 Fast **video without audio** at 9:16 |
-| `STUDIO_ELEVENLABS_VIDEO_CREDITS_6S_720P_9X16` | Ditto for 6 seconds |
-| `STUDIO_ELEVENLABS_VIDEO_CREDITS_8S_720P_9X16` | Ditto for 8 seconds |
-| `STUDIO_ELEVENLABS_VIDEO_CREDITS_{4,6,8}S_720P_16X9` | Independently reviewed estimates for each 16:9 duration. No ratio inherits another ratio price |
+| `STUDIO_ELEVENLABS_VIDEO_PRICE_REVIEWED_AT` | Unused by generation. The video API does not return a credit cost before the paid create |
+| `STUDIO_ELEVENLABS_VIDEO_CREDITS_*` | Unused by generation. Do not show these stored integers as the price of the clip being sent |
 | `STUDIO_ELEVENLABS_VIDEO_RIGHTS_VERIFIED` | Exactly `true` only after checking applicable provider/license restrictions for commercial posting |
 | `STUDIO_ELEVENLABS_VIDEO_WATERMARK_VERIFIED` | Exactly `true` only after proving the existing Runner reliably applies the required brand watermark to AI-generated video for profiles requiring it |
 | `STUDIO_MEDIA` | Existing private R2 bucket |
 | `PIPELINE_RUNNER_URL`, `PIPELINE_RUNNER_SHARED_SECRET` | Existing authenticated Google Drive transfer |
 
-**Do not infer these costs from this document.** ElevenLabs pricing depends on
-model and selected settings. Prices in UI are **estimates**, not maximum
-billing caps; verify model access and cost for the requested ratios and durations
-in ElevenLabs before configuring them. Do not enable video if budgets cannot be
-bounded by the account/organization.
+ElevenLabs does not provide a credit quote for `POST /v1/flows/video`. That call
+starts the charge and returns only a generation id. Studio confirms the exact
+model, duration, resolution, sound, and references, then says the credit cost
+is unknown until ElevenLabs bills the account. Do not display a stored credit
+integer as if it were that quote.
 
 ## Provider lifecycle and safe recovery
 
 1. The scene must have a valid saved Idea/profile and **no** approved or
-   pending image. The user selects format/duration and submits a quote
-   request, which makes **no paid provider call**.
-2. Server validates prompt, model-specific settings, trusted reference Media Assets, access and exact price configuration.
-   SHA-256 quote ID binds exact request and cost.
-3. Before a quote is shown, the Worker also requires commercial-rights confirmation, configured Drive runner and Media Assets table, and required brand-watermark verification. Browser displays estimated credits; only an affirmative human
+   pending image. The user selects format and duration. The preflight makes
+   **no paid provider call**.
+2. Server validates prompt, model-specific settings, trusted reference Media Assets, and access.
+   A SHA-256 id binds that exact request. It does not bind a credit amount.
+3. Before confirmation, the Worker also requires commercial-rights confirmation, configured Drive runner and Media Assets table, and required brand-watermark verification. The dialog names the clip and states that ElevenLabs does not return a credit cost first. Only an affirmative human
    confirmation POST with `approve_paid_generation: true` may proceed.
 4. Before a paid provider POST, a conditional R2 write reserves the exact
    `idea / scene` generation intent. If the POST response is lost or
@@ -155,14 +152,9 @@ New flags (ALL default false):
 - STUDIO_ELEVENLABS_VIDEO_LICENSED_REFERENCES_VERIFIED: separately checked
   generative-AI usage rights for Licensed/Cleared sources.
 
-For new model/audio/reference combinations, set
-STUDIO_ELEVENLABS_VIDEO_CREDIT_ESTIMATES_JSON to a JSON object whose keys are
-exact storyVideoPriceKey signatures and whose values are positively verified
-integer ElevenLabs credit estimates. Example signature:
-veo-3.1-generate-001|8|1080p|9:16|silent|no-start|no-end|0images|0videos|0audios
-
-The prior per-duration env price keys still apply ONLY to unchanged silent,
-no-reference, 720p Veo Fast text-to-video. Missing exact prices block billing.
+Do not block generation on `STUDIO_ELEVENLABS_VIDEO_CREDIT_ESTIMATES_JSON` or a
+30-day price-review date. Those values are not the cost of the request about
+to be sent. Missing a stored integer must not stop the clip.
 
 ElevenLabs native Brand Kit controls and Creatify Aurora lip-sync are separate
 flows and are NOT part of this API pilot. The existing Studio watermark remains
