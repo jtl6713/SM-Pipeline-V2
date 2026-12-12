@@ -1,0 +1,31 @@
+name: Live render admission gate observation
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue4273-live-admission-observation.yml']
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Read exact public health gates without secrets or mutations
+        run: |
+          node --input-type=module <<'JS'
+          import { concurrentRunnerReady, concurrentRendererSlots } from './apps/studio-api/render-refill.mjs';
+          const expected={ok:true,studio_concurrent_render_trial:true,studio_concurrent_render_claim_protocol:1,studio_write_source:'supabase',studio_phase6_write_source:'supabase',studio_runner_output_read_source:'supabase',studio_runner_content_read_source:'supabase',supabase_pipeline_writes:true,workload_governor_enabled:true,recovery_read_only:false,recovery_producer_only_enabled:false};
+          async function read(host) {
+            try {
+              const r=await fetch('https://'+host+'.chicagoshining.com/health',{redirect:'error',signal:AbortSignal.timeout(12000),headers:{Accept:'application/json','Cache-Control':'no-cache'}});
+              console.log(host+'_http='+r.status);
+              if(r.ok)return await r.json();
+            } catch { console.log(host+'_health_unavailable=true'); }
+            return null;
+          }
+          const [runner,renderer]=await Promise.all([read('pipeline'),read('render')]);
+          console.log(JSON.stringify({runner_ready:concurrentRunnerReady(runner),runner_gate_mismatches:Object.keys(expected).filter(k=>runner?.[k]!==expected[k]),renderer_available:concurrentRendererSlots(renderer),renderer_ok:renderer?.ok===true,admission_open:renderer?.admissionFence?.admissionClosed===false,configured:renderer?.remotionExecutionCapacity?.configured??null,reserved:renderer?.remotionExecutionCapacity?.reserved??null,available:renderer?.remotionExecutionCapacity?.available??null,active:renderer?.remotionActiveRenders??null}));
+          JS
