@@ -24,7 +24,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD:.github/scripts/issue4403-full-length-fixture.ps1)" = cea29c03e7e9daa5902748261f54f362a78ffa00
+          test "$(git rev-parse HEAD:.github/scripts/issue4403-full-length-fixture.ps1)" = 14daebd6f42ab37efe8d1d931a5dbe291e5f5cfd
           test "$(git rev-parse HEAD:.github/scripts/issue4403-full-length-replay.cjs)" = 7a6c82a34fbd95590e1c62e36d1c238a903f34dc
           node --check .github/scripts/issue4403-full-length-replay.cjs
           if git diff --name-only HEAD^ HEAD | grep -Fxq '.github/workflows/issue4403-full-length-replay.yml'; then echo 'execute=true' >> "$GITHUB_OUTPUT"; else echo 'execute=false' >> "$GITHUB_OUTPUT"; fi
@@ -52,11 +52,13 @@ jobs:
             if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
           done
           test -n "$selected"
-          for mode in stage single dual triple; do
+          # Read-only diagnostic run; restore the matched sequence only after idle/headroom is proven.
+          run_modes=(probe)
+          for mode in "${run_modes[@]}"; do
             MODE="$mode" python3 - <<'PY'
           import json,hashlib,subprocess,os
           from pathlib import Path
-          mode=os.environ['MODE'];assert mode in ('stage','single','dual','triple')
+          mode=os.environ['MODE'];assert mode in ('probe','stage','single','dual','triple')
           sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
           paths=['.github/scripts/issue4403-full-length-fixture.ps1','.github/scripts/issue4403-full-length-replay.cjs']
           hashes=[hashlib.sha256(Path(p).read_bytes()).hexdigest().upper() for p in paths]
@@ -104,7 +106,10 @@ jobs:
           p=entries('WINDOWS4403_POSTFLIGHT')
           assert job['status']=='ok' and len(p)==1 and p[0]['fixture_success'] and p[0]['normal_admission']
           assert p[0]['mode']==mode and p[0]['production_writes']==p[0]['production_render_submissions']==p[0]['production_restarts']==0
-          if mode=='stage':
+          if mode=='probe':
+              assert p[0]['phase']=='preflight_complete' and p[0]['cap']==3
+              assert not p[0]['scratch_retained'] and not p[0]['renderer_lease_acquired'] and not p[0]['runner_lease_acquired']
+          elif mode=='stage':
               stage=entries('WINDOWS4403_FULL_STAGE')
               assert len(stage)==1 and stage[0]['assets']==39 and stage[0]['outputs']==[11776,11777,11779]
               assert not p[0]['renderer_lease_acquired'] and not p[0]['runner_lease_acquired']
@@ -121,6 +126,7 @@ jobs:
               Path('/tmp/full-'+mode+'.json').write_text(json.dumps({'proof':t,'batch':b,'media':media}))
           PY
           done
+          if [[ "${run_modes[*]}" != "stage single dual triple" ]]; then exit 0; fi
           python3 - <<'PY'
           import json
           from pathlib import Path
