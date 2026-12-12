@@ -1,4 +1,4 @@
-import {correctiveRemixOptions,prepareCorrectiveRemix,acceptCorrectiveRemix,CORRECTIVE_REMIX_RELEASE_ENABLED} from "./factory-corrective-remix-2593.mjs";
+import {correctiveRemixOptions,prepareCorrectiveRemix,acceptCorrectiveRemix,correctiveRemixReleaseEnabled} from "./factory-corrective-remix-2593.mjs";
 import {loadScopedMixOutput,scopedMixInput,acceptScopedMix,scopedMixReceipt,reconcileScopedMixes,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
 import {phase6AudioMixFieldsFromPayload as scopedAudioFields,mapPhase6CreativeOutput as scopedMapOutput} from "./worker-functions-03.mjs";
 import {resolveWorkingContentProfile as scopedAuthorizeProfile} from "./worker-functions-01.mjs";
@@ -4783,7 +4783,7 @@ export default {
               // Preview only; never return private source URLs or a reusable write payload.
               return respond(request,env,{ok:true,revision_id:plan.revision_id,output_record_id:id,expected_job_id:plan.expected_job_id,
                 required_audio:plan.required_audio,source_corrections:plan.evidence.sources.map(s=>s.clip_id),
-                fresh_human_review_required:true,publication_authorized:false,release_enabled:CORRECTIVE_REMIX_RELEASE_ENABLED});
+                fresh_human_review_required:true,publication_authorized:false,release_enabled:correctiveRemixReleaseEnabled(row)});
             }
             const result=await acceptCorrectiveRemix(env,{row,plan});
             return respond(request,env,{ok:true,...result,message:"Corrective revision accepted; only this output will render, and publication remains held."});

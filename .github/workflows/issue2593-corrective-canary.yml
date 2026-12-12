@@ -1,0 +1,78 @@
+name: Issue 2593 exact held Instagram corrective canary
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue2593-corrective-canary.yml','.github/scripts/issue2593-corrective-canary-*','.github/scripts/issue2593-protected-canary.sh','apps/studio-api/factory-corrective-remix-2593*']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue2593-corrective-canary.yml','.github/scripts/issue2593-corrective-canary-*','.github/scripts/issue2593-protected-canary.sh']
+permissions:
+  contents: read
+  statuses: read
+  actions: read
+concurrency:
+  group: issue2593-exact-corrective-canary
+  cancel-in-progress: false
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: node --test .github/scripts/issue2593-corrective-canary-bridge.test.mjs apps/studio-api/factory-corrective-remix-2593.test.mjs
+      - run: bash -n .github/scripts/issue2593-protected-canary.sh
+  live:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify required independent Factory, signed baseline and Runner evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          for run in 48923182581 48914303737; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.conclusion' | grep -Fx success
+          done
+          # Signed baseline intentionally failed technical screen of the
+          # original defective bytes. Its sanitized evidence is mandatory.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48918297376/artifacts" --jq '.artifacts[]|select(.id==16591522298 and .expired==false)|.name' | grep -Fx studio-corrective-media-evidence
+      - name: Require exact protected Worker deployment status
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 48); do
+            status=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" --jq '[.statuses[]|select(.context=="production/studio-api-worker")][0].state // "pending"')
+            echo "corrective_canary_worker_status=$status"
+            if [[ "$status" == success ]]; then exit 0; fi
+            if [[ "$status" == failure || "$status" == error ]]; then exit 1; fi
+            sleep 15
+          done
+          exit 1
+      - name: Accept only exact held Instagram output via protected API
+        run: bash .github/scripts/issue2593-protected-canary.sh
+      - name: Ensure expiring bridge deleted
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          bridge="chicago-correction-2593-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          root="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          code=$(curl -sS --max-time 25 -o /tmp/2593-canary-cleanup.json -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -X DELETE "$root/workers/scripts/$bridge" || true)
+          if [[ "$code" != 404 ]]; then test "$code" = 200; jq -e '.success==true' /tmp/2593-canary-cleanup.json >/dev/null; fi
+      - name: Preserve redacted plan and durable receipt evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue2593-corrective-canary
+          path: evidence-2593-canary/*.json
+          if-no-files-found: warn
+          retention-days: 7
