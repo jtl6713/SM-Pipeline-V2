@@ -222,3 +222,5 @@ Deploy 2026-11-15 runner 2026-11-15-zcloseout-slides-patch: Carousel Slides PATC
 2026-12-12: Redeploy pipeline-runner after 502193d. The GitHub gate required HTTP 200 before Windows ran, and the public health was 502, so the start never happened. A 502 or no response may continue into the Windows start. A live response still has to prove Supabase authority and an idle Airtable archive. Do not stop any other process.
 
 2026-12-12: #3396 retry protected Runner cutover after approved launcher checkout CRLF-only comparison fix. Preserve exact content, task identity, authenticated drain and rollback; no concurrent start or reboot.
+
+2026-12-12: Recover a paid Story narration when the ElevenLabs history item, request, text, voice, and model match but the history MP3 container is not byte-identical to the original TTS response. Still refuse a non-MPEG body, a changed identity, and any new synthesis. No approval or publish.

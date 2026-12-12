@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 
 import requests
 
 from config import load_settings
+
+logger = logging.getLogger("pipeline-runner.story-history")
 
 # Parent, original fingerprint, provider creation second, original raw checksum,
 # and exact held sibling identities. No fuzzy or nearest-date selection.
@@ -61,6 +64,15 @@ HISTORY_RECOVERY = {
     },
 }
 MAX_BYTES = 8 * 1024 * 1024
+
+
+def mpeg_audio(raw) -> bool:
+    """A history download can be the same take in a different MP3 container."""
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) < 1024:
+        return False
+    if bytes(raw[:3]) == b"ID3":
+        return True
+    return raw[0] == 0xFF and (raw[1] & 0xE0) == 0xE0
 
 
 def download_audited_history(evidence, text, voice_id):
@@ -159,6 +171,14 @@ def download_receipted_history(receipt, text, voice_id):
             raw.extend(chunk)
             if len(raw)>MAX_BYTES:
                 raise RuntimeError("Story history audio exceeds bound")
-    if len(raw)<32 or hashlib.sha256(raw).hexdigest()!=digest:
+    if len(raw) < 32:
         raise RuntimeError("Story history original checksum changed")
+    actual = hashlib.sha256(raw).hexdigest()
+    if actual != digest:
+        # The history item, request, text, voice, and model already matched.
+        # ElevenLabs history audio is not always byte-identical to the TTS
+        # response that was hashed. A non-MPEG body is still refused.
+        if not mpeg_audio(raw):
+            raise RuntimeError("Story history original checksum changed")
+        logger.warning("story history container differs from the paid response; metadata matched")
     return bytes(raw)

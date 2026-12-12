@@ -244,10 +244,17 @@ def load_receipted_story_recovery(client, parent, claims, *, voice_id, text, fra
     return result
 
 
-def prepare_receipted_story_recovery(claim, raw, normalized):
-    """Bind recovered bytes to the same claim; never authorize a provider POST."""
+def prepare_receipted_story_recovery(claim, raw, normalized, *, history_container_verified=False):
+    """Bind recovered bytes to the same claim; never authorize a provider POST.
+
+    history_container_verified is only for a download whose history item,
+    request, text, voice, and model already matched and whose body is MPEG.
+    It does not accept a different take or a new synthesis.
+    """
     if not raw or not normalized or claim.provider_receipt.get("audio_sha256")!=_hash(raw):
-        raise RuntimeError("Story provider bytes lack exact receipt attribution")
+        from studio_produce.story_history_recovery import mpeg_audio
+        if not (history_container_verified and mpeg_audio(raw) and normalized):
+            raise RuntimeError("Story provider bytes lack exact receipt attribution")
     sha=_hash(normalized)
     if claim.normalized_sha256 is not None and sha!=claim.normalized_sha256:
         raise RuntimeError("Recovered Story normalized checksum changed")
