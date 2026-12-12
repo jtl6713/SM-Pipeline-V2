@@ -7,6 +7,13 @@ const JOB=/^job-[0-9]{14}-[a-f0-9]{8}(?:-[a-f0-9]{32})?$/;
 const SHA=/^[a-f0-9]{64}$/;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const BASELINES=Object.freeze({recXlCf1u9NOY5TRK:"job-20261122034621-5ec6d85a",rec41qXdPgUTOF3p9:"job-20261122042645-03be763f",rec85K1JEs728lA8s:"job-20261122042808-14781746"});
+// Independently decoded original bytes, protected run 48914495636.
+// These are historical baseline proofs only, never corrective render receipts.
+const BASELINE_PROOF=Object.freeze({
+ recXlCf1u9NOY5TRK:{size_bytes:11081477,sha256:"9cca467903c02d4f7fd36496b0d4129c9ff2aab51c5fd12f522002558d4269b2"},
+ rec41qXdPgUTOF3p9:{size_bytes:9625979,sha256:"9a5b71dbe7b900d3f854fbc93e7b5fe6dd605d0760ca2129cca3d02a0e72b860"},
+ rec85K1JEs728lA8s:{size_bytes:9625979,sha256:"9a5b71dbe7b900d3f854fbc93e7b5fe6dd605d0760ca2129cca3d02a0e72b860"},
+});
 const MAX=32*1024*1024;
 const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
 const one=(rows)=>{if(!Array.isArray(rows)||rows.length!==1)fail(409,"Exact corrective media authority unavailable");return rows[0];};
@@ -49,6 +56,8 @@ export async function correctiveMediaIdentity(env,id,read=supabaseRest){
      fail(409,"Corrective renderer, artifact or R2 identity unverified");
  }else if(BASELINES[id]!==job){
    fail(403,"Only exact historical incident or active corrective revisions may be inspected");
+ }else{
+   proof=BASELINE_PROOF[id];
  }
  const identity={schema:"studio.corrective-media-identity.1",output_record_id:id,output_number:row.output_number,
    revision_id:revision?.revision_id||null,job_id:job,drive_file_id:drive,preview_key:key,
@@ -58,7 +67,30 @@ export async function correctiveMediaIdentity(env,id,read=supabaseRest){
    publishing_authorized:false};
  return {row,revision,identity};
 }
-export async function serveCorrectiveAgentMedia({request,url,env,authorization,respond,read=supabaseRest,readBytes=readQualityFactoryPreview}){
+// Historical files may have been removed from the private R2 binding even
+// though their exact canonical CDN/Drive preview remains available. Accept
+// only independently pinned original bytes, never arbitrary URLs or redirects
+// to user-supplied media. Current corrective revisions must still use R2.
+export async function verifyHistoricalPreviewResponse(response,proof){
+ if(!response||response.status!==200||!response.body||!/^video\/mp4(?:;|$)/i.test(response.headers.get("Content-Type")||"")){
+   await response?.body?.cancel();return null;
+ }
+ const length=response.headers.get("Content-Length");
+ if(length!==null&&length!==String(proof.size_bytes)){await response.body.cancel();fail(409,"Exact historical preview size conflict");}
+ const reader=response.body.getReader(),bytes=new Uint8Array(proof.size_bytes);
+ let offset=0;
+ try{
+   while(true){
+     const {done,value}=await reader.read();if(done)break;
+     if(offset+value.byteLength>bytes.length){await reader.cancel();fail(409,"Exact historical preview size conflict");}
+     bytes.set(value,offset);offset+=value.byteLength;
+   }
+ }finally{reader.releaseLock();}
+ if(offset!==bytes.length)fail(409,"Exact historical preview size conflict");
+ if(await digest(bytes)!==proof.sha256)fail(409,"Exact historical preview digest conflict");
+ return bytes.buffer;
+}
+export async function serveCorrectiveAgentMedia({request,url,env,authorization,respond,read=supabaseRest,readBytes=readQualityFactoryPreview,fetchHistorical=(...args)=>fetch(...args),fetchHistoricalDrive}){
  if(authorization?.qaAgent!==true||authorization?.user?.record_id!=="service:studio-quality-agent")fail(403,"Signed Quality Agent required");
  if(url.search||url.hash)fail(400,"Exact QA route required");
  const [_,id,kind]=/^corrective-media\/(rec[A-Za-z0-9]{14})\/(identity|preview|observation|creative-observation)$/.exec(url.pathname.slice("/api/internal/qa-agent/".length))||[];
@@ -66,9 +98,29 @@ export async function serveCorrectiveAgentMedia({request,url,env,authorization,r
  const before=await correctiveMediaIdentity(env,id,read);
  if(kind==="identity")return respond(request,env,{ok:true,identity:before.identity});
  const {identity}=before;
- const size=identity.size_bytes??(await env.STUDIO_MEDIA?.head(identity.preview_key))?.size;
+ if(identity.baseline&&kind!=="preview")fail(409,"Historical baseline cannot create a corrective observation");
+ const size=identity.size_bytes;
  if(!Number.isSafeInteger(size)||size<=1000||size>MAX)fail(409,"Exact preview size unverified");
- const bytes=await readBytes(env.STUDIO_MEDIA,identity.preview_key,size);
+ let bytes;
+ if(identity.baseline){
+   const head=await env.STUDIO_MEDIA?.head(identity.preview_key);
+   if(head){
+     if(head.size!==size)fail(409,"Exact historical preview size conflict");
+     bytes=await readBytes(env.STUDIO_MEDIA,identity.preview_key,size);
+   }else{
+     let response=null;
+     try{response=await fetchHistorical("https://media.chicagoshining.com/"+identity.preview_key,{method:"GET",redirect:"manual",headers:{Accept:"video/mp4"},signal:AbortSignal.timeout(45000)});}catch{}
+     bytes=await verifyHistoricalPreviewResponse(response,identity);
+     if(!bytes&&fetchHistoricalDrive){
+       // The signed route supplies only this row's independently verified
+       // Drive identity. The existing server-side Drive reader owns credentials.
+       try{response=await fetchHistoricalDrive(identity.drive_file_id,before.row.final_file_url,new Request(request.url,{method:"GET"}),env);}catch{response=null;}
+       bytes=await verifyHistoricalPreviewResponse(response,identity);
+     }
+   }
+ }else{
+   bytes=await readBytes(env.STUDIO_MEDIA,identity.preview_key,size);
+ }
  if(!(bytes instanceof ArrayBuffer)||bytes.byteLength!==size)fail(409,"Exact preview bytes unavailable");
  const hash=await digest(bytes);
  if(identity.sha256&&identity.sha256!==hash)fail(409,"Preview hash does not match render receipt");

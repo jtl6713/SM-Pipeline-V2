@@ -1068,7 +1068,7 @@ export default {
     try {
       const url = new URL(request.url);
       if (url.pathname.startsWith("/api/internal/qa-agent/"))
-        return await handleQaAgentRoute({request,url,env,respond});
+        return await handleQaAgentRoute({request,url,env,respond,fetchHistoricalDrive:fetchGoogleDriveVideo});
 
       if (request.method === "OPTIONS") {
         return corsPreflight(request, env);
