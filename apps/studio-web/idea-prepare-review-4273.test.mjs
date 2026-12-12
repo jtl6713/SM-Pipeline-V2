@@ -52,3 +52,24 @@ test("Prepare feedback is local to the control and defaults do not overwrite sav
  assert.match(app,/!idea\.content_type && idea\.prepare_default_content_type/);
  assert.match(app,/!idea\.platforms\?\.length && Array\.isArray\(idea\.prepare_default_platforms\)/);
 });
+
+
+test("automatic Manage defaults are visible, saved choices win and manual/queued ideas do not invent settings",()=>{
+ const {ctx}=fixture();
+ const blank={...idea,production_mode:"automatic",production_source:"idea",content_type:"",platforms:[],prepare_default_content_type:"Feed Post",prepare_default_platforms:["Instagram","Facebook"]};
+ const route=ctx.ideaManageRouteDefaults(blank);
+ assert.equal(route.content_type,"Feed Post");assert.equal(route.platforms.join(","),"Instagram,Facebook");
+ assert.equal(ctx.ideaManageRouteDefaults({...blank,content_type:"Vertical Short Video",platforms:["YouTube"]}).platforms.join(","),"YouTube");
+ for(const patch of [{production_mode:"manual"},{is_on_hold:true},{production_request_id:"recOther"},{selected_vo_pending:{status:"queued"}},{production_source:"script_a_short"}]) assert.equal(ctx.ideaManageRouteDefaults({...blank,...patch}).content_type,"");
+ assert.match(app,/const recommendedRoute = ideaManageRouteDefaults\(idea\);/);
+});
+test("progress distinguishes confirmed Factory completion from queued or rendering work",()=>{
+ const {ctx}=fixture();
+ const waiting={...idea,selected_vo_pending:{status:"queued"}};
+ assert.match(ctx.ideaAutomaticProgressText(waiting),/Waiting for production admission/);
+ assert.match(ctx.ideaAutomaticProgressText({...idea,automatic_progress:{status:"awaiting_review",stage:"production_render_qa"}}),/Rendering and quality review/);
+ assert.match(ctx.ideaAutomaticProgressText({...idea,automatic_progress:{status:"completed",stage:"awaiting_final_approval",output_count:4}}),/Approval Factory.*4 outputs/);
+ assert.doesNotMatch(ctx.ideaAutomaticProgressText({...idea,automatic_progress:{status:"completed",stage:"promoted_elsewhere"}}),/Ready for your approval/);
+ assert.match(app,/refreshManagedAutomaticProgress\(profile\)/);
+ assert.match(app,/unknown && !count \? \(count\+clips\+other\+unknown\)\+" assigned assets"/);
+});

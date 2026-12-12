@@ -11,7 +11,8 @@ const css = readFileSync(new URL("./assets/story-first-workspace.css", import.me
 test("Script a Short retains image and uploaded-media choices while adding opt-in AI video", () => {
   assert.match(ui, /Generate this AI image/);
   assert.match(ui, /Generate AI Image or Video/);
-  assert.match(ui, /Review Video Cost & Generate/);
+  assert.match(ui, /Generate video/);
+  assert.doesNotMatch(ui, /Review Video Cost & Generate/);
   assert.match(ui, /\[4,6,8\]/);
   assert.match(ui, /Array\.from\(\{length:27\}/);
   assert.match(ui, /bytedance-seedance-v2\.5/);
@@ -28,10 +29,11 @@ test("Script a Short retains image and uploaded-media choices while adding opt-i
   assert.match(ui, /I.ll Supply the Media/);
 });
 
-test("paid video requires a reviewed quote and direct human authorization", () => {
+test("paid video requires an exact-clip confirmation and direct human authorization", () => {
   assert.match(ui, /sceneUrl\(index, "video\/quote"\)/);
-  assert.match(ui, /estimated_credits/);
-  assert.match(ui, /Estimated cost:/);
+  assert.match(ui, /ElevenLabs does not return a credit cost/);
+  assert.doesNotMatch(ui, /estimated_credits/);
+  assert.doesNotMatch(ui, /Estimated cost:/);
   assert.match(ui, /Generate this video/);
   assert.match(ui, /Don't generate/);
   assert.match(ui, /story-first-video-cost-overlay/);

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  STORY_VIDEO_MODEL, STORY_VIDEO_MODELS, availableStoryVideoModels, buildStoryVideoProviderSettings, storyVideoPriceKey, normalizeStoryVideoSettings, videoPriceConfig, storyVideoQuote,
+  STORY_VIDEO_MODEL, STORY_VIDEO_MODELS, availableStoryVideoModels, buildStoryVideoProviderSettings, storyVideoPriceKey, normalizeStoryVideoSettings, storyVideoReady, videoPriceConfig, storyVideoQuote,
   requireStoryVideoPaidApproval, submitStoryVideo, readStoryVideo,
   isSafeStoryVideoDownloadUrl, downloadStoryVideo, storyVideoJobKey,
 } from "./story-first-ai-video.mjs";
@@ -64,12 +64,20 @@ test("pricing must be enabled, fresh and configured; no fabricated zero-credit q
   assert.equal(videoPriceConfig(env,8,Date.parse("2026-12-10T00:00:00Z")).enabled,false);
 });
 
-test("quote binds exact prompt and cost, and requires explicit paid approval", async () => {
+test("a stale stored price does not block or invent a credit number", async () => {
+  const stale = await storyVideoQuote(env, input);
+  assert.equal(stale.enabled, true);
+  assert.equal(stale.estimated_credits, null);
+  assert.equal(storyVideoReady(env, normalizeStoryVideoSettings(input)).enabled, true);
+  assert.match(stale.note, /does not return a credit cost/);
+});
+
+test("quote binds the exact request and requires explicit paid approval", async () => {
   const now=Date.parse("2026-11-09T00:00:00Z");
   const quote=await storyVideoQuote(env,input,now);
-  assert.equal(quote.estimated_credits,200);
+  assert.equal(quote.estimated_credits, null);
   const landscape = await storyVideoQuote(env,{...input,aspect_ratio:"16:9"},now);
-  assert.equal(landscape.estimated_credits,225);
+  assert.equal(landscape.estimated_credits, null);
   assert.notEqual(quote.quote_id, landscape.quote_id);
   const sceneOne=await storyVideoQuote(env,{...input,idea_id:"recIdeaA",scene_number:1,content_profile_id:"recChicago"},now);
   const sceneTwo=await storyVideoQuote(env,{...input,idea_id:"recIdeaA",scene_number:2,content_profile_id:"recChicago"},now);
@@ -165,31 +173,31 @@ test("Veo frame, image reference and Seedance audio/video capabilities validate 
       {asset_id:"recReferenceFour"}]}}),/Too many/);
 });
 
-test("audio or reference options never inherit text-only credit pricing", async () => {
+test("audio stays gated and references do not invent a credit number", async () => {
   const now=Date.parse("2026-11-09T00:00:00Z");
   const withAudio=await storyVideoQuote(env,{...input,generate_audio:true},now);
   assert.equal(withAudio.enabled,false);
+  assert.match(withAudio.reason, /Generated audio/);
   const withFrame=await storyVideoQuote(env,{...input,references:{start_frame:"recFrameOne"}},now);
-  assert.equal(withFrame.enabled,false);
-  const extra=storyVideoPriceKey({...input,generate_audio:true});
-  const priceMap={ [extra]: 350 };
+  assert.equal(withFrame.enabled,true);
+  assert.equal(withFrame.estimated_credits,null);
   const updated={...env,STUDIO_ELEVENLABS_VIDEO_AUDIO_ENABLED:"true",
-    STUDIO_ELEVENLABS_VIDEO_CREDIT_ESTIMATES_JSON:JSON.stringify(priceMap)};
-  assert.equal((await storyVideoQuote(updated,{...input,generate_audio:true},now)).estimated_credits,350);
-  assert.equal((await storyVideoQuote(updated,{...input,references:{start_frame:"recFrameOne"}},now)).enabled,false);
+    STUDIO_ELEVENLABS_VIDEO_CREDIT_ESTIMATES_JSON:JSON.stringify({
+      [storyVideoPriceKey({...input,generate_audio:true})]: 350,
+    })};
+  const quotedAudio=await storyVideoQuote(updated,{...input,generate_audio:true},now);
+  assert.equal(quotedAudio.enabled,true);
+  assert.equal(quotedAudio.estimated_credits,null);
 });
 
-test("paid quote hashes exact referenced Media Assets and selected model settings", async () => {
+test("confirmation hashes exact referenced Media Assets and selected model settings", async () => {
   const now=Date.parse("2026-11-09T00:00:00Z");
   const withFrame={...input,references:{start_frame:"recFrameOne"}};
-  const priceKey=storyVideoPriceKey(withFrame);
-  const configured={...env,STUDIO_ELEVENLABS_VIDEO_CREDIT_ESTIMATES_JSON:
-    JSON.stringify({[priceKey]:300})};
-  const q=await storyVideoQuote(configured,withFrame,now);
-  assert.equal(q.estimated_credits,300);
-  const changed=await storyVideoQuote(configured,{...withFrame,references:{start_frame:"recFrameTwo"}},now);
+  const q=await storyVideoQuote(env,withFrame,now);
+  assert.equal(q.estimated_credits,null);
+  const changed=await storyVideoQuote(env,{...withFrame,references:{start_frame:"recFrameTwo"}},now);
   assert.notEqual(q.quote_id,changed.quote_id);
-  assert.notEqual(q.quote_id,(await storyVideoQuote(configured,{...withFrame,
+  assert.notEqual(q.quote_id,(await storyVideoQuote(env,{...withFrame,
     negative_prompt:"Avoid signage"},now)).quote_id);
 });
 

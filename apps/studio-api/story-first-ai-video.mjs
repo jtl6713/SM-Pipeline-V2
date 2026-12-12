@@ -76,7 +76,7 @@ export function normalizeStoryVideoSettings(input={}) {
   };
 }
 
-/** Signature isolates all parameters that affect estimate, including reference counts. */
+/** Signature of settings that used to select a stored credit row. Not a live price. */
 export function storyVideoPriceKey(input) {
   const s=normalizeStoryVideoSettings(input);
   const r=s.references;
@@ -86,6 +86,29 @@ export function storyVideoPriceKey(input) {
     r.videos.length+"videos",r.audios.length+"audios"].join("|");
 }
 
+/**
+ * Capability checks for one video request. ElevenLabs does not return a credit
+ * cost before POST /v1/flows/video, and that POST starts the charge. Stored
+ * credit tables are not consulted.
+ */
+export function storyVideoReady(env, settings) {
+  if (String(env.STUDIO_ELEVENLABS_VIDEO_ENABLED || "").toLowerCase() !== "true")
+    return { enabled: false, reason: "AI video generation is disabled by administrator" };
+  if (!clean(env.ELEVENLABS_VIDEO_API_KEY))
+    return { enabled: false, reason: "ElevenLabs Image & Video API key is not configured" };
+  if (settings.model_id === "bytedance-seedance-v2.5" &&
+    String(env.STUDIO_ELEVENLABS_SEEDANCE_API_APPROVED || "").toLowerCase() !== "true")
+    return { enabled: false, reason: "Seedance 2.5 API access has not been explicitly approved" };
+  if (settings.duration_secs > 12 &&
+    String(env.STUDIO_ELEVENLABS_LONG_VIDEO_VERIFIED || "").toLowerCase() !== "true")
+    return { enabled: false, reason: "Long AI video transfer has not been verified for this Studio Runner" };
+  if (settings.generate_audio &&
+    String(env.STUDIO_ELEVENLABS_VIDEO_AUDIO_ENABLED || "").toLowerCase() !== "true")
+    return { enabled: false, reason: "Generated audio has not been authorized for Studio" };
+  return { enabled: true };
+}
+
+/** Historical stored-credit lookup. Generation no longer calls this. */
 export function videoPriceConfig(env, settingsOrDuration, now=Date.now(), ratio="9:16") {
   const settings=typeof settingsOrDuration==="number"
     ? normalizeStoryVideoSettings({prompt:"Preview a cinematic city scene",duration_secs:settingsOrDuration,aspect_ratio:ratio})
@@ -128,15 +151,15 @@ export function videoPriceConfig(env, settingsOrDuration, now=Date.now(), ratio=
   return {enabled:true,estimated_credits:credits,price_reviewed_at:day,price_key:priceKey};
 }
 
-export async function storyVideoQuote(env,input,now=Date.now()) {
+export async function storyVideoQuote(env,input) {
   const settings=normalizeStoryVideoSettings(input);
-  const pricing=videoPriceConfig(env,settings,now);
-  if(!pricing.enabled)return {...settings,...pricing,quote_id:null};
+  const ready=storyVideoReady(env,settings);
+  if(!ready.enabled)return {...settings,...ready,quote_id:null,estimated_credits:null};
   const quoteText=JSON.stringify([clean(input.idea_id),clean(input.scene_number),
-    clean(input.content_profile_id),settings,pricing.estimated_credits,pricing.price_reviewed_at]);
+    clean(input.content_profile_id),settings]);
   const quote_id=bytesHex(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(quoteText)));
-  return {...settings,...pricing,quote_id,currency:"ElevenLabs credits",
-    note:"Estimated credits, not a billing guarantee. ElevenLabs may change pricing."};
+  return {...settings,enabled:true,estimated_credits:null,quote_id,
+    note:"ElevenLabs does not return a credit cost before this video starts."};
 }
 
 export function requireStoryVideoPaidApproval(quote,payload) {
@@ -144,7 +167,7 @@ export function requireStoryVideoPaidApproval(quote,payload) {
   if(payload?.approve_paid_generation!==true)
     throw fail(400,"Explicit paid AI video approval is required");
   if(!quote.quote_id||clean(payload.quote_id)!==quote.quote_id)
-    throw fail(409,"Video prompt, model, media references or credit quote changed. Review the quote again");
+    throw fail(409,"Video prompt, model, or media references changed. Confirm this clip again");
   return true;
 }
 
