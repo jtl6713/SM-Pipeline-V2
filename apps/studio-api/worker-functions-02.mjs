@@ -1,3 +1,4 @@
+import { isMetaGallery4522, stagedMetaGallery4522, metaGalleryStageFields4522, completedMetaGallery4522, producerOwnsMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { nativeTikTokPreparationFields } from "./native-tiktok-preparation-4522.mjs";
 import { automaticSelectedIdeaAdmission } from "./idea-auto-selected-admission.mjs";
 import { readFactoryRevisionProgressReceipt } from "./factory-revision-atomic.mjs";
@@ -7476,7 +7477,7 @@ export function item4StudioSourcePackageForOutput(requestRecord, outputRow, effe
     const master = item4MasterForSource(masters, source);
     const looksVideo = item4LooksLikeVideoAsset(source) || item4LooksLikeVideoAsset(variant) || item4LooksLikeVideoAsset(master);
     const driveId = String(
-      (!looksVideo && !storyTeaser && !(platform === "TikTok" && nativePhotoRouteEarly) && item4PublicCdnUrl(master?.preview_url)
+      (!looksVideo && !storyTeaser && !nativePhotoRouteEarly && item4PublicCdnUrl(master?.preview_url)
         ? master?.google_drive_file_id
         : (variant?.google_drive_file_id || extractGoogleDriveFileId(variant?.google_drive_url) || master?.google_drive_file_id)
       )
@@ -7489,7 +7490,7 @@ export function item4StudioSourcePackageForOutput(requestRecord, outputRow, effe
       looksVideo
         ? (variant?.preview_url || studioClipPublicCdnUrl(variant?.google_drive_url || variant?.google_drive_file_id) || "")
         : (
-          (!storyTeaser && !(platform === "TikTok" && nativePhotoRouteEarly) && item4PublicCdnUrl(master?.preview_url))
+          (!storyTeaser && !nativePhotoRouteEarly && item4PublicCdnUrl(master?.preview_url))
           || variant?.preview_url
           || studioClipPublicCdnUrl(variant?.google_drive_url || variant?.google_drive_file_id)
           || ""
@@ -7555,6 +7556,7 @@ export function item4StudioSourcePackageForOutput(requestRecord, outputRow, effe
       motionStyle: storyTeaser ? "slowZoom" : "none",
       fitMode: looksVideo ? undefined : (storyTeaser ? "fill_crop" : "full_with_solid_background"),
       source: "studio_platform_variant",
+      media_kind: looksVideo ? "video" : "photo",
       aspect_ratio: ratio,
       google_drive_file_id: driveId || String(variant?.google_drive_file_id || "").trim() || null,
       overlay: overlay || undefined,
@@ -7567,7 +7569,7 @@ export function item4StudioSourcePackageForOutput(requestRecord, outputRow, effe
   const aiCover = studioAiThumbnailUrl(f(parentContentItem, "Thumbnail_URL"));
   // TikTok keeps its designed cover separate; a synthetic order-zero cover
   // is not a selected Drive source and fails the exact ordered-photo guard.
-  if (aiCover && nativePhotoRoute && platform !== "TikTok" && clips.length) {
+  if (aiCover && nativePhotoRoute && platform !== "TikTok" && !isMetaGallery4522(platform,outputType,planItem?.mapping_type) && clips.length) {
     const already = clips.some((clip) => String(clip.url || clip.src || "").trim() === aiCover);
     if (!already && (outputType === "Single Image" || outputType === "Single Photo")) {
       clips[0] = { ...clips[0], url: aiCover, src: aiCover, asset_name: clips[0].asset_name || "ai-grid-cover.jpg" };
@@ -7877,6 +7879,7 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
   const tiktokPreparation = ordinaryTikTokNative ? nativeTikTokPreparationFields(sourcePackage) : null;
   const nativeReady = nativePhoto && clips.length > 0 && (!ordinaryTikTokNative || Boolean(tiktokPreparation));
   const nativeMissing = nativePhoto && !nativeReady;
+  const stagedMetaGallery = stagedMetaGallery4522(effective.platform,effective.output_type,planItem.mapping_type || route.proven_mapping,sourcePackage);
   const remotionReady = !nativePhoto && sourcePackage?.status === "Ready" && Boolean(sourcePackage?.selected_assets_json);
   // A normal autonomous library promotion can commit before its acknowledgement.
   // The existing source authority and formal approval gate are sufficient; a
@@ -8029,12 +8032,13 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
     }) : {}),
     ...(selectedPhotoReview ? reviewSeedFields() : {}),
     ...(function scheduledStamp() {
-      if (selectedPhotoReview) return {};
+      if (selectedPhotoReview || stagedMetaGallery) return {};
       if (studioIsAzFinishedVideo(requestRecord) && ["immediate", "mae"].includes(finishedPublishMode(studioRequestNotesText(requestRecord)))) return {};
       const raw = String(effective.scheduled_at || "").trim();
       if (!raw || Number.isNaN(Date.parse(raw))) return {};
       return { Scheduled_Post_Date: new Date(raw).toISOString() };
     }()),
+    ...(stagedMetaGallery ? metaGalleryStageFields4522(sourcePackage) : {}),
     // An escalated zero-output reconstruction may restore output identity,
     // but source relevance and publish readiness are still unverified.
     // Last-write precedence deliberately overrides any original plan schedule.
@@ -11711,7 +11715,15 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     }
     let po;
     let createdNewPlatformOutput=false;
-    if(poId) po=await airtableFetch(env,STUDIO_PLATFORM_OUTPUT_TABLE,poId,{method:"PATCH",body:JSON.stringify({fields:seed,typecast:true})});
+    if(poId) {
+      const current=await airtableFetch(env,STUDIO_PLATFORM_OUTPUT_TABLE,poId);
+      // A fanout retry is not a new creative revision. Do not replace a verified
+      // gallery, a held producer-owned package, or a human-approved output.
+      const cf=current?.fields || {};
+      const preserveGallery=producerOwnsMetaGallery4522(cf) && (completedMetaGallery4522(cf) || cf.Do_Not_Publish===true || cf.Output_Status==="Approved for Publishing" || cf.Output_Status==="Published" || cf.Review_Status==="Approved");
+      if(preserveGallery){po=current;atomicSeedHasScheduleMutation=false;}
+      else po=await airtableFetch(env,STUDIO_PLATFORM_OUTPUT_TABLE,poId,{method:"PATCH",body:JSON.stringify({fields:seed,typecast:true})});
+    }
     else {
       po=await airtableFetch(env,STUDIO_PLATFORM_OUTPUT_TABLE,"",{method:"POST",body:JSON.stringify({fields:seed,typecast:true})});
       createdNewPlatformOutput=true;
