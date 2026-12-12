@@ -4809,6 +4809,7 @@ export async function updateIdea(request, env, url, authorization) {
         status: String(f(record, "Studio_Photo_Wait_Status") || ""),
         selectedAssetCount: arrayOrEmpty(f(record, "Studio_Matched_Media_Assets")).length,
         minimum: Number(f(record, "Production_Carousel_Slide_Count_Min") || 1),
+        preserveCandidateMedia: candidateMediaEligible(record.fields) && f(record, "Studio_Candidate_Manual_Selection") === true && !arrayOrEmpty(f(record, "Production Requests")).length,
       }
     );
   } catch (error) {
