@@ -205,7 +205,11 @@ $intent=Get-Content -LiteralPath $journalPath -Raw|ConvertFrom-Json
 Need ($intent.schema -eq 1 -and $null -eq $intent.source -and $intent.pending -eq $false) 'Initial journal not clean'
 if($Mode -eq 'ResumeActivation'){
     Need ($old.State -eq 'Disabled') 'Prior activation legacy fence unverified'
-    $temps=@(Get-ChildItem -LiteralPath $state -File | Where-Object {$_.Name -cmatch '^initial-[a-f0-9]{32}\.json
+    $temps=@(Get-ChildItem -LiteralPath $state -File | Where-Object {$_.Name -cmatch '^initial-[a-f0-9]{32}\.json$'})
+    Need ($temps.Count -eq 1 -and -not ($temps[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Partial activation journal candidate ambiguous'
+    $candidate=Get-Content -LiteralPath $temps[0].FullName -Raw|ConvertFrom-Json
+    Need ($candidate.schema -eq 1 -and $candidate.source -ceq $Source -and $candidate.pending -eq $false) 'Partial activation journal candidate does not match exact source'
+}
 $evidence=@(& $exe -I -B (Join-Path $code 'verify_boot_source.py') $Source)
 Need ($LASTEXITCODE -eq 0 -and $evidence.Count -eq 1 -and $evidence[0].StartsWith('RUNNER3396_ACTIVATION_SOURCE=')) 'Approved installed source/receipt not reconciled'
 $sourceEvidence=$evidence[0].Substring('RUNNER3396_ACTIVATION_SOURCE='.Length)|ConvertFrom-Json
@@ -231,44 +235,6 @@ if($Mode -eq 'ResumeActivation'){
     $tmp=Join-Path $state ('initial-'+[guid]::NewGuid().ToString('N')+'.json')
     [IO.File]::WriteAllText($tmp,$initial,[Text.Encoding]::ASCII)
 }
-Save-InitialRunnerJournal $tmp $journalPath
-$marker=@{schema=1;supervisor_commit=$Commit;initial_runner_commit=$Source;inventory_digest=$sourceEvidence.digest}|ConvertTo-Json -Compress
-[IO.File]::WriteAllText($active,$marker,[Text.Encoding]::ASCII)
-Set-ProtectedFileOwner $active
-Assert-ProtectedFile $active
-. (Join-Path $PSScriptRoot 'Runner-SupervisorControl.ps1')
-$null=Assert-RunnerSupervisorTask
-Assert-PortsEmpty
-Start-ScheduledTask -TaskName $name -TaskPath '\'
-Write-Output 'RUNNER3396_SUPERVISOR_ACTIVATION_REQUESTED=1 acceptance_pending=true'
-# Startup and receipt evidence must be independently observed. Task start
-# success is not a deployment or live health receipt.
-})
-    Need ($temps.Count -eq 1 -and -not ($temps[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Partial activation journal candidate ambiguous'
-    $candidate=Get-Content -LiteralPath $temps[0].FullName -Raw|ConvertFrom-Json
-    Need ($candidate.schema -eq 1 -and $candidate.source -ceq $Source -and $candidate.pending -eq $false) 'Partial activation journal candidate does not match exact source'
-}
-$evidence=@(& $exe -I -B (Join-Path $code 'verify_boot_source.py') $Source)
-Need ($LASTEXITCODE -eq 0 -and $evidence.Count -eq 1 -and $evidence[0].StartsWith('RUNNER3396_ACTIVATION_SOURCE=')) 'Approved installed source/receipt not reconciled'
-$sourceEvidence=$evidence[0].Substring('RUNNER3396_ACTIVATION_SOURCE='.Length)|ConvertFrom-Json
-Need ($sourceEvidence.commit -ceq $Source -and $sourceEvidence.digest -cmatch '^[0-9a-f]{64}$') 'Initial source evidence invalid'
-Assert-PortsEmpty
-# Fencing is deliberately irreversible automatically once active.json exists.
-# Leave any partial activation for explicit reconciliation instead of invoking
-# the old launcher, deleting the marker, or retrying a possibly live task.
-Disable-ScheduledTask -TaskName 'SM-Pipeline Runner Limited Start' -TaskPath '\'|Out-Null
-Need ((Get-ScheduledTask -TaskName 'SM-Pipeline Runner Limited Start' -TaskPath '\').State -eq 'Disabled') 'Legacy fixed start task not disabled'
-$bootTrigger=New-ScheduledTaskTrigger -AtStartup
-$bootTrigger.Delay='PT2M'
-if($Mode -eq 'Activate'){
-    Set-ScheduledTask -TaskName $name -TaskPath '\' -Trigger $bootTrigger|Out-Null
-}
-# Explicit resume is allowed only for the pre-marker, clean-journal failure
-# after the exact boot trigger was registered. All source/ACL/port checks
-# above still apply; a running task or any existing marker is refused.
-$initial=@{schema=1;source=$Source;pending=$false}|ConvertTo-Json -Compress
-$tmp=Join-Path $state ('initial-'+[guid]::NewGuid().ToString('N')+'.json')
-[IO.File]::WriteAllText($tmp,$initial,[Text.Encoding]::ASCII)
 Save-InitialRunnerJournal $tmp $journalPath
 $marker=@{schema=1;supervisor_commit=$Commit;initial_runner_commit=$Source;inventory_digest=$sourceEvidence.digest}|ConvertTo-Json -Compress
 [IO.File]::WriteAllText($active,$marker,[Text.Encoding]::ASCII)
