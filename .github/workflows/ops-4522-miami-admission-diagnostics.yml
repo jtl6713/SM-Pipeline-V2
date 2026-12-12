@@ -73,3 +73,5 @@ jobs:
               if line.startswith('MIAMI4522_DIAGNOSTIC='): print(line)
           assert job['status']=='ok' and any(x.startswith('MIAMI4522_DIAGNOSTIC=') for x in lines), 'exact_diagnostics_not_confirmed'
           PY
+
+# Diagnostic phase two: inspect active leases and progress.
