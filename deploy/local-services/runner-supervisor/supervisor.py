@@ -18,7 +18,7 @@ from lifecycle import Lifecycle, Refused
 from windows_runner import WindowsRunner
 
 BASE = Path(r"D:\Content Creation\ChicagoShining Pipeline")
-CONTROL = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "SM-Pipeline-V2-Runner-Supervisor"
+CONTROL = Path(os.environ["ProgramData"]) / "SM-Pipeline-V2-Runner-Supervisor"
 
 # This permit is specific to the interrupted original activation, not an
 # authorization to recover arbitrary pending deployments.
@@ -29,19 +29,23 @@ def initial_activation_permit(marker, state):
     permit = marker.get("initial_activation_recovery")
     if permit is None:
         return None
-    if (not isinstance(permit, dict) or set(permit) != {"prior_supervisor", "source", "nonce"}
+    if (not isinstance(permit, dict) or set(permit) != {"prior_supervisor", "source", "nonce", "expires_utc"}
             or permit["prior_supervisor"] != ORIGINAL_SUPERVISOR
             or permit["source"] != ORIGINAL_RUNNER
             or marker.get("initial_runner_commit") != ORIGINAL_RUNNER
             or marker.get("supervisor_commit") == ORIGINAL_SUPERVISOR
             or not re.fullmatch("[0-9a-f]{40}", marker.get("supervisor_commit", ""))
             or not re.fullmatch("[0-9a-f]{64}", marker.get("inventory_digest", ""))
+            or type(permit.get("expires_utc")) is not int
             or not re.fullmatch("[0-9a-f]{32}", permit.get("nonce", ""))):
         raise ValueError("invalid original activation recovery permit")
     receipt = Path(state) / "initial-activation-recovery.used"
     def consume():
         # Exclusive creation: an ambiguous/failed launch never retries this
         # permit, including after supervisor restart or power failure.
+        remaining = permit["expires_utc"] - time.time()
+        if not 0 < remaining <= 600:
+            raise ValueError("activation recovery permit expired or invalid")
         with receipt.open("x", encoding="ascii") as out:
             out.write(permit["nonce"] + "\n")
             out.flush()
