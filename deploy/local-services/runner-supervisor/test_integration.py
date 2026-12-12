@@ -1,16 +1,20 @@
 import hashlib
+import io
+from email.message import Message
+import urllib.error
 import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from control_server import decode_command
 from journal import Journal
 from lifecycle import Lifecycle, Refused
 from source_identity import blob, matches, safe_file, verify
 from test_lifecycle import Fake, SECRET, SOURCE
-from windows_runner import drain_idle, health_matches, SCOPES, AUTHORITY
+from windows_runner import (drain_idle, health_matches, health_observation, request,
+                            LOCAL, PUBLIC, PUBLIC_HEALTH_CLIENT, SCOPES, AUTHORITY, NoRedirect)
 
 class IntegrationFixtures(unittest.TestCase):
     def test_durable_intent_and_clean_boot(self):
@@ -45,10 +49,14 @@ class IntegrationFixtures(unittest.TestCase):
 
     def test_reject_malformed_rpc(self):
         self.assertEqual(decode_command(b'{"operation":"status"}'), {"operation":"status"})
+        self.assertEqual(decode_command(b'{"operation":"reconcile-startup"}'), {"operation":"reconcile-startup"})
         self.assertEqual(decode_command(json.dumps({"operation":"start","source":SOURCE,"token":"a"*64}).encode())["source"], SOURCE)
         for bad in (b'{"operation":"start","pid":42}', b'{"operation":"status","operation":"begin"}',
                     b'{"operation":"status","command":"powershell"}', b'{"operation":"stop","token":123}',
-                    b'{"operation":"restart","token":"x","source":"main"}', b'[]'):
+                    b'{"operation":"restart","token":"x","source":"main"}',
+                    b'{"operation":"reconcile-startup","pid":42}',
+                    b'{"operation":"reconcile-startup","token":"x"}',
+                    b'{"operation":"reconcile-startup","source":"main"}', b'[]'):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 decode_command(bad)
 
@@ -57,6 +65,17 @@ class IntegrationFixtures(unittest.TestCase):
                 "active_jobs": 0, "active_resource_slots": dict.fromkeys(SCOPES, 0)}
         self.assertTrue(drain_idle(idle))
         self.assertFalse(drain_idle(dict(idle, active_jobs=1)))
+        self.assertEqual(set(SCOPES), {"worker_heavy", "smv1_drain", "photo_group",
+                         "transfer", "ratio", "supabase_read", "supabase_write",
+                         "library_image_upload", "library_image_classify"})
+        for scope in SCOPES:
+            with self.subTest(scope=scope):
+                self.assertFalse(drain_idle(dict(idle, active_resource_slots=dict(idle["active_resource_slots"], **{scope: 1}))))
+                missing = dict(idle["active_resource_slots"])
+                del missing[scope]
+                with self.assertRaises(RuntimeError):
+                    drain_idle(dict(idle, active_resource_slots=missing))
+        self.assertFalse(drain_idle(dict(idle, active_resource_slots=dict(idle["active_resource_slots"], future_scope=1))))
         for bad in (dict(idle, active_jobs=False), dict(idle, active_resource_slots={}),
                     dict(idle, smv1_maintenance_active=False)):
             with self.assertRaises(RuntimeError):
@@ -69,6 +88,95 @@ class IntegrationFixtures(unittest.TestCase):
         self.assertFalse(health_matches(dict(h, studio_write_source="airtable"), "v"))
         self.assertFalse(health_matches(dict(h, studio_concurrent_render_claim_protocol=True), "v"))
         self.assertFalse(health_matches(h, "wrong"))
+
+    def test_public_health_transport_and_sanitized_error(self):
+        opener = MagicMock()
+        response = opener.open.return_value.__enter__.return_value
+        response.status = 200
+        response.read.return_value = b'{"ok":true}'
+        with patch("windows_runner.urllib.request.build_opener", return_value=opener) as build:
+            self.assertEqual(request(PUBLIC, "/health"), {"ok": True})
+            outgoing = opener.open.call_args.args[0]
+            self.assertEqual(outgoing.full_url, PUBLIC + "/health")
+            self.assertEqual(outgoing.get_header("User-agent"), PUBLIC_HEALTH_CLIENT)
+            self.assertIsNone(outgoing.get_header("X-pipeline-secret"))
+            self.assertIsNone(outgoing.get_header("Cf-access-client-secret"))
+            self.assertEqual(build.call_args.args[0].proxies, {})
+            self.assertIsInstance(build.call_args.args[1], NoRedirect)
+            self.assertIsNone(build.call_args.args[1].redirect_request())
+            for path, secret, body in (("/admin", None, None), ("/health", "sensitive", None), ("/health", None, {})):
+                with self.assertRaises(RuntimeError):
+                    request(PUBLIC, path, secret, body)
+            request(LOCAL, "/health")
+            self.assertIsNone(opener.open.call_args.args[0].get_header("User-agent"))
+        hdr = Message()
+        hdr["cf-ray"] = "a68b582d1dd5112f-ORD"
+        error = urllib.error.HTTPError(PUBLIC + "/health", 403, "do-not-log", hdr,
+                                      io.BytesIO(b'{"error_code":1010,"secret":"do-not-log"}'))
+        with patch("windows_runner.request", side_effect=error):
+            self.assertEqual(health_observation(PUBLIC, "v"),
+                             {"result": "http_error", "status": 403,
+                              "cf_ray": "a68b582d1dd5112f-ORD",
+                              "classification": "cloudflare_browser_signature_banned"})
+
+    def test_reconcile_only_retained_same_instance_startup(self):
+        class OwnedFake(Fake):
+            owned = True
+            receipt = True
+            session = 0
+            def running_observation(self): return self.live and self.owned
+            def verify_receipt(self, source): return self.receipt and source == SOURCE
+            def evidence(self): return {"session": self.session}
+        with tempfile.TemporaryDirectory() as temp:
+            journal = Journal(Path(temp) / "intent.json")
+            journal.save(SOURCE, False)
+            fake = OwnedFake()
+            fake.healthy = False
+            control = Lifecycle(fake, SECRET, journal=journal)
+            with self.assertRaises(Refused):
+                control.boot()
+            self.assertEqual(control.state, "uncertain")
+            self.assertEqual(control.command(SECRET, "status")["last_failure"]["stage"], "verify-running")
+            self.assertTrue(journal.load()["pending"])
+            self.assertEqual(fake.launches, 1)
+            with self.assertRaises(Refused):
+                control.command("wrong", "reconcile-startup")
+            with self.assertRaises(Refused):
+                control.command(SECRET, "begin")
+            with self.assertRaises(Refused):
+                control.command(SECRET, "reconcile-startup")
+            fake.healthy = True
+            fresh = Lifecycle(fake, SECRET, journal=journal)
+            with self.assertRaises(Refused):
+                fresh.command(SECRET, "reconcile-startup")
+            fake.owned = False
+            with self.assertRaises(Refused):
+                control.command(SECRET, "reconcile-startup")
+            fake.owned = True
+            fake.receipt = False
+            with self.assertRaises(Refused):
+                control.command(SECRET, "reconcile-startup")
+            fake.receipt = True
+            fake.session = 1
+            with self.assertRaises(Refused):
+                control.command(SECRET, "reconcile-startup")
+            self.assertTrue(journal.load()["pending"])
+            fake.session = 0
+            journal.save("2" * 40, True)
+            with self.assertRaises(Refused):
+                control.command(SECRET, "reconcile-startup")
+            journal.save(SOURCE, True)
+            self.assertEqual(control.command(SECRET, "reconcile-startup")["state"], "running")
+            self.assertEqual(journal.load(), {"schema": 1, "source": SOURCE, "pending": False})
+            self.assertEqual(fake.launches, 1)
+            self.assertTrue(fake.live)
+            with self.assertRaises(Refused):
+                control.command(SECRET, "reconcile-startup")
+            token = control.command(SECRET, "begin")["token"]
+            with self.assertRaises(Refused):
+                control.command(SECRET, "reconcile-startup")
+            self.assertTrue(journal.load()["pending"])
+            control.command(SECRET, "finish", token=token)
 
     def test_source_identity_and_generated_manifest(self):
         with tempfile.TemporaryDirectory() as temp:
