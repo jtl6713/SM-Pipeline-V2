@@ -1,0 +1,71 @@
+name: Issue 2593 independent local service reachability
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue2593-runner-health-readonly.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue2593-runner-health-readonly.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue2593-readonly-health
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'Read-only fixed loopback service health; no process mutation'
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - name: Read only local listener and HTTP health via protected Ops
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          cat >/tmp/health.ps1 <<'PS'
+          $ErrorActionPreference='Stop'
+          foreach($port in @(3350,3333)){
+            try{
+              $listeners=@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop)
+              Write-Output ("HEALTH_LISTEN_"+$port+"="+$listeners.Count)
+            }catch{Write-Output ("HEALTH_LISTEN_"+$port+"=unavailable")}
+            try{
+              $h=Invoke-RestMethod -Uri ("http://127.0.0.1:"+$port+"/health") -TimeoutSec 12
+              Write-Output ("HEALTH_HTTP_"+$port+"=200")
+              if($port -eq 3350){
+                Write-Output ("HEALTH_RUNNER_OK="+($h.ok -eq $true))
+                Write-Output ("HEALTH_SUPABASE="+($h.studio_write_source -eq 'supabase' -and $h.supabase_pipeline_writes -eq $true))
+              }else{
+                Write-Output ("HEALTH_RENDERER_OK="+($h.ok -eq $true))
+              }
+            }catch{Write-Output ("HEALTH_HTTP_"+$port+"=unavailable")}
+          }
+          PS
+          jq -Rs '{command:.,confirm:true}' /tmp/health.ps1 >/tmp/request.json
+          code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
+          test "$code" = 202
+          job=$(jq -er '.job.id' /tmp/start.json)
+          for attempt in $(seq 1 35); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" >/tmp/job.json
+            state=$(jq -r '.job.status' /tmp/job.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          jq -r '.job.log // ""' /tmp/job.json | grep -E '^HEALTH_[A-Z0-9_]+=(True|False|[0-9]+|unavailable)$'
+          jq -e '.job.status=="ok"' /tmp/job.json >/dev/null
