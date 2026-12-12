@@ -100,6 +100,17 @@ class WindowsRunner:
         self.identity = verify(self.root, self.repo, source)
         return True
 
+    def verify_receipt(self, source):
+        need(self.identity is not None and self.identity["commit"] == source, "source identity missing")
+        receipt = json.loads(safe_file(self.root, ".smv2-deployment.json").read_text(encoding="utf-8-sig"))
+        files = receipt.get("managed_files")
+        need(receipt.get("schema_version") == 1 and receipt.get("service") == "pipeline-runner"
+             and receipt.get("deployed_commit") == source
+             and isinstance(files, list) and all(isinstance(p, str) for p in files)
+             and sorted(p.replace("\\", "/") for p in files) == self.identity["managed_files"],
+             "deployment receipt does not match verified source")
+        return True
+
     def verify_running(self, source):
         need(self.job is not None and self.job.owns_listener(self.observe_listener()), "owned listener missing")
         previous = self.identity
@@ -155,8 +166,8 @@ class WindowsRunner:
         secret = self._secret()
         if self.maintenance is None:
             self.maintenance = secrets.token_hex(16)
-            gate = request(LOCAL, MAINT, secret, {"action": "begin", "token": self.maintenance})
-            need(gate.get("ok") is True, "admission begin unconfirmed")
+        gate = request(LOCAL, MAINT, secret, {"action": "begin", "token": self.maintenance})
+        need(gate.get("ok") is True, "admission begin unconfirmed")
         deadline = time.monotonic() + 480
         def idle():
             return drain_idle(request(LOCAL, "/admin/workload", secret))
