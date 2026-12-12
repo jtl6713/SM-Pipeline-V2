@@ -782,259 +782,6 @@ function Wait-RemotionOwnerAssistedStop {
 # A same-session listener that still returns Access is denied is elevated above
 # this deploy. Stop that one PID from a Highest task, or from a consented
 # taskkill that expires if it is not approved in time.
-function Test-RunnerPortReleased {
-    param([int]$Port, [int]$ProcessId)
-    $owners = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique)
-    if ($owners.Count -eq 0) { return $true }
-    $same = @($owners | Where-Object { [int]$_ -eq $ProcessId })
-    if ($same.Count -eq 0 -or $same.Count -ne $owners.Count) {
-        throw 'runner port ownership changed; stop deferred'
-    }
-    return $false
-}
-
-function Clear-RunnerForcedElevation {
-    param([string]$RuntimeRoot)
-    $layers = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers'
-    $cleared = 0
-    try {
-        if (-not (Test-Path -LiteralPath $layers)) {
-            Write-Host 'runner_compat_runasadmin_cleared=0'
-            return
-        }
-        foreach ($name in @((Get-Item -LiteralPath $layers).Property)) {
-            $leaf = [IO.Path]::GetFileName($name)
-            if ($leaf -ne 'python.exe' -and $leaf -ne 'pythonw.exe') { continue }
-            $expected = Join-Path $RuntimeRoot ('.venv\Scripts\' + $leaf)
-            if ([string]::Compare($name, $expected, [StringComparison]::OrdinalIgnoreCase) -ne 0) { continue }
-            $value = [string](Get-ItemProperty -LiteralPath $layers -Name $name).PSObject.Properties[$name].Value
-            if ($value -notmatch 'RUNASADMIN') { continue }
-            $next = (($value -replace 'RUNASADMIN','') -replace '\s+',' ').Trim()
-            if ([string]::IsNullOrWhiteSpace($next) -or $next -in @('~','^','~ ^','^ ~')) {
-                Remove-ItemProperty -LiteralPath $layers -Name $name -ErrorAction Stop
-            } else {
-                Set-ItemProperty -LiteralPath $layers -Name $name -Value $next
-            }
-            $cleared = 1
-        }
-    } catch {
-        Write-Host 'runner_compat_runasadmin_cleared=failed'
-        return
-    }
-    Write-Host ("runner_compat_runasadmin_cleared={0}" -f $cleared)
-}
-
-function Stop-RunnerListenerElevated {
-    param([int]$Port, [int]$ProcessId)
-    $taskName = 'SMV2-Runner-Stop-' + ([guid]::NewGuid().ToString('N').Substring(0,12))
-    $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
-    $argument = '/PID {0} /F' -f $ProcessId
-    $registered = $false
-    try {
-        $action = New-ScheduledTaskAction -Execute $taskkill -Argument $argument
-        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-        $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Highest
-        $settings = New-ScheduledTaskSettingsSet -AllowDemandStart -ExecutionTimeLimit (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-        Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Settings $settings -Principal $principal -ErrorAction Stop | Out-Null
-        $registered = $true
-        $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop
-        $exeOk = [IO.Path]::GetFileName([string]$task.Actions[0].Execute) -eq 'taskkill.exe'
-        $argOk = [string]$task.Actions[0].Arguments.Trim().Trim('"') -eq $argument
-        $level = [string]$task.Principal.RunLevel
-        if (-not $exeOk -or -not $argOk -or ($level -ne 'Highest' -and $level -ne '1')) {
-            Write-Host ("runner_elevated_task_mismatch level={0}" -f $level)
-            return $false
-        }
-        if (Test-RunnerPortReleased -Port $Port -ProcessId $ProcessId) {
-            Write-Host 'runner_stop_port_released=1'
-            return $true
-        }
-        Write-Host 'runner_stop_basis=elevated_task'
-        Start-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop | Out-Null
-        $deadline = (Get-Date).AddSeconds(20)
-        do {
-            try {
-                if (Test-RunnerPortReleased -Port $Port -ProcessId $ProcessId) {
-                    Write-Host 'runner_stop_port_released=1'
-                    return $true
-                }
-            } catch {
-                if ($_.Exception.Message -match 'runner port ownership changed') { throw }
-            }
-            Start-Sleep -Milliseconds 400
-        } while ((Get-Date) -lt $deadline)
-        return $false
-    } catch {
-        if ($_.Exception.Message -match 'runner port ownership changed') { throw }
-        $reason = 'other'
-        if ($_.Exception.Message -match 'Access is denied') { $reason = 'access_denied' }
-        Write-Host ("runner_elevated_task_failed={0}" -f $reason)
-        return $false
-    } finally {
-        if ($registered) {
-            try { Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false -ErrorAction Stop | Out-Null }
-            catch { Write-Host 'runner_stop_task_cleanup_unverified' }
-        }
-    }
-}
-
-function Start-RunnerConsentStop {
-    param([int]$Port, [int]$ProcessId)
-    $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
-    $stamp = [guid]::NewGuid().ToString('N')
-    $allow = Join-Path $env:TEMP ("smv2-runner-stop-{0}.pid" -f $stamp)
-    $killScript = Join-Path $env:TEMP ("smv2-runner-stop-{0}.ps1" -f $stamp)
-    $wrapper = Join-Path $env:TEMP ("smv2-runner-stop-{0}-wrap.ps1" -f $stamp)
-    $deadlineUtc = [DateTime]::UtcNow.AddSeconds(75).ToString('o')
-    Set-Content -LiteralPath $allow -Value ("{0} {1}" -f $ProcessId, $deadlineUtc) -Encoding ASCII
-    @'
-param([string]$Allow, [int]$ProcessId, [string]$Taskkill)
-if (-not (Test-Path -LiteralPath $Allow)) { exit 0 }
-$raw = (Get-Content -LiteralPath $Allow -Raw).Trim()
-$parts = $raw -split ' ', 2
-if ($parts.Count -ne 2 -or $parts[0] -ne "$ProcessId") { exit 0 }
-$deadline = [DateTime]::Parse($parts[1], $null, [Globalization.DateTimeStyles]::RoundtripKind)
-if ([DateTime]::UtcNow -gt $deadline.ToUniversalTime()) { exit 0 }
-& $Taskkill /PID $ProcessId /F
-exit $LASTEXITCODE
-'@ | Set-Content -LiteralPath $killScript -Encoding ASCII
-    @'
-param([string]$KillScript, [string]$Allow, [int]$ProcessId, [string]$Taskkill)
-Start-Process -FilePath "$PSHOME\powershell.exe" -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$KillScript,'-Allow',$Allow,'-ProcessId',[string]$ProcessId,'-Taskkill',$Taskkill)
-'@ | Set-Content -LiteralPath $wrapper -Encoding ASCII
-    Write-Host 'runner_stop_basis=elevation_consent'
-    try {
-        $null = Start-Process -FilePath "$PSHOME\powershell.exe" -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$wrapper,'-KillScript',$killScript,'-Allow',$allow,'-ProcessId',[string]$ProcessId,'-Taskkill',$taskkill)
-        $deadline = (Get-Date).AddSeconds(90)
-        do {
-            try {
-                if (Test-RunnerPortReleased -Port $Port -ProcessId $ProcessId) {
-                    Write-Host 'runner_stop_port_released=1'
-                    return $true
-                }
-            } catch {
-                if ($_.Exception.Message -match 'runner port ownership changed') { throw }
-            }
-            Start-Sleep -Milliseconds 400
-        } while ((Get-Date) -lt $deadline)
-        return $false
-    } catch {
-        if ($_.Exception.Message -match 'runner port ownership changed') { throw }
-        Write-Host 'runner_consent_stop_failed'
-        return $false
-    } finally {
-        Remove-Item -LiteralPath $allow -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $killScript -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $wrapper -Force -ErrorAction SilentlyContinue
-    }
-}
-
-function Invoke-RunnerElevationStop {
-    param([int]$Port, [int]$ProcessId)
-    if (Stop-RunnerListenerElevated -Port $Port -ProcessId $ProcessId) { return $true }
-    try {
-        if (Test-RunnerPortReleased -Port $Port -ProcessId $ProcessId) {
-            Write-Host 'runner_stop_port_released=1'
-            return $true
-        }
-    } catch {
-        if ($_.Exception.Message -match 'runner port ownership changed') { throw }
-    }
-    return Start-RunnerConsentStop -Port $Port -ProcessId $ProcessId
-}
-
-function Stop-UnreadableRunnerListener {
-    param([int]$Port, [int]$ProcessId, [int]$ListenerSession)
-    $currentSession = [int][System.Diagnostics.Process]::GetCurrentProcess().SessionId
-    Write-Host ("runner_stop_session listener={0} current={1}" -f $ListenerSession, $currentSession)
-    $directExit = -1
-    try {
-        $stamp = [guid]::NewGuid().ToString('N')
-        $outFile = Join-Path $env:TEMP ("runner-taskkill-{0}.out" -f $stamp)
-        $errFile = Join-Path $env:TEMP ("runner-taskkill-{0}.err" -f $stamp)
-        $direct = Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/PID',"$ProcessId",'/F') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile -ErrorAction Stop
-        $null = $direct.Handle
-        if ($null -ne $direct.ExitCode) { $directExit = [int]$direct.ExitCode }
-        $detail = ''
-        foreach ($file in @($outFile, $errFile)) {
-            if (Test-Path -LiteralPath $file) {
-                $detail += ' ' + [string](Get-Content -LiteralPath $file -Raw -ErrorAction SilentlyContinue)
-                Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
-            }
-        }
-        $detail = ($detail -replace '\s+',' ').Trim()
-        if ($detail.Length -gt 140) { $detail = $detail.Substring(0,140) }
-        Write-Host ("runner_taskkill_direct exit={0} detail={1}" -f $directExit, $detail)
-    } catch {
-        Write-Host 'runner_taskkill_direct=failed'
-    }
-    try {
-        if (Test-RunnerPortReleased -Port $Port -ProcessId $ProcessId) {
-            Write-Host 'runner_stop_port_released=1'
-            return $true
-        }
-    } catch {
-        if ($_.Exception.Message -match 'runner port ownership changed') { throw }
-    }
-    if ($ListenerSession -ge 0 -and $ListenerSession -eq $currentSession) {
-        return Invoke-RunnerElevationStop -Port $Port -ProcessId $ProcessId
-    }
-    $taskName = 'SMV2-Runner-Stop-' + ([guid]::NewGuid().ToString('N').Substring(0,12))
-    $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
-    $argument = '/PID {0} /F' -f $ProcessId
-    $registered = $false
-    try {
-        $action = New-ScheduledTaskAction -Execute $taskkill -Argument $argument
-        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-        $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType S4U -RunLevel Limited
-        $settings = New-ScheduledTaskSettingsSet -AllowDemandStart -ExecutionTimeLimit (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-        Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Settings $settings -Principal $principal -ErrorAction Stop | Out-Null
-        $registered = $true
-        $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop
-        $exeOk = [IO.Path]::GetFileName([string]$task.Actions[0].Execute) -eq 'taskkill.exe'
-        $argOk = [string]$task.Actions[0].Arguments.Trim().Trim('"') -eq $argument
-        $level = [string]$task.Principal.RunLevel
-        $logon = [string]$task.Principal.LogonType
-        if (-not $exeOk -or -not $argOk -or $level -ne 'Limited' -or $logon -ne 'S4U') {
-            Write-Host ("runner_session_task_mismatch level={0} logon={1}" -f $level, $logon)
-            $elevatedStop = Invoke-RunnerElevationStop -Port $Port -ProcessId $ProcessId
-            return $elevatedStop
-        }
-        if (Test-RunnerPortReleased -Port $Port -ProcessId $ProcessId) {
-            Write-Host 'runner_stop_port_released=1'
-            return $true
-        }
-        Write-Host 'runner_stop_basis=session0_task'
-        Start-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop | Out-Null
-        $deadline = (Get-Date).AddSeconds(20)
-        do {
-            try {
-                if (Test-RunnerPortReleased -Port $Port -ProcessId $ProcessId) {
-                    Write-Host 'runner_stop_port_released=1'
-                    return $true
-                }
-            } catch {
-                if ($_.Exception.Message -match 'runner port ownership changed') { throw }
-            }
-            Start-Sleep -Milliseconds 400
-        } while ((Get-Date) -lt $deadline)
-        $elevatedStop = Invoke-RunnerElevationStop -Port $Port -ProcessId $ProcessId
-        return $elevatedStop
-    } catch {
-        if ($_.Exception.Message -match 'runner port ownership changed') { throw }
-        $reason = 'other'
-        if ($_.Exception.Message -match 'Access is denied') { $reason = 'access_denied' }
-        Write-Host ("runner_session_task_failed={0}" -f $reason)
-        $elevatedStop = Invoke-RunnerElevationStop -Port $Port -ProcessId $ProcessId
-        return $elevatedStop
-    } finally {
-        if ($registered) {
-            try { Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false -ErrorAction Stop | Out-Null }
-            catch { Write-Host 'runner_stop_task_cleanup_unverified' }
-        }
-    }
-}
-
 function Stop-LocalService {
     param([hashtable]$Config)
 
@@ -1115,7 +862,6 @@ function Stop-LocalService {
         $procIsLauncher = $procImage -eq $expectedLauncher -or $procImage -eq $expectedLauncherW
         $parentIsPython = $parent -and ($parent.Name -eq 'python.exe' -or $parent.Name -eq 'pythonw.exe')
         $parentIsLauncher = $parentImage -eq $expectedLauncher -or $parentImage -eq $expectedLauncherW
-        Clear-RunnerForcedElevation -RuntimeRoot $runtime
         $listenerSession = -1
         if ($null -ne $proc -and $null -ne $proc.SessionId) { $listenerSession = [int]$proc.SessionId }
         $parentSession = -1
@@ -1134,21 +880,13 @@ function Stop-LocalService {
             }
         } catch {}
         Write-Host ("runner_listener_owner readable={0} same_user={1} caller_elevated={2}" -f $ownerReadable, $sameUser, $callerElevated)
-        # The authenticated workload drain already proved this port is the runner.
-        # Windows is hiding this process image and command line, so the path
-        # check cannot succeed. Stop only that one Python listener.
-        $unreadableDrainStop = [bool]$script:RunnerDrainProven -and $procIsPython -and [string]::IsNullOrWhiteSpace($procImage) -and [string]::IsNullOrWhiteSpace($command)
-        if (-not $proc -or -not $procIsPython -or -not ($namesApp -or $procIsLauncher -or $parentIsLauncher -or $unreadableDrainStop)) {
-            throw 'runner listener process identity unverified; stop deferred'
+        # Drain proves workload quiescence, NOT process executable identity.
+        # Never elevate a PID-only task or a script from a writable temp folder.
+        if (-not $proc -or -not $procIsPython -or -not ($namesApp -or $procIsLauncher -or $parentIsLauncher)) {
+            throw 'runner listener process identity unverified; stop deferred; use approved owner-local migration'
         }
-        if ($unreadableDrainStop) {
-            Write-Host 'runner_stop_basis=authenticated_drain_unreadable_image'
-            $parentOwned = $false
-            $childOwned = $true
-        } else {
-            $parentOwned = $parentIsPython -and $parentIsLauncher -and $parent.CreationDate -le $proc.CreationDate
-            $childOwned = $procIsLauncher -or $command.IndexOf($expectedApp,[System.StringComparison]::OrdinalIgnoreCase) -ge 0
-        }
+        $parentOwned = $parentIsPython -and $parentIsLauncher -and $parent.CreationDate -le $proc.CreationDate
+        $childOwned = $procIsLauncher -or $command.IndexOf($expectedApp,[System.StringComparison]::OrdinalIgnoreCase) -ge 0
         if (-not ($childOwned -or $parentOwned)) { throw 'runner runtime identity unverified; stop deferred' }
         $killPid = $listenerPid
         if ($parentOwned) { $killPid = [int]$parent.ProcessId }
@@ -1166,15 +904,36 @@ function Stop-LocalService {
                 throw 'runner launcher identity changed; stop deferred'
             }
         }
-        $terminated = Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/PID',"$killPid",'/T','/F') -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
-        Write-Host ("runner_stop_listener_pid={0} launcher_pid={1} exit_code={2}" -f $listenerPid,$killPid,$terminated.ExitCode)
-        if ($terminated.ExitCode -ne 0) {
-            $released = $false
-            if ($unreadableDrainStop) {
-                $released = Stop-UnreadableRunnerListener -Port $port -ProcessId $killPid -ListenerSession $listenerSession
+        # Hold the proven process handle rather than queueing a PID-only kill.
+        # The launcher exits when its listener exits; never terminate an arbitrary tree.
+        $target = Get-Process -Id $listenerPid -ErrorAction Stop
+        try {
+            $null = $target.Handle
+            $current = Get-CimInstance Win32_Process -Filter "ProcessId=$listenerPid" -ErrorAction Stop
+            $currentOwners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique)
+            if (-not $current -or $current.CreationDate -ne $proc.CreationDate -or
+                $current.ParentProcessId -ne $proc.ParentProcessId -or $currentOwners.Count -ne 1 -or $currentOwners[0] -ne $listenerPid) {
+                throw 'runner listener identity changed; stop deferred'
             }
-            if (-not $released) { throw 'runner exact process termination failed; stop deferred' }
-        }
+            if ($parentOwned) {
+                $parentNow = Get-CimInstance Win32_Process -Filter "ProcessId=$killPid" -ErrorAction Stop
+                $parentImageNow = Resolve-RunnerImagePath $killPid $parentNow
+                if (-not $parentNow -or $parentNow.CreationDate -ne $parent.CreationDate -or
+                    ($parentImageNow -ne $expectedLauncher -and $parentImageNow -ne $expectedLauncherW)) {
+                    throw 'runner launcher identity changed; stop deferred'
+                }
+            } else {
+                $imageNow = Resolve-RunnerImagePath $listenerPid $current
+                if ($imageNow -ne $expectedLauncher -and $imageNow -ne $expectedLauncherW -and
+                    ([string]$current.CommandLine).IndexOf($expectedApp,[System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+                    throw 'runner runtime identity unverified; stop deferred'
+                }
+            }
+            $target.Kill()
+            if (-not $target.WaitForExit(15000)) { throw 'runner exact process termination failed; stop deferred' }
+        } catch { throw "runner exact process termination failed; stop deferred: $($_.Exception.Message)" }
+        finally { $target.Dispose() }
+        Write-Host ("runner_stop_listener_pid={0} verified_handle_stop=1" -f $listenerPid)
         $listeners = @()
     }
     foreach ($listener in $listeners) {
@@ -1272,7 +1031,13 @@ function Start-LocalService {
     }
     Write-Host "Starting $($Config.DisplayName) hidden (no extra console window)." -ForegroundColor Yellow
     if($ServiceName -eq 'pipeline-runner'){
-        Invoke-BoundedRunnerLauncher -Launcher $hidden -LogDirectory $LogBase
+        if ($script:RunnerLimitedControl) {
+            $script:RunnerLaunchUncertain=$true
+            & $script:RunnerLimitedControl -Mode Start
+            $script:RunnerLaunchUncertain=$false
+        } else {
+            Invoke-BoundedRunnerLauncher -Launcher $hidden -LogDirectory $LogBase
+        }
         return
     }
     if($RemotionAdaptiveTwoTrial -and $ServiceName -eq 'remotion-renderer'){
@@ -1446,6 +1211,22 @@ if (-not $Config) { throw "Unknown service: $Service" }
 $RuntimeRoot = Join-Path $PipelineRoot ([string]$Config.RuntimePath)
 $RepoServicePath = [string]$Config.RepoPath
 $SourceManifestPath = Join-Path $RuntimeRoot '.smv2-deployment.json'
+
+# Provisioned owner-local task is a fixed, least-privilege start path. No
+# implicit fallback to elevated child launch after owner migration.
+$script:RunnerLimitedControl=$null
+if ($Service -eq 'pipeline-runner' -and -not $PlanOnly) {
+    $task = Get-ScheduledTask -TaskName 'SM-Pipeline Runner Limited Start' -TaskPath '\' -ErrorAction SilentlyContinue
+    $isElevated=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($task) {
+        $script:RunnerLimitedControl=Join-Path $PSScriptRoot 'Runner-LimitedControl.ps1'
+        if (-not (Test-Path -LiteralPath $script:RunnerLimitedControl -PathType Leaf)) { throw 'runner limited control helper missing; deployment deferred' }
+        & $script:RunnerLimitedControl -Mode Check
+    } elseif ($isElevated) {
+        throw 'Runner limited start task must be provisioned before elevated deployment; no changes made'
+    }
+}
+
 
 Write-Host ''
 Write-Host 'SM Pipeline V2 - Controlled Local Service Deployment' -ForegroundColor Cyan
