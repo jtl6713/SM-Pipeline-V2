@@ -1,3 +1,4 @@
+import { automaticSelectedIdeaAdmission } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
 import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl, preparedLibraryDraftPriority } from "./ready-production-delivery.mjs";
 import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
@@ -13805,6 +13806,15 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
     throw new HttpError(409, "Restore this idea before preparing it for review");
   }
 
+  // Automatic discovery and an operator click share one admission lease.
+  // Do not edit the configuration of a request that already owns this Idea.
+  const verifyNoExisting = productionModeRoutingEnabled(env);
+  if (verifyNoExisting) {
+    const canonical = await listSupabaseOpenProductionRequestsForIdea(env, ideaId);
+    if (!Array.isArray(canonical)) throw new HttpError(503, "Production ownership unavailable; check progress before retrying");
+    if (canonical.length) throw new HttpError(409, "An existing Production request owns this Idea. Check its progress before retrying.");
+  }
+
   const explicitlySelectedPlatforms = Array.isArray(payload.platforms) && payload.platforms.length > 0;
   const platforms = autonomousItem4Platforms(canonicalProductionPlatforms(
     explicitlySelectedPlatforms
@@ -13858,7 +13868,7 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
     video_duration: payload.video_duration || f(idea, "Production_Video_Duration") || 30,
     production_notes: stampPrepareToReviewNotes(payload.production_notes || f(idea, "Production_Notes") || ""),
   };
-  let requestRecord = await createDraftForIdea(env,idea,authorization,input,{directModeLease:true});
+  let requestRecord = await createDraftForIdea(env,idea,authorization,input,{directModeLease:true,requireNoExistingRequest:verifyNoExisting});
   await attachItem4LibraryAssetIds(env, requestRecord.id, libraryIds, authorization);
   requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
 
@@ -14057,6 +14067,7 @@ function readyProductionIdeaEligible(idea, requestRecord = null, env = null) {
     return status==="approved"&&hasStoryHandoffApproval(requestRecord)&&readyProductionExistingDraftEligible(idea,requestRecord);
   }
   if (String(f(idea, "Studio_Photo_Wait_Status") || "").trim() === "Ready") return true;
+  if (!requestRecord && productionModeRoutingEnabled(env) && automaticSelectedIdeaAdmission(idea.fields)) return true;
   return readyProductionExistingDraftEligible(idea, requestRecord);
 }
 
@@ -14260,6 +14271,25 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   requestRecord=recovery.requestRecord;
   const libraryRecovery=recovery.libraryRecovery;
   const plan = readyProductionIdeaPlan(idea, requestRecord);
+  const selectedAdmission = !requestRecord && productionModeRoutingEnabled(env)
+    ? automaticSelectedIdeaAdmission(idea.fields) : null;
+  if (selectedAdmission) {
+    const profileId = firstLinkedRecordId(f(idea,"Content_Profile"));
+    const profile = profileId ? await airtableFetch(env,STUDIO_IDEA_PROFILE_TABLE_ID,profileId) : null;
+    if (!f(profile,"Active") || !f(profile,"Autonomous_Produce_Enabled"))
+      return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"blocked",stage:"profile_auto_produce_disabled",completed_reason:"profile_auto_produce_disabled"});
+    // Strictly revalidate the exact saved selection at the existing durable
+    // dispatcher. Never replace a restricted/wrong-profile asset silently.
+    for (const id of selectedAdmission.ids) {
+      const media = await airtableFetch(env,env.AIRTABLE_MEDIA_TABLE_ID,id);
+      if (media?.id!==id || firstLinkedRecordId(f(media,"Content_Profile"))!==profileId ||
+          f(media,"Media_Class")!=="Image" || ideaLibraryRejectReason(media))
+        return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"retry_wait",stage:"waiting_assets",retry_delay_ms:5*60*1000,last_error:"Saved selected media requires qualification"});
+    }
+    plan.libraryIds=selectedAdmission.ids;
+    plan.contentType=selectedAdmission.content_type;
+    plan.platforms=selectedAdmission.platforms;
+  }
   if(libraryRecovery)plan.libraryIds=libraryRecovery.asset_ids;
   const acceptedEz=automaticEzIdeaKind(idea)?automaticEzAcceptedContext(requestRecord,idea):null;
   if(automaticEzIdeaKind(idea)&&!acceptedEz)throw new HttpError(409,"Accepted automatic EZ media receipt changed");
@@ -14296,7 +14326,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       video_duration: f(idea, "Production_Video_Duration") || 30,
       production_notes: stampPrepareToReviewNotes(f(idea, "Production_Notes")),
     };
-    requestRecord = await createDraftForIdea(env, idea, authorization, input);
+    requestRecord = await createDraftForIdea(env, idea, authorization, input, selectedAdmission ? {directModeLease:true,expectedAutomaticSelection:selectedAdmission} : {});
   }
   if (!manualAssetSelection) {
     if(!libraryRecovery)await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);

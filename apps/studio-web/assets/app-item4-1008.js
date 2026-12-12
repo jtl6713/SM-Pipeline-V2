@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1186-ideas-live-counts";
+  const BUILD_ID = "item4-0.6.1187-idea-prepare-4273";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -3941,8 +3941,9 @@
     if (ideaHasProductionRequest(idea)) return deny("An existing Production request owns this Idea. Check its progress.");
     if (candidateMediaBusy) return deny("Wait for the selected media save to finish.");
     const wait = String(idea.photo_wait_status || "").trim();
-    const contentType = $("promoteContentType")?.value || idea.content_type || "";
+    const contentType = $("promoteContentType")?.value || idea.content_type || idea.prepare_default_content_type || "";
     const vo = $("promoteVoiceover")?.value || idea.include_voiceover || "Yes";
+    if (!contentType) return deny("Choose a master content type to prepare, or reopen Manage to load the automatic recommendation.");
     const ids = automaticSelectedVoIds(idea);
     const savedPhotoCandidate = automaticSelectedVoCandidate({...idea, photo_wait_status: "Not Needed"});
     if (savedPhotoCandidate && contentType === "Vertical Short Video" && vo !== "No"
@@ -3965,9 +3966,19 @@
     button.textContent = (selectedVoInFlight.has(idea?.id) || prepareReviewInFlight.has(idea?.id)) ? "Preparing…" : "Prepare to Ready for Review";
     if (hint) {
       hint.hidden = button.hidden;
-      hint.textContent = state.reason || (state.route === "selected-vo"
+      const suggested = !idea?.content_type && idea?.prepare_default_content_type ? " Automatic master: " + idea.prepare_default_content_type + "." : "";
+      hint.textContent = (state.reason || (state.route === "selected-vo"
         ? "Uses all " + state.ids.length + " saved photos in order, writes narration and prepares the outputs for Approval Factory. Nothing publishes."
-        : "Prepares the selected production package for review. Nothing publishes.");
+        : "Prepares the selected production package for review. Nothing publishes.")) + suggested;
+    }
+  }
+  function setPrepareReviewMessage(message, type = "") {
+    setManageMessage(message, type);
+    const feedback = $("prepareIdeaToReviewFeedback");
+    if (feedback) {
+      feedback.textContent = message;
+      feedback.className = `form-message${type ? ` ${type}` : ""}`;
+      feedback.hidden = !message;
     }
   }
   function automaticSelectedVoCandidate(idea) {
@@ -4008,15 +4019,16 @@
   async function createAutomaticSelectedVo(idea, {fromPrepare = false} = {}) {
     const button = $(fromPrepare ? "prepareIdeaToReviewButton" : "createIdeaTimelineButton");
     const state = fromPrepare ? prepareReviewState(idea) : null;
+    const notify = fromPrepare ? setPrepareReviewMessage : setManageMessage;
     if (fromPrepare ? state.route !== "selected-vo" : !automaticSelectedVoEligible(idea) || selectedVoInFlight.has(idea.id)) {
-      if (fromPrepare) setManageMessage(state.reason || "Preparation is not available.", "error-text");
+      if (fromPrepare) notify(state.reason || "Preparation is not available.", "error-text");
       return;
     }
     const ids = fromPrepare ? state.ids : automaticSelectedVoIds(idea);
     if (!window.confirm("Create a narrated video using all " + ids.length + " saved photos? Studio will prepare it automatically for Approval Factory. Nothing publishes.")) return;
     selectedVoInFlight.add(idea.id);
     if (button) { button.disabled = true; button.textContent = "Creating voiceover…"; }
-    setManageMessage("Writing narration for your " + ids.length + " assigned photos and preparing Automatic Production. Nothing publishes.");
+    notify("Writing narration for your " + ids.length + " assigned photos and preparing Automatic Production. Nothing publishes.");
     try {
       if (activeIdea?.id === idea.id && $("ideaManageDrawer")?.classList.contains("open")) {
         const chosen = managedIdeaProductionPayload();
@@ -4038,11 +4050,11 @@
         throw new Error("Automatic handoff not confirmed. Refresh Ideas and check the existing request before retrying.");
       if (activeIdea?.id === idea.id) {
         updateIdeaDrawer(result.record);
-        setManageMessage(result.message || "Voiceover saved. Studio will prepare the video for Approval Factory. Nothing publishes.", "success");
+        notify(result.message || "Voiceover saved. Studio will prepare the video for Approval Factory. Nothing publishes.", "success");
       } else setIdeasAutonomousMessage(result.message || "Voiceover saved for Automatic Production.", "success");
       await Promise.all([loadIdeas(), loadDashboard()]).catch(() => {});
     } catch (error) {
-      if (activeIdea?.id === idea.id) setManageMessage(error.message || "Voiceover handoff not confirmed. Reopen Manage before retrying.", "error-text");
+      if (activeIdea?.id === idea.id) notify(error.message || "Voiceover handoff not confirmed. Reopen Manage before retrying.", "error-text");
       else setIdeasAutonomousMessage(error.message || "Voiceover handoff not confirmed. Reopen Manage before retrying.", "error-text");
     } finally {
       selectedVoInFlight.delete(idea.id);
@@ -4152,6 +4164,7 @@
       ideaAssignedMediaLoading = false;
     }
     activeIdea = idea;
+    if (!sameIdea && $("prepareIdeaToReviewFeedback")) { $("prepareIdeaToReviewFeedback").hidden = true; $("prepareIdeaToReviewFeedback").textContent = ""; }
     const ideaName = $("ideaDirectAssetName");
     if (ideaName && !sameIdea) ideaName.value = String(idea?.primary_location || idea?.title || "").replace(/\s+/g," ").trim().slice(0,120);
     if ($("ideaDirectUploadInput")) $("ideaDirectUploadInput").disabled = candidateMediaUiAllowed(idea) ? ideaDirectUploadBusy : ideaIsPromoted(idea) || Boolean(idea?.is_on_hold) || idea?.photo_wait_status === "Not Needed";
@@ -5048,12 +5061,32 @@
 
   $("prepareIdeaToReviewButton")?.addEventListener("click", async () => {
     const idea = activeIdea;
-    const state = prepareReviewState(idea);
+    let state = prepareReviewState(idea);
     if (!state.route) {
-      setManageMessage(state.reason, "error-text");
+      setPrepareReviewMessage(state.reason, "error-text");
       syncPrepareReviewControl(idea);
       return;
     }
+    // Apply the existing server recommendation only to unset route fields.
+    if (!$("promoteContentType")?.value && !idea.content_type && idea.prepare_default_content_type) {
+      setSelectValue("promoteContentType", idea.prepare_default_content_type, "");
+      syncPromotionPanels();
+    }
+    if (!selectedPromotionPlatforms().length && !idea.platforms?.length && Array.isArray(idea.prepare_default_platforms)) {
+      document.querySelectorAll('input[name="promotePlatform"]').forEach(input => {
+        input.checked = idea.prepare_default_platforms.includes(input.value);
+      });
+    }
+    const type = $("promoteContentType")?.value || idea.content_type || "";
+    const destinations = selectedPromotionPlatforms();
+    if (!type || !destinations.length) {
+      setPrepareReviewMessage("Choose a master content type and at least one target platform before preparing.", "error-text");
+      $("prepareIdeaToReviewFeedback")?.scrollIntoView({block:"nearest"});
+      return;
+    }
+    state = prepareReviewState(idea);
+    if (!state.route) { setPrepareReviewMessage(state.reason, "error-text"); syncPrepareReviewControl(idea); return; }
+    setPrepareReviewMessage("");
     if (state.route === "selected-vo") {
       await createAutomaticSelectedVo(idea, {fromPrepare: true});
       return;
@@ -5062,29 +5095,29 @@
     const contentType = $("promoteContentType")?.value || activeIdea.content_type || "";
     const platforms = selectedPromotionPlatforms();
     if (!contentType) {
-      setManageMessage("Choose a master content type before preparing.", "error-text");
+      setPrepareReviewMessage("Choose a master content type before preparing.", "error-text");
       return;
     }
     if (!platforms.length) {
-      setManageMessage("Choose at least one target platform before preparing.", "error-text");
+      setPrepareReviewMessage("Choose at least one target platform before preparing.", "error-text");
       return;
     }
     const libraryIds = ideaLibrarySelected?.size
       ? [...ideaLibrarySelected]
       : ideaLibraryIdsFromIdea(idea);
     if (!libraryIds.length && String(activeIdea.photo_wait_status || "") !== "Ready") {
-      setManageMessage("Attach library photos before Prepare to Ready for Review.", "error-text");
+      setPrepareReviewMessage("Attach library photos before Prepare to Ready for Review.", "error-text");
       return;
     }
     const label = activeIdea.title || `Candidate ${activeIdea.candidate_id || activeIdea.id}`;
     const confirmed = window.confirm(
-      `Prepare "${label}" through to Ready for Review?\n\nStudio will plan platforms, prepare frames, Production-approve, and run produce. Nothing publishes — you approve in Pipeline when it's ready.`
+      `Prepare "${label}" through to Ready for Review?\n\nMaster: ${contentType}\nPlatforms: ${platforms.join(", ")}\n\nStudio will plan platforms, prepare frames, Production-approve, and run produce. Nothing publishes — you approve in Pipeline when it's ready.`
     );
     if (!confirmed) return;
     const button = $("prepareIdeaToReviewButton");
     prepareReviewInFlight.add(idea.id);
     syncPrepareReviewControl(idea);
-    setManageMessage("Preparing timeline, frames, and production…", "");
+    setPrepareReviewMessage("Preparing timeline, frames, and production…", "");
     try {
       const saved = await saveManagedIdeaIdentity({ quiet: true, reloadList: false, forceProduction: true });
       if (activeIdea?.id !== idea.id || saved?.id !== idea.id) throw new Error("Idea changed. Reopen Manage before preparing.");
@@ -5102,12 +5135,12 @@
         }),
       });
       if (activeIdea?.id !== idea.id) return;
-      setManageMessage(result.message || "Preparation started. Watch the Operations Queue.", "success");
+      setPrepareReviewMessage(result.message || "Preparation started. Watch the Operations Queue.", "success");
       await Promise.all([loadIdeas(), loadDashboard(), loadProductionRequests()]);
       showStudioPage("operations");
       showOperationsView("control", "queue");
     } catch (error) {
-      setManageMessage(error.message || "Could not prepare this idea for review.", "error-text");
+      setPrepareReviewMessage(error.message || "Could not prepare this idea for review.", "error-text");
     } finally {
       prepareReviewInFlight.delete(idea.id);
       if (activeIdea?.id === idea.id) syncPrepareReviewControl(activeIdea);
