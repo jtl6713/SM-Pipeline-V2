@@ -109,6 +109,33 @@ def inspect_video(path, identity):
     return observation, passed
 
 
+def safe_failure_detail(error):
+    """Report only fixed protocol diagnostics, never exception/response data."""
+    message = str(error)
+    fixed = {
+        "Canonical renderer identity changed": "identity_mismatch",
+        "Exact preview digest conflict": "preview_digest_mismatch",
+        "Canonical artifact digest conflict": "canonical_digest_mismatch",
+        "Canonical revision changed during playback download": "revision_changed",
+        "Independent media transport unverified": "preview_transport_unverified",
+        "Independent media length conflict": "preview_length_mismatch",
+        "Independent media transport unavailable": "preview_transport_unavailable",
+        "QA response transport unverified": "identity_transport_unverified",
+        "QA response unverified": "identity_response_unverified",
+        "QA endpoint unavailable after bounded retry": "endpoint_retry_exhausted",
+        "Expected exact vertical video and one audio stream": "stream_shape_mismatch",
+        "Independent loudness measurement missing": "loudness_missing",
+        "Independent media probe failed: ffprobe": "ffprobe_failed",
+        "Independent media probe failed: ffmpeg": "ffmpeg_failed",
+    }
+    if message in fixed:
+        return fixed[message]
+    match = re.fullmatch(r"QA endpoint rejected request: HTTP ([1-5][0-9]{2}) \(transport=(verified|unverified)\)(?: \((encoding|header|identity|key_service(?:_network|_payload|_http_(?:[1-5][0-9]{2}|unknown))?|key_selection|signature)\))?", message)
+    if match:
+        return "_".join(part for part in ("http", *match.groups()) if part)
+    return "unclassified"
+
+
 def run_media_manifest(data, call, download):
     validate_media_manifest(data)
     EVIDENCE.mkdir(exist_ok=True)
@@ -116,27 +143,33 @@ def run_media_manifest(data, call, download):
     for x in data.get("media",[]):
         rid = x["record_id"]
         base = "corrective-media/"+rid+"/"
+        phase = "identity_before"
         try:
             before = call(base+"identity")["identity"]
             if before.get("output_record_id")!=rid or before.get("job_id")!=x["job_id"] or before.get("revision_id")!=x["revision_id"]:
                 raise RuntimeError("Canonical renderer identity changed")
+            phase = "preview_download"
             content, sha = download(base+"preview")
+            phase = "preview_digest"
             if len(content)<=1000 or len(content)>32*1024*1024 or hashlib.sha256(content).hexdigest()!=sha:
                 raise RuntimeError("Exact preview digest conflict")
             if before.get("sha256") is not None and (before["sha256"]!=sha or before["size_bytes"]!=len(content)):
                 raise RuntimeError("Canonical artifact digest conflict")
+            phase = "identity_after"
             after = call(base+"identity")["identity"]
             if before!=after:
                 raise RuntimeError("Canonical revision changed during playback download")
             path = EVIDENCE/(rid+".mp4")
             path.write_bytes(content)
             path.with_suffix(".identity.json").write_text(json.dumps(before,indent=2))
+            phase = "decode_and_measure"
             observation, passed = inspect_video(path,before)
             print("Independent technical screen",rid,"PASS" if passed else "FAIL",flush=True)
             if not passed:
                 failures += 1
                 continue
             if x["revision_id"] is not None:
+                phase = "technical_receipt"
                 prior = before.get("technical_qa")
                 if prior:
                     if any(prior.get(k)!=v for k,v in observation.items()):
@@ -149,7 +182,7 @@ def run_media_manifest(data, call, download):
                 path.with_suffix(".receipt.json").write_text(json.dumps(receipt,indent=2))
         except Exception as e:
             # Avoid exception text containing a private URL, token or response.
-            print("Independent media observation failed",rid,type(e).__name__,flush=True)
+            print("Independent media observation failed",rid,phase,safe_failure_detail(e),type(e).__name__,flush=True)
             failures += 1
     for x in data.get("creative_reviews",[]):
         rid = x["record_id"]
