@@ -14244,7 +14244,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   const acceptedEz=automaticEzIdeaKind(idea)?automaticEzAcceptedContext(requestRecord,idea):null;
   if(automaticEzIdeaKind(idea)&&!acceptedEz)throw new HttpError(409,"Accepted automatic EZ media receipt changed");
   if(acceptedEz){plan.platforms=acceptedEz.destination.platforms;plan.contentType=acceptedEz.destination.contentType;}
-  const manualAssetSelection = ownerPhotoPrepareEvidence(idea,requestRecord,f,item4ParseJson) || verifiedVibeDraft || Boolean(acceptedEz) || Boolean(requestRecord
+  const manualAssetSelection = verifiedVibeDraft || Boolean(acceptedEz) || ownerPhotoPrepareEvidence(idea,requestRecord,f,item4ParseJson) || Boolean(requestRecord
     && String(f(idea, "Candidate_Status") || "").trim() === "Approved"
     && productionPhotoWaitAutoOff(f(requestRecord, "Production_Notes")));
   const selectedMasterIds = requestRecord
@@ -14433,7 +14433,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     scannedDrafts.add(draft.id);
     return true;
   });
-  for (const draft of existingDrafts) {
+  for (let draft of existingDrafts) {
     if (backfilled >= Math.min(8, Math.max(1, Number(options.maxBackfillPerTick) || 8))) break;
     const ideaId = firstLinkedRecordId(f(draft, "Idea_Candidate"));
     if (!ideaId || !/^rec[A-Za-z0-9]{14}$/.test(ideaId)) continue;
@@ -14467,8 +14467,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     if (prior && !(prior.status === "blocked" && prior.completed_reason === "no_longer_eligible")) continue;
     try {
       const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaId);
-      const fullDraft = /origin=prepare-to-review/.test(String(f(draft,"Production_Notes")||"")) ? await airtableFetch(env,PRODUCTION_REQUEST_TABLE,draft.id) : draft;
-      if (!readyProductionIdeaEligible(idea, fullDraft,env)) continue;
+      if (/origin=prepare-to-review/.test(String(f(draft,"Production_Notes")||""))) draft=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,draft.id);
+      if (!readyProductionIdeaEligible(idea, draft,env)) continue;
       // Existing reciprocal request is the only authority; never create a
       // second request to backfill this missing R2 job.
       const result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
