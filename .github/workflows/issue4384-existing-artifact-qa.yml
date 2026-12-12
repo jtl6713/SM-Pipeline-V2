@@ -23,6 +23,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y ffmpeg
           python -m py_compile repair/scripts/issue4384-existing-artifact-qa.py repair/scripts/issue4384_protected_manifest.py
+          python repair/scripts/issue4384_protected_manifest.py
           python repair/scripts/issue4384-existing-artifact-qa.py --self-test
   audit:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'

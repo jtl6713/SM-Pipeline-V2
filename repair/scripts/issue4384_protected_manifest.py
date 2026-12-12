@@ -19,7 +19,7 @@ def need(ok, reason):
 def api(path,token,payload=None):
     # Use the same curl transport as the successfully exercised protected
     # observation workflow. Never log authorization or response bodies.
-    need(re.fullmatch(r"/api/(?:catalog|shell|jobs/[a-f0-9-]{36})",path) is not None,"ops_path_invalid")
+    need(re.fullmatch(r"/api/(?:catalog|status|shell|jobs/[a-f0-9-]{36})",path) is not None,"ops_path_invalid")
     need(isinstance(token,str) and token and "\r" not in token and "\n" not in token,"ops_token_invalid")
     with tempfile.TemporaryDirectory(prefix="qa4384-http-") as folder:
         out=Path(folder)/"response.json"
@@ -42,6 +42,51 @@ def openssl(args, data=None):
     p=subprocess.run(["openssl",*args],input=data,capture_output=True,timeout=30,check=False)
     need(p.returncode==0,"ephemeral_crypto_failed")
     return p.stdout
+
+def admit(token, command, request=api, sleep=time.sleep):
+    # Only retry confirmed busy. Ambiguous POST acceptance is terminal.
+    for attempt in range(24):
+        status,obj=request("/api/status",token)
+        need(status==200 and obj.get("ok") is True and "activeJobId" in obj,
+             "ops_manifest_status_unverified")
+        if obj["activeJobId"] is not None:
+            print("QA4384_OPS_BUSY="+str(attempt+1),flush=True)
+            sleep(10)
+            continue
+        status,obj=request("/api/shell",token,{"command":command,"confirm":True})
+        print("QA4384_OPS_ADMISSION_HTTP="+str(status),flush=True)
+        if status==202:
+            job=obj.get("job",{}).get("id") if isinstance(obj.get("job"),dict) else None
+            need(isinstance(job,str) and re.fullmatch(r"[a-f0-9-]{36}",job),
+                 "ops_manifest_job_unverified")
+            return job
+        need(status==409,"ops_manifest_admission_rejected")
+        sleep(10)
+    raise ValueError("ops_manifest_busy_budget_exhausted")
+
+
+def self_test():
+    job="12345678-1234-1234-1234-123456789abc"
+    def run(responses):
+        calls=[]
+        def request(path,token,payload=None):
+            calls.append(path)
+            return next(responses)
+        try:
+            return admit("fixture","read-only",request,lambda _:None),calls
+        except ValueError as e:
+            return str(e),calls
+    idle=(200,{"ok":True,"activeJobId":None})
+    busy=(200,{"ok":True,"activeJobId":job})
+    result,calls=run(iter([busy,idle,(409,{}),idle,(202,{"job":{"id":job}})]))
+    assert result==job and calls==["/api/status","/api/status","/api/shell","/api/status","/api/shell"]
+    for response in [(503,{}),(202,{}),(202,{"job":{"id":"bad"}})]:
+        result,calls=run(iter([idle,response]))
+        assert result.startswith("ops_manifest_") and calls.count("/api/shell")==1
+    result,calls=run(iter([busy]*24))
+    assert result=="ops_manifest_busy_budget_exhausted" and "/api/shell" not in calls
+    print("QA4384_MANIFEST_ADMISSION_FIXTURES=PASS")
+
 
 def collect(source):
     sha=os.environ.get("GITHUB_SHA","")
@@ -86,14 +131,7 @@ def collect(source):
             "Write-Output ('QA4384_CIPHER_COUNT='+$n.ToString())"
             "}finally{$rsa.Dispose()}"
             "}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
-        job=None
-        for _ in range(6):
-            status,obj=api("/api/shell",token,{"command":command,"confirm":True})
-            if status==202:
-                job=obj["job"]["id"];break
-            need(status==409,"ops_manifest_admission_rejected")
-            time.sleep(5)
-        need(isinstance(job,str) and re.fullmatch(r"[a-f0-9-]{36}",job),"ops_manifest_job_unverified")
+        job=admit(token,command)
         result=None
         for _ in range(90):
             status,obj=api("/api/jobs/"+job,token)
@@ -115,3 +153,7 @@ def collect(source):
         rows=json.loads(plaintext)
         need(isinstance(rows,list) and len(rows)==60,"manifest_count_invalid")
         return rows
+
+
+if __name__ == "__main__":
+    self_test()
