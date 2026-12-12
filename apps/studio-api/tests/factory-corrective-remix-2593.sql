@@ -9,6 +9,9 @@ CREATE TABLE public.media_assets(id uuid PRIMARY KEY,airtable_record_id text,ass
 ALTER TABLE public.platform_outputs DROP COLUMN remotion_props_text;
 ALTER TABLE public.platform_outputs ADD COLUMN remotion_props_text text GENERATED ALWAYS AS (remotion_props::text) STORED;
 \ir ../migrations/20261212_factory_generated_render_props_2593_4324.sql
+-- Preserve old admission only in the disposable fixture to simulate the historical failure.
+ALTER FUNCTION public.studio_2593_accept_corrective_remix(jsonb,uuid,text,jsonb) RENAME TO studio_2593_test_legacy_accept;
+\ir ../migrations/20261212_factory_corrective_duration_2593.sql
 INSERT INTO public.content_profiles VALUES('40000000-0000-0000-0000-000000000099','recPPPPPPPPPPPPPP');
 INSERT INTO public.content_items(id,content_profile_id,voiceover_status,extras) VALUES
  ('10000000-0000-0000-0000-000000000099','40000000-0000-0000-0000-000000000099','Generated',
@@ -61,7 +64,9 @@ BEGIN
  IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'unverified rights accepted'; END IF;
  UPDATE public.media_assets SET metadata=metadata||'{"rights_status":"Licensed"}' WHERE asset_role='Music';
  res:=public.studio_2593_accept_corrective_remix(old,rev,'operator',plan);
- IF res->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'exact historical correction not admitted: %',res; END IF;
+ IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'unlocked timeline accepted'; END IF;
+ res:=public.studio_2593_test_legacy_accept(old,rev,'operator',plan);
+ IF res->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'legacy fixture not admitted: %',res; END IF;
  SELECT to_jsonb(o) INTO row_now FROM public.platform_outputs o WHERE id=target;
  SELECT to_jsonb(r) INTO receipt FROM public.factory_scoped_mix_4324 r WHERE revision_id=rev;
  IF receipt->'mix'->'corrective'->'previous' IS DISTINCT FROM old
@@ -82,6 +87,30 @@ BEGIN
  res:=public.studio_4324_scoped_mix_launch(rev,row_now,'attach',payload,j,'http://127.0.0.1:3333/status/'||j,'http://127.0.0.1:3333/out/managed-v1-'||j||'-'||repeat('c',32)||'.mp4');
  IF res->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'keyed attach failed: %',res; END IF;
  IF (SELECT remotion_props_text FROM public.platform_outputs WHERE id=target) IS DISTINCT FROM payload::text THEN RAISE EXCEPTION 'generated render props did not follow attached payload'; END IF;
+ -- Simulate real duration-integrity rejection; not a new QA acceptance.
+ UPDATE public.platform_outputs SET render_status='Blocked',
+ error_messages=error_messages||jsonb_build_object('Remotion_Error_Message','Studio encoded media integrity guard: encoded duration 7s differs from planned 30s','Final_File_Error_Message','Studio encoded media integrity guard: encoded duration 7s differs from planned 30s') WHERE id=target;
+ SELECT to_jsonb(o) INTO row_now FROM public.platform_outputs o WHERE id=target;
+ SELECT to_jsonb(r) INTO receipt FROM public.factory_scoped_mix_4324 r WHERE revision_id=rev;
+ res:=public.studio_2593_retry_corrective_duration(row_now||'{"do_not_publish":false}',rev,rev2);
+ IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'stale retry accepted'; END IF;
+ res:=public.studio_2593_retry_corrective_duration(row_now,rev,rev2);
+ IF res->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'duration recovery failed: %',res; END IF;
+ res:=public.studio_2593_retry_corrective_duration(row_now,rev,rev2);
+ IF res->>'already_accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'retry lost acknowledgement'; END IF;
+ IF (SELECT to_jsonb(r)-ARRAY['state','last_checked_at'] FROM public.factory_scoped_mix_4324 r WHERE revision_id=rev) IS DISTINCT FROM receipt-ARRAY['state','last_checked_at']
+ OR (SELECT state FROM public.factory_scoped_mix_4324 WHERE revision_id=rev) IS DISTINCT FROM 'needs_attention'
+ THEN RAISE EXCEPTION 'failed receipt was not preserved'; END IF;
+ rev:=rev2;
+ j:='job-20261211123456-cccccccc-dddddddddddddddddddddddddddddddd';
+ payload:=payload||'{"timingMode":"authoritative","durationIsExplicit":true}'::jsonb;
+ SELECT to_jsonb(o) INTO row_now FROM public.platform_outputs o WHERE id=target;
+ IF row_now->>'render_status' IS DISTINCT FROM 'Ready for Render' OR row_now->>'do_not_publish' IS DISTINCT FROM 'true' OR row_now->>'remotion_job_id' IS NOT NULL THEN RAISE EXCEPTION 'retry hold lost'; END IF;
+ res:=public.studio_4324_scoped_mix_launch(rev,row_now,'claim',payload,NULL,NULL,NULL);
+ IF res->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'retry claim failed: %',res; END IF;
+ SELECT to_jsonb(o) INTO row_now FROM public.platform_outputs o WHERE id=target;
+ res:=public.studio_4324_scoped_mix_launch(rev,row_now,'attach',payload,j,'http://127.0.0.1:3333/status/'||j,'http://127.0.0.1:3333/out/managed-v1-'||j||'-'||repeat('c',32)||'.mp4');
+ IF res->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'retry attach failed: %',res; END IF;
  UPDATE public.platform_outputs SET final_file_storage_status='Uploading' WHERE id=target;
  SELECT to_jsonb(o) INTO row_now FROM public.platform_outputs o WHERE id=target;
  res:=public.studio_2593_reserve_corrective_artifact(rev,row_now,'newDriveFileID123',jsonb_build_object('job_id',j,'folder_id','testFolderID123','filename',payload->>'filename','sha256',repeat('d',64),'size_bytes',2000));
