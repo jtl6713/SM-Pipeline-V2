@@ -73,3 +73,15 @@ test("progress distinguishes confirmed Factory completion from queued or renderi
  assert.match(app,/refreshManagedAutomaticProgress\(profile\)/);
  assert.match(app,/unknown && !count \? \(count\+clips\+other\+unknown\)\+" assigned assets"/);
 });
+
+test("existing ordinary Photo Set provides recovery without starting a second request",()=>{
+ const {ctx}=fixture();
+ const existing={...idea,content_type:"Photo Set",production_request_id:"rec00000000000123",photo_wait_status:"Not Needed"};
+ assert.equal(ctx.prepareReviewState(existing).route,"resume-photo-set");
+ ctx.syncPrepareReviewControl(existing);
+ assert.equal(ctx.$("prepareIdeaToReviewButton").disabled,false);
+ assert.match(ctx.$("prepareIdeaToReviewButton").textContent,/Resume existing Photo Set/);
+ for(const patch of [{is_on_hold:true},{production_mode:"manual"},{production_source:"script_a_short"},{automatic_progress:{status:"running"}},{automatic_progress:{status:"retry_wait"}}])
+   assert.equal(ctx.prepareReviewState({...existing,...patch}).route,"");
+ assert.match(app,/JSON\.stringify\(\{resume_existing:true\}\)/);
+});
