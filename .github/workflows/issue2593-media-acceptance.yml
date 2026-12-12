@@ -24,6 +24,7 @@ jobs:
       - run: |
           bash -n .github/scripts/issue2593-protected-qa.sh
           bash -n .github/scripts/issue2593-media-probe.sh
+          bash -n .github/scripts/issue2593-factory-readback.sh
           python - <<'PY'
           from pathlib import Path
           p=Path('.github/scripts/issue2593-media-probe.sh').read_text()
@@ -43,15 +44,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Ensure independent media decoder is available
-        run: |
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y ffmpeg
-          fi
-          ffmpeg -version | head -n 1
-          ffprobe -version | head -n 1
-      - name: Exact authenticated read-only media evidence
+      - name: Exact authenticated read-only Factory repair inventory
         run: bash .github/scripts/issue2593-protected-qa.sh
       - name: Ensure expiring bridge deleted
         if: always()
@@ -66,7 +59,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: issue2593-independent-media-evidence
-          path: evidence-2593/
+          name: issue2593-factory-readback
+          path: evidence-2593/factory-readback.jsonl
           if-no-files-found: warn
           retention-days: 7
