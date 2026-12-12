@@ -212,3 +212,5 @@ Deploy 2026-11-15 runner 2026-11-15-zcloseout-slides-patch: Carousel Slides PATC
 2026-12-11: Redeploy pipeline-runner after the 1a3338d stop. The listener is python.exe with a blank app.py command line and a blank CIM executable path, parent python.exe. Prove identity from the process image path, and log only the last two path segments.
 
 2026-12-11: Redeploy pipeline-runner after c9ee395. Image path and command line are both empty for the python.exe listener and its python parent. The authenticated workload drain already proved port 3350 is the runner and is idle. Stop that single Python listener. Do not stop any other process.
+
+2026-12-11: Redeploy pipeline-runner after the drain-proven stop. taskkill /T of the hidden python listener returned exit 255 and the process stayed up. It is the Session 0 boot listener. Retry taskkill without the tree, and if the listener is in another session run taskkill of that one PID from a one-shot S4U Limited task, then delete the task. Do not stop any other process.

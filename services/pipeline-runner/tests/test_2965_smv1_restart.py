@@ -147,6 +147,20 @@ def test_deploy_script_fences_before_normal_stop_and_releases():
     assert "finally { Exit-Smv1DeploymentMaintenance }" in normal
     assert "legacy runner busy; defer bootstrap" in script
 
+def test_unreadable_runner_stop_uses_same_user_session_task_for_one_pid():
+    from pathlib import Path
+    script=(Path(__file__).resolve().parents[3]/"deploy/local-services/Deploy-SMService.ps1").read_text(encoding="utf-8")
+    body=script.split("function Stop-UnreadableRunnerListener",1)[1].split("function Stop-LocalService",1)[0]
+    assert "runner exact process termination failed; stop deferred" in script
+    assert "LogonType S4U" in body and "RunLevel Limited" in body
+    assert "Highest" not in body and "/T" not in body
+    assert "'/PID {0} /F' -f $ProcessId" in body
+    assert "runner_stop_basis=session0_task" in body
+    assert "Unregister-ScheduledTask -TaskName $taskName -TaskPath '\\' -Confirm:$false" in body
+    caller=script.split("runner_stop_listener_pid=",1)[1].split("foreach ($listener in $listeners)",1)[0]
+    assert "if ($unreadableDrainStop)" in caller
+    assert "Stop-UnreadableRunnerListener -Port $port -ProcessId $killPid" in caller
+
 def test_settled_local_failure_recovers_without_process_exit():
     stamp="2026-11-24T00:00:00+00:00"
     with g.resource_slot("transfer",key="recCrop",wait_seconds=0):
