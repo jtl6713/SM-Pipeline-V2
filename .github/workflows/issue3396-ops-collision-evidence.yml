@@ -9,7 +9,7 @@ jobs:
   audit:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/diag/3396-ops-collision-20261212'
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 6
     env:
       OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
     steps:
@@ -19,9 +19,27 @@ jobs:
           set -euo pipefail
           test -n "$OPS_TOKEN"
           BASE=https://ops.chicagoshining.com
-          curl -fsS --max-time 25 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/status" -o /tmp/status.json
-          jq -e '.ok==true and (.hostname|ascii_upcase)=="JOE-GAMING" and has("activeJobId")' /tmp/status.json >/dev/null
-          job=$(jq -r '.activeJobId // empty' /tmp/status.json)
+          historical='62532525-9aef-4d52-b43b-8f427e53bd30'
+          code=$(curl -sS --max-time 15 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$historical" -o /tmp/historical.json -w '%{http_code}')
+          if [[ "$code" == 200 ]]; then
+            jq -c '.job|{id,action,service,status,startedAt,endedAt}' /tmp/historical.json
+            python3 - <<'PY'
+          import json,re
+          j=json.load(open('/tmp/historical.json')).get('job') or {}
+          command=j.get('command') or ''
+          labels=re.findall(r'(?i)\b(?:RUNNER|STUDIO|FACTORY|OPS|SMV1|RENDER|AME|IDEA|PRODUCER|RECOVERY|WORKLOAD|PIPELINE|FACEBOOK|TIKTOK)[A-Z0-9_]{5,60}\b', command)
+          known=list(dict.fromkeys(x for x in labels if any(k in x.lower() for k in ('audit','observe','probe','diagnos','health','test','status','recover','render','drain','capacity','acceptance'))))[:20]
+          # Output no raw command, credentials, arbitrary log body or argument.
+          print("RUNNER3396_HISTORICAL_JOB_LABELS="+json.dumps(known))
+          PY
+          fi
+          for n in $(seq 1 16); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/status" -o /tmp/status.json
+            jq -e '.ok==true and (.hostname|ascii_upcase)=="JOE-GAMING" and has("activeJobId")' /tmp/status.json >/dev/null
+            job=$(jq -r '.activeJobId // empty' /tmp/status.json)
+            [[ -z "$job" ]] && break
+            sleep 5
+          done
           if [[ -n "$job" ]]; then
             [[ "$job" =~ ^[a-f0-9-]{36}$ ]]
             curl -fsS --max-time 15 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/current.json
@@ -68,7 +86,7 @@ jobs:
           $systemConhost=Join-Path $env:SystemRoot 'System32\conhost.exe'
           $signature=Get-AuthenticodeSignature -LiteralPath $systemConhost
           $signed=($signature.Status -eq 'Valid' -and $signature.SignerCertificate.Subject -match 'Microsoft Windows|Microsoft Corporation')
-          foreach($p in @($all|Where-Object {$_.Name -ieq 'conhost.exe' -and $_.ParentProcessId -in $owners+$core.ParentProcessId})){
+          foreach($p in @($all|Where-Object {$_.Name -ieq 'conhost.exe' -and $_.ParentProcessId -in ($owners+@($core.ParentProcessId))})){
               $parent=@($all|Where-Object {$_.ProcessId -eq $p.ParentProcessId})|Select-Object -First 1
               $owner=Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid
               $parentOwner=Invoke-CimMethod -InputObject $parent -MethodName GetOwnerSid
