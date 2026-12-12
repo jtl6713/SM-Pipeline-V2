@@ -22,9 +22,23 @@ jobs:
           sed -n '/^        run: |$/,$p' .github/workflows/issue3396-start-reconciliation.yml | tail -n +2 | sed -n '/^          set -euo pipefail/,$p' | sed 's/^          //' > /tmp/observer.sh
           test -s /tmp/observer.sh
           bash -n /tmp/observer.sh
+  native-fixture:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Compile and exercise exact native probe without mutation
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $yaml=Get-Content .github/workflows/issue3396-start-reconciliation.yml -Raw
+          $m=[regex]::Match($yaml,"(?ms)^          cat >/tmp/health\.ps1 <<'PS'\r?\n(.*?)^          PS\r?$")
+          if(-not $m.Success){throw 'Observer script not found'}
+          $body=[regex]::Replace($m.Groups[1].Value,'(?m)^          ','')
+          $env:RUNNER3396_NATIVE_SELFTEST='1'
+          & ([scriptblock]::Create($body))
   observe:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: validate
+    needs: [validate, native-fixture]
     runs-on: ubuntu-latest
     timeout-minutes: 4
     env:
@@ -46,6 +60,56 @@ jobs:
           test -n "$selected"
           cat >/tmp/health.ps1 <<'PS'
           $ErrorActionPreference='Stop'
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Text;
+          using System.Runtime.InteropServices;
+          using System.Security.Principal;
+          public static class Runner3396NativeProbe {
+            [DllImport("kernel32.dll", SetLastError=true)]
+            static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+            [DllImport("kernel32.dll", SetLastError=true)]
+            static extern bool CloseHandle(IntPtr handle);
+            [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+            static extern bool QueryFullProcessImageName(IntPtr handle, int flags, StringBuilder path, ref int length);
+            [DllImport("advapi32.dll", SetLastError=true)]
+            static extern bool OpenProcessToken(IntPtr handle, uint access, out IntPtr token);
+            public static string[] Inspect(int pid, string expected, string sid) {
+              string[] result = {"False","0","False","False","False","0","False","0"};
+              IntPtr h = OpenProcess(0x1000,false,pid);
+              if(h==IntPtr.Zero) result[1]=Marshal.GetLastWin32Error().ToString();
+              else {
+                result[0]="True";
+                try {
+                  int n=32768; StringBuilder image=new StringBuilder(n);
+                  if(QueryFullProcessImageName(h,0,image,ref n)){
+                    result[2]="True";
+                    result[3]=String.Equals(image.ToString(),expected,StringComparison.OrdinalIgnoreCase).ToString();
+                  }
+                  IntPtr token;
+                  if(OpenProcessToken(h,8,out token)){
+                    try { using(WindowsIdentity identity=new WindowsIdentity(token)) {
+                      result[4]=String.Equals(identity.User.Value,sid,StringComparison.Ordinal).ToString();
+                    }} finally { CloseHandle(token); }
+                  } else result[5]=Marshal.GetLastWin32Error().ToString();
+                } finally { CloseHandle(h); }
+              }
+              // Probe access only. Never terminate, suspend or modify a process.
+              h=OpenProcess(0x00101001,false,pid);
+              if(h==IntPtr.Zero) result[7]=Marshal.GetLastWin32Error().ToString();
+              else { result[6]="True"; CloseHandle(h); }
+              return result;
+            }
+          }
+          '@
+          if($env:RUNNER3396_NATIVE_SELFTEST -eq '1'){
+            $me=Get-Process -Id $PID
+            $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+            $probe=[Runner3396NativeProbe]::Inspect($PID,$me.Path,$identity.User.Value)
+            if($probe[0] -ne 'True' -or $probe[2] -ne 'True' -or $probe[3] -ne 'True' -or $probe[4] -ne 'True' -or $probe[6] -ne 'True'){throw 'Native access probe self-test failed'}
+            Write-Output 'RUNNER3396_NATIVE_SELFTEST=PASS'
+            return
+          }
           $who=[Security.Principal.WindowsIdentity]::GetCurrent()
           $admin=([Security.Principal.WindowsPrincipal]$who).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
           Write-Output "HEALTH_CALLER_ELEVATED=$admin"
@@ -61,6 +125,13 @@ jobs:
           foreach($id in $listeners){
             $p=Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction Stop
             $parent=Get-CimInstance Win32_Process -Filter "ProcessId=$($p.ParentProcessId)" -ErrorAction Stop
+            $probe=[Runner3396NativeProbe]::Inspect([int]$id,$expected,$who.User.Value)
+            $keys=@('QUERY','QUERY_ERROR','IMAGE_READABLE','EXACT_VENV','OWNER_MATCH','TOKEN_ERROR','STOP_HANDLE','STOP_HANDLE_ERROR')
+            for($k=0;$k -lt $keys.Count;$k++){Write-Output ('HEALTH_NATIVE_LISTENER_'+$keys[$k]+'='+$probe[$k])}
+            if($parent){
+              $parentProbe=[Runner3396NativeProbe]::Inspect([int]$parent.ProcessId,$expected,$who.User.Value)
+              for($k=0;$k -lt $keys.Count;$k++){Write-Output ('HEALTH_NATIVE_PARENT_'+$keys[$k]+'='+$parentProbe[$k])}
+            }
             Write-Output "HEALTH_LISTENER_PID=$id"
             Write-Output "HEALTH_LISTENER_SESSION=$($p.SessionId)"
             Write-Output "HEALTH_LISTENER_IMAGE_READABLE=$([bool]$p.ExecutablePath)"
