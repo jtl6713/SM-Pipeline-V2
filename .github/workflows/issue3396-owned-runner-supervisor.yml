@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'deploy/local-services/runner-supervisor/**'
+      - 'deploy/local-services/Runner-SupervisorControl.ps1'
+      - 'deploy/local-services/Deploy-SMService.ps1'
       - '.github/workflows/issue3396-owned-runner-supervisor.yml'
 permissions:
   contents: read
@@ -25,3 +27,21 @@ jobs:
         run: |
           python -m compileall -q .
           python -m unittest -v test_lifecycle test_owned_job test_integration
+
+      - name: Parse protected deployment and fixed supervisor client (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($file in @('../Runner-SupervisorControl.ps1','../Deploy-SMService.ps1')){
+            $tokens=$null;$errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
+            if($errors.Count){$errors|ForEach-Object {Write-Host $_.Message};throw 'PowerShell parser error'}
+          }
+          . ../Runner-SupervisorControl.ps1
+          foreach($case in @(@{Operation='stop';Token='bad'},@{Operation='start';Token=('a'*64);Source='main'})){
+            # Invalid calls are refused before any HTTP mutation (or if the
+            # intentionally unprovisioned fixture credential is absent).
+            $refused=$false
+            try{Invoke-RunnerSupervisorControl @case|Out-Null}catch{$refused=$true}
+            if(-not $refused){throw 'invalid supervisor control request accepted'}
+          }
