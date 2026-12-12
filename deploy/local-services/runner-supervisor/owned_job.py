@@ -10,6 +10,7 @@ import ctypes
 from ctypes import wintypes
 import os
 import subprocess
+import time
 import _winapi
 import msvcrt
 
@@ -29,6 +30,16 @@ terminate_job = bind("TerminateJobObject", wintypes.BOOL, wintypes.HANDLE, winty
 open_process = bind("OpenProcess", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
 get_pid = bind("GetProcessId", wintypes.DWORD, wintypes.HANDLE)
 close_handle = bind("CloseHandle", wintypes.BOOL, wintypes.HANDLE)
+class BasicAccounting(ctypes.Structure):
+    _fields_ = [
+        ("TotalUserTime", ctypes.c_longlong), ("TotalKernelTime", ctypes.c_longlong),
+        ("ThisPeriodTotalUserTime", ctypes.c_longlong), ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
+        ("TotalPageFaultCount", wintypes.DWORD), ("TotalProcesses", wintypes.DWORD),
+        ("ActiveProcesses", wintypes.DWORD), ("TotalTerminatedProcesses", wintypes.DWORD),
+    ]
+
+query_job = bind("QueryInformationJobObject", wintypes.BOOL, wintypes.HANDLE,
+                 ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
 QUERY_SYNC = 0x1000 | 0x00100000
 WAIT_TIMEOUT = 258
 
@@ -90,6 +101,12 @@ class OwnedJob:
             if thread is not None:
                 _winapi.CloseHandle(thread)
 
+    def empty(self):
+        accounting = BasicAccounting()
+        require(query_job(self.job, 1, ctypes.byref(accounting),
+                          ctypes.sizeof(accounting), None))
+        return accounting.ActiveProcesses == 0
+
     def _member(self, handle):
         member = wintypes.BOOL()
         require(is_in_job(handle, self.job, ctypes.byref(member)))
@@ -135,6 +152,11 @@ class OwnedJob:
         for handle in (self.listener, self.root):
             if _winapi.WaitForSingleObject(handle, 15000) != 0:
                 raise RuntimeError("owned process exit unverified")
+        deadline = time.monotonic() + 15
+        while not self.empty() and time.monotonic() < deadline:
+            time.sleep(.1)
+        if not self.empty():
+            raise RuntimeError("owned job descendants still active; no restart")
         if observe_listener() is not None:
             raise RuntimeError("port not released; no restart")
 
