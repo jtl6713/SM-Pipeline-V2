@@ -14,7 +14,7 @@ test("held approved Reel and rejected legacy YouTube video plan exact isolated p
  for(const row of [fixture(),fixture(false)]){
   const before=structuredClone(row);assert.equal(correctiveEligibility(row).eligible,true);
   const p=await plan(row);assert.deepEqual(row,before);assert.equal(p.payload.clips[0].googleDriveFileId,"sourceMasterID123");assert.equal(p.payload.clips[0].caption,clip.caption);
-  assert.equal(p.payload.clips[0].durationFrames,900);assert.equal(p.payload.clips[0].mediaAssetRecordId,clip.mediaAssetRecordId);
+  assert.equal(p.payload.durationIsExplicit,true);assert.equal(p.payload.timingMode,"authoritative");assert.equal(p.payload.durationInFrames,900);assert.equal(p.payload.clips[0].durationFrames,900);assert.equal(p.payload.clips[0].mediaAssetRecordId,clip.mediaAssetRecordId);
   assert.equal(p.payload.watermarkUrl,row.remotion_props.watermarkUrl);assert.equal(p.payload.voiceover.volume,1);assert.equal(p.payload.music.volume,.3);
   assert.equal(p.fresh_human_review_required,true);assert.equal(p.publication_authorized,false);
  }
