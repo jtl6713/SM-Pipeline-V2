@@ -758,6 +758,8 @@ export function ideaProductionConfigFields(payload, existingNotes = "", photoWai
     throw new Error("Minimum photo count cannot exceed maximum");
   }
 
+  // A settings-only save on an explicitly selected ordinary Idea cannot change its media authority.
+  const preserveCandidateMedia = photoWait.preserveCandidateMedia === true && !Object.hasOwn(payload, "library_asset_ids");
   const imageModeRaw = String(payload.carousel_image_mode || "").trim();
   if (imageModeRaw) {
     const imageMode = imageModeRaw === "Wait for matching photos" ? "Manual Upload" : imageModeRaw;
@@ -768,7 +770,9 @@ export function ideaProductionConfigFields(payload, existingNotes = "", photoWai
     if (imageModeRaw === "Wait for matching photos" && !fields.Production_Carousel_Slide_Count_Mode) {
       fields.Production_Carousel_Slide_Count_Mode = "Target range";
     }
-    if (imageModeRaw === "Wait for matching photos") {
+    if (preserveCandidateMedia) {
+      // The scoped candidate media action alone owns the confirmed selection and wait state.
+    } else if (imageModeRaw === "Wait for matching photos") {
       // Re-saving an already-ready photo idea must not silently put it back
       // in Listening for photos. Only re-arm the listener if the current
       // selected assets no longer satisfy the requested minimum.
@@ -791,7 +795,7 @@ export function ideaProductionConfigFields(payload, existingNotes = "", photoWai
   }
 
   const libraryIdsRaw = ideaLibraryAssetIdsFromPayload(payload);
-  const libraryIds = imageModeRaw === "Make AI Generated" ? [] : libraryIdsRaw;
+  const libraryIds = preserveCandidateMedia ? null : imageModeRaw === "Make AI Generated" ? [] : libraryIdsRaw;
   if (libraryIds !== null) {
     fields.Studio_Matched_Media_Assets = libraryIds;
   }
