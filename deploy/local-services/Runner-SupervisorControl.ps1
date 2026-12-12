@@ -94,7 +94,7 @@ function Invoke-RunnerSupervisorObservation {
 function Invoke-RunnerSupervisorControl {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][ValidateSet('status','begin','start','stop','restart','finish')][string]$Operation,
+        [Parameter(Mandatory)][ValidateSet('status','begin','start','stop','restart','finish','reconcile-startup')][string]$Operation,
         [string]$Token,
         [string]$Source
     )
@@ -103,6 +103,10 @@ function Invoke-RunnerSupervisorControl {
     $keyPath=Join-Path $root 'private\control.key'
     $key=(Get-Content -LiteralPath $keyPath -Raw).Trim()
     if($key -cnotmatch '^[a-f0-9]{64}$'){throw 'Runner supervisor credential not provisioned'}
+    if($Operation -eq 'reconcile-startup'){
+        $null=Assert-RunnerSupervisorTask -RequireRunning
+        if($Token -or $Source){throw 'Startup reconciliation takes no caller-provided identity or lease'}
+    }
     $body=@{operation=$Operation}
     if($Operation -in @('start','stop','restart','finish')){
         if($Token -cnotmatch '^[a-f0-9]{64}$'){throw 'Runner supervisor deployment lease required'}
