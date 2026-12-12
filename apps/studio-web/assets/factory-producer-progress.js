@@ -41,9 +41,14 @@
   }
   entries = restore();
   function persist() {
-    entries = entries.sort((a,b) => b.started_at - a.started_at).slice(0, 12);
+    // A matching authoritative retirement is closed, not live Factory activity.
+    // Keep unresolved, rejected, completed and other actionable outcomes visible.
+    entries = entries.filter(row => row.status !== "retired_unconfirmed")
+      .sort((a,b) => b.started_at - a.started_at).slice(0, 12);
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(entries)); } catch {}
   }
+  // Also clean up already-retired entries saved by older UI builds on reload.
+  if (entries.some(row => row.status === "retired_unconfirmed")) persist();
   const STEPS = ["Received", "Producer prep", "Production / render", "Quality Agent", "Ready for review"];
   function statusText(row) {
     return ({

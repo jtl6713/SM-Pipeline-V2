@@ -55,6 +55,7 @@ import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.m
 import {runQualityGalleryHandoff} from "./quality-gallery-handoff-3743.mjs";
 import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus, runHistoricalDerivativeReconciliation, runRenderHousekeepingEvidence, runSharedPreviewEvidenceCensus } from "./quality-artifact-lifecycle.mjs";
 import { resumePilsenNativeCompanions } from "./studio-native-gallery-companion-recovery.mjs";
+import { resumeMiamiFanout4522 } from "./miami-fanout-recovery-4522.mjs";
 import { manualQualityCanaryTarget } from "./quality-native-manual-canary.mjs";
 import { loadAuthoritativeFactoryCorrection } from "./factory-correction-authority.mjs";
 import { readFactoryClaimsDiagnostic } from "./factory-timing-r2-inspector.mjs";
@@ -1532,7 +1533,10 @@ export default {
           // Previous release: 0.10.1235-pastdue-native-gallery-rebook-975a
           // Previous release: 0.10.1236-partial-render-stall
           // Previous release: 0.10.1237-partial-render-guard
-          version: "0.10.1239-idea-auto-admission-3094",
+          // Previous release: 0.10.1238-partial-render-priority
+          // Previous release: 0.10.1239-pastdue-surge-clear-975a
+          // Previous release: 0.10.1240-short-music-continues
+          version: "0.10.1242-idea-auto-admission-3094",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5189,7 +5193,8 @@ export default {
           // Past Due proactive arm lived only on legacy light/heavy (after this
           // guarded return). Zero Studio_Past_Due_Proactive_Arm_Heal_v1 receipts
           // on matching RTP/Publishing tips while GUARDED_SCHEDULER stayed true.
-          ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 16 })
+          // Overnight ~30-tip waves need limit 24+ so arm keeps pace with tip arrivals.
+          ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 24 })
             .then(async (healed) => {
               if (!healed?.dirtyIds?.length) {
                 if (healed?.matched || healed?.scanned) {
@@ -5734,6 +5739,23 @@ export default {
       }).then(result=>{if(!result.skipped)console.info("QA_NATIVE_GALLERY_COMPANIONS_2873",JSON.stringify(result));})
         .catch(()=>console.warn("QA_NATIVE_GALLERY_COMPANIONS_2873 unavailable")));
     }
+    // #4522: exact held Miami galleries, only after the new Runner is live.
+    if (collectorCron === "* * * * *" && collectorMinute % 5 === 4
+        && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)
+        && env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true") {
+      ctx.waitUntil(resumeMiamiFanout4522({
+        read:path=>adminHoldSupabaseRest(env,path),bucket:env.STUDIO_MEDIA,
+        runnerReady:async()=>{
+          const root=String(env.PIPELINE_RUNNER_URL||"").trim().replace(/\/+$/,"");
+          if(!root)return false;
+          try {
+            const res=await fetch(root+"/health",{signal:AbortSignal.timeout(6000)}),h=await res.json();
+            return res.ok&&h.ok===true&&h.studio_native_gallery_fanout_release_4522===true&&h.studio_write_source==="supabase"&&h.supabase_pipeline_writes===true&&h.workload_governor_enabled===true&&h.recovery_read_only!==true;
+          }catch{return false;}
+        },resume:id=>enqueueStudioProductionJob(env,id,{resume:true}),
+      }).then(result=>{if(result.results?.length)console.info("QA_MIAMI_FANOUT_4522",JSON.stringify(result));})
+        .catch(()=>console.warn("QA_MIAMI_FANOUT_4522 unavailable")));
+    }
     // Issue #2593: after Runner music-view fix, resume only the already-
     // recovered C2239's exact, no-publish-held Studio Produce job once.
     if (String(event?.cron || "").trim() === "* * * * *") {
@@ -5917,7 +5939,7 @@ export default {
 
     // Legacy light/heavy backup only — guarded minute path owns Past Due arm
     // while WINDOWS_OUTAGE_GUARDED_SCHEDULER remains true (see 3159 block above).
-    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 16 })
+    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 24 })
       .then(async (healed) => {
         if (!healed?.dirtyIds?.length) {
           if (healed?.matched || healed?.scanned) {
@@ -6063,7 +6085,7 @@ export default {
       })
       .catch((error) => console.warn("FB Reel Ready-to-Render public heal unavailable", error)));
     // Legacy late backup for tips that tip mid-tick when guarded fence lifts.
-    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 12 })
+    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 16 })
       .then(async (healed) => {
         if (!healed?.dirtyIds?.length) return;
         await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
@@ -9198,6 +9220,10 @@ const STUDIO_R3_WORK_FORMULA = 'AND({Test_Run_ID}=BLANK(),AND({Asset_Selection_S
 const STUDIO_T1_WORK_FORMULA = 'AND({Test_Run_ID}=BLANK(),OR({Render_Status}="Ready for Render",{Render_Status}="Waiting in Render Queue"),{Composition_ID}!="",{Output_Filename}!="",{Render_Clip_List_JSON}!="",{Render_Total_Frames}>0,{Format}!="Story",{Studio_Output_Type}!="Story",OR({Timing_Status}=BLANK(),{Timing_Status}="Pending"),OR({Music_URL}!="",{Selected_Music_URL}!=""))';
 const STUDIO_R4_WORK_FORMULA = 'AND({Test_Run_ID}=BLANK(),AND({Render_Status}="Ready for Render",{Composition_ID}!="",{Output_Filename}!="",{Render_Clip_List_JSON}!="",{Render_Total_Frames}>0,{Final_File_URL}=""))';
 const STUDIO_RENDER_QUEUE_CANDIDATE_FORMULA = 'AND({Test_Run_ID}=BLANK(),OR({Render_Status}="Ready for Render",{Render_Status}="Waiting in Render Queue"),{Remotion_Job_ID}="",{Composition_ID}!="",{Output_Filename}!="",{Render_Clip_List_JSON}!="",{Render_Total_Frames}>0,{Final_File_URL}="")';
+// Blank Render_Status with a complete Selected package never matched the Ready|Waiting
+// queue formula, so tips idled In Production. Waiting without a Remotion_Job_ID is
+// included so the heal can stamp Ready and hand off to T1/admit.
+const STUDIO_INPROD_BLANK_RENDER_FORMULA = 'AND({Test_Run_ID}=BLANK(),{Published_At}=BLANK(),{Do_Not_Publish}=0,{Output_Status}="In Production",{Asset_Selection_Status}="Selected",OR({Render_Status}=BLANK(),{Render_Status}="Ready for Render",{Render_Status}="Ready to Render",{Render_Status}="Waiting in Render Queue"),{Remotion_Job_ID}="",{Composition_ID}!="",{Output_Filename}!="",{Render_Clip_List_JSON}!="",{Render_Total_Frames}>0,{Final_File_URL}="")';
 const STUDIO_RENDER_QUEUE_ACTIVE_FORMULA = 'AND({Test_Run_ID}=BLANK(),{Render_Status}="Rendering",{Remotion_Job_ID}!="",{Final_File_URL}="")';
 const STUDIO_RR1_WORK_FORMULA = 'AND({Test_Run_ID}=BLANK(),{Output_Status}="Ready for Review",{Review_Email_Sent_At}=BLANK(),OR({Review_Status}=BLANK(),{Review_Status}=""),OR(AND({Render_Status}="Rendered",{Final_File_URL}!=""),AND({Render_Status}="Native Photo Route",OR({Studio_Preview_URL}!="",{Thumbnail_URL}!="",{Selected_Assets_JSON}!="")),AND({Platform}="TikTok",{Studio_Output_Type}="Multi-Photo",{Composition_ID}="",{Render_Clip_List_JSON}!=""),AND({Platform}="Instagram",{Studio_Output_Type}="Carousel",{Composition_ID}="",{Selected_Assets_JSON}!=""),AND({Platform}="Facebook",{Studio_Output_Type}="Multi-Image Post",{Composition_ID}="",{Selected_Assets_JSON}!="")))';
 const STUDIO_CONTINUATION_CANDIDATE_FORMULA = 'AND({Test_Run_ID}=BLANK(),{Production_Request_Output}!=BLANK(),{Published_At}=BLANK(),NOT({Output_Status}="Published"),NOT({Output_Status}="Approved for Publishing"))';
@@ -10399,6 +10425,7 @@ export {
   STUDIO_T1_WORK_FORMULA,
   STUDIO_R4_WORK_FORMULA,
   STUDIO_RENDER_QUEUE_CANDIDATE_FORMULA,
+  STUDIO_INPROD_BLANK_RENDER_FORMULA,
   STUDIO_RENDER_QUEUE_ACTIVE_FORMULA,
   STUDIO_RR1_WORK_FORMULA,
   STUDIO_CONTINUATION_CANDIDATE_FORMULA,

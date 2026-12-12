@@ -10503,6 +10503,8 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
   // Detect ALL stale Submitted approvals, including those whose
   // Promoted_Content_Item backlink was never written. An I4 Idea/Content
   // relationship, not that fallible request backlink, supplies the proof.
+  // Supabase is the SoR for Submitted stamp recovery. Airtable listRecords
+  // cooldown/retirement left ordinary autonomous stamp-waits unscanned forever.
   const pending = await (guardedSelectedPhotoOnly
     ? Promise.all([supabaseRest(env, "production_requests?request_status=eq.Submitted&publish_status->>Active=eq.true"
       + "&or=(publish_status->>Test_Run_ID.is.null,publish_status->>Test_Run_ID.eq.)"
@@ -10519,12 +10521,18 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
           if (groups.some(rows=>!Array.isArray(rows))) throw new Error("Guarded production recovery scan unverified");
           return [...new Map(groups.flat().map(row=>[row.airtable_record_id,row])).values()].map(airtableShapedProductionRequestFromSupabase);
         })
-    : listRecords(env, PRODUCTION_REQUEST_TABLE, {
-    limit: Math.min(16, Math.max(4, limit * 2)),
-    sortField: "Submitted_At",
-    sortDirection: "asc",
-    filterFormula: 'AND({Test_Run_ID}=BLANK(),{Active}=1,{Request_Status}="Submitted")',
-  })).catch((error) => {
+    : supabaseRest(env, "production_requests?request_status=eq.Submitted&publish_status->>Active=eq.true"
+      + "&or=(publish_status->>Test_Run_ID.is.null,publish_status->>Test_Run_ID.eq.)"
+      + "&production_job->>step=eq.stamp"
+      + "&production_job->>detail=eq." + encodeURIComponent("Waiting for complete committed platform destination handoff")
+      + "&select=airtable_record_id,request_status,production_notes,production_job,publish_status,created_at,updated_at,idea_candidate_id,promoted_content_item_id"
+      + "&order=publish_status->>Studio_Approval_Recovery_Last_Attempt_At.asc.nullsfirst,publish_status->>Submitted_At.asc.nullslast,updated_at.asc.nullslast"
+      + "&limit=" + encodeURIComponent(String(Math.min(16, Math.max(4, limit * 2))))
+    ).then((rows) => {
+      if (!Array.isArray(rows)) throw new Error("Submitted stamp recovery scan unverified");
+      return rows.map(airtableShapedProductionRequestFromSupabase);
+    })
+  ).catch((error) => {
     console.warn("Studio submitted approval recovery scan unavailable", error);
     return [];
   });
@@ -11262,13 +11270,19 @@ export async function studioContinuationStampPackage(env, po, context) {
     fields.Output_Notes = az
       ? `origin=az-finished-video; ez-input=finished-video. Story teaser: first ${FINISHED_STORY_TEASER_SECONDS}s of the finished file, keep original audio (keepSourceAudio). Skip P1/voiceover/library music. az-auto-queue=1.${modeStamp}`
       : `origin=ez-wizard; ez-input=finished-video. Story teaser: first ${FINISHED_STORY_TEASER_SECONDS}s of the finished file, keep original audio (keepSourceAudio). Skip P1/voiceover/library music.`;
-  } else if (nativePhoto && (sourcePackage?.clips || []).length) {
+  } else if (nativePhoto && (sourcePackage?.clips || []).length && seed.Output_Status === "Ready for Review") {
     fields.Output_Status = "Ready for Review";
     fields.Render_Status = "Native Photo Route";
     fields.Asset_Selection_Status = null;
     fields.Studio_Preview_URL = seed.Studio_Preview_URL;
     fields.Composition_ID = null;
     fields.Output_Filename = null;
+    if (effective.platform === "TikTok") {
+      for (const key of ["Image_Output_Selected", "Asset_Aspect_Family", "Image_Count", "TikTok_Draft_Type",
+        "Image_Output_Type", "Image_Publish_Mode", "Review_Status", "Publish_Status", "Auto_Publish_Enabled"]) {
+        if (Object.prototype.hasOwnProperty.call(seed, key)) fields[key] = seed[key];
+      }
+    }
   } else if (nativePhoto) {
     fields.Output_Status = "In Production";
     fields.Render_Status = null;

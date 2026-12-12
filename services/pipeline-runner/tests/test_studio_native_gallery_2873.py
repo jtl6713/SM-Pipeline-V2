@@ -255,3 +255,24 @@ def test_body_source_wrong_ratio_small_or_wrong_format_fails_closed(fmt,size):
     Image.new("RGB",size).save(b,fmt)
     with pytest.raises(RuntimeError,match="source geometry invalid"):
         g._prepare_body_jpeg(b.getvalue())
+
+
+def test_exact_pipeline_fanout_hold_is_producer_recoverable_not_generic_release():
+    bag={"Publish_Hold_Reason":g.FANOUT_HOLD}
+    row={"do_not_publish":True,"publish_hold_source":"pipeline","publish_hold_reason":g.FANOUT_HOLD,
+         "publish_hold_set_at":"2026-12-12T02:00:00Z","auto_publish_enabled":False,"error_messages":bag,
+         "platform_output_type":"Facebook Photo Set","output_status":"Ready for Review",
+         "render_status":"Native Photo Route","review_status":"Pending Review","publish_status":"Not Ready"}
+    assert g._fanout_hold(row) and g._safe_output(row)
+    assert not g._fanout_hold({**row,"publish_hold_source":"quality_assurance"})
+    assert not g._fanout_hold({**row,"error_messages":{**bag,"Copyright_Hold":True}})
+    assert not g._fanout_hold({**row,"error_messages":{**bag,"Publish_Attempt_Count":1}})
+    assert not g._fanout_hold({**row,"scheduled_post_date":"2026-12-12"})
+    assert not g._fanout_hold({**row,"auto_publish_enabled":True})
+    shaped={"fields":{"Platform":"Facebook","Studio_Output_Type":"Multi-Image Post",
+         "Output_Status":"Ready for Review","Render_Status":"Native Photo Route","Review_Status":"Pending Review",
+         "Publish_Status":"Not Ready","Do_Not_Publish":True,"Publish_Hold_Reason":g.FANOUT_HOLD,
+         "Selected_Assets_JSON":json.dumps({"authority":g.AUTHORITY,"selected_clips":[{"id":1}]})}}
+    assert g.pending_gallery(shaped)
+    assert pick_resume_step({},[shaped])=="render"
+    assert not g.pending_gallery({"fields":{**shaped["fields"],"Copyright_Hold":True}})

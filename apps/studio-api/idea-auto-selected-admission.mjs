@@ -40,3 +40,68 @@ export function automaticSelectedIdeaAdmission(fields = {}, now = Date.now()) {
   if (ids.length<minimum) return null;
   return {...route, ids};
 }
+
+export function readyProductionIdeaPlan(idea, requestRecord, {f,canonicalProductionPlatforms,PR_PLATFORMS,linkedRecordIds,AUTONOMOUS_STANDARD_PLATFORMS}) {
+  // Filter retired platform values while preserving supported destinations.
+  const platforms = autonomousItem4Platforms(canonicalProductionPlatforms(
+    (Array.isArray(f(idea, "Production_Target_Platforms")) && f(idea, "Production_Target_Platforms").length)
+      ? f(idea, "Production_Target_Platforms")
+      : ((Array.isArray(f(requestRecord, "Target_Platforms")) && f(requestRecord, "Target_Platforms").length)
+        ? f(requestRecord, "Target_Platforms")
+        : ((Array.isArray(f(idea, "Suggested_Platforms")) && f(idea, "Suggested_Platforms").length)
+          ? f(idea, "Suggested_Platforms")
+          : AUTONOMOUS_STANDARD_PLATFORMS))
+  ).filter((platform) => PR_PLATFORMS.has(platform)));
+  const contentType = String(f(idea, "Production_Content_Type") || f(requestRecord, "Master_Content_Type") || "Vertical Short Video").trim()
+    || "Vertical Short Video";
+  const libraryIds = [...new Set([
+    ...linkedRecordIds(f(idea, "Studio_Matched_Media_Assets")),
+    ...parseIdeaNotedMediaIds(f(idea, "Production_Config_Notes")),
+  ].filter((id) => /^rec[A-Za-z0-9]+$/.test(String(id || ""))))];
+  return { platforms, contentType, libraryIds };
+}
+
+export async function validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason}) {
+    const profileId = firstLinkedRecordId(f(idea,"Content_Profile"));
+    const profile = profileId ? await airtableFetch(env,STUDIO_IDEA_PROFILE_TABLE_ID,profileId) : null;
+    if (!f(profile,"Active") || !f(profile,"Autonomous_Produce_Enabled"))
+      return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"blocked",stage:"profile_auto_produce_disabled",completed_reason:"profile_auto_produce_disabled"});
+    // Strictly revalidate the exact saved selection at the existing durable
+    // dispatcher. Never replace a restricted/wrong-profile asset silently.
+    for (const id of selectedAdmission.ids) {
+      const media = await airtableFetch(env,env.AIRTABLE_MEDIA_TABLE_ID,id);
+      if (media?.id!==id || firstLinkedRecordId(f(media,"Content_Profile"))!==profileId ||
+          f(media,"Media_Class")!=="Image" || ideaLibraryRejectReason(media))
+        return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"retry_wait",stage:"waiting_assets",retry_delay_ms:5*60*1000,last_error:"Saved selected media requires qualification"});
+    }
+    plan.libraryIds=selectedAdmission.ids;
+    plan.contentType=selectedAdmission.content_type;
+    plan.platforms=selectedAdmission.platforms;
+  return null;
+}
+
+export async function monitorReadyProductionRequest(env, requestRecord, {listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs}) {
+  const outputs = await listStudioContinuationCandidates(env, {
+    requestRecordId: requestRecord.id,
+    limit: 20,
+  });
+  if (readyProductionOutputsAwaitingFinalApproval(outputs)) {
+    return { complete: true, output_count: outputs.length };
+  }
+  if (productionNotesRevisionOpen(f(requestRecord, "Production_Notes"))) {
+    return { blocked: true, reason: "factory_revision_open", output_count: outputs.length };
+  }
+  const job = parseStudioProductionJob(requestRecord);
+  const step = String(job?.step || "").trim();
+  if (!job || step === "blocked") {
+    try { await enqueueStudioProductionJob(env, requestRecord.id, { resume: true }); } catch (error) {
+      console.warn("Ready-to-produce job enqueue/resume failed", requestRecord.id, error);
+    }
+  }
+  await advanceStudioProductionOutputs(env, { requestRecordId: requestRecord.id, waitMs: 0 });
+  return {
+    complete: false,
+    output_count: outputs.length,
+    produce_step: step || null,
+  };
+}

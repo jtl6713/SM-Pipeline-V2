@@ -3931,6 +3931,22 @@ export function deskHealOutputFilter(kind, options = {}) {
       + "&output_filename=not.is.null&render_total_frames=gt.0&or=(final_file_url.is.null,final_file_url.eq.)"
       + "&and(error_messages->>Composition_ID.not.is.null,error_messages->>Composition_ID.neq.)";
   }
+  if (kind === "inprod_blank_render") {
+    // Blank Render_Status + Selected package never matched Ready|Waiting queue.
+    // Waiting without Remotion_Job_ID is included so heal can stamp Ready.
+    const statuses = [
+      encodeDeskFilterValue("Ready for Render"),
+      encodeDeskFilterValue("Ready to Render"),
+      encodeDeskFilterValue("Waiting in Render Queue"),
+    ].join(",");
+    return "test_run_id=is.null&published_at=is.null&do_not_publish=eq.false"
+      + `&output_status=eq.${encodeDeskFilterValue("In Production")}`
+      + `&error_messages->>Asset_Selection_Status.eq.${encodeDeskFilterValue("Selected")}`
+      + `&or=(render_status.is.null,render_status.eq.,render_status.in.(${statuses}))`
+      + "&or=(remotion_job_id.is.null,remotion_job_id.eq.)&render_clip_list=not.is.null"
+      + "&output_filename=not.is.null&render_total_frames=gt.0&or=(final_file_url.is.null,final_file_url.eq.)"
+      + "&and(error_messages->>Composition_ID.not.is.null,error_messages->>Composition_ID.neq.)";
+  }
   if (kind === "render_stale_final") {
     // Match Airtable: uploaded final + live Remotion status, OR blank/Rendered
     // Render_Status with Final_File_URL while Output_Status is still In Production.
@@ -4143,7 +4159,9 @@ function deskHealSelect(kind) {
   if (kind === "render_vo" || kind === "render_unfetchable" || kind === "inventory_unfetchable") {
     return `${OUTPUT_SELECT},render_clip_list,remotion_props`;
   }
-  if (kind === "render_queue") return `${OUTPUT_SELECT},render_heal_fields`;
+  if (kind === "render_queue" || kind === "inprod_blank_render") {
+    return `${OUTPUT_SELECT},render_heal_fields,render_clip_list,output_filename,render_total_frames`;
+  }
   if (kind === "render_failed") {
     return `${OUTPUT_SELECT},render_clip_list,output_filename,render_total_frames,final_file_storage_status`;
   }
@@ -5869,6 +5887,25 @@ export function studioTypedRenderColumns(fields = {}) {
   return columns;
 }
 
+// #4522: canonical create and sparse patch must persist source identity in
+// the SAME write as the lifecycle status. Lean list projection deliberately
+// omits these fields; omitted values must not erase an existing package.
+export function studioTypedSourcePackageColumns(fields = {}) {
+  const columns = {};
+  for (const key of ["Selected_Assets_JSON", "Render_Clip_List_JSON"]) {
+    if (!Object.prototype.hasOwnProperty.call(fields, key)) continue;
+    const raw = fields[key];
+    if (raw == null || raw === "") {
+      columns[OUTPUT_JSON_COLUMNS[key]] = null;
+      continue;
+    }
+    const parsed = jsonColumn(raw);
+    if (!parsed) throw Error("Invalid source package JSON: " + key);
+    columns[OUTPUT_JSON_COLUMNS[key]] = parsed;
+  }
+  return columns;
+}
+
 export function mapAirtableOutputToSupabase(record, { profileUuid, contentUuidByAirtableId, fullRecord = false }) {
   const fields = record?.fields || {};
   const contentAirtableId = firstLink(fields.Content_Item);
@@ -6832,6 +6869,7 @@ export function buildPresentOutputColumnPatch(record, {
   if (present("Remotion_Job_ID")) body.remotion_job_id = fields.Remotion_Job_ID || null;
   if (present("Selected_Clip_Count")) body.selected_clip_count = fields.Selected_Clip_Count ?? null;
   Object.assign(body, studioTypedRenderColumns(fields));
+  Object.assign(body, studioTypedSourcePackageColumns(fields));
   if (present("Publish_Next_Retry_At")) body.publish_next_retry_at = fields.Publish_Next_Retry_At || null;
   if (present("YouTube_Stage")) body.youtube_stage = selectName(fields.YouTube_Stage);
   if (present("TikTok_Draft_Status")) body.tiktok_draft_status = selectName(fields.TikTok_Draft_Status);
@@ -6972,6 +7010,7 @@ export async function syncAirtableOutputRowToSupabase(env, record, options = {})
       contentUuidByAirtableId,
       fullRecord: false,
     });
+    Object.assign(row, studioTypedSourcePackageColumns(record.fields || {}));
     row.updated_at = new Date().toISOString();
     await upsertChunk(env, "platform_outputs", [row]);
     await patchRenderHealColumns(env, record).catch((error) => {

@@ -121,7 +121,10 @@ test("cron scans Submitted regardless of absent Promoted_Content_Item and readba
   const start=source.indexOf("export async function studioHealPromotedMissingFanout");
   const end=source.indexOf("/*__STUDIO_WORKER_END:studioHealPromotedMissingFanout__*/",start);
   const body=source.slice(start,end);
-  assert.match(body,/\{Request_Status\}="Submitted"\)/);
+  assert.match(body,/request_status=eq\.Submitted/);
+  assert.match(body,/Waiting for complete committed platform destination handoff/);
+  assert.match(body,/Submitted stamp recovery scan unverified/);
+  assert.doesNotMatch(body,/filterFormula: 'AND\(\{Test_Run_ID\}=BLANK\(\),\{Active\}=1,\{Request_Status\}="Submitted"\)'/);
   assert.doesNotMatch(body,/\{Request_Status\}="Submitted",\{Promoted_Content_Item\}!=BLANK\(\)/);
   assert.match(body,/verifySubmittedPromotionOwnership\(/);
   assert.match(body,/if \(!proof\.safe\)/);
