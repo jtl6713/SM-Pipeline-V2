@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {correctiveRemixOptions,correctiveEligibility,prepareCorrectiveRemix,acceptCorrectiveRemix} from "./factory-corrective-remix-2593.mjs";
+import {correctiveRemixOptions,correctiveEligibility,prepareCorrectiveRemix,acceptCorrectiveRemix,correctiveRemixReleaseEnabled} from "./factory-corrective-remix-2593.mjs";
 const rev="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",profile="recPPPPPPPPPPPPPP",id="11111111-1111-1111-1111-111111111111",content="22222222-2222-2222-2222-222222222222",pid="33333333-3333-3333-3333-333333333333",aid="44444444-4444-4444-4444-444444444444";
 const clip={id:"studio-source-1",mediaAssetRecordId:"recAAAAAAAAAAAAAA",googleDriveFileId:"variantDriveID123",order:1,startFrame:0,durationFrames:900,mediaKind:"photo",url:"https://media.chicagoshining.com/studio/previews/photo.jpg",src:"https://media.chicagoshining.com/studio/previews/photo.jpg",caption:"preserve"};
 function fixture(approved=true){return {id,airtable_record_id:"recOOOOOOOOOOOOOO",content_item_id:content,content_profile_id:pid,updated_at:"2026-12-11T12:00:00Z",platform:approved?"Instagram":"YouTube",studio_output_type:approved?"Reel":"Slideshow Video",output_status:approved?"Approved for Publishing":"Changes Requested",review_status:approved?"Approved":"Changes Requested",render_status:"Rendered",remotion_job_id:"old-job",final_file_url:"old-final",studio_preview_url:"old-preview",output_filename:"studio-original.mp4",do_not_publish:approved,auto_publish_enabled:approved,publish_hold_source:approved?"quality_assurance_2593":null,publish_hold_reason:approved?"failed":null,studio_scheduled_at:approved?"2026-12-23T00:00:00Z":null,render_total_frames:approved?900:null,
@@ -39,4 +39,19 @@ test("read-only choices exclude unknown rights and expose no private media URLs"
  assert.deepEqual(choices.music.map(a=>a.id),[aid]);assert.deepEqual(choices.clips.map(a=>a.id),[clip.id]);assert.deepEqual(row,before);
  assert.doesNotMatch(JSON.stringify(choices),/DriveID|https:\/\//);
  assert.equal((await correctiveRemixOptions({}, {row:{...row,published_at:"now"},profile},()=>{throw Error("must not read")})).eligible,false);
+});
+
+test("protected release opens only original held IG 11035, never a sibling or changed job",async()=>{
+ const row={...fixture(),airtable_record_id:"rec41qXdPgUTOF3p9",output_number:11035,remotion_job_id:"job-20261122042645-03be763f"};
+ row.error_messages.SM_Creative_QA_Hold_2593.render_job_id=row.remotion_job_id;
+ assert.equal(correctiveRemixReleaseEnabled(row),true);
+ for(const patch of [{output_number:11036},{airtable_record_id:"rec85K1JEs728lA8s"},{remotion_job_id:"changed"},{do_not_publish:false},{publish_hold_source:"owner"}])
+  assert.equal(correctiveRemixReleaseEnabled({...row,...patch}),false);
+ const p=await plan(row,{...input,expected_job_id:row.remotion_job_id});
+ let calls=0;const result=await acceptCorrectiveRemix({}, {row,plan:p},async(_env,path,options)=>{
+  calls++;assert.equal(path,"rpc/studio_2593_accept_corrective_remix");
+  assert.deepEqual(options.body.p_expected,row);assert.equal(options.body.p_plan,p);
+  return {accepted:true,revision_id:rev,output_record_id:row.airtable_record_id,state:"accepted"};
+ });
+ assert.equal(result.accepted,true);assert.equal(calls,1);
 });
