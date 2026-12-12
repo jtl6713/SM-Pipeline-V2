@@ -49,9 +49,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for run in 48914303737 48924589164; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.conclusion' | grep -Fx success
-          done
+          # Require the successful main-only current-source observation, not the obsolete release.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48935971882" | jq -e '
+            .conclusion=="success" and .event=="push" and .head_branch=="main"
+            and .head_sha=="c1aca51cc71d8d035d5438a2e2995f7fff60d1eb"
+            and .path==".github/workflows/issue3396-current-runner-source.yml"
+          ' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48935971882/jobs" | jq -e '
+            any(.jobs[]; .id==150509322478 and .name=="observe" and .conclusion=="success")
+          ' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48924589164" --jq '.conclusion' | grep -Fx success
       - name: Exact corrective render and harvest through protected Ops
         shell: bash
         env:
