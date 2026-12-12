@@ -58,6 +58,57 @@ def meta_gallery(platform, output_type, mapping=""):
             or platform == "Facebook" and (mapping == "Facebook Photo Set" or output_type in {"Photo Set", "Multi-Image Post"}))
 
 
+def owned_gallery(output):
+    selected = parse_json_field(field(output, "Selected_Assets_JSON"))
+    return (meta_gallery(field_str(output, "Platform"), field_str(output, "Studio_Output_Type"),
+                         field_str(output, "Platform_Output_Type"))
+            and isinstance(selected, dict) and selected.get("authority") == AUTHORITY)
+
+
+def native_review_manifest_ready(output):
+    """Structural proof only; Factory retains the linked-media and approval gates."""
+    selected = parse_json_field(field(output, "Selected_Assets_JSON"))
+    rendered = parse_json_field(field(output, "Render_Clip_List_JSON"))
+    try:
+        count = int(field(output, "Selected_Clip_Count") or 0)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(selected, dict) or not isinstance(rendered, list):
+        return False
+    clips = selected.get("selected_clips")
+    if not isinstance(clips, list) or len(clips) != count or len(rendered) != count or count < 1:
+        return False
+    def identity(clip):
+        if not isinstance(clip, dict):
+            return None
+        try:
+            order = int(clip.get("order") or 0)
+        except (TypeError, ValueError):
+            return None
+        return (order, str(clip.get("media_asset_record_id") or clip.get("mediaAssetRecordId") or ""),
+                str(clip.get("google_drive_file_id") or clip.get("googleDriveFileId") or ""),
+                str(clip.get("url") or clip.get("src") or ""))
+    tuples = [identity(c) for c in clips]
+    if tuples != [identity(c) for c in rendered] or any(
+            not t or t[0] != i or not REC.fullmatch(t[1]) or not re.fullmatch(r"[A-Za-z0-9_-]{15,}",t[2])
+            or not t[3].startswith(CDN + "studio/previews/") or ".." in t[3]
+            for i,t in enumerate(tuples,1)):
+        return False
+    return all(len({t[k] for t in tuples}) == count for k in (1,2,3))
+
+
+def verified_gallery(output):
+    if not owned_gallery(output) or not native_review_manifest_ready(output):
+        return False
+    selected = parse_json_field(field(output, "Selected_Assets_JSON"))
+    marker = selected.get(KEY)
+    return (isinstance(marker, dict) and marker.get("complete") is True
+            and marker.get("human_approval_required") is True and marker.get("provider_writes") == 0
+            and marker.get("slide_count") == len(selected["selected_clips"])
+            and 2 <= marker["slide_count"] <= 10
+            and bool(re.fullmatch(r"[0-9a-f]{64}", str(marker.get("package_sha256") or ""))))
+
+
 def selected_body(clips):
     """A generated cover occupies slot one; no overflow warning or blocking."""
     return list(clips[:9])
@@ -75,7 +126,7 @@ def pending_gallery(output):
                          field_str(output, "Platform_Output_Type"))
             and isinstance(selected, dict) and selected.get("authority") == AUTHORITY
             and isinstance(selected.get("selected_clips"), list)
-            and not (isinstance(selected.get(KEY), dict) and selected[KEY].get("complete") is True))
+            and not verified_gallery(output))
 
 
 def _one(rows):
@@ -413,7 +464,7 @@ def complete_gallery(client, request, parent, output):
     cover_drive = (parent_row.get("extras") or {}).get("Thumbnail_Google_Drive_File_ID")
     cover_url = str(parent_row.get("thumbnail_url") or "")
     cover_status = (parent_row.get("extras") or {}).get("Thumbnail_Status")
-    recovered_cover = fanout and cover_status == "Not Needed" and bool((parent_row.get("extras") or {}).get("Thumbnail_Prompt"))
+    recovered_cover = cover_status == "Not Needed" and bool((parent_row.get("extras") or {}).get("Thumbnail_Prompt"))
     if (not cover_drive or not cover_url.startswith(CDN + "studio/previews/thumbnails/" + pid + "/")
             or (cover_status != "Generated" and not recovered_cover)):
         raise RuntimeError("Native gallery generated cover provenance missing")
@@ -588,12 +639,17 @@ def complete_gallery(client, request, parent, output):
                              "aspect_ratio":"4:5","thumbnail_url":prepared[0]["url"],"studio_preview_url":prepared[0]["url"],
                              "output_caption":caption,
                              "output_status":"Ready for Review","review_status":"Review Sent","publish_status":"Not Ready",
-                             "auto_publish_enabled":False,"error_messages":bag,"updated_at":at,**release})
+                             "auto_publish_enabled":False,"publish_retry_eligible":False,
+                             "image_output_selected":True,"image_count":len(prepared),"asset_aspect_family":"4:5",
+                             **({"fb_image_publish_mode":"Multi-Photo Collage"} if row.get("platform")=="Facebook" else {}),
+                             "error_messages":bag,"updated_at":at,**release})
     if not isinstance(changed,list) or len(changed)!=1:
         from studio_produce.workload_governor import AdmissionDeferred
         raise AdmissionDeferred("Native gallery changed during production; retry safely")
     check = _one(read(f"platform_outputs?airtable_record_id=eq.{oid}&select=selected_assets,selected_clip_count,error_messages,output_status,do_not_publish,auto_publish_enabled,review_status,publish_status&limit=2"))
-    if check.get("selected_clip_count") != len(slides) or check.get("error_messages",{}).get(KEY) != marker:
+    if (check.get("selected_clip_count") != len(slides) or check.get("error_messages",{}).get(KEY) != marker
+            or check.get("output_status") != "Ready for Review" or check.get("review_status") != "Review Sent"
+            or check.get("publish_status") != "Not Ready" or check.get("auto_publish_enabled") is not False):
         raise RuntimeError("Native gallery output readback failed")
     if fanout and (check.get("do_not_publish") is not False or check.get("auto_publish_enabled") is not False
                    or check.get("review_status") != "Review Sent" or check.get("publish_status") != "Not Ready"
