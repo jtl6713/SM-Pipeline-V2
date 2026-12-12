@@ -963,6 +963,7 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                         raise RuntimeError("Story original output receipt changed")
                     history_stage="original_provider_get"
                     raw=download_receipted_history(durable.provider_receipt,text,voice_id)
+                    container_differs=hashlib.sha256(raw).hexdigest()!=str((durable.provider_receipt or {}).get("audio_sha256") or "")
                     settings=pipeline_settings(client)
                     storage=R2UploadClient(settings)
                     history_stage="normalized_cache_or_recovery"
@@ -992,7 +993,7 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                             or checked.normalized_sha256!=durable.normalized_sha256 or checked.state!=durable.state):
                         raise RuntimeError("Story recovery receipt changed")
                     history_stage="persist_and_verify_recovered_bytes"
-                    sha=prepare_receipted_story_recovery(checked,raw,data)
+                    sha=prepare_receipted_story_recovery(checked,raw,data,history_container_verified=container_differs)
                     if not storage.story_audio_exists(key):
                         storage.put_object(key,data,"audio/mpeg")
                     readback=storage.read_story_audio(key,sha)
