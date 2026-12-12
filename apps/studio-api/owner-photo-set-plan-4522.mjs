@@ -20,3 +20,30 @@ export function ownerPhotoSetResumeType(notes, ideaType, requestType, fallback) 
     && String(ideaType||"").trim()==="Photo Set" && ["Photo Set","Carousel"].includes(String(requestType||"").trim())
     ? "Photo Set" : fallback;
 }
+
+export async function ownerPhotoSetReplanContext(env, current, idea, pick, {
+  f, canonicalProductionPlatforms, item4AssetManifest, item4PlanHasVideo,
+  item4ParseJson, autonomousHasUsableItem4Plan, airtableFetch, PRODUCTION_REQUEST_TABLE,
+  outputRowsForProductionRequest, linkedRecordIds, productionNotesRevisionOpen, parseStudioProductionJob, HttpError,
+}) {
+  const type=ownerPhotoSetResumeType(f(current,"Production_Notes"),f(idea,"Production_Content_Type"),f(current,"Master_Content_Type"),pick.content_type);
+  if(type!=="Photo Set")return {current,ownerPhotoPlan:null,ownerPlanMismatch:false};
+  const targets=canonicalProductionPlatforms(f(idea,"Production_Target_Platforms")||[]);
+  const masters=item4AssetManifest(current);
+  const ownerPhotoPlan=ownerPhotoSetPlan(type,targets.length?targets:canonicalProductionPlatforms(f(current,"Target_Platforms")||[]),masters.length,{hasVideo:item4PlanHasVideo(current,masters)});
+  const plan=record=>String(f(record,"Studio_Output_Plan_JSON")||"");
+  const ownerPlanMismatch=!ownerPhotoSetPlanMatches(item4ParseJson(plan(current),null)?.items,ownerPhotoPlan.expected);
+  if(ownerPlanMismatch&&autonomousHasUsableItem4Plan(current)){
+    const latest=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,current.id);
+    const rows=await outputRowsForProductionRequest(env,current.id,{includeInactive:true});
+    if(String(f(latest,"Request_Status")||"")!=="Draft"||
+        linkedRecordIds(f(latest,"Promoted_Content_Item")).length||
+        productionNotesRevisionOpen(f(latest,"Production_Notes"))||
+        Object.keys(parseStudioProductionJob(latest)||{}).length||
+        rows.some(row=>linkedRecordIds(f(row,"Platform_Output")).length)||
+        plan(latest)!==plan(current))
+      throw new HttpError(409,"Photo Set destination mismatch; existing production preserved for review");
+    current=latest;
+  }
+  return {current,ownerPhotoPlan,ownerPlanMismatch};
+}
