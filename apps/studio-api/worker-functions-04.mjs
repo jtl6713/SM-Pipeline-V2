@@ -13806,6 +13806,15 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
     throw new HttpError(409, "Restore this idea before preparing it for review");
   }
 
+  // Automatic discovery and an operator click share one admission lease.
+  // Do not edit the configuration of a request that already owns this Idea.
+  const verifyNoExisting = productionModeRoutingEnabled(env);
+  if (verifyNoExisting) {
+    const canonical = await listSupabaseOpenProductionRequestsForIdea(env, ideaId);
+    if (!Array.isArray(canonical)) throw new HttpError(503, "Production ownership unavailable; check progress before retrying");
+    if (canonical.length) throw new HttpError(409, "An existing Production request owns this Idea. Check its progress before retrying.");
+  }
+
   const explicitlySelectedPlatforms = Array.isArray(payload.platforms) && payload.platforms.length > 0;
   const platforms = autonomousItem4Platforms(canonicalProductionPlatforms(
     explicitlySelectedPlatforms
@@ -13859,7 +13868,7 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
     video_duration: payload.video_duration || f(idea, "Production_Video_Duration") || 30,
     production_notes: stampPrepareToReviewNotes(payload.production_notes || f(idea, "Production_Notes") || ""),
   };
-  let requestRecord = await createDraftForIdea(env,idea,authorization,input,{directModeLease:true});
+  let requestRecord = await createDraftForIdea(env,idea,authorization,input,{directModeLease:true,requireNoExistingRequest:verifyNoExisting});
   await attachItem4LibraryAssetIds(env, requestRecord.id, libraryIds, authorization);
   requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
 
