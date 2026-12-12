@@ -1528,7 +1528,7 @@ export default {
           // Previous release: 0.10.1232-pastdue-tt-drive-waiting-975a
           // Previous release: 0.10.1233-candidate-watch-volume
           // Previous release: 0.10.1234-pastdue-arm-guarded-975a
-          version: "0.10.1235-pastdue-native-gallery-rebook-975a",
+          version: "0.10.1236-preapproval-publish-guard-3094",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,

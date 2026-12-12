@@ -2293,3 +2293,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 
 # 0.10.1235-pastdue-native-gallery-rebook-975a — native_gallery asset-hold rebook + studio_scheduled_at; guarded-minute arm baseline retained
 # deploy trigger 2026-12-12T01:25:53Z
+
+2026-12-12 UTC — #3094 protected Worker-only release of merged #4466 (af69b82a89a6b2bdf6b29b5c76b2a62acfd6fdca), exact head 9e1505d659c9c1a1dfaa7bd0e4d873ca0900e185 22/22 CI passed. Reject preapproval Production/Ready for Review dispatch, preserve existing Approved Finished Video and native recovery paths. Owner-local Runner 9842bcb independently verified all 862 managed blobs and local/public health in 48914303737/job150437449335, cap3; no Runner restart or protected Runner status inferred. Corrective #2593 remains disabled. Require protected Worker deployment and functional evidence; no automatic approval or publication authorized by this release.
