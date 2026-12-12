@@ -611,6 +611,15 @@ def _process_one_output(
     if source_receipt(output) is not None and job_id != expected_job_id:
         return {"processed": False, "reason": "selected_photo_render_job_mismatch", **preview}
 
+    ordinary_fallback = expected_selected_identity is None and not (
+        scoped and (scoped_marker.get("source_identity") is not None or scoped_marker.get("corrective") is True))
+    if ordinary_fallback and any(field_str(output, k) for k in (
+            "Final_File_ID", "Final_File_URL", "Studio_Preview_URL")):
+        # Do not change an ambiguous partial finalization to Uploading or
+        # create a second Drive artifact. The exact existing file must be
+        # reconciled before legacy R5 may continue.
+        return {"processed": False, "reason": "r5_existing_artifact_requires_reconciliation", **preview}
+
     if expected_selected_identity is not None:
         current, stale_error = _current_or_stale(
             client, output["id"], expected_job_id=expected_job_id,
@@ -953,10 +962,6 @@ def _process_one_output(
             expected_selected_identity=expected_selected_identity,
         )
         if post_write_stale:
-            if ordinary_reservation is not None:
-                return {"processed": False, "reason": "r5_finalization_readback_unverified",
-                        "error": post_write_stale, "drive_file_id": file_id,
-                        "orphan_preview_key": preview_key, **preview}
             if expected_selected_identity is not None:
                 return {"processed": False, "reason": "selected_photo_finalization_readback_changed",
                         "error": post_write_stale, "drive_file_id": file_id,
@@ -976,10 +981,13 @@ def _process_one_output(
                     cleanup,
                     typecast=True,
                 )
-            try:
-                remotion.cleanup_job(job_id, filename=field_str(current, "Output_Filename") or None)
-            except Exception:
-                pass
+            # Retain exact reserved media for reconciliation. Existing
+            # selective stale-pointer compensation remains in force.
+            if ordinary_reservation is None:
+                try:
+                    remotion.cleanup_job(job_id, filename=field_str(current, "Output_Filename") or None)
+                except Exception:
+                    pass
             return {
                 "processed": False,
                 "reason": "stale_render_completion_post_write",
