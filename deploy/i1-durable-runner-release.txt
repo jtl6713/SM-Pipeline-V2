@@ -208,3 +208,5 @@ Deploy 2026-11-15 runner 2026-11-15-zcloseout-slides-patch: Carousel Slides PATC
 2026-12-06: Deploy pipeline-runner Chicago TikTok fingerprint secret preference — prefer R2_UPLOAD_WORKER_SECRET when TIKTOK_PIPELINE_SECRET drifted from city PIPELINE_SECRET_SHA256 (pairs with chicagoshining-tiktok-auth v5.2). No provider publish during deploy.
 
 2026-12-11: Redeploy pipeline-runner after 16b2638 stop deferred. The port 3350 listener was not named python.exe with app.py on its command line, so the priority claim never replaced the running service. Accept the service venv python.exe or pythonw.exe launcher, log the redacted identity, and do not stop any other process.
+
+2026-12-11: Redeploy pipeline-runner after the 1a3338d stop. The listener is python.exe with a blank app.py command line and a blank CIM executable path, parent python.exe. Prove identity from the process image path, and log only the last two path segments.
