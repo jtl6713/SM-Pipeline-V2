@@ -1,5 +1,14 @@
 -- Preserve original corrective timing and fenced one-time duration recovery.
 BEGIN;
+-- The existing unique pending index deliberately includes needs_attention.
+-- A rejected, superseded attempt is historical (not completed/QA-approved)
+-- and must not occupy the single active revision slot.
+ALTER TABLE public.factory_scoped_mix_4324 DROP CONSTRAINT factory_scoped_mix_4324_state_check;
+ALTER TABLE public.factory_scoped_mix_4324 ADD CONSTRAINT factory_scoped_mix_4324_state_check
+ CHECK (state IN ('accepted','claimed','attached','completed','needs_attention','superseded'));
+ALTER TABLE public.factory_scoped_mix_4324 ADD CONSTRAINT factory_corrective_superseded_2593_check
+ CHECK (state<>'superseded' OR (mix ? 'corrective' AND job_id IS NOT NULL AND artifact_reservation IS NULL
+ AND corrective_technical_qa IS NULL AND corrective_creative_qa IS NULL));
 CREATE OR REPLACE FUNCTION public.studio_2593_accept_corrective_remix(
  p_expected jsonb,p_revision uuid,p_actor text,p_plan jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s' AS $fn$
@@ -289,7 +298,7 @@ BEGIN
  plan:=jsonb_set(jsonb_set(plan,'{revision_id}',to_jsonb(p_retry)),'{payload}',r.payload||'{"timingMode":"authoritative","durationIsExplicit":true}'::jsonb);
  next_mix:=jsonb_set(r.mix,'{corrective}',r.mix->'corrective'||jsonb_build_object('plan',plan,'duration_retry_of',p_failed,'failed_job_id',r.job_id,'failed_reason',o.error_messages->>'Remotion_Error_Message'));
  marker:=jsonb_build_object('revision_id',p_retry,'state','accepted','accepted_at',stamp,'mix',plan->'mix','corrective',true);
- UPDATE public.factory_scoped_mix_4324 SET state='needs_attention',last_checked_at=stamp WHERE revision_id=p_failed;
+ UPDATE public.factory_scoped_mix_4324 SET state='superseded',last_checked_at=stamp WHERE revision_id=p_failed;
  INSERT INTO public.factory_scoped_mix_4324(revision_id,output_id,output_record_id,actor,mix,state,previous_final,previous_preview,previous_job,accepted_at)
  VALUES(p_retry,o.id,o.airtable_record_id,r.actor,next_mix,'accepted',r.previous_final,r.previous_preview,r.previous_job,stamp);
  -- Use the established scoped CAS write authority; keep the corrective QA
