@@ -38,7 +38,7 @@ function Arm($id,$note,$extra){
  PatchJson $id $body
 }
 $due=(Get-Date).ToUniversalTime().ToString('o')
-$types='Instagram%20Story,YouTube%20Short,TikTok%20Video,Instagram%20Carousel,Instagram%20Reel,Facebook%20Reel'
+$types='Instagram%20Story,YouTube%20Short,TikTok%20Video,Instagram%20Carousel,Instagram%20Reel,Facebook%20Reel,Facebook%20Photo%20Set'
 $q='/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_post_url=is.null&output_status=eq.Approved%20for%20Publishing&review_status=eq.Approved&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=not.in.(Published,Failed)&platform_output_type=in.('+$types+')&order=scheduled_post_date.asc&limit=10&select=output_number,airtable_record_id,platform_output_type,publish_status,auto_publish_enabled,error_messages,publish_asset_url,final_file_url'
 $rows=@(SupaGet $q);$out=New-Object System.Collections.Generic.List[object]
 foreach($row in $rows){
@@ -62,9 +62,10 @@ foreach($row in $rows){
    [void]$out.Add(@{n=$n;pulse=(Pulse 'ap1_ig' $id)})
   }else{
    Arm $id ('home-pd-auto:'+$type) $null
-   if($type -eq 'Instagram Story'){[void]$out.Add(@{n=$n;pulse=(Pulse 'ap1_igs_poll' $id)})}
+   if($type -eq 'Instagram Story'){$cid=[string]$bag.IG_Story_Container_ID; if($cid){[void]$out.Add(@{n=$n;pulse=(Pulse 'ap1_igs_poll' $id)})} else {[void]$out.Add(@{n=$n;pulse=(Pulse 'ap1_igs' $id)})} }
    elseif($type -eq 'YouTube Short'){[void]$out.Add(@{n=$n;pulse=(Pulse 'yt0' $id)})}
    elseif($type -eq 'TikTok Video'){[void]$out.Add(@{n=$n;pulse=(Pulse 'ttd0' $id)})}
+   elseif($type -eq 'Facebook Photo Set'){Arm $id ('home-pd-auto:'+$type) @{Image_Output_Selected=$true;FB_Publish_Status='Ready for Assets'}; [void]$out.Add(@{n=$n;pulse=(Pulse 'fb0' $id)}) }
    elseif($type -eq 'Instagram Carousel'){[void]$out.Add(@{n=$n;p0=(Pulse 'ap0c' $id)});Start-Sleep 5;[void]$out.Add(@{n=$n;p1=(Pulse 'ap1c' $id)})}
   }
  }catch{[void]$out.Add(@{n=$n;err=[string]$_.Exception.Message})}

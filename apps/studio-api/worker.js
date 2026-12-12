@@ -1525,9 +1525,10 @@ export default {
           // Previous release: 0.10.1225-tt-handoff-manual-975a
           // Previous release: 0.10.1226-concurrent-dispatch-4403
           // Previous release: 0.10.1229-story-remix-4324
-          // Previous release: 0.10.1230-pastdue-proactive-starve-975a
           // Previous release: 0.10.1232-pastdue-tt-drive-waiting-975a
-          version: "0.10.1233-candidate-watch-volume",
+          // Previous release: 0.10.1233-candidate-watch-volume
+          // Previous release: 0.10.1234-pastdue-arm-guarded-975a
+          version: "0.10.1235-pastdue-native-gallery-rebook-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5176,6 +5177,57 @@ export default {
               JSON.stringify({ count: Array.isArray(pulses) ? pulses.length : 0 })))
             .catch((error) => console.warn("3159 guarded IG AP1C verify-race heal failed",
               String(error?.message || error))));
+          // Past Due proactive arm lived only on legacy light/heavy (after this
+          // guarded return). Zero Studio_Past_Due_Proactive_Arm_Heal_v1 receipts
+          // on matching RTP/Publishing tips while GUARDED_SCHEDULER stayed true.
+          ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 16 })
+            .then(async (healed) => {
+              if (!healed?.dirtyIds?.length) {
+                if (healed?.matched || healed?.scanned) {
+                  console.info("3159 guarded Past Due proactive arm idle", JSON.stringify({
+                    scanned: healed.scanned, matched: healed.matched,
+                    failed: healed.failed?.length || 0,
+                  }));
+                }
+                return;
+              }
+              await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+                records: healed.dirtyIds.map((id) => ({ id })),
+              });
+              console.info("3159 guarded Past Due proactive arm", JSON.stringify(healed));
+            })
+            .catch((error) => console.warn("3159 guarded Past Due proactive arm failed",
+              String(error?.message || error))));
+          ctx.waitUntil(studioHealTikTokEmailedHandoffPastDue(env, { limit: 8 })
+            .then(async (handoff) => {
+              if (!handoff?.dirtyIds?.length) return;
+              await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+                records: handoff.dirtyIds.map((id) => ({ id })),
+              });
+              console.info("3159 guarded TikTok handoff Home Past Due heal", JSON.stringify(handoff));
+            })
+            .catch((error) => console.warn("3159 guarded TikTok handoff Home Past Due heal failed",
+              String(error?.message || error))));
+          ctx.waitUntil(studioHealFbReelReadyPublic(env, { limit: 4 })
+            .then(async (healed) => {
+              if (!healed?.dirtyIds?.length) return;
+              await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+                records: healed.dirtyIds.map((id) => ({ id })),
+              });
+              console.info("3159 guarded FB Reel Ready-to-Render public heal", JSON.stringify(healed));
+            })
+            .catch((error) => console.warn("3159 guarded FB Reel Ready-to-Render public heal failed",
+              String(error?.message || error))));
+          ctx.waitUntil(studioHealStaleMissingSlideshowSkip(env, { limit: 4 })
+            .then(async (healed) => {
+              if (!healed?.dirtyIds?.length) return;
+              await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+                records: healed.dirtyIds.map((id) => ({ id })),
+              });
+              console.info("3159 guarded stale missing_slideshow heal", JSON.stringify(healed));
+            })
+            .catch((error) => console.warn("3159 guarded stale missing_slideshow heal failed",
+              String(error?.message || error))));
         }
         ctx.waitUntil(factoryBatchCronResume(env, ctx).catch(error => console.warn("3159 staged Factory recovery deferred", String(error?.message || error))));
         // Stage 3B: one independently fenced native-gallery active at a time.
@@ -5854,10 +5906,9 @@ export default {
       .catch(error => console.warn("SCHEDULING_APPROVAL_TECHNICAL_PREFLIGHT unavailable",
         error instanceof Error ? error.message : String(error))));
 
-    // Past Due proactive arm MUST run early. Late waitUntil placement after
-    // TTD/FB3/carousel reconcile starved the heal (zero Studio_Past_Due_Proactive
-    // _Arm_Heal_v1 receipts despite matching RTP candidates on Worker 0.10.1229).
-    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 12 })
+    // Legacy light/heavy backup only — guarded minute path owns Past Due arm
+    // while WINDOWS_OUTAGE_GUARDED_SCHEDULER remains true (see 3159 block above).
+    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 16 })
       .then(async (healed) => {
         if (!healed?.dirtyIds?.length) {
           if (healed?.matched || healed?.scanned) {
@@ -6002,9 +6053,8 @@ export default {
         console.info("FB Reel Ready-to-Render public heal", JSON.stringify(healed));
       })
       .catch((error) => console.warn("FB Reel Ready-to-Render public heal unavailable", error)));
-    // Past Due proactive arm also runs early (above) so waitUntil budget cannot
-    // starve receipts; keep a light late pass for tips that tip mid-tick.
-    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 6 })
+    // Legacy late backup for tips that tip mid-tick when guarded fence lifts.
+    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 12 })
       .then(async (healed) => {
         if (!healed?.dirtyIds?.length) return;
         await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {

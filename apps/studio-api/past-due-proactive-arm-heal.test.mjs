@@ -12,6 +12,7 @@ import {
   pastDueFbReelVideoReadyCdnCandidate,
   pastDueTikTokEmailHandoffPublishedCandidate,
   pastDueIgStoryContainerPollArmCandidate,
+  pastDueIgStoryRtpCdnCreateArmCandidate,
   pastDueFbStoryMediaIdPublishedCandidate,
   pastDueFbStoryCdnPreviewArmCandidate,
   pastDueFbStoryReadyToScheduleCdnArmCandidate,
@@ -89,6 +90,22 @@ test("RESCUE_SKIP container_in_progress with media id clears for poll", () => {
   assert.equal(patch.key, "PAST_DUE_IG_REEL_CONTAINER_POLL");
   assert.equal(patch.body.error_messages.Publish_Error_Stage, "");
   assert.equal(patch.body.publish_status, "Publishing");
+});
+
+test("blank stage + container_in_progress note still arms IG Reel poll (11716)", () => {
+  const r = row({
+    publish_status: "Publishing",
+    error_messages: {
+      Publish_Error_Stage: "",
+      Publish_Error_Message: "",
+      Studio_Publish_Dispatch_Note: "skipped: container_in_progress",
+      Platform_Media_ID: "18131269531917943",
+    },
+  });
+  assert.equal(pastDueIgReelContainerPollCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_REEL_CONTAINER_POLL");
+  assert.equal(patch.body.publish_retry_eligible, true);
 });
 
 test("RESCUE_SKIP without media id is not healed here", () => {
@@ -269,6 +286,27 @@ test("IG Story with container arms Publishing for AP1-IGS-POLL", () => {
   assert.equal(patch.body.publish_status, "Publishing");
 });
 
+test("IG Story RTP + CDN without container arms AP1-IGS create (8269)", () => {
+  const r = row({
+    platform_output_type: "Instagram Story",
+    publish_status: "Ready to Publish",
+    publish_asset_url: URL,
+    studio_preview_url: URL,
+    auto_publish_enabled: false,
+    error_messages: {},
+  });
+  assert.equal(pastDueIgStoryRtpCdnCreateArmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_STORY_RTP_CDN_CREATE_ARM");
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+  assert.equal(patch.body.auto_publish_enabled, true);
+  assert.equal(patch.body.publish_asset_url, URL);
+  assert.equal(pastDueIgStoryRtpCdnCreateArmCandidate({
+    ...r,
+    error_messages: { IG_Story_Container_ID: "18130803964917943" },
+  }, NOW), false);
+});
+
 test("FB Story Platform_Media_ID stamps Published", () => {
   const r = row({
     platform: "Facebook",
@@ -343,6 +381,27 @@ test("FB Photo source_location_mismatch rebooks +24h", () => {
   const patch = pastDueProactiveArmPatch(r, NOW);
   assert.equal(patch.key, "PAST_DUE_ASSET_HOLD_REBOOK");
   assert.match(String(patch.body.scheduled_post_date || ""), /^2026-12-09T/);
+  assert.equal(patch.body.studio_scheduled_at, patch.body.scheduled_post_date);
+});
+
+test("FB Photo native_gallery hold rebooks +24h", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    scheduled_post_date: "2026-12-08T01:00:00.000Z",
+    error_messages: {
+      Publish_Error_Stage: "native_gallery_hold",
+      Publish_Error_Message: "native_gallery_selected_render_manifest_missing_or_inconsistent",
+    },
+  });
+  assert.equal(pastDueAssetHoldRebookCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_ASSET_HOLD_REBOOK");
+  assert.equal(patch.body.error_messages.Publish_Error_Stage, "native_gallery_hold");
+  assert.equal(patch.body.studio_scheduled_at, patch.body.scheduled_post_date);
 });
 
 test("FB Photo Set missing Image_Output_Selected arms FB0", () => {
