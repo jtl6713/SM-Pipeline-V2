@@ -1540,7 +1540,7 @@ export default {
           // Previous release: 0.10.1242-idea-auto-admission-3094
           // Previous release: 0.10.1243-miami-gallery-prod-count-975a
           // Previous release: 0.10.1244-prepare-preserve-media-4273
-          version: "0.10.1246-idea-live-progress-4273",
+          version: "0.10.1247-photo-wait-fanout-3094",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
