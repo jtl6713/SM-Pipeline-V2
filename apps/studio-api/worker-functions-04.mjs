@@ -29,7 +29,7 @@ import { PREFLIGHT_KEY, verifiedSchedulingPreflight } from "./scheduling-approva
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { autonomousPlanOutputSpilloverRepair } from "./autonomous-plan-output-recovery.mjs";
 import { item4DestinationParity } from "./item4-plan-integrity.mjs";
-import { ownerPhotoSetPlan, ownerPhotoSetPlanMatches, ownerPhotoSetResumeType } from "./owner-photo-set-plan-4522.mjs";
+import { ownerPhotoSetPlan, ownerPhotoSetPlanMatches, ownerPhotoSetResumeType, ownerPhotoSetReplanContext } from "./owner-photo-set-plan-4522.mjs";
 import { vibeAutoReviewVerifiedSource } from "./vibe-auto-review.mjs";
 import { verifyFactoryRenderedMedia } from "./factory-producer-render-evidence.mjs";
 import { appendVerifiedLibraryAssets } from "./factory-producer-library-append.mjs";
@@ -754,6 +754,7 @@ import {
   item4SyncPlanOutputs,
   item4ParseJson,
   item4AssetManifest,
+  item4PlanHasVideo,
   studioPickSharedAudioMixFields,
   studioSharedRenderRerenderFields,
   studioPatchSiblingVerticalShortOutputs,
@@ -2762,11 +2763,7 @@ export async function studioReconcilePublishingInstagramStories(env, options = {
 
 export async function studioReconcilePublishingInstagramReels(env, options = {}) {
   if (pipelineStageBackend(env, "AP1_IG").mode !== "python") return [];
-  // Resume only previously created Graph containers. This reconciliation
-  // never creates another container or bypasses publication holds.
-  // One canary-sized existing-container continuation per light tick; allow
-  // discovery across the first 24 eligible records so stale/unsafe candidates
-  // do not monopolize the scan. Never select blank media or unknown provenance.
+  // Resume existing Graph containers only; never create another or bypass publication holds.
   const limit = Math.max(1, Math.min(2, Number(options.limit || 1)));
   let rows = [];
   try {
@@ -3146,11 +3143,7 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
       && !markerIso);
   const existingNotes = String(f(record, "Review_Notes") || "").trim();
   const prepared = await studioEnsureNativePublishSlides(env, record);
-  // The cycle identity must be stable across retries of one approval attempt,
-  // but must change after a send-back even when the same finished file is reused.
-  // Factory send-back stamps Review_Decision_At, so combining it with the
-  // render/file identity prevents an old committed reservation from short-
-  // circuiting a legitimate later re-approval.
+  // Approval cycle identity survives retries but changes after send-back, even with reused files.
   const approvalArtifact = String(
     f(record, "Final_File_ID")
     || f(record, "Remotion_Job_ID")
@@ -9437,11 +9430,7 @@ export async function studioIdeaExecuteBatch(env, profile, batchRecord) {
     await phase6SetScenarioActive(env, STUDIO_IDEA_I1_SCENARIO_ID, true);
     started = true;
 
-    // Manual generation must explicitly request one execution. Some Make schedule
-    // types launch immediately on /start while others only become active. Calling
-    // /run makes the one-shot contract deterministic; if /start already launched
-    // the execution, Make returns a running/422 response and we simply keep the
-    // activation-triggered run.
+    // Manual generation requests exactly one execution; avoid duplicate Make starts.
     let executionId = null;
     try {
       const run = await phase6RunScenario(env, STUDIO_IDEA_I1_SCENARIO_ID);
@@ -12793,11 +12782,7 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
   }
 
   if (producer?.automatic) {
-    // No external asset references are inferred for text-only revisions. Resolve
-    // the existing profile from the actual output before validating the plan.
-    // The Production Request's linked Idea is the authoritative profile.
-    // Output records often do not carry Content_Profile, so resolving from an
-    // output can incorrectly reject safe revisions or lose tenant isolation.
+    // Text-only revisions use the existing output profile; never infer external assets.
     const profile = await item4ProductionProfileRecord(env, requestRecord);
     if (!profile?.id) throw new HttpError(409, "Producer could not verify the output's content profile");
     let grounded = null;
@@ -15437,27 +15422,9 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     await attachItem4LibraryAssetIds(env, requestId, incoming, authorization);
     current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
   }
-  // Preserve explicit owner stills across initial admission and durable resume.
-  const photoType = ownerPhotoSetResumeType(f(current,"Production_Notes"), f(idea,"Production_Content_Type"), f(current,"Master_Content_Type"), pick.content_type);
-  const photoPlatforms = canonicalProductionPlatforms(arrayOrEmpty(f(idea,"Production_Target_Platforms")));
-  const photoMasters = item4AssetManifest(current);
-  const ownerPhotoPlan = acceptedEz ? null : ownerPhotoSetPlan(photoType, photoPlatforms.length ? photoPlatforms : canonicalProductionPlatforms(arrayOrEmpty(f(current,"Target_Platforms"))), photoMasters.length, {
-    hasVideo:photoMasters.some(asset=>/video|clip/i.test(String(asset.media_kind||asset.mime_type||""))),
-  });
-  const ownerPlanMismatch = ownerPhotoPlan && !ownerPhotoSetPlanMatches(item4ParseJson(f(current,"Studio_Output_Plan_JSON"),null)?.items,ownerPhotoPlan.expected);
-  if (ownerPlanMismatch && autonomousHasUsableItem4Plan(current)) {
-    // Only replan an unpromoted, untouched draft. Never reset real output rows.
-    const latest = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
-    const rows = await outputRowsForProductionRequest(env,requestId,{includeInactive:true});
-    if (String(f(latest,"Request_Status")||"")!=="Draft" ||
-        linkedRecordIds(f(latest,"Promoted_Content_Item")).length ||
-        productionNotesRevisionOpen(f(latest,"Production_Notes")) ||
-        Object.keys(parseStudioProductionJob(latest)||{}).length ||
-        rows.some(row=>linkedRecordIds(f(row,"Platform_Output")).length) ||
-        String(f(latest,"Studio_Output_Plan_JSON")||"")!==String(f(current,"Studio_Output_Plan_JSON")||""))
-      throw new HttpError(409,"Photo Set destination mismatch; existing production preserved for review");
-    current=latest;
-  }
+  const photo = acceptedEz ? {} : await ownerPhotoSetReplanContext(env,current,idea,pick,{f,canonicalProductionPlatforms,item4AssetManifest,item4PlanHasVideo,item4ParseJson,autonomousHasUsableItem4Plan,airtableFetch,PRODUCTION_REQUEST_TABLE,outputRowsForProductionRequest,linkedRecordIds,productionNotesRevisionOpen,parseStudioProductionJob,HttpError});
+  const {ownerPhotoPlan,ownerPlanMismatch}=photo;
+  current=photo.current||current;
   if (!autonomousHasUsableItem4Plan(current) || ownerPlanMismatch) {
     const planCall = studioInternalJsonRequest(`/api/production-requests/${requestId}/plan`, {
       platforms: acceptedEz?acceptedEz.destination.platforms:[...AUTONOMOUS_STANDARD_PLATFORMS],
@@ -17405,13 +17372,7 @@ function qualityFacebookRecoverySlot(row, occupiedMs, timeZone, horizonDays, {he
   // from this operator reschedule attempt, or later if retry metadata says so.
   const notBefore = Math.max(Date.now() + 48 * 60 * 60 * 1000,
     Number.isFinite(retryAt) ? retryAt + 60 * 1000 : 0);
-  // Previously applying the 12-hour *posting* gap to the entire existing
-  // Facebook calendar left zero space in 90 days. For scheduling-only,
-  // retained-hard-hold retries, use the ordinary spacing PLUS conservative
-  // 90-minute clearance from each other future Facebook reservation.
-  // This change NEVER permits Graph create: Do_Not_Publish remains true,
-  // retry is disabled and publication stays Failed pending provider proof.
-  // Any future hold release needs a separate verified, operator-approved gate.
+  // Use scheduling-only spacing, not the 12-hour provider posting gap across the entire calendar.
   const picked = maeScheduleNextSlot({
     now: new Date(notBefore), timeZone, horizonDays,
     occupiedMs, platformOccupiedMs: occupiedMs,
@@ -17504,12 +17465,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
       }, error?.status || 503);
     }
   }
-  // Never apply a held recovery through the legacy non-atomic scheduler.
-  // An active authority rollout limited to other lanes must never be
-  // bypassed. However, the entire production scheduler currently has its
-  // atomic authority disabled, so an isolated hold-preserving date move uses
-  // the same occupied-calendar-checked legacy scheduler as ordinary outputs.
-  // The hold, Failed status and forbidden Graph create remain authoritative.
+  // Held recovery requires active atomic authority for the exact lane; never use legacy scheduling.
   if (holdReschedule && scheduleReservationAuthorityEnabled(env)
       && !scheduleReservationLaneEnabled(env, reservationProfile?.id, platform))
     throw new HttpError(503,"Held spam reschedule needs an enabled atomic reservation lane");
@@ -18906,11 +18862,7 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
         batches: group ? [{ ...group, progress_verification: observed }] : [],
       });
     }
-    // The Quality Agent is a read-only monitor, not a second Factory activity
-    // browser. The ordinary global route enumerates parent group history and
-    // dereferences each child, which multiplied R2 reads on every 15s poll.
-    // This bounded child-ledger view still exposes live failure/stall signals,
-    // but never walks completed parent group history.
+    // Keep Quality Agent read-only; use bounded summaries, not full Factory history.
     if (url.searchParams.get("quality_only") === "1") {
       const factoryProfile = String(url.searchParams.get("factory_profile") || "").trim();
       if (factoryProfile && !/^rec[A-Za-z0-9]+$/.test(factoryProfile)) {
@@ -19170,12 +19122,7 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
         child.records.some((row,i)=>row.id!==job.items[i]?.id)) return null;
   } else if (!rollout.enabled) return null;
   const run = async () => {
-    // A strict all-platform 90-day calendar read reaches the hard 1200-row cap
-    // for active profiles and rejects every Factory approval, even when the
-    // target platform has far fewer occupied slots. MAE lanes are independent
-    // per profile/platform; fetch authoritative occupancy for the exact
-    // platform after the R2 profile claim and reuse it for that drain.
-    // Never weaken requireComplete or omit any output type on that platform.
+    // Scope the calendar read to avoid the 1200-row cap rejecting valid approvals.
     const occupancyByPlatform = new Map();
     let profile = null;
     let timeZone = null;
@@ -20284,15 +20231,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
   // The same child may appear in both indexes; dispatch it only once.
   const distinct = [...new Map(candidates.map(row =>
     [row.profileId + "/" + row.requestId, row])).values()];
-  // Supabase can commit the exact approval before an interrupted waitUntil
-  // acknowledges the child R2 ledger. Repair those aged bookkeeping rows
-  // from their SAME original request receipts, with no second approval call.
-  // Limit reads to eight recent group children per cron tick; a missing or
-  // ambiguous Supabase read fails closed for that child without starving cron.
-  // Global Factory approvals always use the Supabase-native exact approval
-  // writer. Their receipt repair must not depend on the unrelated ambient
-  // studioWriteSource setting (which can still be Airtable during migration).
-  // No R2 item changes without the original-request Supabase receipt checks.
+  // Repair aged bookkeeping after verified Supabase approval commits; never repeat approval.
   if (studioSupabaseConfigured(env)) {
     const receiptCandidates = factoryBatchCronReceiptCandidates(distinct.filter(row => !dispatchedProfiles.has(row.profileId)));
     for (const candidate of receiptCandidates) {
