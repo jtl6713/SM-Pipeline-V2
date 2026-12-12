@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1190-no-stored-video-quote";
+  const BUILD_ID = "item4-0.6.1191-idea-live-progress-4273";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -3967,7 +3967,8 @@
     if (hint) {
       hint.hidden = button.hidden;
       const suggested = !idea?.content_type && idea?.prepare_default_content_type ? " Automatic master: " + idea.prepare_default_content_type + "." : "";
-      hint.textContent = (state.reason || (state.route === "selected-vo"
+      const progress = ideaAutomaticProgressText(idea);
+      hint.textContent = (progress || state.reason || (state.route === "selected-vo"
         ? "Uses all " + state.ids.length + " saved photos in order, writes narration and prepares the outputs for Approval Factory. Nothing publishes."
         : "Prepares the selected production package for review. Nothing publishes.")) + suggested;
     }
@@ -3998,8 +3999,8 @@
   function selectedVoQueueDescription(idea, now = Date.now()) {
     const p = idea?.selected_vo_pending;
     if (!p || !["queued","blocked"].includes(p.status)) return "";
-    const labels = {awaiting_capacity:"Shared workload governor: capacity or circuit restriction",production_paused:"Production is paused",admission_unavailable:"Admission service unavailable",admission_configuration_requires_review:"Admission configuration needs review",idea_changed:"Idea changed",authorization_changed:"Authorization changed",review_required:"Selection or request requires review",service_retry:"Automatic production service retry",service_recovery_exhausted:"Automatic service recovery exhausted; technical attention needed"};
-    const details = {capacity_or_circuit:"Shared workload governor: capacity or circuit restriction",production_paused:"Production is paused",broker_timeout:"Admission broker timed out",broker_transport_unavailable:"Admission broker transport unavailable",broker_http_unavailable:"Admission broker service unavailable",broker_unavailable:"Admission broker unavailable",broker_auth_denied:"Admission broker authorization denied",broker_redirect_rejected:"Admission broker redirect rejected",broker_request_rejected:"Admission broker rejected request",broker_receipt_invalid:"Admission broker response invalid",invalid_lease_identity:"Admission identity invalid",shared_admission_not_configured:"Shared admission not configured"};
+    const labels = {awaiting_capacity:"Waiting for production capacity or circuit recovery",production_paused:"Production is paused",admission_unavailable:"Admission service unavailable",admission_configuration_requires_review:"Admission configuration needs review",idea_changed:"Idea changed",authorization_changed:"Authorization changed",review_required:"Selection or request requires review",service_retry:"Automatic production service retry",service_recovery_exhausted:"Automatic service recovery exhausted; technical attention needed"};
+    const details = {capacity_or_circuit:"Waiting for production capacity or circuit recovery",production_paused:"Production is paused",broker_timeout:"Admission broker timed out",broker_transport_unavailable:"Admission broker transport unavailable",broker_http_unavailable:"Admission broker service unavailable",broker_unavailable:"Admission broker unavailable",broker_auth_denied:"Admission broker authorization denied",broker_redirect_rejected:"Admission broker redirect rejected",broker_request_rejected:"Admission broker rejected request",broker_receipt_invalid:"Admission broker response invalid",invalid_lease_identity:"Admission identity invalid",shared_admission_not_configured:"Shared admission not configured"};
     const stamp = Date.parse(p.queued_at || "");
     const mins = Number.isFinite(stamp) ? Math.max(0,Math.floor((now-stamp)/60000)) : null;
     const age = mins===null ? "" : mins<60 ? mins+" min queued" : Math.floor(mins/60)+"h "+mins%60+"m queued";
@@ -4027,8 +4028,8 @@
     const ids = fromPrepare ? state.ids : automaticSelectedVoIds(idea);
     if (!window.confirm("Create a narrated video using all " + ids.length + " saved photos? Studio will prepare it automatically for Approval Factory. Nothing publishes.")) return;
     selectedVoInFlight.add(idea.id);
-    if (button) { button.disabled = true; button.textContent = "Creating voiceover…"; }
-    notify("Writing narration for your " + ids.length + " assigned photos and preparing Automatic Production. Nothing publishes.");
+    if (button) { button.disabled = true; button.textContent = "Submitting preparation…"; }
+    notify("Saving your request for Automatic Production using " + ids.length + " assigned photos. Nothing publishes.");
     try {
       if (activeIdea?.id === idea.id && $("ideaManageDrawer")?.classList.contains("open")) {
         const chosen = managedIdeaProductionPayload();
@@ -4140,14 +4141,44 @@
     return ready;
   }
 
+  function ideaManageRouteDefaults(idea) {
+    const eligible = idea?.production_mode === "automatic" && idea?.production_source === "idea" &&
+      idea?.candidate_media_editable === true && !idea?.is_on_hold && !ideaIsPromoted(idea) &&
+      !ideaHasProductionRequest(idea) && !idea?.selected_vo_pending;
+    return {
+      content_type: idea?.content_type || (eligible ? idea?.prepare_default_content_type || "" : ""),
+      platforms: idea?.platforms?.length ? idea.platforms : eligible && Array.isArray(idea?.prepare_default_platforms) ? idea.prepare_default_platforms : [],
+    };
+  }
+
+  function ideaAutomaticProgressText(idea) {
+    const p = idea?.selected_vo_pending;
+    const job = idea?.automatic_progress;
+    if (idea?.is_on_hold) return "On hold · Automatic Production paused";
+    if (p?.status === "blocked") return "Needs attention · " + selectedVoQueueDescription(idea);
+    if (p?.status === "queued") {
+      if (Number(p.prepared_count)>0) return "Preparing photos · "+p.prepared_count+" of "+(idea.library_asset_ids?.length || "?")+" saved · "+selectedVoQueueDescription(idea);
+      if (ideaHasProductionRequest(idea)) return "Narration draft created · preparing selected photos · "+selectedVoQueueDescription(idea);
+      return "Waiting for production admission · "+selectedVoQueueDescription(idea)+" · Narration and rendering have not been confirmed";
+    }
+    if (job?.status === "completed" && job.stage === "awaiting_final_approval") return "Approval Factory · Ready for your approval"+(job.output_count ? " · "+job.output_count+" outputs" : "");
+    if (job?.status === "blocked") return "Production needs attention · "+String(job.stage || "check Production").replace(/_/g," ");
+    if (job?.status === "retry_wait" || job?.admission_detail) return "Waiting for automatic retry · "+String(job.admission_detail || job.stage || "capacity").replace(/_/g," ");
+    if (job?.stage === "production_render_qa") return "Rendering and quality review · "+String(job.produce_step || "checking production outputs").replace(/_/g," ");
+    if (job && ["queued","running","awaiting_review"].includes(job.status)) return (job.status === "queued" ? "Queued for Production" : "Automatic Production in progress")+" · "+String(job.produce_step || job.stage || "preparing").replace(/_/g," ");
+    if (ideaHasProductionRequest(idea) && idea?.production_mode === "automatic") return "Production request created · checking live progress";
+    return "";
+  }
+
   function updateIdeaDrawer(idea) {
     const sameIdea = Boolean(activeIdea?.id && idea?.id && activeIdea.id === idea.id);
     // Same-Idea media/watch refreshes must not reset an unsaved destination edit.
     const routeDraft = sameIdea && $("ideaManageDrawer")?.classList.contains("open") ? {
       content_type: $("promoteContentType")?.value || "", platforms: selectedPromotionPlatforms(),
     } : null;
-    const dirtyType = routeDraft && routeDraft.content_type !== String(activeIdea?.content_type || "");
-    const dirtyPlatforms = routeDraft && !samePlatformList(routeDraft.platforms, activeIdea?.platforms);
+    const previousRoute = ideaManageRouteDefaults(activeIdea);
+    const dirtyType = routeDraft && routeDraft.content_type !== previousRoute.content_type;
+    const dirtyPlatforms = routeDraft && !samePlatformList(routeDraft.platforms, previousRoute.platforms);
     const picker = $("ideaLibraryPicker");
     const pickerWasOpen = sameIdea && picker && !picker.hidden;
     const preservedSelected = pickerWasOpen ? new Set(ideaLibrarySelected) : null;
@@ -4185,8 +4216,10 @@
     $("editIdeaTitle").value = idea?.title || "";
     $("editIdeaSummary").value = idea?.summary || "";
 
-    setSelectValue("promoteContentType", dirtyType ? routeDraft.content_type : idea?.content_type, "");
-    const displayedPlatforms = dirtyPlatforms ? routeDraft.platforms : idea?.platforms;
+    const recommendedRoute = ideaManageRouteDefaults(idea);
+    const routeLocked = ideaHasProductionRequest(idea) || idea?.selected_vo_pending?.status === "queued" || ideaIsPromoted(idea);
+    setSelectValue("promoteContentType", dirtyType && !routeLocked ? routeDraft.content_type : recommendedRoute.content_type, "");
+    const displayedPlatforms = dirtyPlatforms && !routeLocked ? routeDraft.platforms : recommendedRoute.platforms;
     document.querySelectorAll('input[name="promotePlatform"]').forEach((input) => {
       input.checked = Array.isArray(displayedPlatforms) && displayedPlatforms.includes(input.value);
     });
@@ -4377,8 +4410,9 @@
   function managedIdeaProductionDirty(idea = activeIdea) {
     if (!idea) return false;
     const sent = managedIdeaProductionPayload();
-    if (!samePlatformList(sent.platforms, idea.platforms)) return true;
-    if (String(sent.content_type || "") !== String(idea.content_type || "")) return true;
+    const recommendedRoute = ideaManageRouteDefaults(idea);
+    if (!samePlatformList(sent.platforms, recommendedRoute.platforms)) return true;
+    if (String(sent.content_type || "") !== recommendedRoute.content_type) return true;
     const savedSlides = idea.carousel_slide_count == null || idea.carousel_slide_count === ""
       ? null
       : Number(idea.carousel_slide_count);
@@ -19301,10 +19335,10 @@ function timedScriptAssetLabel(asset, index) {
     if (!showProgress && !watchMarkup) return "";
     const verified=Boolean(target && !unknown);
     const ready=!target && ideaVerifiedLibraryMediaReady(idea);
-    const ratio=verified ? count+" / "+(target.exact?target.min:target.min+"–"+target.max) : ready?count+" still"+(count===1?"":"s"):count+" confirmed still"+(count===1?"":"s");
+    const ratio=unknown && !count ? (count+clips+other+unknown)+" assigned assets" : verified ? count+" / "+(target.exact?target.min:target.min+"–"+target.max) : ready?count+" still"+(count===1?"":"s"):count+" confirmed still"+(count===1?"":"s");
     const remaining=verified?Math.max(0,target.min-count):0;
     const meter=verified?'<progress class="idea-media-meter" aria-label="Assigned photos toward required minimum" value="'+Math.min(count,target.min)+'" max="'+target.min+'"></progress>' :ready?'<progress class="idea-media-meter" aria-label="Existing library media selection complete" value="1" max="1"></progress>':"";
-    const detail=unknown?"Photo count unverified":target?(remaining?remaining+" more photo"+(remaining===1?"":"s")+" needed":count>target.max?"Above configured target":"Photo requirement met"):ready?"Media ready · Existing library media selected automatically":(idea?.candidate_media_requires_new || idea?.photo_wait_status==="Waiting" || idea?.candidate_media_watch?.enabled===true)?"Photo minimum not set":(count||clips||other)?"Media selected · Readiness not verified":"Photo minimum not set";
+    const detail=unknown?"Saved media · confirming photo types":target?(remaining?remaining+" more photo"+(remaining===1?"":"s")+" needed":count>target.max?"Above configured target":"Photo requirement met"):ready?"Media ready · Existing library media selected automatically":(idea?.candidate_media_requires_new || idea?.photo_wait_status==="Waiting" || idea?.candidate_media_watch?.enabled===true)?"Photo minimum not set":(count||clips||other)?"Media selected · Readiness not verified":"Photo minimum not set";
     const counts=[clips?clips+" clip"+(clips===1?"":"s")+" assigned":"",other?other+" other media":"",unknown?unknown+" unverified asset"+(unknown===1?"":"s"):""].filter(Boolean);
     return '<div class="idea-media-collection">'+(showProgress?'<div class="idea-collection-header"><strong>Media collection</strong><strong class="idea-collection-ratio">'+escapeHtml(ratio)+'</strong></div>'+meter+'<div class="idea-workflow-progress">'+escapeHtml(detail+(counts.length?" · "+counts.join(" · "):""))+'</div>':'')+watchMarkup+'</div>';
   }
@@ -19318,10 +19352,11 @@ function timedScriptAssetLabel(asset, index) {
       stills||clips?'<span class="idea-media-chip">'+ideaMediaIcon(stills?"stills":"clips")+'<span>'+escapeHtml(p.media)+'</span></span>':'<span class="idea-media-chip idea-media-unknown">'+ideaMediaIcon("unknown")+'<span>'+escapeHtml(p.media)+'</span></span>';
     const collection=idea?.required_new_image_count || idea?.library_asset_ids?.length || idea?.candidate_media_requires_new || watchMarkup || ideaPhotoRequirement(idea)
       ? ideaMediaCollectionMarkup(idea,watchMarkup):"";
+    const progress=ideaAutomaticProgressText(idea);
     return '<div class="idea-workflow-summary" aria-label="Production workflow and media">'+
       '<div class="idea-workflow-name">'+escapeHtml(p.workflow)+(p.available?' <span class="idea-workflow-available">(available)</span>':'')+'</div>'+
       '<div class="idea-workflow-media" data-media-capability="'+(stills&&clips?"mixed":stills?"stills":clips?"clips":"unknown")+'"><span class="idea-media-icons">'+icons+'</span>'+(ordinary?'<span class="idea-media-caption">'+escapeHtml(p.media)+'</span>':'')+'</div>'+
-      collection+(p.detail?'<div class="idea-workflow-progress">'+escapeHtml(p.detail)+'</div>':'')+
+      collection+(progress?'<div class="idea-workflow-progress" role="status" aria-live="polite"><strong>'+escapeHtml(progress)+'</strong></div>':"")+(p.detail?'<div class="idea-workflow-progress">'+escapeHtml(p.detail)+'</div>':'')+
       (p.warning?'<div class="idea-workflow-warning">'+escapeHtml(p.warning)+'</div>':'')+'</div>';
   }
 
@@ -19786,7 +19821,9 @@ function timedScriptAssetLabel(asset, index) {
       record?.required_new_image_count,
       record?.production_mode,
       record?.is_on_hold,
-      record?.selected_vo_pending?.status || "",
+      record?.selected_vo_pending ? JSON.stringify(record.selected_vo_pending) : "",
+      record?.automatic_progress ? JSON.stringify(record.automatic_progress) : "",
+      record?.content_type, record?.platforms, record?.production_request_id,
       Array.isArray(record?.library_asset_ids) ? record.library_asset_ids.join(",") : "",
       record?.library_asset_kinds ? JSON.stringify(record.library_asset_kinds) : "",
       record?.candidate_media_watch?.enabled === true,
@@ -19822,6 +19859,26 @@ function timedScriptAssetLabel(asset, index) {
     }, IDEAS_POLL_MS);
   }
 
+  async function refreshManagedAutomaticProgress(profile) {
+    const idea=activeIdea;
+    if (!idea?.id || idea.production_mode!=="automatic" || !$("ideaManageDrawer")?.classList.contains("open") ||
+        !(idea.selected_vo_pending || ideaHasProductionRequest(idea) || idea.automatic_progress) ||
+        candidateMediaBusy || selectedVoInFlight.has(idea.id) || prepareReviewInFlight.has(idea.id)) return;
+    try {
+      const {record}=await api("/api/ideas/"+encodeURIComponent(idea.id),{timeoutMs:8000,retries:0});
+      if (!record || record.id!==idea.id || activeIdea?.id!==idea.id || selectedProfileId!==profile ||
+          !$("ideaManageDrawer")?.classList.contains("open") || document.hidden ||
+          candidateMediaBusy || selectedVoInFlight.has(idea.id) || prepareReviewInFlight.has(idea.id)) return;
+      // Never replace in-progress operator edits with a polling response.
+      if (managedIdeaDraftDirty() || managedIdeaProductionDirty() || managedCandidateMediaDirty()) {
+        const workflow=$("ideaWorkflowSummary");
+        if (workflow) workflow.innerHTML=ideaWorkflowMarkup(record);
+        return;
+      }
+      if (ideaCountFingerprint([activeIdea])!==ideaCountFingerprint([record])) updateIdeaDrawer(record);
+    } catch { /* Keep the last confirmed state; normal Ideas polling retries. */ }
+  }
+
   async function refreshIdeasCounts() {
     if (ideasPollInFlight || !ideasPageActive() || document.hidden) return;
     ideasPollInFlight = true;
@@ -19832,6 +19889,8 @@ function timedScriptAssetLabel(asset, index) {
       if (profile !== selectedProfileId || !ideasPageActive() || document.hidden) return;
       if (result?.live !== true || !Array.isArray(result.records)) return;
       if (ideasCountsBusy()) return;
+      await refreshManagedAutomaticProgress(profile);
+      if (profile !== selectedProfileId || !ideasPageActive() || document.hidden) return;
       const before = ideaCountFingerprint(ideasCache);
       ideasCache = result.records;
       populateIdeaExistingSelect(result.records);

@@ -43,6 +43,7 @@ function harness({ records, next, hidden = false, busy = false, menu = false, pr
   };
   const page = { classList: { contains: (name) => name === "active" } };
   const ctx = {
+    activeIdea: null,
     candidateMediaBusy: busy,
     ideaRowWatchInFlight: new Set(),
     ideaRowDeletesInFlight: new Set(),

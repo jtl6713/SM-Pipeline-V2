@@ -13757,7 +13757,21 @@ export function queueIdeaProductionAfterOpen(ctx, env, idea, requestRecord, auth
 export async function getAuthorizedIdeaRoute(request, env, url, authorization) {
   const recordId = ideaRecordIdFromPath(url);
   const record = await loadAuthorizedIdea(env, recordId, authorization);
-  return respond(request, env, { ok: true, record: (await enrichIdeaAssignedMediaKinds(env, [mapIdea(record)]))[0] });
+  const mapped = (await enrichIdeaAssignedMediaKinds(env, [mapIdea(record)]))[0];
+  // Read-only, exact authorized Idea progress. Never expose lease tokens or
+  // treat a historical or different request's job as current Factory proof.
+  if (mapped.production_mode === "automatic" && mapped.production_source === "idea" && env.STUDIO_MEDIA) {
+    const job = await readyProductionRead(env.STUDIO_MEDIA, recordId).catch(() => null);
+    if (job?.idea_id === recordId && mapped.content_profile_links?.length === 1 &&
+        job.profile_id === mapped.content_profile_links[0] &&
+        (!job.production_request_id || job.production_request_id === mapped.production_request_id) &&
+        (job.status !== "completed" || (job.production_request_id && job.production_request_id === mapped.production_request_id))) {
+      mapped.automatic_progress = {status:job.status,stage:job.stage,produce_step:job.produce_step || null,
+        updated_at:job.updated_at || null,output_count:Number(job.output_count)||0,
+        admission_detail:job.last_admission_denial || null};
+    }
+  }
+  return respond(request, env, { ok: true, record: mapped });
 }
 /*__STUDIO_WORKER_END:getAuthorizedIdeaRoute__*/
 
@@ -14982,9 +14996,9 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
     const accepted = selectedVoAccepted(intake.current.fields);
     const pending = intake.row.payload[SELECTED_VO_PENDING];
     const intakeIds = exactSelectedVoIds(intake.current.fields, body.library_asset_ids);
-    const pendingResponse = (record, reason = "awaiting_capacity") => respond(request, env, {
+    const pendingResponse = async (record, reason = "awaiting_capacity") => respond(request, env, {
       ok:true, automatic_selected_media:true, queued:true, pending_admission:true,
-      admission_reason:reason, record:mapIdea(record), selected_count:intakeIds.length,
+      admission_reason:reason, record:pendingIntentId ? mapIdea(record) : (await enrichIdeaAssignedMediaKinds(env,[mapIdea(record)]))[0], selected_count:intakeIds.length,
       message:"Your selected photos are saved and queued for Automatic Production. Studio will start when capacity is available. Nothing publishes.",
     },202);
     if (!pendingIntentId && !accepted) {
@@ -15402,7 +15416,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
           !["queued", "running", "retry_wait", "awaiting_review", "completed"].includes(queued.job.status))
         throw new HttpError(409, "Voiceover saved; automatic queue requires reconciliation. Check progress before retrying.");
       return respond(request, env, {ok: true, automatic_selected_media: true, queued: true,
-        record: mapIdea(accepted), production_request_id: draft.id, scene_count: ids.length,
+        record: pendingIntentId ? mapIdea(accepted) : (await enrichIdeaAssignedMediaKinds(env,[mapIdea(accepted)]))[0], production_request_id: draft.id, scene_count: ids.length,
         message: "Voiceover timeline saved using all " + ids.length + " assigned photos. Automatic Production will prepare the outputs for Approval Factory. Nothing publishes."}, 202);
     } finally {
       await heartbeat.stop();
