@@ -66,7 +66,18 @@ function Assert-Launcher {
         if ($rule.AccessControlType -eq 'Allow' -and ($rule.FileSystemRights -band $writeMask) -and
             $rule.IdentityReference.Value -notin @('S-1-5-32-544','S-1-5-18')) { throw 'Runner launcher allows unprivileged writes' }
     }
-    if ((Get-LauncherCanonicalHash $Launcher) -cne (Get-LauncherCanonicalHash $Source)) {
+    # The old protected copy intentionally stays unchanged for pre-cutover
+    # rollback. Accept only the previously reviewed exact Git blob (or current
+    # reviewed launcher), never a broad hash bypass.
+    $legacyBytes=[IO.File]::ReadAllBytes($Launcher)
+    $enc=[Text.Encoding]::GetEncoding(28591)
+    $canonical=$enc.GetBytes($enc.GetString($legacyBytes).Replace(([string][char]13+[char]10),[string][char]10))
+    $sha1=[Security.Cryptography.SHA1]::Create()
+    try {
+        $prefix=[Text.Encoding]::ASCII.GetBytes("blob $($canonical.Length)"+[char]0)
+        $legacyBlob=([BitConverter]::ToString($sha1.ComputeHash([byte[]]($prefix+$canonical)))).Replace('-','').ToLowerInvariant()
+    } finally { $sha1.Dispose() }
+    if ((Get-LauncherCanonicalHash $Launcher) -cne (Get-LauncherCanonicalHash $Source) -and $legacyBlob -cne '60cad4d221463dcfff37bbb8164eaf70acb479fa') {
         throw 'Runner protected launcher differs from reviewed source; owner reinstall required'
     }
 }
@@ -125,6 +136,12 @@ function New-RestrictedAcl([bool]$Directory) {
         $acl.AddAccessRule($rule)
     }
     return $acl
+}
+if ($Mode -ne 'SelfTest') {
+    $supervisorRoot=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'SM-Pipeline-V2-Runner-Supervisor'
+    if(Test-Path -LiteralPath (Join-Path $supervisorRoot 'active.json')){
+        throw 'Legacy Runner control disabled by supervisor activation fence'
+    }
 }
 if ($Mode -eq 'SelfTest') {
     # Exercise the real venv configuration parser; $HOME is read-only in Windows PowerShell.
