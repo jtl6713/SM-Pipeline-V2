@@ -5,6 +5,7 @@ import urllib.error
 import json
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -177,6 +178,99 @@ class IntegrationFixtures(unittest.TestCase):
                 control.command(SECRET, "reconcile-startup")
             self.assertTrue(journal.load()["pending"])
             control.command(SECRET, "finish", token=token)
+
+    def test_exact_original_activation_recovery_is_one_time(self):
+        with patch.dict("os.environ", {"ProgramData": tempfile.gettempdir()}):
+            from supervisor import initial_activation_permit, ORIGINAL_RUNNER, ORIGINAL_SUPERVISOR
+        digest = "d" * 64
+        marker = {
+            "schema": 1, "supervisor_commit": "2" * 40,
+            "initial_runner_commit": ORIGINAL_RUNNER, "inventory_digest": digest,
+            "initial_activation_recovery": {
+                "prior_supervisor": ORIGINAL_SUPERVISOR, "source": ORIGINAL_RUNNER,
+                "nonce": "3" * 32, "expires_utc": int(time.time()) + 300,
+            }
+        }
+        class RecoveryFake(Fake):
+            receipt = True
+            def verify_source(self, source): return self.valid and source == ORIGINAL_RUNNER
+            def verify_receipt(self, source): return self.receipt and self.verify_source(source)
+            def verify_activation_recovery(self, source, requested_digest):
+                return self.verify_receipt(source) and requested_digest == digest
+            def running_observation(self): return self.live and not self.foreign
+            def evidence(self): return {"session": 0}
+
+        with tempfile.TemporaryDirectory() as temp:
+            journal = Journal(Path(temp) / "intent.json")
+            journal.save(ORIGINAL_RUNNER, True)
+            fake = RecoveryFake()
+            control = Lifecycle(fake, SECRET, journal=journal)
+            permit = initial_activation_permit(marker, temp)
+            self.assertFalse(permit[0])
+            self.assertEqual(control.state, "uncertain")
+            with self.assertRaises(Refused):
+                control.boot()
+            with self.assertRaises(Refused):
+                control.command(SECRET, "recover-initial-activation")
+            with self.assertRaises(Refused):
+                control.recover_initial_activation(ORIGINAL_RUNNER, "e"*64, permit[3])
+            fake.receipt = False
+            with self.assertRaises(Refused):
+                control.recover_initial_activation(*permit[1:])
+            fake.receipt = True
+            fake.foreign = True
+            with self.assertRaises(Refused):
+                control.recover_initial_activation(*permit[1:])
+            fake.foreign = False
+            journal.save("4"*40, True)
+            with self.assertRaises(Refused):
+                control.recover_initial_activation(*permit[1:])
+            journal.save(ORIGINAL_RUNNER, True)
+            self.assertEqual(fake.launches, 0)
+            self.assertFalse(initial_activation_permit(marker, temp)[0])
+            status = control.recover_initial_activation(*permit[1:])
+            self.assertEqual(status["state"], "running")
+            self.assertFalse(journal.load()["pending"])
+            self.assertEqual(fake.launches, 1)
+            self.assertTrue(initial_activation_permit(marker, temp)[0])
+            with self.assertRaises(FileExistsError):
+                permit[3]()
+            # Subsequent interrupted deployment is not original activation.
+            journal.save(ORIGINAL_RUNNER, True)
+            fake.live = False
+            fresh = Lifecycle(fake, SECRET, journal=journal)
+            with self.assertRaises(Refused):
+                fresh.boot()
+            with self.assertRaises(FileExistsError):
+                fresh.recover_initial_activation(*permit[1:])
+            self.assertEqual(fake.launches, 1)
+
+        with tempfile.TemporaryDirectory() as temp:
+            journal = Journal(Path(temp) / "intent.json")
+            journal.save(ORIGINAL_RUNNER, True)
+            fake = RecoveryFake()
+            fake.healthy = False
+            control = Lifecycle(fake, SECRET, journal=journal)
+            permit = initial_activation_permit(marker, temp)
+            with self.assertRaises(Refused):
+                control.recover_initial_activation(*permit[1:])
+            self.assertTrue(initial_activation_permit(marker, temp)[0])
+            self.assertTrue(journal.load()["pending"])
+            self.assertEqual(fake.launches, 1)
+            fake.healthy = True
+            self.assertEqual(control.command(SECRET, "reconcile-startup")["state"], "running")
+            self.assertEqual(fake.launches, 1)
+
+        with tempfile.TemporaryDirectory() as temp:
+            for bad in ({"source": "4"*40}, {"prior_supervisor": "4"*40},
+                        {"nonce": "../not-a-permit"}, {"expires_utc": True}):
+                changed = dict(marker, initial_activation_recovery=dict(marker["initial_activation_recovery"], **bad))
+                with self.assertRaises(ValueError):
+                    initial_activation_permit(changed, temp)
+            expired = dict(marker, initial_activation_recovery=dict(marker["initial_activation_recovery"], expires_utc=int(time.time())-1))
+            with self.assertRaises(ValueError):
+                initial_activation_permit(expired, temp)[3]()
+            self.assertFalse((Path(temp) / "initial-activation-recovery.used").exists())
 
     def test_source_identity_and_generated_manifest(self):
         with tempfile.TemporaryDirectory() as temp:

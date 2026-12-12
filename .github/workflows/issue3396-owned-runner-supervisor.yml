@@ -6,6 +6,7 @@ on:
       - 'deploy/local-services/runner-supervisor/**'
       - 'deploy/local-services/Runner-SupervisorControl.ps1'
       - 'deploy/local-services/Runner-SupervisorProvision.ps1'
+      - 'deploy/local-services/Recover-RunnerSupervisorActivation.ps1'
       - 'deploy/local-services/Deploy-SMService.ps1'
       - 'deploy/local-services/Runner-LimitedControl.ps1'
       - 'deploy/local-services/Start-ChicagoShiningHidden*.ps1'
@@ -38,7 +39,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
-          foreach($file in @('../Runner-SupervisorControl.ps1','../Runner-SupervisorProvision.ps1','../Deploy-SMService.ps1','../Runner-LimitedControl.ps1','../Start-ChicagoShiningHidden.ps1','../Start-ChicagoShiningHiddenAll.ps1','../Invoke-OpsDashboardAction.ps1','../Invoke-DeskCompanion.ps1','../Run-DeskCompanionHourly.ps1')){
+          foreach($file in @('../Runner-SupervisorControl.ps1','../Runner-SupervisorProvision.ps1','../Recover-RunnerSupervisorActivation.ps1','../Deploy-SMService.ps1','../Runner-LimitedControl.ps1','../Start-ChicagoShiningHidden.ps1','../Start-ChicagoShiningHiddenAll.ps1','../Invoke-OpsDashboardAction.ps1','../Invoke-DeskCompanion.ps1','../Run-DeskCompanionHourly.ps1')){
             $tokens=$null;$errors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
             if($errors.Count){
@@ -143,6 +144,64 @@ jobs:
             foreach($needle in $files[$file]){
               if(-not $text.Contains($needle)){throw "Missing supervisor fence in $file"}
             }
+          }
+
+      - name: Original activation recovery exact-tree and strict-health fixtures (PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerSupervisorActivation.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Recovery parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','Get-RecoveryTree','TreeStamp','Assert-Health')},$true))
+          if($defs.Count -ne 4){throw 'Recovery fixture definitions ambiguous'}
+          foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
+          function Refused([scriptblock]$check){
+            $rejected=$false
+            try{& $check|Out-Null}catch{$rejected=$true}
+            if(-not $rejected){throw 'Unsafe recovery fixture accepted'}
+          }
+          $fixture=Join-Path ([IO.Path]::GetTempPath()) ('smv2-recovery-'+[guid]::NewGuid().ToString('N'))
+          try{
+            $runtime=Join-Path $fixture 'runtime'
+            $code=Join-Path $fixture 'code'
+            $exe='C:\Python314\python.exe'
+            $sid='S-1-5-21-1-2-3-4'
+            $venv=Join-Path $runtime '.venv'
+            New-Item -ItemType Directory -Path $venv -Force|Out-Null
+            Set-Content -LiteralPath (Join-Path $venv 'pyvenv.cfg') -Value 'home = C:\Python314' -Encoding ASCII
+            $launch=Join-Path $venv 'Scripts\python.exe'
+            $entry=Join-Path $code 'supervisor.py'
+            $now=[DateTime]::UtcNow
+            $super=[pscustomobject]@{ProcessId=100;ParentProcessId=1;CreationDate=$now;SessionId=0;ExecutablePath=$exe;CommandLine=('"'+$exe+'" -I -B "'+$entry+'"');Owner=$sid}
+            $launcher=[pscustomobject]@{ProcessId=101;ParentProcessId=100;CreationDate=$now.AddSeconds(1);SessionId=0;ExecutablePath=$launch;CommandLine=('"'+$launch+'" -B app.py');Owner=$sid}
+            $listener=[pscustomobject]@{ProcessId=102;ParentProcessId=101;CreationDate=$now.AddSeconds(2);SessionId=0;ExecutablePath=$exe;CommandLine=('"'+$exe+'" -B app.py');Owner=$sid}
+            $rows=@($super,$launcher,$listener)
+            $runnerIds=@(102)
+            function Get-PortOwners([int]$port){if($port -eq 3350){return $runnerIds};if($port -eq 3351){return 100};throw 'Unexpected port'}
+            function Get-CimInstance{param($ClassName,$ErrorAction) return $rows}
+            function Invoke-CimMethod{param($InputObject,$MethodName,$ErrorAction) return [pscustomobject]@{ReturnValue=0;Sid=$InputObject.Owner}}
+            $tree=@(Get-RecoveryTree)
+            if($tree.Count -ne 3 -or $tree[2].ProcessId -ne 102){throw 'Exact process fixture failed'}
+            $stamp=TreeStamp $tree
+            $listener.CreationDate=$now.AddSeconds(3)
+            if((TreeStamp (Get-RecoveryTree)) -ceq $stamp){throw 'Replacement creation time not detected'}
+            $listener.SessionId=1;Refused {Get-RecoveryTree};$listener.SessionId=0
+            $listener.Owner='S-1-5-18';Refused {Get-RecoveryTree};$listener.Owner=$sid
+            $listener.ParentProcessId=100;Refused {Get-RecoveryTree};$listener.ParentProcessId=101
+            $listener.CommandLine='"C:\Python314\python.exe" other.py';Refused {Get-RecoveryTree};$listener.CommandLine='"C:\Python314\python.exe" -B app.py'
+            $runnerIds=@(102,103);Refused {Get-RecoveryTree};$runnerIds=@(102)
+            $rows+=@([pscustomobject]@{ProcessId=103;ParentProcessId=102})
+            Refused {Get-RecoveryTree}
+            if(@(Get-RecoveryTree -AllowAdditionalChildren).Count -ne 3){throw 'Post-start owned tree fixture failed'}
+            $health=[pscustomobject]@{ok=$true;version='v';supabase_pipeline_writes=$true;workload_governor_enabled=$true;studio_concurrent_render_trial=$true;recovery_read_only=$false;recovery_producer_only_enabled=$false;studio_concurrent_render_claim_protocol=1;studio_write_source='supabase';studio_phase6_write_source='supabase';studio_runner_output_read_source='supabase';studio_runner_content_read_source='supabase'}
+            Assert-Health $health 'v'
+            $health.ok='true';Refused {Assert-Health $health 'v'};$health.ok=$true
+            $health.studio_concurrent_render_claim_protocol=$true;Refused {Assert-Health $health 'v'};$health.studio_concurrent_render_claim_protocol=1
+            $health.studio_write_source='legacy';Refused {Assert-Health $health 'v'}
+            Write-Host 'RUNNER3396_ORIGINAL_ACTIVATION_RECOVERY_FIXTURES=PASS'
+          }finally{
+            Remove-Item -LiteralPath $fixture -Recurse -Force
           }
 
       - name: Hosted Session 0 S4U ownership canary

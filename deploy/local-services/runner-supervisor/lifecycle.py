@@ -66,24 +66,52 @@ class Lifecycle:
     def boot(self):
         """Restart only a previously verified source after a clean, empty-port boot."""
         with self.lock:
-            if self.state != "stopped" or self.source is None or self.lease:
-                raise Refused("boot source or ownership uncertain")
-            try:
-                self._stage = "persist-boot-intent"
-                self._persist(True)
-                self._boot_pending = True
-                self._start(self.source)
-                self._stage = "verify-receipt"
-                self._receipt()
-                self._stage = "commit-boot-intent"
-                self._persist(False)
-            except Exception as exc:
-                self.state = "uncertain"
-                self.record_failure(exc)
-                raise
-            self._boot_pending = False
-            self.last_failure = None
-            return self._status()
+            return self._boot_locked()
+
+    def recover_initial_activation(self, source, digest, consume):
+        """One-time owner-authorized cold recovery of the original activation.
+
+        This is not a control RPC. The fixed entry point supplies a protected
+        permit, and consumption is durable before any launch. No orphan is
+        adopted, no pending deployment is cleared and no source is substituted.
+        """
+        with self.lock:
+            expected = {"schema": 1, "source": source, "pending": True}
+            if (self.state != "uncertain" or self.lease or self._boot_pending
+                    or self.source != source or self.journal is None
+                    or self.journal.load() != expected
+                    or self.adapter.port_empty() is not True):
+                raise Refused("cold activation recovery preconditions not proven")
+            self._stage = "verify-activation-recovery-source"
+            if self.adapter.verify_activation_recovery(source, digest) is not True:
+                raise Refused("activation source/receipt/digest unverified")
+            if self.journal.load() != expected or self.adapter.port_empty() is not True:
+                raise Refused("activation recovery preconditions changed")
+            self._stage = "consume-activation-recovery"
+            if consume() is not True:
+                raise Refused("one-time activation recovery permit unavailable")
+            self.state = "stopped"
+            return self._boot_locked()
+
+    def _boot_locked(self):
+        if self.state != "stopped" or self.source is None or self.lease:
+            raise Refused("boot source or ownership uncertain")
+        try:
+            self._stage = "persist-boot-intent"
+            self._persist(True)
+            self._boot_pending = True
+            self._start(self.source)
+            self._stage = "verify-receipt"
+            self._receipt()
+            self._stage = "commit-boot-intent"
+            self._persist(False)
+        except Exception as exc:
+            self.state = "uncertain"
+            self.record_failure(exc)
+            raise
+        self._boot_pending = False
+        self.last_failure = None
+        return self._status()
 
     def _reconcile_startup(self):
         """Confirm only this instance's interrupted boot with its retained job.

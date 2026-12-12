@@ -160,6 +160,11 @@ class WindowsRunner:
              "deployment receipt does not match verified source")
         return True
 
+    def verify_activation_recovery(self, source, digest):
+        self.verify_source(source)
+        return (self.identity["digest"] == digest
+                and self.verify_receipt(source) is True)
+
     def verify_running(self, source):
         self.last_health = None
         need(self.job is not None and self.job.owns_listener(self.observe_listener()), "owned listener missing")
