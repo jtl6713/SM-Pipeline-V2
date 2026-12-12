@@ -50,6 +50,26 @@ function Read-Approved([string]$path){
     Need ((BlobHash $bytes) -ceq $want[0]) 'Checkout differs from approved blob'
     return ,$bytes
 }
+# Git blob verification above includes the BOM. Remove only the encoding
+# signature when decoding approved script bytes, as ParseFile does.
+function Convert-ApprovedScriptText([byte[]]$bytes){
+    $utf=[Text.UTF8Encoding]::new($false,$true)
+    $text=$utf.GetString($bytes)
+    if($text.Length -gt 0 -and $text[0] -eq [char]0xFEFF){$text=$text.Substring(1)}
+    Need (-not $text.Contains([char]0)) 'Invalid approved script encoding'
+    return $text
+}
+function Get-ApprovedDrainGuard([byte[]]$bytes){
+    $tokens=$null;$errors=$null
+    $ast=[System.Management.Automation.Language.Parser]::ParseInput((Convert-ApprovedScriptText $bytes),[ref]$tokens,[ref]$errors)
+    if($errors.Count){
+        $e=$errors[0]
+        throw ("Approved drain guard parse failed: {0} line={1} column={2}" -f $e.ErrorId,$e.Extent.StartLineNumber,$e.Extent.StartColumnNumber)
+    }
+    $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-RunnerDeploymentDrainCounts'},$true))
+    Need ($defs.Count -eq 1) 'Approved drain guard ambiguous'
+    return [scriptblock]::Create($defs[0].Extent.Text)
+}
 function FixedJson([string]$url,[string]$method='GET',[hashtable]$headers=@{},$body=$null){
     $request=[Net.HttpWebRequest]::Create($url)
     $request.Proxy=$null
@@ -212,14 +232,8 @@ $approved=@{}
 foreach($file in $files){$approved[$file]=Read-Approved ('deploy/local-services/runner-supervisor/'+$file)}
 Need ($PSCommandPath -ieq (Join-Path $repo 'deploy\local-services\Recover-RunnerSupervisorActivation.ps1')) 'Run only the approved checkout recovery script'
 $null=Read-Approved 'deploy/local-services/Recover-RunnerSupervisorActivation.ps1'
-$utf=[Text.UTF8Encoding]::new($false,$true)
-. ([scriptblock]::Create($utf.GetString((Read-Approved 'deploy/local-services/Runner-SupervisorControl.ps1'))))
-$tokens=$null;$errors=$null
-$ast=[System.Management.Automation.Language.Parser]::ParseInput($utf.GetString((Read-Approved 'deploy/local-services/Deploy-SMService.ps1')),[ref]$tokens,[ref]$errors)
-Need ($errors.Count -eq 0) 'Approved drain guard parse failed'
-$defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-RunnerDeploymentDrainCounts'},$true))
-Need ($defs.Count -eq 1) 'Approved drain guard ambiguous'
-. ([scriptblock]::Create($defs[0].Extent.Text))
+. ([scriptblock]::Create((Convert-ApprovedScriptText (Read-Approved 'deploy/local-services/Runner-SupervisorControl.ps1'))))
+. (Get-ApprovedDrainGuard (Read-Approved 'deploy/local-services/Deploy-SMService.ps1'))
 $task=Assert-RunnerSupervisorTask -RequireRunning
 Need ($task.Settings.RestartCount -eq 0) 'Unexpected automatic task restart policy'
 Assert-LegacyFenced
