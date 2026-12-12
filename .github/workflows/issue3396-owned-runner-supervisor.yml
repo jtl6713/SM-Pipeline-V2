@@ -7,6 +7,11 @@ on:
       - 'deploy/local-services/Runner-SupervisorControl.ps1'
       - 'deploy/local-services/Runner-SupervisorProvision.ps1'
       - 'deploy/local-services/Deploy-SMService.ps1'
+      - 'deploy/local-services/Runner-LimitedControl.ps1'
+      - 'deploy/local-services/Start-ChicagoShiningHidden*.ps1'
+      - 'deploy/local-services/Invoke-OpsDashboardAction.ps1'
+      - 'deploy/local-services/Invoke-DeskCompanion.ps1'
+      - 'deploy/local-services/Run-DeskCompanionHourly.ps1'
       - '.github/workflows/issue3396-owned-runner-supervisor.yml'
 permissions:
   contents: read
@@ -33,7 +38,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
-          foreach($file in @('../Runner-SupervisorControl.ps1','../Runner-SupervisorProvision.ps1','../Deploy-SMService.ps1')){
+          foreach($file in @('../Runner-SupervisorControl.ps1','../Runner-SupervisorProvision.ps1','../Deploy-SMService.ps1','../Runner-LimitedControl.ps1','../Start-ChicagoShiningHidden.ps1','../Start-ChicagoShiningHiddenAll.ps1','../Invoke-OpsDashboardAction.ps1','../Invoke-DeskCompanion.ps1','../Run-DeskCompanionHourly.ps1')){
             $tokens=$null;$errors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
             if($errors.Count){$errors|ForEach-Object {Write-Host $_.Message};throw 'PowerShell parser error'}
@@ -45,4 +50,25 @@ jobs:
             $refused=$false
             try{Invoke-RunnerSupervisorControl @case|Out-Null}catch{$refused=$true}
             if(-not $refused){throw 'invalid supervisor control request accepted'}
+          }
+
+      - name: Assert activation and legacy fencing contract
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $files=@{
+            '../Start-ChicagoShiningHidden.ps1'=@('active.json','Invoke-RunnerSupervisorObservation','no generic stop')
+            '../Start-ChicagoShiningHiddenAll.ps1'=@('Test-RunnerSupervisorActivated','Invoke-RunnerSupervisorObservation')
+            '../Runner-LimitedControl.ps1'=@('active.json','Legacy Runner control disabled')
+            '../Invoke-OpsDashboardAction.ps1'=@('Test-RunnerSupervisorActivated','Generic stop/restart refused')
+            '../Invoke-DeskCompanion.ps1'=@('Test-RunnerSupervisorActivated','Invoke-RunnerSupervisorObservation')
+            '../Run-DeskCompanionHourly.ps1'=@('Test-RunnerSupervisorActivated','Start-ChicagoShiningHiddenAll.ps1')
+            '../Runner-SupervisorProvision.ps1'=@('Assert-PortsEmpty','ConfirmLegacyLaunchersFenced','verify_boot_source.py','Disable-ScheduledTask','Assert-RunnerSupervisorTask')
+            '../Deploy-SMService.ps1'=@('Test-RunnerSupervisorActivated','Assert-RunnerSupervisorTask -RequireRunning','Complete-RunnerSupervisorDeployment')
+          }
+          foreach($file in $files.Keys){
+            $text=Get-Content -LiteralPath $file -Raw
+            foreach($needle in $files[$file]){
+              if(-not $text.Contains($needle)){throw "Missing supervisor fence in $file"}
+            }
           }
