@@ -1,0 +1,114 @@
+"""Narrow encrypted manifest transport via existing protected Ops. No media bytes on the host."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+from urllib.error import HTTPError
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+import zlib
+
+BASE="https://ops.chicagoshining.com"
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+OPENER=build_opener(NoRedirect())
+
+def need(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+def api(path,token,payload=None):
+    req=Request(BASE+path,headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},
+                data=json.dumps(payload).encode() if payload is not None else None,
+                method="POST" if payload is not None else "GET")
+    try:
+        with OPENER.open(req,timeout=25) as response:
+            data=response.read(512*1024+1)
+            need(len(data)<=512*1024,"ops_response_budget")
+            return response.status,json.loads(data)
+    except HTTPError as e:
+        return e.code,{}
+
+def openssl(args, data=None):
+    p=subprocess.run(["openssl",*args],input=data,capture_output=True,timeout=30,check=False)
+    need(p.returncode==0,"ephemeral_crypto_failed")
+    return p.stdout
+
+def collect(source):
+    sha=os.environ.get("GITHUB_SHA","")
+    need(re.fullmatch(r"[0-9a-f]{40}",sha) is not None,"source_commit_unverified")
+    need(source.name=="issue4384-existing-artifact-qa.py","source_path_unverified")
+    token=None
+    for name in ("OPS_TOKEN_A","OPS_TOKEN_B","OPS_TOKEN_C"):
+        candidate=os.environ.get(name)
+        if candidate:
+            status,obj=api("/api/catalog",candidate)
+            if status==200 and obj.get("ok") is True:
+                token=candidate;break
+    need(token,"protected_ops_unavailable")
+    with tempfile.TemporaryDirectory(prefix="qa4384-crypto-") as folder:
+        private=Path(folder)/"ephemeral.pem"
+        openssl(["genpkey","-algorithm","RSA","-pkeyopt","rsa_keygen_bits:2048","-pkeyopt","rsa_keygen_pubexp:65537","-out",str(private)])
+        private.chmod(0o600)
+        modulus=openssl(["rsa","-in",str(private),"-modulus","-noout"]).decode().strip().split("=",1)[1]
+        need(re.fullmatch(r"[A-Fa-f0-9]{512}",modulus) is not None,"public_key_unverified")
+        public="<RSAKeyValue><Modulus>"+base64.b64encode(bytes.fromhex(modulus)).decode()+"</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>"
+        digest=hashlib.sha256(source.read_bytes()).hexdigest()
+        url="https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/"+sha+"/repair/scripts/"+source.name
+        # Manifest plaintext exists only in memory on the host; no raw URLs, credentials or media logged.
+        command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('qa4384-manifest-'+[guid]::NewGuid().ToString('N')+'.py');"
+            "try{"
+            f"Invoke-WebRequest -UseBasicParsing -TimeoutSec 35 -Uri '{url}' -OutFile $tmp;"
+            f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -cne '{digest}'){{throw 'source_hash_mismatch'}};"
+            "$encoded=@(& python $tmp --export-manifest);"
+            "if($LASTEXITCODE -ne 0 -or $encoded.Count -ne 1){throw 'manifest_export_failed'};"
+            "$bytes=[Convert]::FromBase64String([string]$encoded[0]);"
+            "if($bytes.Length -le 0 -or $bytes.Length -gt 100000){throw 'manifest_size_invalid'};"
+            "$rsa=New-Object System.Security.Cryptography.RSACryptoServiceProvider;"
+            "try{"
+            f"$rsa.FromXmlString('{public}');"
+            "$n=0;for($i=0;$i -lt $bytes.Length;$i+=190){"
+            "$length=[Math]::Min(190,$bytes.Length-$i);$chunk=New-Object byte[] $length;"
+            "[Array]::Copy($bytes,$i,$chunk,0,$length);"
+            "$cipher=$rsa.Encrypt($chunk,$true);"
+            "Write-Output ('QA4384_CIPHER='+$n.ToString()+':'+[Convert]::ToBase64String($cipher));$n++};"
+            "Write-Output ('QA4384_CIPHER_COUNT='+$n.ToString())"
+            "}finally{$rsa.Dispose()}"
+            "}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+        job=None
+        for _ in range(6):
+            status,obj=api("/api/shell",token,{"command":command,"confirm":True})
+            if status==202:
+                job=obj["job"]["id"];break
+            need(status==409,"ops_manifest_admission_rejected")
+            time.sleep(5)
+        need(isinstance(job,str) and re.fullmatch(r"[a-f0-9-]{36}",job),"ops_manifest_job_unverified")
+        result=None
+        for _ in range(90):
+            status,obj=api("/api/jobs/"+job,token)
+            need(status==200 and obj.get("ok") is True,"ops_manifest_poll_unverified")
+            result=obj["job"]
+            if result["status"] in ("ok","failed"):break
+            time.sleep(3)
+        need(result and result["status"]=="ok","ops_manifest_export_failed")
+        lines=result.get("log","").splitlines()
+        counts=[int(m.group(1)) for line in lines if (m:=re.fullmatch(r"QA4384_CIPHER_COUNT=(\d+)",line))]
+        chunks=[(int(m.group(1)),base64.b64decode(m.group(2),validate=True)) for line in lines
+                if (m:=re.fullmatch(r"QA4384_CIPHER=(\d+):([A-Za-z0-9+/=]+)",line))]
+        need(len(counts)==1 and 0<counts[0]<=527 and len(chunks)==counts[0]
+             and [n for n,_ in chunks]==list(range(counts[0])) and all(len(b)==256 for _,b in chunks),"encrypted_manifest_incomplete")
+        compressed=b"".join(openssl(["pkeyutl","-decrypt","-inkey",str(private),
+                    "-pkeyopt","rsa_padding_mode:oaep","-pkeyopt","rsa_oaep_md:sha1"],cipher) for _,cipher in chunks)
+        d=zlib.decompressobj(); plaintext=d.decompress(compressed,2*1024*1024+1)
+        need(d.eof and not d.unused_data and not d.unconsumed_tail and len(plaintext)<=2*1024*1024,"manifest_decompression_budget")
+        rows=json.loads(plaintext)
+        need(isinstance(rows,list) and len(rows)==60,"manifest_count_invalid")
+        return rows
