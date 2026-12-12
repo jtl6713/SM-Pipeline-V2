@@ -776,6 +776,107 @@ function Wait-RemotionOwnerAssistedStop {
     }
 }
 
+# Port 3350 is a Session 0 boot listener. Interactive taskkill returns 255 and
+# leaves it running. A one-shot S4U Limited task runs as this same user in
+# Session 0 and terminates only the proven listener PID, then the task is removed.
+function Test-RunnerPortReleased {
+    param([int]$Port, [int]$ProcessId)
+    $owners = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique)
+    if ($owners.Count -eq 0) { return $true }
+    $same = @($owners | Where-Object { [int]$_ -eq $ProcessId })
+    if ($same.Count -eq 0 -or $same.Count -ne $owners.Count) {
+        throw 'runner port ownership changed; stop deferred'
+    }
+    return $false
+}
+
+function Stop-UnreadableRunnerListener {
+    param([int]$Port, [int]$ProcessId, [int]$ListenerSession)
+    $currentSession = [int][System.Diagnostics.Process]::GetCurrentProcess().SessionId
+    Write-Host ("runner_stop_session listener={0} current={1}" -f $ListenerSession, $currentSession)
+    $directExit = -1
+    try {
+        $stamp = [guid]::NewGuid().ToString('N')
+        $outFile = Join-Path $env:TEMP ("runner-taskkill-{0}.out" -f $stamp)
+        $errFile = Join-Path $env:TEMP ("runner-taskkill-{0}.err" -f $stamp)
+        $direct = Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/PID',"$ProcessId",'/F') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile -ErrorAction Stop
+        $null = $direct.Handle
+        if ($null -ne $direct.ExitCode) { $directExit = [int]$direct.ExitCode }
+        $detail = ''
+        foreach ($file in @($outFile, $errFile)) {
+            if (Test-Path -LiteralPath $file) {
+                $detail += ' ' + [string](Get-Content -LiteralPath $file -Raw -ErrorAction SilentlyContinue)
+                Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+            }
+        }
+        $detail = ($detail -replace '\s+',' ').Trim()
+        if ($detail.Length -gt 140) { $detail = $detail.Substring(0,140) }
+        Write-Host ("runner_taskkill_direct exit={0} detail={1}" -f $directExit, $detail)
+    } catch {
+        Write-Host 'runner_taskkill_direct=failed'
+    }
+    try {
+        if (Test-RunnerPortReleased -Port $Port -ProcessId $ProcessId) {
+            Write-Host 'runner_stop_port_released=1'
+            return $true
+        }
+    } catch {
+        if ($_.Exception.Message -match 'runner port ownership changed') { throw }
+    }
+    if ($ListenerSession -ge 0 -and $ListenerSession -eq $currentSession) { return $false }
+    $taskName = 'SMV2-Runner-Stop-' + ([guid]::NewGuid().ToString('N').Substring(0,12))
+    $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+    $argument = '/PID {0} /F' -f $ProcessId
+    $registered = $false
+    try {
+        $action = New-ScheduledTaskAction -Execute $taskkill -Argument $argument
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType S4U -RunLevel Limited
+        $settings = New-ScheduledTaskSettingsSet -AllowDemandStart -ExecutionTimeLimit (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Settings $settings -Principal $principal -ErrorAction Stop | Out-Null
+        $registered = $true
+        $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop
+        $exeOk = [IO.Path]::GetFileName([string]$task.Actions[0].Execute) -eq 'taskkill.exe'
+        $argOk = [string]$task.Actions[0].Arguments.Trim().Trim('"') -eq $argument
+        $level = [string]$task.Principal.RunLevel
+        $logon = [string]$task.Principal.LogonType
+        if (-not $exeOk -or -not $argOk -or $level -ne 'Limited' -or $logon -ne 'S4U') {
+            Write-Host ("runner_session_task_mismatch level={0} logon={1}" -f $level, $logon)
+            return $false
+        }
+        if (Test-RunnerPortReleased -Port $Port -ProcessId $ProcessId) {
+            Write-Host 'runner_stop_port_released=1'
+            return $true
+        }
+        Write-Host 'runner_stop_basis=session0_task'
+        Start-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop | Out-Null
+        $deadline = (Get-Date).AddSeconds(20)
+        do {
+            try {
+                if (Test-RunnerPortReleased -Port $Port -ProcessId $ProcessId) {
+                    Write-Host 'runner_stop_port_released=1'
+                    return $true
+                }
+            } catch {
+                if ($_.Exception.Message -match 'runner port ownership changed') { throw }
+            }
+            Start-Sleep -Milliseconds 400
+        } while ((Get-Date) -lt $deadline)
+        return $false
+    } catch {
+        if ($_.Exception.Message -match 'runner port ownership changed') { throw }
+        $reason = 'other'
+        if ($_.Exception.Message -match 'Access is denied') { $reason = 'access_denied' }
+        Write-Host ("runner_session_task_failed={0}" -f $reason)
+        return $false
+    } finally {
+        if ($registered) {
+            try { Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false -ErrorAction Stop | Out-Null }
+            catch { Write-Host 'runner_stop_task_cleanup_unverified' }
+        }
+    }
+}
+
 function Stop-LocalService {
     param([hashtable]$Config)
 
@@ -856,7 +957,11 @@ function Stop-LocalService {
         $procIsLauncher = $procImage -eq $expectedLauncher -or $procImage -eq $expectedLauncherW
         $parentIsPython = $parent -and ($parent.Name -eq 'python.exe' -or $parent.Name -eq 'pythonw.exe')
         $parentIsLauncher = $parentImage -eq $expectedLauncher -or $parentImage -eq $expectedLauncherW
-        Write-Host ("runner_listener_identity name={0} app_py={1} cmd_empty={2} image_tail={3} image_launcher={4} parent_name={5} parent_image_tail={6} parent_launcher={7}" -f [string]$proc.Name, [int][bool]$namesApp, [int][string]::IsNullOrWhiteSpace($command), (Test-RunnerImageTail $procImage), [int][bool]$procIsLauncher, [string]$parent.Name, (Test-RunnerImageTail $parentImage), [int][bool]$parentIsLauncher)
+        $listenerSession = -1
+        if ($null -ne $proc -and $null -ne $proc.SessionId) { $listenerSession = [int]$proc.SessionId }
+        $parentSession = -1
+        if ($null -ne $parent -and $null -ne $parent.SessionId) { $parentSession = [int]$parent.SessionId }
+        Write-Host ("runner_listener_identity name={0} app_py={1} cmd_empty={2} image_tail={3} image_launcher={4} parent_name={5} parent_image_tail={6} parent_launcher={7} session={8} parent_session={9}" -f [string]$proc.Name, [int][bool]$namesApp, [int][string]::IsNullOrWhiteSpace($command), (Test-RunnerImageTail $procImage), [int][bool]$procIsLauncher, [string]$parent.Name, (Test-RunnerImageTail $parentImage), [int][bool]$parentIsLauncher, $listenerSession, $parentSession)
         # The authenticated workload drain already proved this port is the runner.
         # Windows is hiding this process image and command line, so the path
         # check cannot succeed. Stop only that one Python listener.
@@ -891,7 +996,13 @@ function Stop-LocalService {
         }
         $terminated = Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/PID',"$killPid",'/T','/F') -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
         Write-Host ("runner_stop_listener_pid={0} launcher_pid={1} exit_code={2}" -f $listenerPid,$killPid,$terminated.ExitCode)
-        if ($terminated.ExitCode -ne 0) { throw 'runner exact process termination failed; stop deferred' }
+        if ($terminated.ExitCode -ne 0) {
+            $released = $false
+            if ($unreadableDrainStop) {
+                $released = Stop-UnreadableRunnerListener -Port $port -ProcessId $killPid -ListenerSession $listenerSession
+            }
+            if (-not $released) { throw 'runner exact process termination failed; stop deferred' }
+        }
         $listeners = @()
     }
     foreach ($listener in $listeners) {
