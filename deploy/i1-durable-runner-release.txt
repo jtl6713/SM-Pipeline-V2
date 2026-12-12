@@ -206,3 +206,5 @@ Deploy 2026-11-15 runner 2026-11-15-zcloseout-slides-patch: Carousel Slides PATC
 2026-12-06: Deploy-only cutover pipeline-runner 2026-12-06-po-output-exact-find-v4 — no concurrent Ops shell workflows on this push; unblocks tip 1076 AP2C after PO_Output_ID exact match.
 
 2026-12-06: Deploy pipeline-runner Chicago TikTok fingerprint secret preference — prefer R2_UPLOAD_WORKER_SECRET when TIKTOK_PIPELINE_SECRET drifted from city PIPELINE_SECRET_SHA256 (pairs with chicagoshining-tiktok-auth v5.2). No provider publish during deploy.
+
+2026-12-11: Redeploy pipeline-runner after 16b2638 stop deferred. The port 3350 listener was not named python.exe with app.py on its command line, so the priority claim never replaced the running service. Accept the service venv python.exe or pythonw.exe launcher, log the redacted identity, and do not stop any other process.
