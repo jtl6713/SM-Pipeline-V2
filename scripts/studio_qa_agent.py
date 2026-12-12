@@ -227,7 +227,28 @@ def main():
                     if response.headers.get("Content-Length")!=str(len(content)):
                         raise RuntimeError("Independent media length conflict")
                     return content,digest
-            except (urllib.error.HTTPError,urllib.error.URLError,TimeoutError):
+            except urllib.error.HTTPError as e:
+                # Only fixed protocol codes and known backend denial reasons
+                # are observable. Never log the URL, nonce, JWT or body.
+                detail = "unclassified"
+                allowed = {
+                    "qa_preview_identity_missing", "qa_preview_length_invalid",
+                    "qa_preview_body_missing", "qa_preview_read_failed",
+                    "qa_preview_digest_mismatch",
+                    "Exact preview size unverified", "Exact preview bytes unavailable",
+                    "Preview hash does not match render receipt",
+                    "Preview revision changed during verification",
+                }
+                try:
+                    candidate = json.loads(e.read(2048)).get("error")
+                    if isinstance(candidate,str) and candidate in allowed:
+                        detail = candidate.lower().replace(" ","_")
+                except (ValueError,AttributeError):
+                    pass
+                finally:
+                    e.close()
+                raise RuntimeError("Independent media preview HTTP "+str(e.code)+" "+detail) from None
+            except (urllib.error.URLError,TimeoutError):
                 raise RuntimeError("Independent media transport unavailable") from None
         run_media_manifest(data,call,download)
         return
