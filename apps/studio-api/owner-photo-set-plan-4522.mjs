@@ -47,3 +47,45 @@ export async function ownerPhotoSetReplanContext(env, current, idea, pick, {
   }
   return {current,ownerPhotoPlan,ownerPlanMismatch};
 }
+
+const prepareMarker = value => /(?:^|\n)origin=prepare-to-review(?:\r?\n|$)/.test(String(value||""));
+const recordIds = values => Array.isArray(values) && values.every(x=>typeof x==="string"&&/^rec[A-Za-z0-9]{14}$/.test(x)) && new Set(values).size===values.length ? values : [];
+export function ownerPhotoPrepareMarked(idea, request, f) {
+  return f(idea,"Production_Content_Type")==="Photo Set" &&
+    prepareMarker(f(idea,"Production_Config_Notes")) && prepareMarker(f(request,"Production_Notes"));
+}
+// Recover only previously submitted owner-selected still packages. A note alone
+// never authorizes an Explore candidate or permits a replacement selection.
+export function ownerPhotoPrepareEvidence(idea, request, f, parseJson) {
+  if (!idea?.id||!request?.id||!ownerPhotoPrepareMarked(idea,request,f))return false;
+  if (!["Generated","Approved"].includes(f(idea,"Candidate_Status")) ||
+      f(idea,"Studio_Production_Mode")==="manual" ||
+      (f(idea,"Studio_Production_Source") && f(idea,"Studio_Production_Source")!=="idea") ||
+      f(idea,"Test_Run_ID")||f(request,"Test_Run_ID")||!f(request,"Active") ||
+      !["Draft","Ready"].includes(f(request,"Request_Status")) ||
+      !["Photo Set","Carousel"].includes(f(request,"Master_Content_Type")) ||
+      f(request,"Studio_Master_Asset_Status")!=="Ready" ||
+      (f(request,"Promoted_Content_Item")||[]).length ||
+      (f(idea,"Content Items")||[]).length || f(idea,"Promoted_Content_Record_ID") ||
+      /\[factory-revision/i.test(String(f(request,"Production_Notes")||"")))return false;
+  const owner=recordIds(f(request,"Idea_Candidate"));
+  if(owner.length!==1||owner[0]!==idea.id)return false;
+  const ids=recordIds(f(idea,"Studio_Matched_Media_Assets"));
+  const masters=parseJson(f(request,"Studio_Master_Assets_JSON"),[]);
+  const notesIds=recordIds((String(f(idea,"Production_Config_Notes")||"").match(/^media_asset_ids=([^\r\n]+)$/m)?.[1]||"").split(","));
+  const targets=f(idea,"Production_Target_Platforms"), requestTargets=f(request,"Target_Platforms");
+  return ids.length>=2&&ids.join(",")===notesIds.join(",")&&
+    Number(f(request,"Studio_Master_Asset_Count"))===ids.length&&Array.isArray(masters)&&masters.length===ids.length&&
+    masters.every((a,i)=>a.media_asset_record_id===ids[i]&&a.source==="library"&&a.media_kind==="photo"&&/^image\//.test(a.mime_type||"")&&a.google_drive_file_id)&&
+    Array.isArray(targets)&&targets.length>0&&targets.every(p=>Object.hasOwn(PHOTO_TYPES,p))&&new Set(targets).size===targets.length&&
+    Array.isArray(requestTargets)&&[...new Set(requestTargets)].sort().join(",")===[...targets].sort().join(",");
+}
+export async function enqueueOwnerPhotoPrepare(env, idea, request, {f,item4ParseJson,readyProductionEnqueue,firstLinkedRecordId,listSupabaseOpenProductionRequestsForIdea,HttpError}) {
+  if(!ownerPhotoPrepareEvidence(idea,request,f,item4ParseJson))throw new HttpError(409,"Existing Photo Set preparation needs reconciliation; no new request created.");
+  const canonical=await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
+  if(!Array.isArray(canonical)||canonical.length!==1||canonical[0].id!==request.id)
+    throw new HttpError(409,"Photo Set preparation ownership requires reconciliation");
+  const receipt=await readyProductionEnqueue(env.STUDIO_MEDIA,{ideaId:idea.id,profileId:firstLinkedRecordId(f(idea,"Content_Profile")),createdAt:f(idea,"Create_Date")||idea.createdTime||null});
+  if(receipt.job?.production_request_id&&receipt.job.production_request_id!==request.id)throw new HttpError(409,"Existing preparation queue owns a different request");
+  return receipt;
+}
