@@ -1532,7 +1532,8 @@ export default {
           // Previous release: 0.10.1235-pastdue-native-gallery-rebook-975a
           // Previous release: 0.10.1236-partial-render-stall
           // Previous release: 0.10.1237-partial-render-guard
-          version: "0.10.1238-partial-render-priority",
+          // Previous release: 0.10.1238-partial-render-priority
+          version: "0.10.1239-pastdue-surge-clear-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5189,7 +5190,8 @@ export default {
           // Past Due proactive arm lived only on legacy light/heavy (after this
           // guarded return). Zero Studio_Past_Due_Proactive_Arm_Heal_v1 receipts
           // on matching RTP/Publishing tips while GUARDED_SCHEDULER stayed true.
-          ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 16 })
+          // Overnight ~30-tip waves need limit 24+ so arm keeps pace with tip arrivals.
+          ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 24 })
             .then(async (healed) => {
               if (!healed?.dirtyIds?.length) {
                 if (healed?.matched || healed?.scanned) {
@@ -5917,7 +5919,7 @@ export default {
 
     // Legacy light/heavy backup only — guarded minute path owns Past Due arm
     // while WINDOWS_OUTAGE_GUARDED_SCHEDULER remains true (see 3159 block above).
-    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 16 })
+    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 24 })
       .then(async (healed) => {
         if (!healed?.dirtyIds?.length) {
           if (healed?.matched || healed?.scanned) {
@@ -6063,7 +6065,7 @@ export default {
       })
       .catch((error) => console.warn("FB Reel Ready-to-Render public heal unavailable", error)));
     // Legacy late backup for tips that tip mid-tick when guarded fence lifts.
-    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 12 })
+    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 16 })
       .then(async (healed) => {
         if (!healed?.dirtyIds?.length) return;
         await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {

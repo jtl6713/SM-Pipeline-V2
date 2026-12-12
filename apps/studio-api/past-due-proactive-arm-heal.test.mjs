@@ -259,6 +259,101 @@ test("TikTok emailed handoff parks Manual Needed — never premature Published",
   assert.notEqual(patch.body.publish_status, "Published");
 });
 
+test("TikTok Draft Delivered + inbox id parks Manual Needed without email stamp (11615)", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Ready to Publish",
+    tiktok_draft_status: "Draft Delivered — Manual Action Required",
+    error_messages: { TikTok_Draft_Publish_ID: "v_inbox_url~v2.7718330597445404703" },
+  });
+  assert.equal(pastDueTikTokEmailHandoffPublishedCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_EMAIL_HANDOFF_MANUAL");
+  assert.equal(patch.body.publish_status, "Manual Publish Required");
+  assert.ok(patch.body.error_messages.TikTok_Draft_Email_Sent_At);
+  assert.notEqual(patch.body.publish_status, "Published");
+});
+
+test("native_ig_gallery_manifest_incomplete rebooks +24h (not AP0C storm)", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Carousel",
+    format: "Carousel",
+    publish_status: "Ready to Publish",
+    ig_carousel_status: "Retry Pending",
+    ig_carousel_children_ready_count: 0,
+    error_messages: {
+      Publish_Error_Stage: "native_ig_gallery_manifest_incomplete",
+      Publish_Error_Message: "IG Carousel AP1C native_ig_gallery_manifest_incomplete after AP0C; rebooked +24h",
+      Selected_Clip_1_URL: "https://media.chicagoshining.com/a.jpg",
+      Selected_Clip_2_URL: "https://media.chicagoshining.com/b.jpg",
+    },
+    render_clip_list: [
+      { url: "https://media.chicagoshining.com/a.jpg" },
+      { url: "https://media.chicagoshining.com/b.jpg" },
+    ],
+  });
+  assert.equal(pastDueAssetHoldRebookCandidate(r, NOW), true);
+  assert.equal(pastDueIgCarouselAp0cRearmCandidate(r, NOW), false);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_ASSET_HOLD_REBOOK");
+  assert.ok(Date.parse(patch.body.scheduled_post_date) > NOW);
+});
+
+test("approved_manifest_source_invalid FB Photo rebooks +24h", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Ready to Publish",
+    error_messages: {
+      Publish_Error_Stage: "approved_manifest_source_invalid",
+      Publish_Error_Message: "FB0 approved_manifest_source_invalid; rebooked +24h for creative retarget",
+    },
+  });
+  assert.equal(pastDueAssetHoldRebookCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_ASSET_HOLD_REBOOK");
+});
+
+test("IG Story Selected_Clip CDN arms AP1-IGS create when preview blank (9889)", () => {
+  const clip = "https://media.chicagoshining.com/studio/previews/item4/recX/still.jpg";
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Story",
+    format: "Story",
+    publish_status: "Ready to Publish",
+    publish_asset_url: null,
+    studio_preview_url: null,
+    final_file_url: "https://drive.google.com/file/d/1abc/view",
+    error_messages: { Selected_Clip_1_URL: clip },
+  });
+  assert.equal(pastDueIgStoryRtpCdnCreateArmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_STORY_RTP_CDN_CREATE_ARM");
+  assert.equal(patch.body.publish_asset_url, clip);
+});
+
+test("FB Photo blank FB status + clips arms Ready for Assets (10927)", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Ready to Publish",
+    fb_publish_status: null,
+    image_output_selected: false,
+    error_messages: { Selected_Clip_1_URL: "https://media.chicagoshining.com/a.jpg" },
+    render_clip_list: [
+      { url: "https://media.chicagoshining.com/a.jpg" },
+      { url: "https://media.chicagoshining.com/b.jpg" },
+    ],
+  });
+  assert.equal(pastDueFbPhotoImageOutputSelectedCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_PHOTO_IMAGE_OUTPUT_SELECTED");
+  assert.equal(patch.body.fb_publish_status, "Ready for Assets");
+  assert.equal(patch.body.image_output_selected, true);
+});
+
 test("TikTok emailed handoff already Manual Needed is a no-op (URL entry stays open)", () => {
   const r = row({
     platform: "TikTok",

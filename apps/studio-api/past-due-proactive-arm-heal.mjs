@@ -55,7 +55,15 @@
  *     (10052 / 11047).
  * 23) ig_story_rtp_cdn_create_arm — IG Story RTP/RTS + CDN, no container → copy
  *     CDN onto Publish_Asset_URL + auto_publish so AP1-IGS create admits
- *     (8269 / 10622).
+ *     (8269 / 10622). Also accepts Selected_Clip_1_URL CDN when preview blank
+ *     (9889 overnight Story stills).
+ * 24) fb_photo_blank_status_arm — FB Photo Set past due with clips but blank /
+ *     non-Ready FB status → Ready for Assets + Image_Output_Selected (10927).
+ * 25) tiktok_draft_delivered_manual — Draft Delivered + inbox draft id even when
+ *     TikTok_Draft_Email_Sent_At lagged → Manual Publish Required (11615).
+ *
+ * Asset-hold rebook also covers native_ig_gallery_manifest_incomplete and
+ * approved_manifest_source_invalid (claimed rebook without schedule move).
  *
  * Never calls Graph / Make. Never invents media.
  * Cron harden: raise scan/limit, prefer rows without receipts, isolate per-row
@@ -244,14 +252,23 @@ export function pastDueFbReelVideoReadyCdnCandidate(row, nowMs = Date.now()) {
 }
 
 /**
- * TikTok inbox handoff already emailed — Home Past Due excludes via email receipt.
+ * TikTok inbox handoff already delivered — Home Past Due excludes via email
+ * receipt or Draft Delivered + inbox draft id (11615 lagged email stamp).
  * Candidate for Manual Needed park only; never for premature Published.
  */
 export function pastDueTikTokEmailHandoffPublishedCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
   if (row.platform !== "TikTok") return false;
-  // Require the email receipt. A bare v_inbox publish id is not proof TTD3 sent.
-  if (!String(bagOf(row).TikTok_Draft_Email_Sent_At || "").trim()) return false;
+  const bag = bagOf(row);
+  const email = String(bag.TikTok_Draft_Email_Sent_At || "").trim();
+  const draftId = String(bag.TikTok_Draft_Publish_ID || row.tiktok_draft_publish_id || "").trim();
+  const draft = normalizeTikTokDraftStatus(
+    row.tiktok_draft_status || bag.TikTok_Draft_Status || "",
+  );
+  const delivered = TT_HANDOFF_STATUS_KEYS.includes(draft);
+  // Prefer email receipt; also admit Draft Delivered + inbox draft id when the
+  // email timestamp lagged (Home still counted Past Due overnight).
+  if (!email && !(delivered && draftId)) return false;
   // Already Published (even without published_at) must not be rewritten here.
   if (/^Published$/i.test(String(row.publish_status || "").trim())) return false;
   return true;
@@ -301,8 +318,10 @@ export function pastDueIgStoryRtpCdnCreateArmCandidate(row, nowMs = Date.now()) 
   if (!/^(Ready to Publish|Ready to Schedule)$/i.test(pub)) return false;
   const asset = String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim();
   const preview = String(row.studio_preview_url || bag.Studio_Preview_URL || "").trim();
+  const selected = String(bag.Selected_Clip_1_URL || bag.Clip_1_URL || "").trim();
   return /^https:\/\/media\.chicagoshining\.com\//i.test(asset)
-    || /^https:\/\/media\.chicagoshining\.com\//i.test(preview);
+    || /^https:\/\/media\.chicagoshining\.com\//i.test(preview)
+    || /^https:\/\/media\.chicagoshining\.com\//i.test(selected);
 }
 
 /** FB Story already has Graph media id — stamp Published for Home zero. */
@@ -356,10 +375,17 @@ export function pastDueFbPhotoImageOutputSelectedCandidate(row, nowMs = Date.now
   }
   const bag = bagOf(row);
   const fbStatus = String(row.fb_publish_status || bag.FB_Publish_Status || "").trim();
-  if (!/^Ready for Assets$/i.test(fbStatus)) return false;
-  if (row.image_output_selected === true || bag.Image_Output_Selected === true) return false;
+  // Overnight 10927: predue armed RTP but left FB status blank — still FB0-ready.
+  if (fbStatus && !/^Ready for Assets$/i.test(fbStatus) && !/^Not Required$/i.test(fbStatus)) {
+    return false;
+  }
+  if (row.image_output_selected === true || bag.Image_Output_Selected === true) {
+    if (/^Ready for Assets$/i.test(fbStatus)) return false;
+  }
   const clips = unwrapRenderClipList(row);
-  return Array.isArray(clips) && clips.length >= 2;
+  const hasSelected = Boolean(String(bag.Selected_Clip_1_URL || "").trim())
+    || (Array.isArray(clips) && clips.length >= 2);
+  return hasSelected;
 }
 
 /** YouTube Short already has video id but stage stuck before YTS2/YTS3. */
@@ -381,13 +407,17 @@ export function pastDueAssetHoldRebookCandidate(row, nowMs = Date.now()) {
   const stage = String(bag.Publish_Error_Stage || row.publish_error_stage || "").trim();
   const errMsg = String(bag.Publish_Error_Message || row.publish_error_message || "").trim();
   if (row.platform === "TikTok" && /Needs Asset Repair/i.test(draft)) return true;
-  if (/TIKTOK_9X16|ASSET_DURATION|FB_STORY_NO_MEDIA|source_location_mismatch|native_gallery/i.test(stage)) {
+  // native_ig_gallery_manifest_incomplete / approved_manifest_source_invalid are
+  // overnight gallery holds that claimed "+24h" without moving scheduled_post_date.
+  if (/TIKTOK_9X16|ASSET_DURATION|FB_STORY_NO_MEDIA|source_location_mismatch|native_gallery|native_ig_gallery|approved_manifest_source_invalid/i.test(stage)) {
     return true;
   }
-  if (/native_gallery|facebook_not_ready_for_photo_media/i.test(errMsg)) return true;
+  if (/native_gallery|native_ig_gallery|approved_manifest_source_invalid|facebook_not_ready_for_photo_media/i.test(errMsg)) {
+    return true;
+  }
   if (row.platform === "Facebook"
     && /Photo Set|Multi-Image/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""}`)
-    && /source_location_mismatch|native_gallery|facebook_not_ready_for_photo_media/i.test(errMsg)) {
+    && /source_location_mismatch|native_gallery|approved_manifest_source_invalid|facebook_not_ready_for_photo_media/i.test(errMsg)) {
     return true;
   }
   if (row.platform === "Facebook"
@@ -513,6 +543,8 @@ export function pastDueIgCarouselAp0cRearmCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
   if (row.platform !== "Instagram") return false;
   if (!/Carousel/i.test(String(row.platform_output_type || row.format || ""))) return false;
+  // Hard gallery/manifest holds must rebook +24h, not re-storm AP0C.
+  if (pastDueAssetHoldRebookCandidate(row, nowMs)) return false;
   const bag = bagOf(row);
   if (String(bag.IG_Carousel_Parent_ID || "").trim()) return false;
   const childrenReady = Number(row.ig_carousel_children_ready_count
@@ -547,13 +579,18 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
   // entry. Never stamp Published here — that locks Studio tiktok-complete.
   if (pastDueTikTokEmailHandoffPublishedCandidate(row, nowMs)) {
     if (tiktokEmailedHandoffAlreadyManualNeeded(row)) return null;
+    const email = String(bag.TikTok_Draft_Email_Sent_At || "").trim()
+      || String(bag.TikTok_Draft_Delivered_At || "").trim()
+      || new Date(nowMs).toISOString();
     const nextBag = {
       ...bag,
-      TikTok_Draft_Email_Sent_At: bag.TikTok_Draft_Email_Sent_At,
+      TikTok_Draft_Email_Sent_At: email,
+      TikTok_Draft_Publish_ID: bag.TikTok_Draft_Publish_ID || row.tiktok_draft_publish_id || "",
       TikTok_Draft_Status: TT_HANDOFF_DELIVERED,
       Manual_Completion_Status: "Required",
-      Studio_Publish_Dispatch_Note:
-        "past-due-arm: TT handoff email present → Manual Publish Required (await URL)",
+      Studio_Publish_Dispatch_Note: bag.TikTok_Draft_Email_Sent_At
+        ? "past-due-arm: TT handoff email present → Manual Publish Required (await URL)"
+        : "past-due-arm: TT Draft Delivered + inbox id → Manual Publish Required (await URL)",
       [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
         at: new Date(nowMs).toISOString(),
         arm: "tiktok_email_handoff_manual",
@@ -929,14 +966,18 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
   if (pastDueIgStoryRtpCdnCreateArmCandidate(row, nowMs)) {
     const pub = String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim();
     const preview = String(row.studio_preview_url || bag.Studio_Preview_URL || "").trim();
-    const cdn = /^https:\/\/media\.chicagoshining\.com\//i.test(pub) ? pub : preview;
+    const selected = String(bag.Selected_Clip_1_URL || bag.Clip_1_URL || "").trim();
+    const cdn = /^https:\/\/media\.chicagoshining\.com\//i.test(pub) ? pub
+      : (/^https:\/\/media\.chicagoshining\.com\//i.test(preview) ? preview : selected);
     const nextBag = {
       ...bag,
       Publish_Asset_URL: cdn,
       Studio_Preview_URL: bag.Studio_Preview_URL || preview || cdn,
       Publish_Error_Stage: "",
       Publish_Error_Message: "",
-      Studio_Publish_Dispatch_Note: "past-due-arm: IG Story RTP + CDN → AP1-IGS create",
+      Studio_Publish_Dispatch_Note: /^https:\/\/media\.chicagoshining\.com\//i.test(pub) || /^https:\/\/media\.chicagoshining\.com\//i.test(preview)
+        ? "past-due-arm: IG Story RTP + CDN → AP1-IGS create"
+        : "past-due-arm: IG Story RTP + Selected_Clip CDN → AP1-IGS create",
       [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
         at: new Date(nowMs).toISOString(),
         arm: "ig_story_rtp_cdn_create_arm",
@@ -1193,12 +1234,14 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
   }
   if (pastDueAssetHoldRebookCandidate(row, nowMs)) {
     const rebookIso = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
-    const stage = String(bag.Publish_Error_Stage || "").trim()
+    const priorStage = String(bag.Publish_Error_Stage || "").trim();
+    const errMsg = String(bag.Publish_Error_Message || "").trim();
+    const stage = priorStage
       || (row.platform === "TikTok" ? "TIKTOK_9X16_REQUIRED"
-        : /native_gallery|facebook_not_ready_for_photo_media/i.test(
-          String(bag.Publish_Error_Message || ""),
-        ) ? "native_gallery_hold"
-          : "FB_STORY_NO_MEDIA");
+        : /approved_manifest_source_invalid/i.test(errMsg) ? "approved_manifest_source_invalid"
+          : /native_ig_gallery|native_gallery|facebook_not_ready_for_photo_media/i.test(errMsg)
+            ? "native_gallery_hold"
+            : "FB_STORY_NO_MEDIA");
     const nextBag = {
       ...bag,
       Publish_Error_Stage: stage,
@@ -1229,8 +1272,8 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
     return { healed: [], dirtyIds: [], scanned: 0, matched: 0, failed: [] };
   }
-  // Home Past Due waves often exceed the old limit-12 / scan-120 window; raise both.
-  const limit = Math.max(1, Math.min(24, Number(options.limit || 16)));
+  // Overnight tip waves (~30) exceed the old limit-16 / scan-180 window; raise both.
+  const limit = Math.max(1, Math.min(32, Number(options.limit || 24)));
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const due = encodeURIComponent(new Date(nowMs).toISOString());
   const select = [
@@ -1244,7 +1287,7 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     "tiktok_draft_status", "fb_publish_status", "image_output_selected",
     "auto_publish_enabled",
   ].join(",");
-  const scanLimit = Math.max(limit * 12, 180);
+  const scanLimit = Math.max(limit * 16, 320);
   const rows = await supabaseRest(env,
     "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
