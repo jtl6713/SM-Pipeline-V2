@@ -15,6 +15,9 @@ GRANT SELECT ON public.production_request_outputs,public.platform_output_hold_ev
 \ir ../migrations/20261213_quality_complete_fanout_lifecycle_gate.sql
 \ir ../migrations/20261213_quality_fanout_service_role_execute.sql
 \ir ../migrations/20261213_recovery_qa_retry_3094.sql
+-- Reproduce Supabase's production default ACL before applying hardening.
+GRANT ALL ON public.studio_3094_qa_retry_history TO service_role;
+\ir ../migrations/20261213_recovery_qa_retry_audit_acl_3094.sql
 DO $$ BEGIN
  IF has_function_privilege('anon','public.studio_3094_retry_qa(text,uuid,uuid,jsonb,jsonb,timestamptz,jsonb,jsonb)','EXECUTE')
  OR has_function_privilege('authenticated','public.studio_3094_release_verified_review(uuid,uuid,jsonb,jsonb)','EXECUTE')
