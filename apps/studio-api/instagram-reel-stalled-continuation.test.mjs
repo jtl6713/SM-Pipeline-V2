@@ -23,7 +23,11 @@ test("IG saved Reel containers are reconciled fairly without new media container
   assert.doesNotMatch(scan, /create_reel|studioPulseAp0PublicAsset/);
   assert.match(worker, /ctx\.waitUntil\(studioReconcilePublishingInstagramReels\(env, \{ limit: 1 \}\)/);
   const cron = worker.slice(worker.indexOf("async scheduled(event, env, ctx)"), worker.indexOf("class HttpError"));
-  assert.equal((cron.match(/studioReconcilePublishingInstagramReels\(/g) || []).length, 1);
+  const calls = cron.match(/studioReconcilePublishingInstagramReels\(/g) || [];
+  assert.equal(calls.length, 2);
+  const guarded = cron.indexOf("3159 guarded IG Reel poll");
+  const light = cron.indexOf("Instagram saved-Reel continuation");
+  assert.ok(guarded > 0 && light > guarded);
 });
 
 

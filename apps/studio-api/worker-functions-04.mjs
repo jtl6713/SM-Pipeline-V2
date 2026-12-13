@@ -1527,10 +1527,7 @@ export async function studioReconcileFacebookReelFinalizes(env, options = {}) {
 /*__STUDIO_WORKER_END:studioReconcileFacebookReelFinalizes__*/
 
 export async function studioReconcileFacebookPhotos(env, options = {}) {
-  // Graph publish hold blocks creation, NOT finalization of a confirmed
-  // pre-existing Facebook post. Unlike FB0/FB1/FB2, FB3 only reconciles
-  // Platform_Post_ID, which was already assigned by the publishing provider.
-  // Do not re-dispatch or create a new post while Graph publishing is held.
+  // FB3 finalizes an existing post. A Graph hold blocks new FB0/FB1/FB2 creates.
   const graphPublishHeld = studioFacebookGraphPublishHeld(env);
   if (pipelineStageBackend(env, "FB0").mode !== "python") return [];
   const limit = Number(options.limit || 3);

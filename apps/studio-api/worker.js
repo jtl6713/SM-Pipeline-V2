@@ -5339,7 +5339,7 @@ export default {
               String(error?.message || error))));
           // Existing-container IG Story poll lived only on the light cron, which
           // this minute tick returns before. Poll does not create a container.
-          ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 2 })
+          ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 1 })
             .then((results) => console.info("3159 guarded IG Story poll", JSON.stringify({
               checked: results.length, results, new_containers: 0,
             })))
