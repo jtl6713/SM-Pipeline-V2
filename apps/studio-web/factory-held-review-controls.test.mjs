@@ -29,3 +29,10 @@ test("held review API is explicitly Supabase-only and never grants publication",
   assert.doesNotMatch(api,/airtableFetch\(/);
   assert.doesNotMatch(api,/scheduled_post_date: [^n]/);
 });
+
+ test("production recovery has an actionable verification message and no redundant release action",()=>{
+ assert.match(factory,/function isProductionRecoveryHold\(/);
+ assert.match(factory,/if \(isProductionRecoveryHold\(card\)\) return false;/);
+ assert.match(factory,/Studio is verifying the recovered video/);
+ assert.match(factory,/card\.publish_hold_reason \|\| "Reason not recorded/);
+ });
