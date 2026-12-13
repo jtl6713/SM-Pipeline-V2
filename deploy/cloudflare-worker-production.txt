@@ -2331,3 +2331,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-12 CT — Worker 0.10.1249-photo-set-promotion-fence-4522: enforce saved Photo Set master and exact persisted native destinations at the final pre-I3 boundary. No state reset or automatic conversion of already-promoted work; preserve original owner selection and approval gates. Protected deployment and separate live acceptance required.
 
 2026-12-12 CT — Worker 0.10.1250-render-capacity-verification-4273: use the configured canonical R4 Runner for fresh capacity proof, bounded transient health retry, and specific refusal telemetry; preserve all strict readiness, physical capacity, CAS and publishing fences. Verify live dispatch receipts; no Runner restart or direct output mutation.
+
+2026-12-12 CT — Worker 0.10.1251-render-health-redirect-4273: use Worker-compatible manual no-follow health requests at both Runner and renderer; reject every non-success response, preserve exact readiness/capacity and claim fences. Existing protected Worker deploy; verify live canonical R4 job receipts before acceptance.
