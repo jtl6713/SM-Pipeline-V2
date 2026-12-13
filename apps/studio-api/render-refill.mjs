@@ -19,7 +19,7 @@ export function concurrentRunnerReady(h) {
 export async function readConcurrentRunnerReady(fetcher=fetch) {
   try {
     const r=await fetcher("https://pipeline.chicagoshining.com/health", {
-      headers:{Accept:"application/json","Cache-Control":"no-cache"},redirect:"error",signal:AbortSignal.timeout(4000)
+      headers:{Accept:"application/json","Cache-Control":"no-cache"},redirect:"manual",signal:AbortSignal.timeout(4000)
     });
     return r.ok && concurrentRunnerReady(await r.json());
   } catch { return false; }
@@ -39,6 +39,8 @@ export function concurrentRendererSlots(h) {
 // Distinguish an authoritative zero from an unavailable observation. The
 // same exact live predicates remain mandatory; never use cached capacity.
 // One bounded retry on transport/429/5xx only, not on a valid refusal.
+// Workers on the deployed compatibility date reject redirect:"error" before I/O.
+// Manual mode never follows redirects; all non-2xx responses still fail closed.
 export async function readConcurrentCapacity({fetcher=fetch,runnerUrl="https://pipeline.chicagoshining.com",timeoutMs=8000}={}) {
   const refused=(source,reason)=>({busy:true,available:0,activeCount:null,source,reason});
   async function read(url,kind) {
@@ -46,7 +48,7 @@ export async function readConcurrentCapacity({fetcher=fetch,runnerUrl="https://p
       try {
         const response=await fetcher(url,{
           headers:{Accept:"application/json","Cache-Control":"no-cache"},
-          redirect:"error",signal:AbortSignal.timeout(timeoutMs)
+          redirect:"manual",signal:AbortSignal.timeout(timeoutMs)
         });
         if(!response.ok){
           if(attempt===0&&(response.status===429||response.status>=500))continue;
