@@ -12324,6 +12324,8 @@ export async function advanceAzFinishedVideo(env, requestId, authorization, ctx 
   const phase = String(options.phase || "auto").trim().toLowerCase() || "auto";
   let record = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
   if (!studioIsAzFinishedVideo(record)) return { skipped: "not_az" };
+  if (String(f(record,"Request_Status") || "").trim() === "Cancelled")
+    return { skipped: "cancelled_request", production_request_id: requestId };
   if (options.guarded === true) {
     const notes = studioRequestNotesText(record);
     if (!["Draft","Ready","Submitted","Promoted"].includes(String(f(record,"Request_Status") || ""))
