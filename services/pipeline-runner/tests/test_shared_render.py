@@ -661,3 +661,45 @@ def test_4403_durable_share_never_falls_back_on_unverified_atomic_checkpoint(mon
     assert shared_render.propagate_render_result(client,source,[target["id"]]) == []
     commit.assert_called_once_with(client,source,target)
     client.update_record.assert_not_called()
+
+def test_narration_repair_held_reels_do_not_wait_on_completed_tiktok():
+    from copy import deepcopy
+    from unittest.mock import Mock
+    from studio_produce.shared_render import propagate_render_result
+
+    common = dict(Aspect_Ratio="9:16", Composition_ID="ChicagoShiningPhotoSequence",
+                  Render_Clip_List_JSON='[{"url":"https://example.com/still.jpg","durationFrames":90}]',
+                  Voiceover_URL="https://example.com/verified.mp3")
+    source = _output(id="recggwvhfSKio0Hwc", Output_ID=11895, Platform="TikTok",
+        Studio_Output_Type="Video Draft", Render_Status="Rendered",
+        Output_Status="Ready for Review", Remotion_Job_ID="job-exact",
+        Studio_R4_Render_Claim_4403={"state":"settled","job_id":"job-exact"},
+        Final_File_URL="https://example.com/exact.mp4",
+        Studio_Preview_URL="https://example.com/preview.mp4",
+        Studio_Media_Contract_Receipt_JSON='{"version":1}', **common)
+    hold = dict(Do_Not_Publish=True, Publish_Hold_Source="pipeline",
+        Publish_Hold_Reason="Voiceover URL missing; repair before rendering.",
+        Auto_Publish_Enabled=False, Publish_Status="Not Ready",
+        Output_Status="In Production", Render_Status="Ready for Render")
+    ig = _output(id="recW2VkcH90JzQfg3", Output_ID=11879, Platform="Instagram",
+                 Studio_Output_Type="Reel", **hold, **common)
+    fb = _output(id="recMOhu5hzfwlsEpa", Output_ID=11880, Platform="Facebook",
+                 Studio_Output_Type="Reel", **hold, **common)
+    rows = [source, ig, fb]
+    before = deepcopy(rows)
+    plan = build_shared_render_plan(rows)
+    for row in rows:
+        assert plan[row["id"]]["role"] == "solo"
+        assert plan[row["id"]]["canonical_id"] == row["id"]
+    assert rows == before
+    client = Mock()
+    by_id = {r["id"]: r for r in rows}
+    client.get_record.side_effect = lambda _table, ident: by_id[ident]
+    assert propagate_render_result(client, source, [ig["id"], fb["id"]]) == []
+    client.update_record.assert_not_called()
+    # Unheld equivalent outputs keep the existing sharing behavior.
+    for row in (ig, fb):
+        row["fields"].update(Do_Not_Publish=False, Publish_Hold_Source="",
+                             Publish_Hold_Reason="")
+    assert render_equivalence_key(ig) == render_equivalence_key(fb)
+    assert render_equivalence_key(ig) is not None
