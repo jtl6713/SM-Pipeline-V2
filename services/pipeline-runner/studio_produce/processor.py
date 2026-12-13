@@ -235,6 +235,19 @@ def start_job(
                         return {"accepted":True,"already_running":False,"queued":True,
                                 "recovery":"corrected_story_rearmed","job":job,
                                 "production_request_record_id":request_id}
+            if job.get("step") == "stamp":
+                from studio_produce.parked_stamp_recovery import SCOPE, committed_stamp_candidate
+                if request_id in SCOPE:
+                    parent = load_parent(client,request)
+                    outputs = load_outputs(client,request_id,parent) if parent else []
+                    if committed_stamp_candidate(client,request,job,parent,outputs):
+                        reason = governor.rearm_parked_story_job(
+                            request_id,job["job_id"],committed_stamp=True)
+                        if reason == "rearmed":
+                            governor.ensure_dispatcher(_run_governed)
+                            return {"accepted":True,"already_running":False,"queued":True,
+                                    "recovery":"committed_stamp_rearmed","job":job,
+                                    "production_request_record_id":request_id}
             # A concurrent genuine admission wins; do not reset its claim.
             if governor.producer_queue_state(request_id) == "paused":
                 return {"accepted":False,"already_running":False,"queued":False,

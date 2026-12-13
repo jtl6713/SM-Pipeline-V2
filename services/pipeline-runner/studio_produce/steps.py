@@ -1203,6 +1203,35 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
     _require_committed_destinations(client, ctx)
     if not ctx.get("outputs"):
         raise StepBlocked("No Platform Outputs found for this Production Request")
+    # These exact pre-recovery handoffs were parked before parent preparation.
+    # Reuse the existing theme/P2 stages under the original producer lease;
+    # do not stamp a new Story with a missing parent script.
+    from studio_produce.parked_stamp_recovery import scope_matches, committed_stamp_candidate
+    if (scope_matches(ctx["request"],ctx["job"],ctx.get("parent"))
+            and any(field_str(row,"Render_Status") != "Rendered" for row in ctx["outputs"])):
+        if not (ctx.get("producer_lease_valid") and ctx["producer_lease_valid"]()):
+            raise StepWait("Waiting for exact committed stamp producer lease")
+        if not committed_stamp_candidate(client,ctx["request"],ctx["job"],ctx["parent"],
+                                         ctx["outputs"],admission=False):
+            raise StepWait("Waiting for exact committed stamp recovery ownership")
+        parent = ctx["parent"]
+        if voiceover_missing(ctx["request"],parent) or (not caption_locked(ctx["request"])
+                                                         and not field_str(parent,"Caption")):
+            # Preserve completed siblings even if old parent copy is absent.
+            pending = [row for row in ctx["outputs"] if field_str(row,"Render_Status") != "Rendered"]
+            original = ctx["outputs"]
+            ctx["outputs"] = pending
+            try:
+                step_themes(client,ctx)
+                ctx["parent"] = client.get_record(CONTENT_ITEMS_TABLE,parent["id"])
+                if voiceover_missing(ctx["request"],ctx["parent"]):
+                    run_voiceover_p2(client,ctx)
+            finally:
+                ctx["outputs"] = original
+            ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE,row["id"]) for row in original]
+            if (not ctx["producer_lease_valid"]() or not committed_stamp_candidate(
+                    client,ctx["request"],ctx["job"],ctx["parent"],ctx["outputs"],admission=False)):
+                raise StepWait("Waiting for exact committed stamp recovery ownership")
     if _finished_caption_pending(ctx["request"], ctx["outputs"]):
         if not ctx.get("parent") or (not requires_committed_fanout(ctx["request"]) and not read_committed_fanout(
                 client, ctx["request"], ctx.get("parent"), ctx["outputs"])):
