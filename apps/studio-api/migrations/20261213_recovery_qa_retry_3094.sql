@@ -220,7 +220,7 @@ END $$;
 REVOKE ALL ON FUNCTION public.studio_3094_qa_retry_candidate(boolean),public.studio_3094_retry_qa(text,uuid,uuid,jsonb,jsonb,timestamptz,jsonb,jsonb),public.studio_3094_release_verified_review(uuid,uuid,jsonb,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.studio_3094_qa_retry_candidate(boolean),public.studio_3094_retry_qa(text,uuid,uuid,jsonb,jsonb,timestamptz,jsonb,jsonb),public.studio_3094_release_verified_review(uuid,uuid,jsonb,jsonb) TO service_role;
 CREATE FUNCTION public.studio_3094_verified_review_candidate(p_shared boolean)
-RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $$
 DECLARE candidate jsonb;
 BEGIN
  IF p_shared THEN
@@ -252,7 +252,7 @@ BEGIN
   ORDER BY md5(o.id::text||date_trunc('minute',now())::text),o.id LIMIT 1;
  END IF;
  RETURN candidate;
-END $;
+END $$;
 REVOKE ALL ON FUNCTION public.studio_3094_verified_review_candidate(boolean) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.studio_3094_verified_review_candidate(boolean) TO service_role;
 COMMIT;
