@@ -9258,8 +9258,8 @@ export function studioPublishIsDue(record, graceMs = 120000) {
 export function studioPublishCanDispatchNow(record) {
   // #3094: a missing schedule is not authority to arm unapproved production.
   if (isUnapprovedProductionOutput(record)) return false;
-  // A Completed Video Publish Now approval remains held until every output in
-  // the operator's group has passed preflight and the Airtable batch is released.
+  // A Completed Video Publish Now destination must have its own committed
+  // automated approval before dispatch. No sibling release dependency.
   const publishNotes = [f(record, "Output_Notes"), f(record, "Review_Notes")].map(String).join("\n");
   if ((/az-publish-mode=immediate/i.test(publishNotes)
       || publishNotes.includes("Completed Video — all-outputs Publish Now"))
@@ -11717,8 +11717,8 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
   if (publishMode === "approval") return { waiting: "manual_approval", production_request_id: requestId };
   if (publishMode === "invalid") return { waiting: "publishing_intent_unverified", production_request_id: requestId };
   const markGroupReleased = async () => {
-    // This durable receipt drives Home upload progress without polling all
-    // Platform Outputs every four seconds. Only write after canonical Supabase group release.
+    // Aggregate UI progress receipt only: each destination can dispatch before
+    // this marker. Write it after every member has its own verified receipt.
     const current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
     const notes = String(f(current, "Production_Notes") || "");
     if (/az-publish-now-released=\d{4}-\d{2}-\d{2}T/.test(notes)) return;
@@ -11985,8 +11985,7 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
   // timezone fills M1 then A1 then E1 then M2. Industry evening windows and
   // +3h occupancy bumps are what used to land NYC at 12:00 AM / 1:00 AM.
   const occupancyProfile = await item4ProductionProfileRecord(env, requestRecord).catch(() => null);
-  const occupiedByPlatform = publishMode === "immediate"
-    ? {} : await studioOccupiedSchedulesOrEmpty(env, { profile: occupancyProfile, requireComplete: true });
+  const occupiedByPlatform = await studioOccupiedSchedulesOrEmpty(env, { profile: occupancyProfile, requireComplete: true });
   const reservedAll = studioFlattenOccupiedByPlatform(occupiedByPlatform);
   const timeZone = await studioScheduleTimeZoneForRecord(env, requestRecord);
   const stamp = new Date().toISOString();
@@ -12002,7 +12001,7 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
     const occupiedMs = studioOccupiedForPlatform(occupiedByPlatform, platform);
     const key = studioAzScheduleKey(platform, outputType);
     let iso = "";
-    if (!isStory && publishMode !== "immediate") {
+    if (!isStory) {
       const existingIso = String(f(row, "Scheduled_Post_Date") || f(row, "Studio_Scheduled_At") || "").trim();
       iso = existingIso && !Number.isNaN(Date.parse(existingIso))
         ? new Date(existingIso).toISOString()
@@ -12030,32 +12029,10 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
         scheduled_at: scheduleIso,
       };
     });
-    const immediate = false;
-    let updated;
-    try {
-      updated = await approveOutputRecordForPublishing(env, row,
-        immediate ? "Completed Video — all-outputs Publish Now" : "AZ finished-video auto-queue", stamp, {
-        ...(immediate ? { scheduled_post_date: "immediate", publish_now: true } : (iso ? { scheduled_post_date: iso } : {})),
-        timezone: timeZone,
-      }, { occupiedMs, timeZone, extraSiblings, ...(immediate ? { recheckBestSlot: false } : {}) });
-    } catch (error) {
-      // The guarded scheduler never reaches the legacy reservation QA sweep.
-      // Recover only the actual fenced lane owner; never retry approval in the
-      // same tick or fabricate a schedule/approval/provider receipt.
-      if (!immediate || !finishedReservationRecoveryError(error)) throw error;
-      const profileId = occupancyProfile?.id || studioFirstLinkedId(f(row,"Content_Profile"));
-      const recovery = await recoverFinishedVideoReservation(env,{profileId,platform,error});
-      return { waiting:"schedule_reservation_recovery",reason:recovery.status,
-        production_request_id:requestId,output_id:row.id,
-        reservation_error_code:error.code,approved_count:approved.length };
-    }
-    if (immediate) {
-      const staged = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, row.id);
-      if (staged?.id !== row.id || f(staged, "Review_Status") !== "Approved"
-          || f(staged, "Output_Status") !== "Approved for Publishing" || f(staged, "Auto_Publish_Enabled") !== false)
-        return { waiting: "publish_now_preflight", reason: "staged_approval_readback_mismatch",
-          production_request_id: requestId, output_id: row.id };
-    }
+    const updated = await approveOutputRecordForPublishing(env, row,
+      "AZ finished-video auto-queue", stamp, {
+        ...(iso ? { scheduled_post_date: iso } : {}), timezone: timeZone,
+      }, { occupiedMs, timeZone, extraSiblings });
     const bookedRaw = String(f(updated, "Scheduled_Post_Date") || iso || "").trim();
     const booked = studioScheduleMs(bookedRaw) ?? Date.parse(bookedRaw);
     if (Number.isFinite(booked) && !isStory) {
