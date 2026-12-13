@@ -1,4 +1,5 @@
 import vm from "node:vm";
+import { airtableShapedProductionRequestFromSupabase } from "./supabase-pipeline-reads.mjs";
 import { readStudioWorkerSource } from "./worker-source-reader.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -813,7 +814,7 @@ test("finished video binds only exact reciprocal Submitted owner before fanout",
         if(options?.method==="PATCH"){
           writes++;
           assert.match(path,/request_status=eq.Submitted/);
-          assert.match(path,/promoted_content_item_id=is.null/);
+          assert.match(path,request.promoted_content_item_id ? /promoted_content_item_id=eq\./ : /promoted_content_item_id=is.null/);
           assert.match(path,/publish_status=eq./);
           assert.equal(JSON.stringify(Object.keys(options.body).sort()),JSON.stringify(["promoted_content_item_id","publish_status","updated_at"]));
           assert.equal(options.body.publish_status.Other,"preserve");
@@ -845,9 +846,20 @@ test("finished video binds only exact reciprocal Submitted owner before fanout",
     assert.equal(request.request_status,"Submitted");
     assert.equal(request.production_notes,"origin=az-finished-video; az-publish-mode="+mode);
     assert.equal(JSON.stringify(request.publish_status.Promoted_Content_Item),JSON.stringify([parentId]));
+    assert.equal(request.publish_status.promoted_content_airtable_id,parentId);
+    assert.equal(JSON.stringify(airtableShapedProductionRequestFromSupabase(request).fields.Promoted_Content_Item),JSON.stringify([parentId]));
     const before=writes;
     await bind();
     assert.equal(writes,before);
+    // A typed and display-array binding alone is not sufficient for the runtime adapter.
+    delete request.publish_status.promoted_content_airtable_id;
+    assert.equal(airtableShapedProductionRequestFromSupabase(request).fields.Promoted_Content_Item.length,0);
+    await bind();
+    assert.equal(writes,before+1);
+    assert.equal(JSON.stringify(airtableShapedProductionRequestFromSupabase(request).fields.Promoted_Content_Item),JSON.stringify([parentId]));
+    request.publish_status.promoted_content_airtable_id="recWrongParent";
+    await assert.rejects(bind(),/conflicts with existing authority/);
+    assert.equal(writes,before+1);
   }
   const finalizer=source.slice(source.indexOf("export async function finalizeProductionRequestPromotion("),
     source.indexOf("/*__STUDIO_WORKER_END:finalizeProductionRequestPromotion__*/"));
