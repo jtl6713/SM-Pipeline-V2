@@ -3332,7 +3332,7 @@
     if (card?.safety_hold_active === true) return "Safety hold: an unapproved publisher attempted to proceed. Preview is available; approval and release remain disabled.";
     if (card?.do_not_publish === true) return isProductionRecoveryHold(card)
       ? "Studio is verifying the recovered video. No action is required from you."
-      : "Publishing hold is active for this output." + (card.publish_hold_reason ? " " + card.publish_hold_reason : " Reason not recorded — historical hold");
+      : "Publishing hold is active for this output. " + (card.publish_hold_reason || "Reason not recorded — historical hold");
     const render = String(card?.render_status || "").trim().toLowerCase();
     if (/^(failed|blocked)$/.test(render)) return `Render status is ${card.render_status}. Repair the render before approval.`;
     if (/ready for render|waiting in render queue|^rendering$/.test(render)) return "Render is still queued or running; wait for completion.";
