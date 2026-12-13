@@ -73,7 +73,7 @@ export function storyboardFanoutInventory({request,idea,parent,plans,outputs}) {
   const fail=reason=>({ok:false,reason});
   const key=(p,t)=>String(p||"")+"::"+String(t||"");
   if(!request?.id||!idea?.id||!parent?.id||
-     request.request_status!=="Submitted"||request.test_run_id||
+     request.request_status!=="Submitted"||request.test_run_id||request.publish_status?.Test_Run_ID||idea.payload?.Test_Run_ID||
      !storyFirstReviewFanout(request.production_notes,request.request_status)||
      request.idea_candidate_id!==idea.id||
      (request.promoted_content_item_id&&request.promoted_content_item_id!==parent.id)||
