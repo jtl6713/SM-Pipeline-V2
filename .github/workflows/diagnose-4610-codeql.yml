@@ -6,6 +6,7 @@ on:
 permissions:
   contents: read
   checks: read
+  security-events: read
 jobs:
   inspect:
     runs-on: ubuntu-latest
@@ -25,3 +26,15 @@ jobs:
         shell: bash
         run: |
           git grep -n -E 'Math\.random|\.stack\b' -- 'apps/studio-api/*.mjs' 'apps/studio-api/*.js' ':!*.test.mjs' ':!*.test.js' || true
+      - name: Read precise CodeQL flow locations for reviewed findings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --method GET "repos/$GITHUB_REPOSITORY/code-scanning/analyses" -f ref=refs/pull/4610/merge -f tool_name=CodeQL -f per_page=100 > /tmp/analyses.json
+          jq -c '.[] | {id,commit_sha,category,analysis_key,results_count}' /tmp/analyses.json
+          for id in $(jq -r '[.[]|select((.category//"")|contains("javascript"))]|.[0:1][]|.id' /tmp/analyses.json); do
+            gh api -H "Accept: application/sarif+json" "repos/$GITHUB_REPOSITORY/code-scanning/analyses/$id" > /tmp/analysis.sarif
+            jq -c '.runs[].results[] | select(.ruleId=="js/insecure-randomness" or .ruleId=="js/stack-trace-exposure" or .ruleId=="js/incomplete-url-substring-sanitization") | {ruleId,location:.locations[0].physicalLocation,flows:[.codeFlows[]?.threadFlows[]?.locations | [.[0],.[-1]] | map({file:.location.physicalLocation.artifactLocation.uri,line:.location.physicalLocation.region.startLine,message:.location.message.text})]}' /tmp/analysis.sarif
+          done
