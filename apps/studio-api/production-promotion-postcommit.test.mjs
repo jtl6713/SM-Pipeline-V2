@@ -39,6 +39,9 @@ function harness({ writeFails = false, cleanupFails = false } = {}) {
         : { Request_Status: "Submitted", Production_Notes: "" },
     }),
     f: (record, field) => record?.fields?.[field],
+    // Ordinary production fixture: it must never enter finished-upload owner binding.
+    studioFinishedOriginKind: () => "",
+    bindFinishedVideoPromotionOwner: async () => assert.fail("ordinary promotion must not bind a finished-video owner"),
     completeProductionRequestPromotionSideEffects: async (_env, _id, record, _contentId, options) => ({
       requestRecord: record,
       directiveBridge: {},
