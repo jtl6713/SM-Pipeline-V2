@@ -232,7 +232,8 @@ def rearm_voiceover_parent(client: AirtableClient, request: dict[str, Any], pare
     return parent
 
 
-def run_voiceover_p2(client: AirtableClient, ctx: dict[str, Any]) -> dict[str, Any]:
+def run_voiceover_p2(client: AirtableClient, ctx: dict[str, Any], *,
+                     owned_stamp: bool = False) -> dict[str, Any]:
     """Re-arm the parent and run P2. Returns the refreshed parent once Voiceover_URL exists.
 
     Raises StepWait while P2 is still working and StepBlocked when P2 refuses the item.
@@ -240,11 +241,16 @@ def run_voiceover_p2(client: AirtableClient, ctx: dict[str, Any]) -> dict[str, A
     from p2.processor import process_request
 
     request = ctx["request"]
+    if owned_stamp and not (ctx.get("producer_lease_valid") and ctx["producer_lease_valid"]()):
+        raise StepWait("Waiting for exact committed stamp producer lease")
     parent = rearm_voiceover_parent(client, request, ctx["parent"])
     ctx["parent"] = parent
+    if owned_stamp and not ctx["producer_lease_valid"]():
+        raise StepWait("Waiting for exact committed stamp producer lease")
     result = process_request(
         content_item_record_id=parent["id"],
         test_run_id=field_str(request, "Test_Run_ID") or None,
+        **({"trigger_p3": False} if owned_stamp else {}),
     )
     refreshed = client.get_record(CONTENT_ITEMS_TABLE, parent["id"])
     ctx["parent"] = refreshed
@@ -1225,7 +1231,9 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
                 step_themes(client,ctx)
                 ctx["parent"] = client.get_record(CONTENT_ITEMS_TABLE,parent["id"])
                 if voiceover_missing(ctx["request"],ctx["parent"]):
-                    run_voiceover_p2(client,ctx)
+                    # P3's separate output enrichment is not the owner of
+                    # this already committed fanout. Continue through stamp.
+                    run_voiceover_p2(client,ctx,owned_stamp=True)
             finally:
                 ctx["outputs"] = original
             ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE,row["id"]) for row in original]

@@ -57,6 +57,7 @@ import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivat
 import { resumePilsenNativeCompanions } from "./studio-native-gallery-companion-recovery.mjs";
 import { resumeMiamiFanout4522 } from "./miami-fanout-recovery-4522.mjs";
 import { resumeCityIslandFormat4522 } from "./city-island-format-recovery-4522.mjs";
+import { completeOwnerFeedback4324 } from "./owner-feedback-completion-4324.mjs";
 import { resolveStudioCronAuthorization } from "./worker-functions-01.mjs";
 import { manualQualityCanaryTarget } from "./quality-native-manual-canary.mjs";
 import { loadAuthoritativeFactoryCorrection } from "./factory-correction-authority.mjs";
@@ -1549,7 +1550,7 @@ export default {
           // Previous release: 0.10.1254-pastdue-reel-cdn-975a
           // Previous release: 0.10.1255-city-island-guarded-cron-4522
           // Previous release: 0.10.1256-pastdue-arm-note-admit-975a
-          version: "0.10.1259-city-island-runner-capability-4522",
+          version: "0.10.1262-storyboard-status-runtime",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -4271,10 +4272,11 @@ export default {
       }
 
       if (storyboardHandoffMatch) {
-        if(request.method!=="POST")throw new HttpError(405,"Method not allowed");
-        assertWriteRequest(request,env);
+        if(request.method!=="POST"&&request.method!=="GET")throw new HttpError(405,"Method not allowed");
         requirePermission(authorization,"ideas_promote");
         requirePermission(authorization,"production_configure");
+        if(request.method==="GET")return await approveStoryFirstAutomaticHandoff(request,env,url,authorization);
+        assertWriteRequest(request,env);
         return await withOutputApprovalLock(env.STUDIO_MEDIA,storyboardHandoffMatch[1],
           ()=>approveStoryFirstAutomaticHandoff(request,env,url,authorization));
       }
@@ -5095,6 +5097,14 @@ export default {
         },
       }).then(result=>{console.info("CITY_ISLAND_FORMAT_4522",JSON.stringify(result));})
         .catch(error=>console.warn("CITY_ISLAND_FORMAT_4522 unavailable",String(error?.message||error))));
+    }
+    // #4324: exact already-accepted owner corrections. No general legacy scheduler reopening.
+    if(collectorCron==="* * * * *" && collectorMinute%5===2 && renderClaimQaHealthy() && Number.isFinite(scheduledAt) && scheduledAt<=Date.now() && Date.now()-scheduledAt<60000){
+      ctx.waitUntil(completeOwnerFeedback4324({read:path=>adminHoldSupabaseRest(env,path),write:renderClaimQaOptions.write,bucket:env.STUDIO_MEDIA,
+        runnerReady:async()=>{const root=String(env.PIPELINE_RUNNER_URL||"").trim().replace(/\/+$/,"");if(!root)return false;try{const res=await fetch(root+"/health",{redirect:"manual",signal:AbortSignal.timeout(6000)}),h=await res.json();return res.ok&&h.ok===true&&h.studio_write_source==="supabase"&&h.supabase_pipeline_writes===true&&h.workload_governor_enabled===true&&h.recovery_read_only!==true;}catch{return false;}},
+        finalizeLa:async()=>{const auth=await resolveStudioCronAuthorization(env);const idea=await loadAuthorizedIdea(env,"recIBtPL5vchDSzKd",auth);return finalizeProductionRequestPromotion(env,"recb8pbWzuM6ZA3Zm",idea,ctx,{recoveryHold:true});},
+        verifyLa:()=>factoryVerifyProducerRevisions(env,{onlyRequestId:"recb8pbWzuM6ZA3Zm"}),
+      }).then(result=>console.info("OWNER_FEEDBACK_4324",JSON.stringify(result))).catch(error=>console.warn("OWNER_FEEDBACK_4324",String(error?.message||error))));
     }
     // #3159: emergency scheduler containment. No queued job or provider state is rewritten.
     if (windowsOutageGuardedScheduler()) {

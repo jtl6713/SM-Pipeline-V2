@@ -78,11 +78,18 @@ export async function queueApprovedStoryFirst({idea,verifyStory,listRequests,loa
       if(accepted?.id!==idea.id||val(accepted,"Candidate_Status")!=="Approved")
         throw new Error("Storyboard Idea acceptance could not be verified");
     }
+    // Never claim a blocked/terminal prior receipt is queued, and do not
+    // blindly revive an existing durable job or erase an operator hold.
     const job=prior||await enqueue(idea.id,approved.story.profile_id);
-    return {already_accepted:true,queued:Boolean(job),idea_id:idea.id,production_request_id:draft.id,
+    if(job?.idea_id&&job.idea_id!==idea.id || job?.profile_id&&job.profile_id!==approved.story.profile_id ||
+       job?.production_request_id&&job.production_request_id!==draft.id)
+      throw new Error("Existing Production queue identity needs reconciliation");
+    const queued=["queued","retry_wait","running","claimed","awaiting_review"].includes(job?.status);
+    return {already_accepted:true,queued,idea_id:idea.id,production_request_id:draft.id,
       job_status:job?.status||null,publishing:false};
   }
   if(prior)throw new Error("Existing durable job has no verified request; reconcile before retrying");
+  if(state==="Approved")throw new Error("Approved storyboard is missing its exact handoff receipt; reconcile before retrying");
   if(!draft)draft=await createDraft(idea,approved);
   if(!ownerMatches(draft,idea)||!["Draft","Ready"].includes(String(val(draft,"Request_Status"))))
     throw new Error("Storyboard draft owner or status changed");

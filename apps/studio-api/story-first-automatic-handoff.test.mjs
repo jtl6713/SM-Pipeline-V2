@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
+import {runInNewContext} from "node:vm";
 import {queueApprovedStoryFirst,approvedStoryHandoffNotes,storyHandoffMatches,
   storyFirstAutomaticHandoffEnabled,hasStoryHandoffApproval} from "./story-first-automatic-handoff.mjs";
 const id=n=>"rec"+String(n).padStart(14,"0");
@@ -105,4 +106,99 @@ test("browser capability requires the real storyboard flag and both route permis
   const cap=root.slice(root.indexOf('if (url.pathname === "/api/production-mode/capabilities")'),root.indexOf("if (dedicatedRoute)",root.indexOf('if (url.pathname === "/api/production-mode/capabilities")')));
   assert.match(cap,/storyboard_auto_handoff_enabled: storyFirstAutomaticHandoffEnabled\(env\) &&\s*authorization\.permissions\?\.ideas_promote === true && authorization\.permissions\?\.production_configure === true/);
   assert.match(cap,/request\.method !== "GET"/);
+});
+
+
+test("Approved without committed storyboard receipt cannot create or approve a new draft",async()=>{
+  const accepted={...idea,fields:{...idea.fields,Candidate_Status:"Approved"}};
+  for(const existing of [[],[draft]]){
+    const {args,calls}=harness({source:accepted,existing});
+    await assert.rejects(()=>queueApprovedStoryFirst(args),/missing its exact handoff receipt/);
+    for(const action of ["createDraft","verifyDraft","commitRequestApproval","commitIdeaAcceptance","enqueue"])assert.ok(!calls.includes(action),action);
+  }
+});
+test("Blocked prior queue is not falsely reported as accepted for processing or blindly revived",async()=>{
+  const accepted={...idea,fields:{...idea.fields,Candidate_Status:"Approved"}};
+  const saved={...draft,fields:{...draft.fields,Production_Notes:approvedStoryHandoffNotes(notes)}};
+  const {args,calls}=harness({source:accepted,existing:[draft],loaded:saved,job:{status:"blocked"}});
+  const receipt=await queueApprovedStoryFirst(args);
+  assert.equal(receipt.already_accepted,true);
+  assert.equal(receipt.queued,false);
+  assert.equal(receipt.job_status,"blocked");
+  assert.ok(!calls.includes("enqueue"));
+});
+test("Existing committed approval with absent queue is reconciled without creating a draft or rewriting approval",async()=>{
+  const accepted={...idea,fields:{...idea.fields,Candidate_Status:"Approved"}};
+  const saved={...draft,fields:{...draft.fields,Production_Notes:approvedStoryHandoffNotes(notes)}};
+  const {args,calls}=harness({source:accepted,existing:[draft],loaded:saved});
+  const receipt=await queueApprovedStoryFirst(args);
+  assert.equal(receipt.queued,true);
+  assert.equal(receipt.production_request_id,draft.id);
+  assert.deepEqual(calls,["verifyStory","listRequests","loadRequest","readJob","enqueue"]);
+});
+test("Conflicting existing queue identity is not accepted",async()=>{
+  const accepted={...idea,fields:{...idea.fields,Candidate_Status:"Approved"}};
+  const saved={...draft,fields:{...draft.fields,Production_Notes:approvedStoryHandoffNotes(notes)}};
+  const {args,calls}=harness({source:accepted,existing:[draft],loaded:saved,job:{status:"queued",production_request_id:id(99)}});
+  await assert.rejects(()=>queueApprovedStoryFirst(args),/queue identity/);
+  assert.ok(!calls.includes("enqueue"));
+});
+test("Read-only handoff GET checks canonical ownership and never commits or queues",()=>{
+  const root=readFileSync(new URL("./worker.js",import.meta.url),"utf8");
+  const route=root.slice(root.indexOf("if (storyboardHandoffMatch)"),root.indexOf("if (isIdeaProductionRequestRoute) {"));
+  assert.match(route,/request\.method==="GET"\)return await approveStoryFirstAutomaticHandoff/);
+  assert.ok(route.indexOf("requirePermission")<route.indexOf('request.method==="GET"'));
+  const source=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
+  const start=source.indexOf("export async function approveStoryFirstAutomaticHandoff(");
+  const read=source.slice(source.indexOf('if(request.method==="GET")',start),source.indexOf("let payload;try",start));
+  assert.match(read,/loadAuthorizedIdea/);
+  assert.match(read,/listSupabaseOpenProductionRequestsForIdea/);
+  assert.match(read,/loadAuthorizedProductionRequest/);
+  assert.match(read,/readyProductionRead/);
+  assert.match(read,/publishing:false/);
+  assert.doesNotMatch(read,/readyProductionEnqueue|queueApprovedStoryFirst|method:"PATCH"|method:"POST"/);
+});
+
+test("Execute actual storyboard GET handler with canonical draft and queue: no undefined references or writes",async()=>{
+  const source=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
+  const start=source.indexOf("export async function approveStoryFirstAutomaticHandoff(");
+  const end=source.indexOf("/*__STUDIO_WORKER_END:approveStoryFirstAutomaticHandoff__*/",start);
+  assert.ok(start>=0&&end>start);
+  const approvedIdea={...idea,fields:{...idea.fields,Candidate_Status:"Approved"}};
+  const accepted={...draft,fields:{...draft.fields,Production_Notes:approvedStoryHandoffNotes(notes),Production_Request_ID:"PR-2639",Studio_Master_Asset_Status:"Ready",Studio_Output_Plan_Status:"Needs Plan",Studio_Variant_Status:"None"}};
+  const job={idea_id:idea.id,profile_id:story.profile_id,production_request_id:draft.id,status:"retry_wait",stage:"planning",attempts:2};
+  class HttpError extends Error {constructor(status,message){super(message);this.status=status;}}
+  async function observe({requestRow=accepted,queue=job,requests=[{id:draft.id}]}={}){
+    const calls=[];
+    // Supply only the actual GET dependencies. Missing module symbols and any
+    // attempt to invoke a mutation fail at runtime, rather than passing a regex.
+    const handler=runInNewContext("("+source.slice(start,end).trim().replace(/^export /,"")+")",{
+      storyFirstAutomaticHandoffEnabled:()=>true,HttpError,
+      ideaRecordIdFromPath:()=>idea.id,
+      loadAuthorizedIdea:async()=>{calls.push("idea");return approvedIdea;},
+      f:(row,key)=>row?.fields?.[key],
+      listSupabaseOpenProductionRequestsForIdea:async()=>{calls.push("requests");return requests;},
+      loadAuthorizedProductionRequest:async()=>{calls.push("request");return requestRow;},
+      firstLinkedRecordId:ids=>Array.isArray(ids)?ids[0]:null,
+      readyProductionRead:async()=>{calls.push("queue");return queue;},
+      hasStoryHandoffApproval,
+      respond:(_request,_env,result)=>result,
+    });
+    const result=await handler({method:"GET"},{STUDIO_MEDIA:{}},{},{});
+    return {result,calls};
+  }
+  const {result,calls}=await observe();
+  assert.equal(result.production_request_id,draft.id);
+  assert.equal(result.request_number,"PR-2639");
+  assert.equal(result.approval_recorded,true);
+  assert.equal(result.queue_status,"retry_wait");
+  assert.equal(result.queue_stage,"planning");
+  assert.equal(result.publishing,false);
+  assert.deepEqual(calls,["idea","requests","request","queue"]);
+  assert.equal((await observe({queue:null})).result.queue_status,null);
+  for(const owners of [[],[id(99)],[idea.id,id(99)],idea.id]){
+    await assert.rejects(()=>observe({requestRow:{...accepted,fields:{...accepted.fields,Idea_Candidate:owners}}}),/owner mismatch/);
+  }
+  await assert.rejects(()=>observe({queue:{...job,production_request_id:id(99)}}),/queue identity/);
+  await assert.rejects(()=>observe({requests:[{id:draft.id},{id:id(99)}]}),/identity needs reconciliation/);
 });

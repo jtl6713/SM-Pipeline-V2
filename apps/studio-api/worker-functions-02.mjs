@@ -20,7 +20,7 @@ import { newIdeaProductionCapture, isExplicitManualIdea, scopedIdeaModeTransitio
 import { verifiedVibeDraftInput, verifiedVibeDraftReceipt } from "./vibe-dedicated-intake.mjs";
 import { assertAutomaticPhotoWaitExisting } from "./automatic-photo-wait-create.mjs";
 import { verifiedAutomaticEzDraftInput, verifiedAutomaticEzDraftReceipt, automaticEzExistingDraftId, automaticEzMediaContext, automaticEzAiTarget, queueAcceptedAutomaticEz } from "./automatic-ez-intake.mjs";
-import { storyFirstAutomaticHandoffEnabled, queueApprovedStoryFirst } from "./story-first-automatic-handoff.mjs";
+import { storyFirstAutomaticHandoffEnabled, queueApprovedStoryFirst, hasStoryHandoffApproval } from "./story-first-automatic-handoff.mjs";
 import { readyProductionEnqueue, readyProductionRead } from "./ready-production-queue.mjs";
 import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
 import { claimItem4PollResume } from "./item4-poll-resume.mjs";
@@ -4199,6 +4199,30 @@ export async function approveStoryFirstAutomaticHandoff(request,env,url,authoriz
   if(!storyFirstAutomaticHandoffEnabled(env)||!env.STUDIO_MEDIA)
     throw new HttpError(503,"Automatic storyboard handoff is not enabled");
   const ideaId=ideaRecordIdFromPath(url);
+  if(request.method==="GET") {
+    // Status is observation only, even if the original handoff was interrupted.
+    const idea=await loadAuthorizedIdea(env,ideaId,authorization);
+    if(f(idea,"Studio_Production_Source")!=="script_a_short")throw new HttpError(409,"Storyboard Idea required");
+    const requests=await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
+    if(!Array.isArray(requests)||requests.length>1)throw new HttpError(409,"Existing Production Request identity needs reconciliation");
+    const draft=requests.length?await loadAuthorizedProductionRequest(env,requests[0].id,authorization):null;
+    const owners=draft?f(draft,"Idea_Candidate"):null;
+    if(draft&&(!Array.isArray(owners)||owners.length!==1||owners[0]!==idea.id))
+      throw new HttpError(409,"Existing Production Request owner mismatch");
+    const job=await readyProductionRead(env.STUDIO_MEDIA,idea.id);
+    const profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
+    if(job&&(job.idea_id!==idea.id||(job.profile_id&&job.profile_id!==profileId)||(job.production_request_id&&job.production_request_id!==draft?.id)))
+      throw new HttpError(409,"Existing Production queue identity needs reconciliation");
+    return respond(request,env,{ok:true,idea_id:idea.id,candidate_status:f(idea,"Candidate_Status"),
+      production_request_id:draft?.id||null,request_number:draft?f(draft,"Production_Request_ID"):null,
+      request_status:draft?f(draft,"Request_Status"):null,
+      master_status:draft?f(draft,"Studio_Master_Asset_Status"):null,
+      plan_status:draft?f(draft,"Studio_Output_Plan_Status"):null,
+      variant_status:draft?f(draft,"Studio_Variant_Status"):null,
+      approval_recorded:Boolean(draft&&hasStoryHandoffApproval(draft)),
+      queue_status:job?.status||null,queue_stage:job?.stage||null,attempts:job?.attempts||0,
+      admission_deferred:Boolean(job?.last_admission_denial),publishing:false});
+  }
   let payload;try{payload=await request.json();}catch{throw new HttpError(400,"JSON required");}
   if(!payload||Object.keys(payload).length!==1||payload.approve_storyboard!==true)
     throw new HttpError(400,"Explicit saved storyboard approval required");
