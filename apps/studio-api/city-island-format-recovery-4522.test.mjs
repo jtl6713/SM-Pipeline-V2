@@ -8,7 +8,7 @@ const plan=ownerPhotoSetPlan("Photo Set",["Instagram","Facebook","TikTok"],8);
 function fixture(){
   const proof={schema:"studio.city-island-format-recovery.1",request_id:rid,content_id:cid,retired_output_id:oid,ordered_photos:photos};
   const req={id:rid,airtable_record_id:"recJ0BBYDZLaHt6G0",idea_candidate_id:"idea",request_status:"Draft",production_notes:"origin=prepare-to-review\n[factory-revision-open] by=owner-confirmed-4522",master_asset_status:"Ready",master_assets:photos.map(id=>({media_asset_record_id:id,media_kind:"photo",source:"library",google_drive_file_id:"drive"})),publish_status:{Master_Content_Type:"Photo Set",Voiceover_Mode:"No",Background_Music_Mode:"No",City_Island_4522_Recovery:proof},variant_status:"None",output_plan:{}};
-  const parent={id:cid,airtable_record_id:"recAXUfUCbt9VWvhp",production_request_id:rid,content_profile_id:"profile"};
+  const parent={id:cid,airtable_record_id:"recAXUfUCbt9VWvhp",production_request_id:rid,content_profile_id:"profile",extras:{Content_Type:"Carousel",Include_Voiceover:"No",Include_Background_Music:"No"},voiceover_status:"Not Needed"};
   const wrong={id:oid,airtable_record_id:"recuY71cqPtUJKH4W",output_number:11908,content_item_id:cid,content_profile_id:"profile",platform:"Instagram",studio_output_type:"Reel",output_status:"Skipped",do_not_publish:true,publish_status:"Not Ready",review_status:"Pending Review",auto_publish_enabled:false,publish_retry_eligible:false,error_messages:{Studio_4522_Retirement:proof}};
   const idea={airtable_record_id:"rec0b6e1f24a7f437",status:"Promoted",payload:{Production_Content_Type:"Photo Set",Promoted_Content_Record_ID:parent.airtable_record_id,Studio_Matched_Media_Assets:photos,Production_Target_Platforms:plan.platforms}};
   const rows=[],outputs=[wrong],stages=[],receipts=new Map();
@@ -35,6 +35,7 @@ test("no stage with old request, broken hold, changed selection, extra output or
     f=>delete f.req.publish_status.City_Island_4522_Recovery,
     f=>f.req.request_status="Submitted",f=>f.wrong.do_not_publish=false,
     f=>f.req.master_assets=f.req.master_assets.slice(1),f=>f.outputs.push({id:"other"}),
+    f=>f.parent.extras.Content_Type="Vertical Short Video",f=>f.parent.extras.Include_Voiceover="Yes",
     f=>f.deps.runnerReady=async()=>false,
   ]){
     const f=fixture();change(f);
