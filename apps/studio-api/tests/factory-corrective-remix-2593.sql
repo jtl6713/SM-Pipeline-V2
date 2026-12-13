@@ -130,13 +130,17 @@ BEGIN
  proof:=jsonb_build_object('version',1,'job_id',j,'sha256',repeat('d',64),'size_bytes',2000,'drive_file_id','newDriveFileID123','preview_url','https://media.chicagoshining.com/'||key,
  'renderer_terminal_proof',jsonb_build_object('ok',true,'schema','studio.selected-photo-terminal.1','claim_id',rev,'job_id',j,'status','completed','artifact',jsonb_build_object('sha256',repeat('d',64),'size_bytes',2000)),
  'r2_preview_proof',jsonb_build_object('schema','studio.r2-render-preview.1','key',key,'sha256',repeat('d',64),'size_bytes',2000),
- 'contract',jsonb_build_object('frames',900,'fps',30,'width',1080,'height',1920,'required_audio',jsonb_build_object('music',true,'voiceover',true)),
+ 'contract',jsonb_build_object('frames',900,'fps',30.0::numeric,'width',1080,'height',1920,'required_audio',jsonb_build_object('music',true,'voiceover',true)),
  'encoded',jsonb_build_object('duration_seconds',30,'encoded_frames',900,'width',1080,'height',1920,'audio_streams',1,'peak_db',-4,'mean_db',-20));
  UPDATE public.platform_outputs SET render_status='Rendered',output_status='Ready for Review',review_status='Review Sent',final_file_storage_status='Uploaded',
  final_file_url='https://drive.google.com/file/d/newDriveFileID123/view',studio_preview_url='https://media.chicagoshining.com/'||key,
  error_messages=error_messages||jsonb_build_object('Final_File_ID','newDriveFileID123','Studio_Media_Contract_Receipt_JSON',proof,'Studio_Preview_R2_Key',key,'Studio_Preview_Updated_At',clock_timestamp())
  WHERE id=target;
  SELECT to_jsonb(o) INTO row_now FROM public.platform_outputs o WHERE id=target;
+ SELECT to_jsonb(r) INTO receipt FROM public.factory_scoped_mix_4324 r WHERE revision_id=rev;
+ IF NOT public.studio_2593_corrective_render_proof(row_now,receipt) THEN RAISE EXCEPTION 'equivalent numeric FPS rejected'; END IF;
+ IF public.studio_2593_corrective_render_proof(jsonb_set(row_now,'{error_messages,Studio_Media_Contract_Receipt_JSON,contract,fps}','29.97'::jsonb),receipt) THEN RAISE EXCEPTION 'different numeric FPS accepted'; END IF;
+ IF public.studio_2593_corrective_render_proof(jsonb_set(row_now,'{error_messages,Studio_Media_Contract_Receipt_JSON,contract,fps}','"30"'::jsonb),receipt) THEN RAISE EXCEPTION 'non-numeric FPS accepted'; END IF;
  res:=public.studio_2593_complete_corrective_qa(row_now,rev);
  IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'QA completion without observations'; END IF;
  tech:=jsonb_build_object('schema','studio.corrective-technical-qa.1','actor','service:studio-quality-agent','github_run_id','12345','github_sha',repeat('a',40),
