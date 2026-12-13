@@ -47,6 +47,14 @@ def _is_exact_vibe_remount(output: dict[str, Any]) -> bool:
 def is_shared_render_eligible(output: dict[str, Any]) -> bool:
     if scoped_mix_isolated(output):
         return False
+    # A pipeline narration-repair hold is a publication fence, not
+    # permission to inherit a different output's durable render claim.
+    # Match the existing exact recovery hold; let ordinary T1/R4/R5
+    # validate an independent render without altering any hold.
+    if (field(output, "Do_Not_Publish") is True
+            and field_str(output, "Publish_Hold_Source") == "pipeline"
+            and field_str(output, "Publish_Hold_Reason") == "Voiceover URL missing; repair before rendering."):
+        return False
     notes = field_str(output, "Output_Notes").lower()
     # A true finished-video passthrough is platform-specific; do not share.
     # Vibe Cut remounts are newly edited multi-cut videos, despite the legacy
