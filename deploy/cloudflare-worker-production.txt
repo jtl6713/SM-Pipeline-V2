@@ -2333,3 +2333,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-12 CT — Worker 0.10.1250-render-capacity-verification-4273: use the configured canonical R4 Runner for fresh capacity proof, bounded transient health retry, and specific refusal telemetry; preserve all strict readiness, physical capacity, CAS and publishing fences. Verify live dispatch receipts; no Runner restart or direct output mutation.
 
 2026-12-12 CT — Worker 0.10.1251-render-health-redirect-4273: use Worker-compatible manual no-follow health requests at both Runner and renderer; reject every non-success response, preserve exact readiness/capacity and claim fences. Existing protected Worker deploy; verify live canonical R4 job receipts before acceptance.
+
+2026-12-12 CT — Worker 0.10.1252-city-island-format-recovery-4522: exact retirement receipt parity on Worker and Runner, reviewed one-time recovery transaction, gated ordinary plan/variant/promotion continuation. Require matching protected Runner identity and owner-reviewed transaction; never remove unrelated outputs or authorize publishing.
