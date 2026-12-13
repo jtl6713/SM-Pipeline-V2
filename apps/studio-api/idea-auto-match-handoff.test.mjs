@@ -19,7 +19,7 @@ test("manual creation persists Waiting and schedules safe matching", () => {
 });
 
 test("assetless autonomous generation matches immediately but retains chosen media", () => {
-  const source = read("worker-functions-04.mjs");
+  const source = read("worker-functions-06.mjs");
   const fn = source.split("export async function createAutonomousIdea(")[1]
     .split("/*__STUDIO_WORKER_END:createAutonomousIdea__*/")[0];
   assert.ok(fn.includes('const missingLibraryAssets = !(pick.media_asset_ids || []).length;'));

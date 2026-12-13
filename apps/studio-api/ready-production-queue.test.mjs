@@ -322,6 +322,7 @@ test("Ready production backfills existing linked asset-ready autonomous drafts w
 test("P0 #907 never treats an empty Ready plan as complete", async () => {
   const worker01 = await readFile(new URL("./worker-functions-01.mjs", import.meta.url), "utf8");
   const worker04 = await readFile(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
+  const autonomous = await readFile(new URL("./worker-functions-06.mjs", import.meta.url), "utf8");
   const item4 = worker01.slice(worker01.indexOf("export async function buildItem4OutputPlan("),
     worker01.indexOf("/*__STUDIO_WORKER_END:buildItem4OutputPlan__*/"));
   assert.match(item4, /if \(!plannedItems\.length\)/);
@@ -347,8 +348,7 @@ test("P0 #907 never treats an empty Ready plan as complete", async () => {
     worker04.indexOf("async function studioReadyProductionCronResume("));
   assert.match(queued, /if \(!autonomousHasUsableItem4Plan\(requestRecord\)\)/,
     "linked Draft with an empty Ready plan must be rebuilt before preparing variants");
-  const finish = worker04.slice(worker04.indexOf("export async function finishAutonomousProductionRequest("),
-    worker04.indexOf("/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/"));
+  const finish = autonomous.slice(autonomous.indexOf("export async function finishAutonomousProductionRequest("), autonomous.indexOf("/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/"));
   assert.match(finish, /if \(!autonomousHasUsableItem4Plan\(current\)(?: \|\| ownerPlanMismatch)?\)/,
     "automatic continuation must not skip invalid Ready plans");
   const manual = worker04.slice(worker04.indexOf("export async function prepareIdeaToReview("),
