@@ -2353,3 +2353,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-13 CT — Worker 0.10.1260-exact-owner-feedback-4324: execute exact committed LA narration revision through original finalizer and reconcile two exact frozen scoped mixes; independent R2 byte, new artifact and narration source verification before formal human review. No generic scheduler or publisher release. All holds preserved until QA.
 
 2026-12-13 CT — #3094 #2852 Worker 0.10.1263-recovery-hold-clarity: deploy merged PR #4568 canonical publishing-hold reason projection and protected recovery release messaging; no hold release, approval, scheduling or provider changes.
+
+2026-12-13 CT — Worker 0.10.1265-exact-frozen-mix-4324: allow only the two already-claimed exact owner mix revisions into existing governed R4 admission; preserve all holds, immutable source and keyed admission, no approval, schedule or publishing. No Runner redeployment.
