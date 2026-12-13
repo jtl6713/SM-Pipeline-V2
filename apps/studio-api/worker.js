@@ -1540,7 +1540,7 @@ export default {
           // Previous release: 0.10.1242-idea-auto-admission-3094
           // Previous release: 0.10.1243-miami-gallery-prod-count-975a
           // Previous release: 0.10.1244-prepare-preserve-media-4273
-          version: "0.10.1248-photo-set-resume-4522",
+          version: "0.10.1249-photo-set-promotion-fence-4522",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,

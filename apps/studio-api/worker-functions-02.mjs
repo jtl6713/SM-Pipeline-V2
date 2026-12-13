@@ -1,3 +1,4 @@
+import { ownerPhotoPreparePromotionConflict } from "./owner-photo-set-plan-4522.mjs";
 import { isMetaGallery4522, stagedMetaGallery4522, metaGalleryStageFields4522, completedMetaGallery4522, producerOwnsMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { nativeTikTokPreparationFields } from "./native-tiktok-preparation-4522.mjs";
 import { automaticSelectedIdeaAdmission } from "./idea-auto-selected-admission.mjs";
@@ -13223,6 +13224,8 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
       throw new HttpError(409, "Selected soundtrack is unavailable or its duration is not verified. Studio must verify the existing audio asset before creating the Content Item. Your saved photos, crops and settings are preserved.");
     }
   }
+  const photoPrepareConflict = ownerPhotoPreparePromotionConflict(ideaRecord, requestRecord, plannedDestinations, f, item4ParseJson);
+  if (photoPrepareConflict) throw new HttpError(409, photoPrepareConflict);
   const input = promotionInputFromProductionRequest(requestRecord);
 
   // Mark Submitted before firing I3. This creates an idempotency fence in Studio.

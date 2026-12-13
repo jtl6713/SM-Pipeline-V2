@@ -94,3 +94,29 @@ export async function enqueueOwnerPhotoPrepare(env, idea, request, {f,item4Parse
   if(receipt.job?.production_request_id&&receipt.job.production_request_id!==request.id)throw new HttpError(409,"Existing preparation queue owns a different request");
   return receipt;
 }
+
+/** Fail closed at the last pre-I3 boundary. A prepared still selection may
+ * never be submitted under a stale video master or destination plan. This
+ * guard does not authorize promotion, change records, or reopen submitted work. */
+export function ownerPhotoPreparePromotionConflict(idea, request, rows, f, parseJson) {
+  if (f(idea,"Production_Content_Type") !== "Photo Set" ||
+      !prepareMarker(f(request,"Production_Notes"))) return null;
+  if (!["Photo Set","Carousel"].includes(f(request,"Master_Content_Type")))
+    return "Photo Set master differs from the saved Idea. Resume the existing Photo Set preparation before approving.";
+  const masters=parseJson(f(request,"Studio_Master_Assets_JSON"),[]);
+  if (!Array.isArray(masters)||!masters.length||masters.some(a=>a?.media_kind!=="photo"||!/^image\//.test(a?.mime_type||"")))
+    return "Photo Set master photographs are not verified. Existing selection preserved.";
+  let plan;
+  try {
+    plan=ownerPhotoSetPlan("Photo Set",f(idea,"Production_Target_Platforms"),masters.length);
+  } catch {
+    return "Photo Set target platforms need reconciliation. Existing selection preserved.";
+  }
+  const saved=parseJson(f(request,"Studio_Output_Plan_JSON"),null)?.items;
+  const enabled=rows.filter(row=>Boolean(f(row,"Enabled"))).map(row=>({
+    platform:f(row,"Platform"),output_type:f(row,"Output_Type"),
+  }));
+  if (!ownerPhotoSetPlanMatches(saved,plan.expected)||!ownerPhotoSetPlanMatches(enabled,plan.expected))
+    return "Photo Set destinations differ from the saved Idea. Resume the existing Photo Set preparation before approving.";
+  return null;
+}
