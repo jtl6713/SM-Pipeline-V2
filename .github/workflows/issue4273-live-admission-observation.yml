@@ -8,7 +8,7 @@ permissions:
 jobs:
   observe:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v6
         with:
@@ -73,5 +73,59 @@ jobs:
           PY
             else
               echo 'refill_lease_read_unavailable=true'
+              if grep -Eiq '404|not found|does not exist|no such key' "$work/r2-log"; then echo 'refill_lease_not_found=true'; elif grep -Eiq '403|permission|unauthorized|authentication|forbidden' "$work/r2-log"; then echo 'refill_lease_access_denied=true'; fi
             fi
           fi
+      - name: Capture actual cron outcome and sanitized exception categories
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          npm install --prefix "$work" --no-save --silent wrangler@4.123.0
+          set +e
+          timeout -s INT 105s "$work/node_modules/.bin/wrangler" tail chicagoshining-studio-api --format json >"$work/events" 2>"$work/errors"
+          rc=$?
+          set -e
+          python - "$work/events" <<'PY'
+          import json,re,sys
+          from pathlib import Path
+          data=Path(sys.argv[1]).read_text(errors='replace')
+          decoder=json.JSONDecoder()
+          pos=0
+          results=[]
+          while pos<len(data):
+              while pos<len(data) and data[pos].isspace(): pos+=1
+              if pos>=len(data): break
+              try: event,end=decoder.raw_decode(data,pos)
+              except json.JSONDecodeError:
+                  pos=data.find('\n',pos)+1
+                  if pos==0: break
+                  continue
+              pos=end
+              if not isinstance(event,dict): continue
+              meta=event.get('event') or {}
+              if not isinstance(meta,dict) or not (meta.get('cron') or meta.get('scheduledTime')): continue
+              messages=[]
+              for log in event.get('logs') or []:
+                  if isinstance(log,dict):
+                      msg=log.get('message','')
+                      messages.append(' '.join(str(x) for x in msg) if isinstance(msg,list) else str(msg))
+              joined='\n'.join(messages)
+              exceptions=[]
+              for exc in event.get('exceptions') or []:
+                  if not isinstance(exc,dict): continue
+                  msg=str(exc.get('message',''))
+                  name=str(exc.get('name',''))
+                  tags=[tag for tag in ['is not defined','not a function','Cannot read properties','Too many subrequests','CPU time','memory limit','Promise','circuit','R2','fetch','renderRefill','studioAdmitRenderQueue','recoverySupabaseCircuitOpen'] if tag.lower() in msg.lower()]
+                  missing=re.search(r'\b([a-zA-Z_][a-zA-Z_0-9]{1,80}) is not defined',msg)
+                  exceptions.append({'type':name if name in ['Error','TypeError','ReferenceError','RangeError','SyntaxError','AbortError'] else 'other','categories':tags,'missing_identifier':missing.group(1) if missing else None})
+              m=re.search(r'4403 minute render refill[^\n]*"reason"\s*:\s*"([a-z0-9_]+)"',joined)
+              results.append({'cron':meta.get('cron') if meta.get('cron') in ['* * * * *','*/5 * * * *','0 6 * * *'] else 'other','outcome':event.get('outcome') if event.get('outcome') in ['ok','exception','exceededCpu','exceededMemory','canceled','unknown','scriptNotFound','responseStreamDisconnected'] else 'other','logs':len(messages),'guarded_scheduler_seen':'GUARDED_SCHEDULER_ACTIVE' in joined,'outage_pause_seen':'WINDOWS_OUTAGE_SCHEDULED_ADMISSION_PAUSED' in joined,'refill_seen':'4403 minute render refill' in joined,'refill_reason':m.group(1) if m else None,'exceptions':exceptions})
+          print('CRON_DIAGNOSTIC='+json.dumps(results))
+          PY
+          if grep -Eiq 'authentication|permission|unauthorized|forbidden' "$work/errors"; then echo 'tail_permission_unavailable=true'; exit 1; fi
+          echo "tail_exit=$rc read_only=true"
