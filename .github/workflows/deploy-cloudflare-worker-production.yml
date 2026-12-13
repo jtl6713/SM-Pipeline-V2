@@ -662,6 +662,47 @@ jobs:
           if schedules(call('GET')) != expected or config['triggers']['crons'] != expected:
               raise SystemExit('Cron inventory changed before deployment')
           PY
+          # Read-only permission probes using the exact GitHub credential and target
+          # resources. Return fixed labels/status codes only, never token metadata,
+          # bucket names, account IDs, request URLs, or response bodies.
+          python - <<'PY'
+          import json, os, re, urllib.request, urllib.error
+          from pathlib import Path
+          account=os.environ["CLOUDFLARE_ACCOUNT_ID"]
+          token=os.environ["CLOUDFLARE_API_TOKEN"]
+          cfg=json.loads(Path("wrangler.jsonc").read_text())
+          api="https://api.cloudflare.com/client/v4"
+          root=api+"/accounts/"+account
+          def observe(label,url):
+              req=urllib.request.Request(url,headers={"Authorization":"Bearer "+token})
+              status=0; codes=[]; ok=False
+              try:
+                  with urllib.request.urlopen(req,timeout=15) as response:
+                      status=response.status
+                      body=json.loads(response.read(1048576))
+                      ok=body.get("success") is True
+                      if label=="token_active":
+                          ok=ok and body.get("result",{}).get("status")=="active"
+              except urllib.error.HTTPError as exc:
+                  status=exc.code
+                  try:
+                      body=json.loads(exc.read(1048576))
+                      codes=[e["code"] for e in body.get("errors",[]) if isinstance(e.get("code"),int)]
+                  except Exception:
+                      pass
+              except Exception:
+                  pass
+              print("cloudflare_preflight="+json.dumps({"check":label,"http":status,"success":ok,"codes":codes[:8]},sort_keys=True))
+          observe("token_active",api+"/user/tokens/verify")
+          observe("studio_service_read",root+"/workers/services/chicagoshining-studio-api")
+          observe("r2_list",root+"/r2/buckets")
+          for spec in cfg["r2_buckets"]:
+              name=spec["bucket_name"]
+              label={"STUDIO_MEDIA":"studio_state_bucket","QA_RENDER_PREVIEWS":"render_preview_bucket"}.get(spec["binding"])
+              if not label or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",name):
+                  raise SystemExit("Unexpected diagnostic binding identity")
+              observe(label,root+"/r2/buckets/"+name)
+          PY
           if ! ./node_modules/.bin/wrangler deploy --config wrangler.jsonc >/tmp/wrangler-deploy.log 2>&1; then
             # Never emit arbitrary error text, config, tokens, or binding values.
             # The classifier prints only numeric Cloudflare codes and fixed categories.
@@ -685,8 +726,40 @@ jobs:
                        set(re.findall(r'"code"\s*:\s*([0-9]{3,6})\b',data)))
           categories=[k for k,v in patterns.items() if any(p in lower for p in v)]
           if '10055' in codes: categories.append('worker_environment_binding_limit')
+          # Identify the failing API endpoint family without logging raw URLs,
+          # names, body text or account identifiers. The standard Wrangler
+          # error names the failed request in parentheses.
+          endpoint_families=[]
+          for path in re.findall(r'A request to the Cloudflare API\s*\(([^)\r\n]+)\)',data,re.I):
+              path=path.split('?',1)[0].lower()
+              if '/r2/buckets' in path:
+                  label='r2_bucket_api'
+              elif '/workers/' in path and '/versions' in path:
+                  label='worker_version_api'
+              elif '/workers/' in path and '/deployments' in path:
+                  label='worker_deployment_api'
+              elif '/workers/' in path and '/secrets' in path:
+                  label='worker_secret_api'
+              elif '/workers/' in path and '/subdomain' in path:
+                  label='worker_subdomain_api'
+              elif '/workers/' in path and '/scripts/' in path:
+                  label='worker_script_api'
+              elif '/workers/services/' in path:
+                  label='worker_service_api'
+              elif '/memberships' in path:
+                  label='membership_api'
+              elif '/tokens/' in path:
+                  label='token_api'
+              elif '/zones/' in path:
+                  label='zone_api'
+              else:
+                  label='other_api'
+              if label not in endpoint_families:
+                  endpoint_families.append(label)
           config=json.loads(Path('wrangler.jsonc').read_text())
           result={'cloudflare_error_codes':codes[:12],'categories':categories or ['unclassified'],
+                  'endpoint_families':endpoint_families or ['not_reported'],
+                  'r2_binding_count':len(config.get('r2_buckets',[])),
                   'plain_var_count':len(config.get('vars',{})),
                   'durable_object_count':len(config.get('durable_objects',{}).get('bindings',[]))}
           Path('/tmp/wrangler-deploy-sanitized.json').write_text(json.dumps(result))
