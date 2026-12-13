@@ -26,6 +26,7 @@ import {
   pastDueIgReelMediaIdPollArmCandidate,
   pastDueYoutubePackageReadyYt0ArmCandidate,
   pastDueIgCarouselAp0cRearmCandidate,
+  pastDueFbStoryCountedNoMediaCandidate,
   pastDueProactiveArmPatch,
   studioHealPastDueProactiveArm,
   PAST_DUE_PROACTIVE_ARM_RECEIPT,
@@ -299,6 +300,84 @@ test("native_ig_gallery_manifest_incomplete rebooks +24h (not AP0C storm)", () =
   const patch = pastDueProactiveArmPatch(r, NOW);
   assert.equal(patch.key, "PAST_DUE_ASSET_HOLD_REBOOK");
   assert.ok(Date.parse(patch.body.scheduled_post_date) > NOW);
+});
+
+test("IG carousel slide-fence error rebooks +24h even when publish stage is blank", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Carousel",
+    publish_status: "Ready to Publish",
+    ig_carousel_status: "Assets Ready",
+    ig_carousel_children_ready_count: 0,
+    error_messages: {
+      IG_Carousel_Error_Message: "QA-IG-AP1C-NATIVE-PREFLIGHT: native_ig_gallery_canonical_slides_missing_or_partial QA-IG-AP1C-RETRY-FENCED: inspect exact slide identities before rearming.",
+      Selected_Clip_1_URL: "https://media.chicagoshining.com/a.jpg",
+      Selected_Clip_2_URL: "https://media.chicagoshining.com/b.jpg",
+      IG_Carousel_Next_Retry_At: "2099-01-01T00:00:00.000Z",
+    },
+  });
+  assert.equal(pastDueAssetHoldRebookCandidate(r, NOW), true);
+  assert.equal(pastDueIgCarouselAp0cRearmCandidate(r, NOW), false);
+  assert.equal(pastDueIgCarouselAp1cNotDueCandidate(r, NOW), false);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_ASSET_HOLD_REBOOK");
+  assert.ok(Date.parse(patch.body.scheduled_post_date) > NOW);
+  assert.notEqual(patch.body.publish_status, "Published");
+});
+
+test("counted FB Story with no media id is parked Failed and is not replayed", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Story",
+    publish_status: "Ready to Publish",
+    publish_asset_url: URL,
+    error_messages: {
+      Studio_Publish_Dispatch_Count: 1,
+      Studio_Publish_Dispatch_At: "2026-10-22T19:42:32.051Z",
+      Studio_Publish_Dispatch_Note: "past-due-arm: FB Story RTP + CDN → Ready for Assets for FB-STORY-GRAPH",
+    },
+  });
+  assert.equal(pastDueFbStoryCountedNoMediaCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_STORY_COUNTED_NO_MEDIA");
+  assert.equal(patch.body.publish_status, "Failed");
+  assert.equal(patch.body.auto_publish_enabled, false);
+  assert.equal(patch.body.error_messages.Publish_Error_Stage, "FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING");
+  assert.equal(patch.body.published_at, undefined);
+  assert.equal(patch.body.platform_post_url, undefined);
+  const firstSend = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Story",
+    publish_status: "Ready to Publish",
+    publish_asset_url: URL,
+    error_messages: { Studio_Publish_Dispatch_Count: 0 },
+  });
+  assert.equal(pastDueFbStoryCountedNoMediaCandidate(firstSend, NOW), false);
+});
+
+test("FB Photo Publishing with no post id returns to Ready for Assets", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Publishing",
+    image_output_selected: true,
+    error_messages: { FB_Publish_Status: "Ready for Assets" },
+  });
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_PHOTO_PUBLISHING_NO_POST");
+  assert.equal(patch.body.fb_publish_status, "Ready for Assets");
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+  assert.notEqual(patch.body.publish_status, "Published");
+  const withPost = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Publishing",
+    fb_publish_status: "Published Pending Finalize",
+    error_messages: { Platform_Post_ID: "1344485802076021_122135777931474000" },
+  });
+  const kept = pastDueProactiveArmPatch(withPost, NOW);
+  assert.notEqual(kept?.key, "PAST_DUE_FB_PHOTO_PUBLISHING_NO_POST");
 });
 
 test("approved_manifest_source_invalid FB Photo rebooks +24h", () => {
