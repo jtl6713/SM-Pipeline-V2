@@ -1542,7 +1542,7 @@ export default {
           // Previous release: 0.10.1242-idea-auto-admission-3094
           // Previous release: 0.10.1243-miami-gallery-prod-count-975a
           // Previous release: 0.10.1244-prepare-preserve-media-4273
-          version: "0.10.1250-city-island-format-recovery-4522",
+          version: "0.10.1252-city-island-format-recovery-4522",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5028,7 +5028,7 @@ export default {
         && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)
         && !recoverySupabaseCircuitOpen()) {
       ctx.waitUntil(studioAdmitRenderQueue(env,{limit:80})
-        .then(result=>console.info("4403 minute render refill",JSON.stringify({admitted_count:result?.admitted_count||0,reason:result?.reason})))
+        .then(result=>console.info("4403 minute render refill",JSON.stringify({admitted_count:result?.admitted_count||0,reason:result?.reason,capacity_reason:result?.capacity_reason||result?.busy?.reason||null,refill_stop:result?.refill_stop||null})))
         .catch(()=>console.warn("4403 minute render refill deferred")));
     }
     // #4403: keep technical inspection independently enabled after a cap

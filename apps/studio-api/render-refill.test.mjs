@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {withRenderRefill,fillRenderSlots,concurrentRenderReleaseEnv,concurrentRenderTrial,concurrentRunnerReady,readConcurrentRunnerReady,concurrentRendererSlots,CONCURRENT_RENDER_MAX} from "./render-refill.mjs";
+import {withRenderRefill,fillRenderSlots,concurrentRenderReleaseEnv,concurrentRenderTrial,concurrentRunnerReady,readConcurrentRunnerReady,concurrentRendererSlots,CONCURRENT_RENDER_MAX,readConcurrentCapacity} from "./render-refill.mjs";
 test("production-only source release preserves explicit opt-out and other targets",()=>{
  const prod={SUPABASE_URL:"https://vkwvscgisqsbuwagdvtb.supabase.co"};
  assert.equal(concurrentRenderTrial(concurrentRenderReleaseEnv(prod)),true);
@@ -78,4 +78,56 @@ test("adaptive release honors only verified cap two or three and zero through th
  assert.equal(concurrentRendererSlots({...health(3,0,3),admissionFence:{admissionClosed:true}}),null);
  const h=health(3,1,0);h.remotionExecutionCapacity.exclusive=true;assert.equal(concurrentRendererSlots(h),0);
  h.remotionExecutionCapacity.available=1;assert.equal(concurrentRendererSlots(h),null);
+});
+
+const readyRunner={ok:true,studio_concurrent_render_trial:true,studio_concurrent_render_claim_protocol:1,studio_write_source:"supabase",studio_phase6_write_source:"supabase",studio_runner_output_read_source:"supabase",studio_runner_content_read_source:"supabase",supabase_pipeline_writes:true,workload_governor_enabled:true,recovery_read_only:false,recovery_producer_only_enabled:false};
+const rendererHealth=available=>({ok:true,remotionMaxConcurrent:3,remotionActiveRenders:0,admissionFence:{admissionClosed:false},remotionExecutionCapacity:{version:1,enabled:true,configured:3,reserved:0,available,exclusive:false}});
+const okHealth=health=>({ok:true,status:200,json:async()=>health});
+test("#4273 transient health failure recovers via fresh configured Runner and strict renderer proof",async()=>{
+ const urls=[];
+ const result=await readConcurrentCapacity({runnerUrl:"https://configured.example/",fetcher:async(url,opts)=>{
+   urls.push(url);assert.equal(opts.redirect,"manual");assert.ok(opts.signal);
+   if(urls.length===1)throw new DOMException("timeout","TimeoutError");
+   return okHealth(url.includes("configured.example")?readyRunner:rendererHealth(2));
+ }});
+ assert.equal(result.available,2);
+ assert.deepEqual(urls,["https://configured.example/health","https://configured.example/health","https://render.chicagoshining.com/health"]);
+});
+test("#4273 refuses wrong authority, unavailable endpoints, and true zero without speculative admission",async()=>{
+ for(const [health,reason] of [[{...readyRunner,recovery_read_only:true},"runner_health_contract_rejected"],[{...readyRunner,studio_concurrent_render_claim_protocol:0},"runner_health_contract_rejected"]]){
+  let n=0;const got=await readConcurrentCapacity({fetcher:async()=>{n++;return okHealth(health)}});
+  assert.equal(got.available,0);assert.equal(got.reason,reason);assert.equal(n,1);
+ }
+ let n=0;const forbidden=await readConcurrentCapacity({fetcher:async()=>{n++;return {ok:false,status:403}}});
+ assert.equal(n,1);assert.equal(forbidden.reason,"runner_health_http_403");
+ const zero=await readConcurrentCapacity({fetcher:async url=>okHealth(url.includes("pipeline.")?readyRunner:rendererHealth(0))});
+ assert.equal(zero.available,0);assert.equal(zero.reason,"renderer_capacity_zero");
+ const invalid=await readConcurrentCapacity({fetcher:async url=>okHealth(url.includes("pipeline.")?readyRunner:{...rendererHealth(3),admissionFence:{admissionClosed:true}})});
+ assert.equal(invalid.available,0);assert.equal(invalid.reason,"renderer_health_contract_rejected");
+ let admitted=0;const stopped=await fillRenderSlots({assertOwned:async()=>{},capacity:async()=>forbidden,admitOne:async()=>{admitted++;return receipt(1)}});
+ assert.equal(admitted,0);assert.equal(stopped.capacity_reason,"runner_health_http_403");
+});
+test("#4273 renderer transient status retries only once and does not reuse capacity",async()=>{
+ let n=0;
+ const got=await readConcurrentCapacity({fetcher:async url=>{
+  if(url.includes("pipeline."))return okHealth(readyRunner);
+  n++;return {ok:false,status:503};
+ }});
+ assert.equal(n,2);assert.equal(got.available,0);assert.equal(got.reason,"renderer_health_http_503");
+});
+
+test("#4273 Worker-compatible manual redirects never admit or retry redirected health",async()=>{
+ for(const status of [301,302,303,307,308]){
+  const urls=[];
+  const runner=await readConcurrentCapacity({fetcher:async(url,opts)=>{
+   urls.push(url);assert.equal(opts.redirect,"manual");return {ok:false,status,json:async()=>{throw Error("must not parse redirect")}};
+  }});
+  assert.equal(runner.available,0);assert.equal(runner.reason,"runner_health_http_"+status);assert.equal(urls.length,1);
+  urls.length=0;
+  const renderer=await readConcurrentCapacity({fetcher:async(url,opts)=>{
+   urls.push(url);assert.equal(opts.redirect,"manual");return url.includes("pipeline.")?okHealth(readyRunner):{ok:false,status};
+  }});
+  assert.equal(renderer.available,0);assert.equal(renderer.reason,"renderer_health_http_"+status);assert.equal(urls.length,2);
+ }
+ assert.equal(await readConcurrentRunnerReady(async(url,opts)=>{assert.equal(opts.redirect,"manual");return {ok:false,status:302}}),false);
 });
