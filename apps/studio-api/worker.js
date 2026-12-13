@@ -4272,10 +4272,11 @@ export default {
       }
 
       if (storyboardHandoffMatch) {
-        if(request.method!=="POST")throw new HttpError(405,"Method not allowed");
-        assertWriteRequest(request,env);
+        if(request.method!=="POST"&&request.method!=="GET")throw new HttpError(405,"Method not allowed");
         requirePermission(authorization,"ideas_promote");
         requirePermission(authorization,"production_configure");
+        if(request.method==="GET")return await approveStoryFirstAutomaticHandoff(request,env,url,authorization);
+        assertWriteRequest(request,env);
         return await withOutputApprovalLock(env.STUDIO_MEDIA,storyboardHandoffMatch[1],
           ()=>approveStoryFirstAutomaticHandoff(request,env,url,authorization));
       }
