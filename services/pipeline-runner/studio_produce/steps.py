@@ -1205,6 +1205,55 @@ def _require_committed_destinations(client: AirtableClient, ctx: dict[str, Any])
         raise StepWait("Waiting for complete committed platform destination handoff")
 
 
+def _ventanita_review_copy(client, ctx, targets):
+    """Fill absent review metadata only, without replacing existing media."""
+    from studio_produce.parked_stamp_recovery import VENTANITA_SIBLINGS, VENTANITA_HOLD, PUBLISH_ONLY_HOLD
+    from studio_produce.thumbnail import is_designed_cover_url
+    parent = ctx["parent"]
+    caption = field_str(parent, "Caption")
+    tags = field_str(parent, "Hashtags")
+    cover = field_str(parent, "Thumbnail_URL")
+    if not caption or not is_designed_cover_url(cover):
+        raise StepWait("Waiting for Ventanita review caption and cover")
+    for row in ctx["outputs"]:
+        if row["id"] not in targets | {VENTANITA_SIBLINGS[11874]}:
+            continue
+        if not ctx["producer_lease_valid"]():
+            raise StepWait("Waiting for exact committed stamp producer lease")
+        fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"])
+        sibling = fresh["id"] == VENTANITA_SIBLINGS[11874]
+        if (first_linked_id(field(fresh,"Content_Item")) != parent["id"]
+                or field_str(fresh,"Output_Status") != ("Ready for Review" if sibling else "In Production")
+                or field_str(fresh,"Review_Status") not in {"","Pending Review","Review Sent"}
+                or field_str(fresh,"Publish_Status") not in {"","Not Ready","Ready to Publish"}
+                or field(fresh,"Auto_Publish_Enabled") is True
+                or field(fresh,"Studio_Render_Review_Hold_Active") is True
+                or any(field_str(fresh,k) for k in ("Production_Approved_At","Scheduled_Post_Date",
+                    "Studio_Scheduled_At","YouTube_Scheduled_Publish_At","Published_At","Platform_Post_URL",
+                    "Platform_Post_ID","Platform_Media_ID","Platform_Publish_Response_JSON",
+                    "Publish_Started_At","SM_Factory_Held_Review_Receipt","Factory_Review_Handoff_Safety_Hold_At"))
+                or (field(fresh,"Do_Not_Publish") is True and (
+                    field_str(fresh,"Publish_Hold_Source") != "pipeline"
+                    or field_str(fresh,"Publish_Hold_Reason") != (PUBLISH_ONLY_HOLD if sibling else VENTANITA_HOLD)))):
+            raise StepWait("Ventanita review metadata ownership changed")
+        if sibling and (field(fresh,"Do_Not_Publish") is not True
+                or field_str(fresh,"Render_Status") != "Rendered"
+                or not field_str(fresh,"Final_File_URL")):
+            raise StepWait("Ventanita reviewed sibling media changed")
+        patch = {}
+        if not field_str(fresh,"Output_Caption"):
+            if (field_str(fresh,"Studio_Effective_Requested_Caption")
+                    or field_str(fresh,"Studio_Effective_Caption_Mode").lower().startswith("force exact")):
+                raise StepWait("Ventanita caption authority changed")
+            patch["Output_Caption"] = caption_with_hashtags(caption, field_str(fresh,"Output_Hashtags") or tags)
+        if tags and not field_str(fresh,"Output_Hashtags"):
+            patch["Output_Hashtags"] = tags
+        if sibling and not field_str(fresh,"Thumbnail_URL"):
+            patch["Thumbnail_URL"] = cover
+        if patch:
+            client.update_record(PLATFORM_OUTPUTS_TABLE, fresh["id"], patch, typecast=True)
+
+
 def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
     _require_committed_destinations(client, ctx)
     if not ctx.get("outputs"):
@@ -1212,7 +1261,8 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
     # These exact pre-recovery handoffs were parked before parent preparation.
     # Reuse the existing theme/P2 stages under the original producer lease;
     # do not stamp a new Story with a missing parent script.
-    from studio_produce.parked_stamp_recovery import scope_matches, committed_stamp_candidate
+    from studio_produce.parked_stamp_recovery import scope_matches, committed_stamp_candidate, ventanita_targets
+    scoped_targets = ventanita_targets(ctx['request'],ctx['job'],ctx.get('parent'),ctx['outputs'])
     if (scope_matches(ctx["request"],ctx["job"],ctx.get("parent"))
             and any(field_str(row,"Render_Status") != "Rendered" for row in ctx["outputs"])):
         if not (ctx.get("producer_lease_valid") and ctx["producer_lease_valid"]()):
@@ -1260,6 +1310,8 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
         from studio_produce.thumbnail import ensure_platform_thumbnails
 
         cover_rows = ctx.get("outputs") or []
+        if scoped_targets:
+            cover_rows = [row for row in cover_rows if row["id"] in scoped_targets]
         if _home_finished_request(ctx["request"]):
             cover_rows = [row for row in cover_rows if _finished_metadata_writable(row)]
         if cover_rows:
@@ -1270,7 +1322,14 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
         if any(_output_missing_review_cover(row) for row in ctx["outputs"]):
             raise StepWait("Waiting for thumbnail")
         return "done"
-    result = stamp_outputs(client, ctx["request"], ctx["outputs"], ctx["parent"])
+    if scoped_targets:
+        if not committed_stamp_candidate(client,ctx["request"],ctx["job"],ctx["parent"],
+                                         ctx["outputs"],admission=False):
+            raise StepWait("Waiting for exact committed stamp recovery ownership")
+        _ventanita_review_copy(client,ctx,scoped_targets)
+        ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE,row["id"]) for row in ctx["outputs"]]
+    stamp_rows = [row for row in ctx["outputs"] if not scoped_targets or row["id"] in scoped_targets]
+    result = stamp_outputs(client, ctx["request"], stamp_rows, ctx["parent"])
     if result["missing"]:
         raise StepBlocked(f"{len(result['missing'])} output(s) are missing a complete source package")
     if is_finished(ctx):
@@ -1751,6 +1810,9 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             )
     exact_story = _verified_story_recovery_scope(ctx)
     exact_targets = {exact_story} if isinstance(exact_story,str) else exact_story
+    from studio_produce.parked_stamp_recovery import ventanita_targets
+    scoped_targets = ventanita_targets(ctx["request"],ctx.get("job") or {},ctx.get("parent"),ctx["outputs"])
+    exact_targets = scoped_targets or exact_targets
     if voiceover_missing(ctx["request"], ctx.get("parent")):
         # R4 refuses to start without narration. Generate it here instead of
         # looping on "Rendering 0/N" with no Remotion job.
@@ -2066,13 +2128,14 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
     if all(_output_file_ready(row) for row in ctx["outputs"]):
         if exact_story and any(_output_missing_review_cover(row) for row in ctx["outputs"]):
             raise StepBlocked("Exact Story recovery cannot rewrite approved sibling covers")
-        if any(_output_missing_review_cover(row) for row in ctx["outputs"]) and ctx.get("parent"):
+        cover_rows = [row for row in ctx["outputs"] if not scoped_targets or row["id"] in scoped_targets]
+        if any(_output_missing_review_cover(row) for row in cover_rows) and ctx.get("parent"):
             from studio_produce.thumbnail import ensure_platform_thumbnails
 
-            ensure_platform_thumbnails(client, ctx["request"], ctx["parent"], ctx.get("outputs") or [])
+            ensure_platform_thumbnails(client, ctx["request"], ctx["parent"], cover_rows)
             ctx["parent"] = client.get_record(CONTENT_ITEMS_TABLE, ctx["parent"]["id"])
             ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in ctx["outputs"]]
-        if not any(_output_missing_review_cover(row) for row in ctx["outputs"]):
+        if not any(_output_missing_review_cover(row) for row in ctx["outputs"] if not scoped_targets or row["id"] in scoped_targets):
             return "done"
     if remaining or transient:
         detail = render_progress_detail(ctx["outputs"])

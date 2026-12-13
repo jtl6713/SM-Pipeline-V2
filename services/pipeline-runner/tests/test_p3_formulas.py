@@ -158,3 +158,63 @@ def test_mapping_matches_youtube_shorts_alias():
     assert mapping_matches(mapping, "YouTube Shorts", "Vertical Short Video") is True
     assert mapping_matches(mapping, "TikTok", "Vertical Short Video") is False
     assert csv_has("Instagram,TikTok", "TikTok") is True
+
+
+def test_p3_missing_cover_is_not_legacy_route(monkeypatch):
+    from unittest.mock import Mock
+    from airtable.constants import CONTENT_ITEMS_TABLE
+    from p3 import processor
+    from p3.formulas import p3_studio_owner_formula
+    from supabase_formula import formula_to_postgrest_filter
+
+    pid = "rechRAYB6Q2SnftqJ"
+    parent = {"id": pid, "fields": {
+        "Production_Request": ["recqvPmwhrKK1ueg3"],
+        "Content_ID": 2429, "Content_Status": "Thumbnail Ready",
+        "Caption": "Venetian Pool", "Include_Voiceover": "Yes",
+        "Voiceover_URL": "https://example.com/saved.mp3",
+        "Include_Thumbnail": "Yes",
+    }}
+    client = Mock()
+    owner_formula = p3_studio_owner_formula(pid)
+    assert "production_request_id.not.is.null" in formula_to_postgrest_filter(
+        CONTENT_ITEMS_TABLE, owner_formula)
+    # Exact incident: first selector succeeds but returns no eligible row
+    # because the cover is not present. Legacy selector cannot be translated.
+    assert formula_to_postgrest_filter(CONTENT_ITEMS_TABLE,
+                                       p3_legacy_item_formula(pid)) is None
+    def read(table, *, formula, max_records, view):
+        assert table == CONTENT_ITEMS_TABLE and max_records == 1 and view is None
+        if formula == p3_studio_parent_formula(pid):
+            return []
+        if formula == owner_formula:
+            return [parent]
+        raise AssertionError("unexpected legacy query")
+    client.list_records.side_effect = read
+    monkeypatch.setattr(processor, "AirtableClient", lambda: client)
+    result = processor.process_request(content_item_record_id=pid)
+    assert result["processed"] is False
+    assert result["reason"] == "studio_parent_not_yet_eligible"
+    assert result["route"] == "studio_parent"
+    assert client.list_records.call_count == 2
+    client.update_record.assert_not_called()
+    client.create_records.assert_not_called()
+
+
+def test_p3_ready_studio_and_actual_legacy_route_remain_available(monkeypatch):
+    from unittest.mock import Mock
+    from p3 import processor
+    pid = "rechRAYB6Q2SnftqJ"
+    row = {"id": pid, "fields": {}}
+    client = Mock()
+    monkeypatch.setattr(processor, "AirtableClient", lambda: client)
+    studio = Mock(return_value={"route": "studio"})
+    legacy = Mock(return_value={"route": "legacy"})
+    monkeypatch.setattr(processor, "_process_studio_parent", studio)
+    monkeypatch.setattr(processor, "_process_legacy", legacy)
+    client.list_records.return_value = [row]
+    assert processor.process_request(content_item_record_id=pid) == {"route": "studio"}
+    studio.assert_called_once_with(client, row, dry_run=False)
+    client.list_records.side_effect = [[], [], [row]]
+    assert processor.process_request(content_item_record_id=pid) == {"route": "legacy"}
+    legacy.assert_called_once_with(client, row, dry_run=False)
