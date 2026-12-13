@@ -1212,7 +1212,8 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
     # These exact pre-recovery handoffs were parked before parent preparation.
     # Reuse the existing theme/P2 stages under the original producer lease;
     # do not stamp a new Story with a missing parent script.
-    from studio_produce.parked_stamp_recovery import scope_matches, committed_stamp_candidate
+    from studio_produce.parked_stamp_recovery import scope_matches, committed_stamp_candidate, ventanita_targets
+    scoped_targets = ventanita_targets(ctx['request'],ctx['job'],ctx.get('parent'),ctx['outputs'])
     if (scope_matches(ctx["request"],ctx["job"],ctx.get("parent"))
             and any(field_str(row,"Render_Status") != "Rendered" for row in ctx["outputs"])):
         if not (ctx.get("producer_lease_valid") and ctx["producer_lease_valid"]()):
@@ -1260,6 +1261,8 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
         from studio_produce.thumbnail import ensure_platform_thumbnails
 
         cover_rows = ctx.get("outputs") or []
+        if scoped_targets:
+            cover_rows = [row for row in cover_rows if row["id"] in scoped_targets]
         if _home_finished_request(ctx["request"]):
             cover_rows = [row for row in cover_rows if _finished_metadata_writable(row)]
         if cover_rows:
@@ -1270,7 +1273,8 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
         if any(_output_missing_review_cover(row) for row in ctx["outputs"]):
             raise StepWait("Waiting for thumbnail")
         return "done"
-    result = stamp_outputs(client, ctx["request"], ctx["outputs"], ctx["parent"])
+    stamp_rows = [row for row in ctx["outputs"] if not scoped_targets or row["id"] in scoped_targets]
+    result = stamp_outputs(client, ctx["request"], stamp_rows, ctx["parent"])
     if result["missing"]:
         raise StepBlocked(f"{len(result['missing'])} output(s) are missing a complete source package")
     if is_finished(ctx):
@@ -1751,6 +1755,9 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             )
     exact_story = _verified_story_recovery_scope(ctx)
     exact_targets = {exact_story} if isinstance(exact_story,str) else exact_story
+    from studio_produce.parked_stamp_recovery import ventanita_targets
+    scoped_targets = ventanita_targets(ctx["request"],ctx["job"],ctx.get("parent"),ctx["outputs"])
+    exact_targets = scoped_targets or exact_targets
     if voiceover_missing(ctx["request"], ctx.get("parent")):
         # R4 refuses to start without narration. Generate it here instead of
         # looping on "Rendering 0/N" with no Remotion job.
@@ -2066,13 +2073,14 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
     if all(_output_file_ready(row) for row in ctx["outputs"]):
         if exact_story and any(_output_missing_review_cover(row) for row in ctx["outputs"]):
             raise StepBlocked("Exact Story recovery cannot rewrite approved sibling covers")
-        if any(_output_missing_review_cover(row) for row in ctx["outputs"]) and ctx.get("parent"):
+        cover_rows = [row for row in ctx["outputs"] if not scoped_targets or row["id"] in scoped_targets]
+        if any(_output_missing_review_cover(row) for row in cover_rows) and ctx.get("parent"):
             from studio_produce.thumbnail import ensure_platform_thumbnails
 
-            ensure_platform_thumbnails(client, ctx["request"], ctx["parent"], ctx.get("outputs") or [])
+            ensure_platform_thumbnails(client, ctx["request"], ctx["parent"], cover_rows)
             ctx["parent"] = client.get_record(CONTENT_ITEMS_TABLE, ctx["parent"]["id"])
             ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in ctx["outputs"]]
-        if not any(_output_missing_review_cover(row) for row in ctx["outputs"]):
+        if not any(_output_missing_review_cover(row) for row in ctx["outputs"] if not scoped_targets or row["id"] in scoped_targets):
             return "done"
     if remaining or transient:
         detail = render_progress_detail(ctx["outputs"])
