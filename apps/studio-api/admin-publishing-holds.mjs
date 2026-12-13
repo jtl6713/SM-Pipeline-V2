@@ -83,6 +83,12 @@ export function classifyAdminPublishingHold(row) {
   const block = note => ({ releasable:false, block_reason:note, reason, reason_source:source });
   if (!yes(row?.do_not_publish)) return block("This output is not on hold");
   if (str(row?.test_run_id)) return block("Test output: this is a permanent publishing restriction");
+  // Production owns this exact recovery fence. Generic operator release must
+  // never replace independent verification of the current artifact.
+  if (str(row?.publish_hold_source)==="pipeline" &&
+      reason==="Recovery fanout requires separate safety verification before publishing.") {
+    return block("Production recovery: media verification is incomplete. Studio must verify the current recovered output before it can be approved. No action is required from you.");
+  }
   // A creative QA hold is owned by the corrective-media workflow, not the
   // generic administrator release control. An existing approval may refer to
   // the very artifact that failed QA; it cannot establish a corrected revision.
@@ -95,7 +101,7 @@ export function classifyAdminPublishingHold(row) {
   if (yes(extras.Studio_Render_Review_Hold_Active) ||
       markers.length>0 ||
       safetyKeys.some(key => activeEvidence(extras[key]))) {
-    return block("Protected creative, recovery, copyright, or Factory hold. Resolve its original safety marker in the owning workflow");
+    return block("Protected publishing hold: "+reason+". Resolve the recorded safety marker in its owning workflow");
   }
   // Production and Factory approval are independent lifecycle gates, not
   // evidence that Do_Not_Publish is itself a protected safety hold.
