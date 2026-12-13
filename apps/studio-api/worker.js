@@ -859,6 +859,7 @@ import {
   getPlaceReviews,
   postPlaceReviewAction,
   promoteProductionRequestViaI3I4,
+  finalizeProductionRequestPromotion,
   studioNyc20261121HandoffCron,
   studioRecoverFreeSkylineFerryFanoutCron,
   studioRecoverEmptyPlatformOutputCron,
@@ -1548,7 +1549,7 @@ export default {
           // Previous release: 0.10.1254-pastdue-reel-cdn-975a
           // Previous release: 0.10.1255-city-island-guarded-cron-4522
           // Previous release: 0.10.1256-pastdue-arm-note-admit-975a
-          version: "0.10.1258-city-island-missing-only-4522",
+          version: "0.10.1259-city-island-runner-capability-4522",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5069,8 +5070,7 @@ export default {
           if(!root)return false;
           try{
             const res=await fetch(root+"/health",{redirect:"manual",signal:AbortSignal.timeout(6000)}),h=await res.json();
-            return res.ok&&h.ok===true&&h.version==="2026-12-12-city-island-format-recovery-4522"
-              &&h.studio_native_gallery_fanout_release_4522===true&&h.studio_write_source==="supabase"
+            return res.ok&&h.ok===true&&h.studio_native_gallery_fanout_release_4522===true&&h.studio_write_source==="supabase"
               &&h.supabase_pipeline_writes===true&&h.workload_governor_enabled===true&&h.recovery_read_only!==true;
           }catch{return false;}
         },
