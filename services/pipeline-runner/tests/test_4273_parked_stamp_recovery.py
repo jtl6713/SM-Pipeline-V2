@@ -188,3 +188,26 @@ def test_ventanita_rejects_missing_sibling_and_existing_claim():
     assert not recovery.committed_stamp_candidate(None,request,job,parent,rows,parity=lambda *a:True,rest=lambda _:[{"claim_id":"old"}])
     with pytest.raises(RuntimeError):
         recovery.ventanita_targets(request,job,parent,rows[:-1])
+
+
+def test_ventanita_review_copy_does_not_write_approved_or_published_siblings(monkeypatch):
+    from studio_produce import steps
+    from studio_produce import thumbnail
+    request,job,parent,rows=ventanita_fixture()
+    parent["fields"].update(Caption="Miami coffee window",Hashtags="#Miami",
+                            Thumbnail_URL="https://example.com/cover-9x16.png")
+    monkeypatch.setattr(thumbnail,"is_designed_cover_url",lambda url:bool(url))
+    client=Mock()
+    by_id={row["id"]:row for row in rows}
+    by_id[recovery.VENTANITA_SIBLINGS[11874]]["fields"].update(
+        Do_Not_Publish=True, Publish_Hold_Source="pipeline",
+        Publish_Hold_Reason=recovery.PUBLISH_ONLY_HOLD)
+    client.get_record.side_effect=lambda table,oid:by_id[oid]
+    ctx={"request":request,"job":job,"parent":parent,"outputs":rows,
+         "producer_lease_valid":lambda:True}
+    steps._ventanita_review_copy(client,ctx,set(recovery.VENTANITA_TARGETS.values()))
+    writes={call.args[1]:call.args[2] for call in client.update_record.call_args_list}
+    assert set(writes)==set(recovery.VENTANITA_TARGETS.values()) | {recovery.VENTANITA_SIBLINGS[11874]}
+    for fields in writes.values():
+        assert set(fields)<={"Output_Caption","Output_Hashtags","Thumbnail_URL"}
+    assert writes[recovery.VENTANITA_SIBLINGS[11874]]["Thumbnail_URL"]==parent["fields"]["Thumbnail_URL"]
