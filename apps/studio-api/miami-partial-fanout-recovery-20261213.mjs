@@ -14,6 +14,20 @@ export const MIAMI_FANOUT_TARGET_20261213=Object.freeze({
   profileUuid:"65e9071a-d2fd-4898-88a4-111bf8a3bfb5",
   key:"studio/recovery/miami-3094/recNXztDjIg1gk5xc/six-destination-fanout-v1.json",
 });
+// Planned PRO MAE slots are legitimate intent, not a provider reservation.
+// Original approved slots must match exactly; no schedule is written on PO.
+const ORIGINAL_PRO_SCHEDULES=Object.freeze({
+  recmXUCqnVM8t8TF1:"2027-01-11T03:15:00.000Z",
+  rect6gwBazcmTSwwe:"2027-01-11T03:25:00.000Z",
+  rec3a3lbvDf3B7rpe:"2027-01-10T00:23:00.000Z",
+  recA0y3iornTysC6D:"2027-01-10T00:33:00.000Z",
+  rec7iwoafb65ZFKEz:"2026-12-15T03:01:00.000Z",
+  recTZi1CKjAA2C66G:"2027-01-08T08:31:00.000Z",
+});
+const exactOriginalProSlot=(p,id)=>{
+  const ts=Date.parse(String(p?.scheduled_at||""));
+  return Number.isFinite(ts)&&new Date(ts).toISOString()===ORIGINAL_PRO_SCHEDULES[id];
+};
 const DESTINATIONS=[
   ["recmXUCqnVM8t8TF1","Facebook","Reel","recEvRp4kZ3dCW1Hw",11903],
   ["rect6gwBazcmTSwwe","Facebook","Story",null,null],
@@ -83,7 +97,7 @@ export function miamiPartialFanoutReason(scope){
     if(matches.length!==1)return "planned_destination_missing_or_duplicate";
     const p=matches[0];
     if(p.enabled!==true||p.production_request_id!==t.requestUuid
-      ||p.platform!==platform||p.output_type!==type||p.scheduled_at)
+      ||p.platform!==platform||p.output_type!==type||!exactOriginalProSlot(p,proId))
       return "destination_intent_changed";
     const existing=outputs.filter(o=>o.platform===platform&&o.studio_output_type===type);
     if(!outputId){

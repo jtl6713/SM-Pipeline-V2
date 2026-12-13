@@ -16,6 +16,15 @@ const DEST=[
   ["recTZi1CKjAA2C66G","YouTube","Short","recKfGmTOxo1mJt6D",11863],
 ];
 const uuid=i=>"00000000-0000-4000-8000-"+String(i).padStart(12,"0");
+const PLANNED_MAE={
+  recmXUCqnVM8t8TF1:"2027-01-11T03:15:00.000Z",
+  rect6gwBazcmTSwwe:"2027-01-11T03:25:00.000Z",
+  rec3a3lbvDf3B7rpe:"2027-01-10T00:23:00.000Z",
+  recA0y3iornTysC6D:"2027-01-10T00:33:00.000Z",
+  rec7iwoafb65ZFKEz:"2026-12-15T03:01:00.000Z",
+  recTZi1CKjAA2C66G:"2027-01-08T08:31:00.000Z",
+};
+
 function fixture(){
   const request={
     id:T.requestUuid,airtable_record_id:T.request,request_status:"Submitted",
@@ -46,7 +55,7 @@ function fixture(){
   const plans=DEST.map((d,i)=>{
     const found=outputs.find(o=>o.airtable_record_id===d[3]);
     return {id:uuid(100+i),airtable_record_id:d[0],production_request_id:T.requestUuid,
-      enabled:true,platform:d[1],output_type:d[2],scheduled_at:null,
+      enabled:true,platform:d[1],output_type:d[2],scheduled_at:PLANNED_MAE[d[0]],
       content_item_id:found?T.parentUuid:null,platform_output_id:found?.id||null};
   });
   return {request,idea,parent,plans,outputs};
@@ -72,6 +81,7 @@ test("exact original Miami 4 existing / 4 linked / 2 missing Stories preflight",
   assert.equal(miamiPartialFanoutReason(scope),null);
   assert.equal(scope.outputs.length,4);
   assert.equal(scope.plans.filter(p=>p.platform_output_id).length,4);
+  assert.ok(scope.plans.every(p=>p.scheduled_at), "future MAE PRO planning remains intact, but PO publishing stays held");
   assert.equal(miamiCompleteFanoutReason(scope),"committed_complete_family_not_observed");
 });
 
@@ -91,6 +101,8 @@ test("never regenerate orphaned #11903 or a Story that appeared midflight",()=>{
     s=>s.outputs[0].error_messages.Publish_Attempt_Count="1",
     s=>s.outputs[0].error_messages.Production_Request_Output=["recWRONG000000000"],
     s=>s.plans[1].platform_output_id=uuid(99),
+    s=>s.plans[1].scheduled_at="2027-01-12T03:25:00Z",
+    s=>s.plans[1].scheduled_at=null,
     s=>s.outputs.push({...s.outputs[0],id:uuid(42),platform:"Instagram",
       studio_output_type:"Story",airtable_record_id:"rec00000000000998"}),
     s=>s.request.production_job.job_id="spj-changed",
@@ -150,7 +162,7 @@ test("an uncertain original request result never triggers a second fanout",async
 test("Worker cron wires the exact guarded I3/I4 finalizer, never writes output status or provider",()=>{
   const source=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
   assert.match(source,/studioRecoverMiamiPartialFanout20261213\(env,ctx\)/);
-  assert.match(source,/recoveryHold:true,recoveryReviewOnly:true/);
+  assert.match(source,/recoveryHold:true,recoveryReviewOnly:false/);
   assert.match(source,/resumeExistingProducerOnly:true/);
   assert.match(source,/finalizeProductionRequestPromotion\(env,target.request,idea,ctx,/);
   assert.match(source,/etagDoesNotMatch:"\*"/);
