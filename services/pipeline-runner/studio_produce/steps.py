@@ -1207,7 +1207,10 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
     # Reuse the existing theme/P2 stages under the original producer lease;
     # do not stamp a new Story with a missing parent script.
     from studio_produce.parked_stamp_recovery import scope_matches, committed_stamp_candidate
-    if scope_matches(ctx["request"],ctx["job"],ctx.get("parent")):
+    if (scope_matches(ctx["request"],ctx["job"],ctx.get("parent"))
+            and any(field_str(row,"Render_Status") != "Rendered" for row in ctx["outputs"])):
+        if not (ctx.get("producer_lease_valid") and ctx["producer_lease_valid"]()):
+            raise StepWait("Waiting for exact committed stamp producer lease")
         if not committed_stamp_candidate(client,ctx["request"],ctx["job"],ctx["parent"],
                                          ctx["outputs"],admission=False):
             raise StepWait("Waiting for exact committed stamp recovery ownership")
@@ -1226,8 +1229,8 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
             finally:
                 ctx["outputs"] = original
             ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE,row["id"]) for row in original]
-            if not committed_stamp_candidate(client,ctx["request"],ctx["job"],ctx["parent"],
-                                             ctx["outputs"],admission=False):
+            if (not ctx["producer_lease_valid"]() or not committed_stamp_candidate(
+                    client,ctx["request"],ctx["job"],ctx["parent"],ctx["outputs"],admission=False)):
                 raise StepWait("Waiting for exact committed stamp recovery ownership")
     if _finished_caption_pending(ctx["request"], ctx["outputs"]):
         if not ctx.get("parent") or (not requires_committed_fanout(ctx["request"]) and not read_committed_fanout(
