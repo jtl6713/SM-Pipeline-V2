@@ -47,6 +47,10 @@ BEGIN
     OR (SELECT count(*) FROM public.production_requests WHERE idea_candidate_id=idea.id AND request_status IN ('Draft','Ready','Submitted','Promoted'))<>1
     OR (SELECT count(*) FROM public.content_items WHERE production_request_id=req.id)<>1
     OR (SELECT count(*) FROM public.platform_outputs WHERE content_item_id=parent.id)<>1
+    OR parent.extras->'Source_Candidate' IS DISTINCT FROM jsonb_build_array(idea.airtable_record_id)
+    OR parent.extras->>'Content_Type' IS DISTINCT FROM 'Vertical Short Video'
+    OR COALESCE(parent.extras->>'Voiceover_URL','')<>'' OR COALESCE(parent.thumbnail_url,'')<>''
+    OR parent.preferred_music_asset_id IS NOT NULL
     OR wrong.content_profile_id IS DISTINCT FROM parent.content_profile_id
     OR wrong.platform IS DISTINCT FROM 'Instagram' OR wrong.studio_output_type IS DISTINCT FROM 'Reel'
     OR wrong.output_status IS DISTINCT FROM 'In Production'
@@ -58,7 +62,12 @@ BEGIN
     OR wrong.publish_hold_reason IS DISTINCT FROM 'Recovery fanout requires separate safety verification before publishing.'
     OR wrong.scheduled_post_date IS NOT NULL OR wrong.studio_scheduled_at IS NOT NULL OR wrong.youtube_scheduled_publish_at IS NOT NULL
     OR wrong.published_at IS NOT NULL OR COALESCE(wrong.platform_post_url,'')<>''
-    OR wrong.platform_publish_response IS NOT NULL OR COALESCE(wrong.remotion_job_id,'')<>''
+    OR wrong.platform_publish_response IS NOT NULL OR COALESCE(wrong.platform_publish_response_text,'')<>''
+    OR wrong.publish_next_retry_at IS NOT NULL OR COALESCE(wrong.test_run_id,'')<>''
+    OR wrong.production_approved_at IS DISTINCT FROM (req.publish_status->>'Submitted_At')::timestamptz
+    OR EXISTS(SELECT 1 FROM unnest(ARRAY['SM_Factory_Supabase_Approval_Receipt','Review_Decision_At','Studio_Selected_Photo_Render_Claim','Studio_Selected_Photo_R5_Artifact_Reservation','Final_File_ID','Platform_Post_ID','Platform_Media_ID','Publish_Started_At','Last_Publish_Attempt_At','Studio_Publish_Dispatch_At','Publish_Locked_At','YouTube_Video_ID','TikTok_Draft_Publish_ID','Instagram_Reel_Container_ID','IG_Story_Container_ID','IG_Story_Post_ID','FB_Slideshow_Meta_Video_ID']) k WHERE COALESCE(wrong.error_messages->>k,'')<>'')
+    OR EXISTS(SELECT 1 FROM unnest(ARRAY['Publish_Attempt_Count','Studio_Publish_Dispatch_Count']) k WHERE COALESCE(wrong.error_messages->>k,'') NOT IN ('','0'))
+    OR COALESCE(wrong.remotion_job_id,'')<>''
     OR COALESCE(wrong.render_status,'')<>'' OR COALESCE(wrong.final_file_url,'')<>'' OR COALESCE(wrong.publish_asset_url,'')<>''
     OR EXISTS(SELECT 1 FROM public.studio_render_claims_4403 WHERE output_id=wrong.id)
     OR EXISTS(SELECT 1 FROM public.studio_r5_final_artifact_reservations WHERE output_id=wrong.id)
@@ -71,7 +80,8 @@ BEGIN
   proof := jsonb_build_object('schema','studio.city-island-format-recovery.1','request_id',req.id,'content_id',parent.id,'retired_output_id',wrong.id,
       'owner_confirmed','2026-12-12: Photo Set, not video','recorded_at',clock_timestamp(),
       'original_job',req.production_job,'original_plan',req.output_plan,'original_variant_manifest',req.variant_manifest,
-      'original_idea_config',idea.payload->'Production_Config_Notes','ordered_photos',photo_ids);
+      'original_idea_config',idea.payload->'Production_Config_Notes','original_parent_extras',parent.extras,
+      'original_parent_voiceover_status',parent.voiceover_status,'ordered_photos',photo_ids);
   -- Keep the erroneous output for audit with its existing hold. Never release,
   -- delete, repurpose or change its original platform/type or approval timestamp.
   UPDATE public.platform_outputs SET output_status='Skipped',publish_retry_eligible=false,
@@ -90,6 +100,15 @@ BEGIN
     'Production_Video_Duration',NULL,'Production_Video_Clip_Count',NULL),updated_at=clock_timestamp()
     WHERE id=idea.id;
   GET DIAGNOSTICS n=ROW_COUNT; IF n<>1 THEN RAISE EXCEPTION 'Idea correction count mismatch'; END IF;
+  -- Correct the original I4 parent in the same transaction. The normal
+  -- directive sync does not set Content_Type; retaining the video parent would
+  -- let P2/P3 choose narration/video defaults even with a native destination plan.
+  UPDATE public.content_items SET extras=COALESCE(extras,'{}'::jsonb)||jsonb_build_object(
+      'Content_Type','Carousel','Include_Voiceover','No','Include_Background_Music','No','Include_Thumbnail','No',
+      'Carousel_Image_Mode','Manual Upload','Carousel_Slide_Count',8,'Thumbnail_Status','Not Needed',
+      'Content_Duration',NULL,'Video_Clip_Count',NULL),voiceover_status='Not Needed',updated_at=clock_timestamp()
+    WHERE id=parent.id;
+  GET DIAGNOSTICS n=ROW_COUNT; IF n<>1 THEN RAISE EXCEPTION 'Parent format correction count mismatch'; END IF;
   -- Open an explicit, audited same-parent revision, not an unguarded retry.
   -- Preserve the old job/plan in the receipt. Normal plan and variant builders
   -- must supply the replacement destinations and valid crop receipts.
@@ -105,6 +124,7 @@ BEGIN
   GET DIAGNOSTICS n=ROW_COUNT; IF n<>1 THEN RAISE EXCEPTION 'Request correction count mismatch'; END IF;
   IF NOT EXISTS(SELECT 1 FROM public.production_requests WHERE id=req.id AND master_assets=req.master_assets AND request_status='Draft' AND publish_status->'City_Island_4522_Recovery'=proof)
     OR NOT EXISTS(SELECT 1 FROM public.platform_outputs WHERE id=wrong.id AND output_status='Skipped' AND do_not_publish AND publish_retry_eligible=false)
+    OR NOT EXISTS(SELECT 1 FROM public.content_items WHERE id=parent.id AND production_request_id=req.id AND extras->>'Content_Type'='Carousel' AND extras->>'Include_Voiceover'='No' AND extras->>'Include_Background_Music'='No' AND voiceover_status='Not Needed')
     OR EXISTS(SELECT 1 FROM public.production_request_outputs WHERE production_request_id=req.id AND enabled)
   THEN RAISE EXCEPTION 'Recovery commit readback failed'; END IF;
 END;
