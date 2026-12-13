@@ -29,7 +29,7 @@ import { NYC_20261121_EXACT_HANDOFF, selectExactNycHandoffSlot, exactNycHandoffP
 import { vibeAutoReviewVerifiedSource } from "./vibe-auto-review.mjs";
 import { parseStoryFirstNotes, storyFirstReadiness, validateStoryFirstSelectedMedia } from "./idea-first-storyboard.mjs";
 import { reconcileApprovedStoryFirstSourcePlan } from "./story-first-production-plan-integrity.mjs";
-import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder, r4DeferredClaimCursorAllowed, r4QueueAdmissionHoldEligible, r4StoryPreparationSkipped } from "./r4-queue-admission.mjs";
+import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder, r4DeferredClaimCursorAllowed, r4QueueAdmissionHoldEligible, r4StoryPreparationSkipped, r4ScopedMixClaimEligible } from "./r4-queue-admission.mjs";
 import { storySeedRenderStatus } from "./story-render-admission.mjs";
 import { ideaProducerDirection, mergeIdeaProducerDirection } from "./idea-producer-direction.mjs";
 import { scriptedShortPublishableTitle, scriptedShortExplicitTitle } from "./scripted-short-title.mjs";
@@ -1429,7 +1429,7 @@ export async function studioAdmitRenderQueue(env, options = {}) {
   });
   let stampedWaiting = 0;
   for (const row of (trial ? candidates.slice(0,4) : candidates)) {
-    if (!isRenderQueueWaitingStatus(f(row, "Render_Status"))) {
+    if (!isRenderQueueWaitingStatus(f(row, "Render_Status")) && !r4ScopedMixClaimEligible(row, f)) {
       const stamped = await studioStampRenderQueueWaiting(env, row).catch(() => null);
       if (stamped) stampedWaiting += 1;
     }
