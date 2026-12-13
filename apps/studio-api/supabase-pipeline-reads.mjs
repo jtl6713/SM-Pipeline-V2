@@ -2113,11 +2113,17 @@ export async function listSupabasePipelineContentPage(env, {
     if (rows.length > 2000) throw new Error("Pipeline content page exceeds output safety bound");
     outputs = rows.map(flattenOutputRow).map(airtableShapedOutputFromSupabase);
   }
+  // A cancelled, never-created duplicate is not active production. Preserve
+  // cancelled parents with any historical outputs, and advance the raw page
+  // cursor even when an inactive duplicate is omitted.
+  const activePage = page.filter(c => requestById.get(c.production_request_id)?.request_status !== "Cancelled"
+    || Number(c.platform_output_count || 0)>0
+    || outputs.some(o => o.fields?.Content_Item?.includes(c.airtable_record_id)));
   return {
     records: outputs, contentByAirtableId,
-    content_ids: page.map(c => c.content_number),
+    content_ids: activePage.map(c => c.content_number),
     // Include content without generated outputs so a 10-ID page really shows 10 groups.
-    content_groups: page.map(c => {
+    content_groups: activePage.map(c => {
       const request = requestById.get(c.production_request_id) || null;
       const progress = planProgressByRequest.get(c.production_request_id) || {
         planned_count:0, created_count:Number(c.platform_output_count || 0),
@@ -2427,14 +2433,17 @@ export async function listSupabasePipelineGlobalSearch(env, {
     outputs = (rows || []).map(flattenOutputRow).map(airtableShapedOutputFromSupabase);
   }
 
+  const activePage = page.filter(c => requestById.get(c.production_request_id)?.request_status !== "Cancelled"
+    || Number(c.platform_output_count || 0)>0
+    || outputs.some(o => o.fields?.Content_Item?.includes(c.airtable_record_id)));
   return {
     profileMissing: false,
     emptyQuery: false,
     matched_by: matchedBy,
     records: outputs,
     contentByAirtableId,
-    content_ids: page.map((c) => c.content_number),
-    content_groups: page.map((c) => pipelineSearchContentGroupFromRow(c, requestById, planProgressByRequest)),
+    content_ids: activePage.map((c) => c.content_number),
+    content_groups: activePage.map((c) => pipelineSearchContentGroupFromRow(c, requestById, planProgressByRequest)),
     read_source: "supabase",
   };
 }

@@ -1,4 +1,5 @@
 import vm from "node:vm";
+import { airtableShapedProductionRequestFromSupabase } from "./supabase-pipeline-reads.mjs";
 import { readStudioWorkerSource } from "./worker-source-reader.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -813,7 +814,7 @@ test("finished video binds only exact reciprocal Submitted owner before fanout",
         if(options?.method==="PATCH"){
           writes++;
           assert.match(path,/request_status=eq.Submitted/);
-          assert.match(path,/promoted_content_item_id=is.null/);
+          assert.match(path,request.promoted_content_item_id ? /promoted_content_item_id=eq\./ : /promoted_content_item_id=is.null/);
           assert.match(path,/publish_status=eq./);
           assert.equal(JSON.stringify(Object.keys(options.body).sort()),JSON.stringify(["promoted_content_item_id","publish_status","updated_at"]));
           assert.equal(options.body.publish_status.Other,"preserve");
@@ -845,12 +846,98 @@ test("finished video binds only exact reciprocal Submitted owner before fanout",
     assert.equal(request.request_status,"Submitted");
     assert.equal(request.production_notes,"origin=az-finished-video; az-publish-mode="+mode);
     assert.equal(JSON.stringify(request.publish_status.Promoted_Content_Item),JSON.stringify([parentId]));
+    assert.equal(request.publish_status.promoted_content_airtable_id,parentId);
+    assert.equal(JSON.stringify(airtableShapedProductionRequestFromSupabase(request).fields.Promoted_Content_Item),JSON.stringify([parentId]));
     const before=writes;
     await bind();
     assert.equal(writes,before);
+    // A typed and display-array binding alone is not sufficient for the runtime adapter.
+    delete request.publish_status.promoted_content_airtable_id;
+    assert.equal(airtableShapedProductionRequestFromSupabase(request).fields.Promoted_Content_Item.length,0);
+    await bind();
+    assert.equal(writes,before+1);
+    assert.equal(JSON.stringify(airtableShapedProductionRequestFromSupabase(request).fields.Promoted_Content_Item),JSON.stringify([parentId]));
+    request.publish_status.promoted_content_airtable_id="recWrongParent";
+    await assert.rejects(bind(),/conflicts with existing authority/);
+    assert.equal(writes,before+1);
   }
   const finalizer=source.slice(source.indexOf("export async function finalizeProductionRequestPromotion("),
     source.indexOf("/*__STUDIO_WORKER_END:finalizeProductionRequestPromotion__*/"));
   assert.ok(finalizer.indexOf("await bindFinishedVideoPromotionOwner(")<finalizer.indexOf("await completeProductionRequestPromotionSideEffects("));
   assert.ok(finalizer.indexOf("await readCommittedPromotionFanout(")<finalizer.indexOf('Request_Status: "Promoted"'));
+});
+
+
+test("4604 finished master is seeded in production until parent fanout is promoted; never synthesize new media",()=>{
+  const source=fs.readFileSync(path.join(here,"worker-functions-02.mjs"),"utf8");
+  const start=source.indexOf("export function studioFinishedSeedOverlay(");
+  const end=source.indexOf("/*__STUDIO_WORKER_END:studioFinishedSeedOverlay__*/",start);
+  const ctx={studioFinishedOriginKind:()=>"finished-video",studioIsAzFinishedVideo:()=>true,finishedPublishMode:()=>"immediate",
+    studioRequestNotesText:()=>"",f:(r,k)=>r.fields[k],item4UrlIsPublicPublishCdn:()=>true};
+  vm.runInNewContext(source.slice(start,end).replace(/^export /,""),ctx);
+  const master="https://media.chicagoshining.com/original.mp4";
+  for(const status of ["Submitted","Promoted"]){
+    const seed=ctx.studioFinishedSeedOverlay({fields:{Request_Status:status}},[{url:master}],false);
+    assert.equal(seed.Output_Status,status==="Submitted"?"In Production":"Ready for Review");
+    assert.equal(seed.Render_Status,"Rendered");
+    assert.equal(seed.Final_File_URL,master);
+    assert.equal(seed.Publish_Asset_URL,master);
+    assert.equal(seed.Composition_ID,null);
+    if(status==="Submitted"){assert.equal(seed.Auto_Publish_Enabled,false);assert.equal(seed.Publish_Status,"Not Ready");}
+  }
+});
+
+test("4604 final stamp advances exact staged masters only after promoted fanout and preserves held or published rows",async()=>{
+  const source=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
+  const start=source.indexOf("export async function azEnsurePublicFinalFiles(");
+  const end=source.indexOf("/*__STUDIO_WORKER_END:azEnsurePublicFinalFiles__*/",start);
+  const master="https://media.chicagoshining.com/original.mp4";
+  const req={id:"request",fields:{Request_Status:"Submitted"}};
+  const row=(id,extra={})=>({id,fields:{Output_Status:"In Production",Review_Status:"Pending Review",Publish_Status:"Not Ready",
+    Final_File_URL:master,Studio_Preview_URL:master,Publish_Asset_URL:master,Render_Status:"Rendered",...extra}});
+  const rows=[row("staged"),row("held",{Do_Not_Publish:true}),row("published",{Output_Status:"Published"}),
+    row("ready",{Output_Status:"Ready for Review"}),row("revision",{Review_Status:"Changes Requested"})];
+  const writes=[];
+  const ctx={PRODUCTION_REQUEST_TABLE:"requests",f:(r,k)=>r.fields[k],studioIsAzFinishedVideo:()=>true,item4AssetManifest:()=>[{}],
+    item4LooksLikeVideoAsset:()=>true,item4NormalizeFinishedPlayUrl:u=>u,item4FinishedMasterPlayUrl:()=>master,
+    item4UrlIsPublicPublishCdn:()=>true,azPlatformOutputsForRequest:async()=>rows,item4PlatformOutputHasPublishedIdentity:()=>false,
+    airtableFetch:async(_env,table,id,opts)=>{if(table==="requests")return req;writes.push(id);Object.assign(rows.find(r=>r.id===id).fields,JSON.parse(opts.body).fields);}};
+  vm.runInNewContext(source.slice(start,end).replace(/^export /,""),ctx);
+  const run=()=>ctx.azEnsurePublicFinalFiles({AIRTABLE_OUTPUT_TABLE_ID:"outputs"},"request");
+  assert.equal((await run()).waiting,"committed_fanout");
+  assert.equal(writes.length,0);
+  req.fields.Request_Status="Promoted";
+  assert.equal((await run()).stamped,1);
+  assert.deepEqual(writes,["staged"]);
+  assert.equal(rows[0].fields.Output_Status,"Ready for Review");
+  assert.equal((await run()).stamped,0);
+});
+
+
+test("4604 Pipeline omits cancelled empty duplicates but retains cancelled parents with historical outputs",async()=>{
+  const source=fs.readFileSync(path.join(here,"supabase-pipeline-reads.mjs"),"utf8");
+  const start=source.indexOf("export async function listSupabasePipelineContentPage(");
+  const end=source.indexOf("\nexport ",start+1);
+  const fn=source.slice(start,end);
+  const contents=[{id:"live",airtable_record_id:"recLive",content_number:2440,production_request_id:"liveRequest"},
+    {id:"duplicate",airtable_record_id:"recDuplicate",content_number:2438,production_request_id:"cancelRequest",platform_output_count:0},
+    {id:"history",airtable_record_id:"recHistory",content_number:2400,production_request_id:"historyRequest",platform_output_count:0},
+    {id:"next",content_number:2399}];
+  const ctx={studioSupabaseConfigured:()=>true,resolveSupabaseProfileId:async()=>"profile",
+    flattenOutputRow:r=>r,airtableShapedOutputFromSupabase:r=>r,OUTPUT_SELECT:"id",
+    supabaseRest:async(_env,url)=>{
+      if(url.startsWith("content_profiles?"))return [{market_name:"Chicago"}];
+      if(url.startsWith("content_items?"))return contents;
+      if(url.startsWith("production_requests?"))return [{id:"liveRequest",request_status:"Submitted"},{id:"cancelRequest",request_status:"Cancelled"},{id:"historyRequest",request_status:"Cancelled"}];
+      if(url.startsWith("production_request_outputs?"))return [{production_request_id:"liveRequest",platform_output_id:null}];
+      if(url.startsWith("platform_outputs?"))return [{id:"historic-output",fields:{Content_Item:["recHistory"]}}];
+      assert.fail(url);
+    }};
+  vm.runInNewContext(fn.replace(/^export /,""),ctx);
+  const result=await ctx.listSupabasePipelineContentPage({}, {profileAirtableId:"profile",limit:3});
+  assert.equal(JSON.stringify(result.content_ids),JSON.stringify([2440,2400]));
+  assert.equal(JSON.stringify(result.content_groups.map(c=>c.content_id)),JSON.stringify([2440,2400]));
+  assert.equal(result.records.length,1);
+  assert.equal(result.has_more,true);
+  assert.equal(result.next_offset,3);
 });

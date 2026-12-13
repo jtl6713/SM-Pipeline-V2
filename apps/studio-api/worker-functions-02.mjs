@@ -8259,7 +8259,13 @@ export function studioFinishedSeedOverlay(requestRecord, clips, nativeReady) {
     : `origin=ez-wizard; ez-input=${kind}. Finished passthrough. Skip P1/voiceover/R2-R5. Generate the grid thumbnail (photorealistic scene; restrained gold / black-and-gold lettering ~80%; colorful 3D only occasionally). AI may write the post caption only; do not burn text onto the finished file.`;
   if (kind === "finished-video") {
     return {
-      Output_Status: firstUrl ? "Ready for Review" : "In Production",
+      // #4604: a Submitted finished upload must first commit its entire
+      // destination family. The database Factory gate rejects review-ready
+      // inserts until promotion and reciprocal fanout have been verified.
+      Output_Status: firstUrl && String(f(requestRecord,"Request_Status") || "").trim() === "Promoted" ? "Ready for Review" : "In Production",
+      ...(String(f(requestRecord,"Request_Status") || "").trim() !== "Promoted" ? {
+        Review_Status: "Pending Review", Publish_Status: "Not Ready", Auto_Publish_Enabled: false,
+      } : {}),
       Render_Status: firstUrl ? "Rendered" : null,
       Final_File_URL: firstUrl,
       Studio_Preview_URL: firstUrl,
@@ -11819,7 +11825,17 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
       // gallery, a held producer-owned package, or a human-approved output.
       const cf=current?.fields || {};
       const preserveGallery=producerOwnsMetaGallery4522(cf) && (completedMetaGallery4522(cf) || cf.Do_Not_Publish===true || cf.Output_Status==="Approved for Publishing" || cf.Output_Status==="Published" || cf.Review_Status==="Approved");
-      if(preserveGallery){po=current;atomicSeedHasScheduleMutation=false;}
+      if (finishedVideo && onlyMissing) {
+        // An interrupted response may leave an already-created destination.
+        // Reuse only the exact reverse owner and do not reset its media or review.
+        if (!arrayOrEmpty(f(current,"Production_Request_Output")).includes(outputRow.id)
+            || !arrayOrEmpty(f(current,"Content_Item")).includes(parent.id)
+            || String(f(current,"Platform") || "").trim()!==effective.platform
+            || String(f(current,"Studio_Output_Type") || "").trim()!==effective.output_type)
+          throw new HttpError(409,"Finished-video existing destination owner mismatch");
+        po=current;atomicSeedHasScheduleMutation=false;
+      }
+      else if(preserveGallery){po=current;atomicSeedHasScheduleMutation=false;}
       else po=await airtableFetch(env,STUDIO_PLATFORM_OUTPUT_TABLE,poId,{method:"PATCH",body:JSON.stringify({fields:seed,typecast:true})});
     }
     else {
@@ -12928,10 +12944,11 @@ export async function bindFinishedVideoPromotionOwner(env, requestId, ideaRecord
   const bag=request.publish_status;
   if (!bag || typeof bag!=="object" || Array.isArray(bag) || !request.updated_at ||
       (request.promoted_content_item_id && request.promoted_content_item_id!==parent.id) ||
+      (bag.promoted_content_airtable_id && bag.promoted_content_airtable_id!==parentRecordId) ||
       (bag.Promoted_Content_Item?.length &&
         JSON.stringify(bag.Promoted_Content_Item)!==JSON.stringify([parentRecordId])))
     throw new HttpError(409,"Finished-video parent binding conflicts with existing authority");
-  if(request.promoted_content_item_id===parent.id &&
+  if(request.promoted_content_item_id===parent.id && bag.promoted_content_airtable_id===parentRecordId &&
       JSON.stringify(bag.Promoted_Content_Item)===JSON.stringify([parentRecordId])) return;
   const patch=await selectedVoRest(env,"production_requests?id=eq."+eq(request.id)
     +"&request_status=eq.Submitted&updated_at=eq."+eq(request.updated_at)
@@ -12939,18 +12956,18 @@ export async function bindFinishedVideoPromotionOwner(env, requestId, ideaRecord
     +"&publish_status=eq."+eq(JSON.stringify(bag))
     +"&select=id,request_status,promoted_content_item_id,publish_status",{
     method:"PATCH",headers:{Prefer:"return=representation"},body:{
-      promoted_content_item_id:parent.id,publish_status:{...bag,Promoted_Content_Item:[parentRecordId]},
+      promoted_content_item_id:parent.id,publish_status:{...bag,promoted_content_airtable_id:parentRecordId,Promoted_Content_Item:[parentRecordId]},
       updated_at:new Date().toISOString(),
     },
   });
   const receipt=one(patch);
   if(receipt?.id!==request.id || receipt.request_status!=="Submitted" ||
-      receipt.promoted_content_item_id!==parent.id ||
+      receipt.promoted_content_item_id!==parent.id || receipt.publish_status?.promoted_content_airtable_id!==parentRecordId ||
       JSON.stringify(receipt.publish_status?.Promoted_Content_Item)!==JSON.stringify([parentRecordId]))
     throw new HttpError(409,"Finished-video owner binding changed; retry canonical readback");
   const readback=one(await selectedVoRest(env,requestQuery));
   if(readback?.id!==request.id || readback.request_status!=="Submitted" ||
-      readback.promoted_content_item_id!==parent.id ||
+      readback.promoted_content_item_id!==parent.id || readback.publish_status?.promoted_content_airtable_id!==parentRecordId ||
       JSON.stringify(readback.publish_status?.Promoted_Content_Item)!==JSON.stringify([parentRecordId]))
     throw new HttpError(409,"Finished-video canonical owner readback unavailable");
 }
