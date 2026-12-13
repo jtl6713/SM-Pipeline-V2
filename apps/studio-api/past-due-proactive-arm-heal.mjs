@@ -36,8 +36,9 @@
  * 16) youtube_video_id_stage_catchup — YT Short with YouTube_Video_ID but stage still
  *     YT0/YT1 → advance to YT2 so YTS2/YTS3 can finalize (4947/7591).
  * 17) asset_hold_rebook — TikTok Needs Asset Repair / 9:16, blank FB Story media,
- *     FB Photo source_location_mismatch, or native_gallery / facebook_not_ready
- *     photo holds → rebook +24h (also sets studio_scheduled_at) (7878 / 9777).
+ *     FB Photo source_location_mismatch, native_gallery / facebook_not_ready,
+ *     or IG_Carousel_Error_Message missing slides / RETRY-FENCED
+ *     → rebook +24h (also sets studio_scheduled_at) (7878 / 9777 / 5437).
  * 18) fb_story_rtp_cdn_graph_arm — FB Story already Ready to Publish with CDN but
  *     blank/non-Ready-for-Assets FB status and no media id → auto_publish + Ready
  *     for Assets so FB-STORY-GRAPH admits (8025).
@@ -52,7 +53,10 @@
  *     (11207 / 7570).
  * 22) ig_carousel_ap0c_rearm — IG Carousel past due with children_ready=0 /
  *     Retry Pending / Not Created parent → Ready for Asset Prep so AP0C can run
- *     (10052 / 11047).
+ *     (10052 / 11047). Skipped when the carousel error is a hard slide hold.
+ * 23) fb_photo_publishing_no_post — FB Photo Publishing (or FB status Publishing)
+ *     with no Platform_Post_ID → Ready for Assets so FB0 can create (11043).
+ *     A photo that already has a post id stays on FB3.
  * 23) ig_story_rtp_cdn_create_arm — IG Story RTP/RTS + CDN, no container → copy
  *     CDN onto Publish_Asset_URL + auto_publish so AP1-IGS create admits
  *     (8269 / 10622). Also accepts Selected_Clip_1_URL CDN when preview blank
@@ -140,6 +144,8 @@ export function pastDueIgCarouselAp1cNotDueCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
   if (row.platform !== "Instagram") return false;
   if (!/Carousel/i.test(String(row.platform_output_type || row.format || ""))) return false;
+  // Missing canonical slides stay a hard hold. Clearing next_retry just restarts AP1C.
+  if (pastDueAssetHoldRebookCandidate(row, nowMs)) return false;
   const status = String(row.ig_carousel_status || bagOf(row).IG_Carousel_Status || "").trim();
   if (!/^(Assets Ready|Retry Pending)$/i.test(status)) return false;
   const retries = futureRetryMs(row, bagOf(row));
@@ -388,6 +394,23 @@ export function pastDueFbPhotoImageOutputSelectedCandidate(row, nowMs = Date.now
   return hasSelected;
 }
 
+/**
+ * Facebook Photo left on Publishing (or FB status Publishing) with no post id.
+ * FB3 only finalizes an existing post. FB0 only starts from Ready for Assets.
+ */
+export function pastDueFbPhotoPublishingNoPostCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (row.platform !== "Facebook") return false;
+  if (!/Photo Set|Multi-Image/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""}`)) {
+    return false;
+  }
+  const bag = bagOf(row);
+  if (String(bag.Platform_Post_ID || bag.Platform_Media_ID || "").trim()) return false;
+  const pub = String(row.publish_status || "").trim();
+  const fbStatus = String(row.fb_publish_status || bag.FB_Publish_Status || "").trim();
+  return /^Publishing$/i.test(pub) || /^Publishing$/i.test(fbStatus);
+}
+
 /** YouTube Short already has video id but stage stuck before YTS2/YTS3. */
 export function pastDueYoutubeVideoIdStageCatchupCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
@@ -406,10 +429,13 @@ export function pastDueAssetHoldRebookCandidate(row, nowMs = Date.now()) {
   const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
   const stage = String(bag.Publish_Error_Stage || row.publish_error_stage || "").trim();
   const errMsg = String(bag.Publish_Error_Message || row.publish_error_message || "").trim();
+  const carouselErr = String(bag.IG_Carousel_Error_Message || "").trim();
   if (row.platform === "TikTok" && /Needs Asset Repair/i.test(draft)) return true;
   // native_ig_gallery_manifest_incomplete / approved_manifest_source_invalid are
   // overnight gallery holds that claimed "+24h" without moving scheduled_post_date.
-  if (/TIKTOK_9X16|ASSET_DURATION|FB_STORY_NO_MEDIA|source_location_mismatch|native_gallery|native_ig_gallery|approved_manifest_source_invalid/i.test(stage)) {
+  // The live carousel fence writes IG_Carousel_Error_Message, not Publish_Error_Stage.
+  const holdText = `${stage}\n${errMsg}\n${carouselErr}`;
+  if (/TIKTOK_9X16|ASSET_DURATION|FB_STORY_NO_MEDIA|source_location_mismatch|native_gallery|native_ig_gallery|approved_manifest_source_invalid|canonical_slides_missing|RETRY-FENCED|no C9 final slides/i.test(holdText)) {
     return true;
   }
   if (/native_gallery|native_ig_gallery|approved_manifest_source_invalid|facebook_not_ready_for_photo_media/i.test(errMsg)) {
@@ -1082,6 +1108,31 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
         updated_at: new Date(nowMs).toISOString(),
       },
       key: "PAST_DUE_FB_PHOTO_IMAGE_OUTPUT_SELECTED",
+    };
+  }
+  if (pastDueFbPhotoPublishingNoPostCandidate(row, nowMs)) {
+    const nextBag = {
+      ...bag,
+      FB_Publish_Status: "Ready for Assets",
+      Auto_Publish_Enabled: true,
+      Studio_Publish_Dispatch_Note: "past-due-arm: FB Photo Publishing with no post id → Ready for Assets for FB0",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "fb_photo_publishing_no_post",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        fb_publish_status: "Ready for Assets",
+        publish_status: "Ready to Publish",
+        publish_retry_eligible: true,
+        auto_publish_enabled: true,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_FB_PHOTO_PUBLISHING_NO_POST",
     };
   }
   if (pastDueYoutubeVideoIdStageCatchupCandidate(row, nowMs)) {

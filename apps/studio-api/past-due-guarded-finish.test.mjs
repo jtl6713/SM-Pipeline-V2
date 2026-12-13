@@ -112,6 +112,20 @@ test("a Story container whose upload already failed is dead and is not polled ag
       IG_Story_Response_JSON: "container created and queued",
     },
   })), false);
+  assert.equal(igStoryContainerIsDead(row({
+    publish_status: "Publishing",
+    error_messages: {
+      IG_Story_Container_ID: "17915031816575604",
+      IG_Story_Error_Message: "container processing failed or expired. Status HTTP ERROR",
+    },
+  })), true);
+  assert.equal(igStoryContainerIsDead(row({
+    publish_status: "Publishing",
+    error_messages: {
+      IG_Story_Container_ID: "18138836587783117",
+      IG_Story_Response_JSON: '{"status_code":"PUBLISHED"} Published: Media has been successfully published. Public Story ID is not confirmed.',
+    },
+  })), false);
 });
 
 test("safety holds, rate limits, and Facebook Stories are not create lanes", () => {
@@ -124,6 +138,20 @@ test("safety holds, rate limits, and Facebook Stories are not create lanes", () 
   assert.equal(pastDueGuardedCreateLane(row({
     platform: "Facebook",
     platform_output_type: "Facebook Story",
+    publish_asset_url: "https://media.chicagoshining.com/studio/previews/recaC1XctjfUvUwvz/job",
+    error_messages: { Studio_Publish_Dispatch_Count: 0 },
+  }), NOW), "fb_story_create");
+  assert.equal(pastDueGuardedCreateLane(row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Story",
+    publish_asset_url: "https://media.chicagoshining.com/studio/previews/recefELvAPX/job",
+    error_messages: { Studio_Publish_Dispatch_Count: 1, Studio_Publish_Dispatch_At: "2026-10-22T19:42:32Z" },
+  }), NOW), null);
+  assert.equal(pastDueGuardedCreateLane(row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Story",
+    publish_asset_url: "",
+    studio_preview_url: "",
   }), NOW), null);
   assert.equal(pastDueGuardedCreateLane(row({
     platform: "Facebook",
@@ -211,6 +239,9 @@ test("past-due inventory quotes spaced publish statuses", () => {
   assert.match(arm, /encodeURIComponent\("\\"Ready to Publish\\""\)/);
   assert.match(finish, /ig_story_create: 2/);
   assert.match(finish, /tiktok_ttd1: 1/);
+  assert.match(finish, /fb_story_create: 1/);
+  assert.match(finish, /publish_status\.desc/);
+  assert.match(finish, /studioPublishFacebookPageStory/);
   assert.doesNotMatch(finish, /"tiktok_draft_publish_id"/);
   assert.doesNotMatch(finish, /body\.publish_error_stage/);
 });

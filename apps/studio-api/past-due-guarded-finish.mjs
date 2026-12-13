@@ -3,15 +3,13 @@
  * publishers. The past-due arm only rewrites notes, so approved tips with a
  * CDN package and no provider id stay Home Past Due.
  *
- * This finish admits two Instagram Story creates, one TikTok asset prep
- * (TTD0), and one Ready-for-Delivery inbox send (TTD1) per minute. The
- * guarded scheduler never reaches the legacy TTD1 scan, so a prepared
- * draft with no publish id stayed Home Past Due. Reels stay on fresh video.
- * It does not stamp Published, does not
- * email a TikTok draft, and does not touch a safety hold, a rate-limit
- * park, or a row that already has a container, media id, or inbox draft.
- * Facebook Stories stay on their own publisher: a prior dispatch with no
- * saved media id is not safe to replay from here.
+ * This finish admits two Instagram Story creates, one first-send Facebook
+ * Story (dispatch count 0, no media id, no prior dispatch time), one TikTok
+ * asset prep (TTD0), and one Ready-for-Delivery inbox send (TTD1) per minute.
+ * Reels stay on fresh video. It does not stamp Published, does not email a
+ * TikTok draft, and does not touch a safety hold, a rate-limit park, or a
+ * row that already has a container, media id, or inbox draft. A counted
+ * Facebook Story stays unpublished.
  */
 import { readSupabaseShapedOutput, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
 import { instagramStoryReplyAllowsContinuation } from "./instagram-story-reconcile-reply.mjs";
@@ -64,11 +62,13 @@ export function igStoryContainerIsDead(row) {
   if (String(bag.IG_Story_Post_ID || bag.Platform_Post_ID || "").trim()) return false;
   const reply = `${bag.IG_Story_Response_JSON || ""} ${bag.IG_Story_Error_Message || ""}`;
   if (instagramStoryReplyAllowsContinuation(reply)) return false;
-  return /upload has failed|error code 22070|HTTP status:\s*ERROR/i.test(reply);
+  // Live Graph wording is "Status HTTP ERROR" and "processing failed or expired",
+  // not "HTTP status: ERROR". A PUBLISHED-but-unconfirmed reply must stay in poll.
+  return /upload has failed|error code 22070|HTTP status:\s*ERROR|Status HTTP ERROR|processing failed or expired/i.test(reply);
 }
 
 /**
- * @returns {"ig_story_create"|"ig_reel_create"|"tiktok_ttd0"|"tiktok_ttd1"|null}
+ * @returns {"ig_story_create"|"ig_reel_create"|"tiktok_ttd0"|"tiktok_ttd1"|"fb_story_create"|null}
  */
 export function pastDueGuardedCreateLane(row, nowMs = Date.now()) {
   if (!approvedDue(row, nowMs)) return null;
@@ -100,6 +100,15 @@ export function pastDueGuardedCreateLane(row, nowMs = Date.now()) {
     }
     if (video && cdnVideo(cdn)) return delivery ? "tiktok_ttd1" : "tiktok_ttd0";
   }
+  if (row.platform === "Facebook" && /Story/i.test(type)) {
+    // A counted dispatch with no media id is an ambiguous prior create. Do not replay it.
+    const count = Number(bag.Studio_Publish_Dispatch_Count || 0);
+    if (!Number.isFinite(count) || count !== 0) return null;
+    if (String(bag.Platform_Media_ID || "").trim()) return null;
+    if (String(bag.Platform_Post_ID || "").trim()) return null;
+    if (String(bag.Studio_Publish_Dispatch_At || "").trim()) return null;
+    return cdn ? "fb_story_create" : null;
+  }
   return null;
 }
 
@@ -121,6 +130,13 @@ function shapedBlocked(record, lane) {
   if (lane === "tiktok_ttd0" || lane === "tiktok_ttd1") {
     return Boolean(String(fields.TikTok_Draft_Email_Sent_At || "").trim()
       || String(fields.TikTok_Draft_Publish_ID || "").trim());
+  }
+  if (lane === "fb_story_create") {
+    const count = Number(fields.Studio_Publish_Dispatch_Count || 0);
+    return !Number.isFinite(count) || count !== 0
+      || Boolean(String(fields.Platform_Media_ID || "").trim())
+      || Boolean(String(fields.Platform_Post_ID || "").trim())
+      || Boolean(String(fields.Studio_Publish_Dispatch_At || "").trim());
   }
   return true;
 }
@@ -179,6 +195,7 @@ async function loadPulses(options) {
     ig_reel_create: mod.studioPulseAp1IgReel,
     tiktok_ttd0: mod.studioPulseTtd0,
     tiktok_ttd1: mod.studioPulseTtd1,
+    fb_story_create: (env, record) => mod.studioPublishFacebookPageStory(env, record, { requireVerifiedOwner: true }),
   };
 }
 
@@ -317,7 +334,7 @@ export async function studioAlignPastDueClocks(env, options = {}) {
     + "&select=airtable_record_id,output_number,platform,platform_output_type,publish_status,review_status,output_status,"
     + "do_not_publish,published_at,platform_post_url,publish_hold_reason,auto_publish_enabled,"
     + "scheduled_post_date,studio_scheduled_at,tiktok_draft_status,youtube_stage,error_messages"
-    + "&order=studio_scheduled_at.asc.nullsfirst,scheduled_post_date.asc&limit=40");
+    + "&order=publish_status.desc,studio_scheduled_at.asc.nullsfirst,scheduled_post_date.asc&limit=40");
   if (!Array.isArray(rows)) throw new Error("past_due_clock_align_inventory_unavailable");
   const patched = [];
   const failed = [];
@@ -368,6 +385,18 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     + "&platform=eq.TikTok"
     + "&select=" + select
     + "&order=scheduled_post_date.asc&limit=8");
+  const facebookStoryRows = await supabaseRest(env,
+    "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
+    + "&auto_publish_enabled=eq.true"
+    + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
+    + "&published_at=is.null&platform_post_url=is.null"
+    + "&or=(publish_hold_reason.is.null,publish_hold_reason.eq.)"
+    + "&scheduled_post_date=lte." + due
+    + "&publish_status=in.(" + quotedFilterValue("Ready to Publish") + ","
+    + quotedFilterValue("Ready to Schedule") + ")"
+    + "&platform=eq.Facebook&platform_output_type=eq.Facebook%20Story"
+    + "&select=" + select
+    + "&order=scheduled_post_date.asc&limit=8");
   const rows = await supabaseRest(env,
     "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
     + "&auto_publish_enabled=eq.true"
@@ -380,18 +409,19 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     + "&platform=in.(Instagram,TikTok)"
     + "&select=" + select
     + "&order=scheduled_post_date.asc&limit=48");
-  if (!Array.isArray(rows) || !Array.isArray(tiktokRows)) throw new Error("past_due_guarded_create_inventory_unavailable");
-  // Two Story creates, one TTD0 prep, and one TTD1 send per minute. Reels
-  // stay on fresh video. A fresh-video fence means that path already claimed
-  // the Story. Ready for Delivery is the send; it must not wait on another prep.
-  const caps = { ig_story_create: 2, tiktok_ttd0: 1, tiktok_ttd1: 1 };
-  const counts = { ig_story_create: 0, tiktok_ttd0: 0, tiktok_ttd1: 0 };
+  if (!Array.isArray(rows) || !Array.isArray(tiktokRows) || !Array.isArray(facebookStoryRows)) {
+    throw new Error("past_due_guarded_create_inventory_unavailable");
+  }
+  // Two IG Story creates, one first-send Facebook Story, one TTD0 prep, and
+  // one TTD1 send per minute. A counted Facebook Story stays out of this lane.
+  const caps = { ig_story_create: 2, tiktok_ttd0: 1, tiktok_ttd1: 1, fb_story_create: 1 };
+  const counts = { ig_story_create: 0, tiktok_ttd0: 0, tiktok_ttd1: 0, fb_story_create: 0 };
   const picked = [];
   const seen = new Set();
-  for (const row of [...tiktokRows, ...rows]) {
+  for (const row of [...tiktokRows, ...facebookStoryRows, ...rows]) {
     if (!row?.airtable_record_id || seen.has(row.airtable_record_id)) continue;
     const lane = pastDueGuardedCreateLane(row, nowMs);
-    if (lane !== "ig_story_create" && lane !== "tiktok_ttd0" && lane !== "tiktok_ttd1") continue;
+    if (lane !== "ig_story_create" && lane !== "tiktok_ttd0" && lane !== "tiktok_ttd1" && lane !== "fb_story_create") continue;
     if (counts[lane] >= caps[lane]) continue;
     seen.add(row.airtable_record_id);
     counts[lane] += 1;
@@ -402,7 +432,7 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
   for (const item of picked) {
     const { lane, row } = item;
     try {
-      if (lane === "ig_story_create" && await freshVideoAlreadyClaimed(env, row.airtable_record_id)) {
+      if ((lane === "ig_story_create" || lane === "fb_story_create") && await freshVideoAlreadyClaimed(env, row.airtable_record_id)) {
         pulsed.push({ lane, id: row.airtable_record_id, output_number: row.output_number ?? null, skipped: "fresh_video_fence" });
         continue;
       }
