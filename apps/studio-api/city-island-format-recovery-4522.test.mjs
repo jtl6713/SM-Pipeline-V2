@@ -43,3 +43,17 @@ test("no stage with old request, broken hold, changed selection, extra output or
     assert.deepEqual(f.stages,[]);
   }
 });
+
+
+test("City Island exact continuation executes before guarded scheduler return without reopening publishing",async()=>{
+  const {readFile}=await import("node:fs/promises");
+  const source=await readFile(new URL("./worker.js",import.meta.url),"utf8");
+  const scheduled=source.indexOf("async scheduled(event, env, ctx)");
+  const recovery=source.indexOf("// #4522: continue only a separately reviewed, committed exact retirement.",scheduled);
+  const guarded=source.indexOf("if (windowsOutageGuardedScheduler()) {",scheduled);
+  assert.ok(scheduled>=0 && recovery>scheduled && guarded>recovery);
+  assert.equal(source.indexOf("ctx.waitUntil(resumeCityIslandFormat4522(",recovery),source.lastIndexOf("ctx.waitUntil(resumeCityIslandFormat4522("));
+  const lane=source.slice(recovery,guarded);
+  for(const fence of ["!windowsOutageState().active","!windowsOutageProductionPaused()","!recoverySupabaseCircuitOpen()",'studioPhase6WriteSource(env) === "supabase"',"Date.now() - scheduledAt < 60000",'redirect:"manual"'])assert.ok(lane.includes(fence),fence);
+  assert.ok(lane.includes("ctx.waitUntil(resumeCityIslandFormat4522("));
+});
