@@ -447,6 +447,12 @@ jobs:
             if(-not $text.Contains($needle)){throw "Missing exact recovery fence: $needle"}
           }
           if($text.Contains('Replace-Protected $active') -or $text.Contains('initial_activation_recovery=@{') -or $text.Contains('Replace-Protected (Join-Path $code')){throw 'Unexpected supervisor replacement'}
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerDeployment4273.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Recovery parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','Get-JournalAclIdentity')},$true))
+          if($defs.Count -ne 2){throw 'Journal ACL guard definitions ambiguous'}
+          foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
           # Exercise the same atomic rollback primitive against an isolated
           # pending journal; retain exact old bytes and check existing ACL.
           $root=Join-Path $env:TEMP ('smv2-4273-'+[guid]::NewGuid().ToString('N'))
@@ -457,12 +463,15 @@ jobs:
             $new='{"schema":1,"source":"aecbd18c1f1bc60e8596e0e0660d2df937d3f1e3","pending":false}'
             [IO.File]::WriteAllText($journal,$old,[Text.Encoding]::ASCII)
             $originalAcl=Get-Acl -LiteralPath $journal
-            $acl=$originalAcl.Sddl
+            $acl=Get-JournalAclIdentity $originalAcl
             [IO.File]::WriteAllText($temp,$new,[Text.Encoding]::ASCII)
             [IO.File]::Replace($temp,$journal,$backup)
             Set-Acl -LiteralPath $journal -AclObject $originalAcl
             if([IO.File]::ReadAllText($journal) -cne $new){throw 'Restored journal bytes mismatch'}
             if([IO.File]::ReadAllText($backup) -cne $old){throw 'Pending journal backup bytes mismatch'}
-            if((Get-Acl -LiteralPath $journal).Sddl -cne $acl){throw 'Restored journal security descriptor mismatch'}
+            if((Get-JournalAclIdentity (Get-Acl -LiteralPath $journal)) -cne $acl){throw 'Restored journal access rules or ownership mismatch'}
+            $changed=Get-Acl -LiteralPath $journal
+            $changed.SetAccessRuleProtection((-not $changed.AreAccessRulesProtected),$true)
+            if((Get-JournalAclIdentity $changed) -ceq $acl){throw 'Changed ACL inheritance protection accepted'}
             Write-Host 'RUNNER4273_EXACT_ROLLBACK_FIXTURE=PASS'
           }finally{Remove-Item -LiteralPath $root -Recurse -Force}
