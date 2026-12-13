@@ -172,3 +172,58 @@ export async function readQualityFactoryPreview(media,key,size) {
   if(!object || object.size!==size || !object.body || typeof object.arrayBuffer!=="function") return null;
   return await object.arrayBuffer();
 }
+
+ 
+// The upload Worker owns the same revision-specific object used by R5. Its
+// authenticated conditional full-byte read is a separate transport from the
+// Studio binding. Never follow redirects with the upload credential, accept
+// arbitrary URLs, or treat a successful GET as a technical QA pass: the
+// caller must still match every byte against the immutable terminal SHA.
+export async function readAuthenticatedQualityPreview(key,size,{secret,fetcher=fetch}={}){
+  if(!/^studio\/previews\/rec[A-Za-z0-9]{14}\/jobs\/job-[A-Za-z0-9-]+\.mp4$/.test(key)
+      || !Number.isSafeInteger(size) || size<1 || size>32*1024*1024
+      || typeof secret!=="string" || !secret.trim()) return null;
+  const url=new URL("https://chicagoshining-r2-upload.joseph-t-logan.workers.dev/internal/render-preview");
+  url.searchParams.set("key",key);
+  url.searchParams.set("size",String(size));
+  let response,reader;
+  try{
+    response=await fetcher(url.toString(),{method:"GET",redirect:"error",
+      headers:{"x-pipeline-secret":secret.trim(),"Cache-Control":"no-cache"},
+      signal:AbortSignal.timeout(15000)});
+    if(response.status!==200 || response.redirected
+      || response.headers.get("Content-Type")!=="video/mp4"
+      || response.headers.get("Content-Length")!==String(size)
+      || !response.body) { await response.body?.cancel(); return null; }
+    reader=response.body.getReader();
+    const bytes=new Uint8Array(size);
+    let offset=0;
+    while(true){
+      const {done,value}=await reader.read();
+      if(done) break;
+      if(!(value instanceof Uint8Array)||offset+value.byteLength>size){
+        await reader.cancel(); return null;
+      }
+      bytes.set(value,offset);
+      offset+=value.byteLength;
+    }
+    return offset===size?bytes.buffer:null;
+  }catch{
+    try{if(reader)await reader.cancel();else await response?.body?.cancel();}catch{}
+    return null;
+  }finally{reader?.releaseLock();}
+}
+
+export async function readClaimQualityPreview(media,key,size,{getSecret,fetcher}={}){
+  if(!/^studio\/previews\/rec[A-Za-z0-9]{14}\/jobs\/job-[A-Za-z0-9-]+\.mp4$/.test(key)
+    || !Number.isSafeInteger(size)||size<1||size>32*1024*1024) return null;
+  // Prefer the existing binding. If it returns the wrong bytes, the
+  // independent digest comparison will reject them, not try another source.
+  try{
+    const bytes=await readQualityFactoryPreview(media,key,size);
+    if(bytes instanceof ArrayBuffer && bytes.byteLength===size)return bytes;
+  }catch{}
+  if(typeof getSecret!=="function")return null;
+  try{return await readAuthenticatedQualityPreview(key,size,{secret:await getSecret(),fetcher});}
+  catch{return null;}
+}
