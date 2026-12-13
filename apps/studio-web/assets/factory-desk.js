@@ -436,6 +436,7 @@
   // creative review. Keep held rendered outputs with eligible review decisions
   // in Needs Eyes. They remain non-selectable for batch publishing approval.
   function factoryHasHumanReviewAction(card) {
+    if (isProductionRecoveryHold(card)) return false;
     return canReviewActions(card) || canReviewHeldOutput(card) || canRejectHeldOutput(card);
   }
 
@@ -464,7 +465,7 @@
       const id = String(card.id || "");
       // Click intent, saved requests and active claims take precedence over
       // even a stale review-ready Desk snapshot. Activity owns these rows.
-      if (active.has(id)) return false;
+      if (active.has(id) || isProductionRecoveryHold(card)) return false;
       // A genuinely new held creative review is distinct from historical
       // publishing approval. Keep that independent review action available.
       if (canReviewHeldOutput(card) || canRejectHeldOutput(card)) return true;
@@ -3472,7 +3473,7 @@
       }
       actions.push(`<button type="button" class="secondary-button" data-factory-send-back="${esc(card.id)}">Request Changes</button>`);
     }
-    if (attentionOutput) {
+    if (attentionOutput && !isProductionRecoveryHold(card)) {
       actions.push(`<button type="button" class="primary-button" data-factory-make-ready="${esc(card.id)}" title="Open the exact output in Pipeline to correct its blocking condition. Does not bypass holds or approve publishing.">Fix / Make Ready</button>`);
     }
     if (canDelete(card, { candidate })) {
