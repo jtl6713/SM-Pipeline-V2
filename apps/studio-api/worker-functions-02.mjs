@@ -11512,7 +11512,7 @@ async function reconcileStoryboardSeedLinks(env,requestRecord,parentContentItemI
   const one=rows=>Array.isArray(rows)&&rows.length===1?rows[0]:null;
   const read=path=>selectedVoRest(env,path);
   const request=one(await read("production_requests?airtable_record_id=eq."+encodeURIComponent(requestRecord.id)
-    +"&select=id,airtable_record_id,idea_candidate_id,request_status,production_notes,publish_status,production_job,output_plan,variant_manifest,master_asset_status,output_plan_status,variant_status,promoted_content_item_id,test_run_id&limit=2"));
+    +"&select=id,airtable_record_id,idea_candidate_id,request_status,production_notes,publish_status,production_job,output_plan,variant_manifest,master_asset_status,output_plan_status,variant_status,promoted_content_item_id&limit=2"));
   if(!request?.id||!request.idea_candidate_id)throw new HttpError(409,"Storyboard request identity unavailable");
   const [ideas,parents,plans]=await Promise.all([
     read("idea_candidates?id=eq."+encodeURIComponent(request.idea_candidate_id)+"&select=id,airtable_record_id,status,content_profile_id,production_mode,production_source,payload&limit=2"),
@@ -12532,7 +12532,7 @@ async function studioRecoverMiamiPartialFanout20261213(env,ctx) {
 // job identity. A bounded durable receipt prevents unbounded replay.
 async function studioRecoverStalledStoryboardFanout(env,ctx) {
   const candidates=await selectedVoRest(env,
-    "production_requests?request_status=eq.Submitted&test_run_id=is.null"
+    "production_requests?request_status=eq.Submitted"
     +"&production_job->>step=eq.stamp"
     +"&production_notes=like."+encodeURIComponent("*story-first-auto-approved=1*")
     +"&select=id,airtable_record_id,idea_candidate_id,request_status,production_notes,publish_status,production_job&limit=20");
@@ -12562,7 +12562,7 @@ async function studioRecoverStalledStoryboardFanout(env,ctx) {
       const request=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
       const freshIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
       const freshJob=parseStudioProductionJob(request);
-      if(String(f(request,"Request_Status"))!=="Submitted"||productionRequestRevisionOpen(request)||
+      if(String(f(request,"Request_Status"))!=="Submitted"||f(request,"Test_Run_ID")||productionRequestRevisionOpen(request)||
         !storyFirstReviewFanout(f(request,"Production_Notes"),"Submitted")||
         freshJob?.job_id!==job.job_id||freshJob?.step!=="stamp"||freshJob?.error||
         freshJob?.detail!==job.detail||f(freshIdea,"Candidate_Status")!=="Promoted"||
