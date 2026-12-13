@@ -26,6 +26,7 @@ import {
   pastDueIgReelMediaIdPollArmCandidate,
   pastDueYoutubePackageReadyYt0ArmCandidate,
   pastDueIgCarouselAp0cRearmCandidate,
+  pastDueFbStoryCountedNoMediaCandidate,
   pastDueProactiveArmPatch,
   studioHealPastDueProactiveArm,
   PAST_DUE_PROACTIVE_ARM_RECEIPT,
@@ -322,6 +323,36 @@ test("IG carousel slide-fence error rebooks +24h even when publish stage is blan
   assert.equal(patch.key, "PAST_DUE_ASSET_HOLD_REBOOK");
   assert.ok(Date.parse(patch.body.scheduled_post_date) > NOW);
   assert.notEqual(patch.body.publish_status, "Published");
+});
+
+test("counted FB Story with no media id is parked Failed and is not replayed", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Story",
+    publish_status: "Ready to Publish",
+    publish_asset_url: URL,
+    error_messages: {
+      Studio_Publish_Dispatch_Count: 1,
+      Studio_Publish_Dispatch_At: "2026-10-22T19:42:32.051Z",
+      Studio_Publish_Dispatch_Note: "past-due-arm: FB Story RTP + CDN → Ready for Assets for FB-STORY-GRAPH",
+    },
+  });
+  assert.equal(pastDueFbStoryCountedNoMediaCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_STORY_COUNTED_NO_MEDIA");
+  assert.equal(patch.body.publish_status, "Failed");
+  assert.equal(patch.body.auto_publish_enabled, false);
+  assert.equal(patch.body.error_messages.Publish_Error_Stage, "FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING");
+  assert.equal(patch.body.published_at, undefined);
+  assert.equal(patch.body.platform_post_url, undefined);
+  const firstSend = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Story",
+    publish_status: "Ready to Publish",
+    publish_asset_url: URL,
+    error_messages: { Studio_Publish_Dispatch_Count: 0 },
+  });
+  assert.equal(pastDueFbStoryCountedNoMediaCandidate(firstSend, NOW), false);
 });
 
 test("FB Photo Publishing with no post id returns to Ready for Assets", () => {

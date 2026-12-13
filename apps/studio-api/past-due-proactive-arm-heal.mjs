@@ -57,6 +57,9 @@
  * 23) fb_photo_publishing_no_post — FB Photo Publishing (or FB status Publishing)
  *     with no Platform_Post_ID → Ready for Assets so FB0 can create (11043).
  *     A photo that already has a post id stays on FB3.
+ * 24) fb_story_counted_no_media — FB Story with a prior dispatch and no media id
+ *     → Failed + remote verification pending. Do not replay Graph (7518/8256/8710/8815).
+ *     Dispatch count 0 still takes a first send. A saved media id is not this arm.
  * 23) ig_story_rtp_cdn_create_arm — IG Story RTP/RTS + CDN, no container → copy
  *     CDN onto Publish_Asset_URL + auto_publish so AP1-IGS create admits
  *     (8269 / 10622). Also accepts Selected_Clip_1_URL CDN when preview blank
@@ -411,6 +414,29 @@ export function pastDueFbPhotoPublishingNoPostCandidate(row, nowMs = Date.now())
   return /^Publishing$/i.test(pub) || /^Publishing$/i.test(fbStatus);
 }
 
+/**
+ * Counted Facebook Story with no saved media id. The publisher refuses a replay
+ * and parks Failed. Do that here so the minute loop does not keep the row on
+ * Ready to Publish, and do not call Graph.
+ */
+export function pastDueFbStoryCountedNoMediaCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (String(row.publish_hold_reason || "").trim()) return false;
+  if (row.platform !== "Facebook") return false;
+  if (!/Story/i.test(String(row.platform_output_type || row.format || ""))) return false;
+  const bag = bagOf(row);
+  if (String(bag.Platform_Media_ID || "").trim()) return false;
+  if (String(bag.Platform_Post_ID || "").trim()) return false;
+  const count = Number(bag.Studio_Publish_Dispatch_Count || 0);
+  const dispatchedAt = String(bag.Studio_Publish_Dispatch_At || "").trim();
+  if (!(count > 0 || dispatchedAt)) return false;
+  if (/^Failed$/i.test(String(row.publish_status || ""))
+    && /FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING/i.test(String(bag.Publish_Error_Stage || ""))) {
+    return false;
+  }
+  return true;
+}
+
 /** YouTube Short already has video id but stage stuck before YTS2/YTS3. */
 export function pastDueYoutubeVideoIdStageCatchupCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
@@ -602,6 +628,34 @@ function unwrapRenderClipList(row) {
 
 export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
   const bag = bagOf(row);
+  // A counted Story with no media id must not stay Ready to Publish. Park the
+  // same Failed state the publisher uses, without a second Graph create.
+  if (pastDueFbStoryCountedNoMediaCandidate(row, nowMs)) {
+    const nextBag = {
+      ...bag,
+      Publish_Error_Stage: "FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING",
+      Publish_Error_Message: "Prior Story dispatch has no saved media ID; publication absence cannot be proven.",
+      Publish_Retry_Eligible: false,
+      Auto_Publish_Enabled: false,
+      Studio_Publish_Dispatch_Note: "past-due-arm: counted FB Story with no media id stays unpublished (no replay)",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "fb_story_counted_no_media",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        publish_status: "Failed",
+        auto_publish_enabled: false,
+        publish_retry_eligible: false,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_FB_STORY_COUNTED_NO_MEDIA",
+    };
+  }
   // Emailed TikTok handoffs: Home excludes via email; park Manual Needed for URL
   // entry. Never stamp Published here — that locks Studio tiktok-complete.
   if (pastDueTikTokEmailHandoffPublishedCandidate(row, nowMs)) {
