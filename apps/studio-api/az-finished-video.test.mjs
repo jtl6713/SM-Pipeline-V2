@@ -815,7 +815,7 @@ test("finished video binds only exact reciprocal Submitted owner before fanout",
           assert.match(path,/request_status=eq.Submitted/);
           assert.match(path,/promoted_content_item_id=is.null/);
           assert.match(path,/publish_status=eq./);
-          assert.deepEqual(Object.keys(options.body).sort(),["promoted_content_item_id","publish_status","updated_at"]);
+          assert.equal(JSON.stringify(Object.keys(options.body).sort()),JSON.stringify(["promoted_content_item_id","publish_status","updated_at"]));
           assert.equal(options.body.publish_status.Other,"preserve");
           if(conflict)return [];
           request={...request,...options.body};
