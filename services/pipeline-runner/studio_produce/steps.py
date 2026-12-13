@@ -1254,6 +1254,49 @@ def _ventanita_review_copy(client, ctx, targets):
             client.update_record(PLATFORM_OUTPUTS_TABLE, fresh["id"], patch, typecast=True)
 
 
+def _chicago_storyboard_review_copy(client, ctx):
+    """Fill only missing review metadata for the two original Story artifacts."""
+    from studio_produce.parked_stamp_recovery import CHICAGO_STORIES, chicago_storyboard_targets
+    from studio_produce.thumbnail import is_designed_cover_url
+    parent = ctx["parent"]
+    caption = field_str(parent, "Caption")
+    tags = field_str(parent, "Hashtags")
+    cover = field_str(parent, "Thumbnail_URL")
+    if not caption or not is_designed_cover_url(cover):
+        raise StepWait("Waiting for Chicago storyboard review caption and cover")
+    for oid, expected_job in CHICAGO_STORIES.values():
+        if not ctx["producer_lease_valid"]():
+            raise StepWait("Waiting for exact committed stamp producer lease")
+        fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, oid)
+        if (first_linked_id(field(fresh,"Content_Item")) != parent["id"]
+                or field_str(fresh,"Remotion_Job_ID") != expected_job
+                or field_str(fresh,"Render_Status") != "Rendered"
+                or field_str(fresh,"Output_Status") != "Ready for Review"
+                or not field_str(fresh,"Final_File_URL") or not field_str(fresh,"Studio_Preview_URL")
+                or field(fresh,"Do_Not_Publish") is not False
+                or field(fresh,"Auto_Publish_Enabled") is True
+                or field_str(fresh,"Review_Status") not in {"","Pending Review","Review Sent"}
+                or field(fresh,"Studio_Render_Review_Hold_Active") is True
+                or any(field_str(fresh,k) for k in ("Production_Approved_At","Scheduled_Post_Date",
+                    "Studio_Scheduled_At","YouTube_Scheduled_Publish_At","Published_At",
+                    "Platform_Post_URL","Platform_Post_ID","Platform_Media_ID",
+                    "Platform_Publish_Response_JSON","Publish_Started_At","Publish_Hold_Reason",
+                    "Studio_Publish_Dispatch_At","Publish_Locked_At","IG_Story_Container_ID","IG_Story_Post_ID"))):
+            raise StepWait("Chicago storyboard Story review ownership changed")
+        patch = {}
+        if not field_str(fresh,"Output_Caption"):
+            if (field_str(fresh,"Studio_Effective_Requested_Caption")
+                    or field_str(fresh,"Studio_Effective_Caption_Mode").lower().startswith("force exact")):
+                raise StepWait("Chicago storyboard caption authority changed")
+            patch["Output_Caption"] = caption_with_hashtags(caption, field_str(fresh,"Output_Hashtags") or tags)
+        if tags and not field_str(fresh,"Output_Hashtags"):
+            patch["Output_Hashtags"] = tags
+        if not field_str(fresh,"Thumbnail_URL"):
+            patch["Thumbnail_URL"] = cover
+        if patch:
+            client.update_record(PLATFORM_OUTPUTS_TABLE, oid, patch, typecast=True)
+
+
 def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
     _require_committed_destinations(client, ctx)
     if not ctx.get("outputs"):
@@ -1261,8 +1304,9 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
     # These exact pre-recovery handoffs were parked before parent preparation.
     # Reuse the existing theme/P2 stages under the original producer lease;
     # do not stamp a new Story with a missing parent script.
-    from studio_produce.parked_stamp_recovery import scope_matches, committed_stamp_candidate, ventanita_targets
-    scoped_targets = ventanita_targets(ctx['request'],ctx['job'],ctx.get('parent'),ctx['outputs'])
+    from studio_produce.parked_stamp_recovery import scope_matches, committed_stamp_candidate, ventanita_targets, chicago_storyboard_targets
+    chicago_targets = chicago_storyboard_targets(ctx["request"],ctx["job"],ctx.get("parent"),ctx["outputs"])
+    scoped_targets = chicago_targets or ventanita_targets(ctx['request'],ctx['job'],ctx.get('parent'),ctx['outputs'])
     if (scope_matches(ctx["request"],ctx["job"],ctx.get("parent"))
             and any(field_str(row,"Render_Status") != "Rendered" for row in ctx["outputs"])):
         if not (ctx.get("producer_lease_valid") and ctx["producer_lease_valid"]()):
@@ -1326,7 +1370,10 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
         if not committed_stamp_candidate(client,ctx["request"],ctx["job"],ctx["parent"],
                                          ctx["outputs"],admission=False):
             raise StepWait("Waiting for exact committed stamp recovery ownership")
-        _ventanita_review_copy(client,ctx,scoped_targets)
+        if chicago_targets:
+            _chicago_storyboard_review_copy(client,ctx)
+        else:
+            _ventanita_review_copy(client,ctx,scoped_targets)
         ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE,row["id"]) for row in ctx["outputs"]]
     stamp_rows = [row for row in ctx["outputs"] if not scoped_targets or row["id"] in scoped_targets]
     result = stamp_outputs(client, ctx["request"], stamp_rows, ctx["parent"])
@@ -1810,8 +1857,9 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             )
     exact_story = _verified_story_recovery_scope(ctx)
     exact_targets = {exact_story} if isinstance(exact_story,str) else exact_story
-    from studio_produce.parked_stamp_recovery import ventanita_targets
-    scoped_targets = ventanita_targets(ctx["request"],ctx.get("job") or {},ctx.get("parent"),ctx["outputs"])
+    from studio_produce.parked_stamp_recovery import ventanita_targets, chicago_storyboard_targets
+    chicago_targets = chicago_storyboard_targets(ctx["request"],ctx.get("job") or {},ctx.get("parent"),ctx["outputs"])
+    scoped_targets = chicago_targets or ventanita_targets(ctx["request"],ctx.get("job") or {},ctx.get("parent"),ctx["outputs"])
     exact_targets = scoped_targets or exact_targets
     if voiceover_missing(ctx["request"], ctx.get("parent")):
         # R4 refuses to start without narration. Generate it here instead of
@@ -2135,6 +2183,9 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             ensure_platform_thumbnails(client, ctx["request"], ctx["parent"], cover_rows)
             ctx["parent"] = client.get_record(CONTENT_ITEMS_TABLE, ctx["parent"]["id"])
             ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in ctx["outputs"]]
+        if chicago_targets and any(not field_str(row,"Output_Caption") or _output_missing_review_cover(row)
+                                   for row in ctx["outputs"]):
+            raise StepWait("Waiting for complete Chicago storyboard review packages")
         if not any(_output_missing_review_cover(row) for row in ctx["outputs"] if not scoped_targets or row["id"] in scoped_targets):
             return "done"
     if remaining or transient:

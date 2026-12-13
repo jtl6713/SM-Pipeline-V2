@@ -3,6 +3,8 @@
 No output state, hold, provider receipt, or creative configuration is changed
 here. Only the existing governor may re-admit the original producer job.
 """
+import json
+
 from render.fields import field, field_str, first_linked_id
 from studio_produce.context import read_committed_fanout
 from studio_produce.job import job_is_stale
@@ -30,6 +32,71 @@ SCOPE[VENTANITA_REQUEST] = ("spj-095038538309", "recymBDnQWmENz3PG",
     set(VENTANITA_TARGETS) | set(VENTANITA_SIBLINGS), {11879,11880})
 
 
+# Exact already-committed Script a Short family. Its two Story jobs are
+# immutable; only the four unfinished destinations enter producer stamping.
+CHICAGO_REQUEST = "recQ1IeNnnKIZDC2v"
+CHICAGO_TARGETS = {
+    12079: "reccIGYW37gEzHG6Y", 12517: "recYbKL6U9zW2sZuT",
+    12518: "recAVRj6s8QwilJsp", 12519: "recHYqniug6lXYkPF",
+}
+CHICAGO_STORIES = {
+    12520: ("recqOhT52QiWUIWPl", "job-20261213173351-e8655d34-c353e376d0b260984bbc7c7434f2295a"),
+    12521: ("recVHLkIbpn1yneBK", "job-20261213173414-28dae79f-e562d9bbe5cbd2525fa33b202e14ac82"),
+}
+CHICAGO_ASSETS = ["rec5RVevXSg1o1fci", "recwynNrg4b7jXeyl", "recuGp0rvCUV2PHd3",
+                  "recgymC3PL4fWpGz2", "recjsVvAyfkkWhep5"]
+SCOPE[CHICAGO_REQUEST] = ("spj-1ac76aba4f59", "recjz8fo0DDSCwia6",
+    set(CHICAGO_TARGETS) | set(CHICAGO_STORIES), set())
+
+
+def chicago_storyboard_authority(request):
+    notes = field_str(request, "Production_Notes")
+    prefix = "[story-first-production.1] "
+    markers = [line[len(prefix):] for line in notes.splitlines() if line.startswith(prefix)]
+    if ("story-first-auto-approved=1" not in notes.splitlines()
+            or len(markers) != 1 or field_str(request, "Script_Mode") != "Force exact"):
+        return False
+    try:
+        storyboard = json.loads(markers[0])
+        master = field(request, "Studio_Master_Assets_JSON")
+        if isinstance(master, str):
+            master = json.loads(master)
+        scenes = storyboard["scenes"]
+        return (storyboard["schema"] == "story-first-production.1"
+                and storyboard["profile_id"] == "recT2rbKX3MF7cVFU"
+                and storyboard["target_seconds"] == 20
+                and [scene["time"] for scene in scenes] == ["0-4", "4-8", "8-12", "12-16", "16-20"]
+                and [scene["asset_id"] for scene in scenes] == CHICAGO_ASSETS
+                and [a["media_asset_record_id"] for a in sorted(master, key=lambda a: int(a["order"]))] == CHICAGO_ASSETS
+                and " ".join(scene["voiceover"].strip() for scene in scenes) == field_str(request, "Requested_Script"))
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return False
+
+
+def chicago_storyboard_targets(request, job, parent, outputs):
+    if request.get("id") != CHICAGO_REQUEST:
+        return None
+    scope = SCOPE[CHICAGO_REQUEST]
+    expected = set(CHICAGO_TARGETS.values()) | {v[0] for v in CHICAGO_STORIES.values()}
+    if (job.get("job_id") != scope[0] or (parent or {}).get("id") != scope[1]
+            or not chicago_storyboard_authority(request)
+            or len(outputs) != 6 or {row.get("id") for row in outputs} != expected):
+        raise RuntimeError("Chicago storyboard recovery identity changed")
+    by_id = {row["id"]: row for row in outputs}
+    for number, (oid, existing_job) in CHICAGO_STORIES.items():
+        row = by_id[oid]
+        if (str(field(row, "Output_ID")) != str(number)
+                or first_linked_id(field(row, "Content_Item")) != scope[1]
+                or field_str(row, "Remotion_Job_ID") != existing_job
+                or field_str(row, "Render_Status") != "Rendered"
+                or not field_str(row, "Final_File_URL") or not field_str(row, "Studio_Preview_URL")):
+            raise RuntimeError("Chicago storyboard Story artifact identity changed")
+    for number, oid in CHICAGO_TARGETS.items():
+        if str(field(by_id[oid], "Output_ID")) != str(number):
+            raise RuntimeError("Chicago storyboard main destination identity changed")
+    return set(CHICAGO_TARGETS.values())
+
+
 def ventanita_targets(request, job, parent, outputs):
     """Exact original family only; completed siblings never enter mutable stages."""
     if request.get("id") != VENTANITA_REQUEST:
@@ -52,7 +119,8 @@ def scope_matches(request, job, parent):
         and not job.get("paused") and not job.get("error")
         and field_str(request,"Request_Status") == "Promoted"
         and not field_str(request,"Test_Run_ID")
-        and not needs_selected_photo_acceptance(request))
+        and not needs_selected_photo_acceptance(request)
+        and (request.get("id") != CHICAGO_REQUEST or chicago_storyboard_authority(request)))
 
 def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=read_committed_fanout, rest=None, admission=True):
     if (not scope_matches(request,job,parent)
@@ -66,6 +134,8 @@ def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=r
     try:
         if {int(field_str(o,"Output_ID")) for o in outputs} != scope[2]:
             return False
+        if request["id"] == CHICAGO_REQUEST:
+            chicago_storyboard_targets(request,job,parent,outputs)
         pending = []
         for o in outputs:
             number = int(field_str(o,"Output_ID"))
@@ -90,6 +160,7 @@ def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=r
                                   or field_str(o,"Publish_Hold_Source") != "pipeline"))
                     or (not held and field_str(o,"Publish_Hold_Reason"))
                     or field(o,"Studio_Render_Review_Hold_Active") is True
+                    or (request["id"] == CHICAGO_REQUEST and field_str(o,"Scheduled_Post_Date"))
                     or field_str(o,"Review_Status") not in {"","Pending Review","Review Sent"}
                     or field_str(o,"Publish_Status") not in {"","Not Ready","Ready to Publish"}
                     or any(field_str(o,k) for k in (
