@@ -132,3 +132,59 @@ def test_native_hold_source_survives_actual_supabase_projection(source,expected)
         shaped.append(row)
     assert recovery.committed_stamp_candidate(None,request,job,parent,shaped,
         parity=lambda *a:True,rest=lambda _:[]) is expected
+
+
+def ventanita_fixture():
+    rid=recovery.VENTANITA_REQUEST
+    request,job,parent,_=fixture()
+    job_id,pid,numbers,holds=recovery.SCOPE[rid]
+    request["id"]=rid
+    request["fields"]["Promoted_Content_Item"]=[pid]
+    job["job_id"]=job_id
+    parent["id"]=pid
+    rows=[]
+    for n in sorted(numbers):
+        oid=(recovery.VENTANITA_TARGETS | recovery.VENTANITA_SIBLINGS)[n]
+        fields={"Output_ID":n,"Content_Item":[pid],"Do_Not_Publish":n in holds,
+            "Auto_Publish_Enabled":False,"Review_Status":"Pending Review","Publish_Status":"Not Ready",
+            "Output_Status":"In Production","Render_Status":"Blocked",
+            "Studio_Output_Type":"Video Draft" if n==11895 else "Reel"}
+        if n in holds:
+            fields.update(Publish_Hold_Source="pipeline",Publish_Hold_Reason=recovery.VENTANITA_HOLD)
+        if n in recovery.VENTANITA_SIBLINGS:
+            fields.update(Output_Status={11868:"Published",11869:"Approved for Publishing",11874:"Ready for Review"}[n],
+                Render_Status="Rendered",Remotion_Job_ID="existing",Final_File_URL="https://example.com/final.mp4",
+                Studio_Preview_URL="https://example.com/preview.mp4",Auto_Publish_Enabled=n!=11874,
+                Review_Status="Approved" if n!=11874 else "Pending Review")
+        rows.append({"id":oid,"fields":fields,"_render_claim_output_snapshot":{"id":str(uuid.uuid4()),"airtable_record_id":oid}})
+    return request,job,parent,rows
+
+
+def test_ventanita_only_missing_three_claimed_and_preserved_siblings_excluded():
+    request,job,parent,rows=ventanita_fixture()
+    rest=Mock(return_value=[])
+    before=deepcopy(rows)
+    assert recovery.committed_stamp_candidate(None,request,job,parent,rows,parity=lambda *a:True,rest=rest)
+    targets=recovery.ventanita_targets(request,job,parent,rows)
+    assert targets==set(recovery.VENTANITA_TARGETS.values())
+    assert rows==before
+    for row in rows:
+        assert (row["_render_claim_output_snapshot"]["id"] in rest.call_args.args[0]) == (row["id"] in targets)
+
+
+@pytest.mark.parametrize("key,value",[
+    ("Publish_Hold_Source","operator"),("Remotion_Job_ID","existing"),
+    ("Review_Status","Approved"),("Final_File_Error_Message","other failure"),
+    ("Scheduled_Post_Date","2026-12-14"),("Do_Not_Publish",False),
+])
+def test_ventanita_pending_guard_refuses_changed_authority(key,value):
+    request,job,parent,rows=ventanita_fixture()
+    next(row for row in rows if row["fields"]["Output_ID"]==11879)["fields"][key]=value
+    assert not recovery.committed_stamp_candidate(None,request,job,parent,rows,parity=lambda *a:True,rest=lambda _:[])
+
+
+def test_ventanita_rejects_missing_sibling_and_existing_claim():
+    request,job,parent,rows=ventanita_fixture()
+    assert not recovery.committed_stamp_candidate(None,request,job,parent,rows,parity=lambda *a:True,rest=lambda _:[{"claim_id":"old"}])
+    with pytest.raises(RuntimeError):
+        recovery.ventanita_targets(request,job,parent,rows[:-1])
