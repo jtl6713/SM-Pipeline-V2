@@ -75,7 +75,11 @@ export async function runQualityFactoryHandoffCron({
     logger({signature:"QA-CONCURRENT-RENDER-4403",...result,
       approval_actions:0,publish_actions:0,schedule_actions:0});
   }
-  const report=await scanRecentProductionFactoryHandoffs({read,readPreview,limit,scope});
+  // Eight bounded unresolved requests are inspected per failure tick, enough to
+  // include the original Miami 2026-12-12 8-request stalled stamp cohort.
+  // The ordinary recent and recovered checks keep their previous read budgets.
+  const scopedLimit=scope.startsWith("unresolved_")?Math.max(8,Number(limit)||4):limit;
+  const report=await scanRecentProductionFactoryHandoffs({read,readPreview,limit:scopedLimit,scope});
   const receipt=qualityFactoryHandoffCronReceipt(report);
   logger(receipt);
   // No default write authority. A protected deployment may authorize one

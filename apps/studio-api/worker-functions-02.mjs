@@ -1,3 +1,4 @@
+import { recoverMiamiPartialFanout20261213, MIAMI_FANOUT_TARGET_20261213 } from "./miami-partial-fanout-recovery-20261213.mjs";
 import { ownerPhotoPreparePromotionConflict } from "./owner-photo-set-plan-4522.mjs";
 import { isMetaGallery4522, stagedMetaGallery4522, metaGalleryStageFields4522, completedMetaGallery4522, producerOwnsMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { nativeTikTokPreparationFields } from "./native-tiktok-preparation-4522.mjs";
@@ -12372,9 +12373,76 @@ export async function studioResumeFreeSkylineHeldProduceCron(env) {
  * states, no scheduling, and pending human review. Only the exact opt-in
  * #3017 pilot omits the discretionary hold; the legacy default is unchanged.
  */
+// Exact bounded #3094 continuation. Never seed new outputs directly:
+// the existing original I3/I4 production finalizer verifies PRO/PO identity.
+async function studioRecoverMiamiPartialFanout20261213(env,ctx) {
+  const target=MIAMI_FANOUT_TARGET_20261213;
+  if(await env.STUDIO_MEDIA.get(target.key))
+    return {skipped:"original_recovery_receipt_already_exists"};
+  const one=rows=>Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  const canonical=async()=>{
+    const r=one(await selectedVoRest(env,
+      "production_requests?airtable_record_id=eq."+target.request
+      +"&select=id,airtable_record_id,request_status,production_job,production_notes,"
+      +"master_asset_status,output_plan_status,variant_status,variant_manifest,"
+      +"output_plan,promoted_content_item_id,idea_candidate_id&limit=2"));
+    if(!r || !r.id || !r.idea_candidate_id || !r.promoted_content_item_id)
+      return null;
+    const [ideas,parents,pros,outputs]=await Promise.all([
+      selectedVoRest(env,"idea_candidates?id=eq."+encodeURIComponent(r.idea_candidate_id)
+        +"&select=id,airtable_record_id,status,content_profile_id,production_mode,production_source,payload&limit=2"),
+      selectedVoRest(env,"content_items?id=eq."+encodeURIComponent(r.promoted_content_item_id)
+        +"&select=id,airtable_record_id,production_request_id,content_profile_id,content_status,extras&limit=2"),
+      selectedVoRest(env,"production_request_outputs?production_request_id=eq."+encodeURIComponent(r.id)
+        +"&select=id,airtable_record_id,production_request_id,platform,output_type,enabled,content_item_id,platform_output_id,scheduled_at&limit=8"),
+      selectedVoRest(env,"platform_outputs?content_item_id=eq."+encodeURIComponent(r.promoted_content_item_id)
+        +"&select=id,airtable_record_id,output_number,content_item_id,content_profile_id,"
+        +"platform,studio_output_type,output_status,render_status,review_status,publish_status,"
+        +"do_not_publish,auto_publish_enabled,remotion_job_id,final_file_url,studio_preview_url,"
+        +"scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,"
+        +"platform_post_url,platform_publish_response,error_messages&limit=8"),
+    ]);
+    if(!Array.isArray(pros)||pros.length>6||!Array.isArray(outputs)||outputs.length>6)
+      return null;
+    return {request:r,idea:one(ideas),parent:one(parents),plans:pros,outputs};
+  };
+  const report=await recoverMiamiPartialFanout20261213({
+    read:canonical,
+    claim:async receipt=>Boolean(await env.STUDIO_MEDIA.put(target.key,
+      JSON.stringify({...receipt,state:"claimed_original_i3_i4",publish_actions:0,schedule_actions:0}),
+      {onlyIf:{etagDoesNotMatch:"*"},httpMetadata:{contentType:"application/json"}})),
+    finalize:async()=>{
+      const idea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,target.idea);
+      if(idea?.id!==target.idea)throw Error("original idea unavailable or changed");
+      // Exact original promotion path: missing-only fanout, no new parent,
+      // immutable source/holds, full canonical readback before Promoted.
+      return finalizeProductionRequestPromotion(env,target.request,idea,ctx,{
+        recoveryHold:true,recoveryReviewOnly:true,
+        skipDirectiveSync:true,promotionReadbackRecovery:true,
+        resumeExistingProducerOnly:true,
+      });
+    },
+    writeReceipt:receipt=>env.STUDIO_MEDIA.put(target.key,JSON.stringify(receipt),
+      {httpMetadata:{contentType:"application/json"}}),
+  });
+  return report;
+}
+// Private closure called by the existing exported recovery Cron; not a worker.js extract.
+
 export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env) || !env.STUDIO_MEDIA)
     return { skipped:"authority_unavailable" };
+  // Once per 5-minute guarded window. A durable R2 first-claim protects
+  // uncertain downstream effects, so the original fanout never auto-replays.
+  if(new Date().getUTCMinutes()%5===3){
+    try {
+      const receipt=await studioRecoverMiamiPartialFanout20261213(env,ctx);
+      if(receipt?.status!=="skipped")
+        console.info("QUALITY_MIAMI_PARTIAL_FANOUT_3094",JSON.stringify(receipt));
+    } catch (error) {
+      console.warn("QUALITY_MIAMI_PARTIAL_FANOUT_3094 deferred",String(error?.message||error).slice(0,160));
+    }
+  }
   const formula = "AND({Test_Run_ID}=BLANK(),{Request_Status}!=\"Cancelled\",{Studio_Production_Job_JSON}!=\"\",OR(FIND('\"step\":\"escalated\"',{Studio_Production_Job_JSON}),FIND('\"step\": \"escalated\"',{Studio_Production_Job_JSON})))";
   let candidates;
   try {

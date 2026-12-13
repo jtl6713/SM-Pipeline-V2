@@ -223,7 +223,7 @@ test("exact canary publishes classified admission refusal without raw diagnostic
 });
 
 
-test("2853 scheduled scans include older escalated production without widening the query budget",async()=>{
+test("2853 scheduled scans include older escalated and all stalled photo-sequence production within bounded eight-request budget",async()=>{
   const contentId="11111111-1111-4111-8111-111111111111";
   const pr={airtable_record_id:"recR4EQcshFZ4fNL0",promoted_content_item_id:contentId,
     request_status:"Promoted",production_job:{step:"escalated"},output_plan:{items:[
@@ -243,8 +243,9 @@ test("2853 scheduled scans include older escalated production without widening t
     assert.equal(urls.length,2);
     assert.match(urls[0],/or=\(production_job->>step\.in\.\(blocked,failed,error,escalated\),and\(production_job->>step\.eq\.stamp,/);
     assert.match(urls[0],/production_job->>updated_at\.lt\./);
-    assert.match(urls[0],/production_notes\.like\./);
-    assert.match(urls[0],/&limit=4$/);
+    assert.doesNotMatch(urls[0],/production_notes\.like\./);
+    assert.match(urls[0],/production_job->>route\.eq\.uploaded%3Aphoto_sequence/);
+    assert.match(urls[0],/&limit=8$/);
     assert.ok(urls[0].includes("order=updated_at."+order+",id.asc"));
     assert.equal(receipt.repair_required,1);
     assert.equal(receipt.finding_count,2);
