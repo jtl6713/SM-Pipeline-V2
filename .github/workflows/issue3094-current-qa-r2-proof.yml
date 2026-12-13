@@ -22,13 +22,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: apps/studio-api/package-lock.json
-      - name: Install repository-pinned Wrangler
-        working-directory: apps/studio-api
-        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install same pinned Wrangler as protected production deploy
+        run: npm install --no-save --no-audit --no-fund wrangler@4.123.0
       - name: Verify current private object bytes from actual bound buckets
-        working-directory: apps/studio-api
         shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
