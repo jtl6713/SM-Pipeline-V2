@@ -195,3 +195,15 @@ test("acceptance errors refresh the real R2 status without retrying paid generat
   assert.ok(ui.includes("Recover Existing Video"));
   assert.ok(ui.includes("No new ElevenLabs charge"));
 });
+
+
+test("Approved storyboard video status is a read-only snapshot; edits and provider polling stay fenced",()=>{
+  const source=server.slice(server.indexOf("export async function storyFirstSceneMediaRoute("));
+  assert.match(source,/const approvedStatusRead = action === "video\/status" && request.method === "GET"/);
+  assert.match(source,/if \(!approvedStatusRead\) \{\s*assertIdeaUnpromoted\(idea, "Scene media editing"\);\s*assertIdeaNotApproved\(idea, "Scene media editing"\);/);
+  const status=source.slice(source.indexOf('if (videoAction === "status")'),source.indexOf('if (videoAction === "preview")'));
+  assert.ok(status.indexOf("Video job owner mismatch")<status.indexOf("if (approvedStatusRead) return"));
+  assert.ok(status.indexOf("if (approvedStatusRead) return")<status.indexOf("await writeJob"));
+  assert.ok(status.indexOf("if (approvedStatusRead) return")<status.indexOf("await readStoryVideo"));
+  assert.match(ui,/if \(result.read_only === true \|\| current.record\?\.status === "Approved"\) return;/);
+});
