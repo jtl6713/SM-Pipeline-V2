@@ -2347,3 +2347,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-13 CT — Worker 0.10.1258-city-island-missing-only-4522: after exact prior promote receipt and verified existing held IG link, complete only the two missing native destinations using original protected promotion finalizer. No re-stamp of existing output, scheduling, approval, or provider release. Verify committed typed family and actual gallery media separately.
 
 2026-12-13 CT — Worker 0.10.1259-city-island-runner-capability-4522: compatible protected Runner upgrades keep the exact native-gallery recovery capability available; explicitly import the missing-only finalizer. No new stage, hold or provider changes. Preserve original one-shot receipts and verify actual native galleries.
+
+2026-12-13 CT — Worker 0.10.1260-exact-owner-feedback-4324: execute exact committed LA narration revision through original finalizer and reconcile two exact frozen scoped mixes; independent R2 byte, new artifact and narration source verification before formal human review. No generic scheduler or publisher release. All holds preserved until QA.

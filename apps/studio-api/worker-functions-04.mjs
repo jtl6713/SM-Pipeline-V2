@@ -13144,8 +13144,8 @@ export async function factoryResumeProducerRevisions(env, ctx = null) {
  * Do_Not_Publish set; only verified authoritative results clear that hold.
  * The Producer's claimed result is never treated as QA evidence.
  */
-export async function factoryVerifyProducerRevisions(env) {
-  const rows = await listRecords(env, PRODUCTION_REQUEST_TABLE, {
+export async function factoryVerifyProducerRevisions(env, {onlyRequestId=null}={}) {
+  const rows = onlyRequestId ? [await airtableFetch(env, PRODUCTION_REQUEST_TABLE, onlyRequestId)].filter(row=>row?.id===onlyRequestId&&f(row,"Request_Status")==="Promoted") : await listRecords(env, PRODUCTION_REQUEST_TABLE, {
     limit: 3,
     fields: ["Production_Notes", "Request_Status", "Studio_Production_Job_JSON", "Promoted_Content_Item", "Requested_Script", "Video_Duration_Seconds", "Studio_Master_Assets_JSON"],
     filterFormula: 'AND({Request_Status}="Promoted",FIND("[factory-producer-revision id=",{Production_Notes})>0,FIND("state=pending]",{Production_Notes})>0)',
