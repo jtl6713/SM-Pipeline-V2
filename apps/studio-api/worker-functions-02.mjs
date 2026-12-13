@@ -12385,7 +12385,7 @@ async function studioRecoverMiamiPartialFanout20261213(env,ctx) {
       "production_requests?airtable_record_id=eq."+target.request
       +"&select=id,airtable_record_id,request_status,production_job,production_notes,"
       +"master_asset_status,output_plan_status,variant_status,variant_manifest,"
-      +"output_plan,promoted_content_item_id,idea_candidate_id,test_run_id&limit=2"));
+      +"output_plan,promoted_content_item_id,idea_candidate_id&limit=2"));
     if(!r || !r.id || !r.idea_candidate_id || !r.promoted_content_item_id)
       return null;
     const [ideas,parents,pros,outputs]=await Promise.all([
