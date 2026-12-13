@@ -259,6 +259,21 @@ function Replace-Protected([string]$dest,[byte[]]$bytes){
     }
     Need ((BlobHash ([IO.File]::ReadAllBytes($dest))) -ceq (BlobHash $bytes) -and (Test-Path -LiteralPath $backup -PathType Leaf)) 'Protected replacement not confirmed'
 }
+function Get-JournalAclIdentity($acl){
+    # Compare actual access rules and security ownership, not the serialized
+    # Windows auto-inheritance bookkeeping flags in SDDL.
+    Need ($acl.AreAccessRulesCanonical) 'Journal ACL order unverified'
+    $sidType=[Security.Principal.SecurityIdentifier]
+    $rules=@($acl.GetAccessRules($true,$true,$sidType)|ForEach-Object {
+        '{0}|{1}|{2}|{3}|{4}|{5}' -f $_.IdentityReference.Value,[int]$_.AccessControlType,[int64]$_.FileSystemRights,[int]$_.InheritanceFlags,[int]$_.PropagationFlags,$_.IsInherited
+    }|Sort-Object -Unique)
+    return ([ordered]@{
+        owner=$acl.GetOwner($sidType).Value
+        group=$acl.GetGroup($sidType).Value
+        protected=$acl.AreAccessRulesProtected
+        rules=$rules
+    }|ConvertTo-Json -Compress -Depth 4)
+}
 function Assert-Health($h,[string]$version){
     Need ($h.version -ceq $version) 'Runner version not verified'
     foreach($key in @('ok','supabase_pipeline_writes','workload_governor_enabled','studio_concurrent_render_trial')){
@@ -522,7 +537,7 @@ try{
     Need (-not $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Journal file identity unverified'
     $oldBytes=[IO.File]::ReadAllBytes($journalPath)
     $journalAcl=Get-Acl -LiteralPath $journalPath
-    $oldAcl=$journalAcl.Sddl
+    $oldAcl=Get-JournalAclIdentity $journalAcl
     $temp=$journalPath+'.restore-'+[guid]::NewGuid().ToString('N')+'.tmp'
     $backup=$journalPath+'.pre-deploy-4273-'+[guid]::NewGuid().ToString('N')+'.bak'
     $clean=@{schema=1;source=$source;pending=$false}|ConvertTo-Json -Compress
@@ -531,10 +546,10 @@ try{
     Assert-EmptyPorts
     Need ((BlobHash ([IO.File]::ReadAllBytes($journalPath))) -ceq (BlobHash $oldBytes)) 'Pending journal changed'
     [IO.File]::Replace($temp,$journalPath,$backup)
-    # ReplaceFile can merge inherited ACL flags; restore the exact original
-    # descriptor before permitting any supervisor start.
+    # ReplaceFile can merge inherited ACL flags; restore the original
+    # access rules, owner, group and inheritance protection before permitting any supervisor start.
     Set-Acl -LiteralPath $journalPath -AclObject $journalAcl
-    Need ((BlobHash ([IO.File]::ReadAllBytes($backup))) -ceq (BlobHash $oldBytes) -and (Get-Acl -LiteralPath $journalPath).Sddl -ceq $oldAcl) 'Journal rollback backup or ACL unverified'
+    Need ((BlobHash ([IO.File]::ReadAllBytes($backup))) -ceq (BlobHash $oldBytes) -and (Get-JournalAclIdentity (Get-Acl -LiteralPath $journalPath)) -ceq $oldAcl) 'Journal rollback backup or ACL unverified'
     Assert-EmptyPorts
     Assert-LegacyFenced
     Need ($clock.Elapsed.TotalSeconds -lt 900) 'Maintenance window too old to start'
