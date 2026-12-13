@@ -1,0 +1,71 @@
+name: "#3094 Miami original fanout R2 receipt (read-only)"
+on:
+  push:
+    branches: [main]
+    paths:
+      - deploy/miami-r2-receipt-readonly.txt
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue3094-miami-r2-receipt-readonly
+  cancel-in-progress: false
+
+jobs:
+  exact-receipt:
+    name: "Read one immutable original Miami recovery receipt"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/studio-api/package-lock.json
+      - name: Install pinned Wrangler
+        working-directory: apps/studio-api
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Read one exact R2 object; print only sanitized outcome
+        working-directory: apps/studio-api
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_R2_BUCKET_NAME: ${{ secrets.CF_R2_BUCKET_NAME }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" || -z "${CLOUDFLARE_ACCOUNT_ID:-}" || -z "${CF_R2_BUCKET_NAME:-}" ]]; then
+            echo "MIAMI_R2_READ_ONLY=required_protected_configuration_unavailable"
+            exit 1
+          fi
+          RECEIPT_FILE="$(mktemp)"
+          ERROR_FILE="$(mktemp)"
+          trap 'rm -f "$RECEIPT_FILE" "$ERROR_FILE"' EXIT
+          # No list, write, delete, mutation, producer, media, provider or hold action.
+          OBJECT_PATH="${CF_R2_BUCKET_NAME}/studio/recovery/miami-3094/recNXztDjIg1gk5xc/six-destination-fanout-v1.json"
+          if ! npx --no-install wrangler r2 object get "$OBJECT_PATH" --remote --file "$RECEIPT_FILE" > /dev/null 2> "$ERROR_FILE"; then
+            echo "MIAMI_R2_READ_ONLY=object_read_unavailable_or_absent"
+            exit 0
+          fi
+          node - "$RECEIPT_FILE" <<'NODE'
+          const fs=require("node:fs");
+          const source=JSON.parse(fs.readFileSync(process.argv[2],"utf8"));
+          const clean=v=>typeof v==="string"?v.slice(0,180):v==null?null:null;
+          const report={
+            key:"exact-original-Miami-3094",exists:true,
+            state:clean(source.state||source.status),
+            reason:clean(source.reason),
+            execution_error:clean(source.execution_error),
+            linked:Number.isInteger(source.linked)?source.linked:null,
+            after:Number.isInteger(source.after)?source.after:null,
+            created:Number.isInteger(source.created)?source.created:null,
+            missing:Number.isInteger(source.missing)?source.missing:null,
+            at:clean(source.at),
+            provider_calls:source.provider_calls===0?0:null,
+            holds_released:source.holds_released===0?0:null,
+          };
+          console.log("MIAMI_R2_READ_ONLY="+JSON.stringify(report));
+          NODE
