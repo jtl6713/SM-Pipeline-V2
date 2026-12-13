@@ -86,7 +86,7 @@ const okHealth=health=>({ok:true,status:200,json:async()=>health});
 test("#4273 transient health failure recovers via fresh configured Runner and strict renderer proof",async()=>{
  const urls=[];
  const result=await readConcurrentCapacity({runnerUrl:"https://configured.example/",fetcher:async(url,opts)=>{
-   urls.push(url);assert.equal(opts.redirect,"error");assert.ok(opts.signal);
+   urls.push(url);assert.equal(opts.redirect,"manual");assert.ok(opts.signal);
    if(urls.length===1)throw new DOMException("timeout","TimeoutError");
    return okHealth(url.includes("configured.example")?readyRunner:rendererHealth(2));
  }});
@@ -114,4 +114,20 @@ test("#4273 renderer transient status retries only once and does not reuse capac
   n++;return {ok:false,status:503};
  }});
  assert.equal(n,2);assert.equal(got.available,0);assert.equal(got.reason,"renderer_health_http_503");
+});
+
+test("#4273 Worker-compatible manual redirects never admit or retry redirected health",async()=>{
+ for(const status of [301,302,303,307,308]){
+  const urls=[];
+  const runner=await readConcurrentCapacity({fetcher:async(url,opts)=>{
+   urls.push(url);assert.equal(opts.redirect,"manual");return {ok:false,status,json:async()=>{throw Error("must not parse redirect")}};
+  }});
+  assert.equal(runner.available,0);assert.equal(runner.reason,"runner_health_http_"+status);assert.equal(urls.length,1);
+  urls.length=0;
+  const renderer=await readConcurrentCapacity({fetcher:async(url,opts)=>{
+   urls.push(url);assert.equal(opts.redirect,"manual");return url.includes("pipeline.")?okHealth(readyRunner):{ok:false,status};
+  }});
+  assert.equal(renderer.available,0);assert.equal(renderer.reason,"renderer_health_http_"+status);assert.equal(urls.length,2);
+ }
+ assert.equal(await readConcurrentRunnerReady(async(url,opts)=>{assert.equal(opts.redirect,"manual");return {ok:false,status:302}}),false);
 });
