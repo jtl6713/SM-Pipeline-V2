@@ -11808,210 +11808,124 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
     && String(f(row, "Publish_Status") || "").trim() === "Published"
     && Number.isFinite(Date.parse(String(f(row, "Published_At") || "")))
     && Boolean(String(f(row, "Platform_Post_URL") || f(row, "Platform_Post_ID") || "").trim());
-  if (publishMode === "mae") {
-    // The exact enabled family and reciprocal links were checked above. Use
-    // only the existing atomic scheduler; never fall through to legacy AZ.
-    const source = item4AssetManifest(requestRecord).find(item4LooksLikeVideoAsset);
-    const master = item4NormalizeFinishedPlayUrl(source && item4FinishedMasterPlayUrl(source, requestRecord));
-    if (!item4UrlIsPublicPublishCdn(master) || outputs.some(row =>
-      !item4FinishedPlayUrlEquivalent(f(row, "Final_File_URL"), master)
-      || !item4FinishedPlayUrlEquivalent(f(row, "Publish_Asset_URL"), master)
-      || String(f(row, "Composition_ID") || "").trim()
-      || String(f(row, "Remotion_Job_ID") || "").trim()))
-      return { waiting: "mae_preflight", reason: "shared_original_master_not_verified" };
-    const provenance = "Finished Video MAE authorization " + requestId;
-    const booked = row => !f(row, "Do_Not_Publish")
-      && String(f(row, "Review_Status") || "") === "Approved"
-      && String(f(row, "Output_Status") || "") === "Approved for Publishing"
-      && f(row, "Auto_Publish_Enabled") === true
-      && String(f(row, "Publish_Method") || "") === "Automated"
-      && String(f(row, "Review_Notes") || "").includes(provenance)
-      && Number.isFinite(Date.parse(String(f(row, "Scheduled_Post_Date") || f(row, "Studio_Scheduled_At") || f(row, "YouTube_Scheduled_Publish_At") || "")))
-      && ["Ready to Schedule","Ready to Publish","Publishing"].includes(String(f(row, "Publish_Status") || ""));
-    const complete = row => verifiedPublished(row) || booked(row);
-    const pending = outputs.filter(row => !complete(row));
-    const family = finishedPublishPreflight(outputs.map(row => ({
-      platform: f(row, "Platform"), output_type: studioOutputTypeLabel(row),
-      ready: complete(row) || (!item4PlatformOutputHasPublishedIdentity(row)
-        && !azOutputQueueBlockers(row).length && studioOutputReadyForPublishApproval(row)),
+  if (publishMode === "immediate" || publishMode === "mae") {
+    // Family completeness is an identity/creation invariant, NOT a publishing
+    // readiness barrier. The database still gates Factory entry on fanout.
+    const identity = finishedPublishPreflight(outputs.map(row => ({
+      platform: f(row,"Platform"), output_type: studioOutputTypeLabel(row), ready: true,
     })), { notes: studioRequestNotesText(requestRecord) });
-    if (!family.ok) {
-      const metadataMissing = pending.some(row => azOutputQueueBlockers(row).some(reason => ["caption","cover"].includes(reason)));
-      if (metadataMissing && !family.missing.length && !family.duplicates.length && !family.unsupported.length
-          && !pending.some(row => Boolean(f(row, "Do_Not_Publish")))) {
-        try { await enqueueStudioProductionJob(env, requestId, { resume: true }); } catch {}
-      }
-      return { waiting: "mae_preflight", reason: "destination_not_ready", metadata_missing: metadataMissing, blocked: family.blocked, missing: family.missing };
-    }
-    if (!pending.length) {
-      const latest = await finishedVideoCanonicalRead(env, "Production Requests", requestId);
-      if (latest?.id !== requestId) return { waiting:"mae_preflight",reason:"canonical_request_readback_unverified" };
-      const notes = String(f(latest, "Production_Notes") || "");
-      if (finishedPublishMode(notes) !== "mae") return { waiting: "publishing_intent_unverified" };
-      if (!/az-mae-scheduled=\d{4}-\d{2}-\d{2}T/.test(notes)) {
-        const marker = "\n\naz-mae-scheduled=" + new Date().toISOString();
-        await item4UpdateRequestState(env, requestId, { Production_Notes: notes.slice(0, 10000-marker.length)+marker });
-      }
-      return { ok:true, skipped:"already_queued", scheduled_count:outputs.length };
-    }
-    const row = pending.sort((a,b) => Number(studioAzIsStory(studioOutputTypeLabel(a))) - Number(studioAzIsStory(studioOutputTypeLabel(b))))[0];
+    if (!identity.ok) return { waiting:"publish_now_preflight", reason:"destination_identity_unverified", ...identity };
+    if (String(f(requestRecord,"Request_Status") || "").trim() !== "Promoted")
+      return { waiting:"committed_fanout", production_request_id:requestId };
+    const immediate = publishMode === "immediate";
+    const wait = immediate ? "publish_now_preflight" : "mae_preflight";
     const profile = await item4ProductionProfileRecord(env, requestRecord);
-    if (!profile?.id || outputs.some(output => {
-      const owner = arrayOrEmpty(f(output,"Content_Profile"));
-      return owner.length !== 1 || owner[0] !== profile.id;
-    })) return { waiting:"mae_preflight",reason:"profile_unverified" };
-    try {
-      await approveOutputRecordForPublishing(env,row,provenance,new Date().toISOString(),{},
-        { profile, recheckBestSlot:true, requireFutureSchedule:true, siblingRows:outputs });
-    } catch (error) {
-      if (!finishedReservationRecoveryError(error)) throw error;
-      const recovery = await recoverFinishedVideoReservation(env,{profileId:profile.id,platform:f(row,"Platform"),error});
-      return { waiting:"schedule_reservation_recovery",reason:recovery.status,output_id:row.id };
-    }
-    const saved = await finishedVideoCanonicalRead(env, "Platform Outputs", row.id);
-    if (saved?.id !== row.id || !complete(saved)) return { waiting:"mae_preflight",reason:"schedule_readback_unverified",output_id:row.id };
-    return { ok:true, waiting:"mae_schedule",scheduled_count:outputs.length-pending.length+1,remaining:pending.length-1 };
-  }
-  // Staging is a durable pre-release receipt, not a scheduled approval.
-  // Its exact request identity prevents a prior review cycle or another
-  // request's approval from authorizing a new upload.
-  const isStaged = row => finishedVideoStageReceipt(f(row, "Review_Notes"), requestId)
-    && String(f(row, "Output_Status") || "").trim() === "Ready for Review"
-    && f(row, "Auto_Publish_Enabled") === false
-    && !String(f(row, "Scheduled_Post_Date") || f(row, "Studio_Scheduled_At") || f(row, "YouTube_Scheduled_Publish_At") || "").trim()
-    && !azOutputQueueBlockers(row).length
-    && studioOutputReadyForPublishApproval(row);
-  let releasable = outputs;
-  if (publishMode === "immediate") {
-    releasable = outputs.filter(row => !verifiedPublished(row));
-    // Unexplained arms fail closed; only an attributable prior release may resume.
-    const committed = (row) => String(f(row, "Review_Status") || "").trim() === "Approved"
-      && ["Approved for Publishing", "Published"].includes(String(f(row, "Output_Status") || "").trim());
-    const source = item4AssetManifest(requestRecord).find(item4LooksLikeVideoAsset);
-    const sharedMasterUrl = source && item4FinishedMasterPlayUrl(source, requestRecord);
-    const canonicalMasterUrl = item4NormalizeFinishedPlayUrl(sharedMasterUrl);
-    // Published siblings may keep the older extensionless stamp. Treat that as
-    // the same original master; never force a provider rewrite to pass preflight.
-    if (!item4UrlIsPublicPublishCdn(canonicalMasterUrl) || outputs.some(row =>
-      !item4FinishedPlayUrlEquivalent(f(row, "Final_File_URL"), canonicalMasterUrl)
-      || !item4FinishedPlayUrlEquivalent(f(row, "Publish_Asset_URL"), canonicalMasterUrl)
-      || String(f(row, "Composition_ID") || "").trim()
-      || String(f(row, "Remotion_Job_ID") || "").trim())) {
-      return { waiting: "publish_now_preflight", reason: "shared_original_master_not_verified", production_request_id: requestId };
-    }
-    // A previously armed exact sibling is owned by its existing publisher.
-    // A partial release must not strand all other siblings indefinitely, nor
-    // reset or re-arm a provider attempt. Only the exact group's own durable
-    // approval provenance is accepted for partial continuation.
-    const armed = releasable.filter(row => f(row, "Auto_Publish_Enabled") === true);
-    if (armed.some(row => !committed(row))) return { waiting: "publish_now_preflight",
-      reason: "partial_group_release", production_request_id: requestId, armed_count: armed.length };
-    const ownedArmed = row => {
-      const notes = String(f(row, "Review_Notes") || "");
-      const status = String(f(row, "Publish_Status") || "").trim();
-      return !f(row, "Do_Not_Publish") && !/failed|error|cancel/i.test(status)
-        && /az-publish-mode=immediate/i.test(String(f(row, "Output_Notes") || ""))
-        && (finishedVideoStageReceipt(notes, requestId)
-          || (notes.includes("all-outputs Publish Now") && notes.includes("Studio Pipeline approved for publishing at")));
-    };
-    if (releasable.some(row => (!armed.includes(row) || !ownedArmed(row)) && (item4PlatformOutputHasPublishedIdentity(row)
-        || String(f(row, "Publish_Status") || "").trim() === "Publishing"))) {
-      return { waiting: "publish_now_preflight", reason: "provider_identity_requires_reconciliation", production_request_id: requestId };
-    }
-    if (armed.length && armed.length !== releasable.length && armed.some(row => !ownedArmed(row))) {
-      return { waiting: "publish_now_preflight", reason: "partial_group_release",
-        production_request_id: requestId, armed_count: armed.length, expected: releasable.length, cover, finals };
-    }
-    // Preserve prior complete-release recovery; for partial groups require the
-    // exact owned receipt above and never write the already armed member.
-    const armedCount = armed.length;
-    if (armedCount === releasable.length) {
-      if (armed.some(row => f(row, "Do_Not_Publish"))) return { waiting: "publish_now_preflight", reason: "armed_output_held" };
-      await markGroupReleased();
-      return { skipped: "already_queued", count: outputs.length, verified_published: outputs.length - releasable.length, cover, finals };
-    }
-    const ownedArmedIds = new Set(armed.map(row => row.id));
-    const family = finishedPublishPreflight(outputs.map((row) => {
-      const review = String(f(row, "Review_Status") || "").trim();
-      const status = String(f(row, "Output_Status") || "").trim();
-      const publish = String(f(row, "Publish_Status") || "").trim();
-      const alreadyCommitted = review === "Approved" || status === "Approved for Publishing"
-        || /^(?:ready to schedule|ready to publish|publishing|published)$/i.test(publish);
-      return {
-        platform: f(row, "Platform"),
-        output_type: studioOutputTypeLabel(row),
-        ready: verifiedPublished(row) || ownedArmedIds.has(row.id)
-          || (!azOutputQueueBlockers(row).length && (alreadyCommitted || studioOutputReadyForPublishApproval(row))),
-      };
-    }), { notes: studioRequestNotesText(requestRecord) });
-    if (!family.ok) {
-      // The complete, identity-checked group can request its existing producer
-      // to fill missing metadata. Never dispatch, force approval or replay a provider.
-      const metadataMissing = releasable.some(row => azOutputQueueBlockers(row).some(reason => ["caption", "cover"].includes(reason)));
-      let preparation = null;
-      if (metadataMissing && !family.missing.length && !family.duplicates.length && !family.unsupported.length
-          && !releasable.some(row => Boolean(f(row, "Do_Not_Publish")))) {
-        try { preparation = await enqueueStudioProductionJob(env, requestId, { resume: true }); }
-        catch (error) { preparation = { error: String(error?.message || error) }; }
+    if (!profile?.id || outputs.some(row => {
+      const owner=arrayOrEmpty(f(row,"Content_Profile"));
+      return owner.length!==1 || owner[0]!==profile.id;
+    })) return { waiting:wait, reason:"profile_unverified" };
+    const source=item4AssetManifest(requestRecord).find(item4LooksLikeVideoAsset);
+    const master=item4NormalizeFinishedPlayUrl(source && item4FinishedMasterPlayUrl(source,requestRecord));
+    if (!item4UrlIsPublicPublishCdn(master))
+      return { waiting:wait, reason:"shared_original_master_not_verified" };
+    const provenance=immediate ? "Finished Video Publish Now authorization " + requestId : "Finished Video MAE authorization " + requestId;
+    const owned = row => String(f(row,"Review_Notes") || "").includes(provenance)
+      || (immediate && finishedVideoStageReceipt(f(row,"Review_Notes"),requestId));
+    const complete = row => verifiedPublished(row) || (!f(row,"Do_Not_Publish")
+      && String(f(row,"Review_Status") || "")==="Approved"
+      && String(f(row,"Output_Status") || "")==="Approved for Publishing"
+      && f(row,"Auto_Publish_Enabled")===true && f(row,"Publish_Method")==="Automated"
+      && owned(row)
+      && Number.isFinite(Date.parse(String(f(row,"Scheduled_Post_Date") || f(row,"Studio_Scheduled_At") || f(row,"YouTube_Scheduled_Publish_At") || "")))
+      && ["Ready to Schedule","Ready to Publish","Publishing"].includes(String(f(row,"Publish_Status") || "")));
+    const pending=outputs.filter(row=>!complete(row));
+    if (!pending.length) {
+      const latest=await finishedVideoCanonicalRead(env,"Production Requests",requestId);
+      if (latest?.id!==requestId || f(latest,"Request_Status")!=="Promoted"
+          || finishedPublishMode(studioRequestNotesText(latest))!==publishMode)
+        return { waiting:wait, reason:"canonical_request_readback_unverified" };
+      if (immediate) await markGroupReleased();
+      else {
+        const notes=String(f(latest,"Production_Notes") || "");
+        if (!/az-mae-scheduled=\d{4}-\d{2}-\d{2}T/.test(notes)) {
+          const marker="\n\naz-mae-scheduled="+new Date().toISOString();
+          await item4UpdateRequestState(env,requestId,{Production_Notes:notes.slice(0,10000-marker.length)+marker});
+        }
       }
-      return { waiting: "publish_now_preflight", production_request_id: requestId,
-        missing: family.missing, blocked: family.blocked, duplicates: family.duplicates,
-        unsupported: family.unsupported, preparation, metadata_missing: metadataMissing, cover, finals };
+      return { ok:true, skipped:"already_queued", count:outputs.length, scheduled_count:outputs.length };
     }
-    releasable = releasable.filter(row => !ownedArmedIds.has(row.id));
-  }
-  const pending = releasable.filter((row) => {
-    const review = String(f(row, "Review_Status") || "").trim();
-    const status = String(f(row, "Output_Status") || "").trim();
-    if (review === "Approved" || status === "Approved for Publishing") return false;
-    return true;
-  });
-  // The exact full family must carry technical staging receipts before
-  // any new due-time reservation. The existing reservation authority below
-  // remains the only owner of actual approval and schedule mutations.
-  if (publishMode === "immediate") {
-    const unstaged = pending.filter(row => !isStaged(row));
-    if (unstaged.length) {
-      const row = unstaged.find(row => studioOutputReadyForPublishApproval(row) && !azOutputQueueBlockers(row).length);
-      if (!row) return { waiting: "publish_now_preflight", reason: "unstaged_output_not_ready" };
-      await stageFinishedVideoGroupMember({
-        requestId, outputId: row.id,
-        read: id => airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id),
-        patch: (id, fields) => airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id, {
-          method: "PATCH", body: JSON.stringify({ fields, typecast: true }),
-        }),
-        lock: (id, execute) => withOutputApprovalLock(env.STUDIO_MEDIA, id, execute),
-        ready: output => studioOutputReadyForPublishApproval(output) && !azOutputQueueBlockers(output).length
-          && !item4PlatformOutputHasPublishedIdentity(output),
-      });
-      return { ok: true, waiting: "group_stage", staged_count: 1, remaining_stage: unstaged.length - 1,
-        production_request_id: requestId, cover, finals };
+    const sameMaster=row=>item4FinishedPlayUrlEquivalent(f(row,"Final_File_URL"),master)
+      && item4FinishedPlayUrlEquivalent(f(row,"Publish_Asset_URL"),master)
+      && !String(f(row,"Composition_ID") || "").trim() && !String(f(row,"Remotion_Job_ID") || "").trim();
+    const hasAttempt=row=>item4PlatformOutputHasPublishedIdentity(row)
+      || ["Publishing","Published"].includes(String(f(row,"Publish_Status") || ""))
+      || Number(f(row,"Publish_Attempt_Count") || 0)>0 || Number(f(row,"Studio_Publish_Dispatch_Count") || 0)>0
+      || ["Platform_Post_URL","Platform_Post_ID","Published_At","TikTok_Publish_ID","Publish_Locked_By"].some(k=>String(f(row,k)||"").trim());
+    const freshReady=row=>!f(row,"Do_Not_Publish") && !hasAttempt(row) && !f(row,"Auto_Publish_Enabled")
+      && !["Approved","Changes Requested","Rejected"].includes(String(f(row,"Review_Status")||""))
+      && f(row,"Output_Status")==="Ready for Review" && sameMaster(row)
+      && !azOutputQueueBlockers(row).length && studioOutputReadyForPublishApproval(row);
+    const heldApproval=row=>immediate && !f(row,"Do_Not_Publish") && !hasAttempt(row) && !f(row,"Auto_Publish_Enabled")
+      && owned(row) && f(row,"Review_Status")==="Approved" && f(row,"Output_Status")==="Approved for Publishing"
+      && f(row,"Publish_Method")==="Automated" && sameMaster(row) && !azOutputQueueBlockers(row).length
+      && ["Ready to Schedule","Ready to Publish"].includes(String(f(row,"Publish_Status")||""))
+      && Number.isFinite(Date.parse(String(f(row,"Scheduled_Post_Date")||"")));
+    const blocked=pending.filter(row=>!freshReady(row)&&!heldApproval(row));
+    const metadataMissing=blocked.some(row=>!f(row,"Do_Not_Publish")&&!hasAttempt(row)
+      && azOutputQueueBlockers(row).some(reason=>["caption","cover"].includes(reason)));
+    const candidates=pending.filter(row=>freshReady(row)||heldApproval(row));
+    if (!candidates.length) {
+      if (metadataMissing) { try { await enqueueStudioProductionJob(env,requestId,{resume:true}); } catch {} }
+      return { waiting:wait,reason:"destination_not_ready", metadata_missing:metadataMissing,
+        blocked:blocked.map(row=>row.id), missing:[], duplicates:[], unsupported:[] };
     }
-  }
-  if (!pending.length) {
-    if (publishMode !== "immediate") return { skipped: "already_queued", count: outputs.length, cover, finals };
-    // All six vertical destinations (or the one horizontal destination) are
-    // preflighted and approved while Auto_Publish_Enabled=false. One Airtable
-    // batch commits the release only after the entire group is staged.
-    // #4038 / 6863 — Auto_Publish_Enabled alone left Publish_Method blank on
-    // some Stories; group release must stamp Automated with the arm.
-    const released = await airtableBatchUpdate(env, env.AIRTABLE_OUTPUT_TABLE_ID,
-      releasable.map((row) => ({ id: row.id, fields: {
-        Auto_Publish_Enabled: true,
-        Publish_Method: "Automated",
-      } })));
-    if (released.length !== releasable.length
-      || releasable.some((row) => !released.some((saved) => saved.id === row.id
-        && f(saved, "Auto_Publish_Enabled") === true
-        && String(f(saved, "Publish_Method") || "").trim() === "Automated"))) {
-      return { waiting: "publish_now_preflight", reason: "group_release_readback_failed",
-        production_request_id: requestId, expected: releasable.length, actual: released.length };
+    // Rotate a bounded selection across independent lanes so a repeatedly
+    // rejected destination cannot monopolize the guarded Worker budget.
+    const offset=Number.isInteger(options.destinationOffset) ? options.destinationOffset : Math.floor(Date.now()/60000);
+    const row=candidates[((offset % candidates.length)+candidates.length)%candidates.length];
+    const platform=f(row,"Platform");
+    const stillOwned=async current=>{
+      const latest=await finishedVideoCanonicalRead(env,"Production Requests",requestId);
+      return latest?.id===requestId && f(latest,"Request_Status")==="Promoted"
+        && finishedPublishMode(studioRequestNotesText(latest))===publishMode
+        && current?.id===row.id && f(current,"Platform")===platform
+        && studioOutputTypeLabel(current)===studioOutputTypeLabel(row)
+        && arrayOrEmpty(f(current,"Production_Request_Output")).length===1
+        && arrayOrEmpty(f(current,"Production_Request_Output"))[0]===arrayOrEmpty(f(row,"Production_Request_Output"))[0]
+        && arrayOrEmpty(f(current,"Content_Profile")).length===1 && arrayOrEmpty(f(current,"Content_Profile"))[0]===profile.id;
+    };
+    try {
+      if (heldApproval(row)) {
+        // Recover only an attributable, unattempted old two-phase approval.
+        // Its existing reservation remains owned by the canonical scheduler.
+        await withOutputApprovalLock(env.STUDIO_MEDIA,row.id,async()=>{
+          const current=await finishedVideoCanonicalRead(env,"Platform Outputs",row.id);
+          if (!await stillOwned(current) || !heldApproval(current)) throw new Error("Finished Video release owner changed");
+          await airtableFetch(env,env.AIRTABLE_OUTPUT_TABLE_ID,row.id,{method:"PATCH",body:JSON.stringify({
+            fields:{Auto_Publish_Enabled:true,Publish_Method:"Automated"},typecast:true})});
+        });
+      } else {
+        await approveOutputRecordForPublishing(env,row,provenance,new Date().toISOString(),
+          immediate ? {scheduled_post_date: "immediate", publish_now: true} : {},
+          {profile, recheckBestSlot:!immediate, requireFutureSchedule:!immediate, siblingRows:outputs,
+            finishedDestinationGuard:async current=>await stillOwned(current)&&freshReady(current)});
+      }
+    } catch (error) {
+      if (finishedReservationRecoveryError(error)) {
+        const recovery=await recoverFinishedVideoReservation(env,{profileId:profile.id,platform,error});
+        return { waiting:"schedule_reservation_recovery",reason:recovery.status,output_id:row.id };
+      }
+      return {waiting:wait,reason:"destination_approval_deferred",output_id:row.id,error:String(error?.message||error)};
     }
-    await markGroupReleased();
-    return { ok: true, released_count: released.length, count: outputs.length,
-      production_request_id: requestId, cover, finals };
+    const saved=await finishedVideoCanonicalRead(env,"Platform Outputs",row.id);
+    if (saved?.id!==row.id || !complete(saved))
+      return { waiting:wait,reason:"destination_release_readback_unverified",output_id:row.id };
+    return {ok:true,waiting:immediate?"destination_release":"mae_schedule",approved_count:1,
+      released_count:immediate?1:0,scheduled_count:outputs.length-pending.length+1,remaining:pending.length-1,
+      output_id:row.id};
   }
-
+  const pending = outputs.filter(row=>!verifiedPublished(row)
+    && f(row,"Review_Status")!=="Approved" && f(row,"Output_Status")!=="Approved for Publishing");
   // Approve whichever destinations are ready now. Stories still rendering must not
   // hold Reels/Shorts/TikTok at Ready for Review (no human Approve gate on AZ).
   const assessed = pending.map((row) => ({
@@ -12116,14 +12030,14 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
         scheduled_at: scheduleIso,
       };
     });
-    const immediate = publishMode === "immediate";
+    const immediate = false;
     let updated;
     try {
       updated = await approveOutputRecordForPublishing(env, row,
         immediate ? "Completed Video — all-outputs Publish Now" : "AZ finished-video auto-queue", stamp, {
         ...(immediate ? { scheduled_post_date: "immediate", publish_now: true } : (iso ? { scheduled_post_date: iso } : {})),
         timezone: timeZone,
-      }, { occupiedMs, timeZone, extraSiblings, ...(immediate ? { recheckBestSlot: false, deferPublishUntilGroupRelease: true } : {}) });
+      }, { occupiedMs, timeZone, extraSiblings, ...(immediate ? { recheckBestSlot: false } : {}) });
     } catch (error) {
       // The guarded scheduler never reaches the legacy reservation QA sweep.
       // Recover only the actual fenced lane owner; never retry approval in the
