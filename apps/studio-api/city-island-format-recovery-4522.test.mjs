@@ -57,3 +57,18 @@ test("City Island exact continuation executes before guarded scheduler return wi
   for(const fence of ["!windowsOutageState().active","!windowsOutageProductionPaused()","!recoverySupabaseCircuitOpen()",'studioPhase6WriteSource(env) === "supabase"',"Date.now() - scheduledAt < 60000",'redirect:"manual"'])assert.ok(lane.includes(fence),fence);
   assert.ok(lane.includes("ctx.waitUntil(resumeCityIslandFormat4522("));
 });
+
+
+test("exact partial City Island requires returned original receipt and repairs only missing destinations once",async()=>{
+  const f=fixture();
+  const held={id:"f8d13bcd-14ed-4305-ba44-dd9ee10368b5",airtable_record_id:"recoo8bWtLko8elOf",output_number:11909,content_item_id:f.parent.id,content_profile_id:f.parent.content_profile_id,platform:"Instagram",studio_output_type:"Carousel",output_status:"In Production",review_status:"Pending Review",publish_status:"Not Ready",render_status:"Native Photo Route",do_not_publish:true,auto_publish_enabled:false,publish_hold_source:"pipeline",publish_hold_reason:"Recovery fanout requires separate safety verification before publishing.",error_messages:{Production_Request_Output:["recGHymjMOVmcBTdm"]}};
+  f.outputs.push(held);f.req.output_plan={items:plan.expected};f.req.output_plan_status="Ready";f.req.variant_status="Ready";f.req.variant_manifest={complete:true};
+  f.rows.push({airtable_record_id:"recGHymjMOVmcBTdm",platform:"Instagram",output_type:"Carousel",production_request_id:rid,enabled:true,content_item_id:cid,platform_output_id:held.id},{airtable_record_id:"recG0TMItfE3pjNON",platform:"Facebook",output_type:"Multi-Image Post",production_request_id:rid,enabled:true},{airtable_record_id:"recunFk2ueUpwVv7j",platform:"TikTok",output_type:"Multi-Photo",production_request_id:rid,enabled:true});
+  const read=f.deps.read;f.deps.read=async path=>path.startsWith("studio_global_workload_leases?")?[]:read(path);
+  f.deps.bucket.get=async()=>null;
+  assert.equal((await resumeCityIslandFormat4522(f.deps)).skipped,"original_promotion_receipt_unsettled");
+  f.deps.bucket.get=async()=>({json:async()=>({request:"recJ0BBYDZLaHt6G0",stage:"promote",status:"uncertain_no_automatic_repeat"})});
+  held.do_not_publish=false;assert.ok((await resumeCityIslandFormat4522(f.deps)).skipped);held.do_not_publish=true;
+  await resumeCityIslandFormat4522(f.deps);await resumeCityIslandFormat4522(f.deps);
+  assert.deepEqual(f.stages,["complete-missing"]);
+});

@@ -1548,7 +1548,7 @@ export default {
           // Previous release: 0.10.1254-pastdue-reel-cdn-975a
           // Previous release: 0.10.1255-city-island-guarded-cron-4522
           // Previous release: 0.10.1256-pastdue-arm-note-admit-975a
-          version: "0.10.1257-pastdue-five-remain-975a",
+          version: "0.10.1258-city-island-missing-only-4522",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5077,6 +5077,12 @@ export default {
         runStage:async(stage,plan)=>{
           const authorization=await resolveStudioCronAuthorization(env);
           const id="recJ0BBYDZLaHt6G0";
+          if(stage==="complete-missing"){
+            const idea=await loadAuthorizedIdea(env,"rec0b6e1f24a7f437",authorization);
+            const result=await finalizeProductionRequestPromotion(env,id,idea,ctx,{recoveryHold:true,skipDirectiveSync:true,cityIslandMissingOnly:true});
+            if(result?.supersededByRequestId||result?.outputFanout?.enabled_output_count!==3)throw Error("Exact City Island missing-only continuation not verified");
+            return;
+          }
           const body=stage==="plan"?{platforms:plan.platforms,package:plan.package,overrides:plan.overrides,extras:plan.extras,skip_fbs1_guard:true}
             :stage==="promote"?{revision_approve:true}:{};
           const path="/api/production-requests/"+id+"/"+(stage==="promote"?"promote":stage);
