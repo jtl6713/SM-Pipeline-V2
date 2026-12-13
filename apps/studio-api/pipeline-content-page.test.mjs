@@ -13,7 +13,10 @@ test("content page selects IDs before grouped outputs", () => {
  assert.ok(start >= 0);
  assert.ok(body.includes("content_number.desc.nullslast,id.desc"));
  assert.ok(body.includes("content_item_id=in."));
- assert.ok(body.includes("content_ids: page.map"));
+ assert.ok(body.includes("const page = (contents || []).slice(0, size)"));
+ assert.ok(body.includes("const activePage = page.filter"));
+ assert.ok(body.includes("content_ids: activePage.map"));
+ assert.ok(body.includes("skip + page.length"));
  assert.ok(!body.includes("scheduled_post_date="));
 });
 test("profile date filtering honors IANA timezone and DST", () => {
@@ -45,8 +48,9 @@ test("profile dates resolve exact local midnights across spring and fall DST", (
   assert.equal(pipelineLocalMidnightUtc("2026-03-08", "America/New_York"), "2026-03-08T05:00:00.000Z");
 });
 
-test("content pages include zero-output groups without fabricated platform records", () => {
-  assert.ok(reads.includes("content_groups: page.map"));
+test("content pages include active zero-output groups without fabricated platform records", () => {
+  assert.ok(reads.includes("content_groups: activePage.map"));
+  assert.ok(reads.includes('request_status !== "Cancelled"'));
   assert.ok(worker.includes("content_groups: packed.content_groups"));
 });
 
