@@ -4,6 +4,7 @@ import {factorySupabaseApprovalRows} from "./factory-supabase-approval.mjs";
 import {supabaseRest} from "./supabase-pipeline-reads.mjs";
 import {classifyAdminPublishingHold} from "./admin-publishing-holds.mjs";
 import {evaluateReviewPackage, factoryApprovalHoldReleaseEligibility, verifyReviewImages} from "./review-package-readiness.mjs";
+import {scopedMixQuality} from "./factory-scoped-mix-4324.mjs";
 import {assertSupabaseNativeGalleryPublicationPackage} from "./native-gallery-package-guard.mjs";
 
 const REC=/^rec[A-Za-z0-9]{14}$/;
@@ -40,6 +41,43 @@ export async function releaseFactoryHoldInSupabase(env,id,auth,{
   if(!row.id||!row.updated_at)deny("Output revision missing");
   const storyReplacement=story2915ReleaseReady(row);
   if(storyReplacement)await verifyStory();
+  // A completed scoped remix still belongs to its revision ledger until
+  // reconciliation. A normal PATCH cannot release it. An explicit authorized
+  // Factory click should perform the existing exact completion transaction
+  // immediately, rather than waiting for a scheduled QA scan.
+  if(row.publish_hold_source==="factory-scoped-mix-4324"){
+    const revision=row.error_messages?.Studio_Scoped_Mix_4324?.revision_id;
+    if(!/^[a-f0-9-]{36}$/.test(String(revision||"")))deny("Exact mix revision unavailable; refresh Factory");
+    const exact=await rest(env,"platform_outputs?id=eq."+encodeURIComponent(row.id)+"&select=*&limit=2");
+    if(!Array.isArray(exact)||exact.length!==1||exact[0].airtable_record_id!==id||
+      exact[0].updated_at!==row.updated_at||exact[0].publish_hold_set_at!==row.publish_hold_set_at||
+      exact[0].content_profile_id!==row.content_profile_id||!noSchedule(exact[0])||
+      exact[0].platform_publish_response||formalReleaseBlock(exact[0]))deny("Output changed; refresh Factory before releasing");
+    const full=exact[0];
+    const revisions=await rest(env,"factory_scoped_mix_4324?revision_id=eq."+encodeURIComponent(revision)+
+      "&output_id=eq."+encodeURIComponent(row.id)+"&select=*&limit=2");
+    if(!Array.isArray(revisions)||revisions.length!==1||revisions[0].revision_id!==revision||
+      revisions[0].output_id!==row.id||!scopedMixQuality(full,revisions[0]))
+      deny("Current mix revision is not complete or requires separate corrective-media acceptance");
+    let result;
+    try{
+      result=await rest(env,"rpc/studio_4324_reconcile_scoped_mix",{method:"POST",headers:{Prefer:"return=representation"},
+        body:{p_revision:revision,p_expected:full,p_action:"complete"}});
+    }catch{
+      deny("Could not confirm mix release. Refresh Factory to check its current status.",503);
+    }
+    if(result?.accepted!==true||result.revision_id!==revision||result.action!=="complete")
+      deny("Mix revision changed; refresh Factory before releasing");
+    const after=(await read(env,[id])).get(id)?.row;
+    if(!after||after.id!==row.id||after.do_not_publish!==false||after.auto_publish_enabled!==false||
+      after.publish_retry_eligible!==false||!noSchedule(after)||after.platform_publish_response||
+      after.output_status!=="Ready for Review"||after.review_status!=="Review Sent"||after.publish_status!=="Not Ready"||
+      after.error_messages?.Studio_Scoped_Mix_4324?.revision_id!==revision||
+      after.error_messages?.Studio_Scoped_Mix_4324?.state!=="completed"||!after.publish_hold_released_at)
+      deny("Mix release readback incomplete; refresh Factory before taking another action",503);
+    return {id,released:true,auto_publish_enabled:false,approved:false,scheduled:false,published:false,
+      message:"Publishing hold released for formal review. Nothing was approved, scheduled or published."};
+  }
   const stamp=new Date().toISOString();
   const note="Factory formal-review release. No approval, schedule or publication authorized.";
   const selector="platform_outputs?"+[
@@ -48,11 +86,12 @@ export async function releaseFactoryHoldInSupabase(env,id,auth,{
     "do_not_publish=eq.true",eq("auto_publish_enabled",row.auto_publish_enabled),
     "scheduled_post_date=is.null","studio_scheduled_at=is.null","youtube_scheduled_publish_at=is.null","published_at=is.null","platform_post_url=is.null",
   ].join("&");
-  const changed=await rest(env,selector,{method:"PATCH",headers:{Prefer:"return=representation"},body:{
+  let changed;
+  try{changed=await rest(env,selector,{method:"PATCH",headers:{Prefer:"return=representation"},body:{
     do_not_publish:false,auto_publish_enabled:false,publish_retry_eligible:false,updated_at:stamp,
     publish_hold_release_actor:actor,publish_hold_release_note:note,
     ...(storyReplacement?story2915ReleasePatch(row,actor,stamp):{}),
-  }});
+  }});}catch{deny("Could not confirm hold release. Refresh Factory to check its current status.",503);}
   if(!Array.isArray(changed)||changed.length!==1||changed[0].airtable_record_id!==id)deny("Hold revision changed; no release confirmed");
   const after=(await read(env,[id])).get(id)?.row;
   if(!after||after.id!==row.id||after.do_not_publish!==false||after.auto_publish_enabled!==false||
