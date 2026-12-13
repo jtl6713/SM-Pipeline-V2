@@ -78,6 +78,7 @@ export function storyboardFanoutInventory({request,idea,parent,plans,outputs}) {
      request.idea_candidate_id!==idea.id||
      (request.promoted_content_item_id&&request.promoted_content_item_id!==parent.id)||
      parent.production_request_id!==request.id||parent.content_profile_id!==idea.content_profile_id||
+     parent.content_status==="Archived"||[true,"true","Yes"].includes(parent.extras?.Do_Not_Produce)||idea.payload?.Studio_Hold_At||
      idea.status!=="Promoted"||idea.production_mode!=="automatic"||idea.production_source!=="script_a_short"||
      idea.payload?.Promoted_Content_Record_ID!==parent.airtable_record_id||
      JSON.stringify(idea.payload?.["Production Requests"])!==JSON.stringify([request.airtable_record_id])||
