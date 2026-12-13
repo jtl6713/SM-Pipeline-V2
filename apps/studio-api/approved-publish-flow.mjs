@@ -44,6 +44,32 @@ export function exactOriginalScheduledHold(row, { existingTikTok = false } = {})
     read("SM_3159_Outage_MAE_Receipt","sm_3159_outage_mae_receipt")==null&&
     read("Studio_Overdue_MAE_Recovery_Receipt","studio_overdue_mae_recovery_receipt")==null;
 }
+const ARM_NOTE = /^(past-due-arm:|predue-weed:|fb-reel-ready-public:)/;
+
+/**
+ * The minute arm rewrites a dispatch note onto tips that still have no
+ * provider id. That note is not a Graph/TikTok/YouTube attempt. Facebook
+ * Stories stay out: a prior dispatch with no saved media id is not replayed.
+ */
+export function armNoteUnpublishedFirstSend(row) {
+  const read = (name, snake) => field(row, name, snake);
+  const note = str(read("Studio_Publish_Dispatch_Note", "studio_publish_dispatch_note"));
+  if (!ARM_NOTE.test(note)) return false;
+  if (Number(read("Publish_Attempt_Count", "publish_attempt_count") || 0) !== 0) return false;
+  const platform = str(read("Platform", "platform"));
+  const outputType = str(read("Platform_Output_Type", "platform_output_type"));
+  if (platform === "Facebook" && /Story/i.test(outputType)) return false;
+  const blocked = [
+    "Publish_Error_Stage", "Publish_Error_Message",
+    "Platform_Post_ID", "Platform_Media_ID",
+    "YouTube_Video_ID", "YouTube_Upload_Job_ID",
+    "IG_Story_Container_ID", "IG_Story_Post_ID", "IG_Story_Response_JSON",
+    "FB_Slideshow_Meta_Video_ID", "TikTok_Draft_Publish_ID",
+    "Instagram_Reel_Container_ID",
+  ];
+  return blocked.every((name) => !present(read(name, name.toLowerCase())));
+}
+
 export function assessFreshSupabasePublish(row, { nowMs = Date.now(), originalFutureHoldCutoff = null, allowTikTokCatchup = false } = {}) {
   return assess(row, nowMs, false, originalFutureHoldCutoff, allowTikTokCatchup);
 }
@@ -152,8 +178,9 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
   const originalFutureHold=Number.isFinite(originalFutureHoldCutoff)&&slotAt!==null&&
     slotAt>originalFutureHoldCutoff&&slotAt<=nowMs&&nowMs-slotAt<300000&&exactOriginalScheduledHold(row);
   const auditedEarlyHold = originalFutureHold || originalProof && (receiptValid || originalSlot === slotAt);
+  const armFirst = armNoteUnpublishedFirstSend(row);
   if (!Number.isFinite(dispatchCount) || !Number.isFinite(providerAttempts) ||
-      (!historicalRecovered && !auditedYt0 && (providerAttempts !== 0 || (dispatchCount !== 0 && !auditedEarlyHold))))
+      (!historicalRecovered && !auditedYt0 && !armFirst && (providerAttempts !== 0 || (dispatchCount !== 0 && !auditedEarlyHold))))
     return block("previous_attempt_requires_provider_reconciliation");
   const platform = str(read("Platform", "platform"));
   const outputType = str(read("Platform_Output_Type", "platform_output_type"));
@@ -222,6 +249,7 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
     if(historicalRecovered&&["Studio_Publish_Dispatch_At","Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At"].includes(name))continue;
     if (name === "Studio_Publish_Dispatch_At" && auditedEarlyHold) continue;
     if (auditedYt0 && ["Studio_Publish_Dispatch_At","Publish_Started_At","Last_Publish_Attempt_At"].includes(name)) continue;
+    if (armFirst && ["Studio_Publish_Dispatch_At","Publish_Started_At","Last_Publish_Attempt_At"].includes(name)) continue;
     if (virginCounters && ["Publish_Started_At", "Last_Publish_Attempt_At"].includes(name)) continue;
     if (present(read(name, name.toLowerCase()))) return block("prior_provider_or_dispatch_identity");
   }

@@ -18,6 +18,30 @@ test("fresh exact approved video and committed reservation only",()=>{
   // #4038: virgin Past Due remains publishable past the 5-minute due window.
   const virgin=freshVideoEntryGate(fixture(),at+300000);
   assert.equal(virgin.ok,true);assert.equal(virgin.virginPastDue,true);
+  const armed=fixture();
+  armed.row.platform="Instagram";
+  armed.row.platform_output_type="Instagram Story";
+  armed.record.fields.Platform="Instagram";
+  armed.record.fields.Platform_Output_Type="Instagram Story";
+  armed.record.fields.Studio_Publish_Dispatch_Note="past-due-arm: IG Story RTP + CDN → AP1-IGS create";
+  armed.record.fields.Studio_Publish_Dispatch_Count=1;
+  armed.record.fields.Studio_Publish_Dispatch_At="2026-10-22T00:11:48.580Z";
+  const armedGate=freshVideoEntryGate(armed,at+600000);
+  assert.equal(armedGate.ok,true);
+  assert.equal(armedGate.virginPastDue,true);
+  const story=structuredClone(armed);
+  story.row.platform="Facebook";
+  story.row.platform_output_type="Facebook Story";
+  story.record.fields.Platform="Facebook";
+  story.record.fields.Platform_Output_Type="Facebook Story";
+  story.record.fields.Publish_Asset_URL="https://media.chicagoshining.com/studio/previews/recAAAAAAAAAAAAAA/current.mp4";
+  story.record.fields.Final_File_URL=story.record.fields.Publish_Asset_URL;
+  story.row.final_file_url=story.record.fields.Publish_Asset_URL;
+  story.record.fields.Studio_Publish_Dispatch_Note="past-due-arm: FB Story RTP + CDN → Ready for Assets for FB-STORY-GRAPH";
+  assert.equal(freshVideoEntryGate(story,at+600000).ok,false);
+  const attempted=structuredClone(armed);
+  attempted.record.fields.Publish_Attempt_Count=15;
+  assert.equal(freshVideoEntryGate(attempted,at+600000).ok,false);
   assert.equal(freshVideoEntryGate(fixture(),at+72*60*60*1000+1).ok,false);
   assert.equal(freshVideoEntryGate(fixture(),at-300000).ok,false);
   for(const modify of [

@@ -4,7 +4,7 @@ import {WINDOWS_OUTAGE_RESUMED_AT} from "./windows-outage-control.mjs";
 import {HISTORICAL_RECEIPT,historicalEvidence,historicalRecordEvidence,historicalLedgerMatches,historicalTikTokCatchupScope} from "./historical-backlog-mae.mjs";
 // #3159 fresh, already-approved video admission. Never a backlog drain.
 import { REVIEWED_REPAIR_ID, REVIEWED_REPAIR_KEY, reviewedRepairEvidence, reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
-import { assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
+import { armNoteUnpublishedFirstSend, assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { maeZonedDateTimeParts, maeZonedWallToUtcMs } from "./mae-schedule.mjs";
 import { CALENDAR_PAST_DUE_RECEIPT } from "./calendar-past-due-mae.mjs";
@@ -95,10 +95,11 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   const committedCatchup=committedHistoricalSameDay(record,due,nowMs);
   // Untouched approved tips that already missed the 5-minute due window must
   // still publish (LA 6783/6543). Do not require another far MAE rebook first.
+  const untouchedDispatch=Number(f.Studio_Publish_Dispatch_Count||0)===0&&Number(f.Publish_Attempt_Count||0)===0
+    &&!has(f.Studio_Publish_Dispatch_Note)&&!has(f.Studio_Publish_Dispatch_At);
   const virginPastDue=Number.isFinite(due)&&Number.isFinite(nowMs)&&due<=nowMs
     && nowMs-due<VIRGIN_PAST_DUE_LOOKBACK_MS&&due>FRESH_VIDEO_CUTOFF
-    && Number(f.Studio_Publish_Dispatch_Count||0)===0&&Number(f.Publish_Attempt_Count||0)===0
-    &&!has(f.Studio_Publish_Dispatch_Note)&&!has(f.Studio_Publish_Dispatch_At)
+    && (untouchedDispatch || armNoteUnpublishedFirstSend(record))
     &&["Facebook","Instagram","YouTube"].includes(f.Platform);
   if(route[1]==="FB-STORY-GRAPH"&&!/^https:\/\/media\.chicagoshining\.com\//.test(String(f.Publish_Asset_URL||f.Studio_Preview_URL||"")))
     return no("facebook_story_public_preview_required");

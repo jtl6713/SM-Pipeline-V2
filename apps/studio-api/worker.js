@@ -130,7 +130,7 @@ import { studioHealTikTokEmailedHandoffPastDue } from "./tiktok-emailed-handoff-
 import { studioHealStaleMissingSlideshowSkip } from "./stale-missing-slideshow-heal.mjs";
 import { studioHealFbReelReadyPublic } from "./fb-reel-ready-public-heal.mjs";
 import { studioHealPastDueProactiveArm } from "./past-due-proactive-arm-heal.mjs";
-import { studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
+import { studioClearDeadInstagramStoryContainers, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
 import { studioHealIgCarouselParentReadyRestore } from "./carousel-parent-ready-restore.mjs";
 import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
 import {
@@ -1545,7 +1545,9 @@ export default {
           // Previous release: 0.10.1244-prepare-preserve-media-4273
           // Previous release: 0.10.1252-city-island-format-recovery-4522
           // Previous release: 0.10.1253-pastdue-guarded-finish-975a
-          version: "0.10.1255-city-island-guarded-cron-4522",
+          // Previous release: 0.10.1254-pastdue-reel-cdn-975a
+          // Previous release: 0.10.1255-city-island-guarded-cron-4522
+          version: "0.10.1256-pastdue-arm-note-admit-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5144,9 +5146,17 @@ export default {
           })().catch(()=>console.warn("3466 ordinary TikTok continuation unavailable")));
         }
         if (WINDOWS_OUTAGE_MAINTENANCE_ENABLED && !recoverySupabaseCircuitOpen()) {
-          ctx.waitUntil(runStagedFreshVideoPublish(env)
-            .then(result=>console.info("3159 staged fresh video",JSON.stringify(result)))
-            .catch(()=>console.warn("3159 staged fresh video unavailable; no replay")));
+          ctx.waitUntil((async () => {
+            // A dead Story container (upload error, no post id) blocks the
+            // fresh-video create. Clear it before admission, in this same
+            // turn, so the create sees a row with no container.
+            const cleared = await studioClearDeadInstagramStoryContainers(env, { limit: 2 });
+            if (cleared?.cleared?.length) {
+              console.info("3159 cleared dead IG Story containers", JSON.stringify(cleared));
+            }
+            const result = await runStagedFreshVideoPublish(env);
+            console.info("3159 staged fresh video", JSON.stringify(result));
+          })().catch(() => console.warn("3159 staged fresh video unavailable; no replay")));
         }
         // #4038: AP0C–AP5C / FB0–FB3 / FBS4 / YT0–YTS3 lived only on the legacy
         // light/heavy branch, which the guarded scheduler return never reaches.
@@ -5292,7 +5302,7 @@ export default {
           // reconcile itself skips rate-limit parks and rows without a
           // public URL. Kept separate from the public-URL heal so a scan
           // error cannot skip the create.
-          ctx.waitUntil(studioReconcileFacebookReels(env, { limit: 1 })
+          ctx.waitUntil(studioReconcileFacebookReels(env, { limit: 4 })
             .then((results) => console.info("3159 guarded FBS3", JSON.stringify({
               checked: Array.isArray(results) ? results.length : 0, results,
             })))
