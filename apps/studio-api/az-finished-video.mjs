@@ -1,3 +1,4 @@
+import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 export const AZ_ORIGIN = "az-finished-video";
 export const AZ_INPUT = "finished-video";
 
@@ -149,7 +150,7 @@ export function shouldCreateFinishedOutput(existingKeys, wantedKey, { horizontal
 }
 
 export function azOutputLockToken(now = Date.now()) {
-  return `az-output-lock=${Number(now)}-${Math.random().toString(36).slice(2, 8)}`;
+  return `az-output-lock=${Number(now)}-${secureProductionIdSuffix(6)}`;
 }
 
 export function azOutputLockAgeMs(notes, now = Date.now()) {

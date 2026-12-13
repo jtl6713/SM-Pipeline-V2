@@ -1079,7 +1079,7 @@ export async function harvestAutonomousYoutube(env, options = {}) {
   const youtubeKey = settings.YOUTUBE_API_KEY || env.YOUTUBE_API_KEY;
   if (!youtubeKey) return [];
   const publishedAfter = youtubePublishedAfterIso();
-  const query = queries[Math.floor(Math.random() * queries.length)];
+  const query = queries[Math.floor((crypto.getRandomValues(new Uint32Array(1))[0] / 0x100000000) * queries.length)];
   const searchUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&order=date&maxResults=8&publishedAfter=${encodeURIComponent(publishedAfter)}&q=${encodeURIComponent(query)}&key=${encodeURIComponent(youtubeKey)}`;
   try {
     const response = await fetch(searchUrl);

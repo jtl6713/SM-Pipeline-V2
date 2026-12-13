@@ -5318,7 +5318,7 @@ export async function reviewOutputCreative(request, env, url, authorization, ctx
       return respond(request, env, {
         ok: false,
         action: "approve_for_publishing",
-        error: error instanceof Error ? error.message : String(error),
+        error: "Approval failed. Check the output status and retry if it is still awaiting approval.",
       }, 500);
     }
   }
@@ -9038,13 +9038,14 @@ export async function getStudioDeskActivity(request, env) {
       error: failedAll ? errors[0] : undefined,
     });
   } catch (error) {
+    console.warn("Studio desk activity unavailable", error);
     return respond(request, env, {
       ok: true,
       events: [],
       desk_events: [],
       test_events: [],
       source: "unavailable",
-      error: String(error?.message || error),
+      error: "Desk activity unavailable. Retry the request.",
     });
   }
 }
@@ -12193,7 +12194,10 @@ export async function getStudioReadyProductionDiagnostic(request, env, url) {
   try {
     const object = await env.STUDIO_MEDIA.get("studio/state/ready-production/v1/last-run.json");
     if (object) heartbeat = JSON.parse(await object.text());
-  } catch (error) { heartbeat = { read_error: String(error?.message || error).slice(0, 180) }; }
+  } catch (error) {
+    console.warn("Ready-production heartbeat read failed", error);
+    heartbeat = { read_error: "Ready-production heartbeat unavailable" };
+  }
   const jobs = await Promise.all(ids.map(async (id) => {
     try {
       const job = await readyProductionRead(env.STUDIO_MEDIA, id);
@@ -12210,7 +12214,8 @@ export async function getStudioReadyProductionDiagnostic(request, env, url) {
         lease_expires_ms: Number(job.lease_expires_ms || 0),
       };
     } catch (error) {
-      return { idea_id: id, found: false, read_error: String(error?.message || error).slice(0, 180) };
+      console.warn("Ready-production job read failed", id, error);
+      return { idea_id: id, found: false, read_error: "Ready-production job unavailable" };
     }
   }));
   return respond(request, env, {
@@ -12943,7 +12948,14 @@ export function isTikTokPostUrl(url) {
   // Keep aligned with tiktok-complete.mjs.
   const value = String(url || "").trim();
   if (!value) return false;
-  return value.toLowerCase().includes("tiktok.com");
+  try {
+    const parsed = new URL(value);
+    const hostname = parsed.hostname.toLowerCase();
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password
+      && (hostname === "tiktok.com" || hostname.endsWith(".tiktok.com"));
+  } catch {
+    return false;
+  }
 }
 /*__STUDIO_WORKER_END:isTikTokPostUrl__*/
 

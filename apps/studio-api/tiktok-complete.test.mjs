@@ -24,6 +24,10 @@ test("accepts live TikTok post URLs and rejects empty or off-platform links", ()
   assert.equal(isTikTokPostUrl("https://vm.tiktok.com/ZMabc/"), true);
   assert.equal(isTikTokPostUrl(""), false);
   assert.equal(isTikTokPostUrl("https://instagram.com/p/abc"), false);
+  for (const url of ["https://tiktok.com.attacker.example/video/1", "https://attacker.example/tiktok.com", "https://attacker.example/?url=tiktok.com", "https://tiktok.com@attacker.example/video/1", "https://evil-tiktok.com/video/1", "http://www.tiktok.com/video/1", "https://name@www.tiktok.com/video/1", "tiktok.com/video/1"]) {
+    assert.equal(isTikTokPostUrl(url), false, url);
+  }
+  assert.equal(isTikTokPostUrl("https://tiktok.com/@creator/video/1"), true);
 });
 
 test("Studio can record a URL while the draft is waiting for manual posting", () => {

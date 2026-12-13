@@ -11068,7 +11068,7 @@ export async function studioDiscoverYoutubeChicagoCreators(env, options = {}) {
     return { ok: false, status: "needs_key", added: [], discovered: [], message: `Add YOUTUBE_API_KEY to discover ${studioSimilarProfileLabel(theme)} creators on YouTube.` };
   }
   const queries = STUDIO_INSIGHTS_DISCOVERY_QUERIES[theme] || STUDIO_INSIGHTS_DISCOVERY_QUERIES.chicago;
-  const query = queries[Math.floor(Math.random() * queries.length)];
+  const query = queries[Math.floor((crypto.getRandomValues(new Uint32Array(1))[0] / 0x100000000) * queries.length)];
   const searchUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=channel&maxResults=${encodeURIComponent(String(limit))}&q=${encodeURIComponent(query)}&key=${encodeURIComponent(youtubeKey)}`;
   const response = await fetch(searchUrl);
   const body = await response.json().catch(() => ({}));
