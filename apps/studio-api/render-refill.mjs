@@ -62,7 +62,7 @@ export async function readConcurrentCapacity({fetcher=fetch,runnerUrl="https://p
     }
     return {reason:kind+"_health_unavailable"};
   }
-  const base=String(runnerUrl||"").trim().replace(/\\/+$/,"");
+  const base=String(runnerUrl||"").trim().replace(/\/+$/,"");
   if(!base)return refused("runner_trial_unverified","runner_health_unconfigured");
   const runner=await read(base+"/health","runner");
   if(runner.reason)return refused("runner_trial_unverified",runner.reason);
