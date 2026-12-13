@@ -1282,7 +1282,8 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     "airtable_record_id", "output_number", "platform", "platform_output_type", "format",
     "studio_output_type", "review_status", "output_status", "publish_status",
     "do_not_publish", "test_run_id", "published_at", "platform_post_url",
-    "scheduled_post_date", "publish_asset_url", "final_file_url", "studio_preview_url",
+    "scheduled_post_date", "studio_scheduled_at", "publish_hold_reason",
+    "publish_asset_url", "final_file_url", "studio_preview_url",
     "selected_assets", "render_clip_list", "error_messages", "ig_carousel_status",
     "ig_carousel_next_retry_at", "ig_carousel_children_ready_count",
     "publish_next_retry_at", "tiktok_draft_type",
@@ -1335,6 +1336,17 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     }
     if (!patch) continue;
     matched += 1;
+    // A missing or stale studio clock keeps fresh video from listing the tip.
+    // The arm already rewrites these rows; copy the due time onto the clock
+    // without moving scheduled_post_date. Holds stay untouched.
+    if (patch.body && row.scheduled_post_date && !String(row.publish_hold_reason || "").trim()
+        && !patch.body.studio_scheduled_at) {
+      const dueMs = Date.parse(String(row.scheduled_post_date));
+      const clockMs = Date.parse(String(row.studio_scheduled_at || ""));
+      if (Number.isFinite(dueMs) && clockMs !== dueMs) {
+        patch.body.studio_scheduled_at = row.scheduled_post_date;
+      }
+    }
     try {
       await supabaseRest(env,
         "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),

@@ -45,3 +45,47 @@ test("a rejected native gallery or failed media probe causes zero release writes
  assert.equal(f.writes.length,0);
  }
  });
+
+function mixFixture({corrective=false,stale=false,fail=false}={}){
+ const revision="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",job="job-20261207123456-aaaaaaaa-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+ const mix={music:.57,ducked:.1995,voice:1.5,ducking:true,fade:6,...(corrective?{corrective:true}:{})};
+ const payload={filename:"studio-new.mp4",music:{volume:.57,duckingEnabled:true,duckingMultiplier:.35,duckFadeFrames:6},voiceover:{volume:1.5}};
+ const previewKey="studio/previews/"+id+"/jobs/"+job+".mp4",previewUrl="https://media.chicagoshining.com/"+previewKey;
+ const proof={version:1,job_id:job,sha256:"a".repeat(64),size_bytes:2000,drive_file_id:"fresh",preview_url:previewUrl,
+  renderer_terminal_proof:{ok:true,schema:"studio.selected-photo-terminal.1",claim_id:revision,job_id:job,status:"completed",artifact:{sha256:"a".repeat(64),size_bytes:2000}},
+  r2_preview_proof:{schema:"studio.r2-render-preview.1",key:previewKey,sha256:"a".repeat(64),size_bytes:2000},
+  contract:{frames:900,fps:30,width:1080,height:1920,required_audio:{music:true,voiceover:true}},
+  encoded:{duration_seconds:30,encoded_frames:900,width:1080,height:1920,audio_streams:1,peak_db:-5,mean_db:-20}};
+ const receipt={revision_id:revision,output_id:base.id,output_record_id:id,state:"attached",accepted_at:"2026-11-23T00:00:00Z",job_id:job,mix,payload,previous_final:"old-final",previous_preview:"old-preview"};
+ let row={...base,content_profile_id:"profile-uuid",publish_hold_source:"factory-scoped-mix-4324",publish_hold_reason:"Selected-output mix requires independent QA",
+  remotion_job_id:job,final_file_url:"https://drive.google.com/file/d/fresh/view",studio_preview_url:previewUrl,output_filename:payload.filename,render_total_frames:900,remotion_props:payload,
+  studio_effective_background_music_mode:"Yes",studio_effective_voiceover_mode:"Yes",
+  error_messages:{Studio_Scoped_Mix_4324:{revision_id:revision,state:"attached",job_id:job},Studio_Media_Contract_Receipt_JSON:JSON.stringify(proof),Studio_Preview_R2_Key:previewKey,Studio_Preview_Updated_At:"2026-11-24T00:10:00Z"}};
+ const calls=[];
+ const ops={read:async()=>new Map([[id,{row,profileId:profile,record}]]),verifyGallery:async()=>{},verifyImages:async r=>r,
+  rest:async(_e,path,opts)=>{calls.push({path,opts});
+   if(path.startsWith("platform_outputs?"))return [stale?{...row,updated_at:"changed"}:row];
+   if(path.startsWith("factory_scoped_mix_4324?"))return [receipt];
+   assert.equal(path,"rpc/studio_4324_reconcile_scoped_mix");
+   assert.deepEqual(opts.body,{p_revision:revision,p_expected:row,p_action:"complete"});
+   if(fail)throw Error("private Supabase PATCH URL");
+   row={...row,do_not_publish:false,publish_hold_released_at:"2026-11-24T13:00:00Z",error_messages:{...row.error_messages,Studio_Scoped_Mix_4324:{revision_id:revision,state:"completed",job_id:job}}};
+   return {accepted:true,revision_id:revision,action:"complete"};
+  }};
+ return {ops,calls,get row(){return row;}};
+}
+test("explicit release of finished scoped mix completes owning ledger in one click, no generic PATCH or publish",async()=>{
+ const f=mixFixture();const result=await releaseFactoryHoldInSupabase({},id,auth,f.ops);
+ assert.equal(result.released,true);assert.equal(result.approved,false);assert.equal(result.scheduled,false);assert.equal(result.published,false);
+ assert.equal(f.row.do_not_publish,false);assert.equal(f.row.error_messages.Studio_Scoped_Mix_4324.state,"completed");
+ assert.equal(f.calls.filter(c=>c.opts?.method==="POST").length,1);
+ assert.equal(f.calls.some(c=>c.opts?.method==="PATCH"),false);
+});
+test("scoped release preserves current corrective and stale revision guards; hides database internals on failure",async()=>{
+ for(const options of [{corrective:true},{stale:true}]){
+  const f=mixFixture(options);await assert.rejects(releaseFactoryHoldInSupabase({},id,auth,f.ops),/revision is not complete|Output changed/);
+  assert.equal(f.calls.some(c=>c.opts?.method==="POST"||c.opts?.method==="PATCH"),false);
+ }
+ const f=mixFixture({fail:true});await assert.rejects(releaseFactoryHoldInSupabase({},id,auth,f.ops),e=>e.status===503&&!e.message.includes("Supabase PATCH URL"));
+ assert.equal(f.row.do_not_publish,true);
+});
