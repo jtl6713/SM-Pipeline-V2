@@ -48,3 +48,29 @@ test("bounded historical response verifies actual bytes, rejects short and corru
  await assert.rejects(verifyHistoricalPreviewResponse(response(new Uint8Array(2000)),proof),/digest conflict/);
  assert.equal(await verifyHistoricalPreviewResponse(new Response(null,{status:404}),proof),null);
 });
+
+test("current signed corrective preview uses authenticated exact transport, rejects wrong bytes and stale identity",async()=>{
+ const data=new Uint8Array(2000).fill(19);
+ const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),x=>x.toString(16).padStart(2,"0")).join("");
+ const revision_id="95e073e5-08bc-4c4a-a46c-110350012593",newJob="job-20261212052921-67111f0d-9c5da83de9950ca0556c2a73f34811c1";
+ const newKey="studio/previews/"+id+"/jobs/"+newJob+".mp4",preview="https://media.chicagoshining.com/"+newKey;
+ const props={fps:30,durationInFrames:900};
+ const terminal={ok:true,status:"completed",claim_id:revision_id,job_id:newJob,artifact:{sha256:hash,size_bytes:2000}};
+ const row={...baseline,remotion_job_id:newJob,studio_preview_url:preview,do_not_publish:true,auto_publish_enabled:false,publish_status:"Not Ready",remotion_props:props,
+  error_messages:{...baseline.error_messages,Studio_Preview_R2_Key:newKey,Studio_Scoped_Mix_4324:{corrective:true,state:"attached",revision_id,job_id:newJob},
+   Studio_Media_Contract_Receipt_JSON:{version:1,job_id:newJob,drive_file_id:"oldDriveID123",preview_url:preview,sha256:hash,size_bytes:2000,
+    renderer_terminal_proof:terminal,r2_preview_proof:{key:newKey,sha256:hash,size_bytes:2000}}}};
+ const revision={revision_id,output_id:row.id,output_record_id:id,state:"attached",job_id:newJob,previous_job:job,payload:props,
+  mix:{corrective:{plan:{payload:props,required_audio:{voiceover:true}}}},artifact_reservation:{job_id:newJob,drive_id:"oldDriveID123",sha256:hash,size_bytes:2000}};
+ let calls=0;
+ const args={request:new Request(route("preview")),url:route("preview"),env,authorization:auth,respond,
+  read:async path=>path.startsWith("platform_outputs?")?[row]:[revision],
+  readBytes:async()=>{throw Error("direct historical reader must not be used");},
+  readCorrectiveBytes:async(media,k,size)=>{calls++;assert.equal(media,env.STUDIO_MEDIA);assert.equal(k,newKey);assert.equal(size,2000);return data.buffer;}};
+ const response=await serveCorrectiveAgentMedia(args);
+ assert.equal(response.status,200);assert.equal(response.headers.get("X-Studio-QA-SHA256"),hash);
+ assert.deepEqual(new Uint8Array(await response.arrayBuffer()),data);assert.equal(calls,1);
+ await assert.rejects(serveCorrectiveAgentMedia({...args,readCorrectiveBytes:async()=>new Uint8Array(2000).buffer}),/hash/);
+ let reads=0;
+ await assert.rejects(serveCorrectiveAgentMedia({...args,read:async path=>path.startsWith("platform_outputs?")?[{...row,output_number:++reads===1?11035:999}]:[revision]}),/revision changed/);
+});
