@@ -14,74 +14,98 @@ jobs:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'diagnose/3094-exact-current-qa-r2-proof'
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      TEMP_WORKER: issue3094-r2-proof-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Install same pinned Wrangler as protected production deploy
-        run: npm install --no-save --no-audit --no-fund wrangler@4.123.0
-      - name: Verify current private object bytes from actual bound buckets
+      - name: Prepare exact read-only bridge using actual live bindings
         shell: bash
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
           test -n "$CLOUDFLARE_API_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
-          tmp=$(mktemp -d)
-          trap 'rm -rf "$tmp"' EXIT
+          mkdir -m 700 /tmp/3094-proof
           root="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts"
           for script in chicagoshining-studio-api chicagoshining-r2-upload; do
-            curl -fsS --max-time 25 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$root/$script/settings" > "$tmp/$script.json"
-            jq -e '.success==true' "$tmp/$script.json" >/dev/null
+            curl -fsS --max-time 25 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$root/$script/settings" > "/tmp/3094-proof/$script.json"
+            jq -e '.success==true' "/tmp/3094-proof/$script.json" >/dev/null
           done
-          jq -er '[.result.bindings[]|select(.name=="STUDIO_MEDIA" and .type=="r2_bucket")|.bucket_name] | if length==1 then .[0] else empty end' "$tmp/chicagoshining-studio-api.json" > "$tmp/studio-bucket"
-          jq -er '[.result.bindings[]|select(.type=="r2_bucket")|.bucket_name]|unique|if length==1 then .[0] else empty end' "$tmp/chicagoshining-r2-upload.json" > "$tmp/upload-bucket"
-          python3 - "$tmp" <<'PY'
-          import pathlib,re,sys
-          root=pathlib.Path(sys.argv[1])
-          for label in ('studio','upload'):
-              name=(root/(label+'-bucket')).read_text().strip()
-              assert re.fullmatch(r'[a-z0-9][a-z0-9-]{0,62}',name)
-          print('QA_R2_BINDINGS_SAME='+str((root/'studio-bucket').read_text()==(root/'upload-bucket').read_text()).lower())
+          jq -er '[.result.bindings[]|select(.name=="STUDIO_MEDIA" and .type=="r2_bucket")|.bucket_name] | if length==1 then .[0] else empty end' /tmp/3094-proof/chicagoshining-studio-api.json > /tmp/3094-proof/studio-bucket
+          jq -er '[.result.bindings[]|select(.type=="r2_bucket")|.bucket_name]|unique|if length==1 then .[0] else empty end' /tmp/3094-proof/chicagoshining-r2-upload.json > /tmp/3094-proof/upload-bucket
+          python3 - <<'PY'
+          import pathlib,json,re,secrets
+          root=pathlib.Path('/tmp/3094-proof')
+          bindings={label:(root/(label+'-bucket')).read_text().strip() for label in ('studio','upload')}
+          assert all(re.fullmatch(r'[a-z0-9][a-z0-9-]{0,62}',name) for name in bindings.values())
+          print('QA_R2_BINDINGS_SAME='+str(bindings['studio']==bindings['upload']).lower())
+          token=secrets.token_urlsafe(48)
+          (root/'nonce').write_text(token)
+          print('::add-mask::'+token)
+          source=r"""
+          const EXACT=__MANIFEST__;
+          async function inspect(bucket, spec) {
+            try {
+              const head=await bucket.head(spec.key);
+              if(!head)return {status:"missing"};
+              const mime=head.httpMetadata?.contentType||null;
+              if(head.size!==spec.size||!head.etag)return {status:"metadata_conflict",size_matches:head.size===spec.size,mime};
+              const obj=await bucket.get(spec.key,{onlyIf:{etagMatches:head.etag}});
+              if(!obj?.body||obj.size!==spec.size||obj.etag!==head.etag)return {status:"conditional_read_unavailable",mime};
+              const data=await obj.arrayBuffer();
+              const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),v=>v.toString(16).padStart(2,"0")).join("");
+              return {status:"read",size_matches:data.byteLength===spec.size,sha_matches:hash===spec.sha,mime};
+            }catch(e){return {status:"read_error",error_type:String(e?.name||"Error").slice(0,40)}}
+          }
+          export default {async fetch(request,env) {
+            const url=new URL(request.url),spec=EXACT.find(x=>url.pathname==="/proof/"+x.output);
+            if(request.method!=="GET"||request.headers.get("Authorization")!=="Bearer "+env.PROBE_NONCE||url.search||!spec)
+              return new Response("Not found",{status:404});
+            const studio=await inspect(env.STUDIO_MEDIA,spec),upload=await inspect(env.UPLOAD_MEDIA,spec);
+            return Response.json({output:spec.output,studio,upload,read_only:true},{headers:{"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+          }};
+          """.replace('__MANIFEST__', '[{"output":11035,"key":"studio/previews/rec41qXdPgUTOF3p9/jobs/job-20261212052921-67111f0d-9c5da83de9950ca0556c2a73f34811c1.mp4","size":9625980,"sha":"d012e3f49c804a08bfab3268d5a9958c00c772512efded3726942bfd0bb4cf62"},{"output":11829,"key":"studio/previews/rec29grgUgbqoPbBh/jobs/job-20261213052929-3047a4fc-83cda25482470ce9c7b4315be72e0c82.mp4","size":8450013,"sha":"4c044e392c1480b11ed44aad9fc5be8294b190ee082f86a2b670688594e70bb6"},{"output":11830,"key":"studio/previews/recp7RCFdQ0LzaxMT/jobs/job-20261212163809-b4a71a84-db8a679c3c1edc032aa45dd3e19edf3d.mp4","size":10868630,"sha":"cb36d8cab306977199b3459b7e90c7936a20fa05ee0da8fb47656a2d35e86b1d"},{"output":11831,"key":"studio/previews/rec0vdOi9yZZ9qGZz/jobs/job-20261212164124-6eb8484a-e6ce0c62beb8c91ee8e941a9d4b9cdfe.mp4","size":10868630,"sha":"cb36d8cab306977199b3459b7e90c7936a20fa05ee0da8fb47656a2d35e86b1d"},{"output":11838,"key":"studio/previews/recZI7r49CimetDLM/jobs/job-20261213090507-28e79607-35a41a949df8f5dddf2f3acb65d2e0a0.mp4","size":12387231,"sha":"a499c24d1444fe1121e31e5711fa8a571396835e7ae0ee3dcf8fd7fea803cc05"},{"output":11840,"key":"studio/previews/recZNYA7IrEvgFOvF/jobs/job-20261213093808-d333e530-0fde61298d666dbc7aa3a0e0c8ee135e.mp4","size":12387231,"sha":"a499c24d1444fe1121e31e5711fa8a571396835e7ae0ee3dcf8fd7fea803cc05"},{"output":11841,"key":"studio/previews/recWPoXPAsoNc7IfG/jobs/job-20261213085836-5320081f-c0fbdafb25caea91a34ff5b4b147f936.mp4","size":6469514,"sha":"9bece786bcf9fe812438336212823c708fb3907f3cb83cebbf29109496eefc98"},{"output":11844,"key":"studio/previews/recwDB7ljQFGxWg5h/jobs/job-20261213090400-a2768284-80113a53a950a1dc80b3fc90d8db6b9b.mp4","size":6469514,"sha":"9bece786bcf9fe812438336212823c708fb3907f3cb83cebbf29109496eefc98"}]')
+          (root/'worker.mjs').write_text(source)
+          metadata={'main_module':'worker.mjs','compatibility_date':'2026-08-02','bindings':[
+            {'type':'r2_bucket','name':'STUDIO_MEDIA','bucket_name':bindings['studio']},
+            {'type':'r2_bucket','name':'UPLOAD_MEDIA','bucket_name':bindings['upload']},
+            {'type':'secret_text','name':'PROBE_NONCE','text':token}]}
+          (root/'metadata.json').write_text(json.dumps(metadata))
           PY
-          while read -r number key size sha; do
-            for label in studio upload; do
-              if [[ "$label" == upload ]] && cmp -s "$tmp/studio-bucket" "$tmp/upload-bucket"; then
-                continue
-              fi
-              bucket=$(cat "$tmp/$label-bucket")
-              rm -f "$tmp/media"
-              if timeout 40s npx --no-install wrangler r2 object get "$bucket/$key" --remote --file "$tmp/media" > "$tmp/get.log" 2>&1; then
-                python3 - "$number" "$label" "$size" "$sha" "$tmp/media" <<'PY'
-          import hashlib,json,pathlib,sys
-          number,label,size,sha,file=sys.argv[1:]
-          p=pathlib.Path(file)
-          n=p.stat().st_size
-          h=hashlib.file_digest(p.open('rb'),'sha256').hexdigest()
-          print('QA_R2_PROOF='+json.dumps(dict(output=int(number),binding=label,bytes=n,size_matches=n==int(size),sha_matches=h==sha,read_only=True)))
-          PY
-              else
-                # A failed authenticated read is not proof of absence.
-                python3 - "$number" "$label" <<'PY'
-          import json,sys
-          print('QA_R2_PROOF='+json.dumps(dict(output=int(sys.argv[1]),binding=sys.argv[2],status='read_unavailable_or_absent',read_only=True)))
-          PY
-              fi
-              rm -f "$tmp/media" "$tmp/get.log"
-            done
-          done <<'OBJECTS'
-          11035 studio/previews/rec41qXdPgUTOF3p9/jobs/job-20261212052921-67111f0d-9c5da83de9950ca0556c2a73f34811c1.mp4 9625980 d012e3f49c804a08bfab3268d5a9958c00c772512efded3726942bfd0bb4cf62
-          11829 studio/previews/rec29grgUgbqoPbBh/jobs/job-20261213052929-3047a4fc-83cda25482470ce9c7b4315be72e0c82.mp4 8450013 4c044e392c1480b11ed44aad9fc5be8294b190ee082f86a2b670688594e70bb6
-          11830 studio/previews/recp7RCFdQ0LzaxMT/jobs/job-20261212163809-b4a71a84-db8a679c3c1edc032aa45dd3e19edf3d.mp4 10868630 cb36d8cab306977199b3459b7e90c7936a20fa05ee0da8fb47656a2d35e86b1d
-          11831 studio/previews/rec0vdOi9yZZ9qGZz/jobs/job-20261212164124-6eb8484a-e6ce0c62beb8c91ee8e941a9d4b9cdfe.mp4 10868630 cb36d8cab306977199b3459b7e90c7936a20fa05ee0da8fb47656a2d35e86b1d
-          11838 studio/previews/recZI7r49CimetDLM/jobs/job-20261213090507-28e79607-35a41a949df8f5dddf2f3acb65d2e0a0.mp4 12387231 a499c24d1444fe1121e31e5711fa8a571396835e7ae0ee3dcf8fd7fea803cc05
-          11840 studio/previews/recZNYA7IrEvgFOvF/jobs/job-20261213093808-d333e530-0fde61298d666dbc7aa3a0e0c8ee135e.mp4 12387231 a499c24d1444fe1121e31e5711fa8a571396835e7ae0ee3dcf8fd7fea803cc05
-          11841 studio/previews/recWPoXPAsoNc7IfG/jobs/job-20261213085836-5320081f-c0fbdafb25caea91a34ff5b4b147f936.mp4 6469514 9bece786bcf9fe812438336212823c708fb3907f3cb83cebbf29109496eefc98
-          11844 studio/previews/recwDB7ljQFGxWg5h/jobs/job-20261213090400-a2768284-80113a53a950a1dc80b3fc90d8db6b9b.mp4 6469514 9bece786bcf9fe812438336212823c708fb3907f3cb83cebbf29109496eefc98
-          OBJECTS
+          node --check /tmp/3094-proof/worker.mjs
+      - name: Create temporary exact-scope R2 read-only bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          auth="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          curl -fsS --max-time 50 -X PUT "$root/workers/scripts/$TEMP_WORKER/content" -H "$auth" \
+            -F 'metadata=@/tmp/3094-proof/metadata.json;type=application/json' \
+            -F 'worker.mjs=@/tmp/3094-proof/worker.mjs;type=application/javascript+module;filename=worker.mjs' | jq -e '.success==true' >/dev/null
+          touch /tmp/3094-proof/created
+          curl -fsS --max-time 25 -X POST "$root/workers/scripts/$TEMP_WORKER/subdomain" -H "$auth" -H 'Content-Type: application/json' --data '{"enabled":true,"previews_enabled":false}' | jq -e '.success==true' >/dev/null
+          curl -fsS --max-time 25 "$root/workers/subdomain" -H "$auth" | jq -er '.result.subdomain' > /tmp/3094-proof/subdomain
+      - name: Independently hash eight exact revisions, returning no media bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          subdomain=$(cat /tmp/3094-proof/subdomain)
+          [[ "$subdomain" =~ ^[a-z0-9-]+$ ]]
+          nonce=$(cat /tmp/3094-proof/nonce)
+          for number in 11035 11829 11830 11831 11838 11840 11841 11844; do
+            url="https://$TEMP_WORKER.$subdomain.workers.dev/proof/$number"
+            curl -fsS --retry 2 --retry-delay 2 --max-time 40 -H "Authorization: Bearer $nonce" "$url" > /tmp/3094-proof/result.json
+            jq -e --argjson n "$number" '.output==$n and .read_only==true and (.studio|type)=="object" and (.upload|type)=="object"' /tmp/3094-proof/result.json >/dev/null
+            echo "QA_R2_PROOF=$(jq -c . /tmp/3094-proof/result.json)"
+          done
+      - name: Remove the temporary bridge and local private configuration
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f /tmp/3094-proof/created ]]; then
+            root="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+            code=$(curl -sS --max-time 25 -o /tmp/3094-proof/delete.json -w '%{http_code}' -X DELETE "$root/workers/scripts/$TEMP_WORKER" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN")
+            [[ "$code" == 404 ]] || { [[ "$code" == 200 ]] && jq -e '.success==true' /tmp/3094-proof/delete.json >/dev/null; }
+          fi
+          rm -rf /tmp/3094-proof
