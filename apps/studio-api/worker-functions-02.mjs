@@ -12427,7 +12427,7 @@ async function studioRecoverMiamiPartialFanout20261213(env,ctx) {
   });
   return report;
 }
-/*__STUDIO_WORKER_END:studioRecoverMiamiPartialFanout20261213__*/
+// Private closure called by the existing exported recovery Cron; not a worker.js extract.
 
 export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env) || !env.STUDIO_MEDIA)
