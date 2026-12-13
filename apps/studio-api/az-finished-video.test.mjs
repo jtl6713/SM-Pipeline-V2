@@ -912,3 +912,32 @@ test("4604 final stamp advances exact staged masters only after promoted fanout 
   assert.equal(rows[0].fields.Output_Status,"Ready for Review");
   assert.equal((await run()).stamped,0);
 });
+
+
+test("4604 Pipeline omits cancelled empty duplicates but retains cancelled parents with historical outputs",async()=>{
+  const source=fs.readFileSync(path.join(here,"supabase-pipeline-reads.mjs"),"utf8");
+  const start=source.indexOf("export async function listSupabasePipelineContentPage(");
+  const end=source.indexOf("\nexport ",start+1);
+  const fn=source.slice(start,end);
+  const contents=[{id:"live",airtable_record_id:"recLive",content_number:2440,production_request_id:"liveRequest"},
+    {id:"duplicate",airtable_record_id:"recDuplicate",content_number:2438,production_request_id:"cancelRequest",platform_output_count:0},
+    {id:"history",airtable_record_id:"recHistory",content_number:2400,production_request_id:"historyRequest",platform_output_count:0},
+    {id:"next",content_number:2399}];
+  const ctx={studioSupabaseConfigured:()=>true,resolveSupabaseProfileId:async()=>"profile",
+    flattenOutputRow:r=>r,airtableShapedOutputFromSupabase:r=>r,OUTPUT_SELECT:"id",
+    supabaseRest:async(_env,url)=>{
+      if(url.startsWith("content_profiles?"))return [{market_name:"Chicago"}];
+      if(url.startsWith("content_items?"))return contents;
+      if(url.startsWith("production_requests?"))return [{id:"liveRequest",request_status:"Submitted"},{id:"cancelRequest",request_status:"Cancelled"},{id:"historyRequest",request_status:"Cancelled"}];
+      if(url.startsWith("production_request_outputs?"))return [{production_request_id:"liveRequest",platform_output_id:null}];
+      if(url.startsWith("platform_outputs?"))return [{id:"historic-output",fields:{Content_Item:["recHistory"]}}];
+      assert.fail(url);
+    }};
+  vm.runInNewContext(fn.replace(/^export /,""),ctx);
+  const result=await ctx.listSupabasePipelineContentPage({}, {profileAirtableId:"profile",limit:3});
+  assert.equal(JSON.stringify(result.content_ids),JSON.stringify([2440,2400]));
+  assert.equal(JSON.stringify(result.content_groups.map(c=>c.content_id)),JSON.stringify([2440,2400]));
+  assert.equal(result.records.length,1);
+  assert.equal(result.has_more,true);
+  assert.equal(result.next_offset,3);
+});
