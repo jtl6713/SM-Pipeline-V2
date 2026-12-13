@@ -657,6 +657,13 @@ test("YouTube Short package without video id forces YT0", () => {
   assert.equal(patch.key, "PAST_DUE_YOUTUBE_PACKAGE_READY_YT0_ARM");
   assert.equal(patch.body.error_messages.YouTube_Stage, "YT0");
   assert.equal(patch.body.youtube_stage, "YT0");
+  assert.equal(pastDueYoutubePackageReadyYt0ArmCandidate(row({
+    platform: "YouTube",
+    platform_output_type: "YouTube Short",
+    publish_status: "Ready to Publish",
+    publish_asset_url: URL,
+    error_messages: { YouTube_Stage: "YT1", YouTube_Upload_Job_ID: "c57edc6b-ba15-4bb7-8c08" },
+  }), NOW), false);
 });
 
 test("IG Carousel Retry Pending children_ready=0 rearms AP0C", () => {
