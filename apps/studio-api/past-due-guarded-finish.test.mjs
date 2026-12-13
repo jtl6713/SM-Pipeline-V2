@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { igStoryContainerIsDead, pastDueGuardedCreateLane, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
+import { igStoryContainerIsDead, pastDueClockAlignPatch, pastDueGuardedCreateLane, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
 
 const NOW = Date.parse("2026-12-13T05:50:00.000Z");
 const MP4 = "https://media.chicagoshining.com/studio/previews/jobs/job.mp4";
@@ -99,6 +99,49 @@ test("safety holds, rate limits, and Facebook Stories are not create lanes", () 
     platform: "Facebook",
     platform_output_type: "Facebook Photo Set",
   }), NOW), null);
+});
+
+test("missing studio clock, waiting TikTok, and a wiped YouTube stage are aligned", () => {
+  const now = Date.parse("2026-12-13T07:40:00Z");
+  const due = "2026-12-12T17:30:00.000Z";
+  const story = pastDueClockAlignPatch({
+    platform: "Instagram", review_status: "Approved", output_status: "Approved for Publishing",
+    auto_publish_enabled: true, publish_status: "Ready to Publish", scheduled_post_date: due,
+    studio_scheduled_at: null, error_messages: {},
+  }, now);
+  assert.equal(story.studio_scheduled_at, due);
+  assert.equal(story.error_messages, undefined);
+  const held = pastDueClockAlignPatch({
+    ...{
+      platform: "Facebook", review_status: "Approved", output_status: "Approved for Publishing",
+      auto_publish_enabled: true, scheduled_post_date: due, studio_scheduled_at: null,
+      publish_hold_reason: "Recovery fanout requires separate safety verification",
+      error_messages: {},
+    },
+  }, now);
+  assert.equal(held, null);
+  const tiktok = pastDueClockAlignPatch({
+    platform: "TikTok", review_status: "Approved", output_status: "Approved for Publishing",
+    auto_publish_enabled: true, scheduled_post_date: due, studio_scheduled_at: null,
+    tiktok_draft_status: "Waiting for Schedule", error_messages: {},
+  }, now);
+  assert.equal(tiktok.tiktok_draft_status, "Ready for Assets");
+  assert.equal(tiktok.studio_scheduled_at, due);
+  const emailed = pastDueClockAlignPatch({
+    platform: "TikTok", review_status: "Approved", output_status: "Approved for Publishing",
+    auto_publish_enabled: true, scheduled_post_date: due, studio_scheduled_at: due,
+    tiktok_draft_status: "Waiting for Schedule",
+    error_messages: { TikTok_Draft_Email_Sent_At: "2026-12-12T18:00:00Z" },
+  }, now);
+  assert.equal(emailed, null);
+  const youtube = pastDueClockAlignPatch({
+    platform: "YouTube", review_status: "Approved", output_status: "Approved for Publishing",
+    auto_publish_enabled: true, scheduled_post_date: due, studio_scheduled_at: due,
+    youtube_stage: "", error_messages: { YouTube_Upload_Job_ID: "c57edc6b-ba15-4bb7-8c08-bf3e46ef1b26" },
+  }, now);
+  assert.equal(youtube.youtube_stage, "YT2");
+  assert.equal(youtube.error_messages.YouTube_Stage, "YT2");
+  assert.equal(youtube.error_messages.YouTube_Upload_Job_ID, "c57edc6b-ba15-4bb7-8c08-bf3e46ef1b26");
 });
 
 test("finish no-ops when Supabase is unavailable", async () => {

@@ -13,7 +13,7 @@ import { supabaseRest,studioWriteSource,studioSupabaseConfigured } from "./supab
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
 import { commitOrdinaryMissingReservation, commitScheduleMiss } from "./ordinary-missing-reservation.mjs";
 import { calendarPastDueMaeEvidence } from "./calendar-past-due-mae.mjs";
-import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
+import { armNoteUnpublishedFirstSend, assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
 import { pipelineStageBackend } from "./worker-functions-01.mjs";
 import { studioPublishDispatchTarget,studioDispatchOutageFreshVideo,studioStampPublishDispatch,studioPublishDispatchNote,verifyStagedFacebookStoryOwner } from "./worker-functions-03.mjs";
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -313,7 +313,10 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         const prior=Number(f.Studio_Publish_Dispatch_Count||0)!==0||Number(f.Publish_Attempt_Count||0)!==0||
           String(f.Studio_Publish_Dispatch_Note||"").trim()||String(f.Studio_Publish_Dispatch_At||"").trim();
         const historical=gate.ok&&gate.historicalRecovery===true&&["Facebook","Instagram","YouTube"].includes(entry?.row?.platform);
-        if(prior&&!historical){
+        // An arm or predue note is not a provider attempt. Skipping here
+        // rebooked or parked the tip before the gate could admit it.
+        const armFirst=armNoteUnpublishedFirstSend(entry?.record);
+        if(prior&&!historical&&!armFirst){
           try {
             const holdLane=await reservation(entry);
             const booked=await commitScheduleMiss(env,entry,holdLane,{nowMs:now(),rest,atomic,timeZone:entry.profileTimeZone});

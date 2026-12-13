@@ -205,6 +205,84 @@ export async function studioClearDeadInstagramStoryContainers(env, options = {})
   return { cleared };
 }
 
+/**
+ * A missing Studio_Scheduled_At keeps fresh video from even listing the tip.
+ * A YouTube job with a blank stage never reaches the upload poll. A TikTok
+ * slideshow left on Waiting for Schedule never reaches TTD0.
+ * Does not move the due time, does not stamp Published, and skips holds.
+ */
+export function pastDueClockAlignPatch(row, nowMs = Date.now()) {
+  if (!row || row.do_not_publish === true || row.published_at || row.platform_post_url) return null;
+  if (String(row.publish_hold_reason || "").trim()) return null;
+  if (row.auto_publish_enabled !== true) return null;
+  if (String(row.review_status || "").trim() !== "Approved") return null;
+  if (String(row.output_status || "").trim() !== "Approved for Publishing") return null;
+  const due = Date.parse(String(row.scheduled_post_date || ""));
+  if (!Number.isFinite(due) || due > nowMs) return null;
+  const bag = bagOf(row);
+  const body = {};
+  const nextBag = { ...bag };
+  let bagDirty = false;
+  if (!row.studio_scheduled_at) body.studio_scheduled_at = row.scheduled_post_date;
+  if (row.platform === "TikTok") {
+    const emailed = String(bag.TikTok_Draft_Email_Sent_At || "").trim();
+    const publishId = String(bag.TikTok_Draft_Publish_ID || row.tiktok_draft_publish_id || "").trim();
+    const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
+    if (!emailed && !publishId && /^Waiting for Schedule$/i.test(draft)) {
+      body.tiktok_draft_status = "Ready for Assets";
+      nextBag.TikTok_Draft_Status = "Ready for Assets";
+      bagDirty = true;
+    }
+  }
+  if (row.platform === "YouTube") {
+    const job = String(bag.YouTube_Upload_Job_ID || row.youtube_upload_job_id || "").trim();
+    const video = String(bag.YouTube_Video_ID || row.youtube_video_id || "").trim();
+    const stage = String(row.youtube_stage || bag.YouTube_Stage || "").trim();
+    if (job && !video && (stage === "" || stage === "YT0")) {
+      body.youtube_stage = "YT2";
+      nextBag.YouTube_Stage = "YT2";
+      bagDirty = true;
+    }
+  }
+  if (bagDirty) body.error_messages = nextBag;
+  if (!Object.keys(body).length) return null;
+  body.updated_at = new Date(nowMs).toISOString();
+  return body;
+}
+
+export async function studioAlignPastDueClocks(env, options = {}) {
+  if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
+    return { patched: [], skipped: "supabase_unavailable" };
+  }
+  const limit = Math.max(1, Math.min(8, Number(options.limit || 8)));
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const due = encodeURIComponent(new Date(nowMs).toISOString());
+  const rows = await supabaseRest(env,
+    "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
+    + "&auto_publish_enabled=eq.true"
+    + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
+    + "&published_at=is.null&platform_post_url=is.null"
+    + "&scheduled_post_date=lte." + due
+    + "&publish_status=in.(" + encodeURIComponent("Ready to Publish") + ","
+    + encodeURIComponent("Ready to Schedule") + ")"
+    + "&select=airtable_record_id,output_number,platform,publish_status,review_status,output_status,"
+    + "do_not_publish,published_at,platform_post_url,publish_hold_reason,auto_publish_enabled,"
+    + "scheduled_post_date,studio_scheduled_at,tiktok_draft_status,tiktok_draft_publish_id,youtube_stage,error_messages"
+    + "&order=scheduled_post_date.asc&limit=24");
+  if (!Array.isArray(rows)) throw new Error("past_due_clock_align_inventory_unavailable");
+  const patched = [];
+  for (const row of rows) {
+    if (patched.length >= limit) break;
+    const body = pastDueClockAlignPatch(row, nowMs);
+    if (!body) continue;
+    await supabaseRest(env,
+      "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
+      { method: "PATCH", body });
+    patched.push({ id: row.airtable_record_id, output_number: row.output_number ?? null });
+  }
+  return { patched };
+}
+
 export async function studioFinishPastDueGuardedCreates(env, options = {}) {
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
     return { pulsed: [], skipped: "supabase_unavailable" };
