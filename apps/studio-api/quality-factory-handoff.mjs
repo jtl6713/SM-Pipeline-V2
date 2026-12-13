@@ -276,7 +276,7 @@ const unique = items => new Set(items.map(x=>key(x.platform,x.type))).size===ite
  * automatic production approval/publish/schedule permission.
  */
 export function assessProductionFactoryHandoff({
-  request,outputs,gallerySlides=null,factoryCards=null,
+  request,outputs,gallerySlides=null,factoryCards=null,requestDestinations=null,
   activeSubmissionIds=[],verifiedMediaEvidence=null,
   narrationFindings=null,checkedAt=new Date().toISOString(),
 }={}) {
@@ -286,7 +286,7 @@ export function assessProductionFactoryHandoff({
     request_id:str(request?.airtable_record_id)||null,
     content_item_id:str(request?.promoted_content_item_id)||null,
     checked_at:at,status:"unavailable",stage:"plan",
-    expected_count:null,actual_count:null,ready_count:0,findings:[],
+    expected_count:null,actual_count:null,linked_count:null,ready_count:0,findings:[],
     terminal:"await_human_factory_approval",stop_before_factory_approval:true,
     publishing_authorized:false,schedule_actions:0,publish_actions:0,
   };
@@ -373,6 +373,43 @@ export function assessProductionFactoryHandoff({
   const missing=plan.filter(x=>!(byKey.get(key(x.platform,x.type))||[]).length);
   for(const item of missing) {
     report.findings.push(incident({stage:"fanout",kind:"production_factory_handoff",reason:"planned_output_missing",remediation:"Hold at Production. If exact I3/I4 fanout is only partially committed, resume the original request under its guarded owner and canonical readback; never create a replacement request or use the zero-only healer on a partial set.",more:{platform:item.platform,output_type:item.type,existing_worker:"original I3/I4 partial-fanout continuation (zero-only healer is NOT eligible)"}}));
+  }
+  // #3094: independent PRO links, not just existing PO types. Miami #11903
+  // existed as a PO with a reciprocal owner reference while the authoritative
+  // PRO.platform_output_id was null. A PO-only census would falsely clear it.
+  if(request.output_plan?.schema_version==="item4.output-plan.1") {
+    if(!uuid(request.id) || !Array.isArray(requestDestinations)) {
+      report.findings.push(incident({stage:"fanout",kind:"production_factory_handoff",
+        reason:"committed_destination_inventory_unavailable",
+        remediation:"Retry canonical PRO inventory; never infer complete fanout from PO count alone"}));
+    } else {
+      const enabled=requestDestinations.filter(p=>p?.enabled===true);
+      report.linked_count=enabled.filter(p=>Boolean(p.platform_output_id)).length;
+      const seen=new Set();
+      if(enabled.length!==plan.length || enabled.some(p=>{
+        const token=key(p.platform,p.output_type);
+        if(seen.has(token)||p.production_request_id!==request.id)return true;
+        seen.add(token);return false;
+      })) report.findings.push(incident({stage:"fanout",kind:"production_factory_handoff",
+        reason:"enabled_request_output_plan_mismatch",
+        remediation:"Reconcile the exact enabled PRO set against every planned destination"}));
+      for(const item of plan) {
+        const pro=enabled.filter(p=>key(p.platform,p.output_type)===key(item.platform,item.type));
+        if(pro.length!==1)continue;
+        const p=pro[0], matched=canonical.find(o=>o.id===p.platform_output_id);
+        if(matched&&matched.platform===p.platform&&matched.studio_output_type===p.output_type
+           &&matched.content_item_id===request.promoted_content_item_id
+           &&p.content_item_id===request.promoted_content_item_id)continue;
+        const orphan=(byKey.get(key(item.platform,item.type))||[])[0];
+        if(!orphan)continue; // missing-PO finding is already recorded for this destination
+        report.findings.push(incident({stage:"fanout",kind:"production_factory_handoff",
+          reason:"planned_output_unlinked_or_misowned",output:orphan,
+          remediation:"Reconcile exact existing PO inverse identity with its PRO FK; never duplicate an orphaned PO",
+          more:{platform:item.platform,output_type:item.type,
+            production_request_output_record_id:p.airtable_record_id,
+            linked_output_id:p.platform_output_id||null}}));
+      }
+    }
   }
   if (report.findings.length) {
     report.stage="fanout";
@@ -602,7 +639,7 @@ export async function scanRecentProductionFactoryHandoffs({
     // Every stalled I3/I4 photo-sequence handoff is a Quality candidate, not only library cited-trend jobs.
     // Miami 2026-12-12: the ordinary origin=autonomous request had 6 enabled destinations but only 3 links.
     +(failureScope?"&or=(production_job->>step.in.(blocked,failed,error,escalated),and(production_job->>step.eq.stamp,production_job->>route.eq.uploaded%3Aphoto_sequence,production_job->>updated_at.lt."+encodeURIComponent(new Date(Date.parse(checkedAt)-30*60*1000).toISOString())+"))":recoveredScope?"&production_job->>step=eq.done&production_job->heal->>resolved_at=not.is.null&output_plan_status=eq.Ready":fanoutScope?"&production_job->>step=eq.done&output_plan_status=eq.Ready&promoted_content_item_id=not.is.null&publish_status->>Studio_Approval_Recovery_Last_Attempt_At=not.is.null&publish_status->>Studio_Approval_Recovery_Error=is.null&production_notes=like."+encodeURIComponent("origin=autonomous cited_trend=library*"):"&output_plan_status=eq.Ready")
-    +"&select=airtable_record_id,promoted_content_item_id,"
+    +"&select=id,airtable_record_id,promoted_content_item_id,"
     +"request_status,production_notes,output_plan,production_job,updated_at"
     +"&order="+(fanoutScope?"publish_status->>Studio_Approval_Recovery_Last_Attempt_At":recoveredScope?"production_job->heal->>resolved_at":"updated_at")+"."+(scope.endsWith("_oldest")?"asc":"desc")+",id.asc&limit="+n);
   if(!Array.isArray(requests)||requests.length>n)throw Error("handoff request inventory unavailable");
@@ -621,7 +658,7 @@ export async function scanRecentProductionFactoryHandoffs({
       verification_required_count:reports.filter(r=>r.status==="verification_required").length,
       reports:reports.map(r=>({request_id:r.request_id,content_item_id:r.content_item_id,
         status:r.status,stage:r.stage,expected_count:r.expected_count,
-        actual_count:r.actual_count,ready_count:r.ready_count,
+        actual_count:r.actual_count,linked_count:r.linked_count,ready_count:r.ready_count,
         terminal:r.terminal,publishing_authorized:false})),
       scope:scopeName, 
       note:"No linked content owner in sampled requests; verify promotion before any fanout repair",
@@ -629,7 +666,7 @@ export async function scanRecentProductionFactoryHandoffs({
   }
   const outputLimit=8*24+1;
   const outputs=await read("platform_outputs?content_item_id=in.("+ids.join(",")+")"
-    +"&select=airtable_record_id,output_number,content_item_id,content_profile_id,"
+    +"&select=id,airtable_record_id,output_number,content_item_id,content_profile_id,"
     +"platform,studio_output_type,platform_output_type,output_status,"
     +"render_status,review_status,publish_status,do_not_publish,auto_publish_enabled,tiktok_draft_status,"
     +"output_caption,studio_preview_url,thumbnail_url,final_file_url,updated_at,remotion_job_id,"
@@ -639,10 +676,26 @@ export async function scanRecentProductionFactoryHandoffs({
   if(!Array.isArray(outputs)) throw Error("handoff output inventory unavailable");
   if(outputs.length>=outputLimit)
     throw Error("handoff output inventory truncated; status unknown, not all-clear");
+  // Native FK inventory: never clear production based only on output
+  // existence. This includes orphaned outputs with a missing PRO link.
+  const typedRequests=requests.filter(r=>r.output_plan?.schema_version==="item4.output-plan.1");
+  const proRequestIds=[...new Set(typedRequests.map(r=>r.id).filter(uuid))];
+  const proLimit=8*24+1;
+  let requestDestinations=[];
+  if(proRequestIds.length) {
+    requestDestinations=await read("production_request_outputs?production_request_id=in.("+proRequestIds.join(",")+")"
+      +"&select=id,airtable_record_id,production_request_id,content_item_id,platform_output_id,platform,output_type,enabled"
+      +"&limit="+proLimit);
+    if(!Array.isArray(requestDestinations)||requestDestinations.length>=proLimit)
+      throw Error("PRO inventory unavailable/truncated; no fanout all-clear");
+  }
   const narration=await scanNewStoryNarration(read,outputs,readPreview,checkedAt);
   const narrationFindings=narration.findings;
   const reports=requests.map(request=>assessProductionFactoryHandoff({
-    narrationFindings,checkedAt,request,outputs:outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
+    narrationFindings,checkedAt,request,
+    requestDestinations:request.output_plan?.schema_version==="item4.output-plan.1"&&uuid(request.id)
+      ?requestDestinations.filter(p=>p.production_request_id===request.id):null,
+    outputs:outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
     gallerySlides:null,factoryCards:null,
   }));
   const findings=reports.flatMap(report=>report.findings.map(row=>({
@@ -658,7 +711,7 @@ export async function scanRecentProductionFactoryHandoffs({
     reports:reports.map(r=>({
       request_id:r.request_id,content_item_id:r.content_item_id,
       status:r.status,stage:r.stage,expected_count:r.expected_count,
-      actual_count:r.actual_count,ready_count:r.ready_count,
+      actual_count:r.actual_count,linked_count:r.linked_count,ready_count:r.ready_count,
       terminal:r.terminal,publishing_authorized:false,
     })),
     scope:scopeName,
