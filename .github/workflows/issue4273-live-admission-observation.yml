@@ -76,7 +76,7 @@ jobs:
               if grep -Eiq '404|not found|does not exist|no such key' "$work/r2-log"; then echo 'refill_lease_not_found=true'; elif grep -Eiq '403|permission|unauthorized|authentication|forbidden' "$work/r2-log"; then echo 'refill_lease_access_denied=true'; fi
             fi
           fi
-      - name: Compare read-only health checks using Cloudflare Worker egress
+      - name: Observe deployed minute refill exact refusal telemetry (read only)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -84,46 +84,51 @@ jobs:
           set -euo pipefail
           umask 077
           work="$(mktemp -d)"
-          ROOT="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
-          NAME="studio-render-health-observe-$GITHUB_RUN_ID"
-          owned=0
-          cleanup() {
-            if [[ "$owned" == 1 ]]; then
-              code=$(curl -sS --max-time 20 -X DELETE -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$ROOT/workers/scripts/$NAME" -o "$work/delete" -w '%{http_code}' || true)
-              echo "probe_cleanup_http=$code"
-            fi
-            rm -rf "$work"
-          }
-          trap cleanup EXIT
-          code=$(curl -sS --max-time 20 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$ROOT/workers/scripts/$NAME/settings" -o "$work/check" -w '%{http_code}')
-          [[ "$code" == 404 ]] || { echo "probe_name_unavailable"; exit 1; }
-          token="$(openssl rand -hex 32)"
-          cp apps/studio-api/render-refill.mjs "$work/render-refill.mjs"
-          cat >"$work/probe.mjs" <<'JS'
-          import {concurrentRunnerReady,concurrentRendererSlots} from "./render-refill.mjs";
-          export default {async fetch(request,env){
-            if(request.method!=="GET"||new URL(request.url).pathname!=="/observe"||request.headers.get("Authorization")!=="Bearer "+env.TOKEN)return new Response("Not found",{status:404});
-            async function read(host,ms){
-              const start=Date.now();
-              try{
-                const response=await fetch("https://"+host+".chicagoshining.com/health",{headers:{Accept:"application/json","Cache-Control":"no-cache"},redirect:"error",signal:AbortSignal.timeout(ms)});
-                const elapsed=Date.now()-start;
-                if(!response.ok)return {http:response.status,elapsed};
-                let h;try{h=await response.json()}catch{return {http:response.status,elapsed,invalid_json:true}}
-                return host==="pipeline"?{http:response.status,elapsed,ready:concurrentRunnerReady(h)}:{http:response.status,elapsed,slots:concurrentRendererSlots(h),active:h?.remotionActiveRenders??null};
-              }catch(e){return {elapsed:Date.now()-start,category:["TimeoutError","AbortError","TypeError"].includes(e?.name)?e.name:"other"}}
-            }
-            const short=await Promise.all([read("pipeline",4000),read("render",4000)]);
-            const long=await Promise.all([read("pipeline",12000),read("render",12000)]);
-            return Response.json({short,long},{headers:{"Cache-Control":"no-store"}});
-          }};
-          JS
-          jq -n --arg token "$token" '{main_module:"probe.mjs",compatibility_date:"2026-08-02",bindings:[{type:"plain_text",name:"TOKEN",text:$token}]}' >"$work/metadata.json"
-          code=$(curl -sS --max-time 30 -X PUT -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$ROOT/workers/scripts/$NAME/content" -F "metadata=@$work/metadata.json;type=application/json" -F "probe.mjs=@$work/probe.mjs;type=application/javascript+module;filename=probe.mjs" -F "render-refill.mjs=@$work/render-refill.mjs;type=application/javascript+module;filename=render-refill.mjs" -o "$work/upload" -w '%{http_code}')
-          echo "probe_upload_http=$code"
-          [[ "$code" =~ ^2[0-9][0-9]$ ]] && jq -e '.success==true' "$work/upload" >/dev/null
-          owned=1
-          curl -fsS --max-time 20 -X POST -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' "$ROOT/workers/scripts/$NAME/subdomain" --data '{"enabled":true,"previews_enabled":false}' >"$work/sub"
-          sub=$(curl -fsS --max-time 20 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$ROOT/workers/subdomain" | jq -er '.result.subdomain')
-          curl -fsS --retry 3 --retry-delay 2 --max-time 45 -H "Authorization: Bearer $token" "https://$NAME.$sub.workers.dev/observe" >"$work/result"
-          jq -c '{short,long}' "$work/result" | sed 's/^/CLOUDFLARE_CAPACITY_PROBE=/'
+          trap 'rm -rf "$work"' EXIT
+          npm install --prefix "$work" --no-save --silent wrangler@4.123.0
+          set +e
+          timeout -s INT 125s "$work/node_modules/.bin/wrangler" tail chicagoshining-studio-api --format json >"$work/events" 2>"$work/errors"
+          rc=$?
+          set -e
+          python - "$work/events" <<'PY'
+          import json,re,sys
+          from pathlib import Path
+          data=Path(sys.argv[1]).read_text(errors='replace')
+          decoder=json.JSONDecoder()
+          pos=0
+          results=[]
+          while pos<len(data):
+              while pos<len(data) and data[pos].isspace(): pos+=1
+              if pos>=len(data): break
+              try: event,end=decoder.raw_decode(data,pos)
+              except json.JSONDecodeError:
+                  pos=data.find('\n',pos)+1
+                  if pos==0: break
+                  continue
+              pos=end
+              if not isinstance(event,dict): continue
+              meta=event.get('event') or {}
+              if not isinstance(meta,dict) or not (meta.get('cron') or meta.get('scheduledTime')): continue
+              messages=[]
+              for log in event.get('logs') or []:
+                  if isinstance(log,dict):
+                      msg=log.get('message','')
+                      messages.append(' '.join(str(x) for x in msg) if isinstance(msg,list) else str(msg))
+              joined='\n'.join(messages)
+              exceptions=[]
+              for exc in event.get('exceptions') or []:
+                  if not isinstance(exc,dict): continue
+                  msg=str(exc.get('message',''))
+                  name=str(exc.get('name',''))
+                  tags=[tag for tag in ['is not defined','not a function','Cannot read properties','Too many subrequests','CPU time','memory limit','Promise','circuit','R2','fetch','renderRefill','studioAdmitRenderQueue','recoverySupabaseCircuitOpen'] if tag.lower() in msg.lower()]
+                  missing=re.search(r'\b([a-zA-Z_][a-zA-Z_0-9]{1,80}) is not defined',msg)
+                  exceptions.append({'type':name if name in ['Error','TypeError','ReferenceError','RangeError','SyntaxError','AbortError'] else 'other','categories':tags,'missing_identifier':missing.group(1) if missing else None})
+              m=re.search(r'4403 minute render refill[^\n]*"reason"\s*:\s*"([a-z0-9_]+)"',joined)
+              cap=re.search(r'4403 minute render refill[^\n]*"capacity_reason"\s*:\s*"([a-z0-9_]{1,100})"',joined)
+              stop=re.search(r'4403 minute render refill[^\n]*"refill_stop"\s*:\s*"([a-z0-9_]{1,100})"',joined)
+              count=re.search(r'4403 minute render refill[^\n]*"admitted_count"\s*:\s*([0-3])\b',joined)
+              results.append({'capacity_reason':cap.group(1) if cap else None,'refill_stop':stop.group(1) if stop else None,'admitted_count':int(count.group(1)) if count else None,'cron':str(meta.get('cron')) if re.fullmatch(r'[0-9*/ ,\-]{1,64}',str(meta.get('cron') or '')) else ('missing' if not meta.get('cron') else 'other'),'outcome':event.get('outcome') if event.get('outcome') in ['ok','exception','exceededCpu','exceededMemory','canceled','unknown','scriptNotFound','responseStreamDisconnected'] else 'other','event_keys':sorted(k for k in meta if k in ['cron','scheduledTime','scheduled_time','type','alarmTime']),'logs':len(messages),'guarded_scheduler_seen':'GUARDED_SCHEDULER_ACTIVE' in joined,'outage_pause_seen':'WINDOWS_OUTAGE_SCHEDULED_ADMISSION_PAUSED' in joined,'refill_seen':'4403 minute render refill' in joined,'refill_reason':m.group(1) if m else None,'exceptions':exceptions})
+          print('CRON_DIAGNOSTIC='+json.dumps(results))
+          PY
+          if grep -Eiq 'authentication|permission|unauthorized|forbidden' "$work/errors"; then echo 'tail_permission_unavailable=true'; exit 1; fi
+          echo "tail_exit=$rc read_only=true"
