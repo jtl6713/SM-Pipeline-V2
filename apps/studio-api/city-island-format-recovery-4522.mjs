@@ -20,13 +20,14 @@ export async function resumeCityIslandFormat4522({read,bucket,runnerReady,runSta
     ||req.master_assets?.some(a=>a.media_kind!=="photo"||a.source!=="library"||!a.google_drive_file_id)
     ||!same(req.publish_status?.City_Island_4522_Recovery?.ordered_photos,photos))return {skipped:"exact_revision_receipt_unavailable"};
   const [parentRows,outputs,rows,ideas]=await Promise.all([
-    read("content_items?production_request_id=eq."+RID+"&select=id,airtable_record_id,production_request_id,content_profile_id&limit=2"),
+    read("content_items?production_request_id=eq."+RID+"&select=id,airtable_record_id,production_request_id,content_profile_id,extras,voiceover_status&limit=2"),
     read("platform_outputs?content_item_id=eq."+CID+"&select=*&limit=5"),
     read("production_request_outputs?production_request_id=eq."+RID+"&enabled=eq.true&select=*&limit=5"),
     read("idea_candidates?id=eq."+encodeURIComponent(req.idea_candidate_id)+"&select=id,airtable_record_id,status,payload&limit=2"),
   ]);
   const parent=one(parentRows),idea=one(ideas),wrong=one(outputs);
   if(parent?.id!==CID||parent.airtable_record_id!=="recAXUfUCbt9VWvhp"||!wrong||!isRetiredCityIslandOutput(req,parent,wrong)
+    ||parent.extras?.Content_Type!=="Carousel"||parent.extras?.Include_Voiceover!=="No"||parent.extras?.Include_Background_Music!=="No"||parent.voiceover_status!=="Not Needed"
     ||idea?.airtable_record_id!=="rec0b6e1f24a7f437"||idea.status!=="Promoted"
     ||idea.payload?.Production_Content_Type!=="Photo Set"
     ||idea.payload?.Promoted_Content_Record_ID!==parent.airtable_record_id
