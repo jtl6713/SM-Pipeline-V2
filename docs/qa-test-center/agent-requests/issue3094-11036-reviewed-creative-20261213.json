@@ -1,0 +1,20 @@
+{
+  "request_id": "issue3094-11036-reviewed-creative-20261213",
+  "creative_reviews": [
+    {
+      "record_id": "rec85K1JEs728lA8s",
+      "job_id": "job-20261213211401-9eedb46c-45c13dd55a2b0042b3952e60cf921a5d",
+      "revision_id": "95e073e5-08bc-4c4a-a46c-110360012593",
+      "sha256": "d012e3f49c804a08bfab3268d5a9958c00c772512efded3726942bfd0bb4cf62",
+      "technical_run_id": "49165456385",
+      "assessment_method": "reviewed_actual_audio_visual_inspection",
+      "audio_verified": true,
+      "visual_verified": true,
+      "source_order_verified": true,
+      "watermark_verified": true,
+      "audio_notes": "Current signed technical receipt and independent Drive SHA-256/size both exactly match the independently inspected #11035 artifact (9625980 bytes, same SHA); actual audio evidence from that identical encoded video: narration correlation .9781 at 43ms, music .2827, no clipping. Current signed #11036 decode confirms -20.58 LUFS, -4.62 dBTP. Original silence corrected; no user approval asserted.",
+      "visual_notes": "The current independent Drive checksum and signed technical receipt match the exact full SHA of previously inspected #11035 video byte-for-byte. Reuse exact-media visual inspection (not inferred from render settings): seven sampled frames match ordered Design District 4,1,3,7,2,5,6, coherent Miami subjects, readable captions and single configured gold skyline mark. Same identical artifact on original Facebook output; no separate publication approval.",
+      "evidence_reference": "https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/49165456385"
+    }
+  ]
+}
