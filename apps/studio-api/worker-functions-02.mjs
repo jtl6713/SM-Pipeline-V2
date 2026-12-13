@@ -12895,6 +12895,66 @@ export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
 }
 /*__STUDIO_WORKER_END:studioRecoverEmptyPlatformOutputCron__*/
 
+// #4604: the finished producer needs the canonical parent before cover/fanout.
+// Binding the already-created owner is NOT promotion or publishing authority.
+export async function bindFinishedVideoPromotionOwner(env, requestId, ideaRecordId, parentRecordId) {
+  const one = rows => Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+  const eq = value => encodeURIComponent(String(value));
+  const requestQuery = "production_requests?airtable_record_id=eq."+eq(requestId)
+    +"&select=id,airtable_record_id,idea_candidate_id,request_status,production_notes,publish_status,promoted_content_item_id,updated_at&limit=2";
+  const request = one(await selectedVoRest(env,requestQuery));
+  if (!request?.id || request.request_status !== "Submitted" || !request.idea_candidate_id ||
+      request.publish_status?.Active === false || request.publish_status?.Test_Run_ID ||
+      !isAzFinishedVideoOrigin(request.production_notes) ||
+      !["immediate","mae","approval"].includes(finishedPublishMode(request.production_notes)))
+    throw new HttpError(409,"Finished-video owner binding requires an active exact Submitted upload");
+  const [ideas,parents] = await Promise.all([
+    selectedVoRest(env,"idea_candidates?id=eq."+eq(request.idea_candidate_id)
+      +"&select=id,airtable_record_id,status,content_profile_id,payload&limit=2"),
+    selectedVoRest(env,"content_items?production_request_id=eq."+eq(request.id)
+      +"&select=id,airtable_record_id,production_request_id,content_profile_id,content_status,extras&limit=2"),
+  ]);
+  const idea=one(ideas), parent=one(parents);
+  if (!idea || !parent || idea.airtable_record_id!==ideaRecordId ||
+      idea.status!=="Promoted" || idea.payload?.Studio_Hold_At ||
+      idea.payload?.Promoted_Content_Record_ID!==parentRecordId ||
+      JSON.stringify(idea.payload?.["Production Requests"])!==JSON.stringify([requestId]) ||
+      parent.airtable_record_id!==parentRecordId || parent.production_request_id!==request.id ||
+      !parent.content_profile_id || parent.content_profile_id!==idea.content_profile_id ||
+      parent.content_status==="Archived" || parent.extras?.Do_Not_Produce===true ||
+      JSON.stringify(parent.extras?.Production_Request)!==JSON.stringify([requestId]))
+    throw new HttpError(409,"Finished-video reciprocal parent identity could not be verified");
+  const bag=request.publish_status;
+  if (!bag || typeof bag!=="object" || Array.isArray(bag) || !request.updated_at ||
+      (request.promoted_content_item_id && request.promoted_content_item_id!==parent.id) ||
+      (bag.Promoted_Content_Item?.length &&
+        JSON.stringify(bag.Promoted_Content_Item)!==JSON.stringify([parentRecordId])))
+    throw new HttpError(409,"Finished-video parent binding conflicts with existing authority");
+  if(request.promoted_content_item_id===parent.id &&
+      JSON.stringify(bag.Promoted_Content_Item)===JSON.stringify([parentRecordId])) return;
+  const patch=await selectedVoRest(env,"production_requests?id=eq."+eq(request.id)
+    +"&request_status=eq.Submitted&updated_at=eq."+eq(request.updated_at)
+    +(request.promoted_content_item_id?"&promoted_content_item_id=eq."+eq(request.promoted_content_item_id):"&promoted_content_item_id=is.null")
+    +"&publish_status=eq."+eq(JSON.stringify(bag))
+    +"&select=id,request_status,promoted_content_item_id,publish_status",{
+    method:"PATCH",headers:{Prefer:"return=representation"},body:{
+      promoted_content_item_id:parent.id,publish_status:{...bag,Promoted_Content_Item:[parentRecordId]},
+      updated_at:new Date().toISOString(),
+    },
+  });
+  const receipt=one(patch);
+  if(receipt?.id!==request.id || receipt.request_status!=="Submitted" ||
+      receipt.promoted_content_item_id!==parent.id ||
+      JSON.stringify(receipt.publish_status?.Promoted_Content_Item)!==JSON.stringify([parentRecordId]))
+    throw new HttpError(409,"Finished-video owner binding changed; retry canonical readback");
+  const readback=one(await selectedVoRest(env,requestQuery));
+  if(readback?.id!==request.id || readback.request_status!=="Submitted" ||
+      readback.promoted_content_item_id!==parent.id ||
+      JSON.stringify(readback.publish_status?.Promoted_Content_Item)!==JSON.stringify([parentRecordId]))
+    throw new HttpError(409,"Finished-video canonical owner readback unavailable");
+}
+/*__STUDIO_WORKER_END:bindFinishedVideoPromotionOwner__*/
+
 export async function finalizeProductionRequestPromotion(env, requestRecordId, ideaRecord, ctx = null, options = {}) {
   const contentItemId = linkedContentItemRecordId(ideaRecord);
   // Only exact held recovery retries canonical reads. Normal promotion
@@ -12984,6 +13044,18 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
   }
 
   let requestRecord = await canonicalRead("request", () => airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecordId));
+  if (String(f(requestRecord,"Request_Status") || "").trim() === "Cancelled")
+    throw new HttpError(409,"Cancelled production request cannot resume promotion");
+  if (contentItemId && String(f(requestRecord,"Request_Status") || "").trim() === "Submitted"
+      && studioFinishedOriginKind(requestRecord) === "finished-video"
+      && !String(f(requestRecord,"Test_Run_ID") || "").trim()
+      && ["immediate","mae","approval"].includes(finishedPublishMode(studioRequestNotesText(requestRecord)))) {
+    await bindFinishedVideoPromotionOwner(env,requestRecordId,ideaRecord.id,contentItemId);
+    requestRecord = await canonicalRead("finished_owner_request", () => airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestRecordId));
+    if (String(f(requestRecord,"Request_Status") || "").trim() !== "Submitted" ||
+        studioFirstLinkedId(f(requestRecord,"Promoted_Content_Item")) !== contentItemId)
+      throw new HttpError(409,"Finished-video promotion owner changed before routing");
+  }
   let directiveBridge = null;
   let outputFanout = null;
 
