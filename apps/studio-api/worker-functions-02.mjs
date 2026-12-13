@@ -12928,10 +12928,11 @@ export async function bindFinishedVideoPromotionOwner(env, requestId, ideaRecord
   const bag=request.publish_status;
   if (!bag || typeof bag!=="object" || Array.isArray(bag) || !request.updated_at ||
       (request.promoted_content_item_id && request.promoted_content_item_id!==parent.id) ||
+      (bag.promoted_content_airtable_id && bag.promoted_content_airtable_id!==parentRecordId) ||
       (bag.Promoted_Content_Item?.length &&
         JSON.stringify(bag.Promoted_Content_Item)!==JSON.stringify([parentRecordId])))
     throw new HttpError(409,"Finished-video parent binding conflicts with existing authority");
-  if(request.promoted_content_item_id===parent.id &&
+  if(request.promoted_content_item_id===parent.id && bag.promoted_content_airtable_id===parentRecordId &&
       JSON.stringify(bag.Promoted_Content_Item)===JSON.stringify([parentRecordId])) return;
   const patch=await selectedVoRest(env,"production_requests?id=eq."+eq(request.id)
     +"&request_status=eq.Submitted&updated_at=eq."+eq(request.updated_at)
@@ -12939,18 +12940,18 @@ export async function bindFinishedVideoPromotionOwner(env, requestId, ideaRecord
     +"&publish_status=eq."+eq(JSON.stringify(bag))
     +"&select=id,request_status,promoted_content_item_id,publish_status",{
     method:"PATCH",headers:{Prefer:"return=representation"},body:{
-      promoted_content_item_id:parent.id,publish_status:{...bag,Promoted_Content_Item:[parentRecordId]},
+      promoted_content_item_id:parent.id,publish_status:{...bag,promoted_content_airtable_id:parentRecordId,Promoted_Content_Item:[parentRecordId]},
       updated_at:new Date().toISOString(),
     },
   });
   const receipt=one(patch);
   if(receipt?.id!==request.id || receipt.request_status!=="Submitted" ||
-      receipt.promoted_content_item_id!==parent.id ||
+      receipt.promoted_content_item_id!==parent.id || receipt.publish_status?.promoted_content_airtable_id!==parentRecordId ||
       JSON.stringify(receipt.publish_status?.Promoted_Content_Item)!==JSON.stringify([parentRecordId]))
     throw new HttpError(409,"Finished-video owner binding changed; retry canonical readback");
   const readback=one(await selectedVoRest(env,requestQuery));
   if(readback?.id!==request.id || readback.request_status!=="Submitted" ||
-      readback.promoted_content_item_id!==parent.id ||
+      readback.promoted_content_item_id!==parent.id || readback.publish_status?.promoted_content_airtable_id!==parentRecordId ||
       JSON.stringify(readback.publish_status?.Promoted_Content_Item)!==JSON.stringify([parentRecordId]))
     throw new HttpError(409,"Finished-video canonical owner readback unavailable");
 }
