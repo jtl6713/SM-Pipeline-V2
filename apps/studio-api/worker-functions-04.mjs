@@ -3390,6 +3390,8 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
   // Approve, and Factory batch cannot concurrently commit two approvals for
   // the same record. Never trust a caller's earlier Ready for Review snapshot.
   const current = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id);
+  if (typeof options.finishedDestinationGuard === "function" && !await options.finishedDestinationGuard(current))
+    throw new HttpError(409,"Finished Video destination owner or readiness changed under approval lease");
   const currentOutput = String(f(current, "Output_Status") || "").trim();
   const currentPublish = String(f(current, "Publish_Status") || "").trim();
   const currentReview = String(f(current, "Review_Status") || "").trim();
