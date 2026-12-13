@@ -22,6 +22,27 @@ SCOPE = {
     "recBzNNWEUWJkTLYe": ("spj-e45147bdbbc0", "rec8DqT3Ffn2JYu3t", {11872,11873,11881,11882,11883,11884}, {11873,11881,11882}),
 }
 
+VENTANITA_REQUEST = "rec472ww2ehPCcbVk"
+VENTANITA_TARGETS = {11879: "recW2VkcH90JzQfg3", 11880: "recMOhu5hzfwlsEpa", 11895: "recggwvhfSKio0Hwc"}
+VENTANITA_SIBLINGS = {11868: "rec7y4hvWglNTWjJa", 11869: "rec2cAtxxyPz5XO1Z", 11874: "recUL9sCg5QbulaNS"}
+VENTANITA_HOLD = "Voiceover URL missing; repair before rendering."
+SCOPE[VENTANITA_REQUEST] = ("spj-095038538309", "recymBDnQWmENz3PG",
+    set(VENTANITA_TARGETS) | set(VENTANITA_SIBLINGS), {11879,11880})
+
+
+def ventanita_targets(request, job, parent, outputs):
+    """Exact original family only; completed siblings never enter mutable stages."""
+    if request.get("id") != VENTANITA_REQUEST:
+        return None
+    scope = SCOPE[VENTANITA_REQUEST]
+    if job.get("job_id") != scope[0] or (parent or {}).get("id") != scope[1]:
+        raise RuntimeError("Ventanita recovery identity changed")
+    ids = {o.get("id") for o in outputs}
+    if len(outputs) != 6 or ids != set(VENTANITA_TARGETS.values()) | set(VENTANITA_SIBLINGS.values()):
+        raise RuntimeError("Ventanita destination identities changed")
+    return set(VENTANITA_TARGETS.values())
+
+
 def scope_matches(request, job, parent):
     scope = SCOPE.get(request.get("id"))
     return bool(scope and parent and parent.get("id") == scope[1]
@@ -49,10 +70,23 @@ def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=r
         for o in outputs:
             number = int(field_str(o,"Output_ID"))
             held = number in scope[3]
+            ventanita = request["id"] == VENTANITA_REQUEST
+            if ventanita and number in VENTANITA_SIBLINGS:
+                allowed = {"Published"} if number == 11868 else (
+                    {"Approved for Publishing", "Published"} if number == 11869 else {"Ready for Review"})
+                if (o["id"] != VENTANITA_SIBLINGS[number]
+                        or first_linked_id(field(o,"Content_Item")) != parent["id"]
+                        or field_str(o,"Output_Status") not in allowed
+                        or field_str(o,"Render_Status") != "Rendered"
+                        or not all(field_str(o,k) for k in ("Remotion_Job_ID","Final_File_URL","Studio_Preview_URL"))):
+                    return False
+                continue
+            if ventanita and o.get("id") != VENTANITA_TARGETS.get(number):
+                return False
             if (not o.get("id") or first_linked_id(field(o,"Content_Item")) != parent["id"]
                     or field(o,"Do_Not_Publish") is not held
                     or field(o,"Auto_Publish_Enabled") is True
-                    or (held and (field_str(o,"Publish_Hold_Reason") != PUBLISH_ONLY_HOLD
+                    or (held and (field_str(o,"Publish_Hold_Reason") != (VENTANITA_HOLD if ventanita else PUBLISH_ONLY_HOLD)
                                   or field_str(o,"Publish_Hold_Source") != "pipeline"))
                     or (not held and field_str(o,"Publish_Hold_Reason"))
                     or field(o,"Studio_Render_Review_Hold_Active") is True
@@ -76,8 +110,12 @@ def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=r
                 continue
             if (field_str(o,"Output_Status") != "In Production"
                     or status not in {"","Blocked"}
-                    or (status == "Blocked" and (field_str(o,"Studio_Output_Type") != "Story"
-                        or field_str(o,"Remotion_Error_Message") != STORY_MISSING_SENTENCE))
+                    or (status == "Blocked" and (
+                        (ventanita and (field_str(o,"Studio_Output_Type") != ("Video Draft" if number == 11895 else "Reel")
+                                       or field_str(o,"Remotion_Error_Message")
+                                       or field_str(o,"Final_File_Error_Message")))
+                        or (not ventanita and (field_str(o,"Studio_Output_Type") != "Story"
+                            or field_str(o,"Remotion_Error_Message") != STORY_MISSING_SENTENCE))))
                     or any(field_str(o,k) for k in ("Remotion_Job_ID","Remotion_Status_URL",
                         "Final_File_URL","Final_File_ID","Studio_Preview_URL","Publish_Asset_URL",
                         "Scheduled_Post_Date", RECEIPT,"Studio_Selected_Photo_Render_Claim"))
