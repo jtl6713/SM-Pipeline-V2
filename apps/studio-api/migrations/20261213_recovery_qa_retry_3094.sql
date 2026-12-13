@@ -219,4 +219,40 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.studio_3094_qa_retry_candidate(boolean),public.studio_3094_retry_qa(text,uuid,uuid,jsonb,jsonb,timestamptz,jsonb,jsonb),public.studio_3094_release_verified_review(uuid,uuid,jsonb,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.studio_3094_qa_retry_candidate(boolean),public.studio_3094_retry_qa(text,uuid,uuid,jsonb,jsonb,timestamptz,jsonb,jsonb),public.studio_3094_release_verified_review(uuid,uuid,jsonb,jsonb) TO service_role;
+CREATE FUNCTION public.studio_3094_verified_review_candidate(p_shared boolean)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $
+DECLARE candidate jsonb;
+BEGIN
+ IF p_shared THEN
+  SELECT to_jsonb(q) INTO candidate FROM public.studio_shared_render_qa_4403 q
+  JOIN public.platform_outputs o ON o.id=q.target_id
+  WHERE q.qa_receipt->>'status'='technical_verified' AND q.qa_receipt->>'preview_bytes_verified'='true'
+  AND o.do_not_publish IS TRUE AND o.publish_hold_source='pipeline' AND o.publish_hold_actor='system'
+  AND o.publish_hold_reason='Recovery fanout requires separate safety verification before publishing.'
+  AND o.output_status='Ready for Review' AND o.render_status='Rendered'
+  AND o.publish_status='Not Ready' AND o.auto_publish_enabled IS FALSE AND o.published_at IS NULL
+  AND o.studio_scheduled_at IS NULL AND o.youtube_scheduled_publish_at IS NULL AND o.test_run_id IS NULL
+  AND o.error_messages->'Studio_Shared_Render_Receipt_4403'->>'source_claim_id'=q.source_claim_id::text
+  AND NOT EXISTS(SELECT 1 FROM public.platform_output_hold_events h WHERE h.output_uuid=o.id AND h.operation='held'
+    AND (h.reason IS DISTINCT FROM o.publish_hold_reason OR h.source IS DISTINCT FROM 'pipeline'))
+  ORDER BY md5(o.id::text||date_trunc('minute',now())::text),o.id LIMIT 1;
+ ELSE
+  SELECT to_jsonb(c) INTO candidate FROM public.studio_render_claims_4403 c
+  JOIN public.platform_outputs o ON o.id=c.output_id AND o.remotion_job_id=c.job_id
+  WHERE c.state='settled' AND c.terminal_proof->>'status'='completed'
+  AND c.qa_receipt->>'status'='technical_verified' AND c.qa_receipt->>'preview_bytes_verified'='true'
+  AND o.do_not_publish IS TRUE AND o.publish_hold_source='pipeline' AND o.publish_hold_actor='system'
+  AND o.publish_hold_reason='Recovery fanout requires separate safety verification before publishing.'
+  AND o.output_status='Ready for Review' AND o.render_status='Rendered'
+  AND o.publish_status='Not Ready' AND o.auto_publish_enabled IS FALSE AND o.published_at IS NULL
+  AND o.studio_scheduled_at IS NULL AND o.youtube_scheduled_publish_at IS NULL AND o.test_run_id IS NULL
+  AND o.error_messages->'Studio_R4_Render_Claim_4403'->>'claim_id'=c.claim_id::text
+  AND NOT EXISTS(SELECT 1 FROM public.platform_output_hold_events h WHERE h.output_uuid=o.id AND h.operation='held'
+    AND (h.reason IS DISTINCT FROM o.publish_hold_reason OR h.source IS DISTINCT FROM 'pipeline'))
+  ORDER BY md5(o.id::text||date_trunc('minute',now())::text),o.id LIMIT 1;
+ END IF;
+ RETURN candidate;
+END $;
+REVOKE ALL ON FUNCTION public.studio_3094_verified_review_candidate(boolean) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_3094_verified_review_candidate(boolean) TO service_role;
 COMMIT;
