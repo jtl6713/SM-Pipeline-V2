@@ -29,7 +29,7 @@ jobs:
           const [runner,renderer]=await Promise.all([read('pipeline'),read('render')]);
           console.log(JSON.stringify({runner_ready:concurrentRunnerReady(runner),runner_gate_mismatches:Object.keys(expected).filter(k=>runner?.[k]!==expected[k]),renderer_available:concurrentRendererSlots(renderer),renderer_ok:renderer?.ok===true,admission_open:renderer?.admissionFence?.admissionClosed===false,configured:renderer?.remotionExecutionCapacity?.configured??null,reserved:renderer?.remotionExecutionCapacity?.reserved??null,available:renderer?.remotionExecutionCapacity?.available??null,active:renderer?.remotionActiveRenders??null}));
           JS
-      - name: Read sanitized production cron refill decisions
+      - name: Read active release flags and exact existing R2 refill lease
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -38,41 +38,40 @@ jobs:
           umask 077
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
-          npm install --prefix "$work" --no-save --silent wrangler@4.123.0
-          set +e
-          timeout -s INT 100s "$work/node_modules/.bin/wrangler" tail chicagoshining-studio-api --format json >"$work/events" 2>"$work/errors"
-          rc=$?
-          set -e
-          python - "$work/events" <<'PY'
-          import json,re,sys
+          ROOT="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/chicagoshining-studio-api"
+          curl -fsS "$ROOT/deployments" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -o "$work/deployment.json"
+          LIVE=$(jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' "$work/deployment.json")
+          curl -fsS "$ROOT/versions/$LIVE" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -o "$work/version.json"
+          node --input-type=module - "$work" <<'JS'
+          import fs from 'node:fs';
+          import { concurrentRenderReleaseEnv, concurrentRenderTrial } from './apps/studio-api/render-refill.mjs';
+          const work=process.argv[2];
+          const v=JSON.parse(fs.readFileSync(work+'/version.json')).result;
+          const bindings=v.resources?.bindings||[];
+          const plain=Object.fromEntries(bindings.filter(b=>b.type==='plain_text').map(b=>[b.name,b.text]));
+          const flag=bindings.find(b=>b.name==='STUDIO_CONCURRENT_RENDER_TRIAL');
+          const source=bindings.find(b=>b.name==='SUPABASE_URL');
+          const bucket=bindings.find(b=>b.name==='STUDIO_MEDIA');
+          const state=flag ? (flag.type==='plain_text' ? (flag.text==='true'?'true':flag.text==='false'?'false':'other') : 'opaque'):'absent';
+          const sourceMatch=source?.type==='plain_text' ? /^https:\/\/vkwvscgisqsbuwagdvtb\.supabase\.co\/?$/.test(String(source.text||'')) : null;
+          console.log(JSON.stringify({active_version:v.number,trial_binding:state,source_type:source?.type||'absent',source_matches_release:sourceMatch,source_release_enables_trial:sourceMatch===null?null:concurrentRenderTrial(concurrentRenderReleaseEnv(plain)),media_binding_present:bucket?.type==='r2_bucket',worker_write_source_supabase:plain.STUDIO_WRITE_SOURCE==='supabase'}));
+          if(bucket?.bucket_name||bucket?.bucket)fs.writeFileSync(work+'/bucket',bucket.bucket_name||bucket.bucket);
+          JS
+          if [[ -f "$work/bucket" ]]; then
+            npm install --prefix "$work" --no-save --silent wrangler@4.123.0
+            if "$work/node_modules/.bin/wrangler" r2 object get "$(cat "$work/bucket")/studio/state/render-refill-v1.json" --remote --file="$work/lease.json" >"$work/r2-log" 2>&1; then
+              python - "$work/lease.json" <<'PY'
+          import json,sys,time
           from pathlib import Path
-          data=Path(sys.argv[1]).read_text(errors='replace')
-          decoder=json.JSONDecoder()
-          pos=0
-          cron=0
-          reasons=[]
-          while pos<len(data):
-              while pos<len(data) and data[pos].isspace(): pos+=1
-              if pos>=len(data): break
-              try: event,end=decoder.raw_decode(data,pos)
-              except json.JSONDecodeError:
-                  pos=data.find('\n',pos)+1
-                  if pos==0: break
-                  continue
-              pos=end
-              if not isinstance(event,dict): continue
-              meta=event.get('event') or {}
-              if isinstance(meta,dict) and (meta.get('cron') or meta.get('scheduledTime')): cron+=1
-              for log in event.get('logs') or []:
-                  if not isinstance(log,dict): continue
-                  msg=log.get('message','')
-                  msg=' '.join(str(x) for x in msg) if isinstance(msg,list) else str(msg)
-                  if '4403 minute render refill' in msg:
-                      m=re.search(r'"reason"\s*:\s*"([a-z0-9_]+)"',msg)
-                      n=re.search(r'"admitted_count"\s*:\s*(\d+)',msg)
-                      reasons.append({'reason':m.group(1) if m else 'absent','admitted_count':int(n.group(1)) if n else None})
-                  elif 'GUARDED_SCHEDULER_ACTIVE' in msg: pass
-          print(json.dumps({'cron_events':cron,'refill_decisions':reasons}))
+          try:
+              data=json.loads(Path(sys.argv[1]).read_text())
+              expiry=data.get('expires_at')
+              valid=isinstance(data.get('owner'),str) and type(expiry) is int
+              print(json.dumps({'refill_lease_valid':valid,'lease_held':valid and expiry>time.time()*1000,'expiry_ms':expiry if valid else None}))
+          except Exception:
+              print('refill_lease_invalid=true')
           PY
-          if grep -Eiq 'authentication|permission|unauthorized|forbidden' "$work/errors"; then echo 'tail_permission_unavailable=true'; exit 1; fi
-          echo "tail_exit=$rc read_only=true"
+            else
+              echo 'refill_lease_read_unavailable=true'
+            fi
+          fi
