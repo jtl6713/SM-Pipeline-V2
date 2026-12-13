@@ -8799,6 +8799,7 @@ const STUDIO_INSIGHTS_DISCOVERY_QUERIES = Object.freeze({
 /*__STUDIO_WORKER_EXTRACT:studioRecoverFreeSkylineFerryFanoutCron__*/
 /*__STUDIO_WORKER_EXTRACT:studioRecoverEmptyPlatformOutputCron__*/
 /*__STUDIO_WORKER_EXTRACT:studioResumeFreeSkylineHeldProduceCron__*/
+/*__STUDIO_WORKER_EXTRACT:bindFinishedVideoPromotionOwner__*/
 /*__STUDIO_WORKER_EXTRACT:finalizeProductionRequestPromotion__*/
 // A blank Voiceover_URL with a Drive file id is a read we already paid for.
 // Clearing that id made the next P2 pulse buy the same sentence again
