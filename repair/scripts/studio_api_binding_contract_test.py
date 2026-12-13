@@ -9,6 +9,8 @@ from studio_api_binding_contract import (
     RESERVATION_BINDINGS,
     assert_production_supabase_target,
     assert_live_contract,
+    assert_qa_preview_binding,
+    canonical_qa_preview_bucket,
     evaluate_bindings,
     historical_mae_manifest_values,
     validate_mae_profile_wave_release,
@@ -20,6 +22,26 @@ class StudioApiBindingContractTest(unittest.TestCase):
     def legacy_core(self):
         return dict(CORE_BINDINGS)
 
+
+    def test_canonical_qa_preview_bucket_and_preserved_studio_binding(self):
+        upload = [{"name": "MEDIA", "type": "r2_bucket", "bucket_name": "render-previews"}]
+        self.assertEqual(canonical_qa_preview_bucket(upload), "render-previews")
+        for bad in ([], upload+upload, [{"type":"r2_bucket","bucket_name":""}]):
+            with self.assertRaises(SystemExit):
+                canonical_qa_preview_bucket(bad)
+        got = dict(CORE_BINDINGS, **RESERVATION_BINDINGS)
+        got["QA_RENDER_PREVIEWS"] = "r2_bucket"
+        self.assertTrue(assert_live_contract(got)["ok"])
+        got["QA_RENDER_PREVIEWS"] = "plain_text"
+        with self.assertRaises(SystemExit):
+            assert_live_contract(got)
+        live = [{"name":"STUDIO_MEDIA","type":"r2_bucket","bucket_name":"studio-state"},
+                {"name":"QA_RENDER_PREVIEWS","type":"r2_bucket","bucket_name":"render-previews"}]
+        assert_qa_preview_binding(live, "render-previews", "studio-state")
+        with self.assertRaises(SystemExit):
+            assert_qa_preview_binding(live, "studio-state", "studio-state")
+        with self.assertRaises(SystemExit):
+            assert_qa_preview_binding(live[:1], "render-previews", "studio-state")
 
     def test_retired_airtable_ids_are_optional_and_types_still_checked(self):
         names = (

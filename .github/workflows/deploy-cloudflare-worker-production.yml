@@ -382,6 +382,11 @@ jobs:
           echo "before_version=$BEFORE" >> "$GITHUB_OUTPUT"
           curl -fsS "$API/versions/$BEFORE" -H "$AUTH" -o /tmp/version-before.json
           jq -e '.success==true' /tmp/version-before.json >/dev/null
+          # #3094: the R5 upload Worker owns render preview objects in a
+          # different bucket from Studio state. Resolve its live binding,
+          # never replace the existing Studio state/lease bucket.
+          curl -fsS --max-time 25 "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/chicagoshining-r2-upload/settings" -H "$AUTH" -o /tmp/qa-upload-worker-settings.json
+          jq -e '.success==true' /tmp/qa-upload-worker-settings.json >/dev/null
           python - <<'PY'
           import json, sys
           from pathlib import Path
@@ -428,6 +433,11 @@ jobs:
           if not bucket:
               raise SystemExit('STUDIO_MEDIA R2 binding has no recoverable bucket identifier')
           Path('/tmp/studio-media-bucket.txt').write_text(str(bucket))
+          from studio_api_binding_contract import canonical_qa_preview_bucket
+          upload_settings=json.loads(Path('/tmp/qa-upload-worker-settings.json').read_text())['result']
+          preview_bucket=canonical_qa_preview_bucket(upload_settings.get('bindings') or [])
+          Path('/tmp/qa-render-preview-bucket.txt').write_text(preview_bucket)
+          print('canonical_qa_preview_bucket_resolved=PASS')
           safe={'version_id':r.get('id'),'version_number':r.get('number'),'binding_count':len(bindings),'contract':contract['contract'],'core_ok':contract['core_ok'],'elevenlabs_present':contract['optional_present'].get('ELEVENLABS_API_KEY'),'bindings':contract['bindings']}
           Path('/tmp/predeploy-contract-sanitized.json').write_text(json.dumps(safe,indent=2,sort_keys=True))
           print('predeploy_binding_contract=PASS')
@@ -568,7 +578,8 @@ jobs:
             'triggers':{'crons':json.loads(Path('/tmp/production-crons-before.json').read_text())},
             'observability':{'enabled':True,'head_sampling_rate':1},
             'limits':{'cpu_ms':180000},
-            'r2_buckets':[{'binding':'STUDIO_MEDIA','bucket_name':bucket}],
+            'r2_buckets':[{'binding':'STUDIO_MEDIA','bucket_name':bucket},
+                          {'binding':'QA_RENDER_PREVIEWS','bucket_name':Path('/tmp/qa-render-preview-bucket.txt').read_text().strip()}],
             'secrets':{'required':['SUPABASE_SERVICE_ROLE_KEY']}
           }
           # Independent SQLite namespace. No schedule reservation data is shared.
@@ -736,6 +747,11 @@ jobs:
           r=json.loads(Path('/tmp/version-after.json').read_text())['result']
           bindings=(r.get('resources') or {}).get('bindings') or []
           got={str(x.get('name')):str(x.get('type')) for x in bindings}
+          from studio_api_binding_contract import assert_qa_preview_binding
+          assert_qa_preview_binding(bindings,
+              Path('/tmp/qa-render-preview-bucket.txt').read_text().strip(),
+              Path('/tmp/studio-media-bucket.txt').read_text().strip())
+          print('canonical_qa_preview_binding_verified=PASS')
           reservation_state=Path('/tmp/reservation-binding-state.txt').read_text().strip()
           lifecycle_change=Path('/tmp/reservation-lifecycle-change.txt').read_text().strip() == 'true'
           expected_bootstrapped = reservation_state == 'bootstrapped' or lifecycle_change

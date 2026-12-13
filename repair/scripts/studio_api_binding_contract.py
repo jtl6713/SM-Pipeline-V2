@@ -38,6 +38,9 @@ GOOGLE_DRIVE_OAUTH_BINDINGS = {
 
 OPTIONAL_BINDINGS = {
     **GOOGLE_DRIVE_OAUTH_BINDINGS,
+    # During first provision absent is valid only on the prior version. The
+    # protected production deployment verifies the exact target bucket after.
+    "QA_RENDER_PREVIEWS": "r2_bucket",
     # Legacy Airtable IDs are accepted during cutover, not required after removal.
     "AIRTABLE_BASE_ID": "plain_text",
     "AIRTABLE_CONTENT_TABLE_ID": "plain_text",
@@ -414,3 +417,20 @@ def validate_idea_mode_release(manifest, source):
     if source.splitlines().count(expected) != 1:
         raise SystemExit("Existing Idea mode source and manifest disagree")
     return manifest["enabled"]
+
+
+def canonical_qa_preview_bucket(upload_bindings):
+    """Resolve only the exact live R5 upload Worker's unique R2 binding."""
+    import re
+    buckets = [b.get("bucket_name") or b.get("bucket") for b in upload_bindings
+               if b.get("type") == "r2_bucket"]
+    if len(buckets) != 1 or not isinstance(buckets[0], str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", buckets[0]):
+        raise SystemExit("Exact upload preview bucket unavailable or ambiguous")
+    return buckets[0]
+
+
+def assert_qa_preview_binding(bindings, expected_preview_bucket, expected_studio_bucket):
+    for name, expected in (("QA_RENDER_PREVIEWS", expected_preview_bucket), ("STUDIO_MEDIA", expected_studio_bucket)):
+        rows = [b for b in bindings if b.get("name") == name]
+        if len(rows) != 1 or rows[0].get("type") != "r2_bucket" or (rows[0].get("bucket_name") or rows[0].get("bucket")) != expected:
+            raise SystemExit("Exact production R2 binding identity mismatch: " + name)
