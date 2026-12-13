@@ -8,7 +8,7 @@ permissions:
 jobs:
   observe:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@v6
         with:
@@ -90,7 +90,7 @@ jobs:
           trap 'rm -rf "$work"' EXIT
           npm install --prefix "$work" --no-save --silent wrangler@4.123.0
           set +e
-          timeout -s INT 125s "$work/node_modules/.bin/wrangler" tail chicagoshining-studio-api --format json >"$work/events" 2>"$work/errors"
+          timeout -s INT 365s "$work/node_modules/.bin/wrangler" tail chicagoshining-studio-api --format json >"$work/events" 2>"$work/errors"
           rc=$?
           set -e
           python - "$work/events" <<'PY'
@@ -118,6 +118,21 @@ jobs:
                       msg=log.get('message','')
                       messages.append(' '.join(str(x) for x in msg) if isinstance(msg,list) else str(msg))
               joined='\n'.join(messages)
+              targets={'recqvPmwhrKK1ueg3','recdc9FYxIJ5SsFtO','recWxCfVaMCIVhV2A','recG7NDedGsCJgQYA','recqeJ2ax1elP6VA2','recBzNNWEUWJkTLYe'}
+              for message in messages:
+                  prefix='Studio produce watchdog '
+                  if prefix not in message: continue
+                  try: report=json.loads(message.split(prefix,1)[1])
+                  except (ValueError,TypeError): continue
+                  for pulse in report.get('pulses',[]):
+                      if pulse.get('request') not in targets: continue
+                      safe={k:pulse.get(k) for k in ('request','resumed','deferred','already_running','self_heal','resume_count') if k in pulse}
+                      for k in ('step','skipped'):
+                          v=pulse.get(k)
+                          if isinstance(v,str) and re.fullmatch(r'[a-zA-Z0-9_ -]{1,100}',v): safe[k]=v
+                      if pulse.get('error'): safe['error_present']=True
+                      print('EXACT_PRODUCER_WATCHDOG='+json.dumps(safe))
+
               exceptions=[]
               for exc in event.get('exceptions') or []:
                   if not isinstance(exc,dict): continue
