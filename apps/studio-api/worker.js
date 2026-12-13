@@ -1550,7 +1550,8 @@ export default {
           // Previous release: 0.10.1254-pastdue-reel-cdn-975a
           // Previous release: 0.10.1255-city-island-guarded-cron-4522
           // Previous release: 0.10.1256-pastdue-arm-note-admit-975a
-          version: "0.10.1264-exact-scoped-mix-refill-4324",
+          // Previous release: 0.10.1263-recovery-hold-clarity
+          version: "0.10.1265-exact-frozen-mix-4324",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5172,7 +5173,7 @@ export default {
               console.info("3159 cleared dead IG Story containers", JSON.stringify(cleared));
             }
             try {
-              const aligned = await studioAlignPastDueClocks(env, { limit: 8 });
+              const aligned = await studioAlignPastDueClocks(env, { limit: 16 });
               if (aligned?.patched?.length) {
                 console.info("3159 past-due clock align", JSON.stringify(aligned));
               }

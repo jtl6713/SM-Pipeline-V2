@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder, r4DeferredClaimCursorAllowed, r4QueueAdmissionHoldEligible, r4StoryPreparationSkipped } from "./r4-queue-admission.mjs";
+import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder, r4DeferredClaimCursorAllowed, r4QueueAdmissionHoldEligible, r4ExactOwnerMixEligible, r4StoryPreparationSkipped } from "./r4-queue-admission.mjs";
 
 test("HTTP 200 skipped or deferred Runner stage is never counted as Remotion admission", () => {
   for (const status of ["skipped", "deferred", "error"]) {
@@ -171,29 +171,44 @@ test("#4273 queue hold exclusion is scoped to admission, not inventory",async()=
   assert.ok(!deskHealOutputFilter("render_queue").includes("publish_hold_reason"));
 });
 
-test("#4324 exact claimed mix work reaches keyed R4 without releasing its publishing hold", async()=>{
-  const {r4ScopedMixClaimEligible}=await import("./r4-queue-admission.mjs");
+
+test("#4324 exact frozen Miami mix claims are render-only candidates, not generic hold exceptions", async () => {
   const {sharedRenderGroupKey}=await import("./render-queue.mjs");
-  const {deskHealOutputFilter}=await import("./supabase-pipeline-reads.mjs");
-  const fields={Do_Not_Publish:true,Publish_Hold_Source:"factory-scoped-mix-4324",
+  for (const [id,revision] of [["recq0605L8XrZbODp","cf7c8c13-6c65-4b37-a2a1-2f2b40af1179"],["receTWWl1nYV8rB0b","cf7c8c13-6c65-4b37-a2a1-2f2b40af1177"]]) {
+    const fields={Render_Status:"Ready for Render",Output_Status:"In Production",Review_Status:"Changes Requested",
+      Publish_Status:"Not Ready",Do_Not_Publish:true,Auto_Publish_Enabled:false,
+      Publish_Hold_Source:"factory-scoped-mix-4324",Publish_Hold_Reason:"Selected-output mix requires independent QA",
+      Studio_Output_Type:"Reel",Aspect_Ratio:"9:16",Content_Item:["parent"],Composition_ID:"ChicagoShiningPhotoSequence",
+      Studio_Scoped_Mix_4324:{revision_id:revision,state:"claimed",mix:{music:.57,voice:1.5,ducked:.1995,ducking:true,fade:6,owner_feedback_recovery:{schema:"studio.owner-mix-recovery.1"}}}};
+    const row={id,fields};
+    assert.equal(r4ExactOwnerMixEligible(row),true);
+    assert.equal(r4QueueAdmissionHoldEligible(row),true);
+    assert.equal(sharedRenderGroupKey(row),null);
+    assert.equal(r4QueueAdmissionHoldEligible({...row,id:"recOtherUnrelated"}),false);
+    for (const patch of [{Do_Not_Publish:false},{Auto_Publish_Enabled:true},{Review_Status:"Approved"},{Render_Status:"Waiting in Render Queue"},{Publish_Hold_Source:"manual"},{Scheduled_Post_Date:"2026-12-13"},{Remotion_Job_ID:"job-existing"},{Final_File_URL:"https://example.invalid/file"},{Studio_Scoped_Mix_4324:{...fields.Studio_Scoped_Mix_4324,state:"attached"}},{Studio_Scoped_Mix_4324:{...fields.Studio_Scoped_Mix_4324,revision_id:"unrelated"}}]) {
+      assert.equal(r4QueueAdmissionHoldEligible({id,fields:{...fields,...patch}}),false);
+    }
+  }
+});
+
+
+test("#4324 consolidated scoped admission accepts serialized exact claims and keeps all scoped revisions isolated", async () => {
+  const { sharedRenderGroupKey, isSharedRenderEligible } = await import("./render-queue.mjs");
+  const { deskHealOutputFilter } = await import("./supabase-pipeline-reads.mjs");
+  const fields={Do_Not_Publish:true,Auto_Publish_Enabled:false,Publish_Hold_Source:"factory-scoped-mix-4324",
     Publish_Hold_Reason:"Selected-output mix requires independent QA",Publish_Status:"Not Ready",
     Output_Status:"In Production",Review_Status:"Changes Requested",Render_Status:"Ready for Render",
     Studio_Output_Type:"Short",Aspect_Ratio:"9:16",Content_Item:["recParent"],Composition_ID:"ChicagoShiningPhotoSequence",
     Studio_Scoped_Mix_4324:{revision_id:"cf7c8c13-6c65-4b37-a2a1-2f2b40af1179",state:"claimed",
-      mix:{music:.57,voice:1.5,owner_feedback_recovery:{schema:"studio.owner-mix-recovery.1"}}}};
+      mix:{music:.57,voice:1.5,ducked:.1995,ducking:true,fade:6,owner_feedback_recovery:{schema:"studio.owner-mix-recovery.1"}}}};
   const row={id:"recq0605L8XrZbODp",fields};
-  assert.equal(r4ScopedMixClaimEligible(row),true);
-  assert.equal(r4QueueAdmissionHoldEligible(row),true);
-  assert.equal(sharedRenderGroupKey(row),null);
-  const serialized={...row,fields:{...fields,Studio_Scoped_Mix_4324:JSON.stringify(fields.Studio_Scoped_Mix_4324)}};
-  assert.equal(r4ScopedMixClaimEligible(serialized),true);
-  const second={id:"receTWWl1nYV8rB0b",fields:{...fields,Studio_Scoped_Mix_4324:{...fields.Studio_Scoped_Mix_4324,revision_id:"cf7c8c13-6c65-4b37-a2a1-2f2b40af1177"}}};
-  assert.equal(r4ScopedMixClaimEligible(second),true);
-  for(const patch of [{Do_Not_Publish:false},{Publish_Hold_Source:"manual"},{Publish_Hold_Reason:"Music duration not verified; repair before rendering."},{Remotion_Job_ID:"job-old"},{Final_File_URL:"old"},{Scheduled_Post_Date:"2026-12-13"},{Auto_Publish_Enabled:true},{Studio_Scoped_Mix_4324:{...fields.Studio_Scoped_Mix_4324,state:"attached"}},{Studio_Scoped_Mix_4324:"bad"}]){
-    assert.equal(r4ScopedMixClaimEligible({...row,fields:{...fields,...patch}}),false);
-    assert.equal(r4QueueAdmissionHoldEligible({...row,fields:{...fields,...patch}}),false);
+  assert.equal(r4ExactOwnerMixEligible({...row,fields:{...fields,Studio_Scoped_Mix_4324:JSON.stringify(fields.Studio_Scoped_Mix_4324)}}),true);
+  for(const marker of [{...fields.Studio_Scoped_Mix_4324,state:"completed"}, {...fields.Studio_Scoped_Mix_4324,state:"attached"}, "invalid-json"]){
+    const scoped={id:"recUnrelated",fields:{...fields,Studio_Scoped_Mix_4324:marker}};
+    assert.equal(isSharedRenderEligible(scoped),false);
+    assert.equal(sharedRenderGroupKey(scoped),null);
+    assert.equal(r4ExactOwnerMixEligible(scoped),false);
   }
-  assert.equal(r4ScopedMixClaimEligible({...row,id:"recUnrelated"}),false);
   const scan=decodeURIComponent(deskHealOutputFilter("render_queue",{admissionOnly:true}));
   assert.ok(scan.includes("airtable_record_id.in.(recq0605L8XrZbODp,receTWWl1nYV8rB0b)"));
   assert.ok(scan.includes("publish_hold_source.eq.factory-scoped-mix-4324"));
