@@ -105,3 +105,30 @@ def test_list_fallback_does_not_hydrate_wrong_family_or_incomplete_list():
     client.list_records.return_value=lean[:-1]
     assert load_outputs(client,request["id"],parent)==lean[:-1]
     client.get_record.assert_not_called()
+
+
+@pytest.mark.parametrize("source,expected",[("pipeline",True),("operator",False)])
+def test_native_hold_source_survives_actual_supabase_projection(source,expected):
+    from supabase_reads import _record_from_row, _list_select
+    from airtable.constants import PLATFORM_OUTPUTS_TABLE
+    request,job,parent,rows=fixture()
+    assert "publish_hold_source" in _list_select(PLATFORM_OUTPUTS_TABLE).split(",")
+    shaped=[]
+    for original in rows:
+        f=original["fields"]
+        snap=original["_render_claim_output_snapshot"]
+        raw={**snap,"output_number":f["Output_ID"],"output_status":f["Output_Status"],
+             "render_status":f["Render_Status"] or None,"studio_output_type":f["Studio_Output_Type"],
+             "do_not_publish":f["Do_Not_Publish"],"auto_publish_enabled":False,
+             "review_status":f["Review_Status"],"publish_status":f["Publish_Status"],
+             "publish_hold_reason":f.get("Publish_Hold_Reason"),
+             "publish_hold_source":source if f["Do_Not_Publish"] else None,
+             "content_items":{"airtable_record_id":parent["id"]},
+             "error_messages":{"Remotion_Error_Message":f["Remotion_Error_Message"]}}
+        row=_record_from_row(raw,PLATFORM_OUTPUTS_TABLE)
+        row["_render_claim_output_snapshot"]=raw
+        if f["Do_Not_Publish"]:
+            assert row["fields"]["Publish_Hold_Source"]==source
+        shaped.append(row)
+    assert recovery.committed_stamp_candidate(None,request,job,parent,shaped,
+        parity=lambda *a:True,rest=lambda _:[]) is expected
