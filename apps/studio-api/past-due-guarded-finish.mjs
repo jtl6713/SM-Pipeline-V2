@@ -124,10 +124,12 @@ async function clearDeadInstagramStoryContainer(env, row) {
   const bag = bagOf(row);
   const nextBag = { ...bag };
   delete nextBag.IG_Story_Container_ID;
+  delete nextBag.IG_Story_Last_Attempt_At;
   nextBag.IG_Story_Status = "Ready";
   nextBag.IG_Story_Error_Message = "";
   nextBag.IG_Story_Response_JSON = "";
-  nextBag.Studio_Publish_Dispatch_Note = "past-due-finish: dead IG Story container 22070 cleared for a new create";
+  nextBag.Publish_Attempt_Count = 0;
+  nextBag.Studio_Publish_Dispatch_Note = "past-due-arm: dead IG Story container cleared for a new create";
   await supabaseRest(env,
     "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
     {
@@ -174,6 +176,35 @@ async function loadPulses(options) {
   };
 }
 
+/** Drop a Story container whose upload already failed so a new create can run. */
+export async function studioClearDeadInstagramStoryContainers(env, options = {}) {
+  if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
+    return { cleared: [], skipped: "supabase_unavailable" };
+  }
+  const limit = Math.max(1, Math.min(4, Number(options.limit || 2)));
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const due = encodeURIComponent(new Date(nowMs).toISOString());
+  const rows = await supabaseRest(env,
+    "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
+    + "&auto_publish_enabled=eq.true"
+    + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
+    + "&published_at=is.null&platform_post_url=is.null"
+    + "&platform=eq.Instagram&platform_output_type=eq.Instagram%20Story"
+    + "&publish_status=eq.Publishing"
+    + "&scheduled_post_date=lte." + due
+    + "&select=airtable_record_id,output_number,publish_status,error_messages"
+    + "&order=scheduled_post_date.asc&limit=24");
+  if (!Array.isArray(rows)) throw new Error("dead_ig_story_container_inventory_unavailable");
+  const cleared = [];
+  for (const row of rows) {
+    if (cleared.length >= limit) break;
+    if (!igStoryContainerIsDead(row)) continue;
+    await clearDeadInstagramStoryContainer(env, row);
+    cleared.push({ id: row.airtable_record_id, output_number: row.output_number ?? null });
+  }
+  return { cleared };
+}
+
 export async function studioFinishPastDueGuardedCreates(env, options = {}) {
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
     return { pulsed: [], skipped: "supabase_unavailable" };
@@ -190,6 +221,17 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     "image_output_selected", "image_count",
     "error_messages",
   ].join(",");
+  const tiktokRows = await supabaseRest(env,
+    "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
+    + "&auto_publish_enabled=eq.true"
+    + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
+    + "&published_at=is.null&platform_post_url=is.null"
+    + "&or=(publish_hold_reason.is.null,publish_hold_reason.eq.)"
+    + "&scheduled_post_date=lte." + due
+    + "&publish_status=eq." + encodeURIComponent("Ready to Publish")
+    + "&platform=eq.TikTok"
+    + "&select=" + select
+    + "&order=scheduled_post_date.asc&limit=8");
   const rows = await supabaseRest(env,
     "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
     + "&auto_publish_enabled=eq.true"
@@ -202,22 +244,19 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     + "&platform=in.(Instagram,TikTok)"
     + "&select=" + select
     + "&order=scheduled_post_date.asc&limit=48");
-  if (!Array.isArray(rows)) throw new Error("past_due_guarded_create_inventory_unavailable");
+  if (!Array.isArray(rows) || !Array.isArray(tiktokRows)) throw new Error("past_due_guarded_create_inventory_unavailable");
   const picked = { ig_story_create: null, ig_reel_create: null, tiktok_ttd0: null };
-  for (const row of rows) {
+  // Stories and Reels are admitted by fresh video once an arm note is no
+  // longer treated as a provider attempt. Pulsing them here as well would
+  // open a second container in the same minute. TikTok slideshows stay here.
+  for (const row of [...tiktokRows, ...rows]) {
     const lane = pastDueGuardedCreateLane(row, nowMs);
-    if (lane && !picked[lane]) picked[lane] = row;
-    if (!picked.ig_story_create && igStoryContainerIsDead(row)
-        && row.auto_publish_enabled === true
-        && !String(row.publish_hold_reason || "").trim()
-        && String(row.publish_status || "") === "Publishing") {
-      picked.ig_story_create = { ...row, clearDeadContainer: true };
-    }
-    if (picked.ig_story_create && picked.ig_reel_create && picked.tiktok_ttd0) break;
+    if (lane === "tiktok_ttd0" && !picked.tiktok_ttd0) picked.tiktok_ttd0 = row;
+    if (picked.tiktok_ttd0) break;
   }
   const pulses = await loadPulses(options);
   const pulsed = [];
-  for (const lane of ["ig_story_create", "ig_reel_create", "tiktok_ttd0"]) {
+  for (const lane of ["tiktok_ttd0"]) {
     const row = picked[lane];
     if (!row) continue;
     try {
