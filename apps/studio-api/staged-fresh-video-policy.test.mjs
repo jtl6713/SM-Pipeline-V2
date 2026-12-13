@@ -315,6 +315,13 @@ test("3096 durable due admission is exclusively new authenticated original-sched
    e=>e.record.fields.SM_Factory_Supabase_Approval_Receipt.approved_at="2026-11-28T14:00:00Z",
    e=>e.record.fields.Studio_3096_Historical_Qualification={},
  ]){const x=structuredClone(e);change(x);const g=freshVideoEntryGate(x,d+600000);assert.equal(g.ok,true);assert.equal(g.ordinaryVideo,undefined);assert.equal(g.virginPastDue,true);}
+ const missingClock=structuredClone(e);
+ missingClock.record.fields.SM_Factory_Supabase_Approval_Receipt.approved_at="2026-11-28T14:00:00Z";
+ delete missingClock.record.fields.Studio_Scheduled_At;
+ missingClock.row.studio_scheduled_at=null;
+ const missing=freshVideoEntryGate(missingClock,d+600000);
+ assert.equal(missing.ok,true);
+ assert.equal(missing.virginPastDue,true);
  const blocked=[
    e=>e.record.fields.SM_Factory_Supabase_Approval_Receipt.actor_provenance=null,
    e=>e.record.fields.SM_3159_Outage_MAE_Receipt={state:"committed"},
@@ -339,6 +346,7 @@ test("3159 ordinary grace discovery preserves normal due priority, immutable ini
  assert.ok(queries[1].includes("actor_provenance=eq.authenticated_factory_submission"));
  assert.ok(!queries[2].includes("Studio_Publish_Dispatch_"));
  assert.ok(queries[2].includes("scheduled_post_date=lte."));
+ assert.ok(!queries[2].includes("studio_scheduled_at=not.is.null"));
  assert.ok(queries[3].includes("Studio_3096_Historical_MAE_Receipt->>state=eq.committed"));
  assert.ok(queries[3].includes("scheduled_post_date=gte."));
  assert.ok(queries[3].includes("studio_scheduled_at=not.is.null"));

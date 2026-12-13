@@ -181,6 +181,8 @@ test("past-due inventory quotes spaced publish statuses", () => {
   assert.match(finish, /quotedFilterValue\("Ready to Publish"\)/);
   assert.match(arm, /encodeURIComponent\("\\"Ready to Publish\\""\)/);
   assert.match(finish, /ig_story_create: 2/);
+  assert.doesNotMatch(finish, /"tiktok_draft_publish_id"/);
+  assert.doesNotMatch(finish, /body\.publish_error_stage/);
 });
 
 test("finish no-ops when Supabase is unavailable", async () => {

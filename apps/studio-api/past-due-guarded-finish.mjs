@@ -272,10 +272,9 @@ export function pastDueClockAlignPatch(row, nowMs = Date.now()) {
   const skipStage = String(bag.Publish_Error_Stage || "").trim();
   const skipMessage = String(bag.Publish_Error_Message || "");
   if (!remote && skipStage === "RESCUE_SKIP" && /fresh_tiktok_video_arm_changed|container_in_progress/i.test(skipMessage)) {
+    // Publish_Error_* live in error_messages. Those names are not columns.
     nextBag.Publish_Error_Stage = "";
     nextBag.Publish_Error_Message = "";
-    body.publish_error_stage = null;
-    body.publish_error_message = null;
     bagDirty = true;
   }
   if (row.platform === "Instagram" && /Story/i.test(String(row.platform_output_type || ""))) {
@@ -312,20 +311,29 @@ export async function studioAlignPastDueClocks(env, options = {}) {
     + ",publish_status.eq." + quotedFilterValue("Ready to Schedule") + ")"
     + "&select=airtable_record_id,output_number,platform,platform_output_type,publish_status,review_status,output_status,"
     + "do_not_publish,published_at,platform_post_url,publish_hold_reason,auto_publish_enabled,"
-    + "scheduled_post_date,studio_scheduled_at,tiktok_draft_status,tiktok_draft_publish_id,youtube_stage,error_messages"
+    + "scheduled_post_date,studio_scheduled_at,tiktok_draft_status,youtube_stage,error_messages"
     + "&order=studio_scheduled_at.asc.nullsfirst,scheduled_post_date.asc&limit=40");
   if (!Array.isArray(rows)) throw new Error("past_due_clock_align_inventory_unavailable");
   const patched = [];
+  const failed = [];
   for (const row of rows) {
     if (patched.length >= limit) break;
     const body = pastDueClockAlignPatch(row, nowMs);
     if (!body) continue;
-    await supabaseRest(env,
-      "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
-      { method: "PATCH", body });
-    patched.push({ id: row.airtable_record_id, output_number: row.output_number ?? null });
+    try {
+      await supabaseRest(env,
+        "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
+        { method: "PATCH", body });
+      patched.push({ id: row.airtable_record_id, output_number: row.output_number ?? null });
+    } catch (error) {
+      failed.push({
+        id: row.airtable_record_id,
+        output_number: row.output_number ?? null,
+        error: String(error?.message || error).slice(0, 160),
+      });
+    }
   }
-  return { patched };
+  return { patched, failed };
 }
 
 export async function studioFinishPastDueGuardedCreates(env, options = {}) {
@@ -340,7 +348,7 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     "do_not_publish", "test_run_id", "published_at", "platform_post_url",
     "publish_hold_reason", "auto_publish_enabled", "scheduled_post_date",
     "publish_next_retry_at", "publish_asset_url", "studio_preview_url",
-    "tiktok_draft_status", "tiktok_draft_publish_id", "tiktok_draft_type",
+    "tiktok_draft_status", "tiktok_draft_type",
     "image_output_selected", "image_count",
     "error_messages",
   ].join(",");
