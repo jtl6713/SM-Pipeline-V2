@@ -15655,7 +15655,7 @@ export async function storyFirstSceneMediaRoute(request, env, url, authorization
       if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
       const found = await readJob();
       const job = found.job;
-      if (!job) return respond(request, env, visible(null));
+      if (!job) return respond(request, env, approvedStatusRead ? { ...visible(null), read_only: true } : visible(null));
       if (job.profile_id !== profileId || job.idea_id !== ideaId || job.scene_number !== Number(sceneNumber)) {
         throw new HttpError(403, "Video job owner mismatch");
       }
