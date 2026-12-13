@@ -11642,9 +11642,10 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     // A newly created review-only row has no reservation to vacate. Keep its
     // explicit null clocks in the canonical create and never call the scheduler.
     if(cityIslandMissingOnly&&(seed.Do_Not_Publish!==true||seed.Auto_Publish_Enabled!==false||seed.Scheduled_Post_Date!==null||seed.Studio_Scheduled_At!==null||seed.YouTube_Scheduled_Publish_At!==null))throw new HttpError(409,"City Island missing seed must be held and unscheduled");
-    if (!cityIslandMissingOnly && options.recoveryReviewOnly !== true
+    if (options.recoveryReviewOnly !== true
         && scheduleReservationLaneEnabled(env, seedProfileId, effective.platform)
         && Object.prototype.hasOwnProperty.call(seed, "Scheduled_Post_Date")) {
+      if(!cityIslandMissingOnly){
       atomicSeedHasScheduleMutation = true;
       atomicSeedVacate = seed.Scheduled_Post_Date == null || String(seed.Scheduled_Post_Date || "").trim() === "";
       atomicSeedSchedule = atomicSeedVacate ? null : String(seed.Scheduled_Post_Date).trim();
@@ -11652,6 +11653,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
       delete seed.Scheduled_Post_Date;
       delete seed.YouTube_Scheduled_Publish_At;
       delete seed.Studio_Scheduled_At;
+      }
     }
     const existingLinks=arrayOrEmpty(f(outputRow,"Platform_Output"));
     let poId=existingLinks.find(id=>/^rec[A-Za-z0-9]+$/.test(String(id||"")))||null;
@@ -11713,7 +11715,8 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     }
     // A concurrent or partial fanout must never be restamped by this new
     // zero-output-only policy, including an existing owner's hold or approval.
-    if (poId && (options.recoveryReviewOnly === true||cityIslandMissingOnly)) {
+    if(poId && cityIslandMissingOnly)throw new HttpError(409,"Existing City Island missing-destination output discovered; reconcile instead");
+    if (poId && options.recoveryReviewOnly === true) {
       throw new HttpError(409, "Existing output discovered during review-only recovery; reconcile instead");
     }
     let po;
@@ -11830,7 +11833,7 @@ export async function completeProductionRequestPromotionSideEffects(env, request
         contentItemId,
         studioFinishedOriginKind(current) === "finished-video"
           ? { onlyMissing: true, limit: Math.min(2, azExpectedOutputCount(studioRequestNotesText(current))) }
-          : { onlyMissing: options.cityIslandMissingOnly===true || !productionRequestRevisionOpen(current), cityIslandMissingOnly:options.cityIslandMissingOnly===true, recoveryHold: options.recoveryHold === true,
+          : { onlyMissing: !productionRequestRevisionOpen(current) || options.cityIslandMissingOnly===true, cityIslandMissingOnly:options.cityIslandMissingOnly===true, recoveryHold: options.recoveryHold === true,
               recoveryReviewOnly: options.recoveryReviewOnly === true,
               promotionReadbackRecovery: options.promotionReadbackRecovery === true }
       );
