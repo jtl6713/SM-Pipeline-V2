@@ -55,3 +55,18 @@ test("protected release opens only original held IG 11035, never a sibling or ch
  });
  assert.equal(result.accepted,true);assert.equal(calls,1);
 });
+
+test("signed canary acceptance opens only the two exact remaining historical originals",()=>{
+ const fb={...fixture(),platform:"Facebook",airtable_record_id:"rec85K1JEs728lA8s",output_number:11036,remotion_job_id:"job-20261122042808-14781746"};
+ fb.error_messages.SM_Creative_QA_Hold_2593.render_job_id=fb.remotion_job_id;
+ const yt={...fixture(false),airtable_record_id:"recXlCf1u9NOY5TRK",output_number:11032,remotion_job_id:"job-20261122034621-5ec6d85a",publish_status:"Not Ready"};
+ assert.equal(correctiveRemixReleaseEnabled(fb),true);
+ assert.equal(correctiveRemixReleaseEnabled(yt),true);
+ for(const row of [fb,yt]){
+  for(const patch of [{output_number:999},{airtable_record_id:"recOOOOOOOOOOOOOO"},{remotion_job_id:"changed"},{published_at:"now"},{platform_post_url:"post"},{render_status:"Rendering"},{publish_hold_source:"owner"}])
+   assert.equal(correctiveRemixReleaseEnabled({...row,...patch}),false);
+ }
+ assert.equal(correctiveRemixReleaseEnabled({...fb,do_not_publish:false}),false);
+ assert.equal(correctiveRemixReleaseEnabled({...yt,scheduled_post_date:"2026-12-23"}),false);
+ assert.equal(correctiveRemixReleaseEnabled({...yt,auto_publish_enabled:true}),false);
+});
