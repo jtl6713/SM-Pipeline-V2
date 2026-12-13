@@ -56,6 +56,8 @@ import {runQualityGalleryHandoff} from "./quality-gallery-handoff-3743.mjs";
 import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus, runHistoricalDerivativeReconciliation, runRenderHousekeepingEvidence, runSharedPreviewEvidenceCensus } from "./quality-artifact-lifecycle.mjs";
 import { resumePilsenNativeCompanions } from "./studio-native-gallery-companion-recovery.mjs";
 import { resumeMiamiFanout4522 } from "./miami-fanout-recovery-4522.mjs";
+import { resumeCityIslandFormat4522 } from "./city-island-format-recovery-4522.mjs";
+import { resolveStudioCronAuthorization } from "./worker-functions-01.mjs";
 import { manualQualityCanaryTarget } from "./quality-native-manual-canary.mjs";
 import { loadAuthoritativeFactoryCorrection } from "./factory-correction-authority.mjs";
 import { readFactoryClaimsDiagnostic } from "./factory-timing-r2-inspector.mjs";
@@ -1540,7 +1542,7 @@ export default {
           // Previous release: 0.10.1242-idea-auto-admission-3094
           // Previous release: 0.10.1243-miami-gallery-prod-count-975a
           // Previous release: 0.10.1244-prepare-preserve-media-4273
-          version: "0.10.1249-photo-set-promotion-fence-4522",
+          version: "0.10.1250-city-island-format-recovery-4522",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5759,6 +5761,39 @@ export default {
         },resume:id=>enqueueStudioProductionJob(env,id,{resume:true}),
       }).then(result=>{if(result.results?.length)console.info("QA_MIAMI_FANOUT_4522",JSON.stringify(result));})
         .catch(()=>console.warn("QA_MIAMI_FANOUT_4522 unavailable")));
+    }
+    // #4522: continue only a separately reviewed, committed exact retirement.
+    // The ordinary builders and promotion endpoint retain their own checks.
+    if (collectorCron === "* * * * *" && collectorMinute % 5 === 1
+        && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)
+        && env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true") {
+      ctx.waitUntil(resumeCityIslandFormat4522({
+        read:path=>adminHoldSupabaseRest(env,path),bucket:env.STUDIO_MEDIA,
+        runnerReady:async()=>{
+          const root=String(env.PIPELINE_RUNNER_URL||"").trim().replace(/\/+$/,"");
+          if(!root)return false;
+          try{
+            const res=await fetch(root+"/health",{signal:AbortSignal.timeout(6000)}),h=await res.json();
+            return res.ok&&h.ok===true&&h.version==="2026-12-12-city-island-format-recovery-4522"
+              &&h.studio_native_gallery_fanout_release_4522===true&&h.studio_write_source==="supabase"
+              &&h.supabase_pipeline_writes===true&&h.workload_governor_enabled===true&&h.recovery_read_only!==true;
+          }catch{return false;}
+        },
+        runStage:async(stage,plan)=>{
+          const authorization=await resolveStudioCronAuthorization(env);
+          const id="recJ0BBYDZLaHt6G0";
+          const body=stage==="plan"?{platforms:plan.platforms,package:plan.package,overrides:plan.overrides,extras:plan.extras,skip_fbs1_guard:true}
+            :stage==="promote"?{revision_approve:true}:{};
+          const path="/api/production-requests/"+id+"/"+(stage==="promote"?"promote":stage);
+          const url=new URL("https://studio.chicagoshining.com"+path);
+          const request=new Request(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+          const result=stage==="plan"?await buildItem4OutputPlan(request,env,url,authorization)
+            :stage==="variants"?await prepareItem4Variants(request,env,url,authorization,ctx)
+            :await promoteProductionRequestViaI3I4(request,env,url,authorization,ctx);
+          if(!result?.ok)throw new Error("Recovery stage HTTP "+String(result?.status||"unknown"));
+        },
+      }).then(result=>{if(!result.skipped)console.info("CITY_ISLAND_FORMAT_4522",JSON.stringify(result));})
+        .catch(error=>console.warn("CITY_ISLAND_FORMAT_4522 unavailable",String(error?.message||error))));
     }
     // Issue #2593: after Runner music-view fix, resume only the already-
     // recovered C2239's exact, no-publish-held Studio Produce job once.
