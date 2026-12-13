@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1194-recovery-hold-clarity";
+  const BUILD_ID = "item4-0.6.1195-independent-finished-release";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -6040,7 +6040,7 @@
     const labels = {
       ingesting: "Uploading video", saving: "Verifying saved video",
       compressing: "Compressing and validating video", "cover/caption": "Preparing covers, captions and outputs",
-      "group-release": "Validating all publishing destinations", queued: "Accepted for publishing — not yet confirmed published",
+      "group-release": "Releasing ready publishing destinations", queued: "Accepted for publishing — not yet confirmed published",
       approval: "Awaiting normal approval", "mae-scheduling": "Scheduling with MAE", scheduled: "Scheduled — not yet published",
       error: "Needs attention", reconnecting: "Reconnecting — last confirmed upload status retained",
       published: "All destinations published", "draft-delivered": "Publishing complete; TikTok draft requires manual action",
@@ -6202,7 +6202,7 @@
         setAzFinishedMessage(String(failed?.compression_error || "").trim() || "A destination needs attention. Check Pipeline for the exact output and recovery status.", "error-text");
       } else if (stage === "compressing") setAzFinishedMessage(item4CompressionProgressLabel(workspace));
       else if (stage === "approval") setAzFinishedMessage("Ready for normal Approval. Review in Pipeline; MAE schedules after approval. " + note, "success");
-      else if (stage === "group-release") setAzFinishedMessage("No output dispatches until the complete Publish Now group is released. " + note);
+      else if (stage === "group-release") setAzFinishedMessage("Each ready destination is released independently. Other destinations may still be preparing. " + note);
       else if (stage === "mae-scheduling") setAzFinishedMessage("MAE is reserving available publishing times. " + note);
       else if (stage === "scheduled") setAzFinishedMessage("All applicable destinations have confirmed schedules or publication receipts. " + note, "success");
       else if (stage === "published") setAzFinishedMessage("All applicable destinations confirmed published.", "success");

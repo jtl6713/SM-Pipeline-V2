@@ -3386,10 +3386,10 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
   checkpoint("approval_lease_wait_started");
   return withOutputApprovalLock(env.STUDIO_MEDIA, id, async () => {
   checkpoint("approval_lease_acquired");
-  // Re-read under the shared output lease. Pipeline, single
-  // Approve, and Factory batch cannot concurrently commit two approvals for
-  // the same record. Never trust a caller's earlier Ready for Review snapshot.
+  // Re-read under the shared approval lease; never trust a stale caller snapshot.
   const current = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id);
+  if (typeof options.finishedDestinationGuard === "function" && !await options.finishedDestinationGuard(current))
+    throw new HttpError(409,"Finished Video destination owner or readiness changed under approval lease");
   const currentOutput = String(f(current, "Output_Status") || "").trim();
   const currentPublish = String(f(current, "Publish_Status") || "").trim();
   const currentReview = String(f(current, "Review_Status") || "").trim();
@@ -3448,11 +3448,7 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
   const publishNowImmediate = Boolean(
     payload?.publish_now === true || rawIn.toLowerCase() === "immediate"
   );
-  // Manual override and Publish Now keep exact operator intent. Factory Approve,
-  // Pipeline Approve, and Approve All set recheckBestSlot so scheduling happens
-  // at click time from the centralized MAE-first / balanced-overflow engine.
-  // A blank Scheduled_Post_Date is what Make and the worker treat as due, so
-  // writing nothing publishes the post immediately.
+  // Preserve explicit publish intent; otherwise recalculate MAE at approval.
   const recheckBestSlot = options.recheckBestSlot === true
     || (options.recheckBestSlot !== false
       && !publishNowImmediate
@@ -3501,7 +3497,7 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
     requestedRaw = pickLaneIso(occupiedMs || []);
   }
 
-  // Share occupancy across batch approvals to prevent slot collisions and timeouts.
+  // Refresh occupancy unless an explicit or immediate slot applies.
   if (
     !options.skipOccupancyRefresh
     && !publishNowImmediate
@@ -3530,7 +3526,6 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
       exactOverride,
       storyCompanion,
       timeZone,
-      // Publish Now must store "now". Leaving the date blank is the same as due.
       forceWrite: publishNowImmediate,
     },
   );
@@ -3549,14 +3544,13 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
     ...scheduleFields,
   };
   const prepared = await studioEnsureNativePublishSlides(env, record);
-  // Handoff must not clobber schedule-aware Publish_Status / TikTok draft labels.
+  // Preserve schedule-aware handoff fields.
   const preparedHandoff = studioPublishHandoffFields(prepared, {
     scheduledPostDate: scheduleFields.Scheduled_Post_Date || f(prepared, "Scheduled_Post_Date") || scheduledIso,
   });
   checkpoint("schedule_write_started");
   const updated = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, prepared.id || id, {
     method: "PATCH",
-    // Explicit write-through below is the single Supabase mirror for this path.
     skipSupabaseWriteThrough: true,
     maeSupabaseVerify: true,
     body: JSON.stringify({ fields: { ...fields, ...preparedHandoff, ...scheduleFields,
@@ -3565,12 +3559,10 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
   checkpoint("schedule_write_finished");
   if (!options.skipOccupancyRefresh) studioInvalidateOccupiedScheduleCache();
   // Keep Factory and Pipeline readback coherent.
-  // Without write-through, Approved rows stay "Ready for Review" in Pipeline.
   checkpoint("supabase_sync_started");
   const writeThrough = studioSupabaseWriteThroughOutput(env, updated, "approve");
   if (Array.isArray(options.writeThroughQueue)) {
     options.writeThroughQueue.push(writeThrough);
-    // Deferred write-through has no completed checkpoint in this approval.
   } else {
     await writeThrough;
     checkpoint("supabase_sync_finished");
