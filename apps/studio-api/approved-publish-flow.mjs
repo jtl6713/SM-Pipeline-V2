@@ -48,8 +48,10 @@ const ARM_NOTE = /^(past-due-arm:|predue-weed:|fb-reel-ready-public:)/;
 
 /**
  * The minute arm rewrites a dispatch note onto tips that still have no
- * provider id. That note is not a Graph/TikTok/YouTube attempt. Facebook
- * Stories stay out: a prior dispatch with no saved media id is not replayed.
+ * provider id. That note is not a Graph/TikTok/YouTube attempt. A Facebook
+ * Story with a dispatch counter and no saved media id stays out: that can
+ * be a Graph create that did not persist its video id, and it is not replayed.
+ * A preparation note with a zero counter has not called Graph yet.
  */
 export function armNoteUnpublishedFirstSend(row) {
   const read = (name, snake) => field(row, name, snake);
@@ -58,7 +60,8 @@ export function armNoteUnpublishedFirstSend(row) {
   if (Number(read("Publish_Attempt_Count", "publish_attempt_count") || 0) !== 0) return false;
   const platform = str(read("Platform", "platform"));
   const outputType = str(read("Platform_Output_Type", "platform_output_type"));
-  if (platform === "Facebook" && /Story/i.test(outputType)) return false;
+  if (platform === "Facebook" && /Story/i.test(outputType)
+      && Number(read("Studio_Publish_Dispatch_Count", "studio_publish_dispatch_count") || 0) !== 0) return false;
   const blocked = [
     "Publish_Error_Stage", "Publish_Error_Message",
     "Platform_Post_ID", "Platform_Media_ID",
