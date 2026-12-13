@@ -17,3 +17,11 @@ jobs:
         run: |
           set -euo pipefail
           gh api --paginate "repos/$GITHUB_REPOSITORY/check-runs/151287506147/annotations" --jq '.[] | {path,start_line,end_line,annotation_level,title,message,raw_details}'
+      - uses: actions/checkout@v4
+        with:
+          ref: ac0b1c1a41cfd2f629d5b15d84d1a66be6c0c75b
+          persist-credentials: false
+      - name: Locate random and stack trace sources in Worker code
+        shell: bash
+        run: |
+          git grep -n -E 'Math\.random|\.stack\b' -- 'apps/studio-api/*.mjs' 'apps/studio-api/*.js' ':!*.test.mjs' ':!*.test.js' || true
