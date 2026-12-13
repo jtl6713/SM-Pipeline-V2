@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
+import {runInNewContext} from "node:vm";
 import {queueApprovedStoryFirst,approvedStoryHandoffNotes,storyHandoffMatches,
   storyFirstAutomaticHandoffEnabled,hasStoryHandoffApproval} from "./story-first-automatic-handoff.mjs";
 const id=n=>"rec"+String(n).padStart(14,"0");
@@ -156,4 +157,48 @@ test("Read-only handoff GET checks canonical ownership and never commits or queu
   assert.match(read,/readyProductionRead/);
   assert.match(read,/publishing:false/);
   assert.doesNotMatch(read,/readyProductionEnqueue|queueApprovedStoryFirst|method:"PATCH"|method:"POST"/);
+});
+
+test("Execute actual storyboard GET handler with canonical draft and queue: no undefined references or writes",async()=>{
+  const source=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
+  const start=source.indexOf("export async function approveStoryFirstAutomaticHandoff(");
+  const end=source.indexOf("/*__STUDIO_WORKER_END:approveStoryFirstAutomaticHandoff__*/",start);
+  assert.ok(start>=0&&end>start);
+  const approvedIdea={...idea,fields:{...idea.fields,Candidate_Status:"Approved"}};
+  const accepted={...draft,fields:{...draft.fields,Production_Notes:approvedStoryHandoffNotes(notes),Production_Request_ID:"PR-2639",Studio_Master_Asset_Status:"Ready",Studio_Output_Plan_Status:"Needs Plan",Studio_Variant_Status:"None"}};
+  const job={idea_id:idea.id,profile_id:story.profile_id,production_request_id:draft.id,status:"retry_wait",stage:"planning",attempts:2};
+  class HttpError extends Error {constructor(status,message){super(message);this.status=status;}}
+  async function observe({requestRow=accepted,queue=job,requests=[{id:draft.id}]}={}){
+    const calls=[];
+    // Supply only the actual GET dependencies. Missing module symbols and any
+    // attempt to invoke a mutation fail at runtime, rather than passing a regex.
+    const handler=runInNewContext("("+source.slice(start,end).trim().replace(/^export /,"")+")",{
+      storyFirstAutomaticHandoffEnabled:()=>true,HttpError,
+      ideaRecordIdFromPath:()=>idea.id,
+      loadAuthorizedIdea:async()=>{calls.push("idea");return approvedIdea;},
+      f:(row,key)=>row?.fields?.[key],
+      listSupabaseOpenProductionRequestsForIdea:async()=>{calls.push("requests");return requests;},
+      loadAuthorizedProductionRequest:async()=>{calls.push("request");return requestRow;},
+      firstLinkedRecordId:ids=>Array.isArray(ids)?ids[0]:null,
+      readyProductionRead:async()=>{calls.push("queue");return queue;},
+      hasStoryHandoffApproval,
+      respond:(_request,_env,result)=>result,
+    });
+    const result=await handler({method:"GET"},{STUDIO_MEDIA:{}},{},{});
+    return {result,calls};
+  }
+  const {result,calls}=await observe();
+  assert.equal(result.production_request_id,draft.id);
+  assert.equal(result.request_number,"PR-2639");
+  assert.equal(result.approval_recorded,true);
+  assert.equal(result.queue_status,"retry_wait");
+  assert.equal(result.queue_stage,"planning");
+  assert.equal(result.publishing,false);
+  assert.deepEqual(calls,["idea","requests","request","queue"]);
+  assert.equal((await observe({queue:null})).result.queue_status,null);
+  for(const owners of [[],[id(99)],[idea.id,id(99)],idea.id]){
+    await assert.rejects(()=>observe({requestRow:{...accepted,fields:{...accepted.fields,Idea_Candidate:owners}}}),/owner mismatch/);
+  }
+  await assert.rejects(()=>observe({queue:{...job,production_request_id:id(99)}}),/queue identity/);
+  await assert.rejects(()=>observe({requests:[{id:draft.id},{id:id(99)}]}),/identity needs reconciliation/);
 });
