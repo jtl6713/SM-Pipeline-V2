@@ -806,6 +806,7 @@ import {
   studioHealTtdProcessingMissingPublishId,
   studioHealFacebookRateLimitRearm,
   studioHealFailedStatuses,
+  studioHealAmbiguousInstagramReelFailure,
   studioHealIgCarouselTooManyChildren,
   studioHealIgCarouselChildVerificationRace,
   studioHealIgCarouselChildPollFailure,
@@ -1566,7 +1567,8 @@ export default {
           // Previous release: 0.10.1270-streamed-qa-preview-3094
           // Previous release: 0.10.1271-canonical-qa-preview-bucket-3094
           // Previous release: 0.10.1272-pastdue-story-expire-975a
-          version: "0.10.1273-pastdue-zero-975a",
+          // Previous release: 0.10.1273-pastdue-zero-975a
+          version: "0.10.1274-failed-queue-minute-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5353,6 +5355,12 @@ export default {
             })))
             .catch((error) => console.warn("3159 guarded IG Reel poll failed",
               String(error?.message || error))));
+          // Failed-status heal lives on the heavy cron, which this return
+          // never reaches. One ambiguous Reel: poll the saved media id first.
+          ctx.waitUntil(studioHealAmbiguousInstagramReelFailure(env, { limit: 1 })
+            .then((results) => console.info("3159 guarded ambiguous IG Reel", JSON.stringify(results)))
+            .catch((error) => console.warn("3159 guarded ambiguous IG Reel failed",
+              String(error?.message || error))));
           ctx.waitUntil(studioHealFbReelReadyPublic(env, { limit: 4 })
             .then(async (healed) => {
               if (!healed?.dirtyIds?.length) return;
@@ -8082,6 +8090,7 @@ const AZ_SCHEDULE_LEAD_MS = 10 * 60 * 1000;
 /*__STUDIO_WORKER_EXTRACT:studioHealTtdProcessingMissingPublishId__*/
 /** Graph 368 park expired → restore Auto_Publish and pulse FBS3. */
 /*__STUDIO_WORKER_EXTRACT:studioHealFacebookRateLimitRearm__*/
+/*__STUDIO_WORKER_EXTRACT:studioHealAmbiguousInstagramReelFailure__*/
 /*__STUDIO_WORKER_EXTRACT:studioHealFailedStatuses__*/
 /*__STUDIO_WORKER_EXTRACT:studioHealIgCarouselTooManyChildren__*/
 /*__STUDIO_WORKER_EXTRACT:studioHealIgCarouselChildVerificationRace__*/

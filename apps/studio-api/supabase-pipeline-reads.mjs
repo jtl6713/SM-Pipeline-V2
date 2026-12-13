@@ -3915,6 +3915,20 @@ export function deskHealOutputFilter(kind, options = {}) {
       + `or=(publish_status.eq.${encodeDeskFilterValue("Ready to Publish")},publish_status.eq.Publishing))`;
     return `${quiet}&published_at=is.null&or=(publish_status.eq.Failed,${message})`;
   }
+  if (kind === "ig_reel_ambiguous_failed") {
+    const reel = encodeDeskFilterValue("Instagram Reel");
+    const ambiguous = [
+      "*ambiguous*",
+      "*2207076*",
+      "*2207082*",
+      "*media upload has failed*",
+    ].map((needle) => "error_messages->>Publish_Error_Message.ilike." + encodeDeskFilterValue(needle)).join(",");
+    return `${quiet}&platform=eq.Instagram&platform_output_type=eq.${reel}`
+      + "&publish_status=eq.Failed&published_at=is.null&auto_publish_enabled=eq.true"
+      + "&error_messages->>Platform_Media_ID=not.is.null"
+      + "&or=(publish_hold_reason.is.null,publish_hold_reason.eq.)"
+      + `&or=(${ambiguous})`;
+  }
   if (kind === "render_vo") {
     return "test_run_id=is.null&render_status=eq.Blocked&render_clip_list=not.is.null"
       + `&error_messages->>Remotion_Error_Message.ilike.${encodeDeskFilterValue("*Spoken audio must never run past the video end*")}`;
