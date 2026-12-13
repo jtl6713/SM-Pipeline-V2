@@ -115,6 +115,17 @@ export function facebookGraphCooldown(row) {
   return /^(FACEBOOK_STORY_RATE_LIMIT_368|FBS3_RATE_LIMIT|FB_GRAPH_RATE_LIMIT)$/i.test(stage);
 }
 
+/**
+ * A counted Facebook Story with no saved media id. Publication cannot be
+ * proven, so the row stays Failed and unpublished. It is not a retry and it
+ * is not Past Due.
+ */
+export function facebookStoryRemoteVerificationPending(row) {
+  if (String(row?.platform || "").trim() !== "Facebook") return false;
+  if (row.published_at || row.platform_post_url || row.manual_published_url) return false;
+  return String(row?.publish_error_stage || "").trim() === "FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING";
+}
+
 /** Approved, auto-publish off, never dispatched. That is a manual send, not a late job. */
 export function homeManualPublishHold(row) {
   if (!row || row.do_not_publish || row.auto_publish_enabled !== false) return false;
@@ -148,7 +159,7 @@ export function homeNonterminalPublishError(row) {
  */
 export function homeOverdueDueAt(row) {
   if (!row || row.do_not_publish || isTikTokEmailedManualHandoff(row)) return 0;
-  if (youtubePublicUploadReceipt(row) || facebookGraphCooldown(row)) return 0;
+  if (youtubePublicUploadReceipt(row) || facebookGraphCooldown(row) || facebookStoryRemoteVerificationPending(row)) return 0;
   if (homeManualPublishHold(row) || homeNonterminalPublishError(row)) return 0;
   const review = String(row.review_status || "").trim().toLowerCase();
   const output = String(row.output_status || "").trim().toLowerCase();
@@ -204,7 +215,7 @@ export function homeApprovedUnpublished(row, _now = Date.now()) {
   if (!row || row.do_not_publish) return false;
   // Only authoritative final approval, not provisional output status.
   if (String(row.review_status || "").trim().toLowerCase() !== "approved") return false;
-  if (youtubePublicUploadReceipt(row) || facebookGraphCooldown(row)) return false;
+  if (youtubePublicUploadReceipt(row) || facebookGraphCooldown(row) || facebookStoryRemoteVerificationPending(row)) return false;
   const state = String(row.studio_state || "").trim().toLowerCase();
   const publish = String(row.publish_status || "").trim().toLowerCase();
   const platformPublish = String(row.platform_publish_status || "").trim().toLowerCase();
@@ -232,7 +243,7 @@ export function homeApprovedExceptionKind(row, now = Date.now()) {
 }
 
 export function homeIsUnpublishedFailure(row) {
-  if (!row || facebookGraphCooldown(row) || homeNonterminalPublishError(row)) return false;
+  if (!row || facebookGraphCooldown(row) || facebookStoryRemoteVerificationPending(row) || homeNonterminalPublishError(row)) return false;
   if (row.published_at || row.platform_post_url || row.manual_published_url) return false;
   const publish = String(row.publish_status || "").trim().toLowerCase();
   const output = String(row.output_status || "").trim().toLowerCase();

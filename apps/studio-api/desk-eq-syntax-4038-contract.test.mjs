@@ -44,6 +44,18 @@ test("facebook_fb3_finalize selects Pending Finalize rows that already have a po
   assert.match(f, /publish_status=neq\./);
 });
 
+test("ig_reel_ambiguous_failed is one auto-publish Reel with a saved media id", () => {
+  const f = deskHealOutputFilter("ig_reel_ambiguous_failed");
+  assertColumnEqForm(f, "ig_reel_ambiguous_failed");
+  assert.match(f, /platform=eq\.Instagram/);
+  assert.match(f, /platform_output_type=eq\./);
+  assert.match(f, /publish_status=eq\.Failed/);
+  assert.match(f, /auto_publish_enabled=eq\.true/);
+  assert.match(f, /Platform_Media_ID=not\.is\.null/);
+  assert.match(f, /publish_hold_reason\.is\.null/);
+  assert.match(f, /2207076/);
+});
+
 test("instagram_ap0c_ready uses column=op.value and quoted carousel statuses", () => {
   const f = deskHealOutputFilter("instagram_ap0c_ready");
   assertColumnEqForm(f, "instagram_ap0c_ready");

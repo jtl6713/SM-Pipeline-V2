@@ -59,6 +59,15 @@ test("a Facebook Graph 368 cooldown leaves Past Due and Failed", () => {
   assert.equal(homeIsUnpublishedFailure(reel), false);
   assert.equal(homeIsUnpublishedFailure(plain), true);
   assert.equal(homeApprovedCalendarCounts([story, reel], now).past_due, 0);
+  const unverified = {
+    ...story,
+    publish_error_stage: "FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING",
+    studio_publish_dispatch_count: 1,
+    auto_publish_enabled: false,
+  };
+  assert.equal(homeIsUnpublishedFailure(unverified), false);
+  assert.equal(homeApprovedExceptionKind(unverified, now), "");
+  assert.equal(homeApprovedCalendarCounts([unverified], now).past_due, 0);
 });
 test("a leftover carousel error stays out of Failed and Past Due until the publish status is terminal", () => {
   const queued = {
