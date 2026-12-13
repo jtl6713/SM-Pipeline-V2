@@ -4206,7 +4206,8 @@ export async function approveStoryFirstAutomaticHandoff(request,env,url,authoriz
     const requests=await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
     if(!Array.isArray(requests)||requests.length>1)throw new HttpError(409,"Existing Production Request identity needs reconciliation");
     const draft=requests.length?await loadAuthorizedProductionRequest(env,requests[0].id,authorization):null;
-    if(draft&&(linkedRecordIds(f(draft,"Idea_Candidate")).length!==1||firstLinkedRecordId(f(draft,"Idea_Candidate"))!==idea.id))
+    const owners=draft?f(draft,"Idea_Candidate"):null;
+    if(draft&&(!Array.isArray(owners)||owners.length!==1||owners[0]!==idea.id))
       throw new HttpError(409,"Existing Production Request owner mismatch");
     const job=await readyProductionRead(env.STUDIO_MEDIA,idea.id);
     const profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
