@@ -1550,7 +1550,7 @@ export default {
           // Previous release: 0.10.1254-pastdue-reel-cdn-975a
           // Previous release: 0.10.1255-city-island-guarded-cron-4522
           // Previous release: 0.10.1256-pastdue-arm-note-admit-975a
-          version: "0.10.1260-exact-owner-feedback-4324",
+          version: "0.10.1261-storyboard-handoff-status",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -4272,10 +4272,11 @@ export default {
       }
 
       if (storyboardHandoffMatch) {
-        if(request.method!=="POST")throw new HttpError(405,"Method not allowed");
-        assertWriteRequest(request,env);
+        if(request.method!=="POST"&&request.method!=="GET")throw new HttpError(405,"Method not allowed");
         requirePermission(authorization,"ideas_promote");
         requirePermission(authorization,"production_configure");
+        if(request.method==="GET")return await approveStoryFirstAutomaticHandoff(request,env,url,authorization);
+        assertWriteRequest(request,env);
         return await withOutputApprovalLock(env.STUDIO_MEDIA,storyboardHandoffMatch[1],
           ()=>approveStoryFirstAutomaticHandoff(request,env,url,authorization));
       }

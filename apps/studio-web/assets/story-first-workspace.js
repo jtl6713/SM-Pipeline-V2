@@ -207,6 +207,20 @@
     // Per-scene discovery is launched by render() after the complete story is loaded.
     $("storyFirstSaved").value = record.id;
     report("Reopened saved Idea " + (record.candidate_id || record.id) + ". All shot requirements and sourcing choices are preserved.");
+    if(record.status==="Approved") void refreshStoryboardHandoffStatus(record.id,id);
+  }
+  async function refreshStoryboardHandoffStatus(ideaId,profile) {
+    try {
+      const snapshot=await call("/api/ideas/"+encodeURIComponent(ideaId)+"/storyboard-handoff?profile="+encodeURIComponent(profile),{timeoutMs:8000});
+      if(current.record?.id!==ideaId||profileId()!==profile) return;
+      if(snapshot?.ok!==true||snapshot.idea_id!==ideaId||snapshot.publishing!==false)
+        throw new Error("Production status could not be verified");
+      const requestLabel=snapshot.request_number||snapshot.production_request_id||"No Production Request";
+      const queue=snapshot.queue_status?("Queue: "+snapshot.queue_status+(snapshot.queue_stage?" / "+snapshot.queue_stage:"")):"No durable queue receipt";
+      report("Idea "+(current.record.candidate_id||ideaId)+" · "+requestLabel+" · "+(snapshot.request_status||"Not created")+" · "+queue+(snapshot.approval_recorded?" · Storyboard approval recorded.":" · Approval receipt needs reconciliation."));
+    } catch(error) {
+      if(current.record?.id===ideaId&&profileId()===profile) report("Approved storyboard preserved. Production status unavailable: "+error.message,true);
+    }
   }
   // A confirmed Studio response is the save receipt. Updating the local picker
   // must not require another network request (especially on mobile Safari).
@@ -697,6 +711,7 @@
     render();
     if (current.videoTimers[index]) clearTimeout(current.videoTimers[index]);
     delete current.videoTimers[index];
+    if (result.read_only === true || current.record?.status === "Approved") return;
     if (["pending", "generating"].includes(result.state)) {
       current.videoTimers[index] = setTimeout(() => {
         checkSceneVideo(index, true).catch(error => {
@@ -1276,8 +1291,13 @@
     $("storyFirstProgress").textContent=selected+" of "+scenes.length+
       " scenes have selected media — "+(scenes.length-selected)+" still need attention.";
     const handoff=$("storyFirstProduction");
-    if(handoff){handoff.hidden=selected!==scenes.length;handoff.disabled=selected!==scenes.length||storyboardHandoffBusy;
-      handoff.title=handoff.disabled?"Select verified media for every scene":"Create editable Production draft";}
+    const approved=current.record?.status==="Approved";
+    const promoted=current.record?.status==="Promoted"||Boolean(current.record?.promoted_content_record_id)||Boolean(current.record?.content_item_links?.length);
+    if(handoff){handoff.hidden=selected!==scenes.length||promoted;handoff.disabled=selected!==scenes.length||storyboardHandoffBusy||promoted;
+      handoff.textContent=approved?"Resume Production Handoff":"Prepare for Production";
+      handoff.title=handoff.disabled?"Select verified media for every scene":approved?"Check and resume the existing approved Production Request without editing media":"Explicitly approve the completed storyboard for Production";}
+    if(approved&&!promoted) $("storyFirstProgress").textContent+=" · Approved — use Resume Production Handoff to check the existing request.";
+    if(promoted) $("storyFirstProgress").textContent+=" · In Production — follow the existing content in Production or Approval Factory.";
     const list=$("storyFirstShots");
     list.replaceChildren();
     function previewAsset(parent, asset, text) {
@@ -1996,7 +2016,28 @@
       const automatic = caps.storyboard_auto_handoff_enabled === true;
       if (!automatic && caps.ordinary_editor_boundary_enabled === true)
         throw new Error("Automatic storyboard handoff is not available for this account. No Production request was submitted.");
-      const record = await save();
+      let record;
+      const existingId=current.record?.id;
+      // An approved storyboard cannot be PATCHed. Read its canonical state first,
+      // and reconcile the existing handoff through the same idempotent route.
+      if(isId(existingId)) {
+        const fresh=await call("/api/ideas/"+encodeURIComponent(existingId)+"?profile="+encodeURIComponent(targetProfile)+"&fresh=1");
+        if(fresh.record?.id!==existingId||current.record?.id!==existingId||assertProfile()!==targetProfile)
+          throw new Error("Storyboard changed. Reopen the saved Idea.");
+        if(fresh.record.status==="Approved") {
+          if(!automatic) throw new Error("Approved storyboard requires the existing automatic handoff. No media was changed.");
+          current.record=fresh.record;
+          const savedStory=storyNotesFromRecord(fresh.record);
+          if(!savedStory?.scenes?.length) throw new Error("Approved storyboard could not be verified.");
+          current.story=JSON.parse(JSON.stringify(savedStory));
+          record=fresh.record;
+          render();
+        } else if(fresh.record.status==="Promoted"||fresh.record.promoted_content_record_id||fresh.record.content_item_links?.length) {
+          report("Storyboard already handed off. Check Production or Approval Factory.");
+          return;
+        }
+      }
+      if(!record) record=await save();
       if (assertProfile() !== targetProfile || current.record?.id !== record.id)
         throw new Error("Storyboard changed. Reopen the saved Idea.");
       if (automatic) {
@@ -2005,7 +2046,8 @@
         const count = current.story?.scenes?.length || 0;
         if (!count || selectedCount() !== count)
           throw new Error("All scenes need selected media before approval.");
-        if (!confirm("Approve this completed storyboard for automatic Production? Studio will prepare it for Approval Factory. Final human approval is still required before normal publishing.")) return;
+        const resuming=record.status==="Approved";
+        if (!confirm(resuming?"Resume the existing approved storyboard handoff? No selected media will be changed and no duplicate Production Request will be created.":"Approve this completed storyboard for automatic Production? Studio will prepare it for Approval Factory. Final human approval is still required before normal publishing.")) return;
         report("Submitting approved storyboard for automatic Production…");
         const receipt = await call("/api/ideas/" + encodeURIComponent(record.id) + "/storyboard-handoff?profile=" +
           encodeURIComponent(targetProfile), {
@@ -2013,11 +2055,17 @@
         });
         if (receipt?.ok !== true || receipt.idea_id !== record.id || receipt.publishing !== false ||
             !(receipt.already_promoted === true || (receipt.queued === true && isId(receipt.production_request_id))))
-          throw new Error("Automatic handoff was not confirmed. Check the saved Idea and Factory before retrying.");
+          throw new Error(receipt?.already_accepted===true?"The existing approved Production Request was preserved but its queue is "+(receipt.job_status||"unverified")+". Technical reconciliation is required; no new request was created.":"Automatic handoff was not confirmed. Check the saved Idea and Factory before retrying.");
         if (assertProfile() !== targetProfile || current.record?.id !== record.id) return;
+        if(receipt.already_promoted!==true) {
+          current.record={...record,status:"Approved"};
+          rememberSavedIdea(current.record);
+          render();
+        }
         report(receipt.already_promoted === true
-          ? "Storyboard already handed off. Check Approval Factory for its status."
-          : "Storyboard accepted. Studio will complete Production automatically. Review the finished outputs in Approval Factory.");
+          ? "Storyboard already handed off. Check Production or Approval Factory."
+          : "Storyboard handoff accepted"+(receipt.job_status?" · "+receipt.job_status:"")+". Check Production and Approval Factory for progress.");
+        if(receipt.already_promoted!==true) void refreshStoryboardHandoffStatus(record.id,targetProfile);
         return;
       }
       // Legacy route only while the ordinary editor boundary is explicitly off.
