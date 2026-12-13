@@ -36,3 +36,12 @@ test("a rejected native gallery or failed media probe causes zero release writes
   await assert.rejects(releaseFactoryHoldInSupabase({},id,auth,f.ops),/media could not be verified/);
   assert.equal(f.writes.length,0);
 });
+
+ test("pipeline recovery holds are not generic operator releases, even when legacy bag is absent",async()=>{
+ const reason="Recovery fanout requires separate safety verification before publishing.";
+ for(const error_messages of [{},{Publish_Hold_Reason:reason}]){
+ const f=fixture({publish_hold_source:"pipeline",publish_hold_reason:reason,error_messages});
+ await assert.rejects(releaseFactoryHoldInSupabase({},id,auth,f.ops),/Studio must verify the current recovered output/);
+ assert.equal(f.writes.length,0);
+ }
+ });
