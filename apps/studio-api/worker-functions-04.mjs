@@ -12328,8 +12328,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
       do_not_publish: f(record, "Do_Not_Publish") === true,
       publish_hold_reason: f(record, "Publish_Hold_Reason") || null,
       publish_hold_source: f(record, "Publish_Hold_Source") || null,
-      // Keep preview-only decisions in sync with the server's publication
-      // disarming preflight. Missing card fields previously looked "safe".
+      // Keep preview-only decisions consistent with server disarming preflight.
       auto_publish_enabled: f(record, "Auto_Publish_Enabled") === true,
       scheduled_post_date: f(record, "Scheduled_Post_Date") || null,
       studio_scheduled_at: f(record, "Studio_Scheduled_At") || null,
