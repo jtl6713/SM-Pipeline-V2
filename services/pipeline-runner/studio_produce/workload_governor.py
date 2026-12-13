@@ -269,11 +269,13 @@ def producer_queue_state(request_id: str) -> str | None:
     return str(row[0]) if row else None
 
 
-def rearm_parked_story_job(request_id: str, job_id: str) -> str:
+def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=False) -> str:
     """One atomic autonomous re-admission per existing logical producer job.
 
     The caller must first prove corrected, unapproved Story-only work from
-    the authoritative source. Never unpark an active claim or override outage
+    the authoritative source, or the exact audited committed stamp cohort.
+    Stamp recovery additionally requires exhausted ordinary yields.
+    Never unpark an active claim or override outage
     and maintenance fences. A repeated pulse cannot replenish the budget.
     """
     if not enabled() or recovery_read_only_active() or not request_id or not job_id:
@@ -285,7 +287,7 @@ def rearm_parked_story_job(request_id: str, job_id: str) -> str:
                 or smv1_maintenance_active(db) or _database_probe_active(db, time.time())):
             db.commit()
             return "recovery_admission_unavailable"
-        row = db.execute("""SELECT state,token,lease_until FROM producer_jobs
+        row = db.execute("""SELECT state,token,lease_until,consecutive_yields FROM producer_jobs
             WHERE request_id=?""", (request_id,)).fetchone()
         if not row or row[0] != "paused":
             db.commit()
@@ -293,6 +295,9 @@ def rearm_parked_story_job(request_id: str, job_id: str) -> str:
         if row[1] is not None or row[2] is not None:
             db.commit()
             return "parked_claim_unverified"
+        if committed_stamp and int(row[3]) < MAX_CONSECUTIVE_YIELDS:
+            db.commit()
+            return "stamp_recovery_yield_budget_not_exhausted"
         now = time.time()
         inserted = db.execute("""INSERT OR IGNORE INTO producer_story_recovery_admissions
             (request_id,job_id,admitted_at) VALUES(?,?,?)""",
@@ -308,7 +313,8 @@ def rearm_parked_story_job(request_id: str, job_id: str) -> str:
             db.rollback()
             return "parked_claim_unverified"
         db.commit()
-        logger.info("producer request=%s job=%s corrected Story recovery re-admitted",request_id,job_id)
+        logger.info("producer request=%s job=%s %s recovery re-admitted",request_id,job_id,
+                    "committed stamp" if committed_stamp else "corrected Story")
         return "rearmed"
 
 
