@@ -186,9 +186,11 @@ export async function readAuthenticatedQualityPreview(key,size,{secret,fetcher=f
   const url=new URL("https://chicagoshining-r2-upload.joseph-t-logan.workers.dev/internal/render-preview");
   url.searchParams.set("key",key);
   url.searchParams.set("size",String(size));
+  // Older Workers reject redirect:error before I/O. Manual mode also
+  // never follows a redirect; the exact HTTP 200 check rejects it.
   let response,reader;
   try{
-    response=await fetcher(url.toString(),{method:"GET",redirect:"error",
+    response=await fetcher(url.toString(),{method:"GET",redirect:"manual",
       headers:{"x-pipeline-secret":secret.trim(),"Cache-Control":"no-cache"},
       signal:AbortSignal.timeout(15000)});
     if(response.status!==200 || response.redirected
