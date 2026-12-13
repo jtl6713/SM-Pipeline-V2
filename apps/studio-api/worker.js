@@ -1075,7 +1075,13 @@ export default {
     try {
       const url = new URL(request.url);
       if (url.pathname.startsWith("/api/internal/qa-agent/"))
-        return await handleQaAgentRoute({request,url,env,respond,fetchHistoricalDrive:fetchGoogleDriveVideo});
+        return await handleQaAgentRoute({request,url,env,respond,fetchHistoricalDrive:fetchGoogleDriveVideo,
+          readCorrectiveBytes:(media,key,size)=>readClaimQualityPreview(media,key,size,{
+            getSecret:async()=>{
+              const settings=await studioActivePipelineSettings(env,["R2_UPLOAD_WORKER_SECRET"],undefined,{requireSupabase:true});
+              return settings.R2_UPLOAD_WORKER_SECRET;
+            }
+          })});
 
       if (request.method === "OPTIONS") {
         return corsPreflight(request, env);
@@ -1555,7 +1561,8 @@ export default {
           // Previous release: 0.10.1266-qa-preview-transport-3094
           // Previous release: 0.10.1267-pastdue-select-clock-975a
           // Previous release: 0.10.1268-pastdue-ttd1-minute-975a
-          version: "0.10.1269-qa-retry-review-release-3094",
+          // Previous release: 0.10.1269-qa-retry-review-release-3094
+          version: "0.10.1270-streamed-qa-preview-3094",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,

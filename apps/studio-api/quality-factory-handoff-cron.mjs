@@ -186,14 +186,20 @@ export async function readAuthenticatedQualityPreview(key,size,{secret,fetcher=f
   const url=new URL("https://chicagoshining-r2-upload.joseph-t-logan.workers.dev/internal/render-preview");
   url.searchParams.set("key",key);
   url.searchParams.set("size",String(size));
+  // Older Workers reject redirect:error before I/O. Manual mode also
+  // never follows a redirect; the exact HTTP 200 check rejects it.
   let response,reader;
   try{
-    response=await fetcher(url.toString(),{method:"GET",redirect:"error",
+    response=await fetcher(url.toString(),{method:"GET",redirect:"manual",
       headers:{"x-pipeline-secret":secret.trim(),"Cache-Control":"no-cache"},
       signal:AbortSignal.timeout(15000)});
+    // Cloudflare may omit Content-Length for streamed responses. Reject a
+    // contradictory header, but always enforce the exact bounded byte count
+    // below and the independent terminal SHA-256 in the owning QA verifier.
+    const declaredLength=response.headers.get("Content-Length");
     if(response.status!==200 || response.redirected
       || response.headers.get("Content-Type")!=="video/mp4"
-      || response.headers.get("Content-Length")!==String(size)
+      || (declaredLength!==null && declaredLength!==String(size))
       || !response.body) { await response.body?.cancel(); return null; }
     reader=response.body.getReader();
     const bytes=new Uint8Array(size);

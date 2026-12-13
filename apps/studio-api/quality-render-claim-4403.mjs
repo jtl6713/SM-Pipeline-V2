@@ -92,11 +92,11 @@ export async function releaseVerifiedRecoveryReview({read,write,row,receipt,clai
   // review cover separately; a network failure never clears a hold.
   let response;
   try{
-    response=await fetcher(row.thumbnail_url,{method:"GET",redirect:"error",headers:{Range:"bytes=0-31"},
+    response=await fetcher(row.thumbnail_url,{method:"GET",redirect:"manual",headers:{Range:"bytes=0-31"},
       signal:AbortSignal.timeout(7000)});
     const mime=String(response.headers.get("Content-Type")||"");
     await response.body?.cancel();
-    if(!response.ok||!mime.toLowerCase().startsWith("image/"))return {status:"cover_unverified"};
+    if(!response.ok||response.redirected||!mime.toLowerCase().startsWith("image/"))return {status:"cover_unverified"};
   }catch{return {status:"cover_unverified"};}
   if(!healthy())return {status:"deferred"};
   try{

@@ -160,3 +160,21 @@ test("3094 independently rechecks existing positive QA without rewriting the rec
  assert.equal(result.status,"technical_verified");
  assert.deepEqual(writes,["rpc/studio_3094_verified_review_candidate"]);
 });
+
+test("missing legacy narration URL alone cannot invalidate exact finished narration media",async()=>{
+ const {c,o,proof}=sample();
+ const url="https://fixture.invalid/narration.mp3";
+ const sha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(url))),b=>b.toString(16).padStart(2,"0")).join("");
+ o.remotion_props.voiceover={url,volume:1};
+ delete o.error_messages.Voiceover_URL;
+ o.do_not_publish=true;o.publish_hold_reason="Voiceover URL missing; repair before rendering.";
+ proof.contract.required_audio.voiceover=true;
+ proof.contract.input_source_hashes={voiceover:sha};
+ Object.assign(proof.encoded,{audio_streams:1,peak_db:-2,mean_db:-16});
+ assert.equal((await inspectSettledRenderClaim(c,o,async()=>bytes)).status,"technical_verified");
+ proof.encoded.mean_db=-60;
+ assert.equal((await inspectSettledRenderClaim(c,o,async()=>bytes)).reason,"encoded_receipt_conflict");
+ proof.encoded.mean_db=-16;
+ o.remotion_props.voiceover.url="https://fixture.invalid/wrong.mp3";
+ assert.equal((await inspectSettledRenderClaim(c,o,async()=>bytes)).reason,"encoded_receipt_conflict");
+});
