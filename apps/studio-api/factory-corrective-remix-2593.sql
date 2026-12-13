@@ -355,7 +355,10 @@ BEGIN
    AND p->'r2_preview_proof'->>'schema'='studio.r2-render-preview.1' AND p->'r2_preview_proof'->>'key'=k
    AND p->'r2_preview_proof'->>'sha256'=p->>'sha256' AND p->'r2_preview_proof'->>'size_bytes'=p->>'size_bytes'
    AND p->'contract'->>'frames'=p_row->>'render_total_frames'
-   AND p->'contract'->>'fps'=p_row->'remotion_props'->>'fps'
+   -- JSONB numeric equality accepts equivalent 30.0 and 30, not a different frame rate.
+   AND jsonb_typeof(p->'contract'->'fps')='number'
+   AND jsonb_typeof(p_row->'remotion_props'->'fps')='number'
+   AND p->'contract'->'fps'=p_row->'remotion_props'->'fps'
    AND p->'contract'->'required_audio'=p_receipt->'mix'->'corrective'->'plan'->'required_audio'
    AND p->'encoded'->>'width'='1080' AND p->'encoded'->>'height'='1920'
    AND p->'encoded'->>'audio_streams'='1' AND (p->'encoded'->>'peak_db')::numeric > -35
