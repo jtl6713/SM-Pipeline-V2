@@ -11321,9 +11321,12 @@ async function commitProOutputRecords(env, records, { insert = false } = {}) {
   // schedule fields on a link-only PATCH can race a destination disable or
   // fail before the reciprocal FK is committed. Keep explicit plan updates
   // on their ordinary writer; route-only metadata must not change plan intent.
-  const scheduleRecords=insert?prepared:prepared.filter(row=>{
+  const scheduleRecords=insert?prepared:prepared.flatMap(row=>{
     const input=records.find(source=>String(source?.id||"")===row.id)?.fields||{};
-    return Boolean(mapPlanScheduleRow({id:row.id,fields:input},{partial:true}));
+    const explicitPlanFields = ["Platform","Output_Type","Aspect_Ratio","Scheduled_At","Enabled","Notes","Brand","Production_Request",...PRO_AUDIO_OVERRIDE_FIELDS];
+    if(!explicitPlanFields.some(key=>Object.prototype.hasOwnProperty.call(input,key)))return [];
+    // Supply only explicitly changed fields, never the stale merged row.
+    return [{id:row.id,fields:input,createdTime:row.createdTime}];
   });
   if(scheduleRecords.length)await syncPlanScheduleRowsToSupabase(env,scheduleRecords,{partial:!insert});
   // The plan/schedule densifier intentionally ignores linkage fields. But an
