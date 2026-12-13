@@ -20,7 +20,7 @@ import { newIdeaProductionCapture, isExplicitManualIdea, scopedIdeaModeTransitio
 import { verifiedVibeDraftInput, verifiedVibeDraftReceipt } from "./vibe-dedicated-intake.mjs";
 import { assertAutomaticPhotoWaitExisting } from "./automatic-photo-wait-create.mjs";
 import { verifiedAutomaticEzDraftInput, verifiedAutomaticEzDraftReceipt, automaticEzExistingDraftId, automaticEzMediaContext, automaticEzAiTarget, queueAcceptedAutomaticEz } from "./automatic-ez-intake.mjs";
-import { storyFirstAutomaticHandoffEnabled, queueApprovedStoryFirst, hasStoryHandoffApproval } from "./story-first-automatic-handoff.mjs";
+import { storyFirstAutomaticHandoffEnabled, queueApprovedStoryFirst, hasStoryHandoffApproval, storyFirstReviewFanout, storyboardReviewSeedFields } from "./story-first-automatic-handoff.mjs";
 import { readyProductionEnqueue, readyProductionRead } from "./ready-production-queue.mjs";
 import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
 import { claimItem4PollResume } from "./item4-poll-resume.mjs";
@@ -7859,6 +7859,7 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
     throw new HttpError(409, "Review-only recovery requires a new non-test output");
   }
   const selectedPhotoReview = selectedPhotoReviewFanout(f(requestRecord,"Production_Notes"),f(requestRecord,"Request_Status")) && !productionRequestRevisionOpen(requestRecord);
+  const storyboardReview = storyFirstReviewFanout(f(requestRecord,"Production_Notes"),f(requestRecord,"Request_Status")) && !productionRequestRevisionOpen(requestRecord) && !f(requestRecord,"Test_Run_ID");
   const planItem = item4PlanItemForOutput(requestRecord, outputRow) || {};
   const producerPending = /\[factory-producer-revision id=fpr-[a-f0-9]+ state=pending\]/.test(
     String(f(requestRecord, "Production_Notes") || "")
@@ -8057,8 +8058,9 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
       Auto_Publish_Enabled: false, Asset_Selection_Notes: "TikTok native photo package requires complete ordered 9:16 source identity",
     }) : {}),
     ...(selectedPhotoReview ? reviewSeedFields() : {}),
+    ...(storyboardReview ? storyboardReviewSeedFields() : {}),
     ...(function scheduledStamp() {
-      if (selectedPhotoReview || stagedMetaGallery || ordinaryTikTokNative) return {};
+      if (selectedPhotoReview || storyboardReview || stagedMetaGallery || ordinaryTikTokNative) return {};
       if (studioIsAzFinishedVideo(requestRecord) && ["immediate", "mae"].includes(finishedPublishMode(studioRequestNotesText(requestRecord)))) return {};
       const raw = String(effective.scheduled_at || "").trim();
       if (!raw || Number.isNaN(Date.parse(raw))) return {};
