@@ -15387,8 +15387,12 @@ export async function storyFirstSceneMediaRoute(request, env, url, authorization
   if (!path) throw new HttpError(404, "Story scene was not found");
   const [, ideaId, sceneNumber, action] = path;
   const idea = await loadAuthorizedIdea(env, ideaId, authorization);
-  assertIdeaUnpromoted(idea, "Scene media editing");
-  assertIdeaNotApproved(idea, "Scene media editing");
+  // Approved storyboards remain readable, but no creative edits or provider polling writes are permitted.
+  const approvedStatusRead = action === "video/status" && request.method === "GET" && String(f(idea, "Candidate_Status") || "").trim() === "Approved";
+  if (!approvedStatusRead) {
+    assertIdeaUnpromoted(idea, "Scene media editing");
+    assertIdeaNotApproved(idea, "Scene media editing");
+  }
   const story = parseStoryFirstNotes(f(idea, "Production_Config_Notes"));
   const index = Number(sceneNumber) - 1;
   if (!story || story.scenes.length <= index || story.scenes[index]?.n !== index + 1) {
@@ -15655,6 +15659,7 @@ export async function storyFirstSceneMediaRoute(request, env, url, authorization
       if (job.profile_id !== profileId || job.idea_id !== ideaId || job.scene_number !== Number(sceneNumber)) {
         throw new HttpError(403, "Video job owner mismatch");
       }
+      if (approvedStatusRead) return respond(request, env, { ...visible(job), read_only: true });
       if (["pending", "generating"].includes(job.state) && job.generation_id &&
         (!job.last_checked_at || Date.now() - Date.parse(job.last_checked_at) >= STORY_VIDEO_POLL_MIN_MS)) {
         // Reserve the polling window via CAS so simultaneous tabs do not
