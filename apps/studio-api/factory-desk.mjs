@@ -444,6 +444,8 @@ export function factoryCardFromRow(row, { lane = null, inPile = false } = {}) {
     safety_hold_active: row.safety_hold_active === true,
     held_review_decision: row.held_review_decision || null,
     do_not_publish: row.do_not_publish === true,
+    publish_hold_reason: row.do_not_publish === true ? (row.publish_hold_reason || null) : null,
+    publish_hold_source: row.do_not_publish === true ? (row.publish_hold_source || null) : null,
     auto_publish_enabled: row.auto_publish_enabled === true,
     scheduled_post_date: row.scheduled_post_date || null,
     studio_scheduled_at: row.studio_scheduled_at || null,

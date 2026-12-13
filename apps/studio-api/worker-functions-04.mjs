@@ -12326,8 +12326,9 @@ export async function getStudioOperationsQueue(request, env, authorization) {
       safety_hold_active: Boolean(String(f(record, "Factory_Review_Handoff_Safety_Hold_At") || "").trim()),
       held_review_decision: f(record, "SM_Factory_Held_Review_Receipt")?.decision || null,
       do_not_publish: f(record, "Do_Not_Publish") === true,
-      // Keep preview-only decisions in sync with the server's publication
-      // disarming preflight. Missing card fields previously looked "safe".
+      publish_hold_reason: f(record, "Publish_Hold_Reason") || null,
+      publish_hold_source: f(record, "Publish_Hold_Source") || null,
+      // Keep preview-only decisions consistent with server disarming preflight.
       auto_publish_enabled: f(record, "Auto_Publish_Enabled") === true,
       scheduled_post_date: f(record, "Scheduled_Post_Date") || null,
       studio_scheduled_at: f(record, "Studio_Scheduled_At") || null,

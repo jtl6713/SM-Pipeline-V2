@@ -55,7 +55,7 @@ test("Needs Attention provides diagnostics and exact-output remediation without 
   assert.match(js, /const manualCards = \[\.\.\.\(desk\.lanes\?\.manual \|\| \[\]\)\]/);
   assert.match(js, /if \(!inManual\.has\(String\(card\.id \|\| ""\)\)\) manualCards\.push\(card\)/);
   assert.match(js, /if \(card\.kind === "output" && \(reviewAllowed \|\| reviewActionOutput\)\)/);
-  assert.match(js, /if \(reviewAllowed \|\| \(needsEyesOutput && card\.review_resolve_available!==true\)\)/);
+  assert.match(js, /if \(reviewAllowed \|\| \(needsEyesOutput && card\.review_resolve_available!==true && !isProductionRecoveryHold\(card\)\)\)/);
   assert.match(js, /card\.review_resolve_available===true\).*data-factory-review-resolve/);
   assert.match(js, /if\(reviewActionOutput && card\.review_hold_active===true/);
   assert.match(js, /reviewActionOutput && canReviewHeldOutput\(card\)/);
@@ -153,8 +153,15 @@ test("#2873: blocked native-photo captions display an exact in-page fix path, no
   assert.match(js, /\$\{reviewRepairNotice\}/);
   assert.match(js, /data-factory-make-ready/);
   assert.match(js, /await openStudioTarget\(card\)/);
-  assert.match(js, /if \(reviewAllowed \|\| \(needsEyesOutput && card\.review_resolve_available!==true\)\)/,
+  assert.match(js, /if \(reviewAllowed \|\| \(needsEyesOutput && card\.review_resolve_available!==true && !isProductionRecoveryHold\(card\)\)\)/,
     "Repair must not offer an approval control unless the independent review gate allows it");
   assert.match(js, /data-factory-approve=.*?\$\{reviewAllowed \? "" :/g,
     "Any Needs Eyes-only approval affordance must be disabled unless independently reviewable");
 });
+
+ test("pipeline-owned recovery holds stay in Needs Attention until verified release, not manual approval", () => {
+  const held = { id:"recRecovery", kind:"output", ready:false, output_status:"Ready for Review", review_status:"Review Sent", render_status:"Rendered", publish_status:"Not Ready", review_package_ready:true, auto_publish_enabled:false, do_not_publish:true, publish_hold_source:"pipeline", publish_hold_reason:"Recovery fanout requires separate safety verification before publishing." };
+  assert.deepEqual(partition([held]),{ready:[],attention:[held.id]});
+  assert.deepEqual(partition([{...held,do_not_publish:false,ready:true}]),{ready:[held.id],attention:[]});
+  assert.match(js,/if \(attentionOutput && !isProductionRecoveryHold\(card\)\)/);
+ });

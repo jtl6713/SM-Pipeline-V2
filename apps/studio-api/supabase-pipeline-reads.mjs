@@ -811,6 +811,8 @@ export function airtableShapedOutputFromSupabase(row) {
       Publish_Status: row.publish_status,
       Publish_Method: row.publish_method || null,
       Do_Not_Publish: Boolean(row.do_not_publish),
+      ...(Object.hasOwn(row,"publish_hold_reason") ? { Publish_Hold_Reason: row.publish_hold_reason } : {}),
+      ...(Object.hasOwn(row,"publish_hold_source") ? { Publish_Hold_Source: row.publish_hold_source } : {}),
       Test_Run_ID: row.test_run_id || null,
       // An output-specific title wins; for blank TikTok titles, inherit the
       // linked Content Item title from the same Supabase read. TTD1 requires
@@ -1687,6 +1689,8 @@ export async function resolveSupabaseProfileId(env, airtableProfileId, options =
 }
 
 const OUTPUT_SELECT = [
+  "publish_hold_reason",
+  "publish_hold_source",
   "id",
   "airtable_record_id",
   "output_number",
@@ -4161,12 +4165,12 @@ export function deskHealOutputFilter(kind, options = {}) {
 }
 
 function deskHealSelect(kind) {
-  if (kind === "approved_past_due_all") return `${OUTPUT_SELECT},publish_hold_reason`;
+  if (kind === "approved_past_due_all") return `${OUTPUT_SELECT}`;
   if (kind === "render_vo" || kind === "render_unfetchable" || kind === "inventory_unfetchable") {
     return `${OUTPUT_SELECT},render_clip_list,remotion_props`;
   }
   if (kind === "render_queue" || kind === "inprod_blank_render") {
-    return `${OUTPUT_SELECT},publish_hold_reason,render_heal_fields,render_clip_list,output_filename,render_total_frames`;
+    return `${OUTPUT_SELECT},render_heal_fields,render_clip_list,output_filename,render_total_frames`;
   }
   if (kind === "render_failed") {
     return `${OUTPUT_SELECT},render_clip_list,output_filename,render_total_frames,final_file_storage_status`;
