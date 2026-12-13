@@ -1,3 +1,4 @@
+import { committedItem4FamilyIssue } from "./quality-committed-fanout-20261213.mjs";
 /**
  * Factory global approval authority. Supabase is the ONLY output/profile data
  * source in the Supabase write-SoR lane. Never fall back to Airtable here.
@@ -93,10 +94,38 @@ export async function factorySupabaseApprovalRows(env, ids) {
   const contentIds = [...new Set(rows.map(row => row.content_item_id).filter(Boolean))];
   const contents = contentIds.length
     ? await supabaseRest(env,
-      "content_items?id=" + listFilter(contentIds) + "&select=id,content_profile_id,airtable_record_id,voiceover_intent:extras->>Include_Voiceover,music_intent:extras->>Include_Background_Music&limit=21")
+      "content_items?id=" + listFilter(contentIds) + "&select=id,content_profile_id,airtable_record_id,production_request_id,voiceover_intent:extras->>Include_Voiceover,music_intent:extras->>Include_Background_Music&limit=21")
     : [];
   if (!Array.isArray(contents)) throw Error("Factory Supabase content ownership unavailable");
   const contentMap = new Map(contents.map(row => [row.id, row]));
+  // Authoritative full-family Factory admission. A PO may exist but its PRO
+  // link may be null (Miami Facebook Reel #11903, #3094). No human Approve
+  // action, including bulk approval, may bypass this separate native check.
+  const familyRequestIds=[...new Set(contents.map(c=>c.production_request_id).filter(Boolean))];
+  const families=familyRequestIds.length?await supabaseRest(env,
+    "production_requests?id="+listFilter(familyRequestIds)
+      +"&select=id,request_status,promoted_content_item_id,output_plan,"
+      +"parent:content_items!production_requests_promoted_content_item_id_fkey("
+      +"id,production_request_id,content_profile_id,"
+      +"outputs:platform_outputs!platform_outputs_content_item_id_fkey("
+      +"id,content_item_id,content_profile_id,platform,studio_output_type,output_status"
+      +")),plans:production_request_outputs!production_request_outputs_production_request_id_fkey("
+      +"id,enabled,production_request_id,content_item_id,platform_output_id,platform,output_type"
+      +")&plans.enabled=eq.true&plans.limit=25&parent.outputs.limit=25&limit=21"):[];
+  if(!Array.isArray(families)||families.length!==familyRequestIds.length
+      ||new Set(families.map(f=>f.id)).size!==families.length)
+    throw Error("Cannot approve: canonical Production Request family unavailable or ambiguous");
+  const familyMap=new Map(families.map(f=>[f.id,f]));
+  for(const row of rows){
+    const owner=contents.find(c=>c.id===row.content_item_id);
+    if(!owner?.production_request_id)continue; // independent legacy approval path
+    const family=familyMap.get(owner.production_request_id);
+    if(!family)throw Error("Cannot approve: original Production Request owner missing");
+    const issue=committedItem4FamilyIssue(family);
+    if(issue)throw Error("Cannot approve: incomplete committed output family ("+issue
+      +"). Quality must reconcile the original PRO-to-PO links before Factory");
+  }
+
   // One bounded exact link read per batch; native galleries and prior approvals do not use it.
   const audioSources = new Map(rows.map(row => [row.airtable_record_id, generatedAudioSource(row)]));
   const audioLinkIds = [...new Set([...audioSources.values()].filter(Boolean).map(d=>d.production_request_output_record_id))];
