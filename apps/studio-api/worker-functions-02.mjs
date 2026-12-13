@@ -11502,6 +11502,8 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     () => airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId));
   if (requestRecord?.id !== requestId) throw new Error("Studio fanout request identity mismatch");
   const onlyMissing = Boolean(options.onlyMissing);
+  const cityIslandMissingOnly=options.cityIslandMissingOnly===true;
+  if(cityIslandMissingOnly&&(requestId!=="recJ0BBYDZLaHt6G0"||parentContentItemId!=="recAXUfUCbt9VWvhp"||!onlyMissing||options.recoveryHold!==true))throw new HttpError(409,"Exact City Island missing-only authority required");
   const selectedPhotoReview = selectedPhotoReviewFanout(f(requestRecord,"Production_Notes"),f(requestRecord,"Request_Status")) && !productionRequestRevisionOpen(requestRecord);
   if (String(f(requestRecord, "Request_Status") || "").trim() === "Cancelled") return {enabled_output_count:0,routed_count:0,blocked_count:0,remaining:0,work_items:[],single_parent_mode:true,discarded_request:true};
   const limit = Number(options.limit);
@@ -11528,6 +11530,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
   // Resume counts describe this attempt, not the entire destination set.
   // Skipped links are provisional until the finalizer verifies all typed FKs.
   const previously_linked_count = outputRows.length - candidates.length;
+  if(cityIslandMissingOnly&&(outputRows.length!==3||previously_linked_count!==1||candidates.length!==2||!["recG0TMItfE3pjNON","recunFk2ueUpwVv7j"].every(id=>candidates.some(row=>row.id===id))))throw new HttpError(409,"City Island partial destination set changed");
   const batch = batchLimit == null ? candidates : candidates.slice(0, batchLimit);
   const remaining = Math.max(0, candidates.length - batch.length);
   if (!batch.length && !selectedPhotoReview) {
@@ -11638,7 +11641,8 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     const seedProfileId = studioFirstLinkedId(f(parent, "Content_Profile"));
     // A newly created review-only row has no reservation to vacate. Keep its
     // explicit null clocks in the canonical create and never call the scheduler.
-    if (options.recoveryReviewOnly !== true
+    if(cityIslandMissingOnly&&(seed.Do_Not_Publish!==true||seed.Auto_Publish_Enabled!==false||seed.Scheduled_Post_Date!==null||seed.Studio_Scheduled_At!==null||seed.YouTube_Scheduled_Publish_At!==null))throw new HttpError(409,"City Island missing seed must be held and unscheduled");
+    if (!cityIslandMissingOnly && options.recoveryReviewOnly !== true
         && scheduleReservationLaneEnabled(env, seedProfileId, effective.platform)
         && Object.prototype.hasOwnProperty.call(seed, "Scheduled_Post_Date")) {
       atomicSeedHasScheduleMutation = true;
@@ -11709,7 +11713,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     }
     // A concurrent or partial fanout must never be restamped by this new
     // zero-output-only policy, including an existing owner's hold or approval.
-    if (poId && options.recoveryReviewOnly === true) {
+    if (poId && (options.recoveryReviewOnly === true||cityIslandMissingOnly)) {
       throw new HttpError(409, "Existing output discovered during review-only recovery; reconcile instead");
     }
     let po;
@@ -11826,7 +11830,7 @@ export async function completeProductionRequestPromotionSideEffects(env, request
         contentItemId,
         studioFinishedOriginKind(current) === "finished-video"
           ? { onlyMissing: true, limit: Math.min(2, azExpectedOutputCount(studioRequestNotesText(current))) }
-          : { onlyMissing: !productionRequestRevisionOpen(current), recoveryHold: options.recoveryHold === true,
+          : { onlyMissing: options.cityIslandMissingOnly===true || !productionRequestRevisionOpen(current), cityIslandMissingOnly:options.cityIslandMissingOnly===true, recoveryHold: options.recoveryHold === true,
               recoveryReviewOnly: options.recoveryReviewOnly === true,
               promotionReadbackRecovery: options.promotionReadbackRecovery === true }
       );
@@ -12821,6 +12825,7 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
       { routingOnly: true, recoveryHold: options.recoveryHold === true,
         recoveryReviewOnly: options.recoveryReviewOnly === true,
         promotionReadbackRecovery: options.promotionReadbackRecovery === true,
+        cityIslandMissingOnly:options.cityIslandMissingOnly===true,
         skipDirectiveSync: options.recoveryHold === true && options.skipDirectiveSync === true }
     );
     requestRecord = routing.requestRecord || requestRecord;
