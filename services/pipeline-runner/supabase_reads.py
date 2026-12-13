@@ -78,6 +78,7 @@ _OUTPUT_FIELDS = {
     "Output_Filename": "output_filename",
     "Render_Total_Frames": "render_total_frames",
     "Publish_Hold_Reason": "publish_hold_reason",
+    "Publish_Hold_Source": "publish_hold_source",
 }
 _CONTENT_FIELDS = dict(CONTENT_PATCH_COLUMNS)
 _REQUEST_FIELDS = {
