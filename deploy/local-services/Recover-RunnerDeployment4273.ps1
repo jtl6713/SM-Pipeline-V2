@@ -521,7 +521,8 @@ try{
     $item=Get-Item -LiteralPath $journalPath -Force
     Need (-not $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Journal file identity unverified'
     $oldBytes=[IO.File]::ReadAllBytes($journalPath)
-    $oldAcl=(Get-Acl -LiteralPath $journalPath).Sddl
+    $journalAcl=Get-Acl -LiteralPath $journalPath
+    $oldAcl=$journalAcl.Sddl
     $temp=$journalPath+'.restore-'+[guid]::NewGuid().ToString('N')+'.tmp'
     $backup=$journalPath+'.pre-deploy-4273-'+[guid]::NewGuid().ToString('N')+'.bak'
     $clean=@{schema=1;source=$source;pending=$false}|ConvertTo-Json -Compress
@@ -530,6 +531,9 @@ try{
     Assert-EmptyPorts
     Need ((BlobHash ([IO.File]::ReadAllBytes($journalPath))) -ceq (BlobHash $oldBytes)) 'Pending journal changed'
     [IO.File]::Replace($temp,$journalPath,$backup)
+    # ReplaceFile can merge inherited ACL flags; restore the exact original
+    # descriptor before permitting any supervisor start.
+    Set-Acl -LiteralPath $journalPath -AclObject $journalAcl
     Need ((BlobHash ([IO.File]::ReadAllBytes($backup))) -ceq (BlobHash $oldBytes) -and (Get-Acl -LiteralPath $journalPath).Sddl -ceq $oldAcl) 'Journal rollback backup or ACL unverified'
     Assert-EmptyPorts
     Assert-LegacyFenced
