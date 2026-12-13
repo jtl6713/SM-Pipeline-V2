@@ -207,6 +207,20 @@
     // Per-scene discovery is launched by render() after the complete story is loaded.
     $("storyFirstSaved").value = record.id;
     report("Reopened saved Idea " + (record.candidate_id || record.id) + ". All shot requirements and sourcing choices are preserved.");
+    if(record.status==="Approved") void refreshStoryboardHandoffStatus(record.id,id);
+  }
+  async function refreshStoryboardHandoffStatus(ideaId,profile) {
+    try {
+      const snapshot=await call("/api/ideas/"+encodeURIComponent(ideaId)+"/storyboard-handoff?profile="+encodeURIComponent(profile),{timeoutMs:8000});
+      if(current.record?.id!==ideaId||profileId()!==profile) return;
+      if(snapshot?.ok!==true||snapshot.idea_id!==ideaId||snapshot.publishing!==false)
+        throw new Error("Production status could not be verified");
+      const requestLabel=snapshot.request_number||snapshot.production_request_id||"No Production Request";
+      const queue=snapshot.queue_status?("Queue: "+snapshot.queue_status+(snapshot.queue_stage?" / "+snapshot.queue_stage:"")):"No durable queue receipt";
+      report("Idea "+(current.record.candidate_id||ideaId)+" · "+requestLabel+" · "+(snapshot.request_status||"Not created")+" · "+queue+(snapshot.approval_recorded?" · Storyboard approval recorded.":" · Approval receipt needs reconciliation."));
+    } catch(error) {
+      if(current.record?.id===ideaId&&profileId()===profile) report("Approved storyboard preserved. Production status unavailable: "+error.message,true);
+    }
   }
   // A confirmed Studio response is the save receipt. Updating the local picker
   // must not require another network request (especially on mobile Safari).
@@ -2041,7 +2055,7 @@
         });
         if (receipt?.ok !== true || receipt.idea_id !== record.id || receipt.publishing !== false ||
             !(receipt.already_promoted === true || (receipt.queued === true && isId(receipt.production_request_id))))
-          throw new Error("Automatic handoff was not confirmed. Check the saved Idea and Factory before retrying.");
+          throw new Error(receipt?.already_accepted===true?"The existing approved Production Request was preserved but its queue is "+(receipt.job_status||"unverified")+". Technical reconciliation is required; no new request was created.":"Automatic handoff was not confirmed. Check the saved Idea and Factory before retrying.");
         if (assertProfile() !== targetProfile || current.record?.id !== record.id) return;
         if(receipt.already_promoted!==true) {
           current.record={...record,status:"Approved"};
@@ -2051,6 +2065,7 @@
         report(receipt.already_promoted === true
           ? "Storyboard already handed off. Check Production or Approval Factory."
           : "Storyboard handoff accepted"+(receipt.job_status?" · "+receipt.job_status:"")+". Check Production and Approval Factory for progress.");
+        if(receipt.already_promoted!==true) void refreshStoryboardHandoffStatus(record.id,targetProfile);
         return;
       }
       // Legacy route only while the ordinary editor boundary is explicitly off.
