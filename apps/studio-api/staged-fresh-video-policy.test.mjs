@@ -39,6 +39,12 @@ test("fresh exact approved video and committed reservation only",()=>{
   story.row.final_file_url=story.record.fields.Publish_Asset_URL;
   story.record.fields.Studio_Publish_Dispatch_Note="past-due-arm: FB Story RTP + CDN → Ready for Assets for FB-STORY-GRAPH";
   assert.equal(freshVideoEntryGate(story,at+600000).ok,false);
+  const unsent=structuredClone(story);
+  unsent.record.fields.Studio_Publish_Dispatch_Count=0;
+  unsent.row.publish_asset_url=unsent.record.fields.Publish_Asset_URL;
+  const unsentGate=freshVideoEntryGate(unsent,at+600000);
+  assert.equal(unsentGate.ok,true);
+  assert.equal(unsentGate.virginPastDue,true);
   const attempted=structuredClone(armed);
   attempted.record.fields.Publish_Attempt_Count=15;
   assert.equal(freshVideoEntryGate(attempted,at+600000).ok,false);

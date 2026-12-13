@@ -1553,7 +1553,8 @@ export default {
           // Previous release: 0.10.1256-pastdue-arm-note-admit-975a
           // Previous release: 0.10.1263-recovery-hold-clarity
           // Previous release: 0.10.1266-qa-preview-transport-3094
-          version: "0.10.1267-pastdue-select-clock-975a",
+          // Previous release: 0.10.1267-pastdue-select-clock-975a
+          version: "0.10.1268-pastdue-ttd1-minute-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,

@@ -3,8 +3,10 @@
  * publishers. The past-due arm only rewrites notes, so approved tips with a
  * CDN package and no provider id stay Home Past Due.
  *
- * This finish admits two Instagram Story creates and one TikTok draft per
- * minute into the existing pulses (AP1-IGS, TTD0). Reels stay on fresh video.
+ * This finish admits two Instagram Story creates, one TikTok asset prep
+ * (TTD0), and one Ready-for-Delivery inbox send (TTD1) per minute. The
+ * guarded scheduler never reaches the legacy TTD1 scan, so a prepared
+ * draft with no publish id stayed Home Past Due. Reels stay on fresh video.
  * It does not stamp Published, does not
  * email a TikTok draft, and does not touch a safety hold, a rate-limit
  * park, or a row that already has a container, media id, or inbox draft.
@@ -66,7 +68,7 @@ export function igStoryContainerIsDead(row) {
 }
 
 /**
- * @returns {"ig_story_create"|"ig_reel_create"|"tiktok_ttd0"|null}
+ * @returns {"ig_story_create"|"ig_reel_create"|"tiktok_ttd0"|"tiktok_ttd1"|null}
  */
 export function pastDueGuardedCreateLane(row, nowMs = Date.now()) {
   if (!approvedDue(row, nowMs)) return null;
@@ -87,14 +89,16 @@ export function pastDueGuardedCreateLane(row, nowMs = Date.now()) {
     if (String(bag.TikTok_Draft_Email_Sent_At || "").trim()) return null;
     if (String(bag.TikTok_Draft_Publish_ID || row.tiktok_draft_publish_id || "").trim()) return null;
     const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
-    if (draft && !/^(Waiting for Schedule|Ready for Assets)$/i.test(draft)) return null;
+    if (draft && !/^(Waiting for Schedule|Ready for Assets|Ready for Delivery)$/i.test(draft)) return null;
+    const delivery = /^Ready for Delivery$/i.test(draft);
     const slideshow = /Slideshow|Photo/i.test(type);
     const video = /Video/i.test(type) && !slideshow;
     if (slideshow) {
       const still = CDN_STILL.test(cdn) || row.image_output_selected === true;
-      return still ? "tiktok_ttd0" : null;
+      if (!still) return null;
+      return delivery ? "tiktok_ttd1" : "tiktok_ttd0";
     }
-    if (video) return cdnVideo(cdn) ? "tiktok_ttd0" : null;
+    if (video && cdnVideo(cdn)) return delivery ? "tiktok_ttd1" : "tiktok_ttd0";
   }
   return null;
 }
@@ -114,7 +118,7 @@ function shapedBlocked(record, lane) {
     return Boolean(String(fields.Platform_Media_ID || "").trim()
       || String(fields.Platform_Post_ID || "").trim());
   }
-  if (lane === "tiktok_ttd0") {
+  if (lane === "tiktok_ttd0" || lane === "tiktok_ttd1") {
     return Boolean(String(fields.TikTok_Draft_Email_Sent_At || "").trim()
       || String(fields.TikTok_Draft_Publish_ID || "").trim());
   }
@@ -174,6 +178,7 @@ async function loadPulses(options) {
     ig_story_create: mod.studioPulseAp1Igs,
     ig_reel_create: mod.studioPulseAp1IgReel,
     tiktok_ttd0: mod.studioPulseTtd0,
+    tiktok_ttd1: mod.studioPulseTtd1,
   };
 }
 
@@ -376,16 +381,17 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     + "&select=" + select
     + "&order=scheduled_post_date.asc&limit=48");
   if (!Array.isArray(rows) || !Array.isArray(tiktokRows)) throw new Error("past_due_guarded_create_inventory_unavailable");
-  // Two Story creates and one TikTok draft per minute. Reels stay on fresh
-  // video. A fresh-video fence means that path already claimed the row.
-  const caps = { ig_story_create: 2, tiktok_ttd0: 1 };
-  const counts = { ig_story_create: 0, tiktok_ttd0: 0 };
+  // Two Story creates, one TTD0 prep, and one TTD1 send per minute. Reels
+  // stay on fresh video. A fresh-video fence means that path already claimed
+  // the Story. Ready for Delivery is the send; it must not wait on another prep.
+  const caps = { ig_story_create: 2, tiktok_ttd0: 1, tiktok_ttd1: 1 };
+  const counts = { ig_story_create: 0, tiktok_ttd0: 0, tiktok_ttd1: 0 };
   const picked = [];
   const seen = new Set();
   for (const row of [...tiktokRows, ...rows]) {
     if (!row?.airtable_record_id || seen.has(row.airtable_record_id)) continue;
     const lane = pastDueGuardedCreateLane(row, nowMs);
-    if (lane !== "ig_story_create" && lane !== "tiktok_ttd0") continue;
+    if (lane !== "ig_story_create" && lane !== "tiktok_ttd0" && lane !== "tiktok_ttd1") continue;
     if (counts[lane] >= caps[lane]) continue;
     seen.add(row.airtable_record_id);
     counts[lane] += 1;
