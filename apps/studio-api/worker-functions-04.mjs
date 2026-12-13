@@ -1527,10 +1527,7 @@ export async function studioReconcileFacebookReelFinalizes(env, options = {}) {
 /*__STUDIO_WORKER_END:studioReconcileFacebookReelFinalizes__*/
 
 export async function studioReconcileFacebookPhotos(env, options = {}) {
-  // Graph publish hold blocks creation, NOT finalization of a confirmed
-  // pre-existing Facebook post. Unlike FB0/FB1/FB2, FB3 only reconciles
-  // Platform_Post_ID, which was already assigned by the publishing provider.
-  // Do not re-dispatch or create a new post while Graph publishing is held.
+  // FB3 finalizes an existing post. A Graph hold blocks new FB0/FB1/FB2 creates.
   const graphPublishHeld = studioFacebookGraphPublishHeld(env);
   if (pipelineStageBackend(env, "FB0").mode !== "python") return [];
   const limit = Number(options.limit || 3);
@@ -1540,6 +1537,7 @@ export async function studioReconcileFacebookPhotos(env, options = {}) {
     {
       stage: "fb3",
       pulse: studioPulseFb3,
+      deskKind: "facebook_fb3_finalize",
       formula: 'AND({Test_Run_ID}=BLANK(),{Do_Not_Publish}=0,{Platform_Post_ID}!="",{Publish_Status}!="Published")',
     },
     {
@@ -2742,7 +2740,8 @@ export async function studioReconcilePublishingInstagramStories(env, options = {
           || String(f(row, "IG_Story_Status") || "") !== "Publishing"
           || errStage === "AP1_IGS_PUBLISHED_UNVERIFIED"
           || !(instagramStoryReplyAllowsContinuation(reply)
-            || instagramStoryRateLimitScratch(errStage, errMsg, dispatchNote))
+            || instagramStoryRateLimitScratch(errStage, errMsg, dispatchNote)
+            || (/PUBLISHED/i.test(reply) && /not confirmed|receipt verification/i.test(`${reply} ${errMsg}`)))
           || (Number.isFinite(checked) && Date.now() - checked < 6 * 60 * 1000)) {
         results.push({ id: candidate.id, skipped: "identity_or_prior_publish_uncertain", new_containers: 0 });
         continue;

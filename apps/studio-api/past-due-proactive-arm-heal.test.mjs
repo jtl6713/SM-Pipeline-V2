@@ -27,6 +27,7 @@ import {
   pastDueYoutubePackageReadyYt0ArmCandidate,
   pastDueIgCarouselAp0cRearmCandidate,
   pastDueFbStoryCountedNoMediaCandidate,
+  pastDueSafetyHoldManualCandidate,
   pastDueProactiveArmPatch,
   studioHealPastDueProactiveArm,
   PAST_DUE_PROACTIVE_ARM_RECEIPT,
@@ -355,6 +356,38 @@ test("counted FB Story with no media id is parked Failed and is not replayed", (
   assert.equal(pastDueFbStoryCountedNoMediaCandidate(firstSend, NOW), false);
 });
 
+test("a safety hold turns auto publish off and is not stamped Published", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Ready to Publish",
+    auto_publish_enabled: true,
+    publish_hold_reason: "Recovery fanout requires separate safety verification before publishing.",
+  });
+  assert.equal(pastDueSafetyHoldManualCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_SAFETY_HOLD_MANUAL");
+  assert.equal(patch.body.auto_publish_enabled, false);
+  assert.equal(patch.body.publish_status, undefined);
+  assert.equal(patch.body.published_at, undefined);
+  assert.equal(patch.body.platform_post_url, undefined);
+  assert.equal(pastDueSafetyHoldManualCandidate({ ...r, auto_publish_enabled: false }, NOW), false);
+});
+
+test("a dead IG Story container is not re-armed for poll", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Story",
+    publish_status: "Publishing",
+    error_messages: {
+      IG_Story_Container_ID: "17915033532575604",
+      IG_Story_Status: "Publishing",
+      IG_Story_Error_Message: "IG Story container processing failed or expired. Status HTTP ERROR. Response: Error: Media upload has failed with error code 2207085",
+    },
+  });
+  assert.equal(pastDueIgStoryContainerPollArmCandidate(r, NOW), false);
+});
+
 test("FB Photo Publishing with no post id returns to Ready for Assets", () => {
   const r = row({
     platform: "Facebook",
@@ -362,11 +395,17 @@ test("FB Photo Publishing with no post id returns to Ready for Assets", () => {
     publish_status: "Ready to Publish",
     fb_publish_status: "Publishing",
     image_output_selected: true,
-    error_messages: { FB_Publish_Status: "Ready for Assets" },
+    error_messages: {
+      FB_Publish_Status: "Ready for Assets",
+      Publish_Locked_By: "FB2",
+      Publish_Locked_At: "2026-12-07T08:32:39Z",
+    },
   });
   const patch = pastDueProactiveArmPatch(r, NOW);
   assert.equal(patch.key, "PAST_DUE_FB_PHOTO_PUBLISHING_NO_POST");
   assert.equal(patch.body.fb_publish_status, "Ready for Assets");
+  assert.equal(patch.body.error_messages.Publish_Locked_By, "");
+  assert.equal(patch.body.error_messages.Publish_Locked_At, null);
   assert.equal(patch.body.publish_status, "Ready to Publish");
   assert.notEqual(patch.body.publish_status, "Published");
   const withPost = row({

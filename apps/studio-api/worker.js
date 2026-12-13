@@ -1565,7 +1565,8 @@ export default {
           // Previous release: 0.10.1269-qa-retry-review-release-3094
           // Previous release: 0.10.1270-streamed-qa-preview-3094
           // Previous release: 0.10.1271-canonical-qa-preview-bucket-3094
-          version: "0.10.1272-pastdue-story-expire-975a",
+          // Previous release: 0.10.1272-pastdue-story-expire-975a
+          version: "0.10.1273-pastdue-zero-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5343,6 +5344,14 @@ export default {
               checked: results.length, results, new_containers: 0,
             })))
             .catch((error) => console.warn("3159 guarded IG Story poll failed",
+              String(error?.message || error))));
+          // Reel continuation lived only on the legacy light cron, which this
+          // minute tick returns before. 8426 had a live container and never resumed.
+          ctx.waitUntil(studioReconcilePublishingInstagramReels(env, { limit: 1 })
+            .then((results) => console.info("3159 guarded IG Reel poll", JSON.stringify({
+              checked: results.length, results, new_containers: 0,
+            })))
+            .catch((error) => console.warn("3159 guarded IG Reel poll failed",
               String(error?.message || error))));
           ctx.waitUntil(studioHealFbReelReadyPublic(env, { limit: 4 })
             .then(async (healed) => {
