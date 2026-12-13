@@ -71,6 +71,7 @@ test("link-only PRO commit never rewrites plan flags, clocks or overrides and re
     isPlainObject:value=>value&&typeof value==="object"&&!Array.isArray(value),
     readProOutputRow:async()=>({id:pro,fields:{Platform:"Facebook",Output_Type:"Reel",Enabled:false,Scheduled_At:"2027-01-12T00:00:00Z"}}),
     mapPlanScheduleRow,
+    PRO_AUDIO_OVERRIDE_FIELDS:["Voiceover_Mode_Override","Background_Music_Mode_Override","Video_Duration_Seconds_Override"],
     recordLinkIds:value=>value,
     resolveSupabaseLinkedId:async(_e,table)=>table==="content_items"?"parent-uuid":"output-uuid",
     syncPlanScheduleRowsToSupabase:async(_e,rows)=>{writes.push({kind:"plan",rows});},
