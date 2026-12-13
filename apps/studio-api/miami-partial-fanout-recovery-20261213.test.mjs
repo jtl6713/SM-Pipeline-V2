@@ -162,7 +162,7 @@ test("an uncertain original request result never triggers a second fanout",async
 test("Worker cron wires the exact guarded I3/I4 finalizer, never writes output status or provider",()=>{
   const source=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
   assert.match(source,/studioRecoverMiamiPartialFanout20261213\(env,ctx\)/);
-  assert.match(source,/recoveryHold:true,recoveryReviewOnly:true/);
+  assert.match(source,/recoveryHold:true,recoveryReviewOnly:false/);
   assert.match(source,/resumeExistingProducerOnly:true/);
   assert.match(source,/finalizeProductionRequestPromotion\(env,target.request,idea,ctx,/);
   assert.match(source,/etagDoesNotMatch:"\*"/);
