@@ -18,7 +18,7 @@ StageStatus = Literal["ok", "skipped", "deferred", "not_implemented", "error"]
 
 # Bump on every ship that must show through public /health. Deploy also syncs
 # this into runtime .env, but a stale pin must never win.
-PIPELINE_RUNNER_CODE_VERSION = "2026-12-12-story-history-container"
+PIPELINE_RUNNER_CODE_VERSION = "2026-12-12-city-island-format-recovery-4522"
 
 
 def production_mode_capture_enabled(supabase_url: str | None = None) -> bool:
