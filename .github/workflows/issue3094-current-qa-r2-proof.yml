@@ -39,7 +39,7 @@ jobs:
           bindings={label:(root/(label+'-bucket')).read_text().strip() for label in ('studio','upload')}
           assert all(re.fullmatch(r'[a-z0-9][a-z0-9-]{0,62}',name) for name in bindings.values())
           print('QA_R2_BINDINGS_SAME='+str(bindings['studio']==bindings['upload']).lower())
-          token=secrets.token_urlsafe(48)
+          token=secrets.token_hex(32)
           (root/'nonce').write_text(token)
           print('::add-mask::'+token)
           source=r"""
@@ -58,9 +58,13 @@ jobs:
             }catch(e){return {status:"read_error",error_type:String(e?.name||"Error").slice(0,40)}}
           }
           export default {async fetch(request,env) {
-            const url=new URL(request.url),spec=EXACT.find(x=>url.pathname==="/proof/"+x.output);
-            if(request.method!=="GET"||request.headers.get("Authorization")!=="Bearer "+env.PROBE_NONCE||url.search||!spec)
+            const url=new URL(request.url),prefix="/"+env.PROBE_NONCE;
+            if(request.method!=="GET"||!(/^[a-f0-9]{64}$/).test(env.PROBE_NONCE||"")||!url.pathname.startsWith(prefix+"/")||url.search)
               return new Response("Not found",{status:404});
+            const path=url.pathname.slice(prefix.length);
+            if(path==="/health")return Response.json({ok:true,read_only:true},{headers:{"Cache-Control":"no-store"}});
+            const spec=EXACT.find(x=>path==="/proof/"+x.output);
+            if(!spec)return new Response("Not found",{status:404});
             const studio=await inspect(env.STUDIO_MEDIA,spec),upload=await inspect(env.UPLOAD_MEDIA,spec);
             return Response.json({output:spec.output,studio,upload,read_only:true},{headers:{"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
           }};
@@ -92,9 +96,17 @@ jobs:
           subdomain=$(cat /tmp/3094-proof/subdomain)
           [[ "$subdomain" =~ ^[a-z0-9-]+$ ]]
           nonce=$(cat /tmp/3094-proof/nonce)
+          base="https://$TEMP_WORKER.$subdomain.workers.dev/$nonce"
+          ready=false
+          for attempt in $(seq 1 12); do
+            code=$(curl -sS --max-time 10 -o /tmp/3094-proof/health.json -w '%{http_code}' "$base/health" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true and .read_only==true' /tmp/3094-proof/health.json >/dev/null 2>&1; then ready=true; break; fi
+            sleep 3
+          done
+          [[ "$ready" == true ]] || { echo "QA_R2_PROBE_NOT_READY"; exit 1; }
           for number in 11035 11829 11830 11831 11838 11840 11841 11844; do
-            url="https://$TEMP_WORKER.$subdomain.workers.dev/proof/$number"
-            curl -fsS --retry 2 --retry-delay 2 --max-time 40 -H "Authorization: Bearer $nonce" "$url" > /tmp/3094-proof/result.json
+            url="$base/proof/$number"
+            curl -fsS --retry 2 --retry-delay 2 --max-time 40 "$url" > /tmp/3094-proof/result.json
             jq -e --argjson n "$number" '.output==$n and .read_only==true and (.studio|type)=="object" and (.upload|type)=="object"' /tmp/3094-proof/result.json >/dev/null
             echo "QA_R2_PROOF=$(jq -c . /tmp/3094-proof/result.json)"
           done
@@ -103,7 +115,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -f /tmp/3094-proof/created ]]; then
+          if [[ -f /tmp/3094-proof/metadata.json ]]; then
             root="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
             code=$(curl -sS --max-time 25 -o /tmp/3094-proof/delete.json -w '%{http_code}' -X DELETE "$root/workers/scripts/$TEMP_WORKER" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN")
             [[ "$code" == 404 ]] || { [[ "$code" == 200 ]] && jq -e '.success==true' /tmp/3094-proof/delete.json >/dev/null; }
