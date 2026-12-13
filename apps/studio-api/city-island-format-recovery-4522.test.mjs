@@ -72,3 +72,16 @@ test("exact partial City Island requires returned original receipt and repairs o
   await resumeCityIslandFormat4522(f.deps);await resumeCityIslandFormat4522(f.deps);
   assert.deepEqual(f.stages,["complete-missing"]);
 });
+
+
+test("missing-only continuation imports its finalizer and survives a compatible Runner upgrade",async()=>{
+  const {readFile}=await import("node:fs/promises");
+  const source=await readFile(new URL("./worker.js",import.meta.url),"utf8");
+  const start=source.indexOf("// #4522: continue only a separately reviewed, committed exact retirement.");
+  const end=source.indexOf("if (windowsOutageGuardedScheduler()) {",start);
+  const lane=source.slice(start,end);
+  assert.match(source,/promoteProductionRequestViaI3I4,\s*finalizeProductionRequestPromotion,\s*studioNyc20261121HandoffCron,/);
+  assert.ok(lane.includes('finalizeProductionRequestPromotion(env,id,idea,ctx'));
+  assert.ok(!lane.includes("h.version==="));
+  for(const fence of ["h.studio_native_gallery_fanout_release_4522===true",'h.studio_write_source==="supabase"',"h.supabase_pipeline_writes===true","h.workload_governor_enabled===true","h.recovery_read_only!==true"])assert.ok(lane.includes(fence),fence);
+});
