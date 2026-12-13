@@ -11,9 +11,9 @@
  * saved media id is not safe to replay from here.
  */
 import { readSupabaseShapedOutput, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
+import { instagramStoryReplyAllowsContinuation } from "./instagram-story-reconcile-reply.mjs";
 
 const CDN = /^https:\/\/media\.chicagoshining\.com\//i;
-const CDN_MP4 = /^https:\/\/media\.chicagoshining\.com\/.+\.mp4(\?|$)/i;
 const CDN_STILL = /^https:\/\/media\.chicagoshining\.com\/.+\.(jpe?g|png|webp)(\?|$)/i;
 const RATE_LIMIT = /FACEBOOK_STORY_RATE_LIMIT_368|FBS3_RATE_LIMIT|FB_GRAPH_RATE_LIMIT|FACEBOOK_STORY_REMOTE_VERIFICATION/i;
 
@@ -48,6 +48,22 @@ function cdnOf(row, bag) {
   ].map((value) => String(value || "").trim()).find((value) => CDN.test(value)) || "";
 }
 
+/** Finished-video previews on the CDN often omit the .mp4 suffix. Stills do not count. */
+function cdnVideo(url) {
+  const value = String(url || "").trim();
+  return CDN.test(value) && !CDN_STILL.test(value);
+}
+
+/** Saved container whose upload already failed. Polling it again cannot publish. */
+export function igStoryContainerIsDead(row) {
+  const bag = bagOf(row);
+  if (!String(bag.IG_Story_Container_ID || "").trim()) return false;
+  if (String(bag.IG_Story_Post_ID || bag.Platform_Post_ID || "").trim()) return false;
+  const reply = `${bag.IG_Story_Response_JSON || ""} ${bag.IG_Story_Error_Message || ""}`;
+  if (instagramStoryReplyAllowsContinuation(reply)) return false;
+  return /upload has failed|error code 22070|HTTP status:\s*ERROR/i.test(reply);
+}
+
 /**
  * @returns {"ig_story_create"|"ig_reel_create"|"tiktok_ttd0"|null}
  */
@@ -64,7 +80,7 @@ export function pastDueGuardedCreateLane(row, nowMs = Date.now()) {
   if (row.platform === "Instagram" && /Reel/i.test(type)) {
     if (String(bag.Platform_Media_ID || row.platform_media_id || "").trim()) return null;
     if (String(bag.Platform_Post_ID || "").trim()) return null;
-    return CDN_MP4.test(cdn) ? "ig_reel_create" : null;
+    return cdnVideo(cdn) ? "ig_reel_create" : null;
   }
   if (row.platform === "TikTok") {
     if (String(bag.TikTok_Draft_Email_Sent_At || "").trim()) return null;
@@ -77,7 +93,7 @@ export function pastDueGuardedCreateLane(row, nowMs = Date.now()) {
       const still = CDN_STILL.test(cdn) || row.image_output_selected === true;
       return still ? "tiktok_ttd0" : null;
     }
-    if (video) return CDN_MP4.test(cdn) ? "tiktok_ttd0" : null;
+    if (video) return cdnVideo(cdn) ? "tiktok_ttd0" : null;
   }
   return null;
 }
@@ -104,16 +120,45 @@ function shapedBlocked(record, lane) {
   return true;
 }
 
+async function clearDeadInstagramStoryContainer(env, row) {
+  const bag = bagOf(row);
+  const nextBag = { ...bag };
+  delete nextBag.IG_Story_Container_ID;
+  nextBag.IG_Story_Status = "Ready";
+  nextBag.IG_Story_Error_Message = "";
+  nextBag.IG_Story_Response_JSON = "";
+  nextBag.Studio_Publish_Dispatch_Note = "past-due-finish: dead IG Story container 22070 cleared for a new create";
+  await supabaseRest(env,
+    "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
+    {
+      method: "PATCH",
+      body: {
+        publish_status: "Ready to Publish",
+        error_messages: nextBag,
+        updated_at: new Date().toISOString(),
+      },
+    });
+}
+
 async function prepareTikTokCreate(env, row, shaped) {
   const fields = shaped.fields || (shaped.fields = {});
   const type = `${row.platform_output_type || ""} ${fields.Platform_Output_Type || ""}`;
+  const body = {};
   if (/Slideshow|Photo/i.test(type) && !String(fields.TikTok_Draft_Type || row.tiktok_draft_type || "").trim()) {
     const count = Number(row.image_count || 0);
     const draftType = count === 1 ? "Single Photo" : "Photo Carousel";
+    body.tiktok_draft_type = draftType;
+    fields.TikTok_Draft_Type = draftType;
+  }
+  const draft = String(fields.TikTok_Draft_Status || row.tiktok_draft_status || "").trim();
+  if (/^Waiting for Schedule$/i.test(draft)) {
+    body.tiktok_draft_status = "Ready for Assets";
+    fields.TikTok_Draft_Status = "Ready for Assets";
+  }
+  if (Object.keys(body).length) {
     await supabaseRest(env,
       "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
-      { method: "PATCH", body: { tiktok_draft_type: draftType } });
-    fields.TikTok_Draft_Type = draftType;
+      { method: "PATCH", body });
   }
   const prep = await import("./worker-functions-01.mjs");
   return await prep.studioPromoteDuePublishStatus(env, shaped);
@@ -153,7 +198,7 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     + "&or=(publish_hold_reason.is.null,publish_hold_reason.eq.)"
     + "&scheduled_post_date=lte." + due
     + "&publish_status=in.(" + encodeURIComponent("Ready to Publish") + ","
-    + encodeURIComponent("Ready to Schedule") + ")"
+    + encodeURIComponent("Ready to Schedule") + ",Publishing)"
     + "&platform=in.(Instagram,TikTok)"
     + "&select=" + select
     + "&order=scheduled_post_date.asc&limit=48");
@@ -162,6 +207,12 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
   for (const row of rows) {
     const lane = pastDueGuardedCreateLane(row, nowMs);
     if (lane && !picked[lane]) picked[lane] = row;
+    if (!picked.ig_story_create && igStoryContainerIsDead(row)
+        && row.auto_publish_enabled === true
+        && !String(row.publish_hold_reason || "").trim()
+        && String(row.publish_status || "") === "Publishing") {
+      picked.ig_story_create = { ...row, clearDeadContainer: true };
+    }
     if (picked.ig_story_create && picked.ig_reel_create && picked.tiktok_ttd0) break;
   }
   const pulses = await loadPulses(options);
@@ -171,6 +222,8 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     if (!row) continue;
     try {
       let shaped = await readSupabaseShapedOutput(env, row.airtable_record_id);
+      if (row.clearDeadContainer) await clearDeadInstagramStoryContainer(env, row);
+      if (row.clearDeadContainer) shaped = await readSupabaseShapedOutput(env, row.airtable_record_id);
       if (!shaped || shapedBlocked(shaped, lane)) {
         pulsed.push({ lane, id: row.airtable_record_id, output_number: row.output_number ?? null, skipped: "reread" });
         continue;

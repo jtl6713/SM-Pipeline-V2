@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pastDueGuardedCreateLane, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
+import { igStoryContainerIsDead, pastDueGuardedCreateLane, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
 
 const NOW = Date.parse("2026-12-13T05:50:00.000Z");
 const MP4 = "https://media.chicagoshining.com/studio/previews/jobs/job.mp4";
@@ -43,6 +43,11 @@ test("IG Reel with CDN and no media id is a create; an existing container is not
     platform_output_type: "Instagram Reel",
     error_messages: { Platform_Media_ID: "17914677609575604" },
   }), NOW), null);
+  assert.equal(pastDueGuardedCreateLane(row({
+    platform_output_type: "Instagram Reel",
+    publish_asset_url: null,
+    studio_preview_url: "https://media.chicagoshining.com/studio/previews/recx/jobs/job-20261021090609",
+  }), NOW), "ig_reel_create");
 });
 
 test("TikTok slideshow waiting for schedule with a still is TTD0 and never an emailed handoff", () => {
@@ -60,6 +65,23 @@ test("TikTok slideshow waiting for schedule with a still is TTD0 and never an em
     studio_preview_url: JPG,
     error_messages: { TikTok_Draft_Email_Sent_At: "2026-12-12T00:00:00.000Z" },
   }), NOW), null);
+});
+
+test("a Story container whose upload already failed is dead and is not polled again", () => {
+  assert.equal(igStoryContainerIsDead(row({
+    publish_status: "Publishing",
+    error_messages: {
+      IG_Story_Container_ID: "17914911357575604",
+      IG_Story_Response_JSON: "HTTP status: ERROR\nResponse: Error: Media upload has failed with error code 22070",
+    },
+  })), true);
+  assert.equal(igStoryContainerIsDead(row({
+    publish_status: "Publishing",
+    error_messages: {
+      IG_Story_Container_ID: "18121288826139610",
+      IG_Story_Response_JSON: "container created and queued",
+    },
+  })), false);
 });
 
 test("safety holds, rate limits, and Facebook Stories are not create lanes", () => {

@@ -66,6 +66,24 @@ test("studio_preview_url alone is enough CDN for Past Due FB Reel", () => {
   assert.equal(patch.body.error_messages.FB_Slideshow_Status, "Video Ready");
 });
 
+test("Video Ready accepts a finished-video CDN URL that omits .mp4", () => {
+  const job = "https://media.chicagoshining.com/studio/previews/reca7LOdfvRI3SyTs/jobs/job-20261022092018";
+  const rowJob = row({
+    publish_asset_url: null,
+    final_file_url: "https://drive.google.com/file/d/abc/view",
+    studio_preview_url: job,
+    error_messages: { FB_Slideshow_Status: "Video Ready" },
+  });
+  assert.equal(fbReelReadyPublicHealCandidate(rowJob, NOW), true);
+  assert.equal(fbReelReadyPublicHealPatch(rowJob, NOW).body.error_messages.FB_Slideshow_Public_URL, job);
+  const still = row({
+    publish_asset_url: null,
+    studio_preview_url: "https://media.chicagoshining.com/studio/previews/lettered/0.jpg",
+    error_messages: { FB_Slideshow_Status: "Video Ready" },
+  });
+  assert.equal(fbReelReadyPublicHealCandidate(still, NOW), false);
+});
+
 test("Video Ready with a blank or Drive public URL copies the CDN preview", () => {
   const blank = row({
     publish_asset_url: null,

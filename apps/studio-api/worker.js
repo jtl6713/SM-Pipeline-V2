@@ -1544,7 +1544,8 @@ export default {
           // Previous release: 0.10.1243-miami-gallery-prod-count-975a
           // Previous release: 0.10.1244-prepare-preserve-media-4273
           // Previous release: 0.10.1252-city-island-format-recovery-4522
-          version: "0.10.1253-pastdue-guarded-finish-975a",
+          // Previous release: 0.10.1253-pastdue-guarded-finish-975a
+          version: "0.10.1254-pastdue-reel-cdn-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5238,24 +5239,26 @@ export default {
             })))
             .catch((error) => console.warn("3159 guarded IG Story poll failed",
               String(error?.message || error))));
-          ctx.waitUntil((async () => {
-            const healed = await studioHealFbReelReadyPublic(env, { limit: 4 });
-            if (healed?.dirtyIds?.length) {
+          ctx.waitUntil(studioHealFbReelReadyPublic(env, { limit: 4 })
+            .then(async (healed) => {
+              if (!healed?.dirtyIds?.length) return;
               await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
                 records: healed.dirtyIds.map((id) => ({ id })),
               });
               console.info("3159 guarded FB Reel Ready-to-Render public heal", JSON.stringify(healed));
-            }
-            // FBS3 create was stranded on the heavy cron. Limit 1, and the
-            // reconcile itself skips rate-limit parks and rows without a
-            // public URL. The heal above copies a CDN MP4 onto Video Ready
-            // rows whose public URL is blank or a Drive link.
-            const results = await studioReconcileFacebookReels(env, { limit: 1 });
-            console.info("3159 guarded FBS3", JSON.stringify({
+            })
+            .catch((error) => console.warn("3159 guarded FB Reel Ready-to-Render public heal failed",
+              String(error?.message || error))));
+          // FBS3 create was stranded on the heavy cron. Limit 1, and the
+          // reconcile itself skips rate-limit parks and rows without a
+          // public URL. Kept separate from the public-URL heal so a scan
+          // error cannot skip the create.
+          ctx.waitUntil(studioReconcileFacebookReels(env, { limit: 1 })
+            .then((results) => console.info("3159 guarded FBS3", JSON.stringify({
               checked: Array.isArray(results) ? results.length : 0, results,
-            }));
-          })().catch((error) => console.warn("3159 guarded FB Reel public/FBS3 failed",
-            String(error?.message || error))));
+            })))
+            .catch((error) => console.warn("3159 guarded FBS3 failed",
+              String(error?.message || error))));
           ctx.waitUntil(studioFinishPastDueGuardedCreates(env)
             .then((result) => console.info("3159 guarded past-due create finish", JSON.stringify(result)))
             .catch((error) => console.warn("3159 guarded past-due create finish failed",

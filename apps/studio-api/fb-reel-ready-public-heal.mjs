@@ -20,6 +20,8 @@ function bagOf(row) {
   return bag && typeof bag === "object" && !Array.isArray(bag) ? { ...bag } : {};
 }
 
+const CDN_HOST = /^https:\/\/media\.chicagoshining\.com\//i;
+const CDN_STILL = /\.(jpe?g|png|webp)(\?|$)/i;
 const CDN_MP4 = /^https:\/\/media\.chicagoshining\.com\/.+\.mp4(\?|$)/i;
 
 export function publicUrlOf(row) {
@@ -37,7 +39,7 @@ export function publicUrlOf(row) {
   ).trim();
 }
 
-/** CDN MP4 Graph can fetch. Drive links and lettered stills do not count. */
+/** CDN video Graph can fetch. Finished-video previews often omit .mp4. Drive links and lettered stills do not count. */
 export function cdnMp4Of(row) {
   const bag = bagOf(row);
   const values = [
@@ -48,11 +50,14 @@ export function cdnMp4Of(row) {
     bag.FB_Slideshow_Public_URL,
     row?.fb_slideshow_public_url,
   ];
+  let fallback = "";
   for (const value of values) {
     const url = String(value || "").trim();
+    if (!CDN_HOST.test(url) || CDN_STILL.test(url)) continue;
     if (CDN_MP4.test(url)) return url;
+    if (!fallback) fallback = url;
   }
-  return "";
+  return fallback;
 }
 
 function storedSlideshowPublic(row) {
@@ -155,7 +160,7 @@ export async function studioHealFbReelReadyPublic(env, options = {}) {
     + "error_messages->>FB_Slideshow_Status.eq.,"
     + "error_messages->>FB_Slideshow_Status.eq.Ready%20to%20Render,"
     + "error_messages->>FB_Slideshow_Status.eq.Not%20Required,"
-    + "and(error_messages->>FB_Slideshow_Status.eq.Video%20Ready,or=(error_messages->>FB_Slideshow_Public_URL.is.null,error_messages->>FB_Slideshow_Public_URL.eq.,error_messages->>FB_Slideshow_Public_URL.ilike.*drive.google.com*))"
+    + "and(error_messages->>FB_Slideshow_Status.eq.Video%20Ready,or(error_messages->>FB_Slideshow_Public_URL.is.null,error_messages->>FB_Slideshow_Public_URL.eq.,error_messages->>FB_Slideshow_Public_URL.ilike.*drive.google.com*))"
     + ")"
     + "&select=" + select
     + "&order=scheduled_post_date.asc&limit=" + limit);

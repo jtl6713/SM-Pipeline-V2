@@ -532,6 +532,7 @@ export function pastDueYoutubePackageReadyYt0ArmCandidate(row, nowMs = Date.now(
   if (!/Short/i.test(String(row.platform_output_type || row.format || "YouTube Short"))) return false;
   const bag = bagOf(row);
   if (String(bag.YouTube_Video_ID || row.youtube_video_id || "").trim()) return false;
+  if (String(bag.YouTube_Upload_Job_ID || row.youtube_upload_job_id || "").trim()) return false;
   const pub = String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim();
   const preview = String(row.studio_preview_url || bag.Studio_Preview_URL || "").trim();
   const finalUrl = String(row.final_file_url || "").trim();
