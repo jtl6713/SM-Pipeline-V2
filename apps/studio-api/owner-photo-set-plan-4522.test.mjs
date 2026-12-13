@@ -34,9 +34,10 @@ test("owner prepare-to-review intent survives canonical autonomous video fallbac
   assert.equal(ownerPhotoSetResumeType("origin=prepare-to-review","Vertical Short Video","Photo Set","Vertical Short Video"),"Vertical Short Video");
 });
 test("production route reuses existing plan sync and verifies destination before promotion",()=>{
-  const worker=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+  const worker=readFileSync(new URL("./worker-functions-06.mjs",import.meta.url),"utf8");
   const start=worker.indexOf("export async function finishAutonomousProductionRequest");
   const end=worker.indexOf("/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/",start);
+  assert.ok(start>=0&&end>start);
   const fn=worker.slice(start,end);
   assert.match(fn,/ownerPhotoSetPlanMatches/);
   assert.match(fn,/ownerPhotoSetReplanContext/);
