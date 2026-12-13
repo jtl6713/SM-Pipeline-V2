@@ -278,9 +278,12 @@ test("Instagram saved Story continuation is fair, bounded, and never re-creates 
   assert.ok(pulseSrc.includes("studioStampAutomatedPublishMethodIfBlank"));
   assert.ok(pulseSrc.includes('fields: { Publish_Method: "Automated" }'));
   const scheduled = main.slice(main.indexOf("async scheduled(event, env, ctx)"), main.indexOf("class HttpError"));
-  const light = scheduled.indexOf('ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 1 })');
+  const call = 'ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 1 })';
+  const guarded = scheduled.indexOf(call);
+  const stranded = scheduled.indexOf("// #2853: verified independent");
+  const light = scheduled.indexOf(call, guarded + 1);
   const heavy = scheduled.indexOf('if (!cadence.heavy) return;');
-  assert.ok(light > 0 && light < heavy);
-  assert.equal((scheduled.match(/studioReconcilePublishingInstagramStories\(env/g) || []).length, 1);
+  assert.ok(guarded > 0 && stranded > guarded && light > stranded && light < heavy);
+  assert.equal((scheduled.match(/studioReconcilePublishingInstagramStories\(env/g) || []).length, 2);
   assert.ok(scheduled.slice(light - 130, light).includes("!cadence.heavy"));
 });

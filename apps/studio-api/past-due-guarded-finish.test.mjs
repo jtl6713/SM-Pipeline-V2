@@ -1,0 +1,84 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { pastDueGuardedCreateLane, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
+
+const NOW = Date.parse("2026-12-13T05:50:00.000Z");
+const MP4 = "https://media.chicagoshining.com/studio/previews/jobs/job.mp4";
+const JPG = "https://media.chicagoshining.com/studio/previews/jobs/lettered.jpg";
+
+function row(overrides = {}) {
+  return {
+    airtable_record_id: "recAAAAAAAAAAAAAAAA",
+    output_number: 1,
+    platform: "Instagram",
+    platform_output_type: "Instagram Story",
+    review_status: "Approved",
+    output_status: "Approved for Publishing",
+    publish_status: "Ready to Publish",
+    do_not_publish: false,
+    auto_publish_enabled: true,
+    published_at: null,
+    platform_post_url: null,
+    publish_hold_reason: null,
+    scheduled_post_date: "2026-12-13T00:00:00.000Z",
+    publish_asset_url: MP4,
+    studio_preview_url: MP4,
+    error_messages: {},
+    ...overrides,
+  };
+}
+
+test("IG Story with CDN and no container is a create", () => {
+  assert.equal(pastDueGuardedCreateLane(row(), NOW), "ig_story_create");
+  assert.equal(pastDueGuardedCreateLane(row({
+    error_messages: { IG_Story_Container_ID: "17914911357575604" },
+  }), NOW), null);
+});
+
+test("IG Reel with CDN and no media id is a create; an existing container is not", () => {
+  assert.equal(pastDueGuardedCreateLane(row({
+    platform_output_type: "Instagram Reel",
+  }), NOW), "ig_reel_create");
+  assert.equal(pastDueGuardedCreateLane(row({
+    platform_output_type: "Instagram Reel",
+    error_messages: { Platform_Media_ID: "17914677609575604" },
+  }), NOW), null);
+});
+
+test("TikTok slideshow waiting for schedule with a still is TTD0 and never an emailed handoff", () => {
+  assert.equal(pastDueGuardedCreateLane(row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Slideshow",
+    publish_asset_url: null,
+    studio_preview_url: JPG,
+    tiktok_draft_status: "Waiting for Schedule",
+    image_output_selected: true,
+  }), NOW), "tiktok_ttd0");
+  assert.equal(pastDueGuardedCreateLane(row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Slideshow",
+    studio_preview_url: JPG,
+    error_messages: { TikTok_Draft_Email_Sent_At: "2026-12-12T00:00:00.000Z" },
+  }), NOW), null);
+});
+
+test("safety holds, rate limits, and Facebook Stories are not create lanes", () => {
+  assert.equal(pastDueGuardedCreateLane(row({
+    publish_hold_reason: "Recovery fanout requires separate safety verification before publishing.",
+  }), NOW), null);
+  assert.equal(pastDueGuardedCreateLane(row({
+    error_messages: { Publish_Error_Stage: "FBS3_RATE_LIMIT" },
+  }), NOW), null);
+  assert.equal(pastDueGuardedCreateLane(row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Story",
+  }), NOW), null);
+  assert.equal(pastDueGuardedCreateLane(row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+  }), NOW), null);
+});
+
+test("finish no-ops when Supabase is unavailable", async () => {
+  assert.deepEqual(await studioFinishPastDueGuardedCreates({}), { pulsed: [], skipped: "supabase_unavailable" });
+});
