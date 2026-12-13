@@ -367,3 +367,19 @@ test("3094 claim QA uses authenticated exact preview bytes only when binding una
   assert.match(worker,/readPreview:\(key,size\)=>readClaimQualityPreview/);
   assert.match(worker,/\["R2_UPLOAD_WORKER_SECRET"\],undefined,\{requireSupabase:true\}/);
 });
+
+ test("3094 QA uses actual render upload bucket before separate Studio state bucket and transport",async()=>{
+  const {readClaimQualityPreview}=await import("./quality-factory-handoff-cron.mjs");
+  const key="studio/previews/recAAAAAAAAAAAAAA/jobs/job-123.mp4",data=new Uint8Array([1,2,3]);
+  let studioReads=0,secretReads=0,uploadReads=0;
+  const upload={head:async k=>{assert.equal(k,key);return {size:3,etag:"exact"}},get:async(k,opts)=>{uploadReads++;assert.equal(k,key);assert.deepEqual(opts,{onlyIf:{etagMatches:"exact"}});return {size:3,body:true,arrayBuffer:async()=>data.buffer}}};
+  const studio={head:async()=>{studioReads++;return null}};
+  const opts={previewBucket:upload,getSecret:async()=>{secretReads++;throw Error("unnecessary HTTP secret")}};
+  assert.equal(await readClaimQualityPreview(studio,key,3,opts),data.buffer);
+  assert.equal(uploadReads,1);assert.equal(studioReads,0);assert.equal(secretReads,0);
+  assert.equal(await readClaimQualityPreview(upload,key,3,{...opts,previewBucket:studio}),data.buffer);
+  assert.equal(studioReads,1);assert.equal(secretReads,0);
+  const worker=await readFile(new URL("./worker.js",import.meta.url),"utf8");
+  assert.match(worker,/readCorrectiveBytes:\(media,key,size\)=>readClaimQualityPreview\(media,key,size,\{\s*previewBucket:env\.QA_RENDER_PREVIEWS/);
+  assert.match(worker,/readPreview:\(key,size\)=>readClaimQualityPreview\(env\.STUDIO_MEDIA,key,size,\{\s*previewBucket:env\.QA_RENDER_PREVIEWS/);
+ });

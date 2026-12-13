@@ -220,15 +220,19 @@ export async function readAuthenticatedQualityPreview(key,size,{secret,fetcher=f
   }finally{reader?.releaseLock();}
 }
 
-export async function readClaimQualityPreview(media,key,size,{getSecret,fetcher}={}){
+export async function readClaimQualityPreview(media,key,size,{previewBucket,getSecret,fetcher}={}){
   if(!/^studio\/previews\/rec[A-Za-z0-9]{14}\/jobs\/job-[A-Za-z0-9-]+\.mp4$/.test(key)
     || !Number.isSafeInteger(size)||size<1||size>32*1024*1024) return null;
-  // Prefer the existing binding. If it returns the wrong bytes, the
-  // independent digest comparison will reject them, not try another source.
-  try{
-    const bytes=await readQualityFactoryPreview(media,key,size);
-    if(bytes instanceof ArrayBuffer && bytes.byteLength===size)return bytes;
-  }catch{}
+  // R5 stores the immutable render previews in the upload Worker's bucket.
+  // Studio's separate state/asset bucket must not be substituted for it.
+  // Keep older Studio-only objects readable during migration; never fall back
+  // after a successful full-byte read (the independent SHA check owns conflict).
+  for(const bucket of new Set([previewBucket,media].filter(Boolean))){
+    try{
+      const bytes=await readQualityFactoryPreview(bucket,key,size);
+      if(bytes instanceof ArrayBuffer && bytes.byteLength===size)return bytes;
+    }catch{}
+  }
   if(typeof getSecret!=="function")return null;
   try{return await readAuthenticatedQualityPreview(key,size,{secret:await getSecret(),fetcher});}
   catch{return null;}
