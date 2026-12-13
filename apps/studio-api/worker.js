@@ -5026,7 +5026,7 @@ export default {
         && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)
         && !recoverySupabaseCircuitOpen()) {
       ctx.waitUntil(studioAdmitRenderQueue(env,{limit:80})
-        .then(result=>console.info("4403 minute render refill",JSON.stringify({admitted_count:result?.admitted_count||0,reason:result?.reason})))
+        .then(result=>console.info("4403 minute render refill",JSON.stringify({admitted_count:result?.admitted_count||0,reason:result?.reason,capacity_reason:result?.capacity_reason||result?.busy?.reason||null,refill_stop:result?.refill_stop||null})))
         .catch(()=>console.warn("4403 minute render refill deferred")));
     }
     // #4403: keep technical inspection independently enabled after a cap
