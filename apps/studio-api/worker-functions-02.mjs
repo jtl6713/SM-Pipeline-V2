@@ -209,6 +209,7 @@ import {
   finishedCompanionStoryFields,
   finishedStoryTeaserClipFlags,
   isHorizontalFinishedAspect,
+  isAzFinishedVideoOrigin,
   mergeAzOutputLock,
   pickDuplicateOutputKeepers,
   pickPlatformOutputSeedKeeper,
