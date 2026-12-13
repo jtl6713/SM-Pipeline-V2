@@ -1551,7 +1551,7 @@ export default {
           // Previous release: 0.10.1255-city-island-guarded-cron-4522
           // Previous release: 0.10.1256-pastdue-arm-note-admit-975a
           // Previous release: 0.10.1263-recovery-hold-clarity
-          version: "0.10.1264-pastdue-auto-drain-975a",
+          version: "0.10.1265-exact-frozen-mix-4324",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,

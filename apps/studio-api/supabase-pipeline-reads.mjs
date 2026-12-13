@@ -3934,7 +3934,7 @@ export function deskHealOutputFilter(kind, options = {}) {
     // A recovery-fanout publish-only hold intentionally permits review rendering.
     // Do not clear holds or remove these rows from the diagnostic inventory.
     const admission = options.admissionOnly
-      ? `&output_status=eq.${encodeDeskFilterValue("In Production")}&published_at=is.null&or=(publish_hold_reason.eq.${encodeDeskLogicValue("Recovery fanout requires separate safety verification before publishing.")},and(or(do_not_publish.is.null,do_not_publish.eq.false),or(publish_hold_reason.is.null,publish_hold_reason.eq.)))`
+      ? `&output_status=eq.${encodeDeskFilterValue("In Production")}&published_at=is.null&or=(publish_hold_reason.eq.${encodeDeskLogicValue("Recovery fanout requires separate safety verification before publishing.")},and(or(do_not_publish.is.null,do_not_publish.eq.false),or(publish_hold_reason.is.null,publish_hold_reason.eq.)),and(airtable_record_id.in.(recq0605L8XrZbODp,receTWWl1nYV8rB0b),render_status.eq.${encodeDeskLogicValue("Ready for Render")},review_status.eq.${encodeDeskLogicValue("Changes Requested")},publish_status.eq.${encodeDeskLogicValue("Not Ready")},do_not_publish.eq.true,auto_publish_enabled.eq.false,publish_hold_source.eq.factory-scoped-mix-4324,publish_hold_reason.eq.${encodeDeskLogicValue("Selected-output mix requires independent QA")},scheduled_post_date.is.null,studio_scheduled_at.is.null,youtube_scheduled_publish_at.is.null,error_messages->Studio_Scoped_Mix_4324->>state.eq.claimed))`
       : "";
     return `test_run_id=is.null&render_status=in.(${encodeDeskFilterValue("Ready for Render")},${encodeDeskFilterValue("Waiting in Render Queue")})`
       + "&or=(remotion_job_id.is.null,remotion_job_id.eq.)&render_clip_list=not.is.null"

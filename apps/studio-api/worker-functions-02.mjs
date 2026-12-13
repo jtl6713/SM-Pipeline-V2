@@ -29,7 +29,7 @@ import { NYC_20261121_EXACT_HANDOFF, selectExactNycHandoffSlot, exactNycHandoffP
 import { vibeAutoReviewVerifiedSource } from "./vibe-auto-review.mjs";
 import { parseStoryFirstNotes, storyFirstReadiness, validateStoryFirstSelectedMedia } from "./idea-first-storyboard.mjs";
 import { reconcileApprovedStoryFirstSourcePlan } from "./story-first-production-plan-integrity.mjs";
-import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder, r4DeferredClaimCursorAllowed, r4QueueAdmissionHoldEligible, r4StoryPreparationSkipped } from "./r4-queue-admission.mjs";
+import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder, r4DeferredClaimCursorAllowed, r4QueueAdmissionHoldEligible, r4ExactOwnerMixEligible, r4StoryPreparationSkipped } from "./r4-queue-admission.mjs";
 import { storySeedRenderStatus } from "./story-render-admission.mjs";
 import { ideaProducerDirection, mergeIdeaProducerDirection } from "./idea-producer-direction.mjs";
 import { scriptedShortPublishableTitle, scriptedShortExplicitTitle } from "./scripted-short-title.mjs";
@@ -1182,7 +1182,9 @@ export async function studioStampRenderQueueWaiting(env, rowOrId) {
   // R5 may have completed since the queue candidate scan. Fail closed on a
   // fresh authoritative read rather than overwriting Rendered/Ready for Review.
   const current = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id);
+  // The frozen revision must stay Ready for Render until its keyed R4 attaches.
   if (!isRenderQueueWaitingStampEligible(current, f)) return null;
+  if (r4ExactOwnerMixEligible(current,f)) return null;
   return airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id, {
     method: "PATCH",
     body: JSON.stringify({
@@ -1534,7 +1536,8 @@ export async function studioAdmitRenderQueue(env, options = {}) {
       continue;
     }
     try {
-      await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, head.id, {
+      // No ordinary status stamp on the exact already-claimed revision.
+      if (!r4ExactOwnerMixEligible(latest,f)) await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, head.id, {
         method: "PATCH",
         body: JSON.stringify({
           fields: { Render_Status: RENDER_STATUS_READY },

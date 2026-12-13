@@ -236,6 +236,9 @@ function aspectIsNineSixteen(record, field) {
 }
 
 export function isSharedRenderEligible(record, field = (row, name) => row?.fields?.[name]) {
+  // A scoped revision owns its own audio mix and never shares a sibling render.
+  const scoped = field(record, "Studio_Scoped_Mix_4324");
+  if (scoped !== undefined && scoped !== null && scoped !== "") return false;
   const outputType = studioOutputType(record, field);
   if (!SHARED_RENDER_OUTPUT_TYPES.has(outputType)) return false;
   if (/^story$/i.test(outputType) || /^story$/i.test(String(field(record, "Format") || ""))) {
