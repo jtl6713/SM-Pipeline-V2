@@ -6,7 +6,7 @@ import { readFactoryRevisionProgressReceipt } from "./factory-revision-atomic.mj
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { windowsOutageProductionPaused, windowsOutageState } from "./windows-outage-control.mjs";
 import { supabaseCircuitOpen as renderRefillCircuitOpen } from "./supabase-pipeline-reads.mjs";
-import { concurrentRenderTrial, readConcurrentRunnerReady, withRenderRefill, fillRenderSlots, concurrentRendererSlots, CONCURRENT_RENDER_MAX } from "./render-refill.mjs";
+import { concurrentRenderTrial, readConcurrentCapacity, withRenderRefill, fillRenderSlots, CONCURRENT_RENDER_MAX } from "./render-refill.mjs";
 import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
 import { commitSelectedPhotoAcceptance, selectedPhotoReadyNotes } from "./selected-photo-acceptance-cas.mjs";
 import { selectedPhotoReviewFanout, safeUnapprovedSeed, reviewSeedFields } from "./selected-photo-fanout-review.mjs";
@@ -1137,21 +1137,8 @@ export async function studioRemotionRenderBusy(env) {
     // Canonical claim integration must be released before enabling this trial.
     // Old Rendering labels are not physical slot owners. Shared-group holds
     // remain independently supplied to assignRenderQueuePositions.
-    try {
-      // During independent deployments do not bypass the canonical busy fence
-      // unless the live Runner confirms keyed R4 and canonical authority.
-      if(!await readConcurrentRunnerReady())return {busy:true,available:0,activeCount:null,source:"runner_trial_unverified"};
-      const response=await fetch("https://render.chicagoshining.com/health",{
-        headers:{Accept:"application/json","Cache-Control":"no-cache"},signal:AbortSignal.timeout(4000)
-      });
-      if(response.ok){
-        const h=await response.json();
-        const available=concurrentRendererSlots(h);
-        if(available!==null)
-          return {busy:available===0,available,activeCount:h.remotionActiveRenders??null,source:"execution_capacity"};
-      }
-    }catch{}
-    return {busy:true,available:0,activeCount:null,source:"health_unverified"};
+    // Verify the same configured Runner used for canonical R4 dispatch.
+    return readConcurrentCapacity({runnerUrl:pipelineStageBackend(env,"R4").runnerUrl});
   }
   const active = (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env))
     ? await listSupabaseDeskHealOutputs(env, { kind: "render_active", limit: 8 }).catch(() => [])
@@ -1392,7 +1379,7 @@ export async function studioAdmitRenderQueue(env, options = {}) {
     return withRenderRefill(env.STUDIO_MEDIA, assertOwned=>fillRenderSlots({
       assertOwned, capacity:async()=>{
         if(windowsOutageProductionPaused()||windowsOutageState().active||renderRefillCircuitOpen())return 0;
-        return (await studioRemotionRenderBusy(env)).available??0;
+        return studioRemotionRenderBusy(env);
       }, admitOne, maxStarts:CONCURRENT_RENDER_MAX,
     }));
   }
