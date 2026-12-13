@@ -785,3 +785,72 @@ test("4296 exact MAE group waits for metadata, reserves one future slot per tick
   assert.match(req.fields.Production_Notes,/az-mae-scheduled=/);
   assert.equal(calls.length,6);
 });
+
+
+// #4604: C2438/C2440 reached a real Content Item but were stranded at 0/6.
+// The existing request must retain Submitted and delivery intent until all
+// destinations have passed committed readback.
+test("finished video binds only exact reciprocal Submitted owner before fanout", async () => {
+  const source = readStudioWorkerSource();
+  const start = source.indexOf("export async function bindFinishedVideoPromotionOwner(");
+  const end = source.indexOf("/*__STUDIO_WORKER_END:bindFinishedVideoPromotionOwner__*/",start);
+  assert.ok(start>=0 && end>start);
+  for (const mode of ["immediate","mae","approval"]) {
+    const requestId="recn1FP0Mu2C9adWS", parentId="rece3kCGhyvRdu2HD", ideaId="rec5QsmVMfTtdHcOk";
+    let request={id:"request-uuid",airtable_record_id:requestId,idea_candidate_id:"idea-uuid",
+      request_status:"Submitted",production_notes:"origin=az-finished-video; az-publish-mode="+mode,
+      publish_status:{Active:true,Other:"preserve"},promoted_content_item_id:null,updated_at:"2026-12-13T21:18:35Z"};
+    const idea={id:"idea-uuid",airtable_record_id:ideaId,status:"Promoted",content_profile_id:"profile",
+      payload:{Promoted_Content_Record_ID:parentId,"Production Requests":[requestId]}};
+    const parent={id:"parent-uuid",airtable_record_id:parentId,production_request_id:request.id,
+      content_profile_id:"profile",content_status:"Idea Approved",extras:{Production_Request:[requestId]}};
+    let writes=0, conflict=false;
+    const context={isAzFinishedVideoOrigin,finishedPublishMode:notes=>/az-publish-mode=(immediate|mae|approval)/.exec(notes)?.[1],
+      HttpError:class extends Error {constructor(status,message){super(message);this.status=status;}},
+      selectedVoRest:async(_env,path,options)=>{
+        if(path.startsWith("idea_candidates?"))return [idea];
+        if(path.startsWith("content_items?"))return [parent];
+        if(options?.method==="PATCH"){
+          writes++;
+          assert.match(path,/request_status=eq.Submitted/);
+          assert.match(path,/promoted_content_item_id=is.null/);
+          assert.match(path,/publish_status=eq./);
+          assert.deepEqual(Object.keys(options.body).sort(),["promoted_content_item_id","publish_status","updated_at"]);
+          assert.equal(options.body.publish_status.Other,"preserve");
+          if(conflict)return [];
+          request={...request,...options.body};
+        }
+        return [request];
+      }};
+    vm.runInNewContext(source.slice(start,end).replace(/^export /,""),context);
+    const bind=()=>context.bindFinishedVideoPromotionOwner({},requestId,ideaId,parentId);
+    parent.content_profile_id="wrong-profile";
+    await assert.rejects(bind(),/reciprocal parent identity/);
+    assert.equal(writes,0);
+    parent.content_profile_id="profile";
+    request.request_status="Cancelled";
+    await assert.rejects(bind(),/active exact Submitted/);
+    assert.equal(writes,0);
+    request.request_status="Submitted";
+    request.promoted_content_item_id="wrong-parent";
+    await assert.rejects(bind(),/conflicts with existing authority/);
+    assert.equal(writes,0);
+    request.promoted_content_item_id=null;
+    conflict=true;
+    await assert.rejects(bind(),/binding changed/);
+    assert.equal(request.promoted_content_item_id,null);
+    conflict=false;
+    await bind();
+    assert.equal(request.promoted_content_item_id,parent.id);
+    assert.equal(request.request_status,"Submitted");
+    assert.equal(request.production_notes,"origin=az-finished-video; az-publish-mode="+mode);
+    assert.equal(JSON.stringify(request.publish_status.Promoted_Content_Item),JSON.stringify([parentId]));
+    const before=writes;
+    await bind();
+    assert.equal(writes,before);
+  }
+  const finalizer=source.slice(source.indexOf("export async function finalizeProductionRequestPromotion("),
+    source.indexOf("/*__STUDIO_WORKER_END:finalizeProductionRequestPromotion__*/"));
+  assert.ok(finalizer.indexOf("await bindFinishedVideoPromotionOwner(")<finalizer.indexOf("await completeProductionRequestPromotionSideEffects("));
+  assert.ok(finalizer.indexOf("await readCommittedPromotionFanout(")<finalizer.indexOf('Request_Status: "Promoted"'));
+});
