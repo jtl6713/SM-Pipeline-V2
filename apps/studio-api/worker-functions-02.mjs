@@ -1,3 +1,4 @@
+import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { recoverMiamiPartialFanout20261213, MIAMI_FANOUT_TARGET_20261213 } from "./miami-partial-fanout-recovery-20261213.mjs";
 import { ownerPhotoPreparePromotionConflict } from "./owner-photo-set-plan-4522.mjs";
 import { isMetaGallery4522, stagedMetaGallery4522, metaGalleryStageFields4522, completedMetaGallery4522, producerOwnsMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
@@ -20,7 +21,7 @@ import { newIdeaProductionCapture, isExplicitManualIdea, scopedIdeaModeTransitio
 import { verifiedVibeDraftInput, verifiedVibeDraftReceipt } from "./vibe-dedicated-intake.mjs";
 import { assertAutomaticPhotoWaitExisting } from "./automatic-photo-wait-create.mjs";
 import { verifiedAutomaticEzDraftInput, verifiedAutomaticEzDraftReceipt, automaticEzExistingDraftId, automaticEzMediaContext, automaticEzAiTarget, queueAcceptedAutomaticEz } from "./automatic-ez-intake.mjs";
-import { storyFirstAutomaticHandoffEnabled, queueApprovedStoryFirst, hasStoryHandoffApproval, storyFirstReviewFanout, storyboardReviewSeedFields } from "./story-first-automatic-handoff.mjs";
+import { storyFirstAutomaticHandoffEnabled, queueApprovedStoryFirst, hasStoryHandoffApproval, storyFirstReviewFanout, storyboardReviewSeedFields, storyboardFanoutInventory } from "./story-first-automatic-handoff.mjs";
 import { readyProductionEnqueue, readyProductionRead } from "./ready-production-queue.mjs";
 import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
 import { claimItem4PollResume } from "./item4-poll-resume.mjs";
@@ -11506,6 +11507,61 @@ export function keepFinishedOutputRows(rows, record = null) {
 }
 /*__STUDIO_WORKER_END:keepFinishedOutputRows__*/
 
+// Script a Short is explicitly accepted for production, not publication.
+async function reconcileStoryboardSeedLinks(env,requestRecord,parentContentItemId) {
+  const one=rows=>Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  const read=path=>selectedVoRest(env,path);
+  const request=one(await read("production_requests?airtable_record_id=eq."+encodeURIComponent(requestRecord.id)
+    +"&select=id,airtable_record_id,idea_candidate_id,request_status,production_notes,publish_status,production_job,output_plan,variant_manifest,master_asset_status,output_plan_status,variant_status,promoted_content_item_id,test_run_id&limit=2"));
+  if(!request?.id||!request.idea_candidate_id)throw new HttpError(409,"Storyboard request identity unavailable");
+  const [ideas,parents,plans]=await Promise.all([
+    read("idea_candidates?id=eq."+encodeURIComponent(request.idea_candidate_id)+"&select=id,airtable_record_id,status,content_profile_id,production_mode,production_source,payload&limit=2"),
+    read("content_items?airtable_record_id=eq."+encodeURIComponent(parentContentItemId)+"&select=id,airtable_record_id,production_request_id,content_profile_id,extras&limit=2"),
+    read("production_request_outputs?production_request_id=eq."+encodeURIComponent(request.id)+"&select=id,airtable_record_id,production_request_id,content_item_id,platform_output_id,platform,output_type,enabled,updated_at&limit=101"),
+  ]);
+  const idea=one(ideas),parent=one(parents);
+  if(!parent?.id)throw new HttpError(409,"Storyboard parent identity unavailable");
+  const outputs=await read("platform_outputs?content_item_id=eq."+encodeURIComponent(parent.id)+"&select=*&limit=25");
+  const scope=storyboardFanoutInventory({request,idea,parent,plans,outputs});
+  if(!scope.ok)throw new HttpError(409,scope.reason);
+  for(const {plan,output} of scope.orphans){
+    const submitted=Date.parse(String(request.publish_status?.Submitted_At||""));
+    const stamp=output.production_approved_at?Date.parse(output.production_approved_at):null;
+    if((stamp!==null&&(!Number.isFinite(submitted)||stamp!==submitted))||
+       !safeUnapprovedSeed({...output,production_approved_at:null})||
+       output.platform_publish_response||output.scheduled_post_date||output.studio_scheduled_at||
+       output.youtube_scheduled_publish_at||!output.updated_at||!plan.updated_at)
+      throw new HttpError(409,"Storyboard orphan has active or independent approval evidence; preserve it");
+    // A prior write may have committed before its response was lost. Never
+    // restamp its media, schedule it, create another output or clear its hold.
+    const patched=await selectedVoRest(env,"platform_outputs?id=eq."+encodeURIComponent(output.id)
+      +"&updated_at=eq."+encodeURIComponent(output.updated_at)
+      +"&published_at=is.null&select=id,review_status,publish_status,auto_publish_enabled,publish_retry_eligible",{
+      method:"PATCH",headers:{Prefer:"return=representation"},body:{
+        review_status:"Pending Review",publish_status:"Not Ready",auto_publish_enabled:false,
+        publish_retry_eligible:false,updated_at:new Date().toISOString(),
+      },
+    });
+    if(patched?.length!==1||patched[0].id!==output.id||patched[0].review_status!=="Pending Review"||
+       patched[0].publish_status!=="Not Ready"||patched[0].auto_publish_enabled!==false||patched[0].publish_retry_eligible!==false)
+      throw new HttpError(409,"Storyboard orphan preapproval receipt unverified");
+    const linked=await selectedVoRest(env,"production_request_outputs?id=eq."+encodeURIComponent(plan.id)
+      +"&production_request_id=eq."+encodeURIComponent(request.id)
+      +"&updated_at=eq."+encodeURIComponent(plan.updated_at)
+      +"&enabled=eq.true"
+      +(plan.content_item_id?"&content_item_id=eq."+encodeURIComponent(plan.content_item_id):"&content_item_id=is.null")
+      +(plan.platform_output_id?"&platform_output_id=eq."+encodeURIComponent(plan.platform_output_id):"&platform_output_id=is.null")
+      +"&select=id,content_item_id,platform_output_id",{
+      method:"PATCH",headers:{Prefer:"return=representation"},body:{
+        content_item_id:parent.id,platform_output_id:output.id,updated_at:new Date().toISOString(),
+      },
+    });
+    if(linked?.length!==1||linked[0].id!==plan.id||linked[0].content_item_id!==parent.id||linked[0].platform_output_id!==output.id)
+      throw new HttpError(409,"Storyboard orphan committed link unverified");
+  }
+  return scope;
+}
+
 export async function fanoutProductionRequestOutputsToContentItems(env, requestRecord, parentContentItemId, options = {}) {
   // Retry GET-only canonical reads on the exact held recovery path; a
   // transient lookup 503 must not be confused with an absent linked output.
@@ -11531,6 +11587,11 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     () => airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId));
   if (requestRecord?.id !== requestId) throw new Error("Studio fanout request identity mismatch");
   const onlyMissing = Boolean(options.onlyMissing);
+  const storyboardReview = onlyMissing && storyFirstReviewFanout(f(requestRecord,"Production_Notes"),f(requestRecord,"Request_Status"))
+    && !productionRequestRevisionOpen(requestRecord) && !f(requestRecord,"Test_Run_ID");
+  if(storyboardReview&&!options.storyboardLockHeld)
+    return withOutputApprovalLock(env.STUDIO_MEDIA,requestId,()=>fanoutProductionRequestOutputsToContentItems(env,requestRecord,parentContentItemId,{...options,storyboardLockHeld:true}));
+  if(storyboardReview)await reconcileStoryboardSeedLinks(env,requestRecord,parentContentItemId);
   const cityIslandMissingOnly=options.cityIslandMissingOnly===true;
   if(cityIslandMissingOnly&&(requestId!=="recJ0BBYDZLaHt6G0"||parentContentItemId!=="recAXUfUCbt9VWvhp"||!onlyMissing||options.recoveryHold!==true))throw new HttpError(409,"Exact City Island missing-only authority required");
   const selectedPhotoReview = selectedPhotoReviewFanout(f(requestRecord,"Production_Notes"),f(requestRecord,"Request_Status")) && !productionRequestRevisionOpen(requestRecord);
@@ -11745,6 +11806,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     // A concurrent or partial fanout must never be restamped by this new
     // zero-output-only policy, including an existing owner's hold or approval.
     if(poId && cityIslandMissingOnly)throw new HttpError(409,"Existing City Island missing-destination output discovered; reconcile instead");
+    if(poId && storyboardReview)throw new HttpError(409,"Storyboard destination appeared after canonical reconciliation; observe and retry without restamping");
     if (poId && options.recoveryReviewOnly === true) {
       throw new HttpError(409, "Existing output discovered during review-only recovery; reconcile instead");
     }
