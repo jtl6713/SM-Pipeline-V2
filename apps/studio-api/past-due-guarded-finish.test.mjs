@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { igStoryContainerIsDead, pastDueClockAlignPatch, pastDueGuardedCreateLane, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
 
 const NOW = Date.parse("2026-12-13T05:50:00.000Z");
@@ -142,6 +143,44 @@ test("missing studio clock, waiting TikTok, and a wiped YouTube stage are aligne
   assert.equal(youtube.youtube_stage, "YT2");
   assert.equal(youtube.error_messages.YouTube_Stage, "YT2");
   assert.equal(youtube.error_messages.YouTube_Upload_Job_ID, "c57edc6b-ba15-4bb7-8c08-bf3e46ef1b26");
+  const staleClock = pastDueClockAlignPatch({
+    platform: "Instagram", platform_output_type: "Instagram Story",
+    review_status: "Approved", output_status: "Approved for Publishing",
+    auto_publish_enabled: true, publish_status: "Ready to Publish",
+    scheduled_post_date: due, studio_scheduled_at: "2026-12-08T12:25:26.276Z",
+    error_messages: {},
+  }, now);
+  assert.equal(staleClock.studio_scheduled_at, due);
+  const schedule = pastDueClockAlignPatch({
+    platform: "Instagram", platform_output_type: "Instagram Story",
+    review_status: "Approved", output_status: "Approved for Publishing",
+    auto_publish_enabled: true, publish_status: "Ready to Schedule",
+    scheduled_post_date: due, studio_scheduled_at: due, error_messages: {},
+  }, now);
+  assert.equal(schedule.publish_status, "Ready to Publish");
+  const yt1 = pastDueClockAlignPatch({
+    platform: "YouTube", review_status: "Approved", output_status: "Approved for Publishing",
+    auto_publish_enabled: true, scheduled_post_date: due, studio_scheduled_at: due,
+    youtube_stage: "YT1", publish_status: "Ready to Publish",
+    error_messages: { YouTube_Upload_Job_ID: "c57edc6b-ba15-4bb7-8c08-bf3e46ef1b26" },
+  }, now);
+  assert.equal(yt1.youtube_stage, "YT2");
+  const delivered = pastDueClockAlignPatch({
+    platform: "TikTok", review_status: "Approved", output_status: "Approved for Publishing",
+    auto_publish_enabled: true, scheduled_post_date: due, studio_scheduled_at: null,
+    tiktok_draft_status: "Draft Delivered — Manual Action Required",
+    publish_status: "Manual Publish Required",
+    error_messages: { TikTok_Draft_Email_Sent_At: "2026-12-12T18:00:00Z" },
+  }, now);
+  assert.equal(delivered, null);
+});
+
+test("past-due inventory quotes spaced publish statuses", () => {
+  const finish = readFileSync(new URL("./past-due-guarded-finish.mjs", import.meta.url), "utf8");
+  const arm = readFileSync(new URL("./past-due-proactive-arm-heal.mjs", import.meta.url), "utf8");
+  assert.match(finish, /quotedFilterValue\("Ready to Publish"\)/);
+  assert.match(arm, /encodeURIComponent\("\\"Ready to Publish\\""\)/);
+  assert.match(finish, /ig_story_create: 2/);
 });
 
 test("finish no-ops when Supabase is unavailable", async () => {

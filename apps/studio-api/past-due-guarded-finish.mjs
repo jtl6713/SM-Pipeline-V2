@@ -3,8 +3,9 @@
  * publishers. The past-due arm only rewrites notes, so approved tips with a
  * CDN package and no provider id stay Home Past Due.
  *
- * This finish admits one row per lane per tick into the existing create
- * pulses (AP1-IGS, AP1-IG, TTD0). It does not stamp Published, does not
+ * This finish admits two Instagram Story creates and one TikTok draft per
+ * minute into the existing pulses (AP1-IGS, TTD0). Reels stay on fresh video.
+ * It does not stamp Published, does not
  * email a TikTok draft, and does not touch a safety hold, a rate-limit
  * park, or a row that already has a container, media id, or inbox draft.
  * Facebook Stories stay on their own publisher: a prior dispatch with no
@@ -205,10 +206,25 @@ export async function studioClearDeadInstagramStoryContainers(env, options = {})
   return { cleared };
 }
 
+/** PostgREST splits unquoted spaces inside or=() / in.(). Quote the value. */
+function quotedFilterValue(value) {
+  return encodeURIComponent(`"${String(value)}"`);
+}
+
+async function freshVideoAlreadyClaimed(env, id) {
+  if (!env?.STUDIO_MEDIA || typeof env.STUDIO_MEDIA.get !== "function") return false;
+  try {
+    return Boolean(await env.STUDIO_MEDIA.get("studio/state/initial-publish-fence/v1/" + id + ".json"));
+  } catch {
+    return false;
+  }
+}
+
 /**
- * A missing Studio_Scheduled_At keeps fresh video from even listing the tip.
- * A YouTube job with a blank stage never reaches the upload poll. A TikTok
- * slideshow left on Waiting for Schedule never reaches TTD0.
+ * A missing or stale Studio_Scheduled_At keeps fresh video from listing the tip.
+ * A YouTube job left on YT0/YT1 never reaches the upload poll. A TikTok
+ * slideshow left on Waiting for Schedule never reaches TTD0. A due Ready to
+ * Schedule row never enters the publishers that require Ready to Publish.
  * Does not move the due time, does not stamp Published, and skips holds.
  */
 export function pastDueClockAlignPatch(row, nowMs = Date.now()) {
@@ -220,14 +236,19 @@ export function pastDueClockAlignPatch(row, nowMs = Date.now()) {
   const due = Date.parse(String(row.scheduled_post_date || ""));
   if (!Number.isFinite(due) || due > nowMs) return null;
   const bag = bagOf(row);
+  const emailed = String(bag.TikTok_Draft_Email_Sent_At || "").trim();
+  const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
+  if (row.platform === "TikTok" && emailed && /Draft Delivered|Manual Completion/i.test(draft)) return null;
   const body = {};
   const nextBag = { ...bag };
   let bagDirty = false;
-  if (!row.studio_scheduled_at) body.studio_scheduled_at = row.scheduled_post_date;
+  const clock = Date.parse(String(row.studio_scheduled_at || ""));
+  if (!row.studio_scheduled_at || clock !== due) body.studio_scheduled_at = row.scheduled_post_date;
+  if (String(row.publish_status || "").trim() === "Ready to Schedule") {
+    body.publish_status = "Ready to Publish";
+  }
   if (row.platform === "TikTok") {
-    const emailed = String(bag.TikTok_Draft_Email_Sent_At || "").trim();
     const publishId = String(bag.TikTok_Draft_Publish_ID || row.tiktok_draft_publish_id || "").trim();
-    const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
     if (!emailed && !publishId && /^Waiting for Schedule$/i.test(draft)) {
       body.tiktok_draft_status = "Ready for Assets";
       nextBag.TikTok_Draft_Status = "Ready for Assets";
@@ -238,9 +259,33 @@ export function pastDueClockAlignPatch(row, nowMs = Date.now()) {
     const job = String(bag.YouTube_Upload_Job_ID || row.youtube_upload_job_id || "").trim();
     const video = String(bag.YouTube_Video_ID || row.youtube_video_id || "").trim();
     const stage = String(row.youtube_stage || bag.YouTube_Stage || "").trim();
-    if (job && !video && (stage === "" || stage === "YT0")) {
+    if (job && !video && (stage === "" || stage === "YT0" || stage === "YT1")) {
       body.youtube_stage = "YT2";
       nextBag.YouTube_Stage = "YT2";
+      bagDirty = true;
+    }
+  }
+  const remote = [
+    bag.Platform_Post_ID, bag.Platform_Media_ID, bag.TikTok_Draft_Publish_ID,
+    bag.YouTube_Video_ID, bag.IG_Story_Container_ID, bag.IG_Story_Post_ID,
+  ].some((value) => String(value || "").trim());
+  const skipStage = String(bag.Publish_Error_Stage || "").trim();
+  const skipMessage = String(bag.Publish_Error_Message || "");
+  if (!remote && skipStage === "RESCUE_SKIP" && /fresh_tiktok_video_arm_changed|container_in_progress/i.test(skipMessage)) {
+    nextBag.Publish_Error_Stage = "";
+    nextBag.Publish_Error_Message = "";
+    body.publish_error_stage = null;
+    body.publish_error_message = null;
+    bagDirty = true;
+  }
+  if (row.platform === "Instagram" && /Story/i.test(String(row.platform_output_type || ""))) {
+    const container = String(bag.IG_Story_Container_ID || "").trim();
+    const post = String(bag.IG_Story_Post_ID || bag.Platform_Post_ID || "").trim();
+    const igErr = String(bag.IG_Story_Error_Message || "");
+    if (!container && !post && /container processing failed or expired|Status HTTP ERROR/i.test(igErr)) {
+      nextBag.IG_Story_Error_Message = "";
+      nextBag.IG_Story_Response_JSON = "";
+      nextBag.IG_Story_Status = "Ready";
       bagDirty = true;
     }
   }
@@ -254,7 +299,7 @@ export async function studioAlignPastDueClocks(env, options = {}) {
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
     return { patched: [], skipped: "supabase_unavailable" };
   }
-  const limit = Math.max(1, Math.min(8, Number(options.limit || 8)));
+  const limit = Math.max(1, Math.min(16, Number(options.limit || 16)));
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const due = encodeURIComponent(new Date(nowMs).toISOString());
   const rows = await supabaseRest(env,
@@ -263,12 +308,12 @@ export async function studioAlignPastDueClocks(env, options = {}) {
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
     + "&published_at=is.null&platform_post_url=is.null"
     + "&scheduled_post_date=lte." + due
-    + "&publish_status=in.(" + encodeURIComponent("Ready to Publish") + ","
-    + encodeURIComponent("Ready to Schedule") + ")"
-    + "&select=airtable_record_id,output_number,platform,publish_status,review_status,output_status,"
+    + "&or=(publish_status.eq." + quotedFilterValue("Ready to Publish")
+    + ",publish_status.eq." + quotedFilterValue("Ready to Schedule") + ")"
+    + "&select=airtable_record_id,output_number,platform,platform_output_type,publish_status,review_status,output_status,"
     + "do_not_publish,published_at,platform_post_url,publish_hold_reason,auto_publish_enabled,"
     + "scheduled_post_date,studio_scheduled_at,tiktok_draft_status,tiktok_draft_publish_id,youtube_stage,error_messages"
-    + "&order=scheduled_post_date.asc&limit=24");
+    + "&order=studio_scheduled_at.asc.nullsfirst,scheduled_post_date.asc&limit=40");
   if (!Array.isArray(rows)) throw new Error("past_due_clock_align_inventory_unavailable");
   const patched = [];
   for (const row of rows) {
@@ -317,27 +362,36 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     + "&published_at=is.null&platform_post_url=is.null"
     + "&or=(publish_hold_reason.is.null,publish_hold_reason.eq.)"
     + "&scheduled_post_date=lte." + due
-    + "&publish_status=in.(" + encodeURIComponent("Ready to Publish") + ","
-    + encodeURIComponent("Ready to Schedule") + ",Publishing)"
+    + "&publish_status=in.(" + quotedFilterValue("Ready to Publish") + ","
+    + quotedFilterValue("Ready to Schedule") + ",Publishing)"
     + "&platform=in.(Instagram,TikTok)"
     + "&select=" + select
     + "&order=scheduled_post_date.asc&limit=48");
   if (!Array.isArray(rows) || !Array.isArray(tiktokRows)) throw new Error("past_due_guarded_create_inventory_unavailable");
-  const picked = { ig_story_create: null, ig_reel_create: null, tiktok_ttd0: null };
-  // Stories and Reels are admitted by fresh video once an arm note is no
-  // longer treated as a provider attempt. Pulsing them here as well would
-  // open a second container in the same minute. TikTok slideshows stay here.
+  // Two Story creates and one TikTok draft per minute. Reels stay on fresh
+  // video. A fresh-video fence means that path already claimed the row.
+  const caps = { ig_story_create: 2, tiktok_ttd0: 1 };
+  const counts = { ig_story_create: 0, tiktok_ttd0: 0 };
+  const picked = [];
+  const seen = new Set();
   for (const row of [...tiktokRows, ...rows]) {
+    if (!row?.airtable_record_id || seen.has(row.airtable_record_id)) continue;
     const lane = pastDueGuardedCreateLane(row, nowMs);
-    if (lane === "tiktok_ttd0" && !picked.tiktok_ttd0) picked.tiktok_ttd0 = row;
-    if (picked.tiktok_ttd0) break;
+    if (lane !== "ig_story_create" && lane !== "tiktok_ttd0") continue;
+    if (counts[lane] >= caps[lane]) continue;
+    seen.add(row.airtable_record_id);
+    counts[lane] += 1;
+    picked.push({ lane, row });
   }
   const pulses = await loadPulses(options);
   const pulsed = [];
-  for (const lane of ["tiktok_ttd0"]) {
-    const row = picked[lane];
-    if (!row) continue;
+  for (const item of picked) {
+    const { lane, row } = item;
     try {
+      if (lane === "ig_story_create" && await freshVideoAlreadyClaimed(env, row.airtable_record_id)) {
+        pulsed.push({ lane, id: row.airtable_record_id, output_number: row.output_number ?? null, skipped: "fresh_video_fence" });
+        continue;
+      }
       let shaped = await readSupabaseShapedOutput(env, row.airtable_record_id);
       if (row.clearDeadContainer) await clearDeadInstagramStoryContainer(env, row);
       if (row.clearDeadContainer) shaped = await readSupabaseShapedOutput(env, row.airtable_record_id);
