@@ -1095,3 +1095,5 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 2026-12-12 CT — UI 0.6.1191-idea-live-progress-4273: preselect supported automatic Idea routes and show authoritative counts and live queue/Factory progress through existing authorized detail reads. Preserve edited/saved routes; no publishing.
 
 2026-12-12 CT — Retry protected Pages 0.6.1191-idea-live-progress-4273 after #4534 browser fixture dependency repair. No runtime changes; run the identical browser gate pre-merge. Previous Pages attempt failed before upload.
+
+2026-12-12 CT — #4522 owner-submitted Photo Set durable continuation: verified existing draft ownership, exact original still selection and guarded native destination replan; preserve creative approval, no duplicate request, and actionable Manage resume. Existing protected release only. Require canonical City Island acceptance separately.

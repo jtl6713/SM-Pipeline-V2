@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {ownerPhotoSetPlan,ownerPhotoSetPlanMatches,ownerPhotoSetResumeType,ownerPhotoSetReplanContext} from "./owner-photo-set-plan-4522.mjs";
+import {ownerPhotoSetPlan,ownerPhotoSetPlanMatches,ownerPhotoSetResumeType,ownerPhotoSetReplanContext,ownerPhotoPrepareEvidence,enqueueOwnerPhotoPrepare} from "./owner-photo-set-plan-4522.mjs";
 
 test("#4522 City Island: eight stills and three platforms yield only native galleries",()=>{
   const p=ownerPhotoSetPlan("Photo Set",["Instagram","Facebook","TikTok"],8);
@@ -55,4 +55,34 @@ test("replan accepts only the existing untouched Draft and refuses linked output
   assert.equal(result.ownerPhotoPlan.expected.length,3);
   await assert.rejects(ownerPhotoSetReplanContext({},old,idea,{content_type:"Photo Set"},{...deps,outputRowsForProductionRequest:async()=>[{Platform_Output:["recExisting"]}]}),/existing production preserved/);
   await assert.rejects(ownerPhotoSetReplanContext({},old,idea,{content_type:"Photo Set"},{...deps,airtableFetch:async()=>({...old,Request_Status:"Submitted"})}),/existing production preserved/);
+});
+
+const ideaId="rec00000000000001", requestId="rec00000000000002", creator="rec00000000000003", profile="rec00000000000004";
+const photos=Array.from({length:8},(_,i)=>"rec"+String(10+i).padStart(14,"0"));
+const f=(r,k)=>r?.[k], parse=(v,fallback)=>{try{return JSON.parse(v)}catch{return fallback}};
+const originalIdea={id:ideaId,Candidate_Status:"Generated",Production_Content_Type:"Photo Set",Asset_Sourcing_Mode:"explore",Studio_Photo_Wait_Status:"Not Needed",Production_Config_Notes:"media_asset_ids="+photos.join(",")+"\norigin=prepare-to-review",Studio_Matched_Media_Assets:photos,Production_Target_Platforms:["Instagram","Facebook","TikTok"],Content_Profile:[profile]};
+const originalDraft={id:requestId,Active:true,Created_By:[creator],Idea_Candidate:[ideaId],Production_Notes:"origin=prepare-to-review\n",Master_Content_Type:"Vertical Short Video",Request_Status:"Draft",Studio_Master_Asset_Status:"Ready",Studio_Master_Asset_Count:8,Target_Platforms:["Instagram","Facebook","TikTok","Instagram","Facebook"],Studio_Master_Assets_JSON:JSON.stringify(photos.map(id=>({media_asset_record_id:id,source:"library",media_kind:"photo",mime_type:"image/jpeg",google_drive_file_id:"drive-"+id}))),Studio_Output_Plan_JSON:JSON.stringify({items:[{platform:"Instagram",output_type:"Reel"}]})};
+test("actual legacy City Island shape: Generated Explore with eight exact owner-prepared stills is eligible without artificial approval",()=>{
+  assert.equal(ownerPhotoPrepareEvidence(originalIdea,originalDraft,f,parse),true);
+  for(const change of [{Candidate_Status:"On Hold"},{Candidate_Status:"Rejected"},{Studio_Production_Mode:"manual"},{Production_Config_Notes:"origin=prepare-to-review"},{Studio_Matched_Media_Assets:photos.slice().reverse()},{Production_Target_Platforms:["Instagram"]}])
+    assert.equal(ownerPhotoPrepareEvidence({...originalIdea,...change},originalDraft,f,parse),false);
+  for(const change of [{Active:false},{Created_By:[]},{Request_Status:"Promoted"},{Idea_Candidate:["rec99999999999999"]},{Promoted_Content_Item:[requestId]},{Studio_Master_Assets_JSON:"[]"}])
+    assert.equal(ownerPhotoPrepareEvidence(originalIdea,{...originalDraft,...change},f,parse),false);
+});
+test("existing Photo Set recovery queues only the exact canonical request",async()=>{
+  let calls=0;
+  const deps={f,item4ParseJson:parse,readyProductionEnqueue:async(bucket,options)=>{calls++;assert.equal(options.ideaId,ideaId);return {job:{production_request_id:requestId,status:"queued"}};},firstLinkedRecordId:x=>x?.[0],listSupabaseOpenProductionRequestsForIdea:async()=>[{id:requestId}],HttpError:class extends Error{constructor(status,message){super(message);this.status=status;}}};
+  await enqueueOwnerPhotoPrepare({STUDIO_MEDIA:{}},originalIdea,originalDraft,deps);
+  await assert.rejects(enqueueOwnerPhotoPrepare({},originalIdea,originalDraft,{...deps,listSupabaseOpenProductionRequestsForIdea:async()=>[{id:requestId},{id:creator}]}),/ownership/);
+  await assert.rejects(enqueueOwnerPhotoPrepare({},originalIdea,{...originalDraft,Active:false},deps),/reconciliation/);
+  assert.equal(calls,1);
+});
+test("legacy video master is aligned only inside untouched draft replan",async()=>{
+  let aligned=0;
+  const deps={f,canonicalProductionPlatforms:x=>[...new Set(x)],item4AssetManifest:r=>parse(r.Studio_Master_Assets_JSON,[]),item4PlanHasVideo:()=>false,item4ParseJson:parse,autonomousHasUsableItem4Plan:()=>true,airtableFetch:async()=>originalDraft,PRODUCTION_REQUEST_TABLE:"requests",outputRowsForProductionRequest:async()=>[],linkedRecordIds:x=>x||[],productionNotesRevisionOpen:()=>false,parseStudioProductionJob:()=>({}),alignAutonomousDraftContentType:async(env,r,type)=>{aligned++;return {...r,Master_Content_Type:type}},HttpError:class extends Error{constructor(status,message){super(message);this.status=status;}}};
+  const result=await ownerPhotoSetReplanContext({},originalDraft,originalIdea,{content_type:"Photo Set"},deps);
+  assert.equal(result.current.Master_Content_Type,"Photo Set");
+  assert.equal(result.ownerPhotoPlan.expected.length,3);
+  assert.equal(result.ownerPlanMismatch,true);
+  assert.equal(aligned,1);
 });

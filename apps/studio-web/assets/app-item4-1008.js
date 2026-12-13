@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1191-idea-live-progress-4273";
+  const BUILD_ID = "item4-0.6.1192-photo-set-resume-4522";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -3938,7 +3938,14 @@
     if (idea.production_mode === "manual") return deny("Manual Production requires intermediate review in Production.");
     if (idea.selected_vo_pending?.status === "queued" || selectedVoInFlight.has(idea.id) || prepareReviewInFlight.has(idea.id))
       return deny("Preparation is already queued or running. Check the existing progress.");
-    if (ideaHasProductionRequest(idea)) return deny("An existing Production request owns this Idea. Check its progress.");
+    if (ideaHasProductionRequest(idea)) {
+      if (idea.content_type === "Photo Set" && (!idea.production_source || idea.production_source === "idea")) {
+        if (["queued","running","retry_wait","awaiting_review","completed"].includes(idea.automatic_progress?.status))
+          return deny("Existing Photo Set preparation is being tracked. Check its progress.");
+        return {route:"resume-photo-set",reason:"Resume the existing Photo Set using its saved photos and platform selection. Nothing publishes."};
+      }
+      return deny("An existing Production request owns this Idea. Check its progress.");
+    }
     if (candidateMediaBusy) return deny("Wait for the selected media save to finish.");
     const wait = String(idea.photo_wait_status || "").trim();
     const contentType = $("promoteContentType")?.value || idea.content_type || idea.prepare_default_content_type || "";
@@ -3963,7 +3970,7 @@
     const state = prepareReviewState(idea);
     button.hidden = !idea?.id || ideaIsPromoted(idea);
     button.disabled = !state.route;
-    button.textContent = (selectedVoInFlight.has(idea?.id) || prepareReviewInFlight.has(idea?.id)) ? "Preparing…" : "Prepare to Ready for Review";
+    button.textContent = (selectedVoInFlight.has(idea?.id) || prepareReviewInFlight.has(idea?.id)) ? "Preparing…" : state.route === "resume-photo-set" ? "Resume existing Photo Set" : "Prepare to Ready for Review";
     if (hint) {
       hint.hidden = button.hidden;
       const suggested = !idea?.content_type && idea?.prepare_default_content_type ? " Automatic master: " + idea.prepare_default_content_type + "." : "";
@@ -5099,6 +5106,24 @@
     if (!state.route) {
       setPrepareReviewMessage(state.reason, "error-text");
       syncPrepareReviewControl(idea);
+      return;
+    }
+    if (state.route === "resume-photo-set") {
+      prepareReviewInFlight.add(idea.id);
+      syncPrepareReviewControl(idea);
+      setPrepareReviewMessage("Checking existing production request…");
+      try {
+        const result=await api("/api/ideas/"+encodeURIComponent(idea.id)+"/prepare-to-review", {method:"POST",body:JSON.stringify({resume_existing:true})});
+        if(activeIdea?.id!==idea.id)return;
+        setPrepareReviewMessage(result.message || "Existing Photo Set queued.","success");
+        const {record}=await api("/api/ideas/"+encodeURIComponent(idea.id),{timeoutMs:8000,retries:0});
+        if(record?.id===idea.id&&activeIdea?.id===idea.id)updateIdeaDrawer(record);
+      } catch(error) {
+        if(activeIdea?.id===idea.id)setPrepareReviewMessage(error.message || "Existing request needs technical attention.","error-text");
+      } finally {
+        prepareReviewInFlight.delete(idea.id);
+        if(activeIdea?.id===idea.id)syncPrepareReviewControl(activeIdea);
+      }
       return;
     }
     // Apply the existing server recommendation only to unset route fields.
@@ -19861,7 +19886,7 @@ function timedScriptAssetLabel(asset, index) {
 
   async function refreshManagedAutomaticProgress(profile) {
     const idea=activeIdea;
-    if (!idea?.id || idea.production_mode!=="automatic" || !$("ideaManageDrawer")?.classList.contains("open") ||
+    if (!idea?.id || (idea.production_mode!=="automatic" && !(idea.content_type==="Photo Set" && ideaHasProductionRequest(idea) && idea.production_mode!=="manual")) || !$("ideaManageDrawer")?.classList.contains("open") ||
         !(idea.selected_vo_pending || ideaHasProductionRequest(idea) || idea.automatic_progress) ||
         candidateMediaBusy || selectedVoInFlight.has(idea.id) || prepareReviewInFlight.has(idea.id)) return;
     try {

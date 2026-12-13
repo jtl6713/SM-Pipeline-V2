@@ -29,7 +29,7 @@ import { PREFLIGHT_KEY, verifiedSchedulingPreflight } from "./scheduling-approva
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { autonomousPlanOutputSpilloverRepair } from "./autonomous-plan-output-recovery.mjs";
 import { item4DestinationParity } from "./item4-plan-integrity.mjs";
-import { ownerPhotoSetPlan, ownerPhotoSetPlanMatches, ownerPhotoSetResumeType, ownerPhotoSetReplanContext } from "./owner-photo-set-plan-4522.mjs";
+import { ownerPhotoSetPlan, ownerPhotoSetPlanMatches, ownerPhotoSetResumeType, ownerPhotoSetReplanContext, ownerPhotoPrepareEvidence, enqueueOwnerPhotoPrepare } from "./owner-photo-set-plan-4522.mjs";
 import { vibeAutoReviewVerifiedSource } from "./vibe-auto-review.mjs";
 import { verifyFactoryRenderedMedia } from "./factory-producer-render-evidence.mjs";
 import { appendVerifiedLibraryAssets } from "./factory-producer-library-append.mjs";
@@ -755,6 +755,7 @@ import {
   item4ParseJson,
   item4AssetManifest,
   item4PlanHasVideo,
+  loadAuthorizedIdea,
   studioPickSharedAudioMixFields,
   studioSharedRenderRerenderFields,
   studioPatchSiblingVerticalShortOutputs,
@@ -13784,7 +13785,7 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
   let payload = {};
   try { payload = await request.json(); } catch { payload = {}; }
 
-  const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaId);
+  const idea = await loadAuthorizedIdea(env, ideaId, authorization);
   if (!idea?.id) throw new HttpError(404, "Idea was not found");
   if (isExplicitManualIdea(idea)) throw new HttpError(409, "Manual Production requires intermediate review and approval");
   if(hasAutomaticEzIntakeMarker(idea))throw new HttpError(409,"Use the dedicated automatic EZ acceptance route");
@@ -13792,6 +13793,13 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
     throw new HttpError(409, "Restore this idea before preparing it for review");
   }
 
+  if(payload.resume_existing===true){
+    const existing=await listSupabaseOpenProductionRequestsForIdea(env,ideaId);
+    if(existing?.length!==1)throw new HttpError(409,"Existing request ownership requires reconciliation");
+    const row=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,existing[0].id);
+    await enqueueOwnerPhotoPrepare(env,idea,row,{f,item4ParseJson,readyProductionEnqueue,firstLinkedRecordId,listSupabaseOpenProductionRequestsForIdea,HttpError});
+    return respond(request,env,{ok:true,waiting:true,production_request_id:row.id,idea_id:ideaId,message:"Existing Photo Set queued for review preparation."});
+  }
   // Automatic discovery and an operator click share one admission lease.
   // Do not edit the configuration of a request that already owns this Idea.
   const verifyNoExisting = productionModeRoutingEnabled(env);
@@ -13869,6 +13877,11 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
     });
   }
 
+  if(contentType==="Photo Set"){
+    const fresh=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
+    await enqueueOwnerPhotoPrepare(env,fresh,requestRecord,{f,item4ParseJson,readyProductionEnqueue,firstLinkedRecordId,listSupabaseOpenProductionRequestsForIdea,HttpError});
+    return respond(request,env,{ok:true,waiting:true,production_request_id:requestRecord.id,idea_id:ideaId,message:"Photo Set queued for review preparation."});
+  }
   // Explicit Photo Set uses native slides; default autonomous video stays unchanged.
   const ownerPhotoPlan = ownerPhotoSetPlan(contentType, platforms, libraryIds.length);
   if (!autonomousHasUsableItem4Plan(requestRecord)) {
@@ -14044,7 +14057,7 @@ function readyProductionIdeaEligible(idea, requestRecord = null, env = null) {
     productionSource: f(idea, "Studio_Production_Source"),
     sourcingMode: f(idea, "Asset_Sourcing_Mode"),
     candidateStatus: f(idea, "Candidate_Status"),
-  })) return false;
+  }) && !ownerPhotoPrepareEvidence(idea,requestRecord,f,item4ParseJson)) return false;
   const status = String(f(idea, "Candidate_Status") || "").trim().toLowerCase();
   if (["on hold", "rejected", "promoted", "deleted", "expired"].includes(status)) return false;
   if (String(f(idea, "Test_Run_ID") || "").trim()) return false;
@@ -14231,7 +14244,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   const acceptedEz=automaticEzIdeaKind(idea)?automaticEzAcceptedContext(requestRecord,idea):null;
   if(automaticEzIdeaKind(idea)&&!acceptedEz)throw new HttpError(409,"Accepted automatic EZ media receipt changed");
   if(acceptedEz){plan.platforms=acceptedEz.destination.platforms;plan.contentType=acceptedEz.destination.contentType;}
-  const manualAssetSelection = verifiedVibeDraft || Boolean(acceptedEz) || Boolean(requestRecord
+  const manualAssetSelection = verifiedVibeDraft || Boolean(acceptedEz) || ownerPhotoPrepareEvidence(idea,requestRecord,f,item4ParseJson) || Boolean(requestRecord
     && String(f(idea, "Candidate_Status") || "").trim() === "Approved"
     && productionPhotoWaitAutoOff(f(requestRecord, "Production_Notes")));
   const selectedMasterIds = requestRecord
@@ -14420,7 +14433,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     scannedDrafts.add(draft.id);
     return true;
   });
-  for (const draft of existingDrafts) {
+  for (let draft of existingDrafts) {
     if (backfilled >= Math.min(8, Math.max(1, Number(options.maxBackfillPerTick) || 8))) break;
     const ideaId = firstLinkedRecordId(f(draft, "Idea_Candidate"));
     if (!ideaId || !/^rec[A-Za-z0-9]{14}$/.test(ideaId)) continue;
@@ -14454,6 +14467,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     if (prior && !(prior.status === "blocked" && prior.completed_reason === "no_longer_eligible")) continue;
     try {
       const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaId);
+      if (/origin=prepare-to-review/.test(String(f(draft,"Production_Notes")||""))) draft=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,draft.id);
       if (!readyProductionIdeaEligible(idea, draft,env)) continue;
       // Existing reciprocal request is the only authority; never create a
       // second request to backfill this missing R2 job.
@@ -15422,7 +15436,7 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     await attachItem4LibraryAssetIds(env, requestId, incoming, authorization);
     current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
   }
-  const photo = acceptedEz ? {} : await ownerPhotoSetReplanContext(env,current,idea,pick,{f,canonicalProductionPlatforms,item4AssetManifest,item4PlanHasVideo,item4ParseJson,autonomousHasUsableItem4Plan,airtableFetch,PRODUCTION_REQUEST_TABLE,outputRowsForProductionRequest,linkedRecordIds,productionNotesRevisionOpen,parseStudioProductionJob,HttpError});
+  const photo = acceptedEz ? {} : await ownerPhotoSetReplanContext(env,current,idea,pick,{f,canonicalProductionPlatforms,item4AssetManifest,item4PlanHasVideo,item4ParseJson,autonomousHasUsableItem4Plan,airtableFetch,PRODUCTION_REQUEST_TABLE,outputRowsForProductionRequest,linkedRecordIds,productionNotesRevisionOpen,parseStudioProductionJob,HttpError,alignAutonomousDraftContentType});
   const {ownerPhotoPlan,ownerPlanMismatch}=photo;
   current=photo.current||current;
   if (!autonomousHasUsableItem4Plan(current) || ownerPlanMismatch) {
