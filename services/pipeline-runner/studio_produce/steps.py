@@ -241,9 +241,11 @@ def run_voiceover_p2(client: AirtableClient, ctx: dict[str, Any], *,
     from p2.processor import process_request
 
     request = ctx["request"]
+    if owned_stamp and not (ctx.get("producer_lease_valid") and ctx["producer_lease_valid"]()):
+        raise StepWait("Waiting for exact committed stamp producer lease")
     parent = rearm_voiceover_parent(client, request, ctx["parent"])
     ctx["parent"] = parent
-    if owned_stamp and not (ctx.get("producer_lease_valid") and ctx["producer_lease_valid"]()):
+    if owned_stamp and not ctx["producer_lease_valid"]():
         raise StepWait("Waiting for exact committed stamp producer lease")
     result = process_request(
         content_item_record_id=parent["id"],
