@@ -1075,7 +1075,13 @@ export default {
     try {
       const url = new URL(request.url);
       if (url.pathname.startsWith("/api/internal/qa-agent/"))
-        return await handleQaAgentRoute({request,url,env,respond,fetchHistoricalDrive:fetchGoogleDriveVideo});
+        return await handleQaAgentRoute({request,url,env,respond,fetchHistoricalDrive:fetchGoogleDriveVideo,
+          readCorrectiveBytes:(media,key,size)=>readClaimQualityPreview(media,key,size,{
+            getSecret:async()=>{
+              const settings=await studioActivePipelineSettings(env,["R2_UPLOAD_WORKER_SECRET"],undefined,{requireSupabase:true});
+              return settings.R2_UPLOAD_WORKER_SECRET;
+            }
+          })});
 
       if (request.method === "OPTIONS") {
         return corsPreflight(request, env);
@@ -1552,7 +1558,8 @@ export default {
           // Previous release: 0.10.1255-city-island-guarded-cron-4522
           // Previous release: 0.10.1256-pastdue-arm-note-admit-975a
           // Previous release: 0.10.1263-recovery-hold-clarity
-          version: "0.10.1266-qa-preview-transport-3094",
+          // Previous release: 0.10.1266-qa-preview-transport-3094
+          version: "0.10.1267-signed-qa-preview-3094",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
