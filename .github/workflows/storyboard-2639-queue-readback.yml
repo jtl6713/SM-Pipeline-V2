@@ -27,7 +27,7 @@ jobs:
           from pathlib import Path
           s=Path('.github/workflows/storyboard-2639-queue-readback.yml').read_text()
           assert 'wrangler r2 object get' in s and 'recGNOUGSYGfIDiIg.json' in s
-          assert 'wrangler r2 object put' not in s and 'wrangler r2 object delete' not in s
+          assert not any(('wrangler r2 object '+op) in s for op in ('put','delete'))
           PY
   read-only-queue:
     needs: validate
