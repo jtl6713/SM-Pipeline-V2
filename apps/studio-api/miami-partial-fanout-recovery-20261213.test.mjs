@@ -55,7 +55,7 @@ function completed(before){
   const after=structuredClone(before);
   after.request.request_status="Promoted";
   for(let i=0;i<DEST.length;i++)if(DEST[i][3]===null){
-    const d=DEST[i],id=uuid(i+1);
+    const d=DEST[i],id=uuid(21+i);
     after.plans[i].content_item_id=T.parentUuid;
     after.plans[i].platform_output_id=id;
     after.outputs.push({id,airtable_record_id:"rec"+String(900+i).padStart(14,"0"),
