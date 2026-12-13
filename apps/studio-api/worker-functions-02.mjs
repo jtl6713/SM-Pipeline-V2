@@ -12417,7 +12417,7 @@ async function studioRecoverMiamiPartialFanout20261213(env,ctx) {
       // Exact original promotion path: missing-only fanout, no new parent,
       // immutable source/holds, full canonical readback before Promoted.
       return finalizeProductionRequestPromotion(env,target.request,idea,ctx,{
-        recoveryHold:true,recoveryReviewOnly:true,
+        recoveryHold:true,recoveryReviewOnly:false,
         skipDirectiveSync:true,promotionReadbackRecovery:true,
         resumeExistingProducerOnly:true,
       });
