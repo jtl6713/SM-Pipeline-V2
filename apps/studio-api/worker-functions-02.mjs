@@ -1183,7 +1183,8 @@ export async function studioStampRenderQueueWaiting(env, rowOrId) {
   // fresh authoritative read rather than overwriting Rendered/Ready for Review.
   const current = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id);
   // The frozen revision must stay Ready for Render until its keyed R4 attaches.
-  if (r4ExactOwnerMixEligible(current,f) || !isRenderQueueWaitingStampEligible(current, f)) return null;
+  if (!isRenderQueueWaitingStampEligible(current, f)) return null;
+  if (r4ExactOwnerMixEligible(current,f)) return null;
   return airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id, {
     method: "PATCH",
     body: JSON.stringify({
