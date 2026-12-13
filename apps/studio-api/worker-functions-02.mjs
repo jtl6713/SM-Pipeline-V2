@@ -11516,7 +11516,7 @@ async function reconcileStoryboardSeedLinks(env,requestRecord,parentContentItemI
   if(!request?.id||!request.idea_candidate_id)throw new HttpError(409,"Storyboard request identity unavailable");
   const [ideas,parents,plans]=await Promise.all([
     read("idea_candidates?id=eq."+encodeURIComponent(request.idea_candidate_id)+"&select=id,airtable_record_id,status,content_profile_id,production_mode,production_source,payload&limit=2"),
-    read("content_items?airtable_record_id=eq."+encodeURIComponent(parentContentItemId)+"&select=id,airtable_record_id,production_request_id,content_profile_id,extras&limit=2"),
+    read("content_items?airtable_record_id=eq."+encodeURIComponent(parentContentItemId)+"&select=id,airtable_record_id,production_request_id,content_profile_id,content_status,extras&limit=2"),
     read("production_request_outputs?production_request_id=eq."+encodeURIComponent(request.id)+"&select=id,airtable_record_id,production_request_id,content_item_id,platform_output_id,platform,output_type,enabled,updated_at&limit=101"),
   ]);
   const idea=one(ideas),parent=one(parents);
