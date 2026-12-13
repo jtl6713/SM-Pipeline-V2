@@ -107,18 +107,18 @@ jobs:
           import {concurrentRunnerReady,concurrentRendererSlots} from "./render-refill.mjs";
           export default {async fetch(request,env){
             if(request.method!=="GET"||new URL(request.url).pathname!=="/observe"||request.headers.get("Authorization")!=="Bearer "+env.TOKEN)return new Response("Not found",{status:404});
-            async function read(host,ms){
+            async function read(host,ms,redirect){
               const start=Date.now();
               try{
-                const response=await fetch("https://"+host+".chicagoshining.com/health",{headers:{Accept:"application/json","Cache-Control":"no-cache"},redirect:"error",signal:AbortSignal.timeout(ms)});
+                const response=await fetch("https://"+host+".chicagoshining.com/health",{headers:{Accept:"application/json","Cache-Control":"no-cache"},redirect,signal:AbortSignal.timeout(ms)});
                 const elapsed=Date.now()-start;
                 if(!response.ok)return {http:response.status,elapsed};
                 let h;try{h=await response.json()}catch{return {http:response.status,elapsed,invalid_json:true}}
                 return host==="pipeline"?{http:response.status,elapsed,ready:concurrentRunnerReady(h)}:{http:response.status,elapsed,slots:concurrentRendererSlots(h),active:h?.remotionActiveRenders??null};
               }catch(e){const message=String(e?.message||"").toLowerCase();const tags=["too many subrequests","too many simultaneous","connection","dns","redirect","invalid url","network","fetch failed","loop","timeout","ssl","tls"].filter(x=>message.includes(x));return {elapsed:Date.now()-start,category:["TimeoutError","AbortError","TypeError","Error"].includes(e?.name)?e.name:"other",tags}}
             }
-            const short=await Promise.all([read("pipeline",4000),read("render",4000)]);
-            const long=await Promise.all([read("pipeline",12000),read("render",12000)]);
+            const short=await Promise.all([read("pipeline",4000,"error"),read("render",4000,"error")]);
+            const long=await Promise.all([read("pipeline",12000,"manual"),read("render",12000,"manual")]);
             return Response.json({short,long},{headers:{"Cache-Control":"no-store"}});
           }};
           JS
