@@ -93,3 +93,32 @@ def test_submitted_finished_upload_waits_before_any_media_or_completion_work(han
            "parent": {"id": PARENT}, "outputs": [{"id": "rec00000000000001"}]}
     with pytest.raises(StepWait, match="complete committed platform destination handoff"):
         handler(None, ctx)
+
+def test_city_island_only_verified_retired_video_does_not_block_native_destinations():
+    row = snapshot()
+    rid = "773aae0c-89eb-443d-b738-19f63a05b3e3"
+    cid = "8becb054-6751-40be-ac01-79015a134706"
+    oid = "d9a296c4-38c9-424b-adeb-430d094005c1"
+    receipt = {"schema": "studio.city-island-format-recovery.1", "request_id": rid,
+               "content_id": cid, "retired_output_id": oid}
+    row.update(id=rid, promoted_content_item_id=cid, publish_status={"City_Island_4522_Recovery": receipt})
+    row["parent"].update(id=cid, production_request_id=rid)
+    for plan in row["plans"]:
+        plan.update(production_request_id=rid, content_item_id=cid)
+    for output in row["parent"]["outputs"]:
+        output.update(content_item_id=cid)
+    ids = output_ids(row)
+    retired = {"id": oid, "airtable_record_id": "recuY71cqPtUJKH4W", "output_number": 11908,
+               "content_item_id": cid, "content_profile_id": "chicago", "platform": "Instagram",
+               "studio_output_type": "Reel", "output_status": "Skipped", "do_not_publish": True,
+               "publish_status": "Not Ready", "review_status": "Pending Review",
+               "auto_publish_enabled": False, "publish_retry_eligible": False,
+               "error_messages": {"Studio_4522_Retirement": receipt}}
+    row["parent"]["outputs"].append(retired)
+    assert committed_fanout_ready(row, PARENT, ids)
+    for change in ({"id": "other"}, {"do_not_publish": False}, {"publish_retry_eligible": True},
+                   {"platform_publish_response": {}}, {"remotion_job_id": "job"}, {"error_messages": {}}):
+        invalid = copy.deepcopy(row)
+        invalid["parent"]["outputs"][-1].update(change)
+        assert not committed_fanout_ready(invalid, PARENT, ids)
+    assert not committed_fanout_ready(row, PARENT, ids + ["recuY71cqPtUJKH4W"])
