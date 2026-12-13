@@ -338,7 +338,7 @@ test("3094 claim QA uses authenticated exact preview bytes only when binding una
     assert.equal(parsed.searchParams.get("key"),key);
     assert.equal(parsed.searchParams.get("size"),"3");
     assert.equal(options.method,"GET");
-    assert.equal(options.redirect,"error");
+    assert.equal(options.redirect,"manual");
     assert.equal(options.headers["x-pipeline-secret"],"test-secret");
     return response();
   };
@@ -354,6 +354,7 @@ test("3094 claim QA uses authenticated exact preview bytes only when binding una
   assert.equal(await readAuthenticatedQualityPreview(key,3,{secret:"",fetcher}),null);
   for(const bad of [
     ()=>new Response(null,{status:403}),
+    ()=>new Response(null,{status:302,headers:{Location:"https://untrusted.invalid/media"}}),
     ()=>response(bytes,{"Content-Type":"text/html"}),
     ()=>response(bytes,{"Content-Length":"4"}),
     ()=>response(new Uint8Array([1,2])),
