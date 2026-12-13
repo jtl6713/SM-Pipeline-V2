@@ -1296,12 +1296,12 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     + "&published_at=is.null&platform_post_url=is.null"
     + "&scheduled_post_date=lte." + due
     + "&or=("
-    + "publish_status.eq." + encodeURIComponent("Ready to Schedule") + ","
+    + "publish_status.eq." + encodeURIComponent("\"Ready to Schedule\"") + ","
     + "publish_status.eq.Failed,"
-    + "publish_status.eq." + encodeURIComponent("Ready to Publish") + ","
+    + "publish_status.eq." + encodeURIComponent("\"Ready to Publish\"") + ","
     + "publish_status.eq.Publishing,"
-    + "publish_status.eq." + encodeURIComponent("Package Ready") + ","
-    + "publish_status.eq." + encodeURIComponent("Waiting for Schedule")
+    + "publish_status.eq." + encodeURIComponent("\"Package Ready\"") + ","
+    + "publish_status.eq." + encodeURIComponent("\"Waiting for Schedule\"")
     + ")"
     + "&select=" + select
     + "&order=scheduled_post_date.asc&limit=" + scanLimit);
