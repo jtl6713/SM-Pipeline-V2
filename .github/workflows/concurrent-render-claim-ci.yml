@@ -5,6 +5,8 @@ on:
       - 'apps/studio-api/migrations/20261209_render_claim_ledger_4403.sql'
       - 'apps/studio-api/migrations/20261213_ventanita_render_only_3094.sql'
       - 'apps/studio-api/tests/ventanita-render-only-3094.sql'
+      - 'apps/studio-api/migrations/20261213_la_failed_share_3094.sql'
+      - 'apps/studio-api/tests/la-failed-share-3094.sql'
       - 'apps/studio-api/tests/render-claim-ledger-4403.sql'
       - 'apps/studio-api/tests/render-claim-races-4403.py'
       - '.github/workflows/concurrent-render-claim-ci.yml'
@@ -37,3 +39,4 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f apps/studio-api/tests/render-claim-ledger-4403.sql
           python3 apps/studio-api/tests/render-claim-races-4403.py
           psql -v ON_ERROR_STOP=1 -f apps/studio-api/tests/ventanita-render-only-3094.sql
+          psql -v ON_ERROR_STOP=1 -f apps/studio-api/tests/la-failed-share-3094.sql
