@@ -72,3 +72,36 @@ def test_completed_sibling_is_not_a_pending_claim_lookup():
     rest=Mock(return_value=[])
     assert recovery.committed_stamp_candidate(None,request,job,parent,rows,parity=lambda *a:True,rest=rest)
     assert rows[0]["_render_claim_output_snapshot"]["id"] not in rest.call_args.args[0]
+
+
+def test_real_list_fallback_hydrates_exact_parked_stamp_claim_snapshots():
+    from studio_produce.context import load_outputs
+    request,job,parent,rows=fixture()
+    parent["fields"]["Content_ID"]=2429
+    lean=[{"id":r["id"],"fields":deepcopy(r["fields"])} for r in rows]
+    client=Mock()
+    client.list_records.return_value=lean
+    by_id={r["id"]:r for r in rows}
+    client.get_record.side_effect=lambda table,oid:by_id[oid]
+    assert not recovery.committed_stamp_candidate(client,request,job,parent,lean,
+        parity=lambda *a:True,rest=lambda _:[])
+    hydrated=load_outputs(client,request["id"],parent)
+    assert hydrated==rows
+    assert client.get_record.call_count==6
+    rest=Mock(return_value=[])
+    assert recovery.committed_stamp_candidate(client,request,job,parent,hydrated,
+        parity=lambda *a:True,rest=rest)
+    assert all(r["_render_claim_output_snapshot"]["id"] in rest.call_args.args[0] for r in rows)
+
+
+def test_list_fallback_does_not_hydrate_wrong_family_or_incomplete_list():
+    from studio_produce.context import load_outputs
+    request,job,parent,rows=fixture()
+    parent["fields"]["Content_ID"]=2429
+    lean=[{"id":r["id"],"fields":deepcopy(r["fields"])} for r in rows]
+    client=Mock()
+    client.list_records.return_value=lean
+    assert load_outputs(client,"recUnrelated",parent)==lean
+    client.list_records.return_value=lean[:-1]
+    assert load_outputs(client,request["id"],parent)==lean[:-1]
+    client.get_record.assert_not_called()

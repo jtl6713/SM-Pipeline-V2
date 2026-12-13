@@ -138,6 +138,17 @@ def load_outputs(
         sort_field="Output_ID",
         sort_direction="desc",
     )
+    # The compatibility list projection deliberately omits the full typed
+    # render-claim snapshot. The six audited parked stamp jobs need that
+    # snapshot for their existing no-prior-attempt gate, just as the linked
+    # parent branch above already supplies through single-record reads.
+    from studio_produce.parked_stamp_recovery import SCOPE
+    scope = SCOPE.get(request_id)
+    if (scope and parent_id == scope[1] and len(rows) == 6
+            and len({row.get("id") for row in rows}) == 6
+            and all(row.get("id") for row in rows)
+            and {str(field(row, "Output_ID")) for row in rows} == {str(n) for n in scope[2]}):
+        rows = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in rows]
     return _active_city_outputs(client, request_id, parent, rows)
 
 
