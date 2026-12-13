@@ -1756,7 +1756,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
     exact_story = _verified_story_recovery_scope(ctx)
     exact_targets = {exact_story} if isinstance(exact_story,str) else exact_story
     from studio_produce.parked_stamp_recovery import ventanita_targets
-    scoped_targets = ventanita_targets(ctx["request"],ctx["job"],ctx.get("parent"),ctx["outputs"])
+    scoped_targets = ventanita_targets(ctx["request"],ctx.get("job") or {},ctx.get("parent"),ctx["outputs"])
     exact_targets = scoped_targets or exact_targets
     if voiceover_missing(ctx["request"], ctx.get("parent")):
         # R4 refuses to start without narration. Generate it here instead of
