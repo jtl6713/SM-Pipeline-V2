@@ -35,7 +35,7 @@ const FACTORY_APPROVAL_SELECT = [
   "platform", "format", "studio_output_type", "platform_output_type", "aspect_ratio",
   "output_title", "output_status", "review_status", "publish_status", "publish_method", "render_status",
   "do_not_publish", "publish_hold_released_at", "publish_hold_set_at", "publish_hold_reason", "publish_hold_source", "publish_hold_release_actor", "publish_retry_eligible", "test_run_id", "output_caption", "thumbnail_url",
-  "studio_preview_url", "final_file_url", "publish_asset_url", "publish_next_retry_at", "selected_clip_count", "selected_assets", "render_clip_list",
+  "studio_preview_url", "final_file_url", "remotion_job_id", "publish_asset_url", "publish_next_retry_at", "selected_clip_count", "selected_assets", "render_clip_list",
   "image_count", "assets_ready_count", "image_output_selected", "ig_carousel_status", "fb_publish_status", "ig_carousel_child_count", "ig_carousel_children_ready_count", "fb_image_publish_mode", "fb_resolved_publish_mode", "tiktok_draft_status", "tiktok_9x16_ready_count", "tiktok_draft_type", "asset_aspect_family",
   "render_total_frames", "asset_set_revision", "studio_effective_voiceover_mode", "studio_effective_background_music_mode",
   "error_messages", "updated_at", "auto_publish_enabled", "scheduled_post_date",

@@ -352,6 +352,9 @@ test("3094 claim QA uses authenticated exact preview bytes only when binding una
   assert.equal(await readClaimQualityPreview(null,key,33*1024*1024,{getSecret,fetcher}),null);
   assert.equal(calls,1);assert.equal(secrets,1);
   assert.equal(await readAuthenticatedQualityPreview(key,3,{secret:"",fetcher}),null);
+  const streamed=data=>new Response(new ReadableStream({start(controller){controller.enqueue(data);controller.close();}}),{status:200,headers:{"Content-Type":"video/mp4"}});
+  assert.deepEqual(new Uint8Array(await readAuthenticatedQualityPreview(key,3,{secret:"test-secret",fetcher:async()=>streamed(bytes)})),bytes);
+  for(const data of [new Uint8Array([1,2]),new Uint8Array([1,2,3,4])])assert.equal(await readAuthenticatedQualityPreview(key,3,{secret:"test-secret",fetcher:async()=>streamed(data)}),null);
   for(const bad of [
     ()=>new Response(null,{status:403}),
     ()=>new Response(null,{status:302,headers:{Location:"https://untrusted.invalid/media"}}),

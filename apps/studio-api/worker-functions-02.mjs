@@ -1,3 +1,4 @@
+import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { recoverMiamiPartialFanout20261213, MIAMI_FANOUT_TARGET_20261213 } from "./miami-partial-fanout-recovery-20261213.mjs";
 import { ownerPhotoPreparePromotionConflict } from "./owner-photo-set-plan-4522.mjs";
 import { isMetaGallery4522, stagedMetaGallery4522, metaGalleryStageFields4522, completedMetaGallery4522, producerOwnsMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
@@ -20,7 +21,7 @@ import { newIdeaProductionCapture, isExplicitManualIdea, scopedIdeaModeTransitio
 import { verifiedVibeDraftInput, verifiedVibeDraftReceipt } from "./vibe-dedicated-intake.mjs";
 import { assertAutomaticPhotoWaitExisting } from "./automatic-photo-wait-create.mjs";
 import { verifiedAutomaticEzDraftInput, verifiedAutomaticEzDraftReceipt, automaticEzExistingDraftId, automaticEzMediaContext, automaticEzAiTarget, queueAcceptedAutomaticEz } from "./automatic-ez-intake.mjs";
-import { storyFirstAutomaticHandoffEnabled, queueApprovedStoryFirst, hasStoryHandoffApproval } from "./story-first-automatic-handoff.mjs";
+import { storyFirstAutomaticHandoffEnabled, queueApprovedStoryFirst, hasStoryHandoffApproval, storyFirstReviewFanout, storyboardReviewSeedFields, storyboardFanoutInventory } from "./story-first-automatic-handoff.mjs";
 import { readyProductionEnqueue, readyProductionRead } from "./ready-production-queue.mjs";
 import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
 import { claimItem4PollResume } from "./item4-poll-resume.mjs";
@@ -7859,6 +7860,7 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
     throw new HttpError(409, "Review-only recovery requires a new non-test output");
   }
   const selectedPhotoReview = selectedPhotoReviewFanout(f(requestRecord,"Production_Notes"),f(requestRecord,"Request_Status")) && !productionRequestRevisionOpen(requestRecord);
+  const storyboardReview = storyFirstReviewFanout(f(requestRecord,"Production_Notes"),f(requestRecord,"Request_Status")) && !productionRequestRevisionOpen(requestRecord) && !f(requestRecord,"Test_Run_ID");
   const planItem = item4PlanItemForOutput(requestRecord, outputRow) || {};
   const producerPending = /\[factory-producer-revision id=fpr-[a-f0-9]+ state=pending\]/.test(
     String(f(requestRecord, "Production_Notes") || "")
@@ -8057,8 +8059,9 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
       Auto_Publish_Enabled: false, Asset_Selection_Notes: "TikTok native photo package requires complete ordered 9:16 source identity",
     }) : {}),
     ...(selectedPhotoReview ? reviewSeedFields() : {}),
+    ...(storyboardReview ? storyboardReviewSeedFields() : {}),
     ...(function scheduledStamp() {
-      if (selectedPhotoReview || stagedMetaGallery || ordinaryTikTokNative) return {};
+      if (selectedPhotoReview || storyboardReview || stagedMetaGallery || ordinaryTikTokNative) return {};
       if (studioIsAzFinishedVideo(requestRecord) && ["immediate", "mae"].includes(finishedPublishMode(studioRequestNotesText(requestRecord)))) return {};
       const raw = String(effective.scheduled_at || "").trim();
       if (!raw || Number.isNaN(Date.parse(raw))) return {};
@@ -11504,6 +11507,61 @@ export function keepFinishedOutputRows(rows, record = null) {
 }
 /*__STUDIO_WORKER_END:keepFinishedOutputRows__*/
 
+// Script a Short is explicitly accepted for production, not publication.
+async function reconcileStoryboardSeedLinks(env,requestRecord,parentContentItemId) {
+  const one=rows=>Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  const read=path=>selectedVoRest(env,path);
+  const request=one(await read("production_requests?airtable_record_id=eq."+encodeURIComponent(requestRecord.id)
+    +"&select=id,airtable_record_id,idea_candidate_id,request_status,production_notes,publish_status,production_job,output_plan,variant_manifest,master_asset_status,output_plan_status,variant_status,promoted_content_item_id&limit=2"));
+  if(!request?.id||!request.idea_candidate_id)throw new HttpError(409,"Storyboard request identity unavailable");
+  const [ideas,parents,plans]=await Promise.all([
+    read("idea_candidates?id=eq."+encodeURIComponent(request.idea_candidate_id)+"&select=id,airtable_record_id,status,content_profile_id,production_mode,production_source,payload&limit=2"),
+    read("content_items?airtable_record_id=eq."+encodeURIComponent(parentContentItemId)+"&select=id,airtable_record_id,production_request_id,content_profile_id,content_status,extras&limit=2"),
+    read("production_request_outputs?production_request_id=eq."+encodeURIComponent(request.id)+"&select=id,airtable_record_id,production_request_id,content_item_id,platform_output_id,platform,output_type,enabled,updated_at&limit=101"),
+  ]);
+  const idea=one(ideas),parent=one(parents);
+  if(!parent?.id)throw new HttpError(409,"Storyboard parent identity unavailable");
+  const outputs=await read("platform_outputs?content_item_id=eq."+encodeURIComponent(parent.id)+"&select=*&limit=25");
+  const scope=storyboardFanoutInventory({request,idea,parent,plans,outputs});
+  if(!scope.ok)throw new HttpError(409,scope.reason);
+  for(const {plan,output} of scope.orphans){
+    const submitted=Date.parse(String(request.publish_status?.Submitted_At||""));
+    const stamp=output.production_approved_at?Date.parse(output.production_approved_at):null;
+    if((stamp!==null&&(!Number.isFinite(submitted)||stamp!==submitted))||
+       !safeUnapprovedSeed({...output,production_approved_at:null})||
+       output.platform_publish_response||output.scheduled_post_date||output.studio_scheduled_at||
+       output.youtube_scheduled_publish_at||!output.updated_at||!plan.updated_at)
+      throw new HttpError(409,"Storyboard orphan has active or independent approval evidence; preserve it");
+    // A prior write may have committed before its response was lost. Never
+    // restamp its media, schedule it, create another output or clear its hold.
+    const patched=await selectedVoRest(env,"platform_outputs?id=eq."+encodeURIComponent(output.id)
+      +"&updated_at=eq."+encodeURIComponent(output.updated_at)
+      +"&published_at=is.null&select=id,review_status,publish_status,auto_publish_enabled,publish_retry_eligible",{
+      method:"PATCH",headers:{Prefer:"return=representation"},body:{
+        review_status:"Pending Review",publish_status:"Not Ready",auto_publish_enabled:false,
+        publish_retry_eligible:false,updated_at:new Date().toISOString(),
+      },
+    });
+    if(patched?.length!==1||patched[0].id!==output.id||patched[0].review_status!=="Pending Review"||
+       patched[0].publish_status!=="Not Ready"||patched[0].auto_publish_enabled!==false||patched[0].publish_retry_eligible!==false)
+      throw new HttpError(409,"Storyboard orphan preapproval receipt unverified");
+    const linked=await selectedVoRest(env,"production_request_outputs?id=eq."+encodeURIComponent(plan.id)
+      +"&production_request_id=eq."+encodeURIComponent(request.id)
+      +"&updated_at=eq."+encodeURIComponent(plan.updated_at)
+      +"&enabled=eq.true"
+      +(plan.content_item_id?"&content_item_id=eq."+encodeURIComponent(plan.content_item_id):"&content_item_id=is.null")
+      +(plan.platform_output_id?"&platform_output_id=eq."+encodeURIComponent(plan.platform_output_id):"&platform_output_id=is.null")
+      +"&select=id,content_item_id,platform_output_id",{
+      method:"PATCH",headers:{Prefer:"return=representation"},body:{
+        content_item_id:parent.id,platform_output_id:output.id,updated_at:new Date().toISOString(),
+      },
+    });
+    if(linked?.length!==1||linked[0].id!==plan.id||linked[0].content_item_id!==parent.id||linked[0].platform_output_id!==output.id)
+      throw new HttpError(409,"Storyboard orphan committed link unverified");
+  }
+  return scope;
+}
+
 export async function fanoutProductionRequestOutputsToContentItems(env, requestRecord, parentContentItemId, options = {}) {
   // Retry GET-only canonical reads on the exact held recovery path; a
   // transient lookup 503 must not be confused with an absent linked output.
@@ -11529,6 +11587,11 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     () => airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId));
   if (requestRecord?.id !== requestId) throw new Error("Studio fanout request identity mismatch");
   const onlyMissing = Boolean(options.onlyMissing);
+  const storyboardReview = onlyMissing && storyFirstReviewFanout(f(requestRecord,"Production_Notes"),f(requestRecord,"Request_Status"))
+    && !productionRequestRevisionOpen(requestRecord) && !f(requestRecord,"Test_Run_ID");
+  if(storyboardReview&&!options.storyboardLockHeld)
+    return withOutputApprovalLock(env.STUDIO_MEDIA,requestId,()=>fanoutProductionRequestOutputsToContentItems(env,requestRecord,parentContentItemId,{...options,storyboardLockHeld:true}));
+  if(storyboardReview)await reconcileStoryboardSeedLinks(env,requestRecord,parentContentItemId);
   const cityIslandMissingOnly=options.cityIslandMissingOnly===true;
   if(cityIslandMissingOnly&&(requestId!=="recJ0BBYDZLaHt6G0"||parentContentItemId!=="recAXUfUCbt9VWvhp"||!onlyMissing||options.recoveryHold!==true))throw new HttpError(409,"Exact City Island missing-only authority required");
   const selectedPhotoReview = selectedPhotoReviewFanout(f(requestRecord,"Production_Notes"),f(requestRecord,"Request_Status")) && !productionRequestRevisionOpen(requestRecord);
@@ -11743,6 +11806,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     // A concurrent or partial fanout must never be restamped by this new
     // zero-output-only policy, including an existing owner's hold or approval.
     if(poId && cityIslandMissingOnly)throw new HttpError(409,"Existing City Island missing-destination output discovered; reconcile instead");
+    if(poId && storyboardReview)throw new HttpError(409,"Storyboard destination appeared after canonical reconciliation; observe and retry without restamping");
     if (poId && options.recoveryReviewOnly === true) {
       throw new HttpError(409, "Existing output discovered during review-only recovery; reconcile instead");
     }
@@ -12463,6 +12527,81 @@ async function studioRecoverMiamiPartialFanout20261213(env,ctx) {
 }
 // Private closure called by the existing exported recovery Cron; not a worker.js extract.
 
+// Recover only stalled, explicitly accepted Script a Short requests. The
+// ordinary finalizer is the only creator; the existing producer retains its
+// job identity. A bounded durable receipt prevents unbounded replay.
+async function studioRecoverStalledStoryboardFanout(env,ctx) {
+  const candidates=await selectedVoRest(env,
+    "production_requests?request_status=eq.Submitted"
+    +"&production_job->>step=eq.stamp"
+    +"&production_notes=like."+encodeURIComponent("*story-first-auto-approved=1*")
+    +"&select=id,airtable_record_id,idea_candidate_id,request_status,production_notes,publish_status,production_job&limit=20");
+  if(!Array.isArray(candidates))throw new Error("storyboard_stalled_scan_unavailable");
+  for(const candidate of candidates){
+    const job=candidate.production_job;
+    if(!storyFirstReviewFanout(candidate.production_notes,candidate.request_status)||
+      /\[factory-revision/i.test(candidate.production_notes)||
+      job?.schema_version!=="studio.production-job.1"||job?.step!=="stamp"||
+      job?.detail!=="Waiting for complete committed platform destination handoff"||
+      job?.error||!job?.job_id||!candidate.idea_candidate_id||
+      !Number.isFinite(Date.parse(job.updated_at||""))||Date.now()-Date.parse(job.updated_at)<5*60*1000)
+      continue;
+    const ideas=await selectedVoRest(env,"idea_candidates?id=eq."+encodeURIComponent(candidate.idea_candidate_id)
+      +"&select=id,airtable_record_id,status,production_mode,production_source,payload&limit=2");
+    const idea=ideas?.length===1?ideas[0]:null;
+    if(!idea||idea.status!=="Promoted"||idea.production_mode!=="automatic"||
+      idea.production_source!=="script_a_short"||idea.payload?.Studio_Hold_At||
+      !/^rec[A-Za-z0-9]{14}$/.test(String(idea.payload?.Promoted_Content_Record_ID||""))||
+      JSON.stringify(idea.payload?.["Production Requests"])!==JSON.stringify([candidate.airtable_record_id]))continue;
+    const ideaId=idea.airtable_record_id,requestId=candidate.airtable_record_id;
+    return withOutputApprovalLock(env.STUDIO_MEDIA,ideaId,async()=>{
+      const queue=await readyProductionRead(env.STUDIO_MEDIA,ideaId);
+      if(queue&&(queue.idea_id!==ideaId||(queue.production_request_id&&queue.production_request_id!==requestId)||
+        (queue.owner&&Number(queue.lease_expires_ms||0)>Date.now())||queue.status==="blocked"))
+        return {skipped:"storyboard_queue_owner_or_hold_active"};
+      const request=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
+      const freshIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
+      const freshJob=parseStudioProductionJob(request);
+      if(String(f(request,"Request_Status"))!=="Submitted"||f(request,"Test_Run_ID")||productionRequestRevisionOpen(request)||
+        !storyFirstReviewFanout(f(request,"Production_Notes"),"Submitted")||
+        freshJob?.job_id!==job.job_id||freshJob?.step!=="stamp"||freshJob?.error||
+        freshJob?.detail!==job.detail||f(freshIdea,"Candidate_Status")!=="Promoted"||
+        f(freshIdea,"Studio_Hold_At")||linkedContentItemRecordId(freshIdea)!==idea.payload.Promoted_Content_Record_ID)
+        return {skipped:"storyboard_original_checkpoint_changed"};
+      const key="studio/recovery/storyboard-fanout-v1/"+requestId+".json";
+      const previous=await env.STUDIO_MEDIA.get(key);
+      const receipt=previous?JSON.parse(await previous.text()):null;
+      if(receipt&&(receipt.job!==job.job_id||receipt.status==="verified"||Number(receipt.attempt||0)>=3||
+        Date.now()-Date.parse(receipt.at)<5*60*1000))return {skipped:"storyboard_recovery_receipt_or_backoff"};
+      const start={request:requestId,job:job.job_id,attempt:Number(receipt?.attempt||0)+1,status:"attempted",at:new Date().toISOString(),publish_actions:0};
+      const claimed=await env.STUDIO_MEDIA.put(key,JSON.stringify(start),{
+        onlyIf:previous?{etagMatches:previous.etag}:new Headers({"If-None-Match":"*"}),
+        httpMetadata:{contentType:"application/json"},
+      });
+      if(!claimed)return {skipped:"storyboard_recovery_claim_changed"};
+      try{
+        const result=await finalizeProductionRequestPromotion(env,requestId,freshIdea,ctx,{
+          recoveryHold:true,recoveryReviewOnly:true,skipDirectiveSync:true,
+          promotionReadbackRecovery:true,resumeExistingProducerOnly:true,
+        });
+        const expected=Number(result?.outputFanout?.enabled_output_count||0);
+        const linked=await readCommittedPromotionFanout(env,requestId,idea.payload.Promoted_Content_Record_ID,expected);
+        if(result?.supersededByRequestId||String(f(result?.requestRecord,"Request_Status"))!=="Promoted"||!linked?.ok)
+          throw Error("storyboard_complete_fanout_unverified");
+        const done={...start,status:"verified",expected,linked:linked.linked,at:new Date().toISOString()};
+        await env.STUDIO_MEDIA.put(key,JSON.stringify(done),{httpMetadata:{contentType:"application/json"}});
+        return done;
+      }catch(error){
+        const failed={...start,status:start.attempt>=3?"escalated":"retry_after_readback",error:String(error?.message||error).slice(0,160),at:new Date().toISOString()};
+        await env.STUDIO_MEDIA.put(key,JSON.stringify(failed),{httpMetadata:{contentType:"application/json"}});
+        console.warn("storyboard_fanout_recovery",JSON.stringify(failed));
+        return failed;
+      }
+    });
+  }
+  return {skipped:"no_stalled_storyboard"};
+}
+
 export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env) || !env.STUDIO_MEDIA)
     return { skipped:"authority_unavailable" };
@@ -12476,6 +12615,12 @@ export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
     } catch (error) {
       console.warn("QUALITY_MIAMI_PARTIAL_FANOUT_3094 deferred",String(error?.message||error).slice(0,160));
     }
+  }
+  if(new Date().getUTCMinutes()%5===2){
+    try {
+      const storyboard=await studioRecoverStalledStoryboardFanout(env,ctx);
+      if(!storyboard?.skipped)console.info("STORYBOARD_FANOUT_3094",JSON.stringify(storyboard));
+    }catch(error){console.warn("STORYBOARD_FANOUT_3094 deferred",String(error?.message||error).slice(0,160));}
   }
   const formula = "AND({Test_Run_ID}=BLANK(),{Request_Status}!=\"Cancelled\",{Studio_Production_Job_JSON}!=\"\",OR(FIND('\"step\":\"escalated\"',{Studio_Production_Job_JSON}),FIND('\"step\": \"escalated\"',{Studio_Production_Job_JSON})))";
   let candidates;

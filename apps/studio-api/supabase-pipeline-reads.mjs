@@ -11317,7 +11317,18 @@ async function commitProOutputRecords(env, records, { insert = false } = {}) {
     prepared.push({ id, fields, createdTime: prior?.createdTime || new Date().toISOString() });
   }
   if (!prepared.length) return null;
-  await syncPlanScheduleRowsToSupabase(env, prepared, { partial: !insert });
+  // Linking a committed output is not a plan rewrite. Re-upserting merged
+  // schedule fields on a link-only PATCH can race a destination disable or
+  // fail before the reciprocal FK is committed. Keep explicit plan updates
+  // on their ordinary writer; route-only metadata must not change plan intent.
+  const scheduleRecords=insert?prepared:prepared.flatMap(row=>{
+    const input=records.find(source=>String(source?.id||"")===row.id)?.fields||{};
+    const explicitPlanFields = ["Platform","Output_Type","Aspect_Ratio","Scheduled_At","Enabled","Notes","Brand","Production_Request",...PRO_AUDIO_OVERRIDE_FIELDS];
+    if(!explicitPlanFields.some(key=>Object.prototype.hasOwnProperty.call(input,key)))return [];
+    // Supply only explicitly changed fields, never the stale merged row.
+    return [{id:row.id,fields:input,createdTime:row.createdTime}];
+  });
+  if(scheduleRecords.length)await syncPlanScheduleRowsToSupabase(env,scheduleRecords,{partial:!insert});
   // The plan/schedule densifier intentionally ignores linkage fields. But an
   // I4 fanout PATCH carries Content_Item + Platform_Output (the exact FK owner);
   // without this patch the PRO stays unlinked and the next recovery duplicates
@@ -11359,9 +11370,12 @@ async function commitProOutputRecords(env, records, { insert = false } = {}) {
         throw new Error("PRO Platform_Output owner/plan mismatch; refusing incorrect FK");
       }
     }
-    await supabaseRest(env,
-      `production_request_outputs?airtable_record_id=eq.${encodeURIComponent(row.id)}`,
-      { method: "PATCH", body: patch, headers: { Prefer: "return=minimal" } });
+    const linked=await supabaseRest(env,
+      `production_request_outputs?airtable_record_id=eq.${encodeURIComponent(row.id)}&select=id,airtable_record_id,content_item_id,platform_output_id`,
+      { method: "PATCH", body: patch, headers: { Prefer: "return=representation" } });
+    if(!Array.isArray(linked)||linked.length!==1||linked[0].airtable_record_id!==row.id||
+       Object.entries(patch).some(([key,value])=>linked[0][key]!==value))
+      throw new Error("PRO reciprocal typed FK commit unverified");
   }
   return prepared;
 }

@@ -162,7 +162,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
       // virgin_hits=[] while rows were Ready). Gate enforces virgin stamps.
       // Newest-first: an explicit immediate arm must not sit behind 20 older
       // Past Due MAE commits (one commit/tick starved LA/Chicago five tips).
-      const rows=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&publish_hold_reason=is.null&platform_output_type=in.("+typesIn+")&scheduled_post_date=gt."+encodeURIComponent(older)+"&scheduled_post_date=lte."+encodeURIComponent(from)+"&studio_scheduled_at=not.is.null&platform_post_url=is.null&select=airtable_record_id&order=scheduled_post_date.desc,airtable_record_id.asc&limit=20");
+      const rows=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&publish_hold_reason=is.null&platform_output_type=in.("+typesIn+")&scheduled_post_date=gt."+encodeURIComponent(older)+"&scheduled_post_date=lte."+encodeURIComponent(from)+"&platform_post_url=is.null&select=airtable_record_id&order=scheduled_post_date.desc,airtable_record_id.asc&limit=20");
       if(Array.isArray(rows)&&rows.length<=20)virginPastDue=rows;
     }catch{console.warn("4038 virgin past-due discovery unavailable");}
   }

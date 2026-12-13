@@ -51,6 +51,35 @@ test("IG Reel with CDN and no media id is a create; an existing container is not
   }), NOW), "ig_reel_create");
 });
 
+test("TikTok Ready for Delivery with a CDN package is TTD1, and a publish id is not", () => {
+  assert.equal(pastDueGuardedCreateLane(row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    tiktok_draft_status: "Ready for Delivery",
+    publish_asset_url: "https://media.chicagoshining.com/studio/previews/rec/jobs/job-20261213",
+  }), NOW), "tiktok_ttd1");
+  assert.equal(pastDueGuardedCreateLane(row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Slideshow",
+    tiktok_draft_status: "Ready for Delivery",
+    publish_asset_url: null,
+    studio_preview_url: JPG,
+    image_output_selected: true,
+  }), NOW), "tiktok_ttd1");
+  assert.equal(pastDueGuardedCreateLane(row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    tiktok_draft_status: "Ready for Delivery",
+    error_messages: { TikTok_Draft_Publish_ID: "v123" },
+  }), NOW), null);
+  assert.equal(pastDueGuardedCreateLane(row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    tiktok_draft_status: "Ready for Assets",
+    publish_asset_url: "https://media.chicagoshining.com/studio/previews/rec/jobs/job-20261213",
+  }), NOW), "tiktok_ttd0");
+});
+
 test("TikTok slideshow waiting for schedule with a still is TTD0 and never an emailed handoff", () => {
   assert.equal(pastDueGuardedCreateLane(row({
     platform: "TikTok",
@@ -181,6 +210,9 @@ test("past-due inventory quotes spaced publish statuses", () => {
   assert.match(finish, /quotedFilterValue\("Ready to Publish"\)/);
   assert.match(arm, /encodeURIComponent\("\\"Ready to Publish\\""\)/);
   assert.match(finish, /ig_story_create: 2/);
+  assert.match(finish, /tiktok_ttd1: 1/);
+  assert.doesNotMatch(finish, /"tiktok_draft_publish_id"/);
+  assert.doesNotMatch(finish, /body\.publish_error_stage/);
 });
 
 test("finish no-ops when Supabase is unavailable", async () => {

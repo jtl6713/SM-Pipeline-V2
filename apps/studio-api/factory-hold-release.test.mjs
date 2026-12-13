@@ -89,3 +89,44 @@ test("scoped release preserves current corrective and stale revision guards; hid
  const f=mixFixture({fail:true});await assert.rejects(releaseFactoryHoldInSupabase({},id,auth,f.ops),e=>e.status===503&&!e.message.includes("Supabase PATCH URL"));
  assert.equal(f.row.do_not_publish,true);
 });
+
+
+const missingNarrationReason="Voiceover URL missing; repair before rendering.";
+function missingNarrationFixture(){
+ const job="job-20261207123456-aaaaaaaa-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",sha="a".repeat(64),bytes=2000,drive="fresh";
+ const key="studio/previews/"+id+"/jobs/"+job+".mp4",preview="https://media.chicagoshining.com/"+key;
+ const proof={version:1,job_id:job,sha256:sha,size_bytes:bytes,drive_file_id:drive,preview_url:preview,
+  renderer_terminal_proof:{ok:true,schema:"studio.selected-photo-terminal.1",job_id:job,status:"completed",artifact:{sha256:sha,size_bytes:bytes}},
+  r2_preview_proof:{schema:"studio.r2-render-preview.1",key,sha256:sha,size_bytes:bytes},
+  contract:{width:1080,height:1920,required_audio:{voiceover:true},input_source_hashes:{voiceover:"b".repeat(64)}},
+  encoded:{width:1080,height:1920,duration_seconds:30,audio_streams:1,peak_db:-3,mean_db:-20}};
+ return {publish_hold_source:"pipeline",publish_hold_reason:missingNarrationReason,remotion_job_id:job,
+  final_file_url:"https://drive.google.com/file/d/"+drive+"/view",studio_preview_url:preview,
+  error_messages:{Publish_Hold_Reason:missingNarrationReason,Final_File_ID:drive,Studio_Preview_R2_Key:key,Studio_Media_Contract_Receipt_JSON:JSON.stringify(proof)}};
+}
+test("owner can release a completed exact narrated video even when source narration URL is absent",async()=>{
+ const row=missingNarrationFixture();assert.equal(row.error_messages.Voiceover_URL,undefined);
+ const f=fixture(row);assert.equal(formalReleaseBlock(f.row),null);
+ const result=await releaseFactoryHoldInSupabase({},id,auth,f.ops);
+ assert.equal(result.released,true);assert.equal(result.approved,false);assert.equal(result.scheduled,false);assert.equal(result.published,false);
+ assert.equal(f.writes.length,1);assert.match(f.writes[0].opts.body.publish_hold_release_note,/supersedes missing narration source URL/);
+ assert.equal(f.row.do_not_publish,false);
+});
+test("missing source URL exception cannot release silent, stale, unrendered or otherwise protected media",async()=>{
+ const row=missingNarrationFixture(),proof=JSON.parse(row.error_messages.Studio_Media_Contract_Receipt_JSON);
+ const cases=[
+  {...row,render_status:"Rendering"},
+  {...row,remotion_job_id:"other"},
+  {...row,studio_preview_url:"old"},
+  {...row,error_messages:{...row.error_messages,Studio_Media_Contract_Receipt_JSON:JSON.stringify({...proof,encoded:{...proof.encoded,peak_db:-70}})}},
+  {...row,error_messages:{...row.error_messages,Studio_Media_Contract_Receipt_JSON:JSON.stringify({...proof,contract:{...proof.contract,required_audio:{voiceover:false}}})}},
+  {...row,error_messages:{...row.error_messages,Copyright_Hold:true}},
+  {...row,error_messages:{...row.error_messages,IG_Story_Container_ID:"old"}},
+  {...row,error_messages:{...row.error_messages,Studio_Render_Review_Hold_Active:true}},
+  {...row,test_run_id:"test"},
+  {...row,scheduled_post_date:"2026-12-01"}
+ ];
+ for(const patch of cases){
+  const f=fixture(patch);await assert.rejects(releaseFactoryHoldInSupabase({},id,auth,f.ops));assert.equal(f.writes.length,0);
+ }
+});

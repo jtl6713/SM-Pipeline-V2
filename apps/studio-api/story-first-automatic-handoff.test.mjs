@@ -2,8 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
+import {safeUnapprovedSeed} from "./selected-photo-fanout-review.mjs";
 import {queueApprovedStoryFirst,approvedStoryHandoffNotes,storyHandoffMatches,
-  storyFirstAutomaticHandoffEnabled,hasStoryHandoffApproval} from "./story-first-automatic-handoff.mjs";
+  storyFirstAutomaticHandoffEnabled,hasStoryHandoffApproval,storyFirstReviewFanout,storyboardReviewSeedFields,storyboardFanoutInventory} from "./story-first-automatic-handoff.mjs";
 const id=n=>"rec"+String(n).padStart(14,"0");
 const idea={id:id(1),fields:{Studio_Production_Mode:"automatic",Studio_Production_Source:"script_a_short",
  Candidate_Status:"Generated",Content_Profile:[id(2)]}};
@@ -201,4 +202,115 @@ test("Execute actual storyboard GET handler with canonical draft and queue: no u
   }
   await assert.rejects(()=>observe({queue:{...job,production_request_id:id(99)}}),/queue identity/);
   await assert.rejects(()=>observe({requests:[{id:draft.id},{id:id(99)}]}),/identity needs reconciliation/);
+});
+
+function storyboardPartialFixture(){
+  const request={id:"request-uuid",airtable_record_id:id(5),idea_candidate_id:"idea-uuid",request_status:"Submitted",production_notes:approvedStoryHandoffNotes(notes),publish_status:{Submitted_At:"2026-12-13T09:41:02.554Z"},master_asset_status:"Ready",output_plan_status:"Ready",variant_status:"Ready",variant_manifest:{complete:true},promoted_content_item_id:null,
+    output_plan:{schema_version:"item4.output-plan.1",items:[["Facebook","Reel"],["Facebook","Story"],["Instagram","Reel"],["Instagram","Story"],["TikTok","Video Draft"],["YouTube","Short"]].map(([platform,output_type])=>({platform,output_type}))}};
+  const parent={id:"parent-uuid",airtable_record_id:id(6),production_request_id:request.id,content_profile_id:"profile-uuid",content_status:"Ready for Voiceover",extras:{Production_Request:[request.airtable_record_id],Do_Not_Produce:false}};
+  const canonicalIdea={id:"idea-uuid",airtable_record_id:idea.id,status:"Promoted",production_mode:"automatic",production_source:"script_a_short",content_profile_id:parent.content_profile_id,payload:{Promoted_Content_Record_ID:parent.airtable_record_id,"Production Requests":[request.airtable_record_id]}};
+  const plans=request.output_plan.items.map((item,i)=>({...item,id:"plan-"+i,airtable_record_id:id(20+i),production_request_id:request.id,enabled:true,content_item_id:null,platform_output_id:null,updated_at:"2026-12-13T09:41:00Z"}));
+  const outputs=[{id:"original-reel",airtable_record_id:id(30),output_number:12079,content_item_id:parent.id,content_profile_id:parent.content_profile_id,platform:"Facebook",studio_output_type:"Reel",output_status:"In Production",review_status:null,publish_status:"Ready to Publish",publish_retry_eligible:true,production_approved_at:request.publish_status.Submitted_At,auto_publish_enabled:null,do_not_publish:false,updated_at:"2026-12-13T09:41:08Z",error_messages:{Production_Request_Output:[plans[0].airtable_record_id]}}];
+  return {request,idea:canonicalIdea,parent,plans,outputs};
+}
+test("Script a Short authoring receipt never grants a platform schedule or publishing readiness",()=>{
+  const accepted=approvedStoryHandoffNotes(notes);
+  assert.equal(storyFirstReviewFanout(accepted,"Submitted"),true);
+  assert.equal(storyFirstReviewFanout(notes,"Submitted"),false);
+  assert.equal(storyFirstReviewFanout(accepted,"Promoted"),false);
+  assert.equal(storyFirstReviewFanout(accepted+"\nstory-first-auto-approved=1","Submitted"),false);
+  assert.deepEqual(storyboardReviewSeedFields(),{Review_Status:"Pending Review",Publish_Status:"Not Ready",Auto_Publish_Enabled:false,Publish_Retry_Eligible:false});
+  const source=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
+  const seed=source.slice(source.indexOf("export function platformOutputSeedFields("),source.indexOf("/*__STUDIO_WORKER_END:platformOutputSeedFields__*/"));
+  assert.match(seed,/storyboardReview \? storyboardReviewSeedFields\(\)/);
+  assert.match(seed,/if \(selectedPhotoReview \|\| storyboardReview \|\| stagedMetaGallery/);
+});
+test("partial storyboard restart reuses the exact first output; five destinations remain missing",()=>{
+  const scope=storyboardPartialFixture();
+  const result=storyboardFanoutInventory(scope);
+  assert.equal(result.ok,true);
+  assert.equal(result.expected,6);
+  assert.equal(result.missing,5);
+  assert.equal(result.orphans.length,1);
+  assert.equal(result.orphans[0].output.id,"original-reel");
+  assert.equal(result.orphans[0].plan.id,"plan-0");
+  scope.plans[0].platform_output_id=scope.outputs[0].id;
+  scope.plans[0].content_item_id=scope.parent.id;
+  assert.equal(storyboardFanoutInventory(scope).orphans.length,0);
+  assert.equal(storyboardFanoutInventory(scope).missing,5);
+  scope.outputs.push({...scope.outputs[0],id:"duplicate"});
+  assert.equal(storyboardFanoutInventory(scope).ok,false);
+});
+test("intentional disabled destination is not missing; unexplained disabled or absent enabled row fails closed",()=>{
+  const scope=storyboardPartialFixture();
+  scope.request.output_plan.items[1].enabled=false;
+  scope.plans[1].enabled=false;
+  assert.equal(storyboardFanoutInventory(scope).expected,5);
+  assert.equal(storyboardFanoutInventory(scope).missing,4);
+  scope.request.output_plan.items[1].enabled=true;
+  assert.equal(storyboardFanoutInventory(scope).reason,"storyboard_enabled_plan_mismatch");
+  scope.plans[1].enabled=true;
+  scope.plans.pop();
+  assert.equal(storyboardFanoutInventory(scope).reason,"storyboard_enabled_plan_mismatch");
+});
+test("storyboard recovery rejects wrong owner, actual duplicate, human hold or changed plan",()=>{
+  for(const corrupt of [
+    s=>s.parent.production_request_id="other",
+    s=>s.idea.payload.Studio_Hold_At="2026-12-13T00:00:00Z",
+    s=>s.parent.extras.Do_Not_Produce=true,
+    s=>s.outputs[0].content_profile_id="other",
+    s=>s.outputs[0].error_messages.Production_Request_Output=[id(99)],
+    s=>s.plans[0].platform_output_id="other",
+    s=>s.plans[0].content_item_id="other",
+    s=>s.request.promoted_content_item_id="other",
+  ]){
+    const scope=storyboardPartialFixture();corrupt(scope);
+    assert.equal(storyboardFanoutInventory(scope).ok,false);
+  }
+});
+test("execute real orphan recovery after a lost link write: retain original seed, never create or overwrite media",async()=>{
+  const source=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
+  const start=source.indexOf("async function reconcileStoryboardSeedLinks(");
+  const end=source.indexOf("export async function fanoutProductionRequestOutputsToContentItems(",start);
+  const scope=storyboardPartialFixture(),writes=[];
+  let failLink=true;
+  const handler=runInNewContext("("+source.slice(start,end).trim()+")",{
+    storyboardFanoutInventory,safeUnapprovedSeed,
+    HttpError:class extends Error{constructor(status,message){super(message);this.status=status;}},
+    selectedVoRest:async(_env,path,options)=>{
+      if(!options){
+        if(path.startsWith("production_requests?"))return [scope.request];
+        if(path.startsWith("idea_candidates?"))return [scope.idea];
+        if(path.startsWith("content_items?"))return [scope.parent];
+        if(path.startsWith("production_request_outputs?"))return scope.plans;
+        if(path.startsWith("platform_outputs?"))return scope.outputs;
+      }
+      assert.equal(options.method,"PATCH");
+      writes.push({path,body:options.body});
+      if(path.startsWith("platform_outputs?")){
+        assert.ok(path.includes("updated_at=eq."));
+        Object.assign(scope.outputs[0],options.body);
+        return [scope.outputs[0]];
+      }
+      if(path.startsWith("production_request_outputs?")){
+        if(failLink){failLink=false;throw Error("lost link response");}
+        assert.ok(path.includes("platform_output_id=is.null"));
+        Object.assign(scope.plans[0],options.body);return [scope.plans[0]];
+      }
+      throw Error("unexpected write "+path);
+    },
+  });
+  await assert.rejects(()=>handler({}, {id:scope.request.airtable_record_id},scope.parent.airtable_record_id),/lost link response/);
+  assert.equal(scope.outputs[0].publish_status,"Not Ready");
+  assert.equal(scope.plans[0].platform_output_id,null);
+  await handler({}, {id:scope.request.airtable_record_id},scope.parent.airtable_record_id);
+  assert.equal(scope.plans[0].platform_output_id,"original-reel");
+  assert.equal(scope.outputs.length,1);
+  assert.equal(storyboardFanoutInventory(scope).missing,5);
+  const before=writes.length;
+  await handler({}, {id:scope.request.airtable_record_id},scope.parent.airtable_record_id);
+  assert.equal(writes.length,before,"committed link never restamped");
+  for(const {body} of writes){
+    assert.ok(!Object.hasOwn(body,"scheduled_post_date")&&!Object.hasOwn(body,"final_file_url")&&!Object.hasOwn(body,"do_not_publish"));
+  }
 });

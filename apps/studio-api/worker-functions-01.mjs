@@ -9956,6 +9956,7 @@ export async function item4ReconcilePlanWithEnabledOutputs(env, record, enabledP
   const priorKeys = previousItems.map((item) => item4BridgePlanKey(item.platform, item.output_type));
   const selectedKeys = items.map((item) => item4BridgePlanKey(item.platform, item.output_type));
   const sameKeys = priorKeys.length === selectedKeys.length
+    && previousItems.every(item=>item?.enabled!==false)
     && priorKeys.every((key, index) => key === selectedKeys[index]);
   const needsReview = items.some((item) => !item.aspect_ratio);
   const expectedStatus = needsReview ? "Needs Review" : "Ready";
@@ -10075,9 +10076,12 @@ export async function item4SyncPlanOutputs(env, requestRecord, items, { schedule
   const finishedVideo = studioFinishedOriginKind(requestRecord) === "finished-video";
   const notesText = studioRequestNotesText(requestRecord);
   const vibeCut = studioIsVibeCut(requestRecord);
+  // An explicit disabled Item4 destination is not a missing enabled output.
+  // Never re-enable an intentionally disabled ordinary plan item during sync.
+  const enabledPlanItems=(Array.isArray(items)?items:[]).filter(item=>item?.enabled!==false);
   let uniqueItems = finishedVideo
     ? capFinishedPlanItems(items, { notes: notesText })
-    : uniquePlanItems(items);
+    : uniquePlanItems(enabledPlanItems);
   // Horizontal Vibe Cut must keep YouTube Standard + Short enabled even when a
   // prior 6-destination draft left Short unchecked / Reels still Enabled.
   if (vibeCut) {

@@ -11,6 +11,34 @@ const REC=/^rec[A-Za-z0-9]{14}$/;
 const deny=(message,status=409)=>{throw Object.assign(Error(message),{status});};
 const eq=(key,v)=>key+"="+(v==null?"is.null":"eq."+encodeURIComponent(String(v)));
 const noSchedule=row=>!row.scheduled_post_date&&!row.studio_scheduled_at&&!row.youtube_scheduled_publish_at&&!row.published_at&&!row.platform_post_url;
+// A missing narration source is a pre-render prerequisite, not proof
+// that an already encoded, owner-reviewed video is missing narration.
+// Only recognize the exact retired pipeline reason, not other safety holds.
+const MISSING_NARRATION_REASON="Voiceover URL missing; repair before rendering.";
+function renderedNarrationSourceHold(row){
+  const bag=row?.error_messages||{};
+  if(row?.publish_hold_source!=="pipeline"||row.publish_hold_reason!==MISSING_NARRATION_REASON||
+    row.render_status!=="Rendered"||row.test_run_id||
+    (bag.Publish_Hold_Reason&&bag.Publish_Hold_Reason!==MISSING_NARRATION_REASON))return false;
+  let proof=bag.Studio_Media_Contract_Receipt_JSON;
+  try{if(typeof proof==="string")proof=JSON.parse(proof);}catch{return false;}
+  const digest=proof?.sha256,bytes=proof?.size_bytes,job=row.remotion_job_id,drive=proof?.drive_file_id;
+  const key="studio/previews/"+row.airtable_record_id+"/jobs/"+job+".mp4";
+  const terminal=proof?.renderer_terminal_proof,preview=proof?.r2_preview_proof,encoded=proof?.encoded;
+  return Boolean(proof?.version===1&&typeof job==="string"&&job.startsWith("job-")&&proof.job_id===job&&
+    /^[a-f0-9]{64}$/.test(digest||"")&&Number.isSafeInteger(bytes)&&bytes>1000&&
+    drive&&bag.Final_File_ID===drive&&row.final_file_url==="https://drive.google.com/file/d/"+drive+"/view"&&
+    row.studio_preview_url==="https://media.chicagoshining.com/"+key&&proof.preview_url===row.studio_preview_url&&
+    terminal?.ok===true&&terminal.schema==="studio.selected-photo-terminal.1"&&terminal.status==="completed"&&
+    terminal.job_id===job&&terminal.artifact?.sha256===digest&&terminal.artifact?.size_bytes===bytes&&
+    preview?.schema==="studio.r2-render-preview.1"&&preview.key===key&&bag.Studio_Preview_R2_Key===key&&
+    preview.sha256===digest&&preview.size_bytes===bytes&&proof.contract?.required_audio?.voiceover===true&&
+    /^[a-f0-9]{64}$/.test(proof.contract?.input_source_hashes?.voiceover||"")&&
+    encoded&&Number.isInteger(encoded.width)&&encoded.width>0&&Number.isInteger(encoded.height)&&encoded.height>0&&
+    encoded.width===proof.contract.width&&encoded.height===proof.contract.height&&
+    encoded.audio_streams===1&&Number.isFinite(encoded.peak_db)&&encoded.peak_db>-35&&
+    Number.isFinite(encoded.mean_db)&&encoded.mean_db>-50&&Number.isFinite(encoded.duration_seconds)&&encoded.duration_seconds>0);
+}
 export function formalReleaseBlock(row) {
   if(!row||row.do_not_publish!==true)return "Output has no active publishing hold";
   if(row.output_status!=="Ready for Review"||!["","Review Sent","Pending Review"].includes(String(row.review_status||""))||row.publish_status!=="Not Ready")return "Output is not awaiting formal review";
@@ -19,7 +47,15 @@ export function formalReleaseBlock(row) {
   if(row.publish_hold_source==="issue2915_review_and_provider_reconciliation"||bag.SM_Issue2915_Story_Audio_Repair?.new_upload_authorized===false)
     return story2915ReleaseReady(row)?null:"Corrected Story: exact expired-container recovery or corrected-media evidence is incomplete. No hold released.";
   if(bag.SM_2618_Creative_QA_Hold?.publishing_permitted===false)return "Unresolved creative QA media correction";
-  const decision=classifyAdminPublishingHold(row);
+  // Ignore only the exact obsolete missing-source reason for this explicit
+  // human review release. All other protected markers and dispatch evidence
+  // are still evaluated by the existing classifier. No source URL is required.
+  const staleNarration=renderedNarrationSourceHold(row);
+  const decision=classifyAdminPublishingHold(staleNarration?{
+    ...row,error_messages:Object.fromEntries(Object.entries(bag).filter(([k])=>k!=="Publish_Hold_Reason"))
+  }:row);
+  if(row.publish_hold_source==="pipeline"&&row.publish_hold_reason===MISSING_NARRATION_REASON&&!staleNarration)
+    return "Current rendered narration evidence is unavailable; verify the exact finished video before release";
   return decision.releasable?null:decision.block_reason;
 }
 export async function releaseFactoryHoldInSupabase(env,id,auth,{
@@ -79,7 +115,9 @@ export async function releaseFactoryHoldInSupabase(env,id,auth,{
       message:"Publishing hold released for formal review. Nothing was approved, scheduled or published."};
   }
   const stamp=new Date().toISOString();
-  const note="Factory formal-review release. No approval, schedule or publication authorized.";
+  const note=renderedNarrationSourceHold(row)
+    ?"Factory owner review: exact rendered audio artifact supersedes missing narration source URL. No approval, schedule or publication authorized."
+    :"Factory formal-review release. No approval, schedule or publication authorized.";
   const selector="platform_outputs?"+[
     eq("id",row.id),eq("airtable_record_id",id),eq("updated_at",row.updated_at),eq("publish_hold_set_at",row.publish_hold_set_at),
     eq("output_status",row.output_status),eq("review_status",row.review_status),eq("publish_status",row.publish_status),

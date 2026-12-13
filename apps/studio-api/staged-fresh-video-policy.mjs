@@ -103,8 +103,11 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
     &&["Facebook","Instagram","YouTube"].includes(f.Platform);
   if(route[1]==="FB-STORY-GRAPH"&&!/^https:\/\/media\.chicagoshining\.com\//.test(String(f.Publish_Asset_URL||f.Studio_Preview_URL||"")))
     return no("facebook_story_public_preview_required");
+  // A blank studio clock is not a different due time. Requiring it kept
+  // approved Stories out of the virgin scan after the scheduled date passed.
+  const studioClockPresent=has(f.Studio_Scheduled_At);
   if(!Number.isFinite(nowMs)||!Number.isFinite(due)||due<=FRESH_VIDEO_CUTOFF||
-    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&!ordinaryVideo&&!committedCatchup&&!virginPastDue&&nowMs-due>=300000)))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
+    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&!ordinaryVideo&&!committedCatchup&&!virginPastDue&&nowMs-due>=300000)))||(studioClockPresent&&due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!studioClockPresent)))
     return no("outside_fresh_due_window");
   const a=f.SM_Factory_Supabase_Approval_Receipt, rebook=f.SM_3159_Outage_MAE_Receipt;
   const calendarRebook=f[CALENDAR_PAST_DUE_RECEIPT];
@@ -167,7 +170,7 @@ export function freshVideoEntryGate(entry,nowMs=Date.now()){
     r.output_status!=="Approved for Publishing"||r.review_status!=="Approved"||
     r.published_at||r.platform_post_url||r.publish_hold_reason||
     r.platform_publish_response&&Object.keys(r.platform_publish_response).length||
-    ms(r.scheduled_post_date)!==g.due||(ms(r.studio_scheduled_at)!==g.due&&!(g.originalHold&&!has(r.studio_scheduled_at)))||
+    ms(r.scheduled_post_date)!==g.due||((!has(r.studio_scheduled_at)!==!has(record.fields.Studio_Scheduled_At)||(has(r.studio_scheduled_at)&&ms(r.studio_scheduled_at)!==g.due))&&!(g.originalHold&&!has(r.studio_scheduled_at)))||
     (r.platform==="YouTube"&&ms(r.youtube_scheduled_publish_at)!==g.due)||
     (g.auditedYt0&&(r.youtube_stage!=="YT1"||r.publish_asset_url!==record.fields.Publish_Asset_URL||r.studio_preview_url!==record.fields.Studio_Preview_URL||r.output_caption!==record.fields.Output_Caption||r.output_title!==record.fields.Output_Title||r.platform_publish_response_text))||
     (!g.photoCount&&r.final_file_url!==record.fields.Final_File_URL)||
