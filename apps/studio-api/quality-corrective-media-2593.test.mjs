@@ -64,7 +64,7 @@ test("current signed corrective preview uses authenticated exact transport, reje
   mix:{corrective:{plan:{payload:props,required_audio:{voiceover:true}}}},artifact_reservation:{job_id:newJob,drive_id:"oldDriveID123",sha256:hash,size_bytes:2000}};
  let calls=0;
  const args={request:new Request(route("preview")),url:route("preview"),env,authorization:auth,respond,
-  read:async path=>path.startsWith("platform_outputs?")?[row]:[revision],
+  read:async (_env,path)=>path.startsWith("platform_outputs?")?[row]:[revision],
   readBytes:async()=>{throw Error("direct historical reader must not be used");},
   readCorrectiveBytes:async(media,k,size)=>{calls++;assert.equal(media,env.STUDIO_MEDIA);assert.equal(k,newKey);assert.equal(size,2000);return data.buffer;}};
  const response=await serveCorrectiveAgentMedia(args);
@@ -72,5 +72,5 @@ test("current signed corrective preview uses authenticated exact transport, reje
  assert.deepEqual(new Uint8Array(await response.arrayBuffer()),data);assert.equal(calls,1);
  await assert.rejects(serveCorrectiveAgentMedia({...args,readCorrectiveBytes:async()=>new Uint8Array(2000).buffer}),/hash/);
  let reads=0;
- await assert.rejects(serveCorrectiveAgentMedia({...args,read:async path=>path.startsWith("platform_outputs?")?[{...row,output_number:++reads===1?11035:999}]:[revision]}),/revision changed/);
+ await assert.rejects(serveCorrectiveAgentMedia({...args,read:async (_env,path)=>path.startsWith("platform_outputs?")?[{...row,output_number:++reads===1?11035:999}]:[revision]}),/revision changed/);
 });
