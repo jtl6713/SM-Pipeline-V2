@@ -77,27 +77,89 @@ export async function inspectSettledRenderClaim(c,o,readPreview){
 export function sharedRenderQaPreferred(scheduledMs){
   return Number.isFinite(scheduledMs)&&Math.floor(scheduledMs/300000)%2===1;
 }
-export async function inspectNextSettledRender({read,write,readPreview,healthy=()=>true,preferShared=false}={}){
-  if(!healthy())return {status:"deferred",reason:"governed_pause"};
-  if(preferShared){
-    const shared=await inspectNextSharedRender({read,write,readPreview,healthy});
-    if(shared.status!=="no_pending_claim")return shared;
-  }
+// Recovery is an extension of the same existing one-claim QA slot.
+const RECOVERY_HOLD="Recovery fanout requires separate safety verification before publishing.";
+export async function releaseVerifiedRecoveryReview({read,write,row,receipt,claimId,healthy=()=>true,fetcher=fetch}={}){
+  if(!healthy()||row?.do_not_publish!==true||row.publish_hold_source!=="pipeline"||
+    row.publish_hold_reason!==RECOVERY_HOLD||row.publish_hold_actor!=="system"||
+    receipt?.status!=="technical_verified"||receipt.preview_bytes_verified!==true||
+    row.output_status!=="Ready for Review"||row.publish_status!=="Not Ready"||
+    row.auto_publish_enabled!==false||row.production_approved_at||row.studio_scheduled_at||
+    row.youtube_scheduled_publish_at||row.published_at||row.platform_post_url||
+    !/^https:\/\/media\.chicagoshining\.com\//.test(row.thumbnail_url||"")||
+    !String(row.output_caption||"").trim())return {status:"not_eligible"};
+  // Existing independent claim QA already hashed the full MP4. Check the
+  // review cover separately; a network failure never clears a hold.
+  let response;
   try{
-    const claims=await read("studio_render_claims_4403?state=eq.settled&qa_checked_at=is.null&select=claim_id,output_id,job_id,state,status_url,render_url,terminal_proof,artifact_reservation&order=settled_at.asc,claim_id.asc&limit=1");
-    if(!Array.isArray(claims)||claims.length>1)throw Error("qa_inventory_unverified");
-    if(!claims.length)return preferShared?{status:"no_pending_claim"}:inspectNextSharedRender({read,write,readPreview,healthy});
-    const c=claims[0];
+    response=await fetcher(row.thumbnail_url,{method:"GET",redirect:"error",headers:{Range:"bytes=0-31"},
+      signal:AbortSignal.timeout(7000)});
+    const mime=String(response.headers.get("Content-Type")||"");
+    await response.body?.cancel();
+    if(!response.ok||!mime.toLowerCase().startsWith("image/"))return {status:"cover_unverified"};
+  }catch{return {status:"cover_unverified"};}
+  if(!healthy())return {status:"deferred"};
+  try{
+    const result=await write("rpc/studio_3094_release_verified_review",{p_output_id:row.id,p_claim_id:claimId,p_expected_output:row,p_qa:receipt});
+    if(result?.accepted!==true||result.output_id!==row.id)return {status:"retained",reason:result?.reason||"release_unconfirmed"};
+    const rows=await read("platform_outputs?id=eq."+row.id+"&select=id,do_not_publish,publish_hold_release_actor,publish_hold_released_at,error_messages&limit=2");
+    if(!Array.isArray(rows)||rows.length!==1||rows[0].id!==row.id||rows[0].do_not_publish!==false||
+       rows[0].publish_hold_release_actor!=="quality-agent-3094"||!rows[0].publish_hold_released_at||
+       rows[0].error_messages?.SM_3094_Verified_Review_Release?.claim_id!==claimId)
+      return {status:"readback_unconfirmed"};
+    return {status:"released_for_review",publishing_authorized:false};
+  }catch{return {status:"release_unconfirmed"};}
+}
+async function inspectOrdinaryCandidate({c,read,write,readPreview,healthy,recovery,mode="new"}){
     if(!uuid(c?.output_id)||!healthy())return {status:"deferred",reason:"identity_or_governance"};
     const outputs=await read("platform_outputs?id=eq."+c.output_id+"&select=*&limit=2");
     if(!Array.isArray(outputs)||outputs.length!==1)throw Error("qa_output_unverified");
     const receipt=await inspectSettledRenderClaim(c,outputs[0],readPreview);
     if(!healthy())return {status:"deferred",reason:"governed_pause"};
-    const saved=await write("rpc/studio_4403_record_render_qa",{p_claim_id:c.claim_id,p_expected_output:outputs[0],
-      p_expected_terminal:c.terminal_proof,p_receipt:receipt});
+    let saved;
+    if(mode==="verified"){
+      if(!same(c.qa_receipt,receipt))return {status:"unverified",reason:"qa_current_revision_changed"};
+      saved={accepted:true,receipt};
+    }else if(mode==="retry"){
+      saved=await write("rpc/studio_3094_retry_qa",{p_kind:"ordinary",p_output_id:c.output_id,p_claim_id:c.claim_id,
+        p_expected_output:outputs[0],p_expected_qa:c.qa_receipt,p_expected_checked_at:c.qa_checked_at,
+        p_expected_terminal:c.terminal_proof,p_receipt:receipt});
+    }else{
+      saved=await write("rpc/studio_4403_record_render_qa",{p_claim_id:c.claim_id,p_expected_output:outputs[0],
+        p_expected_terminal:c.terminal_proof,p_receipt:receipt});
+    }
     if(saved?.accepted!==true||!same(saved.receipt,receipt))return {status:"unverified",reason:"qa_cas_unconfirmed"};
+    const release=recovery?.enabled===true&&receipt.status==="technical_verified"
+      ?await releaseVerifiedRecoveryReview({read,write,row:outputs[0],receipt,claimId:c.claim_id,healthy,fetcher:recovery.fetcher}):null;
     return {status:receipt.status,reason:receipt.reason,claim_id:c.claim_id,job_id:c.job_id,
-      output_id:c.output_id,preview_bytes_verified:receipt.preview_bytes_verified,publishing_authorized:false};
+      output_id:c.output_id,preview_bytes_verified:receipt.preview_bytes_verified,publishing_authorized:false,
+      ...(release?{review_release:release}:{})};
+}
+export async function inspectNextSettledRender({read,write,readPreview,healthy=()=>true,preferShared=false,recovery=null}={}){
+  if(!healthy())return {status:"deferred",reason:"governed_pause"};
+  try{
+    if(recovery?.enabled===true&&["retry","verified"].includes(recovery.mode)){
+      // Candidate lookup is read-only and bounded. Missing migration or no
+      // candidate leaves ordinary QA functioning; never fabricate a receipt.
+      const route=recovery.mode==="retry"?"rpc/studio_3094_qa_retry_candidate":"rpc/studio_3094_verified_review_candidate";
+      let candidate=null,shared=preferShared;
+      try{
+        candidate=await write(route,{p_shared:shared});
+        if(!candidate){shared=!shared;candidate=await write(route,{p_shared:shared});}
+      }catch{}
+      if(candidate&&(shared?uuid(candidate.target_id):uuid(candidate.output_id))){
+        if(shared)return await inspectNextSharedRender({read,write,readPreview,healthy,recovery,candidate,mode:recovery.mode});
+        return await inspectOrdinaryCandidate({c:candidate,read,write,readPreview,healthy,recovery,mode:recovery.mode});
+      }
+    }
+    if(preferShared){
+      const shared=await inspectNextSharedRender({read,write,readPreview,healthy,recovery});
+      if(shared.status!=="no_pending_claim")return shared;
+    }
+    const claims=await read("studio_render_claims_4403?state=eq.settled&qa_checked_at=is.null&select=claim_id,output_id,job_id,state,status_url,render_url,terminal_proof,artifact_reservation&order=settled_at.asc,claim_id.asc&limit=1");
+    if(!Array.isArray(claims)||claims.length>1)throw Error("qa_inventory_unverified");
+    if(!claims.length)return preferShared?{status:"no_pending_claim"}:inspectNextSharedRender({read,write,readPreview,healthy,recovery});
+    return await inspectOrdinaryCandidate({c:claims[0],read,write,readPreview,healthy,recovery});
   }catch{return {status:"unverified",reason:"qa_inspection_unavailable"};}
 }
 
@@ -119,10 +181,10 @@ function sharedSourceProjection(row){
 
 // Recipient QA uses the same immutable source proof and independently reads
 // the exact shared bytes. Never call R4, R5, approval or publish from QA.
-export async function inspectNextSharedRender({read,write,readPreview,healthy=()=>true}={}){
+export async function inspectNextSharedRender({read,write,readPreview,healthy=()=>true,recovery=null,candidate=null,mode="new"}={}){
   if(!healthy())return {status:"deferred",reason:"governed_pause"};
   try{
-    const pending=await read("studio_shared_render_qa_4403?qa_checked_at=is.null&select=*&order=created_at.asc,target_id.asc&limit=1");
+    const pending=candidate?[candidate]:await read("studio_shared_render_qa_4403?qa_checked_at=is.null&select=*&order=created_at.asc,target_id.asc&limit=1");
     if(!Array.isArray(pending)||pending.length>1)throw Error("shared_qa_inventory_unverified");
     if(!pending.length)return {status:"no_pending_claim"};
     const q=pending[0];
@@ -170,9 +232,19 @@ export async function inspectNextSharedRender({read,write,readPreview,healthy=()
       }
     }
     if(!healthy())return {status:"deferred",reason:"governed_pause"};
-    const saved=await write("rpc/studio_4403_record_shared_qa",{p_target_id:d.id,p_source_claim_id:c.claim_id,p_expected_target:d,p_receipt:receipt});
+    let saved;
+    if(mode==="verified"){
+      if(!same(q.qa_receipt,receipt))return {status:"unverified",reason:"qa_current_revision_changed"};
+      saved={accepted:true,receipt};
+    }else if(mode==="retry"){
+      saved=await write("rpc/studio_3094_retry_qa",{p_kind:"shared",p_output_id:d.id,p_claim_id:c.claim_id,
+        p_expected_output:d,p_expected_qa:q.qa_receipt,p_expected_checked_at:q.qa_checked_at,
+        p_expected_terminal:c.terminal_proof,p_receipt:receipt});
+    }else saved=await write("rpc/studio_4403_record_shared_qa",{p_target_id:d.id,p_source_claim_id:c.claim_id,p_expected_target:d,p_receipt:receipt});
     if(saved?.accepted!==true||!same(saved.receipt,receipt))return {status:"unverified",reason:"shared_qa_cas_unconfirmed"};
+    const release=recovery?.enabled===true&&receipt.status==="technical_verified"
+      ?await releaseVerifiedRecoveryReview({read,write,row:d,receipt,claimId:c.claim_id,healthy,fetcher:recovery.fetcher}):null;
     return {status:receipt.status,reason:receipt.reason,output_id:d.id,claim_id:c.claim_id,job_id:c.job_id,
-      preview_bytes_verified:receipt.preview_bytes_verified,publishing_authorized:false};
+      preview_bytes_verified:receipt.preview_bytes_verified,publishing_authorized:false,...(release?{review_release:release}:{})};
   }catch{return {status:"unverified",reason:"shared_qa_inspection_unavailable"};}
 }

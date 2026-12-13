@@ -1554,7 +1554,8 @@ export default {
           // Previous release: 0.10.1263-recovery-hold-clarity
           // Previous release: 0.10.1266-qa-preview-transport-3094
           // Previous release: 0.10.1267-pastdue-select-clock-975a
-          version: "0.10.1268-pastdue-ttd1-minute-975a",
+          // Previous release: 0.10.1268-pastdue-ttd1-minute-975a
+          version: "0.10.1269-qa-retry-review-release-3094",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5056,6 +5057,9 @@ export default {
     const renderClaimQaOptions={
       healthy:renderClaimQaHealthy,
       preferShared:sharedRenderQaPreferred(scheduledAt),
+      // Alternate new QA, historical transient reinspection and verified
+      // review release using the existing governed slot, not another producer.
+      recovery:{enabled:true,mode:["new","retry","new","verified"][Math.floor(scheduledAt/300000)%4]},
       // Use the same governed single-claim QA slot; never fall back to Airtable
       // settings or unauthenticated/public preview bytes.
       readPreview:(key,size)=>readClaimQualityPreview(env.STUDIO_MEDIA,key,size,{
