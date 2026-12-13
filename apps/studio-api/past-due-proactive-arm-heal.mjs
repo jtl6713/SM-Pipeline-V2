@@ -1190,6 +1190,7 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
     return {
       body: {
         ...(cdn ? { publish_asset_url: cdn } : {}),
+        youtube_stage: "YT0",
         publish_status: "Ready to Publish",
         publish_retry_eligible: true,
         auto_publish_enabled: true,

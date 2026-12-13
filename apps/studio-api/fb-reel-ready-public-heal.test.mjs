@@ -66,6 +66,28 @@ test("studio_preview_url alone is enough CDN for Past Due FB Reel", () => {
   assert.equal(patch.body.error_messages.FB_Slideshow_Status, "Video Ready");
 });
 
+test("Video Ready with a blank or Drive public URL copies the CDN preview", () => {
+  const blank = row({
+    publish_asset_url: null,
+    final_file_url: "https://drive.google.com/file/d/abc/view",
+    studio_preview_url: URL,
+    error_messages: { FB_Slideshow_Status: "Video Ready" },
+  });
+  assert.equal(fbReelReadyPublicHealCandidate(blank, NOW), true);
+  const blankPatch = fbReelReadyPublicHealPatch(blank, NOW);
+  assert.equal(blankPatch.body.error_messages.FB_Slideshow_Public_URL, URL);
+  assert.equal(blankPatch.body.publish_asset_url, URL);
+  const drive = row({
+    studio_preview_url: URL,
+    error_messages: {
+      FB_Slideshow_Status: "Video Ready",
+      FB_Slideshow_Public_URL: "https://drive.google.com/file/d/abc/view",
+    },
+  });
+  assert.equal(fbReelReadyPublicHealCandidate(drive, NOW), true);
+  assert.equal(fbReelReadyPublicHealPatch(drive, NOW).body.error_messages.FB_Slideshow_Public_URL, URL);
+});
+
 test("Video Ready / Rendering / live Meta id are not healed here", () => {
   assert.equal(fbReelReadyPublicHealCandidate(row({
     error_messages: { FB_Slideshow_Status: "Video Ready", FB_Slideshow_Public_URL: URL },

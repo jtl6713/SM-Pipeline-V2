@@ -130,6 +130,7 @@ import { studioHealTikTokEmailedHandoffPastDue } from "./tiktok-emailed-handoff-
 import { studioHealStaleMissingSlideshowSkip } from "./stale-missing-slideshow-heal.mjs";
 import { studioHealFbReelReadyPublic } from "./fb-reel-ready-public-heal.mjs";
 import { studioHealPastDueProactiveArm } from "./past-due-proactive-arm-heal.mjs";
+import { studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
 import { studioHealIgCarouselParentReadyRestore } from "./carousel-parent-ready-restore.mjs";
 import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
 import {
@@ -1542,7 +1543,8 @@ export default {
           // Previous release: 0.10.1242-idea-auto-admission-3094
           // Previous release: 0.10.1243-miami-gallery-prod-count-975a
           // Previous release: 0.10.1244-prepare-preserve-media-4273
-          version: "0.10.1252-city-island-format-recovery-4522",
+          // Previous release: 0.10.1252-city-island-format-recovery-4522
+          version: "0.10.1253-pastdue-guarded-finish-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5228,15 +5230,35 @@ export default {
             })
             .catch((error) => console.warn("3159 guarded TikTok handoff Home Past Due heal failed",
               String(error?.message || error))));
-          ctx.waitUntil(studioHealFbReelReadyPublic(env, { limit: 4 })
-            .then(async (healed) => {
-              if (!healed?.dirtyIds?.length) return;
+          // Existing-container IG Story poll lived only on the light cron, which
+          // this minute tick returns before. Poll does not create a container.
+          ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 1 })
+            .then((results) => console.info("3159 guarded IG Story poll", JSON.stringify({
+              checked: results.length, results, new_containers: 0,
+            })))
+            .catch((error) => console.warn("3159 guarded IG Story poll failed",
+              String(error?.message || error))));
+          ctx.waitUntil((async () => {
+            const healed = await studioHealFbReelReadyPublic(env, { limit: 4 });
+            if (healed?.dirtyIds?.length) {
               await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
                 records: healed.dirtyIds.map((id) => ({ id })),
               });
               console.info("3159 guarded FB Reel Ready-to-Render public heal", JSON.stringify(healed));
-            })
-            .catch((error) => console.warn("3159 guarded FB Reel Ready-to-Render public heal failed",
+            }
+            // FBS3 create was stranded on the heavy cron. Limit 1, and the
+            // reconcile itself skips rate-limit parks and rows without a
+            // public URL. The heal above copies a CDN MP4 onto Video Ready
+            // rows whose public URL is blank or a Drive link.
+            const results = await studioReconcileFacebookReels(env, { limit: 1 });
+            console.info("3159 guarded FBS3", JSON.stringify({
+              checked: Array.isArray(results) ? results.length : 0, results,
+            }));
+          })().catch((error) => console.warn("3159 guarded FB Reel public/FBS3 failed",
+            String(error?.message || error))));
+          ctx.waitUntil(studioFinishPastDueGuardedCreates(env)
+            .then((result) => console.info("3159 guarded past-due create finish", JSON.stringify(result)))
+            .catch((error) => console.warn("3159 guarded past-due create finish failed",
               String(error?.message || error))));
           ctx.waitUntil(studioHealStaleMissingSlideshowSkip(env, { limit: 4 })
             .then(async (healed) => {
