@@ -90,7 +90,7 @@ export async function verifyHistoricalPreviewResponse(response,proof){
  if(await digest(bytes)!==proof.sha256)fail(409,"Exact historical preview digest conflict");
  return bytes.buffer;
 }
-export async function serveCorrectiveAgentMedia({request,url,env,authorization,respond,read=supabaseRest,readBytes=readQualityFactoryPreview,fetchHistorical=(...args)=>fetch(...args),fetchHistoricalDrive}){
+export async function serveCorrectiveAgentMedia({request,url,env,authorization,respond,read=supabaseRest,readBytes=readQualityFactoryPreview,readCorrectiveBytes=readBytes,fetchHistorical=(...args)=>fetch(...args),fetchHistoricalDrive}){
  if(authorization?.qaAgent!==true||authorization?.user?.record_id!=="service:studio-quality-agent")fail(403,"Signed Quality Agent required");
  if(url.search||url.hash)fail(400,"Exact QA route required");
  const [_,id,kind]=/^corrective-media\/(rec[A-Za-z0-9]{14})\/(identity|preview|observation|creative-observation)$/.exec(url.pathname.slice("/api/internal/qa-agent/".length))||[];
@@ -119,7 +119,9 @@ export async function serveCorrectiveAgentMedia({request,url,env,authorization,r
      }
    }
  }else{
-   bytes=await readBytes(env.STUDIO_MEDIA,identity.preview_key,size);
+   // Use the same authenticated R2 transport as ordinary claim QA. The
+   // signed route still pins exact revision, size and SHA, then rereads identity.
+   bytes=await readCorrectiveBytes(env.STUDIO_MEDIA,identity.preview_key,size);
  }
  if(!(bytes instanceof ArrayBuffer)||bytes.byteLength!==size)fail(409,"Exact preview bytes unavailable");
  const hash=await digest(bytes);
