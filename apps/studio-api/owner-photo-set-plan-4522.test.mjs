@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {ownerPhotoSetPlan,ownerPhotoSetPlanMatches,ownerPhotoSetResumeType,ownerPhotoSetReplanContext,ownerPhotoPrepareEvidence,enqueueOwnerPhotoPrepare} from "./owner-photo-set-plan-4522.mjs";
+import {ownerPhotoSetPlan,ownerPhotoSetPlanMatches,ownerPhotoSetResumeType,ownerPhotoSetReplanContext,ownerPhotoPrepareEvidence,enqueueOwnerPhotoPrepare,ownerPhotoPreparePromotionConflict} from "./owner-photo-set-plan-4522.mjs";
 
 test("#4522 City Island: eight stills and three platforms yield only native galleries",()=>{
   const p=ownerPhotoSetPlan("Photo Set",["Instagram","Facebook","TikTok"],8);
@@ -85,4 +85,29 @@ test("legacy video master is aligned only inside untouched draft replan",async()
   assert.equal(result.ownerPhotoPlan.expected.length,3);
   assert.equal(result.ownerPlanMismatch,true);
   assert.equal(aligned,1);
+});
+
+test("last pre-I3 boundary refuses stale video master and stale enabled video rows",()=>{
+  const plan=ownerPhotoSetPlan("Photo Set",originalIdea.Production_Target_Platforms,8);
+  const rows=plan.expected.map(x=>({Enabled:true,Platform:x.platform,Output_Type:x.output_type}));
+  const good={...originalDraft,Master_Content_Type:"Photo Set",Studio_Output_Plan_JSON:JSON.stringify({items:plan.expected})};
+  assert.match(ownerPhotoPreparePromotionConflict(originalIdea,originalDraft,rows,f,parse),/master differs/);
+  assert.match(ownerPhotoPreparePromotionConflict(originalIdea,{...good,Studio_Output_Plan_JSON:originalDraft.Studio_Output_Plan_JSON},rows,f,parse),/destinations differ/);
+  assert.match(ownerPhotoPreparePromotionConflict(originalIdea,good,[...rows,{Enabled:true,Platform:"Instagram",Output_Type:"Reel"}],f,parse),/destinations differ/);
+  assert.match(ownerPhotoPreparePromotionConflict(originalIdea,good,rows.slice(0,2),f,parse),/destinations differ/);
+  assert.equal(ownerPhotoPreparePromotionConflict(originalIdea,good,[...rows,{Enabled:false,Platform:"Instagram",Output_Type:"Reel"}],f,parse),null);
+  assert.equal(ownerPhotoPreparePromotionConflict(originalIdea,{...good,Master_Content_Type:"Carousel"},rows,f,parse),null);
+  assert.match(ownerPhotoPreparePromotionConflict(originalIdea,{...good,Studio_Master_Assets_JSON:"[]"},rows,f,parse),/not verified/);
+  assert.equal(ownerPhotoPreparePromotionConflict({...originalIdea,Production_Content_Type:"Vertical Short Video"},originalDraft,[],f,parse),null);
+  assert.equal(ownerPhotoPreparePromotionConflict(originalIdea,{...originalDraft,Production_Notes:"origin=autonomous"},[],f,parse),null);
+});
+test("pre-I3 check runs before the irreversible Submitted write and handoff",()=>{
+  const worker=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
+  const start=worker.indexOf("export async function promoteProductionRequestViaI3I4(");
+  const fn=worker.slice(start,worker.indexOf("/*__STUDIO_WORKER_END:promoteProductionRequestViaI3I4__*/",start));
+  const check=fn.indexOf("const photoPrepareConflict = ownerPhotoPreparePromotionConflict");
+  assert.ok(check>0);
+  assert.ok(check<fn.indexOf("// Mark Submitted before firing I3."));
+  assert.ok(check<fn.indexOf("await fetchPromotionHandoff"));
+  assert.match(fn,/if \(photoPrepareConflict\) throw new HttpError\(409, photoPrepareConflict\)/);
 });
