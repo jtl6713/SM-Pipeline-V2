@@ -7,6 +7,7 @@ on:
       - 'deploy/local-services/Runner-SupervisorControl.ps1'
       - 'deploy/local-services/Runner-SupervisorProvision.ps1'
       - 'deploy/local-services/Recover-RunnerSupervisorActivation.ps1'
+      - 'deploy/local-services/Recover-RunnerDeployment4273.ps1'
       - 'deploy/local-services/Deploy-SMService.ps1'
       - 'deploy/local-services/Runner-LimitedControl.ps1'
       - 'deploy/local-services/Start-ChicagoShiningHidden*.ps1'
@@ -39,7 +40,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
-          foreach($file in @('../Runner-SupervisorControl.ps1','../Runner-SupervisorProvision.ps1','../Recover-RunnerSupervisorActivation.ps1','../Deploy-SMService.ps1','../Runner-LimitedControl.ps1','../Start-ChicagoShiningHidden.ps1','../Start-ChicagoShiningHiddenAll.ps1','../Invoke-OpsDashboardAction.ps1','../Invoke-DeskCompanion.ps1','../Run-DeskCompanionHourly.ps1')){
+          foreach($file in @('../Runner-SupervisorControl.ps1','../Runner-SupervisorProvision.ps1','../Recover-RunnerSupervisorActivation.ps1','../Recover-RunnerDeployment4273.ps1','../Deploy-SMService.ps1','../Runner-LimitedControl.ps1','../Start-ChicagoShiningHidden.ps1','../Start-ChicagoShiningHiddenAll.ps1','../Invoke-OpsDashboardAction.ps1','../Invoke-DeskCompanion.ps1','../Run-DeskCompanionHourly.ps1')){
             $tokens=$null;$errors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
             if($errors.Count){
@@ -436,3 +437,41 @@ jobs:
             if($task){Unregister-ScheduledTask -TaskName $name -Confirm:$false}
             if(Test-Path -LiteralPath $result){Remove-Item -LiteralPath $result -Force}
           }
+
+      - name: Verify exact interrupted deployment rollback scope without live writes
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $text=Get-Content -LiteralPath '../Recover-RunnerDeployment4273.ps1' -Raw
+          foreach($needle in @('420b2ed09693a5eb71c431e062b0db5fe4c36e2c','aecbd18c1f1bc60e8596e0e0660d2df937d3f1e3','5eb754d6be8f5c92df75a35a329b34abe859c8ca','deployment_fenced -eq $true','Wait-RecoveryDrain','[IO.File]::Replace($temp,$journalPath,$backup)','Journal rollback backup or ACL unverified','New retained ownership not proven')){
+            if(-not $text.Contains($needle)){throw "Missing exact recovery fence: $needle"}
+          }
+          if($text.Contains('Replace-Protected $active') -or $text.Contains('initial_activation_recovery=@{') -or $text.Contains('Replace-Protected (Join-Path $code')){throw 'Unexpected supervisor replacement'}
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerDeployment4273.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Recovery parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','Get-JournalAclIdentity')},$true))
+          if($defs.Count -ne 2){throw 'Journal ACL guard definitions ambiguous'}
+          foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
+          # Exercise the same atomic rollback primitive against an isolated
+          # pending journal; retain exact old bytes and check existing ACL.
+          $root=Join-Path $env:TEMP ('smv2-4273-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root|Out-Null
+          try{
+            $journal=Join-Path $root 'intent.json';$temp=Join-Path $root 'restore.tmp';$backup=Join-Path $root 'pending.bak'
+            $old='{"schema":1,"source":"aecbd18c1f1bc60e8596e0e0660d2df937d3f1e3","pending":true}'
+            $new='{"schema":1,"source":"aecbd18c1f1bc60e8596e0e0660d2df937d3f1e3","pending":false}'
+            [IO.File]::WriteAllText($journal,$old,[Text.Encoding]::ASCII)
+            $originalAcl=Get-Acl -LiteralPath $journal
+            $acl=Get-JournalAclIdentity $originalAcl
+            [IO.File]::WriteAllText($temp,$new,[Text.Encoding]::ASCII)
+            [IO.File]::Replace($temp,$journal,$backup)
+            Set-Acl -LiteralPath $journal -AclObject $originalAcl
+            if([IO.File]::ReadAllText($journal) -cne $new){throw 'Restored journal bytes mismatch'}
+            if([IO.File]::ReadAllText($backup) -cne $old){throw 'Pending journal backup bytes mismatch'}
+            if((Get-JournalAclIdentity (Get-Acl -LiteralPath $journal)) -cne $acl){throw 'Restored journal access rules or ownership mismatch'}
+            $changed=Get-Acl -LiteralPath $journal
+            $changed.SetAccessRuleProtection((-not $changed.AreAccessRulesProtected),$true)
+            if((Get-JournalAclIdentity $changed) -ceq $acl){throw 'Changed ACL inheritance protection accepted'}
+            Write-Host 'RUNNER4273_EXACT_ROLLBACK_FIXTURE=PASS'
+          }finally{Remove-Item -LiteralPath $root -Recurse -Force}
