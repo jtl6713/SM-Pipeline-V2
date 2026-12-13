@@ -130,7 +130,7 @@ import { studioHealTikTokEmailedHandoffPastDue } from "./tiktok-emailed-handoff-
 import { studioHealStaleMissingSlideshowSkip } from "./stale-missing-slideshow-heal.mjs";
 import { studioHealFbReelReadyPublic } from "./fb-reel-ready-public-heal.mjs";
 import { studioHealPastDueProactiveArm } from "./past-due-proactive-arm-heal.mjs";
-import { studioClearDeadInstagramStoryContainers, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
+import { studioAlignPastDueClocks, studioClearDeadInstagramStoryContainers, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
 import { studioHealIgCarouselParentReadyRestore } from "./carousel-parent-ready-restore.mjs";
 import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
 import {
@@ -1547,7 +1547,8 @@ export default {
           // Previous release: 0.10.1253-pastdue-guarded-finish-975a
           // Previous release: 0.10.1254-pastdue-reel-cdn-975a
           // Previous release: 0.10.1255-city-island-guarded-cron-4522
-          version: "0.10.1257-city-island-missing-only-4522",
+          // Previous release: 0.10.1256-pastdue-arm-note-admit-975a
+          version: "0.10.1258-city-island-missing-only-4522",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5159,6 +5160,14 @@ export default {
             const cleared = await studioClearDeadInstagramStoryContainers(env, { limit: 2 });
             if (cleared?.cleared?.length) {
               console.info("3159 cleared dead IG Story containers", JSON.stringify(cleared));
+            }
+            try {
+              const aligned = await studioAlignPastDueClocks(env, { limit: 8 });
+              if (aligned?.patched?.length) {
+                console.info("3159 past-due clock align", JSON.stringify(aligned));
+              }
+            } catch (error) {
+              console.warn("3159 past-due clock align failed", String(error?.message || error));
             }
             const result = await runStagedFreshVideoPublish(env);
             console.info("3159 staged fresh video", JSON.stringify(result));

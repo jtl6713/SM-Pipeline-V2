@@ -389,6 +389,18 @@ test("#3096 lease contention and failed candidate reads do not starve untouched 
  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
  assert.equal(h.calls(),1);assert.equal(h.storage.has(FRESH_VIDEO_FENCE_PREFIX+bad+".json"),false);
 });
+test("arm note with no provider id still dispatches",async()=>{
+  const h=harness();
+  h.deps.read=async()=>{
+    const e=fixture();
+    e.record.fields.Studio_Publish_Dispatch_Note="past-due-arm: IG Story RTP + CDN → AP1-IGS create";
+    e.record.fields.Studio_Publish_Dispatch_Count=1;
+    e.record.fields.Studio_Publish_Dispatch_At="2026-10-22T00:11:48.580Z";
+    return e;
+  };
+  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
+  assert.equal(h.calls(),1);
+});
 test("#3096 never enter fresh video dispatch with any recorded dispatch note or counter",async()=>{
  for(const fields of [{Studio_Publish_Dispatch_Count:1},{Studio_Publish_Dispatch_Note:"held until "+due},{Studio_Publish_Dispatch_At:due}]){
   const h=harness();h.deps.read=async()=>{const e=fixture();Object.assign(e.record.fields,fields);return e;};
