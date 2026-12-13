@@ -1552,7 +1552,8 @@ export default {
           // Previous release: 0.10.1255-city-island-guarded-cron-4522
           // Previous release: 0.10.1256-pastdue-arm-note-admit-975a
           // Previous release: 0.10.1263-recovery-hold-clarity
-          version: "0.10.1266-qa-preview-transport-3094",
+          // Previous release: 0.10.1266-qa-preview-transport-3094
+          version: "0.10.1267-pastdue-select-clock-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5177,9 +5178,13 @@ export default {
             // A dead Story container (upload error, no post id) blocks the
             // fresh-video create. Clear it before admission, in this same
             // turn, so the create sees a row with no container.
-            const cleared = await studioClearDeadInstagramStoryContainers(env, { limit: 2 });
-            if (cleared?.cleared?.length) {
-              console.info("3159 cleared dead IG Story containers", JSON.stringify(cleared));
+            try {
+              const cleared = await studioClearDeadInstagramStoryContainers(env, { limit: 2 });
+              if (cleared?.cleared?.length) {
+                console.info("3159 cleared dead IG Story containers", JSON.stringify(cleared));
+              }
+            } catch (error) {
+              console.warn("3159 dead IG Story container clear failed", String(error?.message || error));
             }
             try {
               const aligned = await studioAlignPastDueClocks(env, { limit: 16 });
