@@ -1193,3 +1193,22 @@ def test_durable_render_wait_releases_slot_without_erasing_retry_budget(isolated
                    (time.time() - g.MAX_DOWNSTREAM_WAIT_SECONDS - 1, first[0]))
     g.finish_job(*g.claim_next(), requeue=True, downstream_wait=True)
     assert g.producer_queue_state(first[0]) == "paused"
+
+
+def test_committed_stamp_recovery_requires_exhausted_yields_and_is_one_shot(isolated_governor):
+    g=isolated_governor
+    g.enqueue("recStamp")
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=1 WHERE request_id='recStamp'")
+    assert g.rearm_parked_story_job("recStamp","spj-stamp",committed_stamp=True)=="stamp_recovery_yield_budget_not_exhausted"
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET consecutive_yields=8 WHERE request_id='recStamp'")
+    assert g.rearm_parked_story_job("recStamp","spj-stamp",committed_stamp=True)=="rearmed"
+    claim=g.claim_next()
+    assert claim and g.claimed_resume_requested(*claim)
+    assert g.rearm_parked_story_job("recStamp","spj-stamp",committed_stamp=True)=="not_parked"
+    g.finish_job(*claim,requeue=True)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=8 WHERE request_id='recStamp'")
+    assert g.rearm_parked_story_job("recStamp","spj-stamp",committed_stamp=True)=="story_recovery_budget_exhausted"
+    assert g.producer_queue_state("recStamp")=="paused"
