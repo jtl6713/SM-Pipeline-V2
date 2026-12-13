@@ -1,5 +1,7 @@
 /** Remotion render-queue status helpers (Waiting vs active slot vs real retry). */
 
+import { r4ExactOwnerMixEligible } from "./r4-queue-admission.mjs";
+
 export const RENDER_STATUS_WAITING_QUEUE = "Waiting in Render Queue";
 export const RENDER_STATUS_READY = "Ready for Render";
 export const RENDER_STATUS_RENDERING = "Rendering";
@@ -247,7 +249,7 @@ export function isSharedRenderEligible(record, field = (row, name) => row?.field
 }
 
 export function sharedRenderGroupKey(record, field = (row, name) => row?.fields?.[name]) {
-  if (!isSharedRenderEligible(record, field)) return null;
+  if (r4ExactOwnerMixEligible(record,field) || !isSharedRenderEligible(record, field)) return null;
   const contentId = firstLinkedId(field(record, "Content_Item"));
   const composition = String(field(record, "Composition_ID") || "").trim();
   if (!contentId || !composition) return null;
