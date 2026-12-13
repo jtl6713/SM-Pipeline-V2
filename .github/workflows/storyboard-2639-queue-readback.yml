@@ -1,6 +1,10 @@
 name: Exact storyboard 2639 queue readback
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/storyboard-2639-queue-readback.yml'
   push:
     branches: [main]
     paths:
@@ -11,7 +15,23 @@ permissions:
   contents: read
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate exact read-only scope
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          s=Path('.github/workflows/storyboard-2639-queue-readback.yml').read_text()
+          assert 'wrangler r2 object get' in s and 'recGNOUGSYGfIDiIg.json' in s
+          assert 'wrangler r2 object put' not in s and 'wrangler r2 object delete' not in s
+          PY
   read-only-queue:
+    needs: validate
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:
