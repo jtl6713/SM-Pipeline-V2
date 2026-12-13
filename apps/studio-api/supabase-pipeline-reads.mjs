@@ -4125,7 +4125,16 @@ export function deskHealOutputFilter(kind, options = {}) {
     const retry = encodeDeskLogicValue("Retry Pending");
     return `${quiet}&platform=eq.Facebook&auto_publish_enabled=eq.true&published_at=is.null`
       + `&platform_post_url=is.null&scheduled_post_date=lte.now()`
-      + `&or=(fb_publish_status.eq.${ready},fb_publish_status.eq.${retry})`;
+      + `&and=(or(publish_hold_reason.is.null,publish_hold_reason.eq.),or(fb_publish_status.eq.${ready},fb_publish_status.eq.${retry}))`;
+  }
+  // FB3 finalize of an existing post. The Airtable formula never reached
+  // Supabase, so Pending Finalize rows stayed on Home Past Due (11111).
+  if (kind === "facebook_fb3_finalize") {
+    const pending = encodeDeskLogicValue("Published Pending Finalize");
+    return `${quiet}&platform=eq.Facebook&published_at=is.null`
+      + `&fb_publish_status=eq.${pending}`
+      + `&publish_status=neq.${encodeDeskFilterValue("Published")}`
+      + `&error_messages->>Platform_Post_ID=not.is.null`;
   }
   // #4038: blank / Not Selected / Ready for Asset Prep → AP0C (NYC 10906).
   // Retry Pending + Publish_Retry_Eligible matches the Airtable carousel formula

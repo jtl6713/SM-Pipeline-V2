@@ -60,6 +60,9 @@
  * 24) fb_story_counted_no_media — FB Story with a prior dispatch and no media id
  *     → Failed + remote verification pending. Do not replay Graph (7518/8256/8710/8815).
  *     Dispatch count 0 still takes a first send. A saved media id is not this arm.
+ * 25) safety_hold_manual — a publish_hold_reason cannot auto-publish. Turn
+ *     auto_publish off and leave the hold text. Home then treats it as a manual
+ *     hold, not Past Due (11811 / 10835 / 11880). Never stamp Published.
  * 23) ig_story_rtp_cdn_create_arm — IG Story RTP/RTS + CDN, no container → copy
  *     CDN onto Publish_Asset_URL + auto_publish so AP1-IGS create admits
  *     (8269 / 10622). Also accepts Selected_Clip_1_URL CDN when preview blank
@@ -78,6 +81,7 @@
  * Must run on the guarded minute path — legacy light/heavy is unreachable while
  * WINDOWS_OUTAGE_GUARDED_SCHEDULER remains true.
  */
+import { igStoryContainerIsDead } from "./past-due-guarded-finish.mjs";
 import { supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
 import { predueRecoverableMediaUrl } from "./predue-hygiene.mjs";
 import {
@@ -300,6 +304,8 @@ export function pastDueIgStoryContainerPollArmCandidate(row, nowMs = Date.now())
   const bag = bagOf(row);
   if (!String(bag.IG_Story_Container_ID || "").trim()) return false;
   if (String(bag.IG_Story_Post_ID || "").trim()) return false;
+  // A failed upload must be cleared, not re-armed. Re-arming restores the container.
+  if (igStoryContainerIsDead(row)) return false;
   const status = String(bag.IG_Story_Status || "").trim();
   if (/^Failed$/i.test(status) && /Fatal/i.test(String(bag.IG_Story_Error_Message || ""))) {
     return false; // fatal path has its own rebook arm
@@ -626,8 +632,40 @@ function unwrapRenderClipList(row) {
   return null;
 }
 
+export function pastDueSafetyHoldManualCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (!String(row.publish_hold_reason || "").trim()) return false;
+  if (row.auto_publish_enabled === false) return false;
+  if (row.published_at || row.platform_post_url) return false;
+  return true;
+}
+
 export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
   const bag = bagOf(row);
+  // A safety hold is not a late job. Stop auto-publish and keep the hold text.
+  if (pastDueSafetyHoldManualCandidate(row, nowMs)) {
+    const nextBag = {
+      ...bag,
+      Auto_Publish_Enabled: false,
+      Publish_Retry_Eligible: false,
+      Studio_Publish_Dispatch_Note: "past-due-arm: safety hold stays unpublished",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "safety_hold_manual",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        auto_publish_enabled: false,
+        publish_retry_eligible: false,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_SAFETY_HOLD_MANUAL",
+    };
+  }
   // A counted Story with no media id must not stay Ready to Publish. Park the
   // same Failed state the publisher uses, without a second Graph create.
   if (pastDueFbStoryCountedNoMediaCandidate(row, nowMs)) {
@@ -1165,10 +1203,15 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
     };
   }
   if (pastDueFbPhotoPublishingNoPostCandidate(row, nowMs)) {
+    const lockAt = Date.parse(String(bag.Publish_Locked_At || ""));
+    const staleLock = !String(bag.Publish_Locked_By || "").trim()
+      || !Number.isFinite(lockAt)
+      || lockAt <= nowMs - 10 * 60 * 1000;
     const nextBag = {
       ...bag,
       FB_Publish_Status: "Ready for Assets",
       Auto_Publish_Enabled: true,
+      ...(staleLock ? { Publish_Locked_By: "", Publish_Locked_At: null } : {}),
       Studio_Publish_Dispatch_Note: "past-due-arm: FB Photo Publishing with no post id → Ready for Assets for FB0",
       [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
         at: new Date(nowMs).toISOString(),

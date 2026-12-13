@@ -31,8 +31,17 @@ test("facebook_fb0_ready uses column=op.value and quoted or= statuses", () => {
   assert.match(f, /platform=eq\.Facebook/);
   assert.match(f, /auto_publish_enabled=eq\.true/);
   assert.match(f, /scheduled_post_date=lte\.now\(\)/);
-  assert.match(f, /or=\(fb_publish_status\.eq\.%22Ready%20for%20Assets%22/);
+  assert.match(f, /or\(fb_publish_status\.eq\.%22Ready%20for%20Assets%22/);
   assert.match(f, /fb_publish_status\.eq\.%22Retry%20Pending%22/);
+  assert.match(f, /publish_hold_reason\.is\.null/);
+});
+
+test("facebook_fb3_finalize selects Pending Finalize rows that already have a post id", () => {
+  const f = deskHealOutputFilter("facebook_fb3_finalize");
+  assertColumnEqForm(f, "facebook_fb3_finalize");
+  assert.match(f, /fb_publish_status=eq\.%22Published%20Pending%20Finalize%22/);
+  assert.match(f, /Platform_Post_ID=not\.is\.null/);
+  assert.match(f, /publish_status=neq\./);
 });
 
 test("instagram_ap0c_ready uses column=op.value and quoted carousel statuses", () => {
