@@ -30,10 +30,10 @@ BEGIN
       OR jsonb_typeof(p_plan->'items') IS DISTINCT FROM 'array' THEN
         RETURN false;
     END IF;
-    SELECT count(*), count(DISTINCT (part->>'platform', part->>'output_type'))
+    SELECT count(*), count(DISTINCT (item->>'platform', item->>'output_type'))
       INTO expected_count, expected_distinct
-      FROM jsonb_array_elements(p_plan->'items') AS part
-      WHERE part->>'enabled' IS DISTINCT FROM 'false';
+      FROM jsonb_array_elements(p_plan->'items') AS fragment(item)
+      WHERE item->>'enabled' IS DISTINCT FROM 'false';
     IF expected_count < 1 OR expected_count > 24
       OR expected_distinct <> expected_count THEN
         RETURN false;
@@ -58,10 +58,10 @@ BEGIN
                AND o.studio_output_type=p.output_type
                AND o.airtable_record_id IS NOT NULL
                AND EXISTS (
-                  SELECT 1 FROM jsonb_array_elements(p_plan->'items') AS part
-                  WHERE part->>'enabled' IS DISTINCT FROM 'false'
-                    AND part->>'platform'=p.platform
-                    AND part->>'output_type'=p.output_type
+                  SELECT 1 FROM jsonb_array_elements(p_plan->'items') AS fragment(item)
+                  WHERE item->>'enabled' IS DISTINCT FROM 'false'
+                    AND item->>'platform'=p.platform
+                    AND item->>'output_type'=p.output_type
                )
            )
       INTO pro_count,pro_distinct,po_count,po_distinct,matching_count
@@ -120,8 +120,10 @@ BEGIN
   -- Never refuse a provider publication receipt after an external post:
   -- only pre-provider review and approval entry transitions are gated.
   IF NEW.output_status NOT IN ('Ready for Review','Approved for Publishing')
-     OR (TG_OP='UPDATE' AND OLD.output_status IS NOT DISTINCT FROM NEW.output_status)
      OR NEW.content_item_id IS NULL THEN RETURN NEW; END IF;
+  IF TG_OP='UPDATE' THEN
+    IF OLD.output_status IS NOT DISTINCT FROM NEW.output_status THEN RETURN NEW; END IF;
+  END IF;
 
   SELECT pr.* INTO r FROM public.content_items c
    JOIN public.production_requests pr ON pr.id=c.production_request_id
