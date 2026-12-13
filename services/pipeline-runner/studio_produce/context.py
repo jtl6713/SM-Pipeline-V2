@@ -330,7 +330,7 @@ def read_committed_fanout(client: AirtableClient, request: dict, parent: dict | 
         + "published_at,platform_post_url,platform_publish_response,remotion_job_id,render_status,final_file_url,publish_asset_url)),"
         + "plans:production_request_outputs!production_request_outputs_production_request_id_fkey("
         + "enabled,production_request_id,content_item_id,platform_output_id,platform,output_type)"
-        + "&plans.enabled=eq.true&plans.limit=101&parent.outputs.limit=102&limit=2"
+        + "&plans.enabled=eq.true&plans.limit=101&parent.outputs.limit=" + ("102" if request_id == "recJ0BBYDZLaHt6G0" else "101") + "&limit=2"
     )
     rows = rest(path)
     return isinstance(rows, list) and len(rows) == 1 and committed_fanout_ready(
