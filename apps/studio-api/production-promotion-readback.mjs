@@ -25,7 +25,7 @@ export function isRetiredCityIslandOutput(request, content, row) {
     && content.production_request_id === request.id
     && receipt?.schema === "studio.city-island-format-recovery.1"
     && receipt?.retired_output_id === "d9a296c4-38c9-424b-adeb-430d094005c1"
-    && receipt?.content_id === content.id
+    && receipt?.request_id === request.id && receipt?.content_id === content.id
     && row?.id === receipt.retired_output_id
     && row.airtable_record_id === "recuY71cqPtUJKH4W"
     && row.output_number === 11908
