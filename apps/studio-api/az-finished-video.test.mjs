@@ -791,7 +791,7 @@ test("4296 exact MAE group waits for metadata, reserves one future slot per tick
 // The existing request must retain Submitted and delivery intent until all
 // destinations have passed committed readback.
 test("finished video binds only exact reciprocal Submitted owner before fanout", async () => {
-  const source = readStudioWorkerSource();
+  const source = fs.readFileSync(path.join(here,"worker-functions-02.mjs"),"utf8");
   const start = source.indexOf("export async function bindFinishedVideoPromotionOwner(");
   const end = source.indexOf("/*__STUDIO_WORKER_END:bindFinishedVideoPromotionOwner__*/",start);
   assert.ok(start>=0 && end>start);
