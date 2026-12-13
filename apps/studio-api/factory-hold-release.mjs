@@ -34,7 +34,8 @@ function renderedNarrationSourceHold(row){
     preview?.schema==="studio.r2-render-preview.1"&&preview.key===key&&bag.Studio_Preview_R2_Key===key&&
     preview.sha256===digest&&preview.size_bytes===bytes&&proof.contract?.required_audio?.voiceover===true&&
     /^[a-f0-9]{64}$/.test(proof.contract?.input_source_hashes?.voiceover||"")&&
-    encoded?.width===proof.contract.width&&encoded.height===proof.contract.height&&
+    encoded&&Number.isInteger(encoded.width)&&encoded.width>0&&Number.isInteger(encoded.height)&&encoded.height>0&&
+    encoded.width===proof.contract.width&&encoded.height===proof.contract.height&&
     encoded.audio_streams===1&&Number.isFinite(encoded.peak_db)&&encoded.peak_db>-35&&
     Number.isFinite(encoded.mean_db)&&encoded.mean_db>-50&&Number.isFinite(encoded.duration_seconds)&&encoded.duration_seconds>0);
 }
