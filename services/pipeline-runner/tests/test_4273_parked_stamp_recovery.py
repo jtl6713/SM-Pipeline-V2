@@ -211,3 +211,83 @@ def test_ventanita_review_copy_does_not_write_approved_or_published_siblings(mon
     for fields in writes.values():
         assert set(fields)<={"Output_Caption","Output_Hashtags","Thumbnail_URL"}
     assert writes[recovery.VENTANITA_SIBLINGS[11874]]["Thumbnail_URL"]==parent["fields"]["Thumbnail_URL"]
+
+def chicago_fixture():
+    import json
+    request,job,parent,_=fixture()
+    rid=recovery.CHICAGO_REQUEST
+    jid,pid,_,_=recovery.SCOPE[rid]
+    request["id"]=rid
+    parent["id"]=pid
+    job["job_id"]=jid
+    scenes=[{"time":f"{i*4}-{(i+1)*4}","asset_id":asset,"voiceover":f"Scene {i+1}."}
+            for i,asset in enumerate(recovery.CHICAGO_ASSETS)]
+    request["fields"].update(Promoted_Content_Item=[pid],Script_Mode="Force exact",
+        Requested_Script=" ".join(s["voiceover"] for s in scenes),
+        Studio_Master_Assets_JSON=json.dumps([{"order":i+1,"media_asset_record_id":a}
+            for i,a in enumerate(recovery.CHICAGO_ASSETS)]),
+        Production_Notes="[story-first-production.1] "+json.dumps({"schema":"story-first-production.1",
+            "profile_id":"recT2rbKX3MF7cVFU","target_seconds":20,"scenes":scenes})
+            +"\nstory-first-auto-approved=1")
+    rows=[]
+    for n,oid in recovery.CHICAGO_TARGETS.items():
+        rows.append({"id":oid,"fields":{"Output_ID":n,"Content_Item":[pid],"Output_Status":"In Production",
+            "Do_Not_Publish":False,"Auto_Publish_Enabled":False,"Review_Status":"Pending Review","Publish_Status":"Not Ready"},
+            "_render_claim_output_snapshot":{"id":str(uuid.uuid4()),"airtable_record_id":oid}})
+    for n,(oid,j) in recovery.CHICAGO_STORIES.items():
+        rows.append({"id":oid,"fields":{"Output_ID":n,"Content_Item":[pid],"Output_Status":"Ready for Review",
+            "Render_Status":"Rendered","Studio_Output_Type":"Story","Do_Not_Publish":False,"Auto_Publish_Enabled":False,
+            "Review_Status":"Pending Review","Publish_Status":"Ready to Publish","Remotion_Job_ID":j,
+            "Final_File_URL":"https://example.com/final.mp4","Studio_Preview_URL":"https://example.com/preview.mp4"},
+            "_render_claim_output_snapshot":{"id":str(uuid.uuid4()),"airtable_record_id":oid}})
+    return request,job,parent,rows
+
+
+def test_chicago_exact_committed_storyboard_preserves_existing_story_claims():
+    request,job,parent,rows=chicago_fixture()
+    rest=Mock(return_value=[])
+    before=deepcopy(rows)
+    assert recovery.committed_stamp_candidate(None,request,job,parent,rows,parity=lambda *a:True,rest=rest)
+    targets=recovery.chicago_storyboard_targets(request,job,parent,rows)
+    assert targets==set(recovery.CHICAGO_TARGETS.values())
+    assert rows==before
+    for row in rows:
+        assert (row["_render_claim_output_snapshot"]["id"] in rest.call_args.args[0]) == (row["id"] in targets)
+
+
+@pytest.mark.parametrize("key,value",[
+    ("Requested_Script","different script"),("Script_Mode","AI decides"),
+    ("Studio_Master_Assets_JSON","[]"),("Production_Notes","missing storyboard acceptance"),
+])
+def test_chicago_refuses_changed_approved_storyboard(key,value):
+    request,job,parent,rows=chicago_fixture()
+    request["fields"][key]=value
+    assert not recovery.committed_stamp_candidate(None,request,job,parent,rows,parity=lambda *a:True,rest=lambda _:[])
+
+
+def test_chicago_refuses_existing_pending_claim_or_changed_story_artifact():
+    request,job,parent,rows=chicago_fixture()
+    assert not recovery.committed_stamp_candidate(None,request,job,parent,rows,parity=lambda *a:True,rest=lambda _:[{"claim_id":"prior"}])
+    rows[-1]["fields"]["Remotion_Job_ID"]="replacement"
+    assert not recovery.committed_stamp_candidate(None,request,job,parent,rows,parity=lambda *a:True,rest=lambda _:[])
+
+
+def test_chicago_story_review_copy_only_writes_metadata(monkeypatch):
+    from studio_produce import steps, thumbnail
+    request,job,parent,rows=chicago_fixture()
+    parent["fields"].update(Caption="Chicago architecture",Hashtags="#Chicago",
+                            Thumbnail_URL="https://example.com/cover-9x16.png")
+    monkeypatch.setattr(thumbnail,"is_designed_cover_url",lambda url:bool(url))
+    client=Mock()
+    by_id={row["id"]:row for row in rows}
+    client.get_record.side_effect=lambda table,oid:by_id[oid]
+    ctx={"request":request,"job":job,"parent":parent,"outputs":rows,"producer_lease_valid":lambda:True}
+    steps._chicago_storyboard_review_copy(client,ctx)
+    writes={call.args[1]:call.args[2] for call in client.update_record.call_args_list}
+    assert set(writes)=={v[0] for v in recovery.CHICAGO_STORIES.values()}
+    assert all(set(patch)=={"Output_Caption","Output_Hashtags","Thumbnail_URL"} for patch in writes.values())
+    client.reset_mock()
+    rows[-1]["fields"]["Review_Status"]="Approved"
+    with pytest.raises(steps.StepWait):
+        steps._chicago_storyboard_review_copy(client,ctx)
+    assert all(call.args[1]!=rows[-1]["id"] for call in client.update_record.call_args_list)
