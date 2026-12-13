@@ -11620,7 +11620,7 @@ export async function azEnsurePublicFinalFiles(env, requestId, options = {}) {
     const review = String(f(row, "Review_Status") || "").trim();
     const status = String(f(row, "Output_Status") || "").trim();
     const publishStatus = String(f(row, "Publish_Status") || "").trim();
-    if (review === "Approved" || /^(Approved for Publishing|Published)$/i.test(status)
+    if (Boolean(f(row,"Do_Not_Publish")) || !["In Production","Ready for Review"].includes(status) || review === "Changes Requested" || review === "Rejected" || review === "Approved" || /^(Approved for Publishing|Published)$/i.test(status)
         || /^(Publishing|Published)$/i.test(publishStatus) || item4PlatformOutputHasPublishedIdentity(row)) continue;
     const finalUrl = String(f(row, "Final_File_URL") || "").trim();
     const preview = String(f(row, "Studio_Preview_URL") || "").trim();
@@ -12453,7 +12453,9 @@ export async function advanceAzFinishedVideo(env, requestId, authorization, ctx 
     const approval = await azAutoApproveIfReady(env, requestId, {
       skipCover: true, skipFinals: true, approveLimit: 1, canonicalGroupRead: true,
     });
-    if (approval?.reason === "shared_original_master_not_verified" || (approval?.reason === "destination_not_ready" && !approval?.metadata_missing)) {
+    if (approval?.reason === "shared_original_master_not_verified" ||
+        (!approval?.metadata_missing && Array.isArray(approval?.blocked) && approval.blocked.length &&
+          !approval?.missing?.length && !approval?.duplicates?.length && !approval?.unsupported?.length)) {
       const finals = await azEnsurePublicFinalFiles(env, requestId, { stampLimit: 2 });
       return { ...approval, finals, ensure_outputs: ensureOutputs, phase };
     }
