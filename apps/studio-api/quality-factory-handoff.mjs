@@ -372,7 +372,7 @@ export function assessProductionFactoryHandoff({
   }
   const missing=plan.filter(x=>!(byKey.get(key(x.platform,x.type))||[]).length);
   for(const item of missing) {
-    report.findings.push(incident({stage:"fanout",kind:"production_factory_handoff",reason:"planned_output_missing",remediation:"If producer still active, monitor; otherwise reconcile original I3/I4 job and resume with lease/unique identity after readback",more:{platform:item.platform,output_type:item.type,existing_worker:"studioRecoverEmptyPlatformOutputCron (zero-only, narrowly eligible)"}}));
+    report.findings.push(incident({stage:"fanout",kind:"production_factory_handoff",reason:"planned_output_missing",remediation:"Hold at Production. If exact I3/I4 fanout is only partially committed, resume the original request under its guarded owner and canonical readback; never create a replacement request or use the zero-only healer on a partial set.",more:{platform:item.platform,output_type:item.type,existing_worker:"original I3/I4 partial-fanout continuation (zero-only healer is NOT eligible)"}}));
   }
   if (report.findings.length) {
     report.stage="fanout";
@@ -599,7 +599,9 @@ export async function scanRecentProductionFactoryHandoffs({
   if(scope!=="recent"&&!failureScope&&!recoveredScope&&!fanoutScope)throw Error("unknown handoff scan scope");
   const scopeName=fanoutScope?"completed_automatic_library_fanout_recoveries":recoveredScope?"completed_becky_recoveries":failureScope?"unresolved_production_requests":"latest_ready_production_requests";
   const requests=await read("production_requests?request_status="+(fanoutScope?"eq.Promoted":"in.(Promoted,Submitted)")
-    +(failureScope?"&or=(production_job->>step.in.(blocked,failed,error,escalated),and(production_job->>step.eq.stamp,production_job->>route.eq.uploaded%3Aphoto_sequence,production_job->>updated_at.lt."+encodeURIComponent(new Date(Date.parse(checkedAt)-30*60*1000).toISOString())+",production_notes.like."+encodeURIComponent("origin=autonomous cited_trend=library*")+"))":recoveredScope?"&production_job->>step=eq.done&production_job->heal->>resolved_at=not.is.null&output_plan_status=eq.Ready":fanoutScope?"&production_job->>step=eq.done&output_plan_status=eq.Ready&promoted_content_item_id=not.is.null&publish_status->>Studio_Approval_Recovery_Last_Attempt_At=not.is.null&publish_status->>Studio_Approval_Recovery_Error=is.null&production_notes=like."+encodeURIComponent("origin=autonomous cited_trend=library*"):"&output_plan_status=eq.Ready")
+    // Every stalled I3/I4 photo-sequence handoff is a Quality candidate, not only library cited-trend jobs.
+    // Miami 2026-12-12: the ordinary origin=autonomous request had 6 enabled destinations but only 3 links.
+    +(failureScope?"&or=(production_job->>step.in.(blocked,failed,error,escalated),and(production_job->>step.eq.stamp,production_job->>route.eq.uploaded%3Aphoto_sequence,production_job->>updated_at.lt."+encodeURIComponent(new Date(Date.parse(checkedAt)-30*60*1000).toISOString())+"))":recoveredScope?"&production_job->>step=eq.done&production_job->heal->>resolved_at=not.is.null&output_plan_status=eq.Ready":fanoutScope?"&production_job->>step=eq.done&output_plan_status=eq.Ready&promoted_content_item_id=not.is.null&publish_status->>Studio_Approval_Recovery_Last_Attempt_At=not.is.null&publish_status->>Studio_Approval_Recovery_Error=is.null&production_notes=like."+encodeURIComponent("origin=autonomous cited_trend=library*"):"&output_plan_status=eq.Ready")
     +"&select=airtable_record_id,promoted_content_item_id,"
     +"request_status,production_notes,output_plan,production_job,updated_at"
     +"&order="+(fanoutScope?"publish_status->>Studio_Approval_Recovery_Last_Attempt_At":recoveredScope?"production_job->heal->>resolved_at":"updated_at")+"."+(scope.endsWith("_oldest")?"asc":"desc")+",id.asc&limit="+n);
