@@ -49,6 +49,79 @@ export function storyHandoffMatches(request,approved) {
 export function hasStoryHandoffApproval(request) {
   return String(val(request,"Production_Notes")||"").split(/\r?\n/).some(line=>line.trim()===approvedMarker);
 }
+// Explicit storyboard approval authorizes production, never scheduling or publication.
+export function storyFirstReviewFanout(notes,status) {
+  if(!["Ready","Submitted"].includes(status))return false;
+  const lines=String(notes||"").split(/\r?\n/);
+  if(lines.filter(line=>line.trim()===approvedMarker).length!==1||
+     lines.filter(line=>line.trim()==="origin=prepare-to-review").length!==1)return false;
+  const directives=lines.filter(line=>line.startsWith(marker));
+  if(directives.length!==1)return false;
+  try {
+    const story=JSON.parse(directives[0].slice(marker.length));
+    return story?.schema==="story-first-production.1"&&rec(story.profile_id)&&
+      Array.isArray(story.scenes)&&story.scenes.length>0&&story.scenes.every(scene=>rec(scene?.asset_id));
+  }catch{return false;}
+}
+export function storyboardReviewSeedFields(){
+  return {Review_Status:"Pending Review",Publish_Status:"Not Ready",Auto_Publish_Enabled:false,Publish_Retry_Eligible:false};
+}
+
+// Canonical plan parity, including explicit disabled intent, is checked before
+// any missing-only destination write. A row is never inferred from title alone.
+export function storyboardFanoutInventory({request,idea,parent,plans,outputs}) {
+  const fail=reason=>({ok:false,reason});
+  const key=(p,t)=>String(p||"")+"::"+String(t||"");
+  if(!request?.id||!idea?.id||!parent?.id||
+     request.request_status!=="Submitted"||request.test_run_id||request.publish_status?.Test_Run_ID||idea.payload?.Test_Run_ID||
+     !storyFirstReviewFanout(request.production_notes,request.request_status)||
+     request.idea_candidate_id!==idea.id||
+     (request.promoted_content_item_id&&request.promoted_content_item_id!==parent.id)||
+     parent.production_request_id!==request.id||parent.content_profile_id!==idea.content_profile_id||
+     parent.content_status==="Archived"||[true,"true","Yes"].includes(parent.extras?.Do_Not_Produce)||idea.payload?.Studio_Hold_At||
+     idea.status!=="Promoted"||idea.production_mode!=="automatic"||idea.production_source!=="script_a_short"||
+     idea.payload?.Promoted_Content_Record_ID!==parent.airtable_record_id||
+     JSON.stringify(idea.payload?.["Production Requests"])!==JSON.stringify([request.airtable_record_id])||
+     JSON.stringify(parent.extras?.Production_Request)!==JSON.stringify([request.airtable_record_id]))
+    return fail("storyboard_owner_identity_changed");
+  if(request.master_asset_status!=="Ready"||request.output_plan_status!=="Ready"||
+     request.variant_status!=="Ready"||request.variant_manifest?.complete!==true)
+    return fail("storyboard_source_not_ready");
+  const items=request.output_plan?.schema_version==="item4.output-plan.1"&&Array.isArray(request.output_plan.items)
+    ?request.output_plan.items.filter(x=>x?.enabled!==false):[];
+  if(!items.length||items.length>24||!Array.isArray(plans)||!Array.isArray(outputs)||
+     plans.length>100||outputs.length>24||
+     items.some(x=>!x?.platform||!x?.output_type))
+    return fail("storyboard_plan_unavailable");
+  const keys=items.map(x=>key(x.platform,x.output_type));
+  const enabled=plans.filter(x=>x.enabled===true);
+  if(new Set(keys).size!==keys.length||enabled.length!==keys.length||
+     new Set(enabled.map(x=>key(x.platform,x.output_type))).size!==keys.length||
+     enabled.some(p=>p.production_request_id!==request.id||
+       !keys.includes(key(p.platform,p.output_type))||!rec(p.airtable_record_id)||
+       (p.content_item_id&&p.content_item_id!==parent.id)))
+    return fail("storyboard_enabled_plan_mismatch");
+  if(new Set(outputs.map(x=>x.id)).size!==outputs.length||
+     new Set(outputs.map(x=>key(x.platform,x.studio_output_type))).size!==outputs.length)
+    return fail("storyboard_output_duplicate");
+  const orphans=[];
+  const seen=new Set();
+  for(const output of outputs){
+    const refs=output.error_messages?.Production_Request_Output;
+    const plan=Array.isArray(refs)&&refs.length===1?enabled.find(p=>p.airtable_record_id===refs[0]):null;
+    if(!plan||seen.has(plan.id)||output.content_item_id!==parent.id||
+       output.content_profile_id!==parent.content_profile_id||
+       key(output.platform,output.studio_output_type)!==key(plan.platform,plan.output_type)||
+       (plan.platform_output_id&&plan.platform_output_id!==output.id))
+      return fail("storyboard_output_owner_mismatch");
+    seen.add(plan.id);
+    if(!plan.platform_output_id||!plan.content_item_id)orphans.push({plan,output});
+  }
+  if(enabled.some(p=>p.platform_output_id&&!outputs.some(o=>o.id===p.platform_output_id)))
+    return fail("storyboard_linked_output_missing");
+  return {ok:true,orphans,expected:keys.length,missing:enabled.length-outputs.length};
+}
+
 export async function queueApprovedStoryFirst({idea,verifyStory,listRequests,loadRequest,createDraft,
     verifyDraft,commitRequestApproval,commitIdeaAcceptance,enqueue,readJob}) {
   if(!rec(idea?.id)||val(idea,"Studio_Production_Mode")!=="automatic"||
