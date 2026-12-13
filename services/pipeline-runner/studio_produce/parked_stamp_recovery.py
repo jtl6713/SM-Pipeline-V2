@@ -33,9 +33,10 @@ def scope_matches(request, job, parent):
         and not field_str(request,"Test_Run_ID")
         and not needs_selected_photo_acceptance(request))
 
-def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=read_committed_fanout, rest=None):
-    if (not scope_matches(request,job,parent) or job.get("detail") != WAIT_DETAIL
-            or not job_is_stale(job) or len(outputs) != 6
+def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=read_committed_fanout, rest=None, admission=True):
+    if (not scope_matches(request,job,parent)
+            or (admission and (job.get("detail") != WAIT_DETAIL or not job_is_stale(job)))
+            or len(outputs) != 6
             or len({o.get("id") for o in outputs}) != 6
             or any(field_str(request,k) != "Ready" for k in
                 ("Studio_Master_Asset_Status","Studio_Variant_Status","Studio_Output_Plan_Status"))):
