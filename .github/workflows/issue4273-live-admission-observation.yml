@@ -87,7 +87,7 @@ jobs:
           trap 'rm -rf "$work"' EXIT
           npm install --prefix "$work" --no-save --silent wrangler@4.123.0
           set +e
-          timeout -s INT 105s "$work/node_modules/.bin/wrangler" tail chicagoshining-studio-api --format json >"$work/events" 2>"$work/errors"
+          timeout -s INT 125s "$work/node_modules/.bin/wrangler" tail chicagoshining-studio-api --format json >"$work/events" 2>"$work/errors"
           rc=$?
           set -e
           python - "$work/events" <<'PY'
@@ -124,7 +124,7 @@ jobs:
                   missing=re.search(r'\b([a-zA-Z_][a-zA-Z_0-9]{1,80}) is not defined',msg)
                   exceptions.append({'type':name if name in ['Error','TypeError','ReferenceError','RangeError','SyntaxError','AbortError'] else 'other','categories':tags,'missing_identifier':missing.group(1) if missing else None})
               m=re.search(r'4403 minute render refill[^\n]*"reason"\s*:\s*"([a-z0-9_]+)"',joined)
-              results.append({'cron':meta.get('cron') if meta.get('cron') in ['* * * * *','*/5 * * * *','0 6 * * *'] else 'other','outcome':event.get('outcome') if event.get('outcome') in ['ok','exception','exceededCpu','exceededMemory','canceled','unknown','scriptNotFound','responseStreamDisconnected'] else 'other','logs':len(messages),'guarded_scheduler_seen':'GUARDED_SCHEDULER_ACTIVE' in joined,'outage_pause_seen':'WINDOWS_OUTAGE_SCHEDULED_ADMISSION_PAUSED' in joined,'refill_seen':'4403 minute render refill' in joined,'refill_reason':m.group(1) if m else None,'exceptions':exceptions})
+              results.append({'cron':str(meta.get('cron')) if re.fullmatch(r'[0-9*/ ,\-]{1,64}',str(meta.get('cron') or '')) else ('missing' if not meta.get('cron') else 'other'),'outcome':event.get('outcome') if event.get('outcome') in ['ok','exception','exceededCpu','exceededMemory','canceled','unknown','scriptNotFound','responseStreamDisconnected'] else 'other','event_keys':sorted(k for k in meta if k in ['cron','scheduledTime','scheduled_time','type','alarmTime']),'logs':len(messages),'guarded_scheduler_seen':'GUARDED_SCHEDULER_ACTIVE' in joined,'outage_pause_seen':'WINDOWS_OUTAGE_SCHEDULED_ADMISSION_PAUSED' in joined,'refill_seen':'4403 minute render refill' in joined,'refill_reason':m.group(1) if m else None,'exceptions':exceptions})
           print('CRON_DIAGNOSTIC='+json.dumps(results))
           PY
           if grep -Eiq 'authentication|permission|unauthorized|forbidden' "$work/errors"; then echo 'tail_permission_unavailable=true'; exit 1; fi
