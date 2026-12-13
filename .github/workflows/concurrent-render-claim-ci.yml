@@ -8,6 +8,7 @@ on:
       - 'apps/studio-api/migrations/20261213_la_failed_share_3094.sql'
       - 'apps/studio-api/tests/la-failed-share-3094.sql'
       - 'apps/studio-api/migrations/20261213_recovery_qa_retry_3094.sql'
+      - 'apps/studio-api/migrations/20261213_recovery_qa_retry_audit_acl_3094.sql'
       - 'apps/studio-api/tests/recovery-qa-retry-3094.sql'
       - 'apps/studio-api/tests/render-claim-ledger-4403.sql'
       - 'apps/studio-api/tests/render-claim-races-4403.py'
