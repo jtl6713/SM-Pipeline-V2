@@ -13,6 +13,6 @@ test("permanent Item4 Quality gates can run as service_role but not public or us
    assert.ok(first.includes("REVOKE ALL ON FUNCTION public."+name));
    assert.ok(grant.includes("GRANT EXECUTE ON FUNCTION public."+name+" TO service_role;"));
  }
- assert.doesNotMatch(grant,/GRANT\s+(?:ALL|EXECUTE).*\b(?:PUBLIC|anon|authenticated)\b/i);
+ assert.doesNotMatch(grant,/^\s*GRANT\s+(?:ALL|EXECUTE)[^\n]*\bTO\s+(?:PUBLIC|anon|authenticated)\b/im);
  assert.doesNotMatch(grant,/SECURITY DEFINER|GRANT\s+(?:ALL|INSERT|UPDATE|DELETE)\s+ON\s+TABLE/i);
 });
