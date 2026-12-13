@@ -323,3 +323,43 @@ test("guarded scheduler preserves all QA scope rotations and independently reads
   assert.match(guarded,/readPreview: \(key,size\) => readQualityFactoryPreview\(env.STUDIO_MEDIA,key,size\)/);
   assert.doesNotMatch(guarded,/repair:|canaryRecordId:/);
 });
+
+test("3094 claim QA uses authenticated exact preview bytes only when binding unavailable",async()=>{
+  const {readClaimQualityPreview,readAuthenticatedQualityPreview}=await import("./quality-factory-handoff-cron.mjs");
+  const key="studio/previews/recAAAAAAAAAAAAAA/jobs/job-123.mp4";
+  const bytes=new Uint8Array([1,2,3]);
+  const response=(data=bytes,headers={})=>new Response(data,{status:200,headers:{"Content-Type":"video/mp4","Content-Length":"3",...headers}});
+  let calls=0,secrets=0;
+  const fetcher=async(url,options)=>{
+    calls++;
+    const parsed=new URL(url);
+    assert.equal(parsed.origin,"https://chicagoshining-r2-upload.joseph-t-logan.workers.dev");
+    assert.equal(parsed.pathname,"/internal/render-preview");
+    assert.equal(parsed.searchParams.get("key"),key);
+    assert.equal(parsed.searchParams.get("size"),"3");
+    assert.equal(options.method,"GET");
+    assert.equal(options.redirect,"error");
+    assert.equal(options.headers["x-pipeline-secret"],"test-secret");
+    return response();
+  };
+  const getSecret=async()=>{secrets++;return "test-secret"};
+  const good={head:async()=>({size:3,etag:"a"}),get:async()=>({size:3,body:true,arrayBuffer:async()=>bytes.buffer})};
+  assert.equal(await readClaimQualityPreview(good,key,3,{getSecret,fetcher}),bytes.buffer);
+  assert.equal(calls,0);assert.equal(secrets,0);
+  assert.deepEqual(new Uint8Array(await readClaimQualityPreview({head:async()=>null},key,3,{getSecret,fetcher})),bytes);
+  assert.equal(calls,1);assert.equal(secrets,1);
+  assert.equal(await readClaimQualityPreview(null,"https://other.invalid/file.mp4",3,{getSecret,fetcher}),null);
+  assert.equal(await readClaimQualityPreview(null,key,33*1024*1024,{getSecret,fetcher}),null);
+  assert.equal(calls,1);assert.equal(secrets,1);
+  assert.equal(await readAuthenticatedQualityPreview(key,3,{secret:"",fetcher}),null);
+  for(const bad of [
+    ()=>new Response(null,{status:403}),
+    ()=>response(bytes,{"Content-Type":"text/html"}),
+    ()=>response(bytes,{"Content-Length":"4"}),
+    ()=>response(new Uint8Array([1,2])),
+    ()=>response(new Uint8Array([1,2,3,4])),
+  ])assert.equal(await readAuthenticatedQualityPreview(key,3,{secret:"test-secret",fetcher:async()=>bad()}),null);
+  const worker=await readFile(new URL("./worker.js",import.meta.url),"utf8");
+  assert.match(worker,/readPreview:\(key,size\)=>readClaimQualityPreview/);
+  assert.match(worker,/\["R2_UPLOAD_WORKER_SECRET"\],undefined,\{requireSupabase:true\}/);
+});

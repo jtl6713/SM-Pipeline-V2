@@ -49,6 +49,7 @@ import {
   runQualityFactoryHandoffCron,
   guardedQualityFactoryHandoffMinute,
   readQualityFactoryPreview,
+  readClaimQualityPreview,
 } from "./quality-factory-handoff-cron.mjs";
 import {inspectNextSettledRender,sharedRenderQaPreferred} from "./quality-render-claim-4403.mjs";
 import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.mjs";
@@ -1551,7 +1552,7 @@ export default {
           // Previous release: 0.10.1255-city-island-guarded-cron-4522
           // Previous release: 0.10.1256-pastdue-arm-note-admit-975a
           // Previous release: 0.10.1263-recovery-hold-clarity
-          version: "0.10.1265-exact-frozen-mix-4324",
+          version: "0.10.1266-qa-preview-transport-3094",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5053,6 +5054,14 @@ export default {
     const renderClaimQaOptions={
       healthy:renderClaimQaHealthy,
       preferShared:sharedRenderQaPreferred(scheduledAt),
+      // Use the same governed single-claim QA slot; never fall back to Airtable
+      // settings or unauthenticated/public preview bytes.
+      readPreview:(key,size)=>readClaimQualityPreview(env.STUDIO_MEDIA,key,size,{
+        getSecret:async()=>{
+          const settings=await studioActivePipelineSettings(env,["R2_UPLOAD_WORKER_SECRET"],undefined,{requireSupabase:true});
+          return settings.R2_UPLOAD_WORKER_SECRET;
+        }
+      }),
       write:(path,body)=>adminHoldSupabaseRest(env,path,{method:"POST",body,headers:{Prefer:"return=representation"}}),
     };
     // #4522: continue only a separately reviewed, committed exact retirement.
