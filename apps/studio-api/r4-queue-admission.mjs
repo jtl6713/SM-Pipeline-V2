@@ -88,8 +88,34 @@ export function r4DeferredClaimCursorAllowed(payload,headId,manualPriority=false
     && run?.reason==="canonical_render_launch_requires_reconciliation";
 }
 
+// Exact already-claimed owner revisions, never general permission to admit held work.
+// The Runner separately checks the full immutable scoped receipt and keyed renderer.
+const EXACT_OWNER_MIX_REVISIONS = Object.freeze({
+  recq0605L8XrZbODp: "cf7c8c13-6c65-4b37-a2a1-2f2b40af1179",
+  receTWWl1nYV8rB0b: "cf7c8c13-6c65-4b37-a2a1-2f2b40af1177",
+});
+export function r4ExactOwnerMixEligible(record, field = (row, name) => row?.fields?.[name]) {
+  const revision=EXACT_OWNER_MIX_REVISIONS[record?.id];
+  if (!revision || !Object.hasOwn(EXACT_OWNER_MIX_REVISIONS,record.id)) return false;
+  let marker=field(record,"Studio_Scoped_Mix_4324");
+  try { if(typeof marker==="string") marker=JSON.parse(marker); } catch { return false; }
+  return marker?.revision_id===revision && marker.state==="claimed" &&
+    marker.mix?.owner_feedback_recovery?.schema==="studio.owner-mix-recovery.1" &&
+    marker.mix.music===.57 && marker.mix.voice===1.5 &&
+    marker.mix.ducked===.1995 && marker.mix.ducking===true && marker.mix.fade===6 &&
+    field(record,"Render_Status")==="Ready for Render" &&
+    field(record,"Output_Status")==="In Production" &&
+    field(record,"Review_Status")==="Changes Requested" &&
+    field(record,"Publish_Status")==="Not Ready" &&
+    field(record,"Do_Not_Publish")===true && field(record,"Auto_Publish_Enabled")===false &&
+    field(record,"Publish_Hold_Source")==="factory-scoped-mix-4324" &&
+    field(record,"Publish_Hold_Reason")==="Selected-output mix requires independent QA" &&
+    !["Test_Run_ID","Remotion_Job_ID","Final_File_URL","Studio_Preview_URL","Published_At","Platform_Post_URL",
+      "Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At"].some(k=>Boolean(field(record,k)));
+}
 /** Match the existing canonical ordinary claim's hold policy, never release a hold. */
 export function r4QueueAdmissionHoldEligible(record, field = (row, name) => row?.fields?.[name]) {
+  if (r4ExactOwnerMixEligible(record,field)) return true;
   const reason = String(field(record, "Publish_Hold_Reason") || "");
   if (reason === "Recovery fanout requires separate safety verification before publishing.") return true;
   return !reason && field(record, "Do_Not_Publish") !== true;
