@@ -1555,3 +1555,40 @@ def test_parked_paid_story_recovery_requires_durable_original_owner(monkeypatch)
     monkeypatch.setattr(story_generation_claim,"load_receipted_story_recovery",
         lambda *a,**kw: (_ for _ in ()).throw(RuntimeError("receipt changed")))
     assert not processor.corrected_story_job_candidate(request,job,parent,rows,object())
+
+
+def test_uncommitted_fanout_yields_before_stamp_or_render(monkeypatch):
+    import pytest
+    from studio_produce import steps
+
+    request = {"id": "recOriginalReq1"}
+    parent = {"id": "recOriginalParent"}
+    outputs = [{"id": "recExistingOutput"}]
+    ctx = {"request": request, "parent": parent, "outputs": outputs}
+    calls = []
+    monkeypatch.setattr(steps, "requires_committed_fanout", lambda r: r is request)
+    def incomplete(client, r, p, o):
+        calls.append((r, p, o))
+        return False
+    monkeypatch.setattr(steps, "read_committed_fanout", incomplete)
+    # Before any media preparation, writes, or renderer admission, stamp
+    # must signal the existing bounded durable downstream wait path.
+    with pytest.raises(steps.DurableFanoutWait, match="complete committed platform destination handoff"):
+        steps.step_stamp(object(), ctx)
+    assert calls == [(request, parent, outputs)]
+    assert ctx["outputs"] == outputs
+
+
+def test_committed_fanout_check_keeps_transport_failure_distinct(monkeypatch):
+    import pytest
+    from studio_produce import steps
+
+    ctx = {"request": {}, "parent": {}, "outputs": []}
+    monkeypatch.setattr(steps, "requires_committed_fanout", lambda _: True)
+    monkeypatch.setattr(steps, "read_committed_fanout", lambda *args: True)
+    steps._require_committed_destinations(object(), ctx)
+    def unavailable(*args):
+        raise TimeoutError("canonical read unavailable")
+    monkeypatch.setattr(steps, "read_committed_fanout", unavailable)
+    with pytest.raises(TimeoutError, match="canonical read unavailable"):
+        steps._require_committed_destinations(object(), ctx)
