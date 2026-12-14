@@ -1,0 +1,31 @@
+name: Issue 4632 exact 13017 render receipt (read only)
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue4632-exact-13017-render-receipt.yml']
+permissions:
+  contents: read
+jobs:
+  observe:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'diagnostic/4632-exact-13017-render-receipt'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Read exact saved job and capacity without dispatch
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE='https://render.chicagoshining.com'
+          JOB='job-20261214192739-3c96d467-8b3a4e59bfe942439a23eb7e32a6f8fe'
+          curl -fsS --max-time 15 "$BASE/health" -o /tmp/health.json
+          jq -ce '{active:.remotionActiveRenders,in_flight:.remotionInFlightJobs,queued:.remotionQueuedRenders,capacity:.remotionExecutionCapacity}' /tmp/health.json
+          status=$(curl -sS --max-time 15 -o /tmp/job.json -w '%{http_code}' "$BASE/status/$JOB")
+          echo "exact_job_http=$status"
+          case "$status" in
+            200)
+              jq -ce --arg expected "$JOB" '{expected_job:$expected,returned_job:(.jobId // .job_id // null),state:(.status // .state // null),output_present:((.outputUrl // .output_url // .url // "")|length>0),error_present:((.error // "") != ""),updated_at:(.updatedAt // .updated_at // null)}' /tmp/job.json
+              ;;
+            404|410) echo 'exact_job_not_found_or_expired=true' ;;
+            *) exit 1 ;;
+          esac
+          echo 'READ_ONLY=true no_dispatch=true no_publication=true'
