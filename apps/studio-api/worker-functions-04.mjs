@@ -11807,7 +11807,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
         ? null : (f(idea, "Production_Video_Duration") || 30),
       production_notes: stampPrepareToReviewNotes(f(idea, "Production_Notes")),
     }, env);
-    requestRecord = await createDraftForIdea(env, idea, authorization, input, selectedAdmission ? {directModeLease:true,expectedAutomaticSelection:selectedAdmission} : {});
+    requestRecord = await createDraftForIdea(env, idea, authorization, input, selectedAdmission ? {directModeLease:true,expectedAutomaticSelection:selectedAdmission,existingReadyClaim:lease} : {});
   }
   if (!manualAssetSelection) {
     if(!libraryRecovery)await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);
