@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {captionRecoveryEligible,captionRecoverySource,recoverCompletedCaptions} from "./completed-caption-recovery.mjs";
+import {captionRecoveryEligible,captionRecoverySource,captionAuthoringEligible,recoverCompletedCaptions} from "./completed-caption-recovery.mjs";
 const ids=Array.from({length:4},(_,i)=>"00000000-0000-4000-8000-"+String(i+1).padStart(12,"0"));
 function fixture(){
   const sha="a".repeat(64),url="https://media.chicagoshining.com/studio/previews/original.mp4";
@@ -58,4 +58,38 @@ test("shared lock, exact fanout and CAS preserve artifact and approval; no repea
   assert.equal(row.remotion_job_id,"original");
   assert.equal((await recoverCompletedCaptions({read,withLock})).restored,0);
   assert.equal(writes,1);
+});
+
+
+test("author missing automatic copy with exact market, source, fanout and immutable render",async()=>{
+ const {row,parent,request,idea}=fixture();
+ parent.extras.Caption=null;parent.content_title="Astoria’s Two Bridge Giants";parent.airtable_record_id="rec12345678901235";
+ request.airtable_record_id="rec12345678901236";request.updated_at=parent.updated_at;request.master_assets=[{caption:"Astoria Park"}];
+ request.production_job.step="render";idea.updated_at=parent.updated_at;idea.production_source="idea";
+ assert.equal(captionAuthoringEligible(row,parent,request,idea),true);
+ assert.equal(captionAuthoringEligible(row,parent,request,{...idea,production_mode:"manual"}),false);
+ assert.equal(captionAuthoringEligible(row,parent,{...request,publish_status:{Caption_Mode:"Force exact"}},idea),false);
+ const profile={id:row.content_profile_id,market_name:"New York City",active:true};
+ let calls=0,writes=0,full=true,lock=false,changed=false;
+ const read=async(path,opts)=>{
+   if(path.startsWith("platform_outputs?output_status"))return row.output_caption?[]:[{id:row.id,airtable_record_id:row.airtable_record_id}];
+   if(path.startsWith("content_items?"))return [parent];
+   if(path.startsWith("production_requests?"))return [changed?{...request,updated_at:"changed"}:request];
+   if(path.startsWith("idea_candidates?"))return [idea];
+   if(path.startsWith("content_profiles?"))return [profile];
+   if(path.startsWith("rpc/"))return full;
+   if(opts?.method==="PATCH"){assert.equal(lock,true);assert.deepEqual(opts.body,{output_caption:"Two bridges, one beautiful Astoria waterfront."});writes++;Object.assign(row,opts.body);return [row];}
+   return [row];
+ };
+ const withLock=async(id,fn)=>{lock=true;try{return await fn();}finally{lock=false;}};
+ const authorCaption=async({profile:p})=>{assert.equal(p.market_name,"New York City");calls++;return "Two bridges, one beautiful Astoria waterfront.";};
+ full=false;
+ assert.equal((await recoverCompletedCaptions({read,withLock,authorCaption})).restored,0);assert.equal(calls,0);
+ full=true;
+ const result=await recoverCompletedCaptions({read,withLock,authorCaption:async args=>{const caption=await authorCaption(args);changed=true;return caption;}});
+ assert.equal(result.restored,0);assert.equal(writes,0);
+ changed=false;
+ assert.equal((await recoverCompletedCaptions({read,withLock,authorCaption})).restored,1);
+ assert.equal(writes,1);assert.equal(row.remotion_job_id,"original");
+ assert.equal((await recoverCompletedCaptions({read,withLock,authorCaption})).restored,0);
 });
