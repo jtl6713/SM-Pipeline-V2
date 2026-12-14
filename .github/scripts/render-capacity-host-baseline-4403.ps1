@@ -10,6 +10,12 @@ for($i=0;$i -lt 3;$i++){
   $phase='sample'
   $cpu=@(Get-CimInstance Win32_Processor)
   $mem=Get-CimInstance Win32_OperatingSystem
+  # Read-only commit/pagefile pressure and process-name aggregate; no command lines, IDs or paths.
+  $perf=Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory
+  $paging=@(Get-CimInstance Win32_PageFileUsage)
+  $groups=@(Get-CimInstance Win32_Process | Group-Object Name | ForEach-Object {
+    [ordered]@{name=[string]$_.Name; count=[int]$_.Count; working_set_bytes=[int64](($_.Group|Measure-Object WorkingSetSize -Sum).Sum)}
+  } | Sort-Object { $_.working_set_bytes } -Descending | Select-Object -First 8)
   $rh=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 8
   if($rh.ok -ne $true){throw 'renderer_health_unverified'}
   # Whole-host process names only, never command lines, arguments, paths or
@@ -22,6 +28,17 @@ for($i=0;$i -lt 3;$i++){
     logical_cpu=[int]($cpu|Measure-Object NumberOfLogicalProcessors -Sum).Sum
     cpu_percent=[double]($cpu|Measure-Object LoadPercentage -Average).Average
     free_memory_bytes=[int64]$mem.FreePhysicalMemory*1024
+    committed_bytes=[int64]$perf.CommittedBytes
+    commit_limit_bytes=[int64]$perf.CommitLimit
+    commit_headroom_bytes=[int64]$perf.CommitLimit-[int64]$perf.CommittedBytes
+    pagefile_allocated_mib=[int64](($paging|Measure-Object AllocatedBaseSize -Sum).Sum)
+    pagefile_used_mib=[int64](($paging|Measure-Object CurrentUsage -Sum).Sum)
+    pagefile_peak_mib=[int64](($paging|Measure-Object PeakUsage -Sum).Sum)
+    top_working_set_groups=$groups
+    capacity_reason=[string]$rh.remotionExecutionCapacity.reason
+    capacity_reserved=$rh.remotionExecutionCapacity.reserved
+    capacity_available=$rh.remotionExecutionCapacity.available
+
     max_concurrent=[int]$rh.remotionMaxConcurrent
     active=[int]$rh.remotionActiveRenders
     in_flight=[int]$rh.remotionInFlightJobs
