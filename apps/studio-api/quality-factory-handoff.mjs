@@ -428,7 +428,14 @@ export function assessProductionFactoryHandoff({
   }
   if (report.findings.length) {
     report.stage="fanout";
-    report.status=activeJob(request) ? "in_progress" : "repair_required";
+    // A parked stamp is not active fanout indefinitely. Preserve the
+    // unresolved 30-minute stamp reconciliation contract.
+    const stampProgress=Date.parse(request.production_job?.updated_at||"");
+    const observedAt=Date.parse(at);
+    const staleStamp=str(request.production_job?.step)==="stamp" &&
+      Number.isFinite(stampProgress) && Number.isFinite(observedAt) &&
+      observedAt-stampProgress>=30*60000;
+    report.status=activeJob(request) && !staleStamp ? "in_progress" : "repair_required";
     return report;
   }
   // #4632: parent activity must not mask completed siblings. Keep the
