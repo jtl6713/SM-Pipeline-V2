@@ -905,7 +905,7 @@ def step_themes(client: AirtableClient, ctx: dict[str, Any]) -> str:
     if not needed and not need_caption and not need_script:
         # Existing parent copy may have bypassed SAI1 entirely. Clean only
         # uncommitted output metadata, not the owner source or approved siblings.
-        if not caption_locked(request) and (field_str(parent, "Hashtags") or "#" in field_str(parent, "Caption")):
+        if not caption_locked(request) and (field_str(parent, "Caption") or field_str(parent, "Hashtags")):
             apply_caption(client, parent, ctx["outputs"], {}, market=studio_market_for_request(client, request, parent), preserve_parent=True)
         ensure_slide_voiceover_timeline(client, request, parent, total=slide_total)
         return "audio"
@@ -1301,6 +1301,77 @@ def _chicago_storyboard_review_copy(client, ctx):
             client.update_record(PLATFORM_OUTPUTS_TABLE, oid, patch, typecast=True)
 
 
+def _prepare_pending_ai_review_copy(client: AirtableClient, ctx: dict[str, Any], rows: list[dict[str, Any]]) -> None:
+    """Ensure ordinary AI-decides copy even if a durable resume skipped themes.
+
+    Use the existing SAI1 and caption writer, never change an owned render,
+    approved/held destination, exact caption, or finished passthrough. No
+    render/approval transition is part of this metadata checkpoint.
+    """
+    request, parent = ctx["request"], ctx.get("parent")
+    if not parent or is_finished(ctx) or caption_locked(request):
+        return
+
+    def eligible(row):
+        return (
+            field_str(row, "Studio_Effective_Caption_Mode").lower() == "ai decides"
+            and field_str(row, "Output_Status") == "In Production"
+            and not field_str(row, "Output_Caption").strip()
+            and _finished_metadata_writable(row)
+            and not any(field_str(row, name) for name in (
+                "Studio_Effective_Requested_Caption", "Production_Approved_At",
+                "Remotion_Job_ID", "Remotion_Status_URL", "Final_File_URL",
+                "Studio_Preview_URL", "Studio_Story_Voiceover_Receipt_JSON",
+                "Studio_Selected_Photo_Render_Claim", "Studio_Scheduled_At",
+                "Studio_Render_Review_Hold_Active", "Factory_Review_Handoff_Safety_Hold_At",
+                "SM_Factory_Held_Review_Receipt", "Scheduled_Post_Date",
+            ))
+            and field_str(row, "Render_Status") not in {"Rendering", "Rendered", "Failed", "Blocked"}
+        )
+
+    pending = [row for row in rows if eligible(row)]
+    if not pending:
+        return
+    lease = ctx.get("producer_lease_valid")
+    if lease and not lease():
+        raise StepWait("Waiting for existing producer lease for caption preparation")
+    parent = client.get_record(CONTENT_ITEMS_TABLE, parent["id"])
+    pending = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in pending]
+    pending = [row for row in pending if eligible(row)]
+    if not pending:
+        return
+    market = studio_market_for_request(client, request, parent)
+    themes = {}
+    if not field_str(parent, "Caption").strip():
+        from sai1.processor import process_request
+        title = theme_title(request, parent).strip()
+        if not title:
+            raise StepWait("Waiting for caption source title")
+        photos = _ordered_photo_assets(request)
+        assets = photos if photos is not None else master_assets(request)
+        covered = _slide_captions(assets, title=title)
+        result = process_request(
+            title=title, covered_text="\\n".join(f"{i + 1}. {s}" for i, s in enumerate(covered)) or "(none)",
+            needed=0, total=max(1, len(assets)), market=market,
+        )
+        themes = result.get("themes") or {}
+        if not str(themes.get("post_caption") or "").strip():
+            raise StepWait("Waiting for generated post caption")
+    if lease and not lease():
+        raise StepWait("Waiting for existing producer lease for caption preparation")
+    parent = client.get_record(CONTENT_ITEMS_TABLE, parent["id"])
+    pending = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in pending]
+    pending = [row for row in pending if eligible(row)]
+    if not pending:
+        return
+    apply_caption(client, parent, pending, themes, market=market)
+    ctx["parent"] = client.get_record(CONTENT_ITEMS_TABLE, parent["id"])
+    if not field_str(ctx["parent"], "Caption").strip():
+        raise StepWait("Waiting for persisted parent post caption")
+    if any(eligible(client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"])) for row in pending):
+        raise StepWait("Waiting for persisted platform post caption")
+
+
 def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
     _require_committed_destinations(client, ctx)
     if not ctx.get("outputs"):
@@ -1380,6 +1451,11 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
             _ventanita_review_copy(client,ctx,scoped_targets)
         ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE,row["id"]) for row in ctx["outputs"]]
     stamp_rows = [row for row in ctx["outputs"] if not scoped_targets or row["id"] in scoped_targets]
+    _prepare_pending_ai_review_copy(client, ctx, stamp_rows)
+    stamp_rows = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in stamp_rows] if any(
+        field_str(row, "Studio_Effective_Caption_Mode").lower() == "ai decides"
+        and not field_str(row, "Output_Caption").strip() for row in stamp_rows
+    ) else stamp_rows
     result = stamp_outputs(client, ctx["request"], stamp_rows, ctx["parent"])
     if result["missing"]:
         raise StepBlocked(f"{len(result['missing'])} output(s) are missing a complete source package")
@@ -1870,6 +1946,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         # looping on "Rendering 0/N" with no Remotion job.
         run_voiceover_p2(client, ctx)
     render_rows = [row for row in ctx["outputs"] if not exact_targets or row["id"] in exact_targets]
+    _prepare_pending_ai_review_copy(client, ctx, render_rows)
     copy_voiceover_to_outputs(client, ctx.get("parent") or {}, render_rows)
     from studio_produce.shared_render import (
         build_shared_render_plan,
