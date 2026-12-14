@@ -320,6 +320,7 @@ export function pastDueIgStoryContainerPollArmCandidate(row, nowMs = Date.now())
  */
 export function pastDueIgStoryRtpCdnCreateArmCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (String(row.publish_hold_reason || "").trim()) return false;
   if (row.platform !== "Instagram") return false;
   if (!/Story/i.test(String(row.platform_output_type || row.format || ""))) return false;
   const bag = bagOf(row);
@@ -632,6 +633,59 @@ function unwrapRenderClipList(row) {
   return null;
 }
 
+/**
+ * Facebook Photo already at Ready for Assets with no post id, blocked by a
+ * publish lock older than 10 minutes (Miami 11043, FB2 since the prior morning).
+ * The Publishing-only lock clear never sees this status.
+ */
+export function pastDueFbPhotoStaleLockCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (String(row.publish_hold_reason || "").trim()) return false;
+  if (row.platform !== "Facebook") return false;
+  if (!/Photo Set|Multi-Image/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""}`)) {
+    return false;
+  }
+  const bag = bagOf(row);
+  if (String(bag.Platform_Post_ID || bag.Platform_Media_ID || "").trim()) return false;
+  const lockedBy = String(bag.Publish_Locked_By || "").trim();
+  if (!lockedBy) return false;
+  const lockAt = Date.parse(String(bag.Publish_Locked_At || ""));
+  if (Number.isFinite(lockAt) && lockAt > nowMs - 10 * 60 * 1000) return false;
+  const pub = String(row.publish_status || "").trim();
+  const fb = String(row.fb_publish_status || bag.FB_Publish_Status || "").trim();
+  // Publishing belongs to the no-post arm, which also clears a stale lock.
+  if (/^Publishing$/i.test(pub) || /^Publishing$/i.test(fb)) return false;
+  return /^Ready for Assets$/i.test(fb) || /^Ready to Publish$/i.test(pub);
+}
+
+/**
+ * TikTok Video past due with a CDN mp4 and no draft status, or stuck on
+ * Initializing with no inbox id (12780, 8842). TTD0 admits Ready for Assets.
+ * TTD1 admits Ready for Delivery. A lock older than 10 minutes is cleared; a
+ * fresh lock is left to the pulse that holds it.
+ */
+export function pastDueTikTokCdnBlankDraftCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (String(row.publish_hold_reason || "").trim()) return false;
+  if (row.platform !== "TikTok") return false;
+  if (!/Video/i.test(String(row.platform_output_type || row.studio_output_type || ""))) return false;
+  const bag = bagOf(row);
+  if (String(bag.TikTok_Draft_Email_Sent_At || "").trim()) return false;
+  if (String(bag.TikTok_Draft_Publish_ID || "").trim()) return false;
+  const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
+  if (draft && !/^Initializing$/i.test(draft)) return false;
+  const lockedBy = String(bag.Publish_Locked_By || "").trim();
+  const lockAt = Date.parse(String(bag.Publish_Locked_At || ""));
+  if (lockedBy && Number.isFinite(lockAt) && lockAt > nowMs - 10 * 60 * 1000) return false;
+  const asset = String(
+    row.publish_asset_url || bag.Publish_Asset_URL
+    || row.final_file_url || bag.Final_File_URL
+    || row.studio_preview_url || bag.Studio_Preview_URL
+    || "",
+  ).trim();
+  return /^https:\/\/media\.chicagoshining\.com\/.+\.mp4(\?|$)/i.test(asset);
+}
+
 export function pastDueSafetyHoldManualCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
   if (!String(row.publish_hold_reason || "").trim()) return false;
@@ -666,6 +720,64 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
       key: "PAST_DUE_SAFETY_HOLD_MANUAL",
     };
   }
+  if (pastDueFbPhotoStaleLockCandidate(row, nowMs)) {
+    const nextBag = {
+      ...bag,
+      Publish_Locked_By: "",
+      Publish_Locked_At: null,
+      FB_Publish_Status: "Ready for Assets",
+      Auto_Publish_Enabled: true,
+      Studio_Publish_Dispatch_Note: "past-due-arm: stale FB photo lock cleared for FB0",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "fb_photo_stale_lock",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        fb_publish_status: "Ready for Assets",
+        publish_status: "Ready to Publish",
+        auto_publish_enabled: true,
+        publish_retry_eligible: true,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_FB_PHOTO_STALE_LOCK",
+    };
+  }
+  if (pastDueTikTokCdnBlankDraftCandidate(row, nowMs)) {
+    const draftNow = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
+    const nextStatus = /^Initializing$/i.test(draftNow) ? "Ready for Delivery" : "Ready for Assets";
+    const nextBag = {
+      ...bag,
+      TikTok_Draft_Status: nextStatus,
+      Publish_Locked_By: "",
+      Publish_Locked_At: null,
+      Auto_Publish_Enabled: true,
+      Studio_Publish_Dispatch_Note: nextStatus === "Ready for Delivery"
+        ? "past-due-arm: TikTok Initializing with no inbox id → Ready for Delivery for TTD1"
+        : "past-due-arm: TikTok CDN video with blank draft → Ready for Assets for TTD0",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "tiktok_cdn_blank_draft",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        tiktok_draft_status: nextStatus,
+        publish_status: "Ready to Publish",
+        auto_publish_enabled: true,
+        publish_retry_eligible: true,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_TIKTOK_CDN_BLANK_DRAFT",
+    };
+  }
   // A counted Story with no media id must not stay Ready to Publish. Park the
   // same Failed state the publisher uses, without a second Graph create.
   if (pastDueFbStoryCountedNoMediaCandidate(row, nowMs)) {
@@ -694,6 +806,8 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
       key: "PAST_DUE_FB_STORY_COUNTED_NO_MEDIA",
     };
   }
+  // Hold text stays. A later arm must not turn auto-publish back on (11830, 11838).
+  if (String(row.publish_hold_reason || "").trim()) return null;
   // Emailed TikTok handoffs: Home excludes via email; park Manual Needed for URL
   // entry. Never stamp Published here — that locks Studio tiktok-complete.
   if (pastDueTikTokEmailHandoffPublishedCandidate(row, nowMs)) {

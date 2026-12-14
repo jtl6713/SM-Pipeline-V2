@@ -287,3 +287,15 @@ test("Instagram saved Story continuation is fair, bounded, and never re-creates 
   assert.equal((scheduled.match(/studioReconcilePublishingInstagramStories\(env/g) || []).length, 2);
   assert.ok(scheduled.slice(light - 130, light).includes("!cadence.heavy"));
 });
+
+test("past-due TikTok TTD0/TTD1 admission runs on the guarded minute path", () => {
+  const main = fs.readFileSync(path.join(root, "apps/studio-api/worker.js"), "utf8");
+  const scheduled = main.slice(main.indexOf("async scheduled(event, env, ctx)"), main.indexOf("class HttpError"));
+  const call = "studioReconcileTiktokDrafts(env, { limit: 2, pastDueAdmission: true })";
+  const guarded = scheduled.indexOf(call);
+  const marker = scheduled.indexOf("\n      return;\n    }\n    // #2853");
+  assert.ok(guarded > 0 && marker > guarded);
+  const impl = fs.readFileSync(path.join(root, "apps/studio-api/worker-functions-04.mjs"), "utf8");
+  assert.match(impl, /options\.pastDueAdmission !== true/);
+  assert.match(impl, /scan\.stage === "ttd0" \|\| scan\.stage === "ttd1"/);
+});

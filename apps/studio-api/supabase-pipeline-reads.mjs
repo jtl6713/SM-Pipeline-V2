@@ -4159,6 +4159,25 @@ export function deskHealOutputFilter(kind, options = {}) {
       + `&publish_status=neq.${encodeDeskFilterValue("Published")}`
       + `&error_messages->>Platform_Post_ID=not.is.null`;
   }
+  // Poll an existing Story container. listRecords hits retired Airtable, so
+  // Publishing containers stayed on "created and queued" (9639, 9889, 10828).
+  if (kind === "instagram_story_container_poll") {
+    const story = encodeDeskFilterValue("Instagram Story");
+    const publishing = encodeDeskLogicValue("Publishing");
+    const cutoff = encodeDeskFilterValue(new Date(Date.now() - 6 * 60 * 1000).toISOString());
+    const unverified = encodeDeskLogicValue("AP1_IGS_PUBLISHED_UNVERIFIED");
+    const approved = encodeDeskFilterValue("Approved for Publishing");
+    return `${quiet}&platform=eq.Instagram&platform_output_type=eq.${story}`
+      + `&auto_publish_enabled=eq.true&published_at=is.null`
+      + `&review_status=eq.Approved&output_status=eq.${approved}`
+      + `&error_messages->>IG_Story_Status=eq.${publishing}`
+      + `&error_messages->>IG_Story_Container_ID=not.is.null`
+      + `&or=(error_messages->>IG_Story_Post_ID.is.null,error_messages->>IG_Story_Post_ID.eq.)`
+      + `&or=(error_messages->>Platform_Post_ID.is.null,error_messages->>Platform_Post_ID.eq.)`
+      + `&or=(publish_hold_reason.is.null,publish_hold_reason.eq.)`
+      + `&or=(error_messages->>Publish_Error_Stage.is.null,error_messages->>Publish_Error_Stage.eq.,error_messages->>Publish_Error_Stage.neq.${unverified})`
+      + `&or=(error_messages->>IG_Story_Last_Attempt_At.is.null,error_messages->>IG_Story_Last_Attempt_At.eq.,error_messages->>IG_Story_Last_Attempt_At.lt.${cutoff})`;
+  }
   // #4038: blank / Not Selected / Ready for Asset Prep → AP0C (NYC 10906).
   // Retry Pending + Publish_Retry_Eligible matches the Airtable carousel formula
   // so AP0C "no C9 final slides" tips are re-pulsed after slide materialization.
@@ -4283,7 +4302,9 @@ export async function listSupabaseDeskHealOutputs(env, {
     ? `order=scheduled_post_date.asc.nullslast,output_number.asc`
     : (kind === "ttd0_ready" || kind === "ttd1_ready")
     ? `order=scheduled_post_date.${direction}.nullslast`
-    : kind === "overdue_scheduled"
+    : kind === "instagram_story_container_poll"
+      ? `order=error_messages->>IG_Story_Last_Attempt_At.asc.nullsfirst`
+      : kind === "overdue_scheduled"
       ? `order=scheduled_post_date.${direction}.nullsfirst`
       : kind === "ttd2_processing"
         ? `order=error_messages->>TikTok_Draft_Last_Checked_At.${direction}.nullsfirst`

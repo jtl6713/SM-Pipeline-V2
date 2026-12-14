@@ -28,6 +28,8 @@ import {
   pastDueIgCarouselAp0cRearmCandidate,
   pastDueFbStoryCountedNoMediaCandidate,
   pastDueSafetyHoldManualCandidate,
+  pastDueFbPhotoStaleLockCandidate,
+  pastDueTikTokCdnBlankDraftCandidate,
   pastDueProactiveArmPatch,
   studioHealPastDueProactiveArm,
   PAST_DUE_PROACTIVE_ARM_RECEIPT,
@@ -803,4 +805,97 @@ test("studio heal no-ops without Supabase", async () => {
   assert.deepEqual(await studioHealPastDueProactiveArm({}), {
     healed: [], dirtyIds: [], scanned: 0, matched: 0, failed: [],
   });
+});
+
+test("stale FB2 lock on a Ready for Assets photo is cleared for FB0", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    auto_publish_enabled: true,
+    error_messages: {
+      Publish_Locked_By: "FB2",
+      Publish_Locked_At: "2026-12-07T14:32:00.000Z",
+    },
+  });
+  assert.equal(pastDueFbPhotoStaleLockCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_PHOTO_STALE_LOCK");
+  assert.equal(patch.body.error_messages.Publish_Locked_By, "");
+  assert.equal(patch.body.fb_publish_status, "Ready for Assets");
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+});
+
+test("a fresh FB photo lock is left in place", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    error_messages: {
+      Publish_Locked_By: "FB2",
+      Publish_Locked_At: new Date(NOW - 60 * 1000).toISOString(),
+    },
+  });
+  assert.equal(pastDueFbPhotoStaleLockCandidate(r, NOW), false);
+});
+
+test("TikTok video with a CDN mp4 and a blank draft becomes Ready for Assets", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Ready to Publish",
+    tiktok_draft_status: "",
+    auto_publish_enabled: true,
+  });
+  assert.equal(pastDueTikTokCdnBlankDraftCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_CDN_BLANK_DRAFT");
+  assert.equal(patch.body.tiktok_draft_status, "Ready for Assets");
+  assert.equal(patch.body.error_messages.TikTok_Draft_Status, "Ready for Assets");
+});
+
+test("TikTok Initializing with a stale TTD1 lock and no inbox id resumes at Ready for Delivery", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Publishing",
+    tiktok_draft_status: "Initializing",
+    auto_publish_enabled: true,
+    error_messages: {
+      Publish_Locked_By: "TTD1",
+      Publish_Locked_At: "2026-12-07T14:19:00.000Z",
+    },
+  });
+  assert.equal(pastDueTikTokCdnBlankDraftCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.body.tiktok_draft_status, "Ready for Delivery");
+  assert.equal(patch.body.error_messages.Publish_Locked_By, "");
+  const fresh = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Publishing",
+    tiktok_draft_status: "Initializing",
+    error_messages: {
+      Publish_Locked_By: "TTD1",
+      Publish_Locked_At: new Date(NOW - 60 * 1000).toISOString(),
+    },
+  });
+  assert.equal(pastDueTikTokCdnBlankDraftCandidate(fresh, NOW), false);
+});
+
+test("a publish hold is not re-armed for an IG Story create", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Story",
+    publish_status: "Ready to Publish",
+    auto_publish_enabled: true,
+    publish_hold_reason: "Recovery fanout requires separate safety verification before publishing.",
+    error_messages: { Selected_Clip_1_URL: URL },
+  });
+  assert.equal(pastDueIgStoryRtpCdnCreateArmCandidate(r, NOW), false);
+  assert.equal(pastDueProactiveArmPatch(r, NOW).key, "PAST_DUE_SAFETY_HOLD_MANUAL");
+  const parked = pastDueProactiveArmPatch({ ...r, auto_publish_enabled: false }, NOW);
+  assert.equal(parked, null);
 });

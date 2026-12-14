@@ -1571,7 +1571,8 @@ export default {
           // Previous release: 0.10.1271-canonical-qa-preview-bucket-3094
           // Previous release: 0.10.1272-pastdue-story-expire-975a
           // Previous release: 0.10.1273-pastdue-zero-975a
-          version: "0.10.1277-exact-photo-ownership-4615",
+          // Previous release: 0.10.1277-exact-photo-ownership-4615
+          version: "0.10.1278-pastdue-eleven-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5226,6 +5227,15 @@ export default {
             const email=await studioReconcileTiktokDrafts(env,{limit:4,ordinaryOnly:true,guardedEmailOnly:true});
             console.info("3466 ordinary TikTok continuation",JSON.stringify({poll,email}));
           })().catch(()=>console.warn("3466 ordinary TikTok continuation unavailable")));
+          // Ready for Assets / Waiting for Schedule videos already past their
+          // slot never reach TTD0 while the guarded scheduler is on. Admit
+          // only those past-due rows. The fresh-video lane keeps the next slot.
+          ctx.waitUntil(Promise.resolve().then(() => studioReconcileTiktokDrafts(env, { limit: 2, pastDueAdmission: true }))
+            .then((results) => console.info("past-due TTD0/TTD1 admission", JSON.stringify({
+              checked: results.length,
+              results,
+            })))
+            .catch((error) => console.warn("past-due TTD0/TTD1 admission unavailable", error)));
         }
         if (WINDOWS_OUTAGE_MAINTENANCE_ENABLED && !recoverySupabaseCircuitOpen()) {
           ctx.waitUntil((async () => {
