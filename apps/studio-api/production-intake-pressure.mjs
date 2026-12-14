@@ -2,8 +2,8 @@
 // second producer or a permission to change an output or release a hold.
 const integer=(value,fallback)=>{const n=Number(value);return Number.isInteger(n)&&n>=1&&n<=500?n:fallback;};
 export function productionPressureConfig(env={}){
-  const raw=String(env.STUDIO_4632_BACKPRESSURE_MODE||"observe").toLowerCase();
-  return {mode:["off","observe","enforce"].includes(raw)?raw:"observe",
+  const raw=String(env.STUDIO_4632_BACKPRESSURE_MODE||"enforce").toLowerCase();
+  return {mode:["off","observe","enforce"].includes(raw)?raw:"enforce",
     globalLimit:integer(env.STUDIO_4632_GLOBAL_UNFINISHED_LIMIT,40),
     profileLimit:integer(env.STUDIO_4632_PROFILE_UNFINISHED_LIMIT,20)};
 }
