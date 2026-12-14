@@ -45,7 +45,11 @@ test("hourly refill invokes actual city creation path with scheduled Worker cont
     autonomousProfileHarvestOrder: p => p,
     autonomousOpenIdeasCreateBudget: (n, c) => 100 - n - c,
     autonomousProfileHourOpen: () => true,
-    console: { warn() {} },
+    readProductionPressure: async (_env, id) => {
+      assert.equal(id, profile.id);
+      return { defer: false, reason: "observe_only" };
+    },
+    console: { warn() {}, info() {} },
   };
   const fill = runInNewContext(extract("fillAutonomousCityIdeas") + "\n" +
     extract("fillAutonomousScheduledHour") + "\nfillAutonomousScheduledHour;", globals);
