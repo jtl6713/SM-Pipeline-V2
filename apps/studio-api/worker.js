@@ -8,7 +8,8 @@ import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { concurrentRenderReleaseEnv, concurrentRenderTrial, CONCURRENT_RENDER_MAX } from "./render-refill.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron, CANDIDATE_WATCH_MINUTE_RANK_LIMIT } from "./idea-candidate-media.mjs";
 import { runSelectedVoPending } from "./selected-voiceover-pending.mjs";
-import { reconcileAutomaticNarratedIdeas } from "./automatic-narrated-idea-readiness.mjs";
+import { reconcileAutomaticNarratedIdeas, automaticNarratedAsset } from "./automatic-narrated-idea-readiness.mjs";
+import { readSupabaseContentProfile as recoveryReadProfile4615, resolveSupabaseProfileId as recoveryResolveProfile4615, listSupabaseOpenProductionRequestsForIdea as recoveryOpenRequests4615 } from "./supabase-pipeline-reads.mjs";
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
 import { refreshDashboardCache, readDashboardHead } from "./home-dashboard-cache.mjs";
@@ -1569,7 +1570,7 @@ export default {
           // Previous release: 0.10.1271-canonical-qa-preview-bucket-3094
           // Previous release: 0.10.1272-pastdue-story-expire-975a
           // Previous release: 0.10.1273-pastdue-zero-975a
-          version: "0.10.1274-failed-queue-minute-975a",
+          version: "0.10.1275-selected-photo-recovery-4615",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5024,6 +5025,26 @@ export default {
       ctx.waitUntil(runSelectedVoPending(env,{
         rest:selectedVoPendingRest,shape:selectedVoPendingShape,
         authorize:email=>resolveAuthorization({headers:{get:name=>String(name).toLowerCase()==="cf-access-authenticated-user-email"?email:""}},env),
+        verifyRecovery:async(row,idea,authorization,ids)=>{
+          if(windowsOutageState().active||windowsOutageProductionPaused()||recoverySupabaseCircuitOpen()||
+              env.STUDIO_PRODUCTION_MODE_ROUTING!=="true")return false;
+          const profileId=idea.fields.Content_Profile[0];
+          const profiles=await resolveAuthorizedContentProfiles(env,authorization);
+          if(!profiles.some(profile=>profile.id===profileId)||
+              await recoveryResolveProfile4615(env,profileId)!==row.content_profile_id)return false;
+          const profile=await recoveryReadProfile4615(env,profileId);
+          if(profile?.fields?.Active!==true||profile.fields.Autonomous_Produce_Enabled!==true)return false;
+          const requests=await recoveryOpenRequests4615(env,idea.id);
+          if(!Array.isArray(requests)||requests.length)return false;
+          const drives=new Set();
+          for(const id of ids){
+            const asset=await studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id);
+            const verified=asset?.id===id&&automaticNarratedAsset(idea.fields,asset,profileId,adminMediaRejectReason);
+            if(!verified||drives.has(verified.drive))return false;
+            drives.add(verified.drive);
+          }
+          return !windowsOutageState().active&&!windowsOutageProductionPaused()&&!recoverySupabaseCircuitOpen();
+        },
         execute:(intent,authorization)=>{
           requirePermission(authorization,"ideas_promote");
           requirePermission(authorization,"production_configure");
