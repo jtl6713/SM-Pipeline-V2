@@ -6,7 +6,7 @@ import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery
 import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
 import { windowsOutageGuardedScheduler, windowsOutagePublishBlock, guardedTiktokEmailEligible } from "./windows-outage-control.mjs";
 import {ordinaryTikTokSchedule,FRESH_VIDEO_OUTPUT_TYPES} from "./staged-fresh-video-policy.mjs";
-import {PUBLISH_NOW_RECEIPT,publishNowReceipt,explicitPublishNowReceiptAligned} from "./publish-now-command.mjs";
+import {PUBLISH_NOW_RECEIPT,publishNowReceipt,explicitPublishNowReceiptAligned,commitCanonicalPublishNowPatch} from "./publish-now-command.mjs";
 import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea } from "./production-mode-capture.mjs";
 import { storyFirstAutomaticHandoffEnabled, hasStoryHandoffApproval } from "./story-first-automatic-handoff.mjs";
@@ -12561,6 +12561,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
   studioWriteSource, readSupabaseShapedOutput, studioPublishIsDue,
   studioDispatchApprovedPublishNow, mapOperationsOutput, respond,
   cadenceScheduleSync, resolveWorkingContentProfile, readScheduleReservationLane, runStagedFreshVideoPublish,
+  supabaseRest, commitCanonicalPublishNowPatch, notifyStudioProfileSummary,
 }) {
   // Internal dependency seam for hermetic tests; HTTP payload cannot supply it.
   const {
@@ -12572,6 +12573,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
   studioWriteSource, readSupabaseShapedOutput, studioPublishIsDue,
   studioDispatchApprovedPublishNow, mapOperationsOutput, respond,
   cadenceScheduleSync, resolveWorkingContentProfile, readScheduleReservationLane, runStagedFreshVideoPublish,
+  supabaseRest, commitCanonicalPublishNowPatch, notifyStudioProfileSummary,
   } = dependencies;
   const match = /^\/api\/operations\/outputs\/(rec[A-Za-z0-9]+)\/schedule$/.exec(url.pathname);
   if (!match) throw new HttpError(400, "Invalid output path");
@@ -12830,7 +12832,9 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
           fields,
         };
       },
-      write: async (plan, { signal }) => airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1], {
+      write: async (plan, { signal }) => canonicalImmediate
+        ? commitCanonicalPublishNowPatch((q,opts)=>supabaseRest(env,q,opts),match[1],plan.fields,{signal})
+        : airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1], {
         method: "PATCH",
         signal,
         skipSupabaseWriteThrough: true,
@@ -12932,7 +12936,9 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
       Publish_Retry_Eligible: true, Studio_Scheduled_At: null,
     });
     attachImmediateReceipt(fields, existing);
-    updated = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1], {
+    updated = canonicalImmediate
+      ? await commitCanonicalPublishNowPatch((q,opts)=>supabaseRest(env,q,opts),match[1],fields)
+      : await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1], {
       method: "PATCH",
       skipSupabaseWriteThrough: true,
       maeSupabaseVerify: true,
@@ -12993,6 +12999,11 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
     if (!Number.isFinite(scheduled) || scheduled > Date.now() || marker !== scheduled
         || (canonicalImmediate && (!explicitPublishNowReceiptAligned(updated) || f(updated,PUBLISH_NOW_RECEIPT)?.operation_id!==commandId)))
       throw new HttpError(409, "Publish Now was not verified: the immediate schedule is missing or was replaced. Refresh the output before retrying.");
+  }
+  if (canonicalImmediate) {
+    // The canonical CAS bypasses the retired compatibility mutation transport.
+    // Mark the exact output dirty without rewriting it after the lane release.
+    await notifyStudioProfileSummary(env,env.AIRTABLE_OUTPUT_TABLE_ID,"PATCH",{records:[{id:match[1]}]}).catch(()=>null);
   }
   const due = studioPublishIsDue(updated);
   const approved = String(f(updated, "Output_Status") || "").trim() === "Approved for Publishing"
