@@ -28,8 +28,8 @@ export async function scopedAutonomousHandoffHealth(run,profileId,read){
     if(profiles.length!==1||!uuid(profiles[0].id))return result("unknown");
     const profileUuid=profiles[0].id;
     const ideas=requiredArray(await read("idea_candidates?airtable_record_id=in.("+inList(unique(failed.map(x=>x.idea_id)))+")&select=id,airtable_record_id,content_profile_id&limit=25"));
-    const requests=requiredArray(await read("production_requests?airtable_record_id=in.("+inList(keys)+")&select=id,airtable_record_id,idea_candidate_id,request_status,promoted_content_item_id&limit=25"));
-    let unresolved=0,recovered=0,unknown=0,scheduleBlocked=0;
+    const requests=requiredArray(await read("production_requests?airtable_record_id=in.("+inList(keys)+")&select=id,airtable_record_id,idea_candidate_id,request_status,promoted_content_item_id,output_plan&limit=25"));
+    let unresolved=0,recovered=0,unknown=general&&!failed.some(x=>reason(x)===reason(run))?1:0,scheduleBlocked=0;
     for(const row of failed){
       const idea=one(ideas,"airtable_record_id",row.idea_id);
       if(!idea||!uuid(idea.id)||!uuid(idea.content_profile_id)){unknown++;continue;}
@@ -40,7 +40,11 @@ export async function scopedAutonomousHandoffHealth(run,profileId,read){
         // Only a complete, exact physical destination readback resolves the
         // handoff warning. Downstream QA/Factory still has its own gates.
         const dest=requiredArray(await read("production_request_outputs?production_request_id=eq."+encodeURIComponent(request.id)+"&enabled=eq.true&select=id,platform,output_type,content_item_id,platform_output_id&limit=13"));
-        if(dest.length&&dest.length<=12&&dest.every(d=>uuid(d.platform_output_id)&&d.content_item_id===request.promoted_content_item_id)&&unique(dest.map(d=>d.platform_output_id)).length===dest.length){
+        const plan=request.output_plan;
+        const pair=x=>String(x?.platform||"")+"::"+String(x?.output_type||"");
+        const planned=Array.isArray(plan?.items)?plan.items.filter(x=>x.enabled!==false).map(pair):[];
+        const destPairs=dest.map(pair);
+        if(planned.length===dest.length&&unique(planned).length===dest.length&&unique(destPairs).length===dest.length&&destPairs.every(x=>planned.includes(x))&&dest.length&&dest.length<=12&&dest.every(d=>uuid(d.platform_output_id)&&d.content_item_id===request.promoted_content_item_id)&&unique(dest.map(d=>d.platform_output_id)).length===dest.length){
           const outputs=requiredArray(await read("platform_outputs?id=in.("+inList(dest.map(d=>d.platform_output_id))+")&select=id,content_item_id,content_profile_id,platform,studio_output_type&limit=13"));
           if(outputs.length===dest.length&&dest.every(d=>{const o=one(outputs,"id",d.platform_output_id);return o&&o.content_item_id===request.promoted_content_item_id&&o.content_profile_id===profileUuid&&o.platform===d.platform&&o.studio_output_type===d.output_type;})){recovered++;continue;}
         }
