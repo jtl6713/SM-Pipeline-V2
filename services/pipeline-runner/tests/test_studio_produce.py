@@ -1542,7 +1542,11 @@ def test_parked_paid_story_recovery_requires_durable_original_owner(monkeypatch)
     rows=[story("recOwner",True),story("recSibling")]
     monkeypatch.setattr(processor,"job_is_stale",lambda *_:True)
     monkeypatch.setattr(story_voiceover,"story_sentence_recovery_candidate",lambda *a,**kw:kw.get("cached_only") is True)
-    monkeypatch.setattr(shared_render,"reservation_only_render_candidate",lambda *_:True)
+    def reservation_gate(candidate, *, allow_unscheduled_story_recovery=False):
+        assert allow_unscheduled_story_recovery is True
+        assert candidate["fields"]["Render_Status"] == "Ready for Render"
+        return True
+    monkeypatch.setattr(shared_render,"reservation_only_render_candidate",reservation_gate)
     monkeypatch.setattr(story_voiceover,"story_text_for_output",lambda *_:"A complete sentence.")
     monkeypatch.setattr(story_voiceover,"story_seconds",lambda *_:10)
     monkeypatch.setattr(story_voiceover,"matching_story_claims",lambda *_:[receipt])
