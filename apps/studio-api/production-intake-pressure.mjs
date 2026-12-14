@@ -4,17 +4,21 @@ const integer=(value,fallback)=>{const n=Number(value);return Number.isInteger(n
 export function productionPressureConfig(env={}){
   const raw=String(env.STUDIO_4632_BACKPRESSURE_MODE||"enforce").toLowerCase();
   return {mode:["off","observe","enforce"].includes(raw)?raw:"enforce",
-    globalLimit:integer(env.STUDIO_4632_GLOBAL_UNFINISHED_LIMIT,40),
-    profileLimit:integer(env.STUDIO_4632_PROFILE_UNFINISHED_LIMIT,20)};
+    globalLimit:integer(env.STUDIO_4632_GLOBAL_UNFINISHED_LIMIT,20),
+    profileLimit:integer(env.STUDIO_4632_PROFILE_UNFINISHED_LIMIT,10),
+    // An ordinary automatic family can fan out to six platform outputs.
+    // Budget for it before admitting, not after the queue has grown.
+    admissionReserve:6};
 }
 export function evaluateProductionPressure(rows,profileId,config){
   if(!Array.isArray(rows)||!profileId||rows.some(r=>!r?.content_profile_id))
     return {known:false,reason:"production_inventory_unavailable",defer:config.mode==="enforce"};
   const global=rows.length;
   const profile=rows.filter(r=>r.content_profile_id===profileId).length;
-  const reason=global>config.globalLimit?"global_production_pressure":
-    profile>config.profileLimit?"profile_production_pressure":null;
-  return {known:true,global,profile,reason,defer:config.mode==="enforce"&&Boolean(reason)};
+  const reserve=config.admissionReserve??6;
+  const reason=global+reserve>config.globalLimit?"global_production_pressure":
+    profile+reserve>config.profileLimit?"profile_production_pressure":null;
+  return {known:true,global,profile,admissionReserve:reserve,projectedGlobal:global+reserve,projectedProfile:profile+reserve,reason,defer:config.mode==="enforce"&&Boolean(reason)};
 }
 export async function readProductionPressure(env,profileRecordId,read){
   const config=productionPressureConfig(env);
@@ -25,11 +29,11 @@ export async function readProductionPressure(env,profileRecordId,read){
     if(!Array.isArray(profiles)||profiles.length!==1||!profiles[0]?.id)throw Error("profile identity unavailable");
     // Bound the query: one over the global threshold proves pressure even if
     // more rows exist. Below it, the per-profile count is complete. Do not
-    // count held, failed, approved, published or test outputs as active work.
+    // count held, review-approved, published or test outputs as active work.
+    // Failed/blocked/error rows remain unfinished and consume recovery capacity.
     const rows=await read("platform_outputs?select=content_profile_id"
       +"&test_run_id=is.null&do_not_publish=is.false&published_at=is.null&platform_post_url=is.null"
-      +"&or=(review_status.is.null,review_status.in.(Review%20Sent,Pending,Pending%20Review))"
-      +"&and=(or(output_status.eq.In%20Production,and(output_status.eq.Ready%20for%20Review,or(output_caption.is.null,output_caption.eq.))),or(render_status.is.null,render_status.not.in.(Failed,Blocked,Error)))"
+      +"&and=(or(review_status.is.null,review_status.in.(Review%20Sent,Pending,Pending%20Review)),or(output_status.eq.In%20Production,and(output_status.eq.Ready%20for%20Review,or(output_caption.is.null,output_caption.eq.))))"
       +"&limit="+(config.globalLimit+1));
     return {mode:config.mode,...evaluateProductionPressure(rows,profiles[0].id,config)};
   }catch{

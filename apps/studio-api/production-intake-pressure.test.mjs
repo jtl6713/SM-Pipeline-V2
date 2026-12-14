@@ -7,23 +7,28 @@ test("pressure is configurable and enforces by default",()=>{
   assert.equal(productionPressureConfig().mode,"enforce");
   assert.equal(productionPressureConfig({STUDIO_4632_BACKPRESSURE_MODE:"invalid"}).mode,"enforce");
   assert.equal(evaluateProductionPressure(rows(21),"p1",productionPressureConfig({STUDIO_4632_BACKPRESSURE_MODE:"observe"})).defer,false);
-  assert.equal(evaluateProductionPressure(rows(21),"p1",enforce).reason,"profile_production_pressure");
+  assert.equal(evaluateProductionPressure(rows(5),"p1",enforce).reason,"profile_production_pressure");
   assert.equal(evaluateProductionPressure(rows(21),"p1",enforce).defer,true);
-  assert.equal(evaluateProductionPressure(rows(21),"p2",enforce).defer,false);
-  assert.equal(evaluateProductionPressure(rows(20,20),"p1",enforce).defer,false);
+  assert.equal(evaluateProductionPressure(rows(21),"p2",enforce).defer,true);
+  assert.equal(evaluateProductionPressure(rows(20,20),"p1",enforce).defer,true);
   assert.equal(evaluateProductionPressure(rows(20,21),"p1",enforce).reason,"global_production_pressure");
-  assert.equal(evaluateProductionPressure(rows(10,10),"p1",enforce).defer,false);
+  assert.equal(evaluateProductionPressure(rows(4,10),"p1",enforce).defer,false);
+  assert.equal(evaluateProductionPressure(rows(4,11),"p1",enforce).reason,"global_production_pressure");
+  assert.equal(evaluateProductionPressure(rows(5,9),"p1",enforce).reason,"profile_production_pressure");
+  assert.equal(evaluateProductionPressure(rows(0,0),"p1",enforce).defer,false);
+  assert.equal(evaluateProductionPressure(rows(4,10),"p1",enforce).projectedGlobal,20);
   assert.equal(productionPressureConfig({STUDIO_4632_GLOBAL_UNFINISHED_LIMIT:"55"}).globalLimit,55);
 });
 test("pressure is bounded and reopens when active inventory drains",async()=>{
-  const queries=[];let n=41;
+  const queries=[];let n=21;
   const read=async path=>{queries.push(path);return path.startsWith("content_profiles?")?[{id:"p1"}]:rows(n);};
   const env={STUDIO_4632_BACKPRESSURE_MODE:"enforce"};
   assert.equal((await readProductionPressure(env,"recProfile",read)).defer,true);
-  assert.match(queries[1],/limit=41/);
+  assert.match(queries[1],/limit=21/);
   assert.match(queries[1],/do_not_publish=is.false/);
   assert.match(queries[1],/output_caption.is.null/);
-  n=10;
+  assert.doesNotMatch(queries[1],/render_status\.not\.in/);
+  n=4;
   assert.equal((await readProductionPressure(env,"recProfile",read)).defer,false);
 });
 test("unknown inventory is never an all-clear, off avoids reads",async()=>{
