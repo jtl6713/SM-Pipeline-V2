@@ -297,6 +297,21 @@ function tiktokEmailedHandoffAlreadyManualNeeded(row) {
 }
 
 /** IG Story container exists; needs AP1-IGS-POLL rather than another create. */
+/** Graph said PUBLISHED but the durable stage was wiped by a later poll arm. */
+export function pastDueIgStoryPublishedUnverifiedRestoreCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (row.platform !== "Instagram") return false;
+  if (!/Story/i.test(String(row.platform_output_type || row.format || ""))) return false;
+  const bag = bagOf(row);
+  if (!String(bag.IG_Story_Container_ID || "").trim()) return false;
+  if (String(bag.IG_Story_Post_ID || bag.Platform_Post_ID || "").trim()) return false;
+  const stage = String(bag.Publish_Error_Stage || row.publish_error_stage || "").trim();
+  if (stage === "AP1_IGS_PUBLISHED_UNVERIFIED") return false;
+  const text = `${bag.IG_Story_Error_Message || ""} ${bag.Publish_Error_Message || ""} ${bag.IG_Story_Response_JSON || ""}`;
+  return /status_code['"]?\s*[:=]\s*['"]PUBLISHED['"]/i.test(text)
+    || /reports PUBLISHED[\s\S]*not confirmed/i.test(text);
+}
+
 export function pastDueIgStoryContainerPollArmCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
   if (row.platform !== "Instagram") return false;
@@ -306,6 +321,14 @@ export function pastDueIgStoryContainerPollArmCandidate(row, nowMs = Date.now())
   if (String(bag.IG_Story_Post_ID || "").trim()) return false;
   // A failed upload must be cleared, not re-armed. Re-arming restores the container.
   if (igStoryContainerIsDead(row)) return false;
+  const stage = String(bag.Publish_Error_Stage || row.publish_error_stage || "").trim();
+  const igErr = String(bag.IG_Story_Error_Message || bag.Publish_Error_Message || "");
+  // Graph already said PUBLISHED with no public id. Clearing the stage (11012)
+  // puts the tip back into Home Past Due and invites another useless poll arm.
+  if (stage === "AP1_IGS_PUBLISHED_UNVERIFIED"
+    || /reports PUBLISHED[\s\S]*not confirmed/i.test(igErr)) {
+    return false;
+  }
   const status = String(bag.IG_Story_Status || "").trim();
   if (/^Failed$/i.test(status) && /Fatal/i.test(String(bag.IG_Story_Error_Message || ""))) {
     return false; // fatal path has its own rebook arm
@@ -745,6 +768,32 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
         updated_at: new Date(nowMs).toISOString(),
       },
       key: "PAST_DUE_SAFETY_HOLD_MANUAL",
+    };
+  }
+  if (pastDueIgStoryPublishedUnverifiedRestoreCandidate(row, nowMs)) {
+    const message = String(bag.IG_Story_Error_Message || bag.Publish_Error_Message || "").trim()
+      || ("IG Story container reports PUBLISHED. Public Story ID is not confirmed. "
+        + "Verify existing Story receipt before updating Published or issuing any new media_publish.");
+    const nextBag = {
+      ...bag,
+      Publish_Error_Stage: "AP1_IGS_PUBLISHED_UNVERIFIED",
+      Publish_Error_Message: message,
+      Publish_Retry_Eligible: false,
+      Studio_Publish_Dispatch_Note: "past-due-arm: restore AP1_IGS_PUBLISHED_UNVERIFIED (no Published stamp)",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "ig_story_published_unverified_restore",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        publish_retry_eligible: false,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_IG_STORY_PUBLISHED_UNVERIFIED_RESTORE",
     };
   }
   if (pastDueFbPhotoStaleLockCandidate(row, nowMs)) {
@@ -1226,11 +1275,12 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
     };
   }
   if (pastDueIgStoryContainerPollArmCandidate(row, nowMs)) {
+    const priorStage = String(bag.Publish_Error_Stage || "").trim();
+    // Never wipe AP1_IGS_PUBLISHED_UNVERIFIED or other receipt-hold stages.
     const nextBag = {
       ...bag,
       IG_Story_Status: "Publishing",
-      Publish_Error_Stage: "",
-      Publish_Error_Message: "",
+      ...(priorStage ? {} : { Publish_Error_Stage: "", Publish_Error_Message: "" }),
       Publish_Retry_Eligible: true,
       Studio_Publish_Dispatch_Note: "past-due-arm: IG Story container → AP1-IGS-POLL",
       [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {

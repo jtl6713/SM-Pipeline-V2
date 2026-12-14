@@ -135,8 +135,16 @@ export function facebookStoryRemoteVerificationPending(row) {
 export function instagramStoryPublishedUnverified(row) {
   if (String(row?.platform || "").trim() !== "Instagram") return false;
   if (row.published_at || row.platform_post_url || row.manual_published_url) return false;
-  return String(row?.publish_error_stage || row?.error_messages?.Publish_Error_Stage || "").trim()
-    === "AP1_IGS_PUBLISHED_UNVERIFIED";
+  const stage = String(row?.publish_error_stage || row?.error_messages?.Publish_Error_Stage || "").trim();
+  if (stage === "AP1_IGS_PUBLISHED_UNVERIFIED") return true;
+  // The poll arm used to wipe the stage while leaving the Graph receipt text.
+  const text = [
+    row?.publish_error_message,
+    row?.error_messages?.Publish_Error_Message,
+    row?.error_messages?.IG_Story_Error_Message,
+    row?.ig_story_error_message,
+  ].map((value) => String(value || "")).join(" ");
+  return /reports PUBLISHED[\s\S]*not confirmed/i.test(text);
 }
 
 /** Approved, auto-publish off, never dispatched. That is a manual send, not a late job. */

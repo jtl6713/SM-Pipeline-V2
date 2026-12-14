@@ -12,6 +12,7 @@ import {
   pastDueFbReelVideoReadyCdnCandidate,
   pastDueTikTokEmailHandoffPublishedCandidate,
   pastDueIgStoryContainerPollArmCandidate,
+  pastDueIgStoryPublishedUnverifiedRestoreCandidate,
   pastDueIgStoryRtpCdnCreateArmCandidate,
   pastDueFbStoryMediaIdPublishedCandidate,
   pastDueFbStoryCdnPreviewArmCandidate,
@@ -389,6 +390,26 @@ test("a dead IG Story container is not re-armed for poll", () => {
     },
   });
   assert.equal(pastDueIgStoryContainerPollArmCandidate(r, NOW), false);
+});
+
+test("Graph-PUBLISHED Story without a public id is not re-armed and restores the stage", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Story",
+    publish_status: "Publishing",
+    error_messages: {
+      IG_Story_Container_ID: "18138836587783117",
+      IG_Story_Status: "Publishing",
+      IG_Story_Error_Message: "IG Story container 18138836587783117 reports PUBLISHED. Public Story ID is not confirmed.",
+      IG_Story_Response_JSON: "{'id': '18138836587783117', 'status_code': 'PUBLISHED'}",
+    },
+  });
+  assert.equal(pastDueIgStoryContainerPollArmCandidate(r, NOW), false);
+  assert.equal(pastDueIgStoryPublishedUnverifiedRestoreCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_STORY_PUBLISHED_UNVERIFIED_RESTORE");
+  assert.equal(patch.body.error_messages.Publish_Error_Stage, "AP1_IGS_PUBLISHED_UNVERIFIED");
+  assert.equal(patch.body.published_at, undefined);
 });
 
 test("FB Photo Publishing with no post id returns to Ready for Assets", () => {
