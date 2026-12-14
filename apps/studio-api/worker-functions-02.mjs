@@ -12,7 +12,7 @@ import { concurrentRenderTrial, readConcurrentCapacity, withRenderRefill, fillRe
 import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
 import { commitSelectedPhotoAcceptance, selectedPhotoReadyNotes } from "./selected-photo-acceptance-cas.mjs";
 import { selectedPhotoReviewFanout, safeUnapprovedSeed, reviewSeedFields } from "./selected-photo-fanout-review.mjs";
-import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoOwnerReviewedSource } from "./selected-voiceover-pending.mjs";
+import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoOwnerReviewedSource, selectedVoPreparationError } from "./selected-voiceover-pending.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { candidateAssetIsNew, enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
@@ -15325,6 +15325,20 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
   // A distinct, explicit authoring action: selected photos -> narrated short ->
   // durable automatic Production. Do not grant ordinary editor access.
   if (body.automatic_selected_media === true) {
+    // Persist only fixed reason codes and the verified catalog asset identity.
+    // Never send provider response bodies or internal exception strings to Ideas.
+    const catalogReview = (asset,id,ideaFields,profileId,stillsOnly=false) => {
+      const name=String(f(asset,"Asset Name")||"");
+      const links=f(asset,"Content_Profile");
+      const rights=String(f(asset,"Rights_Status")||"").trim().toLowerCase();
+      const code=!asset||asset.id!==id?"asset_missing":
+        !Array.isArray(links)||links.length!==1||links[0]!==profileId?"asset_profile_mismatch":
+        !["owned","licensed","public domain","cleared"].includes(rights)?"asset_rights_unverified":
+        !candidateAssetIsNew(ideaFields,asset)?"asset_new_media_required":
+        ((stillsOnly&&f(asset,"Media_Class")!=="Image")||ideaLibraryRejectReason(asset,{allowLowQuality:true}))?"asset_policy_rejected":null;
+      if(code)throw selectedVoPreparationError(code,id,409,name);
+    };
+
     if (body.create_voiceover_timeline !== true || !productionModeRoutingEnabled(env) ||
         !studioSupabaseConfigured(env) || studioWriteSource(env) !== "supabase" ||
         studioPhase6WriteSource(env) !== "supabase" || !env.STUDIO_MEDIA)
@@ -15387,13 +15401,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         // acquisition wait. Videos/dedicated flows cannot enter this path.
         for (const id of intakeIds) {
           const asset=await selectedVoCanonicalRead(env,env.AIRTABLE_MEDIA_TABLE_ID||ITEM4_MEDIA_ASSET_TABLE,id);
-          const rights=String(f(asset,"Rights_Status")||"").trim().toLowerCase();
-          const links=f(asset,"Content_Profile");
-          if (!asset || asset.id!==id || f(asset,"Media_Class")!=="Image" ||
-              !Array.isArray(links) || links.length!==1 || links[0]!==profileId ||
-              !["owned","licensed","public domain","cleared"].includes(rights) ||
-              !candidateAssetIsNew(candidate.fields,asset) || ideaLibraryRejectReason(asset,{allowLowQuality:true}))
-            throw new HttpError(409,"Assigned photo "+id+" is not currently eligible. Review it in Asset Manager.");
+          catalogReview(asset,id,candidate.fields,profileId,true);
         }
       }
       const priorRevision = pending?.selection_revision;
@@ -15482,19 +15490,19 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       const open = await listSupabaseOpenProductionRequestsForIdea(env, recordId);
       const reciprocal = arrayOrEmpty(f(idea, "Production Requests"));
       if (!Array.isArray(open) || open.length > 1 || reciprocal.some(id => !open.some(row => row.id === id)))
-        throw new HttpError(409, "Existing Production ownership requires reconciliation. No new draft was created.");
+        throw selectedVoPreparationError("request_ownership_conflict",null,409);
       let draft = open.length ? await loadAuthorizedProductionRequest(env, open[0].id, authorization) : null;
       if (draft && (firstLinkedRecordId(f(draft, "Idea_Candidate")) !== recordId ||
           !selectedVoMarkerMatches(f(draft, "Production_Notes"), ids) ||
           !selectedVoRevisionMatches(f(draft, "Production_Notes"), selectionRevision) ||
           !["Draft", "Ready"].includes(String(f(draft, "Request_Status") || ""))))
-        throw new HttpError(409, "This Idea already has another Production request. Check its progress; no duplicate was created.");
+        throw selectedVoPreparationError("request_ownership_conflict",null,409);
       if (alreadyAccepted && !draft)
         throw new HttpError(409, "This Idea has already been accepted. Check its existing Production progress.");
       const job = await readyProductionRead(env.STUDIO_MEDIA, recordId);
       if (job && (job.profile_id && job.profile_id !== profileId ||
           (!alreadyAccepted && ["queued", "running", "retry_wait", "awaiting_review"].includes(job.status))))
-        throw new HttpError(409, "Existing Production work must finish or reconcile before creating a timeline.");
+        throw selectedVoPreparationError("request_ownership_conflict",null,409);
       let timeline = draft && timedScriptFromNotes(f(draft, "Production_Notes"));
       if (alreadyAccepted && (!draft || !selectedVoAcceptedMarker(idea.fields, f(draft, "Production_Notes"), draft.id) || !selectedVoSceneIdsMatch(timeline, ids, orderedSelection) ||
           !selectedVoManifestMatches(item4AssetManifest(draft), timeline.segments.map(segment => segment.asset_id))))
@@ -15506,12 +15514,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         const catalog = [];
         for (const id of ids) {
           const asset = await selectedVoCanonicalRead(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, id);
-          const rights = String(f(asset, "Rights_Status") || "").trim().toLowerCase();
-          const links = f(asset, "Content_Profile");
-          if (!asset || asset.id !== id || !Array.isArray(links) || links.length !== 1 || links[0] !== profileId ||
-              !["owned", "licensed", "public domain", "cleared"].includes(rights) ||
-              !candidateAssetIsNew(idea.fields, asset) || ideaLibraryRejectReason(asset, {allowLowQuality: true}))
-            throw new HttpError(409, "Assigned photo " + id + " is not currently eligible. Review that photo in Asset Manager; no substitute was selected.");
+          catalogReview(asset,id,idea.fields,profileId);
           catalog.push(ideaTimedScriptCatalogRow({id, record: asset, score: 100, confidence: "high"}));
         }
         if (!ideaTimedScriptReady(timeline) || !selectedVoSceneIdsMatch(timeline, ids, orderedSelection)) {
@@ -15575,12 +15578,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
             return {fresh,current,assets:selectedVoPreparationReceipts(current,requestId)};
           };
           const identity = (media,id,order,ideaFields) => {
-            const links=f(media,"Content_Profile");
-            const rights=String(f(media,"Rights_Status")||"").trim().toLowerCase();
-            if (!media || media.id!==id || !Array.isArray(links) || links.length!==1 || links[0]!==profileId ||
-                !["owned","licensed","public domain","cleared"].includes(rights) ||
-                !candidateAssetIsNew(ideaFields,media) || ideaLibraryRejectReason(media,{allowLowQuality:true}))
-              throw new HttpError(409, "Assigned photo " + id + " is no longer eligible.");
+            catalogReview(media,id,ideaFields,profileId);
             return {media_asset_record_id:id,order,google_drive_file_id:googleDriveFileId(media),
               source_google_drive_file_id:studioAssetSourceDriveId(media)||null,
               mime_type:String(f(media,"MIME_Type")||"image/jpeg").trim()||"image/jpeg",

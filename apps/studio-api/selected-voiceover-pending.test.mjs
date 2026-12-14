@@ -290,3 +290,19 @@ test("#4615 recovery requires exact authorization and current asset/owner verifi
  assert.equal(row.payload[SELECTED_VO_PENDING].id,intent.id);
  assert.equal((await recoverExhaustedSelectedVo({},deps)).examined,0);assert.equal(writes,1);
 });
+
+test("#4615 exact catalog review identifies the selected asset, name and position",async()=>{
+ const f=fixture({execute:()=>{throw selectedVoPreparationError("asset_rights_unverified",ids[2],409,"Museum photo 3");}});
+ assert.equal((await runSelectedVoPending({},f.deps)).status,"blocked");
+ assert.equal(f.get().reason,"review_required");
+ assert.deepEqual(f.get().preparation_failure,{code:"asset_rights_unverified",asset_id:ids[2],position:3,asset_name:"Museum photo 3"});
+ const unrelated=fixture({execute:()=>{throw selectedVoPreparationError("asset_missing",rec(999),409,"Unrelated");}});
+ await runSelectedVoPending({},unrelated.deps);
+ assert.deepEqual(unrelated.get().preparation_failure,{code:"asset_missing",asset_id:null,position:null});
+});
+test("#4615 unknown request review never invents a bad photo or exposes raw error",async()=>{
+ const f=fixture({execute:()=>{throw Object.assign(Error("private provider response"),{status:409});}});
+ assert.equal((await runSelectedVoPending({},f.deps)).status,"blocked");
+ assert.deepEqual(f.get().preparation_failure,{code:"request_review_unverified",asset_id:null,position:null});
+ assert.ok(!JSON.stringify(f.get()).includes("private provider response"));
+});

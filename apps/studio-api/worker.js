@@ -1570,7 +1570,7 @@ export default {
           // Previous release: 0.10.1271-canonical-qa-preview-bucket-3094
           // Previous release: 0.10.1272-pastdue-story-expire-975a
           // Previous release: 0.10.1273-pastdue-zero-975a
-          version: "0.10.1275-selected-photo-recovery-4615",
+          version: "0.10.1276-actionable-review-4615",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
