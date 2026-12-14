@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { scheduleStudioPublishOutput } from "./worker-functions-04.mjs";
 
 const source = readFileSync(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
 const start = source.indexOf("export async function scheduleStudioPublishOutput(");
 const end = source.indexOf("/*__STUDIO_WORKER_END:scheduleStudioPublishOutput__*/", start);
 assert.ok(start >= 0 && end > start);
-const route = source.slice(start + "export ".length, end);
+
 
 const id = "recRjWGeVnjuACJeN";
 const future = "2027-01-04T04:01:00.000Z";
@@ -79,12 +80,11 @@ function fixture({ atomic = true, platform = "Instagram", format = "Story", disp
     respond: (_request, _env, body) => body,
     cadenceScheduleSync: () => {},
   };
-  const execute = new Function(...Object.keys(deps), "return (" + route + ");")(...Object.values(deps));
   return {
-    run: (payload = {scheduled_post_date:"immediate", publish_now:true}) => execute(
+    run: (payload = {scheduled_post_date:"immediate", publish_now:true}) => scheduleStudioPublishOutput(
       new Request("https://studio.example.invalid/api/operations/outputs/"+id+"/schedule",
         {method:"POST",body:JSON.stringify(payload)}),
-      {AIRTABLE_OUTPUT_TABLE_ID:"compat"}, new URL("https://studio.example.invalid/api/operations/outputs/"+id+"/schedule"), {}),
+      {AIRTABLE_OUTPUT_TABLE_ID:"compat"}, new URL("https://studio.example.invalid/api/operations/outputs/"+id+"/schedule"), {}, null, deps),
     state: () => ({row:clone(row), writes, sends, reads, occupancy, dispatched})
   };
 }
@@ -140,5 +140,9 @@ test("ordinary schedule still uses occupancy and does not arm immediate", async 
 test("Story drift rechecks manual marker within acquired reservation", () => {
   const body=source.slice(source.indexOf("export async function studioHealStoryCompanionDriftAtomic("),
     source.indexOf("/*__STUDIO_WORKER_END:studioHealStoryCompanionDriftAtomic__*/"));
-  assert.match(body,/const authoritative = await airtableFetch[\s\S]*?if \(f\(authoritative, "Studio_Scheduled_At"\)\)[\s\S]*?throw new HttpError\(409, "Story companion drift skipped/);
+  const read = body.indexOf("const authoritative = await airtableFetch");
+  const marker = body.indexOf('if (f(authoritative, "Studio_Scheduled_At"))', read);
+  const skip = body.indexOf('throw new HttpError(409, "Story companion drift skipped', marker);
+  const resolve = body.indexOf("await studioResolveStoryPublishIso", skip);
+  assert.ok(read >= 0 && marker > read && skip > marker && resolve > skip);
 });
