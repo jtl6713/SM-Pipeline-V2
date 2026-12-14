@@ -14,6 +14,7 @@ function reader({state="Submitted",dest=[destination],outputs=[{id:u(7),content_
     if(path.startsWith("idea_candidates?"))return missingIdea?[]:[{id:u(3),airtable_record_id:idea,content_profile_id:u(1)}];
     if(path.startsWith("production_requests?"))return [{id:u(4),airtable_record_id:request,idea_candidate_id:wrongIdea?u(8):u(3),request_status:state,promoted_content_item_id:u(5),output_plan:{items}}];
     if(path.startsWith("production_request_outputs?"))return dest;
+    if(path.startsWith("platform_outputs?content_profile_id="))return [];
     if(path.startsWith("platform_outputs?"))return outputs;
     throw Error("unexpected read");
   };
@@ -38,4 +39,57 @@ test("unknown identity, missing data, general failure and read failure never cle
 test("expected run or manual skip does not generate a false warning",async()=>{
  assert.equal((await health({slot:run.slot,status:"skipped",skip_reason:"hour_quota_met"},profile,reader())).state,"clear");
  assert.equal((await health({...run,resumed:[{status:"skipped",skip_reason:"manual_production"}]},profile,reader())).state,"clear");
+});
+
+const quietRun={slot:"2026-12-14:h16",status:"skipped",skip_reason:"hour_quota_met"};
+const heldSeed={id:u(7),content_item_id:u(5),content_profile_id:u(1),production_request_output_text:JSON.stringify([rec(6)]),platform:"Facebook",studio_output_type:"Reel",review_status:"Pending Review",publish_status:"Not Ready",auto_publish_enabled:false};
+const heldDestination={id:u(6),airtable_record_id:rec(6),production_request_id:u(4),content_item_id:null,platform_output_id:null,platform:"Facebook",output_type:"Reel",enabled:true};
+function carryReader({seeds=[heldSeed],destinations=[heldDestination],parent={id:u(5),production_request_id:u(4),content_profile_id:u(1)},req={id:u(4),request_status:"Submitted",production_notes:"origin=autonomous"},fail=false}={}){
+  return async path=>{
+    if(fail)throw Error("unavailable");
+    if(path.startsWith("content_profiles?"))return [{id:u(1)}];
+    if(path.startsWith("platform_outputs?content_profile_id=")){
+      assert.match(path,/content_profile_id=eq\./);
+      assert.match(path,/do_not_publish=eq.true/);
+      assert.match(path,/publish_hold_source=eq.pipeline/);
+      assert.match(path,/publish_hold_actor=eq.system/);
+      assert.match(path,/limit=25/);
+      return seeds;
+    }
+    if(path.startsWith("production_request_outputs?airtable_record_id=in."))return destinations;
+    if(path.startsWith("content_items?id=in."))return [parent];
+    if(path.startsWith("production_requests?id=in."))return [req];
+    throw Error("unexpected read");
+  };
+}
+test("a quiet newer run cannot hide an exact older stranded autonomous held seed",async()=>{
+  const r=await health(quietRun,profile,carryReader());
+  assert.equal(r.state,"unresolved");
+  assert.equal(r.unresolved,1);
+  assert.equal(r.last_run_unresolved,0);
+  assert.equal(r.carryover_unresolved,1);
+  assert.equal(r.schedule_blocked,0);
+  assert.equal(r.carryover_checked,true);
+});
+test("clear the fallback only with exact linked ownership, disabled destination or no matching seed",async()=>{
+  for(const input of [{seeds:[]},{destinations:[{...heldDestination,platform_output_id:heldSeed.id,content_item_id:heldSeed.content_item_id}]},{destinations:[{...heldDestination,enabled:false}]},{req:{id:u(4),request_status:"Submitted",production_notes:"origin=manual"}}]){
+    const r=await health(quietRun,profile,carryReader(input));
+    assert.equal(r.state,"clear");
+    assert.equal(r.carryover_unresolved,0);
+  }
+});
+test("unknown or conflicting older held seed evidence never creates a false clear",async()=>{
+  for(const input of [{fail:true},{seeds:Array(25).fill(heldSeed)},{destinations:[]},{destinations:[{...heldDestination,platform_output_id:u(99)}]},{parent:{id:u(5),production_request_id:u(99),content_profile_id:u(1)}},{seeds:[{...heldSeed,review_status:"Approved"}]},{req:{id:u(4),request_status:"Promoted",production_notes:"origin=autonomous"}}]){
+    const r=await health(quietRun,profile,carryReader(input));
+    assert.equal(r.state,"unknown");
+    assert.equal(r.carryover_checked,false);
+  }
+});
+test("already-unresolved last run does not perform a second fallback scan or double-count",async()=>{
+  const base=reader();
+  const r=await health(run,profile,async path=>{
+    assert.ok(!path.startsWith("platform_outputs?content_profile_id="));
+    return base(path);
+  });
+  assert.equal(r.state,"unresolved");assert.equal(r.unresolved,1);
 });
