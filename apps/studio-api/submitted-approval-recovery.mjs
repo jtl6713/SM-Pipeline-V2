@@ -384,3 +384,57 @@ export async function linkAutonomousLibraryOrphanParent({request,idea,parentId,r
     throw new Error("Automatic library orphan attach readback unverified");
   return rebound;
 }
+
+
+// #4632: a partially committed I4 family can have a unique canonical parent
+// while the request backlink is still null. Recover only the backlink, under
+// the existing producer lease, before the unchanged six-destination gate.
+export async function repairPhotoWaitRequestBacklink({request,idea,parent,rest,assertOwned}) {
+  const fail=()=>{throw new Error("Photo-wait reciprocal request ownership unverified");};
+  if(!request?.id||!idea?.id||!parent?.id||!request.updated_at||
+      request.promoted_content_item_id!==null||!autonomousPhotoWaitOrigin(request.production_notes))fail();
+  const exact=async(path)=>{const rows=await rest(path);if(!Array.isArray(rows)||rows.length!==1)fail();return rows[0];};
+  const eq=encodeURIComponent;
+  const rp="production_requests?id=eq."+eq(request.id)+"&select=*&limit=2";
+  const ip="idea_candidates?id=eq."+eq(idea.id)+"&select=*&limit=2";
+  const cp="content_items?id=eq."+eq(parent.id)+"&select=*&limit=2";
+  const [fresh,ci,cc]=await Promise.all([exact(rp),exact(ip),exact(cp)]);
+  if(fresh.updated_at!==request.updated_at||fresh.production_job?.job_id!==request.production_job?.job_id||
+     fresh.promoted_content_item_id!==null||
+     !guardedAutonomousLibraryRecoveryEligible({request:{...fresh,promoted_content_item_id:cc.id},idea:ci,parent:cc}))fail();
+  const [parents,sourceParents,owners,requests,plans,outputs]=await Promise.all([
+    rest("content_items?production_request_id=eq."+eq(fresh.id)+"&select=id&limit=2"),
+    rest("content_items?extras->Source_Candidate=cs."+eq(JSON.stringify([ci.airtable_record_id]))+"&select=id&limit=2"),
+    rest("production_requests?promoted_content_item_id=eq."+eq(cc.id)+"&select=id&limit=2"),
+    rest("production_requests?idea_candidate_id=eq."+eq(ci.id)+"&request_status=in.(Draft,Ready,Submitted,Promoted)&select=id&limit=2"),
+    rest("production_request_outputs?production_request_id=eq."+eq(fresh.id)+"&enabled=eq.true&select=*&limit=7"),
+    rest("platform_outputs?content_item_id=eq."+eq(cc.id)+"&select=*&limit=7")
+  ]);
+  if(parents?.length!==1||parents[0].id!==cc.id||sourceParents?.length!==1||sourceParents[0].id!==cc.id||
+      !Array.isArray(owners)||owners.length!==0||requests?.length!==1||requests[0].id!==fresh.id||
+      !planAutonomousLibraryFanout({request:fresh,parent:cc,plans,outputs}).ok)fail();
+  // Every existing output may have at most its exact destination as forward
+  // owner; reject a second request's destination, including orphan outputs.
+  if(outputs.length){
+    const links=await rest("production_request_outputs?platform_output_id=in.("+outputs.map(o=>eq(o.id)).join(",")+")&select=id,platform_output_id&limit=7");
+    const expected=plans.filter(p=>p.platform_output_id);
+    if(!Array.isArray(links)||links.length!==expected.length||
+       expected.some(p=>links.filter(l=>l.id===p.id&&l.platform_output_id===p.platform_output_id).length!==1))fail();
+  }
+  assertOwned();
+  const current=await exact(rp);
+  if(current.updated_at!==fresh.updated_at||current.promoted_content_item_id!==null||
+      current.production_job?.job_id!==fresh.production_job?.job_id)fail();
+  assertOwned();
+  const changed=await rest("production_requests?id=eq."+eq(fresh.id)+"&request_status=eq.Submitted"
+    +"&promoted_content_item_id=is.null&updated_at=eq."+eq(fresh.updated_at)
+    +"&select=id,promoted_content_item_id,request_status",{
+      method:"PATCH",headers:{Prefer:"return=representation"},
+      body:{promoted_content_item_id:cc.id}
+    });
+  if(changed?.length!==1||changed[0].id!==fresh.id||changed[0].promoted_content_item_id!==cc.id||changed[0].request_status!=="Submitted")fail();
+  const rebound=await exact(rp);
+  if(!guardedAutonomousLibraryRecoveryEligible({request:rebound,idea:ci,parent:cc})||
+     rebound.production_job?.job_id!==fresh.production_job?.job_id)fail();
+  return rebound;
+}
