@@ -22,7 +22,7 @@ import { verifiedVibeDraftInput, verifiedVibeDraftReceipt } from "./vibe-dedicat
 import { assertAutomaticPhotoWaitExisting } from "./automatic-photo-wait-create.mjs";
 import { verifiedAutomaticEzDraftInput, verifiedAutomaticEzDraftReceipt, automaticEzExistingDraftId, automaticEzMediaContext, automaticEzAiTarget, queueAcceptedAutomaticEz } from "./automatic-ez-intake.mjs";
 import { storyFirstAutomaticHandoffEnabled, queueApprovedStoryFirst, hasStoryHandoffApproval, storyFirstReviewFanout, storyboardReviewSeedFields, storyboardFanoutInventory } from "./story-first-automatic-handoff.mjs";
-import { readyProductionEnqueue, readyProductionRead } from "./ready-production-queue.mjs";
+import { readyProductionEnqueue, readyProductionRead, retireUnownedReadyDiscovery } from "./ready-production-queue.mjs";
 import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
 import { claimItem4PollResume } from "./item4-poll-resume.mjs";
 import { readCommittedPromotionFanout } from "./production-promotion-readback.mjs";
@@ -448,7 +448,7 @@ import {
 } from "./idea-timed-script.mjs";
 import {
   assertStoryboardSceneContent,
-  storyboardSceneContentErrors,
+  storyboardSceneContentErrors, exactSelectedPhotoScenes,
 } from "./storyboard-scene-content.mjs";
 import {
   anotherCutFromUnused,
@@ -14534,6 +14534,12 @@ export async function pulseIdeaTimedScriptWriter(env, idea, catalog, { creativeF
       const scenes = payload?.details?.run?.scenes || payload?.details?.themes?.scenes;
       const parsed = scenesFromModelPayload({ scenes }, creativeFirst ? [] : catalog);
       if (parsed.length >= 2 && (!requiredSceneCount || parsed.length === requiredSceneCount)) {
+        if(orderedSelection&&requiredSceneCount&&!creativeFirst){
+          const verified=exactSelectedPhotoScenes(parsed,catalog,{brief:summary||title});
+          if(verified.length===requiredSceneCount)return {source:"its1",scenes:verified};
+          console.warn("ITS1 exact selected-photo scene identity rejected",idea?.id);
+          return {source:"failed",scenes:[]};
+        }
         const contentErrors = storyboardSceneContentErrors(parsed, { brief: summary || title });
         if (!contentErrors.length) return { source: "its1", scenes: parsed };
         console.warn("ITS1 storyboard scene content rejected", idea?.id, contentErrors.slice(0, 3));
@@ -15501,8 +15507,25 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         throw new HttpError(409, "This Idea has already been accepted. Check its existing Production progress.");
       const job = await readyProductionRead(env.STUDIO_MEDIA, recordId);
       if (job && (job.profile_id && job.profile_id !== profileId ||
-          (!alreadyAccepted && ["queued", "running", "retry_wait", "awaiting_review"].includes(job.status))))
-        throw selectedVoPreparationError("request_ownership_conflict",null,409);
+          (!alreadyAccepted && ["queued", "running", "retry_wait", "awaiting_review"].includes(job.status)))) {
+        // We hold the same Runner lease used by Ready-production. Recheck
+        // canonical ownership and the exact pending revision before retiring
+        // only a stale, unbound discovery reservation.
+        const fresh=await readCurrent();
+        const pending=fresh.row.payload[SELECTED_VO_PENDING];
+        const currentOpen=await listSupabaseOpenProductionRequestsForIdea(env,recordId);
+        if(alreadyAccepted||draft||!pendingIntentId||!selectedVoCandidate(fresh.current.fields)||
+            !selectedVoIntentMatches(pending,authorization,exactSelectedVoIds(fresh.current.fields,ids),recordId,profileId)||
+            pending.id!==pendingIntentId||pending.selection_revision!==selectionRevision||
+            !Array.isArray(currentOpen)||currentOpen.length||
+            arrayOrEmpty(f(fresh.current,"Production Requests")).length||
+            f(fresh.current,"Studio_Selected_VO_Receipt"))
+          throw selectedVoPreparationError("request_ownership_conflict",null,409);
+        await assertLease();
+        const retired=await retireUnownedReadyDiscovery(env.STUDIO_MEDIA,{ideaId:recordId,profileId,snapshot:job});
+        if(!retired.retired)throw selectedVoPreparationError("request_ownership_conflict",null,409);
+        await assertLease();
+      }
       let timeline = draft && timedScriptFromNotes(f(draft, "Production_Notes"));
       if (alreadyAccepted && (!draft || !selectedVoAcceptedMarker(idea.fields, f(draft, "Production_Notes"), draft.id) || !selectedVoSceneIdsMatch(timeline, ids, orderedSelection) ||
           !selectedVoManifestMatches(item4AssetManifest(draft), timeline.segments.map(segment => segment.asset_id))))
