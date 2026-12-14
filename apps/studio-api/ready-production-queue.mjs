@@ -1,3 +1,4 @@
+import { formalFactoryApprovalReady } from "./review-package-readiness.mjs";
 /**
  * Durable Ready-to-produce dispatcher state.
  *
@@ -539,21 +540,27 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
   });
 }
 
-/** Factory's human gate: every real output is Ready for Review and unapproved. */
+/** Metadata prerequisite only: never retire the durable production monitor
+ * on a status label alone. Factory and independent QA retain their own gates.
+ */
 export function readyProductionOutputsAwaitingFinalApproval(outputs) {
-  const rows = Array.isArray(outputs) ? outputs.filter(Boolean) : [];
+  const rows = Array.isArray(outputs) ? outputs : [];
   if (!rows.length) return false;
   return rows.every((row) => {
-    const fields = row.fields || row;
-    const output = String(fields.Output_Status || fields.output_status || "").trim().toLowerCase();
-    const review = String(fields.Review_Status || fields.review_status || "").trim().toLowerCase();
-    const publish = String(fields.Publish_Status || fields.publish_status || "").trim().toLowerCase();
-    const render = String(fields.Render_Status || fields.render_status || "").trim().toLowerCase();
-    if (output !== "ready for review") return false;
-    if (["approved", "rejected", "skipped"].includes(review)) return false;
-    if (["approved for publishing", "scheduled", "publishing", "published"].includes(output)) return false;
-    if (["ready to schedule", "ready to publish", "scheduled", "publishing", "published"].includes(publish)) return false;
-    if (["ready for render", "ready to render", "waiting in render queue", "rendering"].includes(render)) return false;
-    return true;
+    if (!row?.id) return false;
+    const source = row.fields || row;
+    // Preserve all shaped fields, including review/QA holds; canonical compact
+    // rows use snake_case for the same typed metadata.
+    const fields = {...source};
+    for (const key of ["Output_Status","Review_Status","Publish_Status","Render_Status",
+      "Do_Not_Publish","Test_Run_ID","Published_At","Platform_Post_ID","Platform_Post_URL",
+      "Output_Caption","Final_File_URL","Final_File_ID","Thumbnail_URL","Studio_Output_Type",
+      "Format","Platform","Studio_Preview_URL","Selected_Clip_Count","Selected_Assets_JSON",
+      "Studio_Render_Review_Hold_Active"]) {
+      if (fields[key] == null) fields[key] = source[key.toLowerCase()];
+    }
+    const publish=String(fields.Publish_Status || "").trim().toLowerCase();
+    if (["ready to schedule","ready to publish"].includes(publish)) return false;
+    return formalFactoryApprovalReady({...row,fields});
   });
 }
