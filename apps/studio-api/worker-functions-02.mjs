@@ -51,7 +51,8 @@ import { parseScriptedShortFeedback, chooseScriptedShortLibraryClip, applyScript
 import { scriptedShortSceneDirections, scriptedShortDirectedScenes, scriptedShortApplySceneDirections } from "./scripted-short-scene-directions.mjs";
 import { studioReadCarouselSlides } from "./carousel-slide-read.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
-import { scheduleReservationAuthorityEnabled, scheduleReservationLaneEnabled } from "./schedule-reservation-authority.mjs";
+import { scheduleReservationAuthorityEnabled, scheduleReservationLaneEnabled, readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
+import { verifyExistingAutonomousHeldSeed } from "./autonomous-held-seed-reuse-4632.mjs";
 import { creativeSettingName, parseCreativeGuidance } from "./profile-creative-guidance.mjs";
 import { loadOwnerGenerationForProfile } from "./owner-generation-supabase.mjs";
 import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction.mjs";
@@ -11823,6 +11824,40 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     let newlyCreatedOutputId=null;
     if(poId) {
       const current=await airtableFetch(env,STUDIO_PLATFORM_OUTPUT_TABLE,poId);
+      // #4632: An interrupted seed create can leave its exact reverse owner
+      // present without the destination FK. A null-to-null schedule write is
+      // not production work. Reconcile the existing link under the shared
+      // approval lock, without restamping the output or touching the lane.
+      const heldSeedRetry=atomicSeedHasScheduleMutation&&atomicSeedVacate
+        && onlyMissing&&options.recoveryHold===true&&!finishedVideo
+        && !studioIsAzFinishedVideo(requestRecord)&&!productionRequestRevisionOpen(requestRecord)
+        && !f(requestRecord,"Test_Run_ID")&&!f(parent,"Do_Not_Produce")
+        && studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)
+        && /^origin=autonomous(?: cited_trend=library)?$/m.test(String(f(requestRecord,"Production_Notes")||""))
+        && sourcePackage?.status==="Ready"&&f(current,"Do_Not_Publish")===true
+        && f(current,"Publish_Hold_Reason")==="Recovery fanout requires separate safety verification before publishing."
+        && ["Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At"].every(k=>!f(current,k));
+      if(heldSeedRetry){
+        await withOutputApprovalLock(env.STUDIO_MEDIA,poId,async()=>{
+          const proof=await verifyExistingAutonomousHeldSeed({
+            request:requestRecord.id,destination:outputRow.id,parent:parent.id,
+            output:poId,profile:seedProfileId,platform:effective.platform,type:effective.output_type,
+          },seed,{
+            read:path=>selectedVoRest(env,path),
+            readLane:t=>readScheduleReservationLane(env,{content_profile_id:t.profile,platform:t.platform}),
+            readFence:id=>env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+id+".json"),
+          });
+          if(!proof.ok)throw new HttpError(409,"Existing held production seed needs exact reconciliation: "+proof.reason);
+          const now=new Date().toISOString();
+          await airtableFetch(env,PRODUCTION_REQUEST_OUTPUT_TABLE,outputRow.id,{method:"PATCH",body:JSON.stringify({fields:{Content_Item:[parent.id],Platform_Output:[poId],Pipeline_Family:route.pipeline_family,Pipeline_Route_Status:"Routed",Pipeline_Route_Notes:"Single-parent route: "+route.pipeline_family+"; exact existing held preapproval seed reused without schedule mutation; Platform Output "+poId+"; Content Item "+parent.id+".",Routed_At:now,Updated_At:now},typecast:false})});
+          const linked=await selectedVoRest(env,"production_request_outputs?id=eq."+encodeURIComponent(proof.destinationUuid)+"&select=id,platform_output_id,content_item_id&limit=2");
+          if(linked?.length!==1||linked[0].id!==proof.destinationUuid||linked[0].platform_output_id!==proof.outputUuid||linked[0].content_item_id!==proof.parentUuid)
+            throw new HttpError(409,"Existing held seed destination link readback unverified");
+        });
+        routed++;
+        workItems.push({production_request_output_record_id:outputRow.id,platform:effective.platform,output_type:effective.output_type,content_item_record_id:parent.id,platform_output_record_id:poId,routed:true});
+        continue;
+      }
       // A fanout retry is not a new creative revision. Do not replace a verified
       // gallery, a held producer-owned package, or a human-approved output.
       const cf=current?.fields || {};
