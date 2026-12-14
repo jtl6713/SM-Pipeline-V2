@@ -11888,11 +11888,11 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
     status: finished.waiting ? "retry_wait" : "awaiting_review",
     stage: finished.waiting
-      ? (finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "waiting_variants")
+      ? (finished.waiting_reason === "production_backpressure" ? "production_backpressure" : finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "waiting_variants")
       : "production_render_qa",
     retry_delay_ms: finished.waiting ? 60 * 1000 : 0,
     production_request_id: finished.production_request_id || requestRecord.id,
-    last_error: finished.waiting ? (finished.waiting_reason || "variants_still_preparing") : null,
+    last_error: finished.waiting && finished.waiting_reason !== "production_backpressure" ? (finished.waiting_reason || "variants_still_preparing") : null,
   });
 }
 

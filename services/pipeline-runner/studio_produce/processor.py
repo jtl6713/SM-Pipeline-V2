@@ -236,18 +236,28 @@ def start_job(
                                 "recovery":"corrected_story_rearmed","job":job,
                                 "production_request_record_id":request_id}
             if job.get("step") == "stamp":
-                from studio_produce.parked_stamp_recovery import SCOPE, committed_stamp_candidate
+                from studio_produce.parked_stamp_recovery import (
+                    SCOPE, committed_stamp_candidate, ordinary_committed_stamp_candidate,
+                )
+                from studio_produce.constants import PLATFORM_OUTPUTS_TABLE
+                parent = load_parent(client,request)
+                outputs = load_outputs(client,request_id,parent) if parent else []
                 if request_id in SCOPE:
-                    parent = load_parent(client,request)
-                    outputs = load_outputs(client,request_id,parent) if parent else []
-                    if committed_stamp_candidate(client,request,job,parent,outputs):
-                        reason = governor.rearm_parked_story_job(
-                            request_id,job["job_id"],committed_stamp=True)
-                        if reason == "rearmed":
-                            governor.ensure_dispatcher(_run_governed)
-                            return {"accepted":True,"already_running":False,"queued":True,
-                                    "recovery":"committed_stamp_rearmed","job":job,
-                                    "production_request_record_id":request_id}
+                    candidate = committed_stamp_candidate(client,request,job,parent,outputs)
+                else:
+                    # Compatibility lists omit ownership fields. Use complete
+                    # records before accepting a newly corrected family.
+                    outputs = [client.get_record(PLATFORM_OUTPUTS_TABLE,row["id"])
+                               for row in outputs if row.get("id")]
+                    candidate = ordinary_committed_stamp_candidate(client,request,job,parent,outputs)
+                if candidate:
+                    reason = governor.rearm_parked_story_job(
+                        request_id,job["job_id"],committed_stamp=True)
+                    if reason == "rearmed":
+                        governor.ensure_dispatcher(_run_governed)
+                        return {"accepted":True,"already_running":False,"queued":True,
+                                "recovery":"committed_stamp_rearmed","job":job,
+                                "production_request_record_id":request_id}
             # A concurrent genuine admission wins; do not reset its claim.
             if governor.producer_queue_state(request_id) == "paused":
                 return {"accepted":False,"already_running":False,"queued":False,

@@ -110,8 +110,8 @@ def ventanita_targets(request, job, parent, outputs):
     return set(VENTANITA_TARGETS.values())
 
 
-def scope_matches(request, job, parent):
-    scope = SCOPE.get(request.get("id"))
+def scope_matches(request, job, parent, *, scope=None):
+    scope = scope if scope is not None else SCOPE.get(request.get("id"))
     return bool(scope and parent and parent.get("id") == scope[1]
         and first_linked_id(field(request,"Promoted_Content_Item")) == scope[1]
         and job.get("job_id") == scope[0] and job.get("step") == "stamp"
@@ -122,15 +122,15 @@ def scope_matches(request, job, parent):
         and not needs_selected_photo_acceptance(request)
         and (request.get("id") != CHICAGO_REQUEST or chicago_storyboard_authority(request)))
 
-def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=read_committed_fanout, rest=None, admission=True):
-    if (not scope_matches(request,job,parent)
+def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=read_committed_fanout, rest=None, admission=True, ordinary_scope=None):
+    if (not scope_matches(request,job,parent,scope=ordinary_scope)
             or (admission and (job.get("detail") != WAIT_DETAIL or not job_is_stale(job)))
             or len(outputs) != 6
             or len({o.get("id") for o in outputs}) != 6
             or any(field_str(request,k) != "Ready" for k in
                 ("Studio_Master_Asset_Status","Studio_Variant_Status","Studio_Output_Plan_Status"))):
         return False
-    scope = SCOPE[request["id"]]
+    scope = ordinary_scope if ordinary_scope is not None else SCOPE[request["id"]]
     try:
         if {int(field_str(o,"Output_ID")) for o in outputs} != scope[2]:
             return False
@@ -203,4 +203,43 @@ def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=r
         claims = rest(LEDGER+"?output_id=in.("+",".join(pending)+")&select=claim_id&limit=1")
         return isinstance(claims,list) and not claims
     except (TypeError,ValueError,KeyError,RuntimeError):
+        return False
+
+
+def ordinary_committed_stamp_candidate(client, request, job, parent, outputs, *,
+                                       parity=read_committed_fanout, rest=None):
+    """Re-admit only an untouched automatic photo family after typed fanout catches up.
+
+    The ordinary stamp checkpoint owns parent narration. No new creative or
+    output mutation occurs here. The governor independently enforces an
+    exhausted yield budget, no active lease and a one-shot logical-job receipt.
+    """
+    if (not parent or request.get("id") in SCOPE
+            or field_str(request,"Production_Notes").strip() != "origin=autonomous"
+            or field_str(request,"Script_Mode").lower() != "ai decides"
+            or field_str(request,"Voiceover_Mode").lower() != "yes"
+            or field_str(parent,"Voiceover_URL")
+            or job.get("detail") != WAIT_DETAIL
+            or not job.get("job_id") or len(outputs) != 6
+            or not job_is_stale(job)):
+        return False
+    try:
+        numbers=set()
+        held=set()
+        for row in outputs:
+            number=int(field_str(row,"Output_ID"))
+            if (number in numbers or field_str(row,"Output_Status") != "In Production"
+                    or field_str(row,"Render_Status") not in {"","Blocked"}
+                    or field_str(row,"Voiceover_URL")
+                    or field(row,"Do_Not_Publish") not in (True,False)):
+                return False
+            numbers.add(number)
+            if field(row,"Do_Not_Publish") is True:
+                held.add(number)
+        if len(held)==len(numbers):
+            return False
+        scope=(job["job_id"],parent["id"],numbers,held)
+        return committed_stamp_candidate(client,request,job,parent,outputs,
+            parity=parity,rest=rest,ordinary_scope=scope)
+    except (KeyError,TypeError,ValueError,RuntimeError):
         return False

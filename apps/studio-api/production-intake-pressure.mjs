@@ -20,6 +20,22 @@ export function evaluateProductionPressure(rows,profileId,config){
     profile+reserve>config.profileLimit?"profile_production_pressure":null;
   return {known:true,global,profile,admissionReserve:reserve,projectedGlobal:global+reserve,projectedProfile:profile+reserve,reason,defer:config.mode==="enforce"&&Boolean(reason)};
 }
+// Ordinary scheduled drafts have not crossed the promotion boundary.
+// A submitted request, owner workflow or active producer is already admitted.
+export function ordinaryDraftPressureCandidate({scheduled,status,mode,source,notes,promoted,producerStep,ownerAccepted}={}){
+  return scheduled===true&&["Draft","Ready"].includes(status)&&mode==="automatic"&&source==="idea"
+    &&String(notes||"").trim()==="origin=autonomous"&&!promoted&&!producerStep&&!ownerAccepted;
+}
+export function evaluateCommittedPressure(pressure,pending,config){
+  if(!Array.isArray(pending)||pending.some(r=>!r?.id)||new Set(pending.map(r=>r.id)).size!==pending.length)
+    return {...pressure,known:false,reason:"production_inventory_unavailable",defer:config.mode==="enforce"};
+  // Use a separate conservative family budget, not a claimed count of
+  // missing physical rows. max() avoids adding the same outputs twice.
+  const committedBudget=pending.length*config.admissionReserve;
+  const effectiveGlobal=Math.max(pressure.global,committedBudget);
+  const reason=pressure.reason||(effectiveGlobal+config.admissionReserve>config.globalLimit?"committed_production_pressure":null);
+  return {...pressure,unlinkedSubmittedFamilies:pending.length,committedBudget,effectiveGlobal,reason,defer:config.mode==="enforce"&&Boolean(reason)};
+}
 export async function readProductionPressure(env,profileRecordId,read){
   const config=productionPressureConfig(env);
   if(config.mode==="off")return {mode:config.mode,known:false,defer:false,reason:null};
@@ -35,7 +51,12 @@ export async function readProductionPressure(env,profileRecordId,read){
       +"&test_run_id=is.null&do_not_publish=is.false&published_at=is.null&platform_post_url=is.null"
       +"&and=(or(review_status.is.null,review_status.in.(Review%20Sent,Pending,Pending%20Review)),or(output_status.eq.In%20Production,and(output_status.eq.Ready%20for%20Review,or(output_caption.is.null,output_caption.eq.))))"
       +"&limit="+(config.globalLimit+1));
-    return {mode:config.mode,...evaluateProductionPressure(rows,profiles[0].id,config)};
+    const pressure=evaluateProductionPressure(rows,profiles[0].id,config);
+    if(!pressure.known)return {mode:config.mode,...pressure};
+    const pending=await read("production_requests?select=id&request_status=eq.Submitted"
+      +"&promoted_content_item_id=is.null&production_notes=eq.origin%3Dautonomous"
+      +"&limit="+(Math.floor(config.globalLimit/config.admissionReserve)+1));
+    return {mode:config.mode,...evaluateCommittedPressure(pressure,pending,config)};
   }catch{
     return {mode:config.mode,known:false,reason:"production_inventory_unavailable",defer:config.mode==="enforce"};
   }
