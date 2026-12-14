@@ -480,7 +480,7 @@ export function selectMatchedPhotos({ matches, min, max, pendingBatchIds, force 
 export const IDEA_MANAGE_PHOTO_PAUSE_RE = /^ez-photo-manage-pause=([^\n]+)$/im;
 
 export function ideaManagePhotoPauseUntil(notes) {
-  const match = String(notes || "").match(IDEA_MANAGE_PHOTO_PAUSE_RE);
+  const match = ideaMachineNoteLines(notes).join("\n").match(IDEA_MANAGE_PHOTO_PAUSE_RE);
   if (!match) return null;
   const ms = Date.parse(String(match[1] || "").trim());
   return Number.isFinite(ms) ? ms : null;
@@ -615,10 +615,20 @@ function ideaSaveInt(value, min, max, label) {
 
 export const IDEA_MACHINE_NOTE_PREFIX = /^(origin|media_asset_ids|cited_trend|cluster|ez-input|ez-photo-manage-pause)=/i;
 
+// Some legacy note writes escaped line separators inside a machine-only
+// line. Decode only a separator preceding a recognized machine key; never
+// unescape a human creative brief or arbitrary JSON.
+function ideaMachineNoteLines(notes) {
+  return String(notes || "").split(/\r?\n/).flatMap(line =>
+    IDEA_MACHINE_NOTE_PREFIX.test(line.trim())
+      ? line.split(/\\(?:r\\n|n)(?=(?:origin|media_asset_ids|cited_trend|cluster|ez-input|ez-photo-manage-pause)=)/i)
+      : [line]);
+}
+
 export function parseIdeaMachineNotes(notes) {
   const machine = [];
   const user = [];
-  for (const line of String(notes || "").split(/\r?\n/)) {
+  for (const line of ideaMachineNoteLines(notes)) {
     if (IDEA_MACHINE_NOTE_PREFIX.test(line.trim())) machine.push(line.trim());
     else if (String(line || "").trim()) user.push(line);
   }
@@ -626,7 +636,7 @@ export function parseIdeaMachineNotes(notes) {
 }
 
 export function parseIdeaNotedMediaIds(notes) {
-  const match = String(notes || "").match(/media_asset_ids=([^\n]+)/i);
+  const match = ideaMachineNoteLines(notes).join("\n").match(/media_asset_ids=([^\n]+)/i);
   if (!match) return [];
   return [...new Set(match[1].split(/[,\s]+/).map((value) => String(value || "").trim()).filter((id) => /^rec[A-Za-z0-9]+$/.test(id)))];
 }

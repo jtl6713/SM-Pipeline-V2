@@ -17,3 +17,11 @@ test("explicit saved route stays authoritative and unsupported explicit destinat
  assert.deepEqual(automaticIdeaRouteDefaults({...broad,Production_Content_Type:"Photo Set",Production_Target_Platforms:["Facebook"]}),{content_type:"Photo Set",platforms:["Facebook"]});
  assert.equal(automaticSelectedIdeaAdmission({...broad,Production_Target_Platforms:["X"]}),null);
 });
+
+test("Coconut Grove automatic Photo Set meets a five-to-ten target with six selected originals",()=>{
+ const selected=ids.slice(0,6);
+ const notes="media_asset_ids="+selected.join(",")+"\\nez-photo-manage-pause=2026-12-12T06:47:21.613Z\\norigin=prepare-to-review";
+ const idea={...broad,Production_Content_Type:"Photo Set",Production_Target_Platforms:["Instagram","Facebook","TikTok"],Production_Carousel_Slide_Count_Mode:"Target range",Production_Carousel_Slide_Count:10,Production_Carousel_Slide_Count_Min:5,Production_Carousel_Slide_Count_Max:10,Studio_Matched_Media_Assets:selected,Production_Config_Notes:notes};
+ assert.deepEqual(automaticSelectedIdeaAdmission(idea,Date.parse("2026-12-14T03:00:00Z")),{content_type:"Photo Set",platforms:["Instagram","Facebook","TikTok"],ids:selected});
+ assert.equal(automaticSelectedIdeaAdmission({...idea,Studio_Matched_Media_Assets:selected.slice(0,4)}),null);
+});

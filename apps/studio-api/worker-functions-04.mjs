@@ -11343,7 +11343,15 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
     || f(idea, "Production_Content_Type")
     || "Vertical Short Video"
   ).trim();
-  const libraryIds = [
+  const savedSelection = f(idea, "Studio_Matched_Media_Assets");
+  const exactNativeSelection = ["Photo Set", "Carousel", "Feed Post"].includes(contentType)
+    && f(idea, "Studio_Candidate_Manual_Selection") === true;
+  if (exactNativeSelection && (!Array.isArray(savedSelection) ||
+      JSON.stringify(parseIdeaNotedMediaIds(f(idea, "Production_Config_Notes"))) !== JSON.stringify(savedSelection) ||
+      (Array.isArray(payload.library_asset_ids) &&
+       JSON.stringify(payload.library_asset_ids) !== JSON.stringify(savedSelection))))
+    throw new HttpError(409, "Saved photo selection changed; reopen Manage before preparing.");
+  const libraryIds = exactNativeSelection ? [...savedSelection] : [
     ...new Set([
       ...(Array.isArray(payload.library_asset_ids) ? payload.library_asset_ids : []),
       ...linkedRecordIds(f(idea, "Studio_Matched_Media_Assets")),
@@ -11370,17 +11378,22 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
       },
       typecast: true,
     }),
-  }).catch(() => null);
+  }).catch(error => {
+    if (exactNativeSelection) throw error;
+    return null;
+  });
 
-  const input = {
+  const input = await cleanProductionRequestPayload({
+    ...productionRequestDefaultsFromIdea(idea),
     content_type: contentType,
     platforms,
-    include_voiceover: payload.include_voiceover || f(idea, "Production_Include_Voiceover") || "Yes",
-    include_background_music: payload.include_background_music || f(idea, "Production_Include_Background_Music") || "Yes",
-    include_thumbnail: payload.include_thumbnail || f(idea, "Production_Include_Thumbnail") || "Yes",
-    video_duration: payload.video_duration || f(idea, "Production_Video_Duration") || 30,
+    voiceover_mode: payload.include_voiceover || f(idea, "Production_Include_Voiceover") || "Yes",
+    background_music_mode: payload.include_background_music || f(idea, "Production_Include_Background_Music") || "Yes",
+    thumbnail_mode: payload.include_thumbnail || f(idea, "Production_Include_Thumbnail") || "Yes",
+    video_duration_seconds: ["Photo Set", "Carousel", "Feed Post"].includes(contentType)
+      ? null : (payload.video_duration || f(idea, "Production_Video_Duration") || 30),
     production_notes: stampPrepareToReviewNotes(payload.production_notes || f(idea, "Production_Notes") || ""),
-  };
+  }, env);
   let requestRecord = await createDraftForIdea(env,idea,authorization,input,{directModeLease:true,requireNoExistingRequest:verifyNoExisting});
   await attachItem4LibraryAssetIds(env, requestRecord.id, libraryIds, authorization);
   requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
@@ -11786,15 +11799,14 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   if (!plan.platforms.length) throw new HttpError(409, "Ready idea has no target platforms");
 
   if (!requestRecord) {
-    const input = {
+    const input = await cleanProductionRequestPayload({
+      ...productionRequestDefaultsFromIdea(idea),
       content_type: plan.contentType,
       platforms: plan.platforms,
-      include_voiceover: f(idea, "Production_Include_Voiceover") || "Yes",
-      include_background_music: f(idea, "Production_Include_Background_Music") || "Yes",
-      include_thumbnail: f(idea, "Production_Include_Thumbnail") || "Yes",
-      video_duration: f(idea, "Production_Video_Duration") || 30,
+      video_duration_seconds: ["Photo Set", "Carousel", "Feed Post"].includes(plan.contentType)
+        ? null : (f(idea, "Production_Video_Duration") || 30),
       production_notes: stampPrepareToReviewNotes(f(idea, "Production_Notes")),
-    };
+    }, env);
     requestRecord = await createDraftForIdea(env, idea, authorization, input, selectedAdmission ? {directModeLease:true,expectedAutomaticSelection:selectedAdmission} : {});
   }
   if (!manualAssetSelection) {
