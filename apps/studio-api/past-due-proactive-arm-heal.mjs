@@ -659,9 +659,10 @@ export function pastDueFbPhotoStaleLockCandidate(row, nowMs = Date.now()) {
 }
 
 /**
- * TikTok Video past due with a CDN mp4 and no draft status. TTD0 only admits
- * Ready for Assets or Waiting for Schedule (12780). A lock older than 10
- * minutes is cleared; a fresh lock is left to the pulse that holds it (8842).
+ * TikTok Video past due with a CDN mp4 and no draft status, or stuck on
+ * Initializing with no inbox id (12780, 8842). TTD0 admits Ready for Assets.
+ * TTD1 admits Ready for Delivery. A lock older than 10 minutes is cleared; a
+ * fresh lock is left to the pulse that holds it.
  */
 export function pastDueTikTokCdnBlankDraftCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
@@ -672,7 +673,7 @@ export function pastDueTikTokCdnBlankDraftCandidate(row, nowMs = Date.now()) {
   if (String(bag.TikTok_Draft_Email_Sent_At || "").trim()) return false;
   if (String(bag.TikTok_Draft_Publish_ID || "").trim()) return false;
   const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
-  if (draft) return false;
+  if (draft && !/^Initializing$/i.test(draft)) return false;
   const lockedBy = String(bag.Publish_Locked_By || "").trim();
   const lockAt = Date.parse(String(bag.Publish_Locked_At || ""));
   if (lockedBy && Number.isFinite(lockAt) && lockAt > nowMs - 10 * 60 * 1000) return false;
@@ -747,13 +748,17 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
     };
   }
   if (pastDueTikTokCdnBlankDraftCandidate(row, nowMs)) {
+    const draftNow = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
+    const nextStatus = /^Initializing$/i.test(draftNow) ? "Ready for Delivery" : "Ready for Assets";
     const nextBag = {
       ...bag,
-      TikTok_Draft_Status: "Ready for Assets",
+      TikTok_Draft_Status: nextStatus,
       Publish_Locked_By: "",
       Publish_Locked_At: null,
       Auto_Publish_Enabled: true,
-      Studio_Publish_Dispatch_Note: "past-due-arm: TikTok CDN video with blank draft → Ready for Assets for TTD0",
+      Studio_Publish_Dispatch_Note: nextStatus === "Ready for Delivery"
+        ? "past-due-arm: TikTok Initializing with no inbox id → Ready for Delivery for TTD1"
+        : "past-due-arm: TikTok CDN video with blank draft → Ready for Assets for TTD0",
       [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
         at: new Date(nowMs).toISOString(),
         arm: "tiktok_cdn_blank_draft",
@@ -763,7 +768,7 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
     };
     return {
       body: {
-        tiktok_draft_status: "Ready for Assets",
+        tiktok_draft_status: nextStatus,
         publish_status: "Ready to Publish",
         auto_publish_enabled: true,
         publish_retry_eligible: true,

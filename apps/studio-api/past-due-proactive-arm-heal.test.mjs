@@ -856,6 +856,35 @@ test("TikTok video with a CDN mp4 and a blank draft becomes Ready for Assets", (
   assert.equal(patch.body.error_messages.TikTok_Draft_Status, "Ready for Assets");
 });
 
+test("TikTok Initializing with a stale TTD1 lock and no inbox id resumes at Ready for Delivery", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Publishing",
+    tiktok_draft_status: "Initializing",
+    auto_publish_enabled: true,
+    error_messages: {
+      Publish_Locked_By: "TTD1",
+      Publish_Locked_At: "2026-12-07T14:19:00.000Z",
+    },
+  });
+  assert.equal(pastDueTikTokCdnBlankDraftCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.body.tiktok_draft_status, "Ready for Delivery");
+  assert.equal(patch.body.error_messages.Publish_Locked_By, "");
+  const fresh = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Publishing",
+    tiktok_draft_status: "Initializing",
+    error_messages: {
+      Publish_Locked_By: "TTD1",
+      Publish_Locked_At: new Date(NOW - 60 * 1000).toISOString(),
+    },
+  });
+  assert.equal(pastDueTikTokCdnBlankDraftCandidate(fresh, NOW), false);
+});
+
 test("a publish hold is not re-armed for an IG Story create", () => {
   const r = row({
     platform: "Instagram",
