@@ -1,3 +1,5 @@
+import { item4RequestAiSlideThemes as recoverCaptionThemes, item4StripAssetFilenameCaptionText as sanitizeRecoveryCaption } from "./worker-functions-02.mjs";
+import { airtableShapedContentFromSupabase as recoverCaptionParent, airtableShapedProductionRequestFromSupabase as recoverCaptionRequest } from "./supabase-pipeline-reads.mjs";
 import { recoverCompletedCaptions } from "./completed-caption-recovery.mjs";
 import {correctiveRemixOptions,prepareCorrectiveRemix,acceptCorrectiveRemix,correctiveRemixReleaseEnabled} from "./factory-corrective-remix-2593.mjs";
 import {loadScopedMixOutput,scopedMixInput,acceptScopedMix,scopedMixReceipt,reconcileScopedMixes,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
@@ -5559,6 +5561,12 @@ export default {
                 const repaired=await recoverCompletedCaptions({
                   read:(path,options)=>adminHoldSupabaseRest(env,path,options),
                   withLock:(id,fn)=>withOutputApprovalLock(env.STUDIO_MEDIA,id,fn),
+                  authorCaption:async ({parent,request,profile})=>{
+                    const shapedParent=recoverCaptionParent(parent);
+                    shapedParent.fields.Market_Name=profile.market_name;
+                    const themes=await recoverCaptionThemes(env,recoverCaptionRequest(request),shapedParent,0);
+                    return sanitizeRecoveryCaption(themes?.postCaption);
+                  },
                   limit:4,
                 });
                 console.info("4632 completed caption recovery",JSON.stringify(repaired));
