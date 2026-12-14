@@ -81,6 +81,6 @@ export async function verifyExistingAutonomousHeldSeed(t,seed,{read,readLane,rea
   if(one(siblings)?.id!==row.id)return fail("duplicate_or_unknown_output");
   const [lane,fence]=await Promise.all([readLane(t),readFence(t.output)]);
   if(fence!==null||!noExactReservation(lane,t))return fail("reservation_or_publish_fence_unverified");
-  return {ok:true,outputUuid:row.id,destinationUuid:dest.id};
+  return {ok:true,outputUuid:row.id,destinationUuid:dest.id,parentUuid:parent.id};
  }catch{return fail("evidence_unavailable");}
 }
