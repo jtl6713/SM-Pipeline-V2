@@ -1,3 +1,4 @@
+import {qualifyAutomaticIdeaPhoto} from "./idea-photo-source-readiness.mjs";
 import {candidateMediaEligible,candidateMediaIds,candidateRequiresNewMedia,candidateAssetIsNew,candidateWatchLocationMatches,commitCandidateMedia} from "./idea-candidate-media.mjs";
 import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds} from "./idea-photo-wait.mjs";
 import {selectedVoCandidate,SELECTED_VO_MAX,SELECTED_VO_MIN} from "./selected-voiceover-intake.mjs";
@@ -52,21 +53,15 @@ export function automaticNarratedRoute(fields,profile){
 function locality(v){return text(v).toLowerCase().replace(/[^a-z0-9]+/g," ").trim();}
 export function automaticNarratedAsset(fields,asset,profileId,rejectReason){
   const a=asset?.fields||{};
-  if(!asset?.id||!identity.test(asset.id)||list(a.Content_Profile).length!==1||
-      a.Content_Profile[0]!==profileId||a.Media_Class!=="Image"||
-      a.Active!==true||a.Do_Not_Use===true||a.Classification_Status!=="Classified"||
-      a.Asset_Status!=="Available"||a.Raw_Source_Eligibility!=="Eligible"||
-      !["owned","licensed","public domain","cleared"].includes(text(a.Rights_Status).toLowerCase())||
-      !text(a["Google Drive File ID"])||productionPhotoWaitRejectedIds(fields.Production_Config_Notes).includes(asset.id)||
+  if(!asset?.id||productionPhotoWaitRejectedIds(fields.Production_Config_Notes).includes(asset.id)||
       !candidateAssetIsNew(fields,asset))return null;
-  // For acquisition briefs reuse the exact existing locality contract. Other
-  // explicit narrated-photo ideas are admitted only with verified locality.
+  // For acquisition briefs retain the exact existing locality contract.
   if(candidateRequiresNewMedia(fields)?!candidateWatchLocationMatches(fields,asset):
       (!locality(fields.Primary_Location)||locality(fields.Primary_Location)!==locality(a.Location)))return null;
   const ownerSelected=fields.Studio_Candidate_Manual_Selection===true &&
     !list(fields.Studio_Candidate_Auto_Assigned_Ids).includes(asset.id);
-  if(rejectReason(asset,{allowLowQuality:ownerSelected}))return null;
-  return {id:asset.id,drive:text(a["Google Drive File ID"]),preferred:!rejectReason(asset,{allowLowQuality:false})};
+  const qualified=qualifyAutomaticIdeaPhoto(asset,profileId,{rejectReason,allowLowQuality:ownerSelected});
+  return qualified.ok?{id:qualified.id,drive:qualified.drive,preferred:qualified.preferred}:null;
 }
 
 // Choose higher-quality originals first, with stable order and one source
