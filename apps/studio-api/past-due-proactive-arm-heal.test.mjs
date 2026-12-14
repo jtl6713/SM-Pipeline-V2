@@ -29,6 +29,7 @@ import {
   pastDueIgCarouselAp0cRearmCandidate,
   pastDueFbStoryCountedNoMediaCandidate,
   pastDueSafetyHoldManualCandidate,
+  pastDueIgReelStaleLockCandidate,
   pastDueFbPhotoStaleLockCandidate,
   pastDueTikTokCdnBlankDraftCandidate,
   pastDueTikTokInboxIdProcessingCandidate,
@@ -390,6 +391,29 @@ test("a dead IG Story container is not re-armed for poll", () => {
     },
   });
   assert.equal(pastDueIgStoryContainerPollArmCandidate(r, NOW), false);
+});
+
+test("a stale IG Reel Publish_Started_At is cleared for AP1-IG create", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Reel",
+    studio_output_type: "Reel",
+    publish_status: "Ready to Publish",
+    publish_asset_url: URL,
+    error_messages: {
+      Publish_Started_At: "2026-12-14T04:47:21Z",
+    },
+  });
+  assert.equal(pastDueIgReelStaleLockCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_REEL_STALE_LOCK");
+  assert.equal(patch.body.error_messages.Publish_Started_At, null);
+  assert.equal(patch.body.error_messages.Publish_Locked_By, "");
+  assert.equal(patch.body.published_at, undefined);
+  assert.equal(pastDueIgReelStaleLockCandidate({
+    ...r,
+    error_messages: { Publish_Started_At: new Date(NOW - 60 * 1000).toISOString() },
+  }, NOW), false);
 });
 
 test("Graph-PUBLISHED Story without a public id is not re-armed and restores the stage", () => {

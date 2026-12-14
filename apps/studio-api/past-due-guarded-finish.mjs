@@ -168,6 +168,40 @@ async function clearDeadInstagramStoryContainer(env, row) {
  * leaves Failed on the bag, so the minute create pulse keeps skipping while the
  * arm rewrites the same CDN note (11214).
  */
+/** Drop a stale Publish_Started_At so AP1-IG prelock verify can admit the Reel. */
+async function preparePastDueInstagramReelCreate(env, row) {
+  const bag = bagOf(row);
+  if (String(bag.Platform_Media_ID || bag.Platform_Post_ID || "").trim()) return false;
+  const started = String(bag.Publish_Started_At || "").trim();
+  const lockedBy = String(bag.Publish_Locked_By || "").trim();
+  const lockedAt = String(bag.Publish_Locked_At || "").trim();
+  if (!started && !lockedBy && !lockedAt) return false;
+  const nowMs = Date.now();
+  const stamp = Math.max(
+    Date.parse(started) || 0,
+    Date.parse(lockedAt) || 0,
+  );
+  if (stamp && stamp <= nowMs && stamp > nowMs - 10 * 60 * 1000) return false;
+  const nextBag = {
+    ...bag,
+    Publish_Locked_By: "",
+    Publish_Locked_At: null,
+    Publish_Started_At: null,
+    Studio_Publish_Dispatch_Note: "past-due-create:ig_reel_create:cleared stale start/lock",
+  };
+  await supabaseRest(env,
+    "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
+    {
+      method: "PATCH",
+      body: {
+        publish_status: "Ready to Publish",
+        error_messages: nextBag,
+        updated_at: new Date().toISOString(),
+      },
+    });
+  return true;
+}
+
 async function preparePastDueInstagramStoryCreate(env, row) {
   const bag = bagOf(row);
   if (String(bag.IG_Story_Container_ID || "").trim()) return false;
@@ -468,7 +502,8 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
       let shaped = await readSupabaseShapedOutput(env, row.airtable_record_id);
       if (row.clearDeadContainer) await clearDeadInstagramStoryContainer(env, row);
       if (lane === "ig_story_create") await preparePastDueInstagramStoryCreate(env, row);
-      if (row.clearDeadContainer || lane === "ig_story_create") {
+      if (lane === "ig_reel_create") await preparePastDueInstagramReelCreate(env, row);
+      if (row.clearDeadContainer || lane === "ig_story_create" || lane === "ig_reel_create") {
         shaped = await readSupabaseShapedOutput(env, row.airtable_record_id);
       }
       if (!shaped || shapedBlocked(shaped, lane)) {

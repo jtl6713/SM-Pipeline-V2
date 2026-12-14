@@ -2419,3 +2419,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-14 CT — Worker 0.10.1279-pastdue-sixteen-975a: Story poll and FB3 desk filters use unquoted top-level values so existing containers and Pending Finalize posts are selected. The minute tick polls four Stories with one Graph GET, starts one past-due Reel create, clears a dead Story container that is already Ready to Publish, and moves a TikTok that already has an inbox id to Processing. A Drive final file no longer hides a CDN preview. No Published stamp.
 
 2026-12-14 CT — Worker 0.10.1280-pastdue-auto-remain-975a: past-due Reel creates run before Story Graph creates, a Failed/empty IG Story status is reset to Ready before AP1-IGS, and Graph-PUBLISHED Stories without a public id leave Home Past Due as AP1_IGS_PUBLISHED_UNVERIFIED without a Published stamp. No Published stamp.
+
+2026-12-14 CT — Worker 0.10.1281-pastdue-reel-stale-lock-975a: a past-due Instagram Reel with no media id and a stale Publish_Started_At/Publish_Locked_* clears that lock before AP1-IG create, so publication_lock_already_owned cannot keep NYC 11095 in Home Past Due. No Published stamp.

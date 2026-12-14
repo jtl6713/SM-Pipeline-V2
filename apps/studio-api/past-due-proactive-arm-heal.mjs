@@ -657,6 +657,34 @@ function unwrapRenderClipList(row) {
 }
 
 /**
+ * Past-due Instagram Reel still Ready to Publish with no media id, but a stale
+ * Publish_Started_At / Publish_Locked_* from a prior AP1-IG attempt. Prelock
+ * verify then returns publication_lock_already_owned and the create pulse
+ * skips forever (NYC 11095).
+ */
+export function pastDueIgReelStaleLockCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (String(row.publish_hold_reason || "").trim()) return false;
+  if (row.platform !== "Instagram") return false;
+  if (!/Reel/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""}`)) return false;
+  const bag = bagOf(row);
+  if (String(bag.Platform_Media_ID || bag.Platform_Post_ID || "").trim()) return false;
+  const pub = String(row.publish_status || "").trim();
+  if (!/^Ready to Publish$/i.test(pub)) return false;
+  const startedAt = Date.parse(String(bag.Publish_Started_At || ""));
+  const lockAt = Date.parse(String(bag.Publish_Locked_At || ""));
+  const lockedBy = String(bag.Publish_Locked_By || "").trim();
+  if (!Number.isFinite(startedAt) && !Number.isFinite(lockAt) && !lockedBy) return false;
+  const stamp = Math.max(
+    Number.isFinite(startedAt) ? startedAt : 0,
+    Number.isFinite(lockAt) ? lockAt : 0,
+  );
+  // Leave a live attempt alone for 10 minutes. A future stamp is bad data.
+  if (stamp && stamp <= nowMs && stamp > nowMs - 10 * 60 * 1000) return false;
+  return true;
+}
+
+/**
  * Facebook Photo already at Ready for Assets with no post id, blocked by a
  * publish lock older than 10 minutes (Miami 11043, FB2 since the prior morning).
  * The Publishing-only lock clear never sees this status.
@@ -794,6 +822,31 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
         updated_at: new Date(nowMs).toISOString(),
       },
       key: "PAST_DUE_IG_STORY_PUBLISHED_UNVERIFIED_RESTORE",
+    };
+  }
+  if (pastDueIgReelStaleLockCandidate(row, nowMs)) {
+    const nextBag = {
+      ...bag,
+      Publish_Locked_By: "",
+      Publish_Locked_At: null,
+      Publish_Started_At: null,
+      Publish_Retry_Eligible: true,
+      Studio_Publish_Dispatch_Note: "past-due-arm: stale IG Reel start/lock cleared for AP1-IG",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "ig_reel_stale_lock",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        publish_status: "Ready to Publish",
+        publish_retry_eligible: true,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_IG_REEL_STALE_LOCK",
     };
   }
   if (pastDueFbPhotoStaleLockCandidate(row, nowMs)) {
