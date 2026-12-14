@@ -423,6 +423,23 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     return { pulsed: [], skipped: "supabase_unavailable" };
   }
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  // Always-on: clear dead Story containers and align clocks before create
+  // picks. The WINDOWS_OUTAGE-only waitUntil races the arm/create paths and
+  // can leave a dead tip poll-armed while create never sees a blank container.
+  let clearedDead = [];
+  let alignedClocks = [];
+  try {
+    const cleared = await studioClearDeadInstagramStoryContainers(env, { limit: 2, nowMs });
+    clearedDead = Array.isArray(cleared?.cleared) ? cleared.cleared : [];
+  } catch (error) {
+    console.warn("past-due create finish dead Story clear failed", String(error?.message || error));
+  }
+  try {
+    const aligned = await studioAlignPastDueClocks(env, { limit: 8, nowMs });
+    alignedClocks = Array.isArray(aligned?.patched) ? aligned.patched : [];
+  } catch (error) {
+    console.warn("past-due create finish clock align failed", String(error?.message || error));
+  }
   const due = encodeURIComponent(new Date(nowMs).toISOString());
   const select = [
     "airtable_record_id", "output_number", "platform", "platform_output_type",
@@ -556,6 +573,10 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
       });
     }
   }
-  if (pulsed.length) console.info("3159 guarded past-due create", JSON.stringify({ pulsed }));
-  return { pulsed };
+  if (pulsed.length || clearedDead.length || alignedClocks.length) {
+    console.info("3159 guarded past-due create", JSON.stringify({
+      pulsed, clearedDead, alignedClocks,
+    }));
+  }
+  return { pulsed, clearedDead, alignedClocks };
 }

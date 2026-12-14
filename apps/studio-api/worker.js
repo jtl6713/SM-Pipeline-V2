@@ -1574,7 +1574,8 @@ export default {
           // Previous release: 0.10.1277-exact-photo-ownership-4615
           // Previous release: 0.10.1279-pastdue-sixteen-975a
           // Previous release: 0.10.1280-pastdue-auto-remain-975a
-          version: "0.10.1281-pastdue-reel-stale-lock-975a",
+          // Previous release: 0.10.1281-pastdue-reel-stale-lock-975a
+          version: "0.10.1282-pastdue-fb-photo-ids-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5358,24 +5359,41 @@ export default {
           // guarded return). Zero Studio_Past_Due_Proactive_Arm_Heal_v1 receipts
           // on matching RTP/Publishing tips while GUARDED_SCHEDULER stayed true.
           // Overnight ~30-tip waves need limit 24+ so arm keeps pace with tip arrivals.
-          ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 24 })
-            .then(async (healed) => {
-              if (!healed?.dirtyIds?.length) {
-                if (healed?.matched || healed?.scanned) {
-                  console.info("3159 guarded Past Due proactive arm idle", JSON.stringify({
-                    scanned: healed.scanned, matched: healed.matched,
-                    failed: healed.failed?.length || 0,
-                  }));
-                }
-                return;
+          // Clear dead Story containers and align clocks BEFORE arm so a dead
+          // tip is not poll-armed in the same tick that create needs a blank row.
+          ctx.waitUntil((async () => {
+            try {
+              const cleared = await studioClearDeadInstagramStoryContainers(env, { limit: 2 });
+              if (cleared?.cleared?.length) {
+                console.info("3159 guarded dead IG Story clear", JSON.stringify(cleared));
               }
-              await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
-                records: healed.dirtyIds.map((id) => ({ id })),
-              });
-              console.info("3159 guarded Past Due proactive arm", JSON.stringify(healed));
-            })
-            .catch((error) => console.warn("3159 guarded Past Due proactive arm failed",
-              String(error?.message || error))));
+            } catch (error) {
+              console.warn("3159 guarded dead IG Story clear failed", String(error?.message || error));
+            }
+            try {
+              const aligned = await studioAlignPastDueClocks(env, { limit: 16 });
+              if (aligned?.patched?.length) {
+                console.info("3159 guarded past-due clock align", JSON.stringify(aligned));
+              }
+            } catch (error) {
+              console.warn("3159 guarded past-due clock align failed", String(error?.message || error));
+            }
+            const healed = await studioHealPastDueProactiveArm(env, { limit: 24 });
+            if (!healed?.dirtyIds?.length) {
+              if (healed?.matched || healed?.scanned) {
+                console.info("3159 guarded Past Due proactive arm idle", JSON.stringify({
+                  scanned: healed.scanned, matched: healed.matched,
+                  failed: healed.failed?.length || 0,
+                }));
+              }
+              return;
+            }
+            await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+              records: healed.dirtyIds.map((id) => ({ id })),
+            });
+            console.info("3159 guarded Past Due proactive arm", JSON.stringify(healed));
+          })().catch((error) => console.warn("3159 guarded Past Due proactive arm failed",
+            String(error?.message || error))));
           ctx.waitUntil(studioHealTikTokEmailedHandoffPastDue(env, { limit: 8 })
             .then(async (handoff) => {
               if (!handoff?.dirtyIds?.length) return;

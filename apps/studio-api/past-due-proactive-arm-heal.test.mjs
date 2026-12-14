@@ -31,6 +31,8 @@ import {
   pastDueSafetyHoldManualCandidate,
   pastDueIgReelStaleLockCandidate,
   pastDueFbPhotoStaleLockCandidate,
+  pastDueFbPhotoIdsReadyCandidate,
+  parseFbPhotoIdsJson,
   pastDueTikTokCdnBlankDraftCandidate,
   pastDueTikTokInboxIdProcessingCandidate,
   pastDueProactiveArmPatch,
@@ -869,8 +871,53 @@ test("stale FB2 lock on a Ready for Assets photo is cleared for FB0", () => {
   const patch = pastDueProactiveArmPatch(r, NOW);
   assert.equal(patch.key, "PAST_DUE_FB_PHOTO_STALE_LOCK");
   assert.equal(patch.body.error_messages.Publish_Locked_By, "");
+  assert.equal(patch.body.error_messages.Publish_Started_At, null);
   assert.equal(patch.body.fb_publish_status, "Ready for Assets");
   assert.equal(patch.body.publish_status, "Ready to Publish");
+});
+
+test("a stale FB photo Publish_Started_At without Locked_By is cleared for FB0", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    auto_publish_enabled: true,
+    image_output_selected: true,
+    error_messages: {
+      Publish_Started_At: "2026-12-13T08:32:39Z",
+      Publish_Locked_By: "",
+    },
+  });
+  assert.equal(pastDueFbPhotoStaleLockCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_PHOTO_STALE_LOCK");
+  assert.equal(patch.body.error_messages.Publish_Started_At, null);
+});
+
+test("FB_Photo_IDs_JSON on Ready for Assets advances to Photo Media Ready for FB2", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    auto_publish_enabled: true,
+    image_output_selected: true,
+    error_messages: {
+      FB_Photo_IDs_JSON: '["122136090741476558","122136090801476558","122136090849476558","122136090897476558"]',
+      FB_Photo_Count: 4,
+      Publish_Started_At: "2026-12-13T08:32:39Z",
+    },
+  });
+  assert.equal(parseFbPhotoIdsJson(r.error_messages.FB_Photo_IDs_JSON).length, 4);
+  assert.equal(pastDueFbPhotoIdsReadyCandidate(r, NOW), true);
+  assert.equal(pastDueFbPhotoStaleLockCandidate(r, NOW), false);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_PHOTO_IDS_READY");
+  assert.equal(patch.body.fb_publish_status, "Photo Media Ready");
+  assert.equal(patch.body.error_messages.Publish_Started_At, null);
+  assert.equal(patch.body.error_messages.FB_Photo_Count, 4);
 });
 
 test("a fresh FB photo lock is left in place", () => {

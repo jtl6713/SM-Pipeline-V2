@@ -55,8 +55,12 @@
  *     Retry Pending / Not Created parent → Ready for Asset Prep so AP0C can run
  *     (10052 / 11047). Skipped when the carousel error is a hard slide hold.
  * 23) fb_photo_publishing_no_post — FB Photo Publishing (or FB status Publishing)
- *     with no Platform_Post_ID → Ready for Assets so FB0 can create (11043).
+ *     with no Platform_Post_ID → Ready for Assets so FB0 can create.
  *     A photo that already has a post id stays on FB3.
+ * 26) fb_photo_ids_ready — FB Photo past due with FB_Photo_IDs_JSON (≥2 ids) and
+ *     no Platform_Post_ID, still on Ready for Assets / Ready for Photo Media →
+ *     Photo Media Ready so FB2 publishes existing Meta photo objects (Miami 11043).
+ *     Do not rewind to FB0 (that clears the id JSON).
  * 24) fb_story_counted_no_media — FB Story with a prior dispatch and no media id
  *     → Failed + remote verification pending. Do not replay Graph (7518/8256/8710/8815).
  *     Dispatch count 0 still takes a first send. A saved media id is not this arm.
@@ -685,9 +689,55 @@ export function pastDueIgReelStaleLockCandidate(row, nowMs = Date.now()) {
 }
 
 /**
+ * Parse FB_Photo_IDs_JSON (or a plain array) into Meta photo id strings.
+ * @returns {string[]}
+ */
+export function parseFbPhotoIdsJson(value) {
+  if (Array.isArray(value)) {
+    return value.map((id) => String(id || "").trim()).filter((id) => /^[0-9]{6,}$/.test(id));
+  }
+  const raw = String(value || "").trim();
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.map((id) => String(id || "").trim()).filter((id) => /^[0-9]{6,}$/.test(id));
+    }
+  } catch {
+    /* fall through to comma-split */
+  }
+  return raw.split(/[,\s]+/).map((id) => id.trim()).filter((id) => /^[0-9]{6,}$/.test(id));
+}
+
+/**
+ * FB Photo already has Graph photo objects (FB1 done) but the parent was
+ * rewound to Ready for Assets / Ready for Photo Media. FB0 would clear the
+ * id JSON. Arm Photo Media Ready so FB2 publishes (Miami 11043).
+ */
+export function pastDueFbPhotoIdsReadyCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (String(row.publish_hold_reason || "").trim()) return false;
+  if (row.platform !== "Facebook") return false;
+  if (!/Photo Set|Multi-Image/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""}`)) {
+    return false;
+  }
+  const bag = bagOf(row);
+  if (String(bag.Platform_Post_ID || bag.Platform_Media_ID || "").trim()) return false;
+  const ids = parseFbPhotoIdsJson(bag.FB_Photo_IDs_JSON || bag.FB_Photo_IDs);
+  if (ids.length < 2) return false;
+  const fb = String(row.fb_publish_status || bag.FB_Publish_Status || "").trim();
+  if (/^Photo Media Ready$/i.test(fb)) return false;
+  if (/^Published Pending Finalize$/i.test(fb)) return false;
+  const pub = String(row.publish_status || "").trim();
+  return /^(Ready to Publish|Ready to Schedule|Publishing)$/i.test(pub)
+    || /^(Ready for Assets|Ready for Photo Media|Preparing|Retry Pending)$/i.test(fb);
+}
+
+/**
  * Facebook Photo already at Ready for Assets with no post id, blocked by a
- * publish lock older than 10 minutes (Miami 11043, FB2 since the prior morning).
- * The Publishing-only lock clear never sees this status.
+ * publish lock or Publish_Started_At older than 10 minutes (Miami 11043).
+ * FB0 inventory admits Ready for Assets, but a stale start stamp can strand
+ * the tip after a heal rewound status without clearing the start.
  */
 export function pastDueFbPhotoStaleLockCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
@@ -698,10 +748,22 @@ export function pastDueFbPhotoStaleLockCandidate(row, nowMs = Date.now()) {
   }
   const bag = bagOf(row);
   if (String(bag.Platform_Post_ID || bag.Platform_Media_ID || "").trim()) return false;
+  // Prefer the photo-ids arm when Meta objects already exist.
+  if (parseFbPhotoIdsJson(bag.FB_Photo_IDs_JSON || bag.FB_Photo_IDs).length >= 2) return false;
   const lockedBy = String(bag.Publish_Locked_By || "").trim();
-  if (!lockedBy) return false;
   const lockAt = Date.parse(String(bag.Publish_Locked_At || ""));
-  if (Number.isFinite(lockAt) && lockAt > nowMs - 10 * 60 * 1000) return false;
+  const startedAt = Date.parse(String(bag.Publish_Started_At || ""));
+  if (!lockedBy && !Number.isFinite(startedAt) && !Number.isFinite(lockAt)) return false;
+  const stamp = Math.max(
+    Number.isFinite(startedAt) ? startedAt : 0,
+    Number.isFinite(lockAt) ? lockAt : 0,
+  );
+  if (stamp && stamp <= nowMs && stamp > nowMs - 10 * 60 * 1000) return false;
+  if (!stamp && lockedBy) {
+    // Locked_By with no timestamp — treat as stale.
+  } else if (!stamp) {
+    return false;
+  }
   const pub = String(row.publish_status || "").trim();
   const fb = String(row.fb_publish_status || bag.FB_Publish_Status || "").trim();
   // Publishing belongs to the no-post arm, which also clears a stale lock.
@@ -849,14 +911,46 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
       key: "PAST_DUE_IG_REEL_STALE_LOCK",
     };
   }
+  if (pastDueFbPhotoIdsReadyCandidate(row, nowMs)) {
+    const ids = parseFbPhotoIdsJson(bag.FB_Photo_IDs_JSON || bag.FB_Photo_IDs);
+    const nextBag = {
+      ...bag,
+      FB_Photo_IDs_JSON: JSON.stringify(ids),
+      FB_Photo_Count: ids.length,
+      FB_Publish_Status: "Photo Media Ready",
+      Publish_Locked_By: "",
+      Publish_Locked_At: null,
+      Publish_Started_At: null,
+      Auto_Publish_Enabled: true,
+      Studio_Publish_Dispatch_Note: "past-due-arm: FB_Photo_IDs present → Photo Media Ready for FB2",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "fb_photo_ids_ready",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        fb_publish_status: "Photo Media Ready",
+        publish_status: "Ready to Publish",
+        auto_publish_enabled: true,
+        publish_retry_eligible: true,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_FB_PHOTO_IDS_READY",
+    };
+  }
   if (pastDueFbPhotoStaleLockCandidate(row, nowMs)) {
     const nextBag = {
       ...bag,
       Publish_Locked_By: "",
       Publish_Locked_At: null,
+      Publish_Started_At: null,
       FB_Publish_Status: "Ready for Assets",
       Auto_Publish_Enabled: true,
-      Studio_Publish_Dispatch_Note: "past-due-arm: stale FB photo lock cleared for FB0",
+      Studio_Publish_Dispatch_Note: "past-due-arm: stale FB photo start/lock cleared for FB0",
       [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
         at: new Date(nowMs).toISOString(),
         arm: "fb_photo_stale_lock",
