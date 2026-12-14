@@ -72,7 +72,7 @@ function fixture({ atomic = true, platform = "Instagram", format = "Story", disp
       Review_Status: row.fields.Review_Status, Output_Status: row.fields.Output_Status, Publish_Status:row.fields.Publish_Status
     }}), // deliberately no caption/media/auto flag
     commitCanonicalPublishNowPatch,
-    notifyStudioProfileSummary:async()=>{},
+    notifyStudioProfileSummary:async()=>{},studioInvalidateHotReads:()=>{},
     supabaseRest:async(_env,q,opts={})=>{
       const f=row.fields;
       const canonical={id:"fixture-row-uuid",airtable_record_id:id,platform:f.Platform,platform_output_type:f.Platform_Output_Type,
