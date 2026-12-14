@@ -30,6 +30,7 @@ import {
   pastDueSafetyHoldManualCandidate,
   pastDueFbPhotoStaleLockCandidate,
   pastDueTikTokCdnBlankDraftCandidate,
+  pastDueTikTokInboxIdProcessingCandidate,
   pastDueProactiveArmPatch,
   studioHealPastDueProactiveArm,
   PAST_DUE_PROACTIVE_ARM_RECEIPT,
@@ -883,6 +884,43 @@ test("TikTok Initializing with a stale TTD1 lock and no inbox id resumes at Read
     },
   });
   assert.equal(pastDueTikTokCdnBlankDraftCandidate(fresh, NOW), false);
+});
+
+test("TikTok CDN preview still arms when the final file is a Drive link", () => {
+  const preview = "https://media.chicagoshining.com/studio/previews/recK4xhesLaGCT84i/jobs/job.mp4";
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Ready to Publish",
+    tiktok_draft_status: "",
+    publish_asset_url: "",
+    final_file_url: "https://drive.google.com/file/d/1m75CqQllWfvH8pcWU8DYlkGn5XblG5EY/view",
+    studio_preview_url: preview,
+    auto_publish_enabled: true,
+  });
+  assert.equal(pastDueTikTokCdnBlankDraftCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_CDN_BLANK_DRAFT");
+  assert.equal(patch.body.publish_asset_url, preview);
+  assert.equal(patch.body.tiktok_draft_status, "Ready for Assets");
+  assert.notEqual(patch.body.publish_status, "Published");
+});
+
+test("TikTok inbox id stuck on Ready for Assets moves to Processing", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Publishing",
+    tiktok_draft_status: "Ready for Assets",
+    auto_publish_enabled: true,
+    error_messages: { TikTok_Draft_Publish_ID: "v_inbox_url~v2.7719213772346247198" },
+  });
+  assert.equal(pastDueTikTokInboxIdProcessingCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_INBOX_ID_PROCESSING");
+  assert.equal(patch.body.tiktok_draft_status, "Processing");
+  assert.equal(patch.body.publish_status, undefined);
+  assert.notEqual(patch.body.publish_status, "Published");
 });
 
 test("a publish hold is not re-armed for an IG Story create", () => {

@@ -672,18 +672,45 @@ export function pastDueTikTokCdnBlankDraftCandidate(row, nowMs = Date.now()) {
   const bag = bagOf(row);
   if (String(bag.TikTok_Draft_Email_Sent_At || "").trim()) return false;
   if (String(bag.TikTok_Draft_Publish_ID || "").trim()) return false;
+  const publishedAsset = String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim();
+  // A Drive publish URL has its own arm that copies the CDN preview over it.
+  if (/drive\.google\.com/i.test(publishedAsset)) return false;
   const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
   if (draft && !/^Initializing$/i.test(draft)) return false;
   const lockedBy = String(bag.Publish_Locked_By || "").trim();
   const lockAt = Date.parse(String(bag.Publish_Locked_At || ""));
   if (lockedBy && Number.isFinite(lockAt) && lockAt > nowMs - 10 * 60 * 1000) return false;
-  const asset = String(
-    row.publish_asset_url || bag.Publish_Asset_URL
-    || row.final_file_url || bag.Final_File_URL
-    || row.studio_preview_url || bag.Studio_Preview_URL
-    || "",
-  ).trim();
-  return /^https:\/\/media\.chicagoshining\.com\/.+\.mp4(\?|$)/i.test(asset);
+  return Boolean(tiktokCdnMp4(row, bag));
+}
+
+function tiktokCdnMp4(row, bag) {
+  const urls = [
+    row.publish_asset_url, bag.Publish_Asset_URL,
+    row.studio_preview_url, bag.Studio_Preview_URL,
+    row.final_file_url, bag.Final_File_URL,
+  ];
+  for (const value of urls) {
+    const text = String(value || "").trim();
+    if (/^https:\/\/media\.chicagoshining\.com\/.+\.mp4(\?|$)/i.test(text)) return text;
+  }
+  return "";
+}
+
+/**
+ * Inbox draft id already exists but the status is still Ready for Assets
+ * (8982). TTD2 only polls Processing. Move it there so the email can send.
+ * Never stamp Published.
+ */
+export function pastDueTikTokInboxIdProcessingCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (String(row.publish_hold_reason || "").trim()) return false;
+  if (row.platform !== "TikTok") return false;
+  const bag = bagOf(row);
+  if (String(bag.TikTok_Draft_Email_Sent_At || "").trim()) return false;
+  const draftId = String(bag.TikTok_Draft_Publish_ID || row.tiktok_draft_publish_id || "").trim();
+  if (!draftId) return false;
+  const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
+  return /^Ready for Assets$/i.test(draft) || draft === "";
 }
 
 export function pastDueSafetyHoldManualCandidate(row, nowMs = Date.now()) {
@@ -747,12 +774,38 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
       key: "PAST_DUE_FB_PHOTO_STALE_LOCK",
     };
   }
+  if (pastDueTikTokInboxIdProcessingCandidate(row, nowMs)) {
+    const nextBag = {
+      ...bag,
+      TikTok_Draft_Status: "Processing",
+      Auto_Publish_Enabled: true,
+      Studio_Publish_Dispatch_Note: "past-due-arm: TikTok inbox id present → Processing for TTD2 (no Published stamp)",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "tiktok_inbox_id_processing",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        tiktok_draft_status: "Processing",
+        auto_publish_enabled: true,
+        publish_retry_eligible: true,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_TIKTOK_INBOX_ID_PROCESSING",
+    };
+  }
   if (pastDueTikTokCdnBlankDraftCandidate(row, nowMs)) {
     const draftNow = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
     const nextStatus = /^Initializing$/i.test(draftNow) ? "Ready for Delivery" : "Ready for Assets";
+    const cdn = tiktokCdnMp4(row, bag);
     const nextBag = {
       ...bag,
       TikTok_Draft_Status: nextStatus,
+      Publish_Asset_URL: cdn || bag.Publish_Asset_URL || "",
       Publish_Locked_By: "",
       Publish_Locked_At: null,
       Auto_Publish_Enabled: true,
@@ -769,6 +822,7 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
     return {
       body: {
         tiktok_draft_status: nextStatus,
+        publish_asset_url: cdn || row.publish_asset_url || null,
         publish_status: "Ready to Publish",
         auto_publish_enabled: true,
         publish_retry_eligible: true,

@@ -1572,7 +1572,7 @@ export default {
           // Previous release: 0.10.1272-pastdue-story-expire-975a
           // Previous release: 0.10.1273-pastdue-zero-975a
           // Previous release: 0.10.1277-exact-photo-ownership-4615
-          version: "0.10.1278-pastdue-eleven-975a",
+          version: "0.10.1279-pastdue-sixteen-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5386,7 +5386,7 @@ export default {
               String(error?.message || error))));
           // Existing-container IG Story poll lived only on the light cron, which
           // this minute tick returns before. Poll does not create a container.
-          ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 1 })
+          ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 4 })
             .then((results) => console.info("3159 guarded IG Story poll", JSON.stringify({
               checked: results.length, results, new_containers: 0,
             })))
@@ -6347,7 +6347,7 @@ export default {
     // exact saved container only; no new container or hold release.
     // The heavy invocation was removed to prevent two concurrent publishers.
     if (!cadence.heavy && airtableCooldownWaitMs() <= AIRTABLE_SLOT_FAIL_FAST_MS) {
-      ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 1 })
+      ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 4 })
         .then((results) => console.info("Instagram saved-Story continuation", JSON.stringify({
           checked: results.length,
           published: results.filter((x) => x.status === "story_published").length,

@@ -257,7 +257,7 @@ test("Instagram saved Story continuation is fair, bounded, and never re-creates 
   assert.ok(start > 0 && end > start);
   const stage = workerImpl.slice(start, end);
   assert.ok(stage.includes('sortField: "IG_Story_Last_Attempt_At"'));
-  assert.ok(stage.includes('limit = Math.max(1, Math.min(2,'));
+  assert.ok(stage.includes('limit = Math.max(1, Math.min(4,'));
   assert.ok(stage.includes('container !== expected'));
   assert.ok(stage.includes('instagramStoryReplyAllowsContinuation(reply)'));
   assert.ok(stage.includes('instagramStoryRateLimitScratch(errStage, errMsg, dispatchNote)'));
@@ -278,7 +278,7 @@ test("Instagram saved Story continuation is fair, bounded, and never re-creates 
   assert.ok(pulseSrc.includes("studioStampAutomatedPublishMethodIfBlank"));
   assert.ok(pulseSrc.includes('fields: { Publish_Method: "Automated" }'));
   const scheduled = main.slice(main.indexOf("async scheduled(event, env, ctx)"), main.indexOf("class HttpError"));
-  const call = 'ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 1 })';
+  const call = 'ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 4 })';
   const guarded = scheduled.indexOf(call);
   const stranded = scheduled.indexOf("// #2853: verified independent");
   const light = scheduled.indexOf(call, guarded + 1);

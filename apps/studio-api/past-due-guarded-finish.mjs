@@ -213,7 +213,7 @@ export async function studioClearDeadInstagramStoryContainers(env, options = {})
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
     + "&published_at=is.null&platform_post_url=is.null"
     + "&platform=eq.Instagram&platform_output_type=eq.Instagram%20Story"
-    + "&publish_status=eq.Publishing"
+    + "&publish_status=in.(Publishing," + quotedFilterValue("Ready to Publish") + ")"
     + "&scheduled_post_date=lte." + due
     + "&select=airtable_record_id,output_number,publish_status,error_messages"
     + "&order=scheduled_post_date.asc&limit=24");
@@ -414,14 +414,14 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
   }
   // Two IG Story creates, one first-send Facebook Story, one TTD0 prep, and
   // one TTD1 send per minute. A counted Facebook Story stays out of this lane.
-  const caps = { ig_story_create: 2, tiktok_ttd0: 1, tiktok_ttd1: 1, fb_story_create: 1 };
-  const counts = { ig_story_create: 0, tiktok_ttd0: 0, tiktok_ttd1: 0, fb_story_create: 0 };
+  const caps = { ig_story_create: 2, ig_reel_create: 1, tiktok_ttd0: 1, tiktok_ttd1: 1, fb_story_create: 1 };
+  const counts = { ig_story_create: 0, ig_reel_create: 0, tiktok_ttd0: 0, tiktok_ttd1: 0, fb_story_create: 0 };
   const picked = [];
   const seen = new Set();
   for (const row of [...tiktokRows, ...facebookStoryRows, ...rows]) {
     if (!row?.airtable_record_id || seen.has(row.airtable_record_id)) continue;
     const lane = pastDueGuardedCreateLane(row, nowMs);
-    if (lane !== "ig_story_create" && lane !== "tiktok_ttd0" && lane !== "tiktok_ttd1" && lane !== "fb_story_create") continue;
+    if (lane !== "ig_story_create" && lane !== "ig_reel_create" && lane !== "tiktok_ttd0" && lane !== "tiktok_ttd1" && lane !== "fb_story_create") continue;
     if (counts[lane] >= caps[lane]) continue;
     seen.add(row.airtable_record_id);
     counts[lane] += 1;

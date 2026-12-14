@@ -2725,7 +2725,7 @@ export async function studioReconcileFacebookVideoCovers(env, options = {}) {
  */
 export async function studioReconcilePublishingInstagramStories(env, options = {}) {
   if (pipelineStageBackend(env, "AP1_IGS").mode !== "python") return [];
-  const limit = Math.max(1, Math.min(2, Number(options.limit || 1)));
+  const limit = Math.max(1, Math.min(4, Number(options.limit || 1)));
   const formula = 'AND({Test_Run_ID}=BLANK(),{Platform}="Instagram",{Platform_Output_Type}="Instagram Story",'
     + '{Do_Not_Publish}=0,{Auto_Publish_Enabled}=1,{Published_At}=BLANK(),'
     + '{Review_Status}="Approved",{Output_Status}="Approved for Publishing",'
@@ -2779,7 +2779,12 @@ export async function studioReconcilePublishingInstagramStories(env, options = {
           || errStage === "AP1_IGS_PUBLISHED_UNVERIFIED"
           || !(instagramStoryReplyAllowsContinuation(reply)
             || instagramStoryRateLimitScratch(errStage, errMsg, dispatchNote)
-            || (/PUBLISHED/i.test(reply) && /not confirmed|receipt verification/i.test(`${reply} ${errMsg}`)))
+            || (/PUBLISHED/i.test(reply) && /not confirmed|receipt verification/i.test(`${reply} ${errMsg}`))
+            // Graph already said PUBLISHED and no Story id was saved (11012).
+            // One poll lets the runner record the unverified receipt. It does
+            // not stamp Published and it does not create another container.
+            || (/status_code['"]?\s*[:=]\s*['"]PUBLISHED['"]/i.test(reply)
+              && !String(f(row, "IG_Story_Post_ID") || "").trim()))
           || (Number.isFinite(checked) && Date.now() - checked < 6 * 60 * 1000)) {
         results.push({ id: candidate.id, skipped: "identity_or_prior_publish_uncertain", new_containers: 0 });
         continue;

@@ -39,8 +39,9 @@ test("facebook_fb0_ready uses column=op.value and quoted or= statuses", () => {
 test("facebook_fb3_finalize selects Pending Finalize rows that already have a post id", () => {
   const f = deskHealOutputFilter("facebook_fb3_finalize");
   assertColumnEqForm(f, "facebook_fb3_finalize");
-  assert.match(f, /fb_publish_status=eq\.%22Published%20Pending%20Finalize%22/);
-  assert.match(f, /Platform_Post_ID=not\.is\.null/);
+  assert.match(f, /fb_publish_status=eq\.Published%20Pending%20Finalize/);
+  assert.doesNotMatch(f, /fb_publish_status=eq\.%22Published%20Pending%20Finalize%22/);
+  assert.match(f, /error_messages->>Platform_Post_ID\.not\.is\.null/);
   assert.match(f, /publish_status=neq\./);
 });
 
@@ -98,8 +99,9 @@ test("instagram_story_container_poll selects a Publishing container with no post
   assertColumnEqForm(f, "instagram_story_container_poll");
   assert.match(f, /platform=eq\.Instagram/);
   assert.match(f, /platform_output_type=eq\.Instagram%20Story/);
-  assert.match(f, /error_messages->>IG_Story_Status=eq\.%22Publishing%22/);
-  assert.match(f, /error_messages->>IG_Story_Container_ID=not\.is\.null/);
+  assert.match(f, /error_messages->>IG_Story_Status=eq\.Publishing/);
+  assert.doesNotMatch(f, /IG_Story_Status=eq\.%22Publishing%22/);
+  assert.match(f, /error_messages->>IG_Story_Container_ID\.not\.is\.null/);
   assert.match(f, /error_messages->>IG_Story_Post_ID\.is\.null/);
   assert.match(f, /publish_hold_reason\.is\.null/);
   assert.match(f, /AP1_IGS_PUBLISHED_UNVERIFIED/);

@@ -4153,17 +4153,21 @@ export function deskHealOutputFilter(kind, options = {}) {
   // FB3 finalize of an existing post. The Airtable formula never reached
   // Supabase, so Pending Finalize rows stayed on Home Past Due (11111).
   if (kind === "facebook_fb3_finalize") {
-    const pending = encodeDeskLogicValue("Published Pending Finalize");
+    // Top-level eq. must not wrap the value in logic-tree quotes. Quoted
+    // "Published Pending Finalize" matched nothing, so FB3 never saw 11111.
+    const pending = encodeDeskFilterValue("Published Pending Finalize");
     return `${quiet}&platform=eq.Facebook&published_at=is.null`
       + `&fb_publish_status=eq.${pending}`
       + `&publish_status=neq.${encodeDeskFilterValue("Published")}`
-      + `&error_messages->>Platform_Post_ID=not.is.null`;
+      + `&${presentErrorMessage("Platform_Post_ID")}`;
   }
   // Poll an existing Story container. listRecords hits retired Airtable, so
   // Publishing containers stayed on "created and queued" (9639, 9889, 10828).
   if (kind === "instagram_story_container_poll") {
     const story = encodeDeskFilterValue("Instagram Story");
-    const publishing = encodeDeskLogicValue("Publishing");
+    // Top-level eq. A logic-tree quote made the value `"Publishing"` and the
+    // desk returned nothing, so the poll fell through to retired Airtable.
+    const publishing = encodeDeskFilterValue("Publishing");
     const cutoff = encodeDeskFilterValue(new Date(Date.now() - 6 * 60 * 1000).toISOString());
     const unverified = encodeDeskLogicValue("AP1_IGS_PUBLISHED_UNVERIFIED");
     const approved = encodeDeskFilterValue("Approved for Publishing");
@@ -4171,7 +4175,7 @@ export function deskHealOutputFilter(kind, options = {}) {
       + `&auto_publish_enabled=eq.true&published_at=is.null`
       + `&review_status=eq.Approved&output_status=eq.${approved}`
       + `&error_messages->>IG_Story_Status=eq.${publishing}`
-      + `&error_messages->>IG_Story_Container_ID=not.is.null`
+      + `&${presentErrorMessage("IG_Story_Container_ID")}`
       + `&or=(error_messages->>IG_Story_Post_ID.is.null,error_messages->>IG_Story_Post_ID.eq.)`
       + `&or=(error_messages->>Platform_Post_ID.is.null,error_messages->>Platform_Post_ID.eq.)`
       + `&or=(publish_hold_reason.is.null,publish_hold_reason.eq.)`
@@ -4303,7 +4307,7 @@ export async function listSupabaseDeskHealOutputs(env, {
     : (kind === "ttd0_ready" || kind === "ttd1_ready")
     ? `order=scheduled_post_date.${direction}.nullslast`
     : kind === "instagram_story_container_poll"
-      ? `order=error_messages->>IG_Story_Last_Attempt_At.asc.nullsfirst`
+      ? `order=scheduled_post_date.asc.nullslast,output_number.asc`
       : kind === "overdue_scheduled"
       ? `order=scheduled_post_date.${direction}.nullsfirst`
       : kind === "ttd2_processing"
