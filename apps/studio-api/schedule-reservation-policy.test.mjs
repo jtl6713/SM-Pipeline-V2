@@ -73,7 +73,7 @@ test("production fanout gates atomic seed writes by exact profile/platform lane"
     "export async function fanoutProductionRequestOutputsToContentItems",
     "/*__STUDIO_WORKER_END:fanoutProductionRequestOutputsToContentItems__*/",
   );
-  assert.match(worker02, /import \{ scheduleReservationAuthorityEnabled, scheduleReservationLaneEnabled \} from/);
+  assert.match(worker02, /import \{ scheduleReservationAuthorityEnabled, scheduleReservationLaneEnabled, readScheduleReservationLane \} from "\.\/schedule-reservation-authority\.mjs"/);
   assert.match(fanout, /const seedProfileId = studioFirstLinkedId\(f\(parent, "Content_Profile"\)\)/);
   assert.match(fanout, /if \(options\.recoveryReviewOnly !== true\s*&& scheduleReservationLaneEnabled\(env, seedProfileId, effective\.platform\)\s*&& Object\.prototype\.hasOwnProperty\.call\(seed, "Scheduled_Post_Date"\)\)/);
   assert.doesNotMatch(fanout, /if \(scheduleReservationAuthorityEnabled\(env\)/);

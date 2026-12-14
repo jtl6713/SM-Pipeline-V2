@@ -51,7 +51,8 @@ import { parseScriptedShortFeedback, chooseScriptedShortLibraryClip, applyScript
 import { scriptedShortSceneDirections, scriptedShortDirectedScenes, scriptedShortApplySceneDirections } from "./scripted-short-scene-directions.mjs";
 import { studioReadCarouselSlides } from "./carousel-slide-read.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
-import { scheduleReservationAuthorityEnabled, scheduleReservationLaneEnabled } from "./schedule-reservation-authority.mjs";
+import { scheduleReservationAuthorityEnabled, scheduleReservationLaneEnabled, readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
+import { verifyExistingAutonomousHeldSeed } from "./autonomous-held-seed-reuse-4632.mjs";
 import { creativeSettingName, parseCreativeGuidance } from "./profile-creative-guidance.mjs";
 import { loadOwnerGenerationForProfile } from "./owner-generation-supabase.mjs";
 import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction.mjs";
@@ -11823,6 +11824,40 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     let newlyCreatedOutputId=null;
     if(poId) {
       const current=await airtableFetch(env,STUDIO_PLATFORM_OUTPUT_TABLE,poId);
+      // #4632: An interrupted seed create can leave its exact reverse owner
+      // present without the destination FK. A null-to-null schedule write is
+      // not production work. Reconcile the existing link under the shared
+      // approval lock, without restamping the output or touching the lane.
+      const heldSeedRetry=atomicSeedHasScheduleMutation&&atomicSeedVacate
+        && onlyMissing&&options.recoveryHold===true&&!finishedVideo
+        && !studioIsAzFinishedVideo(requestRecord)&&!productionRequestRevisionOpen(requestRecord)
+        && !f(requestRecord,"Test_Run_ID")&&![true,"true","Yes"].includes(f(parent,"Do_Not_Produce"))
+        && studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)
+        && /^origin=autonomous(?: cited_trend=library)?$/m.test(String(f(requestRecord,"Production_Notes")||""))
+        && sourcePackage?.status==="Ready"&&f(current,"Do_Not_Publish")===true
+        && f(current,"Publish_Hold_Reason")==="Recovery fanout requires separate safety verification before publishing."
+        && ["Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At"].every(k=>!f(current,k));
+      if(heldSeedRetry){
+        await withOutputApprovalLock(env.STUDIO_MEDIA,poId,async()=>{
+          const proof=await verifyExistingAutonomousHeldSeed({
+            request:requestRecord.id,destination:outputRow.id,parent:parent.id,
+            output:poId,profile:seedProfileId,platform:effective.platform,type:effective.output_type,
+          },seed,{
+            read:path=>selectedVoRest(env,path),
+            readLane:t=>readScheduleReservationLane(env,{content_profile_id:t.profile,platform:t.platform}),
+            readFence:id=>env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+id+".json"),
+          });
+          if(!proof.ok)throw new HttpError(409,"Existing held production seed needs exact reconciliation: "+proof.reason);
+          const now=new Date().toISOString();
+          await airtableFetch(env,PRODUCTION_REQUEST_OUTPUT_TABLE,outputRow.id,{method:"PATCH",body:JSON.stringify({fields:{Content_Item:[parent.id],Platform_Output:[poId],Pipeline_Family:route.pipeline_family,Pipeline_Route_Status:"Routed",Pipeline_Route_Notes:"Single-parent route: "+route.pipeline_family+"; exact existing held preapproval seed reused without schedule mutation; Platform Output "+poId+"; Content Item "+parent.id+".",Routed_At:now,Updated_At:now},typecast:false})});
+          const linked=await selectedVoRest(env,"production_request_outputs?id=eq."+encodeURIComponent(proof.destinationUuid)+"&select=id,platform_output_id,content_item_id&limit=2");
+          if(linked?.length!==1||linked[0].id!==proof.destinationUuid||linked[0].platform_output_id!==proof.outputUuid||linked[0].content_item_id!==proof.parentUuid)
+            throw new HttpError(409,"Existing held seed destination link readback unverified");
+        });
+        routed++;
+        workItems.push({production_request_output_record_id:outputRow.id,platform:effective.platform,output_type:effective.output_type,content_item_record_id:parent.id,platform_output_record_id:poId,routed:true});
+        continue;
+      }
       // A fanout retry is not a new creative revision. Do not replace a verified
       // gallery, a held producer-owned package, or a human-approved output.
       const cf=current?.fields || {};
@@ -11857,15 +11892,24 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     // #4632: A fresh, held preapproval recovery seed with no clocks has
     // nothing to vacate. Do not acquire a publishing reservation merely to
     // write nulls; a quarantined publishing lane must not block new media
-    // production. Existing/reconciled-to-another-ID seeds still use the
-    // fenced scheduler, as they may have an ambiguous prior reservation.
+    // production. The existing-held retry above has its own exact proof.
+    // Ordinary library readback can deliberately omit a hold; a brand-new
+    // still-unapproved output in that narrow path likewise needs no vacate.
+    const freshOrdinaryPreapproval=seed.Do_Not_Publish!==true
+      && options.promotionReadbackRecovery===true
+      && /^origin=autonomous cited_trend=library$/m.test(String(f(requestRecord,"Production_Notes")||""))
+      && ["Ready","Submitted"].includes(f(requestRecord,"Request_Status"))
+      && ["Studio_Master_Asset_Status","Studio_Output_Plan_Status","Studio_Variant_Status"].every(k=>f(requestRecord,k)==="Ready")
+      && sourcePackage?.status==="Ready"&&!effective.recovery_media_issue
+      && seed.Output_Status==="In Production"&&seed.Review_Status==="Pending Review"
+      && seed.Publish_Status==="Not Ready"&&!seed.Publish_Hold_Reason;
     if (atomicSeedHasScheduleMutation && atomicSeedVacate
         && options.recoveryHold === true && onlyMissing && !finishedVideo
         && !studioIsAzFinishedVideo(requestRecord) && !productionRequestRevisionOpen(requestRecord)
         && !f(requestRecord,"Test_Run_ID")
         && /(?:^|\n)origin=autonomous(?:\s|$)/.test(String(f(requestRecord,"Production_Notes")||""))
         && createdNewPlatformOutput && newlyCreatedOutputId === po?.id
-        && seed.Do_Not_Publish === true && seed.Auto_Publish_Enabled === false) {
+        && (seed.Do_Not_Publish === true || freshOrdinaryPreapproval) && seed.Auto_Publish_Enabled === false) {
       const fresh=await airtableFetch(env,STUDIO_PLATFORM_OUTPUT_TABLE,po.id);
       const owners=arrayOrEmpty(f(fresh,"Production_Request_Output"));
       const parents=arrayOrEmpty(f(fresh,"Content_Item"));
@@ -11874,7 +11918,8 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
           && parents.length===1 && parents[0]===parent.id
           && f(fresh,"Platform")===effective.platform
           && f(fresh,"Studio_Output_Type")===effective.output_type
-          && f(fresh,"Do_Not_Publish")===true && f(fresh,"Auto_Publish_Enabled")===false
+          && (seed.Do_Not_Publish===true ? f(fresh,"Do_Not_Publish")===true : f(fresh,"Do_Not_Publish")===false&&!f(fresh,"Publish_Hold_Reason")&&f(fresh,"Output_Status")==="In Production")
+          && f(fresh,"Auto_Publish_Enabled")===false
           && f(fresh,"Review_Status")==="Pending Review" && f(fresh,"Publish_Status")==="Not Ready"
           && ["Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At",
             "Review_Decision_At","Published_At","Platform_Post_URL","Platform_Post_ID",
@@ -11883,7 +11928,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
           && Number(f(fresh,"Publish_Attempt_Count")||0)===0) {
         po=fresh;
         atomicSeedHasScheduleMutation=false;
-        deferredScheduleMessage=" Fresh held preapproval seed has no schedule to vacate; scheduling remains fenced until approval.";
+        deferredScheduleMessage=" Fresh preapproval seed has no schedule to vacate; scheduling remains fenced until approval.";
       }
     }
     if (atomicSeedHasScheduleMutation && po?.id) {
