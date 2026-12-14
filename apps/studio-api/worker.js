@@ -5181,11 +5181,11 @@ export default {
       // existing authenticated Factory approvals. All other scheduled paths,
       // including publisher reconciliation and provider continuations, stay off.
       if (!windowsOutageProductionPaused() && collectorCron === "* * * * *" && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
-        // Restore the ordinary four-candidate watchdog scan, independently of
+        // Run the ordinary 25-candidate watchdog scan, independently of
         // ready-to-produce dispatch. The Runner governor still owns the same
         // producer concurrency, queue leases and retry limits.
         if (collectorMinute % 5 === 2 && env.STUDIO_PRODUCE_WATCHDOG_INDEPENDENT_ENABLED !== "false" && !recoverySupabaseCircuitOpen()) {
-          ctx.waitUntil(resumeStaleStudioProductionJobs(env, { maxCandidates: 4, scheduledTime: scheduledAt || Date.now() })
+          ctx.waitUntil(resumeStaleStudioProductionJobs(env, { maxCandidates: 25, scheduledTime: scheduledAt || Date.now() })
             .catch(error => console.warn("3159 staged production watchdog deferred", String(error?.message || error))));
           // The legacy light-cron copy of this heal sits below the guarded
           // return and does not run. Resume Rendering N/M leftovers here.
@@ -5834,7 +5834,7 @@ export default {
       && env.STUDIO_PRODUCE_WATCHDOG_INDEPENDENT_ENABLED !== "false";
     if (independentProduceWatchdog && collectorCron === "* * * * *" && collectorMinute % 5 === 2) {
       ctx.waitUntil(resumeStaleStudioProductionJobs(env, {
-        maxCandidates: 4,
+        maxCandidates: 25,
         scheduledTime: Number.isFinite(scheduledAt) && scheduledAt > 1e12 ? scheduledAt : Date.now(),
       }).then(pulses => console.info("Independent production watchdog", JSON.stringify(pulses)))
         .catch(error => console.warn("Independent production watchdog unavailable", String(error?.message || error))));
