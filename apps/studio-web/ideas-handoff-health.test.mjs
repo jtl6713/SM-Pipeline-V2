@@ -4,9 +4,9 @@ import { readFile } from "node:fs/promises";
 
 test("#2574 Ideas displays truthful saved autonomous handoff failures separately from the countdown", async () => {
   const page = await readFile(new URL("./index.html", import.meta.url), "utf8");
-  const ui = await readFile(new URL("./assets/autonomous-handoff-health.js", import.meta.url), "utf8");
+  const ui = await readFile(new URL("./assets/autonomous-handoff-health-1201.js", import.meta.url), "utf8");
   assert.match(page, /id="ideasHandoffHealth"/);
-  assert.match(page, /assets\/autonomous-handoff-health\.js/);
+  assert.match(page, /assets\/autonomous-handoff-health-1201\.js/);
   assert.match(page, /id="ideasNextPullCountdown"/);
   // #4632: Ideas must poll the authorized profile projection, not the
   // organization-wide historical Operations counter. Keep the countdown
@@ -25,7 +25,7 @@ test("#2574 Ideas displays truthful saved autonomous handoff failures separately
 
 import { runInNewContext } from "node:vm";
 async function classifier() {
-  const source = await readFile(new URL("./assets/autonomous-handoff-health.js", import.meta.url), "utf8");
+  const source = await readFile(new URL("./assets/autonomous-handoff-health-1201.js", import.meta.url), "utf8");
   const window = { location: { origin: "https://studio.example" } };
   runInNewContext(source, {window, document: {readyState: "loading", addEventListener() {}}, setInterval() {}});
   return window.studioAutonomousHandoffSummary;
