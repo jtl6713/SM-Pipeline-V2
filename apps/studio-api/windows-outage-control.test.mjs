@@ -56,7 +56,7 @@ test("staged production never unblocks publishing or other cron inventory", () =
   const worker=readFileSync(new URL("worker.js",import.meta.url),"utf8");
   const block=worker.split('console.info("WINDOWS_OUTAGE_SCHEDULED_ADMISSION_PAUSED");')[1].split("// #2853: verified independent")[0];
   assert.match(block,/collectorCron === "\* \* \* \* \*"/);
-  assert.match(block,/maxCandidates: 4/);
+  assert.match(block,/resumeStaleStudioProductionJobs\(env, \{ maxCandidates: 25,/);
   assert.match(block,/!recoverySupabaseCircuitOpen\(\)/);
   assert.match(block,/ctx\.waitUntil\(resumeStaleStudioProductionJobs/);
   assert.match(block,/ctx\.waitUntil\(studioReadyProductionCronResume/);
