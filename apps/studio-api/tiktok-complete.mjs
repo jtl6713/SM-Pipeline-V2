@@ -4,7 +4,14 @@
 export function isTikTokPostUrl(url) {
   const value = String(url || "").trim();
   if (!value) return false;
-  return value.toLowerCase().includes("tiktok.com");
+  try {
+    const parsed = new URL(value);
+    const hostname = parsed.hostname.toLowerCase();
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password
+      && (hostname === "tiktok.com" || hostname.endsWith(".tiktok.com"));
+  } catch {
+    return false;
+  }
 }
 
 export function tiktokCompleteEligibility(record = {}) {

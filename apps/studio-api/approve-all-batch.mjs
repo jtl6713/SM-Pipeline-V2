@@ -1,3 +1,4 @@
+import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 /** Durable Approve All batch job helpers (Pipeline Settings JSON store). */
 
 export const APPROVE_ALL_JOBS_SETTING = "APPROVE_ALL_JOBS_V1";
@@ -10,7 +11,7 @@ export const APPROVE_ALL_STORE_CHAR_BUDGET = 80000;
 export const APPROVE_ALL_MAX_TERMINAL_JOBS = 3;
 
 export function newApproveAllJobId() {
-  return `aj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  return `aj_${Date.now().toString(36)}_${secureProductionIdSuffix(8)}`;
 }
 
 export function emptyApproveAllJobStore() {

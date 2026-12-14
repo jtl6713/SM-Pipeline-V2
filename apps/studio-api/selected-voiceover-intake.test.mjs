@@ -92,7 +92,7 @@ test("automatic claim requires exact canonical actor, request and media acceptan
   const producer = readFileSync(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
   assert.match(producer, /selectedVoAcceptedMarker\(idea.fields, notes, requestRecord.id\)/);
   assert.match(producer, /selected_vo_acceptance_unverified/);
-  assert.match(producer, /selectedVoReady\(canonical, current, timedScriptFromNotes/);
+  assert.match(readFileSync(new URL("./worker-functions-06.mjs", import.meta.url), "utf8"), /selectedVoReady\(canonical, current, timedScriptFromNotes/);
 });
 
 test("worker readiness rejects incomplete or changed prepared manifests", () => {

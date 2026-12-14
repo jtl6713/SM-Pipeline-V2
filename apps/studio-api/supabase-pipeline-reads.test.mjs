@@ -3788,7 +3788,7 @@ test("Ops A3 classify, oversized media, and idea lanes read from Supabase", asyn
   assert.match(ops, /listSupabaseA3ClassifyMedia\(env/);
   assert.match(ops, /listSupabaseOversizedMedia\(env/);
   assert.match(ops, /listSupabaseIdeaLane\(env, \{ lane: "ready_production"/);
-  assert.match(ops, /listSupabaseIdeaLane\(env, \{ lane: "photo_ready"/);
+  assert.match(await readFile(new URL("./worker-functions-06.mjs", import.meta.url), "utf8"), /listSupabaseIdeaLane\(env, \{ lane: "photo_ready"/);
   const factory = await readFile(new URL("./worker-functions-02.mjs", import.meta.url), "utf8");
   assert.match(factory, /listSupabaseIdeaLane\(env, \{ lane: "photo_waiting"/);
 });
@@ -3924,7 +3924,7 @@ test("Phase6 Production Request and Media GETs plus autonomous drafts read from 
     globalThis.fetch = originalFetch;
   }
   const ops = await readFile(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
-  assert.match(ops, /listSupabaseAutonomousDraftRequests\(env, \{ limit \}/);
+  assert.match(await readFile(new URL("./worker-functions-06.mjs", import.meta.url), "utf8"), /listSupabaseAutonomousDraftRequests\(env, \{ limit \}/);
   const side = await readFile(new URL("./supabase-pipeline-reads.mjs", import.meta.url), "utf8");
   assert.match(side, /kind === "request"/);
   assert.match(side, /kind === "media"/);
@@ -5271,7 +5271,7 @@ test("Idea library media scans prefer Supabase asset library under assets-read o
 
 test("Autonomous idea-library harvest prefers paged Supabase asset library under assets-read or Phase6", async () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const wf04 = await readFile(path.join(here, "worker-functions-04.mjs"), "utf8");
+  const wf04 = await readFile(path.join(here, "worker-functions-06.mjs"), "utf8");
   const start = wf04.indexOf("export async function harvestAutonomousLibraryCatalog");
   const end = wf04.indexOf("/*__STUDIO_WORKER_END:harvestAutonomousLibraryCatalog__*/", start);
   const harvest = wf04.slice(start, end);

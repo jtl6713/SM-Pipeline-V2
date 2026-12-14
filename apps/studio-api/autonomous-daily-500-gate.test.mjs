@@ -39,7 +39,7 @@ test("scheduled daily runner requires fresh authoritative counts before batch cr
   assert.match(run, /autonomousDailyIdeaBudget\(refillScores\?\.\[profile\.id\]/);
   assert.match(run, /global_idea_target_met/);
   assert.ok(run.indexOf("unavailable.includes(profile.id)") < run.indexOf("studioIdeaCreateBatch("));
-  const module = fs.readFileSync(join(dirname(fileURLToPath(import.meta.url)), "worker-functions-04.mjs"), "utf8");
+  const module = fs.readFileSync(join(dirname(fileURLToPath(import.meta.url)), "worker-functions-06.mjs"), "utf8");
   assert.match(module, /if \(requireLive \|\| summaryEnabled \|\| !rows\.length\) return \{ scores: \{\}/);
   assert.match(run, /pending <= 0 && errors.length === 0/);
 });

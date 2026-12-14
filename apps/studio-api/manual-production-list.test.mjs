@@ -117,7 +117,8 @@ test("manual Idea admission veto covers discovery, stale claims, direct paths an
   assert.ok(claim.indexOf("monitorReadyProductionRequest(")<claim.indexOf("isExplicitManualIdea(idea)"));
   assert.ok(claim.indexOf("isExplicitManualIdea(idea)")<claim.indexOf("createDraftForIdea("));
   assert.match(claim,/stage: "manual_production"/);
-  const finish=section(auto,"export async function finishAutonomousProductionRequest(","/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/");
+  const autonomous=readFileSync(new URL("./worker-functions-06.mjs",import.meta.url),"utf8");
+  const finish=section(autonomous,"export async function finishAutonomousProductionRequest(","/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/");
   assert.ok(finish.indexOf("await verifyAutomaticMode(requestRecord)")<finish.indexOf("ensureAutonomousSelectedMusic("));
   assert.ok(finish.indexOf("await verifyAutomaticMode(current)")<finish.indexOf("promoteProductionRequestViaI3I4("));
   assert.match(finish,/isExplicitManualIdea\(canonical\)/);
