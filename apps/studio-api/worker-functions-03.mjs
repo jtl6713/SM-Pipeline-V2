@@ -14807,6 +14807,9 @@ export async function studioPulseAp1IgsPoll(env, record) {
   await studioStampAutomatedPublishMethodIfBlank(env, record);
   const { response, payload } = await item4PulsePipelineStage(env, "ap1_igs_poll", {
     output_record_id: recordId,
+    // One Graph GET. wait=true sleeps 60s inside the minute tick and the
+    // status write never lands before the invocation is cut off.
+    extra: { wait: false },
   }, "AP1_IGS");
   if (!response.ok || payload?.status === "error") {
     return {
