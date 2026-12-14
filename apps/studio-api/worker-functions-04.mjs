@@ -12549,7 +12549,27 @@ function qualityFacebookRecoverySlot(row, occupiedMs, timeZone, horizonDays, {he
   return picked.iso;
 }
 
-export async function scheduleStudioPublishOutput(request, env, url, authorization, ctx = null) {
+export async function scheduleStudioPublishOutput(request, env, url, authorization, ctx = null, dependencies = {
+  HttpError, f, airtableFetch,
+  scheduleReservationAuthorityEnabled, scheduleReservationLaneEnabled, item4ProductionProfileRecord,
+  studioScheduleTimeZoneForRecord, studioFirstLinkedId, studioInvalidateOccupiedScheduleCache,
+  studioOccupiedSchedulesOrEmpty, studioOccupiedForPlatform, studioPublishScheduleFields,
+  runAtomicScheduleTransaction, maeVerifiedScheduleRecord, studioSupabaseWriteThroughOutput,
+  studioWriteSource, readSupabaseShapedOutput, studioPublishIsDue,
+  studioDispatchApprovedPublishNow, mapOperationsOutput, respond,
+  cadenceScheduleSync,
+}) {
+  // Internal dependency seam for hermetic tests; HTTP payload cannot supply it.
+  const {
+  HttpError, f, airtableFetch,
+  scheduleReservationAuthorityEnabled, scheduleReservationLaneEnabled, item4ProductionProfileRecord,
+  studioScheduleTimeZoneForRecord, studioFirstLinkedId, studioInvalidateOccupiedScheduleCache,
+  studioOccupiedSchedulesOrEmpty, studioOccupiedForPlatform, studioPublishScheduleFields,
+  runAtomicScheduleTransaction, maeVerifiedScheduleRecord, studioSupabaseWriteThroughOutput,
+  studioWriteSource, readSupabaseShapedOutput, studioPublishIsDue,
+  studioDispatchApprovedPublishNow, mapOperationsOutput, respond,
+  cadenceScheduleSync,
+  } = dependencies;
   const match = /^\/api\/operations\/outputs\/(rec[A-Za-z0-9]+)\/schedule$/.exec(url.pathname);
   if (!match) throw new HttpError(400, "Invalid output path");
   let payload;
