@@ -131,7 +131,7 @@ export function selectedVoOwnerReviewedSource(intent, {assetId, order, driveId, 
   return true;
 }
 
-const PREPARATION_FAILURES = new Set(["visual_screen_unavailable","overlay_review","asset_policy_rejected","watermark_service_failed","prepared_asset_changed","checkpoint_unconfirmed","preparation_incomplete"]);
+const PREPARATION_FAILURES = new Set(["visual_screen_unavailable","overlay_review","asset_policy_rejected","watermark_service_failed","prepared_asset_changed","checkpoint_unconfirmed","preparation_incomplete","asset_missing","asset_profile_mismatch","asset_rights_unverified","asset_new_media_required","request_ownership_conflict","request_review_unverified"]);
 // Runner currently sends inconclusive screening as 422, just like an actual
 // detected overlay. Retry only fixed known service/response failure evidence;
 // an ambiguous visual observation or detected overlay still requires review.
@@ -142,14 +142,18 @@ export function selectedVoWatermarkFailure(error) {
   if (status===422 && /Asset held for third-party overlay review/i.test(message)) return {code:"overlay_review",status:409};
   return {code:"watermark_service_failed",status:status>=400&&status<=599?status:503};
 }
-export function selectedVoPreparationError(code, assetId, status=409) {
+const reviewAssetName = value => typeof value==="string" ? value.replace(/[\u0000-\u001f\u007f]/g," ").trim().slice(0,120) : "";
+export function selectedVoPreparationError(code, assetId, status=409, assetName="") {
   if (!PREPARATION_FAILURES.has(code)) code="preparation_incomplete";
-  return Object.assign(new Error("Selected-photo preparation: "+code),{status,selectedVoFailure:{code,asset_id:ID.test(String(assetId||""))?assetId:null}});
+  const id=ID.test(String(assetId||""))?assetId:null;
+  const name=id?reviewAssetName(assetName):"";
+  return Object.assign(new Error("Selected-photo preparation: "+code+(name?" ("+name+")":"")),{status,selectedVoFailure:{code,asset_id:id,...(name?{asset_name:name}:{})}});
 }
 function verifiedPreparationFailure(intent, failure) {
   if (!PREPARATION_FAILURES.has(failure?.code)) return null;
   const asset_id=Array.isArray(intent?.selected_ids)&&intent.selected_ids.includes(failure.asset_id)?failure.asset_id:null;
-  return {code:failure.code,asset_id,position:asset_id?intent.selected_ids.indexOf(asset_id)+1:null};
+  const name=asset_id?reviewAssetName(failure.asset_name):"";
+  return {code:failure.code,asset_id,position:asset_id?intent.selected_ids.indexOf(asset_id)+1:null,...(name?{asset_name:name}:{})};
 }
 const REVIEW_ADMISSION = new Set(["invalid_lease_identity","shared_admission_not_configured","broker_redirect_rejected","broker_auth_denied","broker_request_rejected","broker_receipt_invalid"]);
 export function selectedVoRetryDecision(intent,{status=0,admissionReason=null,leaseLost=false,nowMs=Date.now()}={}) {
@@ -261,8 +265,8 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
     }
     if (response.status===202 && result?.automatic_selected_media===true && result?.queued===true)
       return {examined:1,status:"accepted"};
-    return retry({status:response.status});
+    return retry({status:response.status,...(response.status>=400&&response.status<500?{failure:{code:"request_review_unverified"}}:{})});
   } catch(error) {
-    return retry({status:Number(error?.status||0),leaseLost:error?.message==="shared_workload_lease_lost",failure:error?.selectedVoFailure});
+    return retry({status:Number(error?.status||0),leaseLost:error?.message==="shared_workload_lease_lost",failure:error?.selectedVoFailure||((Number(error?.status)>=400&&Number(error?.status)<500)?{code:"request_review_unverified"}:null)});
   }
 }
