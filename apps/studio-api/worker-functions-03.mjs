@@ -53,7 +53,7 @@ import { withPhase5SyncLease } from "./supabase-sync-lease.mjs";
 import { homeApprovedExceptionKind, homeIsUnpublishedFailure, homeOutputInProduction, homeOwnerManualActionReason } from "./profile-summary-classification.mjs";
 import { productionDiagnosticsSummary } from "./production-output-diagnostics.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
-import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, autonomousLibraryOrigin, autonomousPhotoWaitOrigin, guardedAutonomousLibraryRecoveryEligible, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent } from "./submitted-approval-recovery.mjs";
+import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, autonomousLibraryOrigin, autonomousPhotoWaitOrigin, guardedAutonomousLibraryRecoveryEligible, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent, repairPhotoWaitRequestBacklink } from "./submitted-approval-recovery.mjs";
 import {
   studioReadSource,
   studioPipelineReadSource,
@@ -10660,7 +10660,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         // typed request/Idea/parent ownership and immutable accepted selection.
         const requestRows = await supabaseRest(env, "production_requests?airtable_record_id=eq."
           + encodeURIComponent(latest.id) + "&select=*&limit=2");
-        const nativeRequest = requestRows?.[0];
+        let nativeRequest = requestRows?.[0];
         if (requestRows?.length !== 1 || !nativeRequest?.idea_candidate_id || nativeRequest.production_notes !== f(latest,"Production_Notes"))
           throw new Error("Guarded selected-photo canonical request unverified");
         const [nativeIdeas,nativeParents,siblings] = await Promise.all([
@@ -10679,6 +10679,16 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
             rest:(path,options)=>supabaseRest(env,path,options),assertOwned:()=>leaseHeartbeat.assertOwned()
           });
           nativeParents.push(rebound);
+        }
+        if (photoWaitRecovery && latestProof.repairLink && nativeRequest.promoted_content_item_id===null &&
+            nativeIdeas?.length===1 && nativeParents?.length===1 && siblings?.length===1 &&
+            siblings[0].id===nativeRequest.id && nativeIdeas[0].airtable_record_id===currentIdea.id &&
+            nativeParents[0].airtable_record_id===currentParent.id) {
+          leaseHeartbeat.assertOwned();
+          if (!(await runnerWorkerLease(env,"renew",leaseIdeaId,leaseToken)).admitted)
+            throw new Error("Automatic photo-wait reciprocal repair lease lost");
+          nativeRequest=await repairPhotoWaitRequestBacklink({request:nativeRequest,idea:nativeIdeas[0],parent:nativeParents[0],
+            rest:(path,options)=>supabaseRest(env,path,options),assertOwned:()=>leaseHeartbeat.assertOwned()});
         }
         if (nativeIdeas?.length!==1 || nativeParents?.length!==1 || siblings?.length!==1 || siblings[0].id!==nativeRequest.id
           || nativeIdeas[0].airtable_record_id!==currentIdea.id || nativeParents[0].airtable_record_id!==currentParent.id
