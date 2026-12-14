@@ -1256,10 +1256,14 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
     const selected = String(bag.Selected_Clip_1_URL || bag.Clip_1_URL || "").trim();
     const cdn = /^https:\/\/media\.chicagoshining\.com\//i.test(pub) ? pub
       : (/^https:\/\/media\.chicagoshining\.com\//i.test(preview) ? preview : selected);
+    // AP1-IGS create rejects IG_Story_Status=Failed even with a CDN package.
     const nextBag = {
       ...bag,
       Publish_Asset_URL: cdn,
       Studio_Preview_URL: bag.Studio_Preview_URL || preview || cdn,
+      IG_Story_Status: "Ready",
+      IG_Story_Error_Message: "",
+      IG_Story_Response_JSON: "",
       Publish_Error_Stage: "",
       Publish_Error_Message: "",
       Studio_Publish_Dispatch_Note: /^https:\/\/media\.chicagoshining\.com\//i.test(pub) || /^https:\/\/media\.chicagoshining\.com\//i.test(preview)
@@ -1277,6 +1281,7 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
         publish_asset_url: cdn,
         publish_status: "Ready to Publish",
         publish_retry_eligible: true,
+        publish_next_retry_at: null,
         auto_publish_enabled: true,
         error_messages: nextBag,
         updated_at: new Date(nowMs).toISOString(),

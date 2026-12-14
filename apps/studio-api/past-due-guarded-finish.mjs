@@ -163,6 +163,41 @@ async function clearDeadInstagramStoryContainer(env, row) {
     });
 }
 
+/**
+ * AP1-IGS create only admits blank or Ready IG_Story_Status. A prior HTTP 500
+ * leaves Failed on the bag, so the minute create pulse keeps skipping while the
+ * arm rewrites the same CDN note (11214).
+ */
+async function preparePastDueInstagramStoryCreate(env, row) {
+  const bag = bagOf(row);
+  if (String(bag.IG_Story_Container_ID || "").trim()) return false;
+  if (String(bag.IG_Story_Post_ID || bag.Platform_Post_ID || "").trim()) return false;
+  const status = String(bag.IG_Story_Status || "").trim();
+  const err = String(bag.IG_Story_Error_Message || bag.IG_Story_Response_JSON || "");
+  const needsReset = /^Failed$/i.test(status)
+    || /container create failed|HTTP status:\s*500|unexpected error has occurred/i.test(err)
+    || (/^Publishing$/i.test(status) && !String(bag.IG_Story_Container_ID || "").trim());
+  if (!needsReset && (!status || /^Ready$/i.test(status))) return false;
+  const nextBag = { ...bag };
+  nextBag.IG_Story_Status = "Ready";
+  nextBag.IG_Story_Error_Message = "";
+  nextBag.IG_Story_Response_JSON = "";
+  nextBag.Publish_Attempt_Count = 0;
+  nextBag.Studio_Publish_Dispatch_Note = "past-due-arm: IG Story Failed/empty create reset → Ready for AP1-IGS";
+  await supabaseRest(env,
+    "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
+    {
+      method: "PATCH",
+      body: {
+        publish_status: "Ready to Publish",
+        publish_next_retry_at: null,
+        error_messages: nextBag,
+        updated_at: new Date().toISOString(),
+      },
+    });
+  return true;
+}
+
 async function prepareTikTokCreate(env, row, shaped) {
   const fields = shaped.fields || (shaped.fields = {});
   const type = `${row.platform_output_type || ""} ${fields.Platform_Output_Type || ""}`;
@@ -231,15 +266,6 @@ export async function studioClearDeadInstagramStoryContainers(env, options = {})
 /** PostgREST splits unquoted spaces inside or=() / in.(). Quote the value. */
 function quotedFilterValue(value) {
   return encodeURIComponent(`"${String(value)}"`);
-}
-
-async function freshVideoAlreadyClaimed(env, id) {
-  if (!env?.STUDIO_MEDIA || typeof env.STUDIO_MEDIA.get !== "function") return false;
-  try {
-    return Boolean(await env.STUDIO_MEDIA.get("studio/state/initial-publish-fence/v1/" + id + ".json"));
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -429,28 +455,61 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
   }
   const pulses = await loadPulses(options);
   const pulsed = [];
+  // Reel first: Story Graph creates can burn the waitUntil budget and leave
+  // past-due Reels (11095) never pulsed even when they were in the pick list.
+  const laneRank = { ig_reel_create: 0, tiktok_ttd0: 1, tiktok_ttd1: 2, ig_story_create: 3, fb_story_create: 4 };
+  picked.sort((a, b) => (laneRank[a.lane] ?? 9) - (laneRank[b.lane] ?? 9));
   for (const item of picked) {
     const { lane, row } = item;
     try {
-      if ((lane === "ig_story_create" || lane === "fb_story_create") && await freshVideoAlreadyClaimed(env, row.airtable_record_id)) {
-        pulsed.push({ lane, id: row.airtable_record_id, output_number: row.output_number ?? null, skipped: "fresh_video_fence" });
-        continue;
-      }
+      // Fresh-video fences block first-send collisions on the ordinary lane.
+      // Past-due tips already missed their slot; skipping them forever keeps
+      // Home Past Due stuck after a prior failed create claim.
       let shaped = await readSupabaseShapedOutput(env, row.airtable_record_id);
       if (row.clearDeadContainer) await clearDeadInstagramStoryContainer(env, row);
-      if (row.clearDeadContainer) shaped = await readSupabaseShapedOutput(env, row.airtable_record_id);
+      if (lane === "ig_story_create") await preparePastDueInstagramStoryCreate(env, row);
+      if (row.clearDeadContainer || lane === "ig_story_create") {
+        shaped = await readSupabaseShapedOutput(env, row.airtable_record_id);
+      }
       if (!shaped || shapedBlocked(shaped, lane)) {
         pulsed.push({ lane, id: row.airtable_record_id, output_number: row.output_number ?? null, skipped: "reread" });
         continue;
       }
       if (lane === "tiktok_ttd0") shaped = await prepareTikTokCreate(env, row, shaped);
       const result = await pulses[lane](env, shaped);
+      const note = result?.ok === false
+        ? `past-due-create:${lane}:fail:${String(result?.message || result?.skipped || "error").slice(0, 80)}`
+        : (result?.skipped
+          ? `past-due-create:${lane}:skip:${String(result.skipped).slice(0, 80)}`
+          : `past-due-create:${lane}:ok`);
+      try {
+        const freshRows = await supabaseRest(env,
+          "platform_outputs?airtable_record_id=eq."
+            + encodeURIComponent(row.airtable_record_id)
+            + "&select=error_messages&limit=1");
+        const fresh = Array.isArray(freshRows) ? freshRows[0] : null;
+        await supabaseRest(env,
+          "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
+          {
+            method: "PATCH",
+            body: {
+              error_messages: {
+                ...bagOf(fresh || row),
+                Studio_Publish_Dispatch_Note: note,
+              },
+              updated_at: new Date().toISOString(),
+            },
+          });
+      } catch {
+        /* note is best-effort; create/poll state is authoritative */
+      }
       pulsed.push({
         lane,
         id: row.airtable_record_id,
         output_number: row.output_number ?? null,
         ok: result?.ok !== false,
         skipped: result?.skipped || null,
+        message: result?.message ? String(result.message).slice(0, 120) : null,
       });
     } catch (error) {
       pulsed.push({
