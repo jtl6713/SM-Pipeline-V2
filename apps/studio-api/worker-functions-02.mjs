@@ -11831,7 +11831,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
       const heldSeedRetry=atomicSeedHasScheduleMutation&&atomicSeedVacate
         && onlyMissing&&options.recoveryHold===true&&!finishedVideo
         && !studioIsAzFinishedVideo(requestRecord)&&!productionRequestRevisionOpen(requestRecord)
-        && !f(requestRecord,"Test_Run_ID")&&!f(parent,"Do_Not_Produce")
+        && !f(requestRecord,"Test_Run_ID")&&![true,"true","Yes"].includes(f(parent,"Do_Not_Produce"))
         && studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)
         && /^origin=autonomous(?: cited_trend=library)?$/m.test(String(f(requestRecord,"Production_Notes")||""))
         && sourcePackage?.status==="Ready"&&f(current,"Do_Not_Publish")===true
