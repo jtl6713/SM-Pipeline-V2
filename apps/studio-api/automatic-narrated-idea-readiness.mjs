@@ -2,7 +2,7 @@ import {candidateMediaEligible,candidateMediaIds,candidateRequiresNewMedia,candi
 import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds} from "./idea-photo-wait.mjs";
 import {selectedVoCandidate,SELECTED_VO_MAX,SELECTED_VO_MIN} from "./selected-voiceover-intake.mjs";
 import {buildSelectedVoIntent,PENDING_SELECT} from "./selected-voiceover-pending.mjs";
-import {AUTONOMOUS_STANDARD_PLATFORMS,autonomousItem4Platforms} from "./autonomous-produce.mjs";
+import {autonomousItem4Platforms} from "./autonomous-produce.mjs";
 import {supabaseRest,airtableShapedIdeaFromSupabase,resolveSupabaseProfileId,readSupabaseContentProfile,listSupabaseOpenProductionRequestsForIdea,studioSideTableRead} from "./supabase-pipeline-reads.mjs";
 
 const list=v=>Array.isArray(v)?v:[];
@@ -41,8 +41,8 @@ export function automaticNarratedRoute(fields,profile){
   if(profile?.fields?.Active!==true || profile.fields.Autonomous_Produce_Enabled!==true)return null;
   const explicit=list(fields.Production_Target_Platforms);
   const inherited=list(fields.Suggested_Platforms);
-  const configured=explicit.length?explicit:inherited.length?inherited:list(profile.fields.Default_Platforms);
-  const platforms=autonomousItem4Platforms(configured,{fallback:false});
+  const inheritedSupported=autonomousItem4Platforms(inherited,{fallback:false});
+  const platforms=autonomousItem4Platforms(explicit.length?explicit:inheritedSupported.length?inheritedSupported:list(profile.fields.Default_Platforms),{fallback:false});
   if(explicit.length && (new Set(explicit).size!==explicit.length || platforms.length!==explicit.length))return null;
   if(!platforms.length)return null;
   if(!fields.Production_Content_Type && !list(profile.fields.Default_Formats).includes("Vertical Short Video"))return null;
