@@ -2424,3 +2424,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-14 CT — Worker 0.10.1281-pastdue-reel-stale-lock-975a: a past-due Instagram Reel with no media id and a stale Publish_Started_At/Publish_Locked_* clears that lock before AP1-IG create, so publication_lock_already_owned cannot keep NYC 11095 in Home Past Due. No Published stamp.
 
 2026-12-14 CT — Worker 0.10.1282-pastdue-fb-photo-ids-975a: past-due FB Photo with existing FB_Photo_IDs_JSON advances to Photo Media Ready for FB2 (not FB0 rewind); stale Publish_Started_At alone clears for FB0; dead Story clear and clock align run on the always-on guarded arm/create path before poll arm. No Published stamp.
+
+2026-12-14 CT — Worker 0.10.1283-pastdue-story-still-975a: JPG-only IG Story packages rebook +24h (no create/poll ERROR loop); past-due Reels with ERROR/2207076 media ids and a CDN preview clear that id once for a CDN create; ambiguous Reel heal also admits Publishing. No Published stamp.

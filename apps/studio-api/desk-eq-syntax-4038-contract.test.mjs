@@ -50,11 +50,13 @@ test("ig_reel_ambiguous_failed is one auto-publish Reel with a saved media id", 
   assertColumnEqForm(f, "ig_reel_ambiguous_failed");
   assert.match(f, /platform=eq\.Instagram/);
   assert.match(f, /platform_output_type=eq\./);
-  assert.match(f, /publish_status=eq\.Failed/);
+  assert.match(f, /publish_status=in\.\(Failed,/);
+  assert.match(f, /Publishing/);
   assert.match(f, /auto_publish_enabled=eq\.true/);
   assert.match(f, /Platform_Media_ID=not\.is\.null/);
   assert.match(f, /publish_hold_reason\.is\.null/);
   assert.match(f, /2207076/);
+  assert.match(f, /Output_Notes\.ilike/);
 });
 
 test("instagram_ap0c_ready uses column=op.value and quoted carousel statuses", () => {

@@ -61,6 +61,12 @@
  *     no Platform_Post_ID, still on Ready for Assets / Ready for Photo Media →
  *     Photo Media Ready so FB2 publishes existing Meta photo objects (Miami 11043).
  *     Do not rewind to FB0 (that clears the id JSON).
+ * 27) ig_story_still_only_hold — IG Story past due with only JPG/PNG CDN (no
+ *     rendered teaser mp4) → rebook +24h. Create/poll of stills loops ERROR
+ *     containers (9889/9639). Never stamp Published.
+ * 28) ig_reel_ambiguous_error_requeue — IG Reel past due with Platform_Media_ID
+ *     whose notes already show ERROR/2207076 and a CDN preview → clear the
+ *     bad media id once and arm CDN create (13073). Skip if already requeued.
  * 24) fb_story_counted_no_media — FB Story with a prior dispatch and no media id
  *     → Failed + remote verification pending. Do not replay Graph (7518/8256/8710/8815).
  *     Dispatch count 0 still takes a first send. A saved media id is not this arm.
@@ -316,6 +322,72 @@ export function pastDueIgStoryPublishedUnverifiedRestoreCandidate(row, nowMs = D
     || /reports PUBLISHED[\s\S]*not confirmed/i.test(text);
 }
 
+const CDN_STILL_RE = /^https:\/\/media\.chicagoshining\.com\/.+\.(jpe?g|png|webp)(\?|$)/i;
+const CDN_ANY_RE = /^https:\/\/media\.chicagoshining\.com\//i;
+
+function igStoryAssetUrls(row, bag = bagOf(row)) {
+  return [
+    row.publish_asset_url, bag.Publish_Asset_URL,
+    row.studio_preview_url, bag.Studio_Preview_URL,
+    bag.Selected_Clip_1_URL, bag.Clip_1_URL,
+  ].map((value) => String(value || "").trim()).filter(Boolean);
+}
+
+/** True when the Story has only still CDN URLs and no rendered teaser mp4. */
+export function pastDueIgStoryStillOnly(row) {
+  const urls = igStoryAssetUrls(row);
+  if (!urls.length) return false;
+  const hasVideo = urls.some((url) => CDN_ANY_RE.test(url) && !CDN_STILL_RE.test(url));
+  if (hasVideo) return false;
+  return urls.some((url) => CDN_STILL_RE.test(url));
+}
+
+/**
+ * Companion Story teasers that never got an R3/R4 mp4 keep creating ERROR
+ * containers from JPG stills (9889/9639). Rebook +24h; do not stamp Published.
+ */
+export function pastDueIgStoryStillOnlyHoldCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (String(row.publish_hold_reason || "").trim()) return false;
+  if (row.platform !== "Instagram") return false;
+  if (!/Story/i.test(String(row.platform_output_type || row.format || ""))) return false;
+  const bag = bagOf(row);
+  if (String(bag.IG_Story_Post_ID || bag.Platform_Post_ID || "").trim()) return false;
+  return pastDueIgStoryStillOnly(row);
+}
+
+/**
+ * Reel past due with an ERROR/2207076 media id and a CDN preview. Ambiguous
+ * heal only scanned Failed, so Publishing rows (13073) never requeued.
+ */
+export function pastDueIgReelAmbiguousErrorRequeueCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (String(row.publish_hold_reason || "").trim()) return false;
+  if (row.platform !== "Instagram") return false;
+  if (!/Reel/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""}`)) {
+    return false;
+  }
+  const bag = bagOf(row);
+  if (!String(bag.Platform_Media_ID || row.platform_media_id || "").trim()) return false;
+  if (String(bag.Platform_Post_ID || "").trim()) return false;
+  const note = [
+    bag.Studio_Publish_Dispatch_Note,
+    bag.Output_Notes,
+    bag.Publish_Error_Message,
+    row.publish_error_message,
+  ].map((value) => String(value || "")).join("\n");
+  if (/IG_REEL_AMBIGUOUS_REQUEUE/i.test(note)) return false;
+  if (!/2207076|2207082|media upload has failed|status_code:\s*ERROR|ambiguous Graph|IG_REEL_AMBIGUOUS_RECONCILE/i.test(note)) {
+    return false;
+  }
+  const cdn = [
+    row.studio_preview_url, bag.Studio_Preview_URL,
+    row.publish_asset_url, bag.Publish_Asset_URL,
+  ].map((value) => String(value || "").trim())
+    .find((url) => CDN_ANY_RE.test(url) && !CDN_STILL_RE.test(url));
+  return Boolean(cdn);
+}
+
 export function pastDueIgStoryContainerPollArmCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
   if (row.platform !== "Instagram") return false;
@@ -325,6 +397,8 @@ export function pastDueIgStoryContainerPollArmCandidate(row, nowMs = Date.now())
   if (String(bag.IG_Story_Post_ID || "").trim()) return false;
   // A failed upload must be cleared, not re-armed. Re-arming restores the container.
   if (igStoryContainerIsDead(row)) return false;
+  // JPG-only Stories need a remotion teaser, not another poll/create loop.
+  if (pastDueIgStoryStillOnly(row)) return false;
   const stage = String(bag.Publish_Error_Stage || row.publish_error_stage || "").trim();
   const igErr = String(bag.IG_Story_Error_Message || bag.Publish_Error_Message || "");
   // Graph already said PUBLISHED with no public id. Clearing the stage (11012)
@@ -357,6 +431,7 @@ export function pastDueIgStoryRtpCdnCreateArmCandidate(row, nowMs = Date.now()) 
     && /Fatal/i.test(String(bag.IG_Story_Error_Message || ""))) {
     return false;
   }
+  if (pastDueIgStoryStillOnly(row)) return false;
   const pub = String(row.publish_status || "").trim();
   if (!/^(Ready to Publish|Ready to Schedule)$/i.test(pub)) return false;
   const asset = String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim();
@@ -884,6 +959,75 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
         updated_at: new Date(nowMs).toISOString(),
       },
       key: "PAST_DUE_IG_STORY_PUBLISHED_UNVERIFIED_RESTORE",
+    };
+  }
+  if (pastDueIgStoryStillOnlyHoldCandidate(row, nowMs)) {
+    const rebookIso = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
+    const nextBag = {
+      ...bag,
+      IG_Story_Status: "",
+      IG_Story_Container_ID: "",
+      IG_Story_Post_ID: "",
+      IG_Story_Error_Message: "",
+      IG_Story_Response_JSON: "",
+      Publish_Error_Stage: "ASSET_DURATION",
+      Publish_Error_Message:
+        "IG Story CDN is a still only — Remotion teaser mp4 required before AP1-IGS. Rebooked +24h.",
+      Studio_Publish_Dispatch_Note: "past-due-arm: IG Story JPG-only → rebook +24h (await teaser render)",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "ig_story_still_only_hold",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        publish_status: "Ready to Schedule",
+        publish_retry_eligible: false,
+        scheduled_post_date: rebookIso,
+        studio_scheduled_at: rebookIso,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_IG_STORY_STILL_ONLY_HOLD",
+    };
+  }
+  if (pastDueIgReelAmbiguousErrorRequeueCandidate(row, nowMs)) {
+    const cdn = [
+      row.studio_preview_url, bag.Studio_Preview_URL,
+      row.publish_asset_url, bag.Publish_Asset_URL,
+    ].map((value) => String(value || "").trim())
+      .find((url) => CDN_ANY_RE.test(url) && !CDN_STILL_RE.test(url));
+    const nextBag = {
+      ...bag,
+      Platform_Media_ID: "",
+      Platform_Post_ID: "",
+      Publish_Locked_By: "",
+      Publish_Locked_At: null,
+      Publish_Started_At: null,
+      Publish_Error_Stage: "",
+      Publish_Error_Message: "",
+      Publish_Asset_URL: cdn,
+      Studio_Publish_Dispatch_Note:
+        "IG_REEL_AMBIGUOUS_REQUEUE: cleared ERROR media_id; one CDN create",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "ig_reel_ambiguous_error_requeue",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        publish_asset_url: cdn,
+        publish_status: "Ready to Publish",
+        publish_retry_eligible: true,
+        publish_next_retry_at: null,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_IG_REEL_AMBIGUOUS_ERROR_REQUEUE",
     };
   }
   if (pastDueIgReelStaleLockCandidate(row, nowMs)) {
