@@ -8,6 +8,7 @@ import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { concurrentRenderReleaseEnv, concurrentRenderTrial, CONCURRENT_RENDER_MAX } from "./render-refill.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron, CANDIDATE_WATCH_MINUTE_RANK_LIMIT } from "./idea-candidate-media.mjs";
 import { runSelectedVoPending } from "./selected-voiceover-pending.mjs";
+import { reconcileAutomaticNarratedIdeas } from "./automatic-narrated-idea-readiness.mjs";
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
 import { refreshDashboardCache, readDashboardHead } from "./home-dashboard-cache.mjs";
@@ -4999,6 +5000,18 @@ export default {
         runNormalCapacityMaintenance(env.STUDIO_MEDIA,"candidate-media-watch",()=>scanCandidateMediaWatches(env,{
           rank:idea=>rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true}),
           limit:collectorCron==="* * * * *"?CANDIDATE_WATCH_MINUTE_RANK_LIMIT:1,minuteCadence:collectorCron==="* * * * *",healthy:candidateWatchHealthy,
+        }).then(async result=>{
+          if(collectorCron!=="* * * * *" || !candidateWatchHealthy() || env.STUDIO_PRODUCTION_MODE_ROUTING!=="true")return result;
+          try {
+            const authorization=await resolveStudioCronAuthorization(env);
+            const authorizedProfiles=await resolveAuthorizedContentProfiles(env,authorization);
+            const readiness=await reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,
+              rejectReason:adminMediaRejectReason,healthy:candidateWatchHealthy});
+            return {...result,automatic_readiness:readiness};
+          } catch(error) {
+            console.warn("AUTOMATIC_NARRATED_READINESS_4615 deferred",String(error?.message||error).slice(0,120));
+            return result;
+          }
         }),{healthy:candidateWatchHealthy})
         .then(result=>console.info("CANDIDATE_MEDIA_WATCH_3334",JSON.stringify(result)))
         .catch(()=>console.warn("CANDIDATE_MEDIA_WATCH_3334 unavailable")));
