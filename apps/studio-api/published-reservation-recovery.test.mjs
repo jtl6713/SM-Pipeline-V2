@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {publishedReservationLanes,publishedMoveCandidate,publishedMoveRow,runPublishedReservationRecovery} from "./published-reservation-recovery.mjs";
+import {publishedReservationLanes,publishedMoveCandidate,publishedMoveRow,runPublishedReservationRecovery,publishNowRecoveryCandidate,recoverPublishNowLane} from "./published-reservation-recovery.mjs";
 const profileId="rec12345678901234",id="rec12345678901235",platform="youtube",lane={profileId,platform};
 const prior="2026-12-06T09:31:00.000Z",selected="2026-12-06T09:31:43.660Z",now=()=>Date.parse("2026-12-07T11:20:00Z");
 const base={ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id:profileId,platform},lock:{reservation_id:"res",state:"Recovery Required",fencing_generation:54,platform_output_record_id:id,external_commit_possible:true,lease_expired:true,owner_operation_id:"old"},quarantine:{reservation_id:"res",fencing_generation:54},active_reservation:{reservation_id:"res",state:"Recovery Required",fencing_generation:54,platform_output_record_id:id,action:"move",committed:false,previous_iso:prior,selected_iso:selected,commit_started_timestamp:"2026-12-06T09:33:14Z"}};
@@ -21,4 +21,28 @@ test("4286 real recovery helper performs only exact fenced observation and decli
  const deps={enabled:()=>true,readLane:async()=>structuredClone(base),readOutput:async()=>{reads++;return structuredClone(output);},reconcile:async(_e,args)=>{calls++;assert.equal(args.expected_fencing_generation,54);assert.equal(args.expected_platform_output_record_id,id);assert.equal(args.observation,"not_committed");assert.equal(args.authoritative_iso,prior);throw Object.assign(Error("stable"),{code:"recovery_still_ambiguous"});}};
  const r=await runPublishedReservationRecovery(env,{scheduledMs:now(),now},deps);assert.equal(r.rows[0].status,"stable_read_pending");assert.equal(reads,2);assert.equal(calls,1);
  let count=0;const race=await runPublishedReservationRecovery(env,{scheduledMs:now(),now},{...deps,readLane:async()=>{const s=structuredClone(base);if(++count>1){s.lock.fencing_generation++;s.active_reservation.fencing_generation++;s.quarantine.fencing_generation++;}return s;}});assert.equal(race.rows[0].status,"no_exact_recovery_target");assert.equal(calls,1);
+});
+
+test("4612 exact Chicago Instagram pending Story permits only fenced ledger reconciliation",async()=>{
+ const lane={profileId:"recT2rbKX3MF7cVFU",platform:"instagram"},target="recRjWGeVnjuACJeN";
+ const s=structuredClone(base);s.lane={content_profile_id:lane.profileId,platform:lane.platform};
+ const row={id,fields:{Content_Profile:[lane.profileId],Platform:"Instagram",Output_Status:"Approved for Publishing",Publish_Status:"Ready to Publish",Scheduled_Post_Date:prior,Studio_Scheduled_At:prior}};
+ const pending={id:target,fields:{...row.fields,Platform_Output_Type:"Instagram Story",Review_Status:"Approved",Auto_Publish_Enabled:true,Do_Not_Publish:false}};
+ let calls=0;
+ const deps={enabled:()=>true,readLane:async()=>structuredClone(s),readOutput:async(_e,key)=>structuredClone(key===target?pending:row),reconcile:async(_e,args)=>{
+   calls++;assert.equal(args.expected_fencing_generation,54);assert.equal(args.expected_platform_output_record_id,id);
+   assert.equal(args.expected_reservation_id,"res");assert.equal(args.observation,"not_committed");assert.equal(args.authoritative_iso,prior);
+   throw Object.assign(Error("stable"),{code:"recovery_still_ambiguous"});
+ }};
+ assert.equal(publishNowRecoveryCandidate(s,lane,now()),true);
+ const result=await recoverPublishNowLane({},lane,s,{now},deps);assert.equal(result.status,"stable_read_pending");assert.equal(calls,1);
+ const mismatch=await recoverPublishNowLane({},lane,s,{now},{...deps,readOutput:async(_e,key)=>key===target?pending:{...row,fields:{...row.fields,Studio_Scheduled_At:selected}}});
+ assert.equal(mismatch.attempted,false);
+ const priorSend=await recoverPublishNowLane({},lane,s,{now},{...deps,readOutput:async(_e,key)=>key===target?pending:{...row,fields:{...row.fields,IG_Story_Container_ID:"provider"}}});
+ assert.equal(priorSend.attempted,false);
+ const live=structuredClone(s);live.lock.lease_expired=false;
+ assert.equal(publishNowRecoveryCandidate(live,lane,now()),false);
+ const race=await recoverPublishNowLane({},lane,s,{now},{...deps,readLane:async()=>({...s,lock:{...s.lock,fencing_generation:55}})});
+ assert.equal(race.status,"no_exact_recovery_target");assert.equal(calls,1);
+ const disabled=await recoverPublishNowLane({},lane,s,{now,healthy:()=>false},deps);assert.equal(disabled.attempted,false);
 });
