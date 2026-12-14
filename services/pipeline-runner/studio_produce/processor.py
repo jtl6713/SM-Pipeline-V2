@@ -89,7 +89,7 @@ def corrected_story_job_candidate(request, job, parent, outputs, client=None):
                 or not story_sentence_recovery_candidate(row,parent,cached_only=cached)):
             return False
         candidate = {**row,"fields":{**row.get("fields",{}),"Render_Status":"Ready for Render"}}
-        if not reservation_only_render_candidate(candidate):
+        if not reservation_only_render_candidate(candidate, allow_unscheduled_story_recovery=True):
             return False
         unfinished.append(row)
         if cached:
