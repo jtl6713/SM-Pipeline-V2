@@ -1189,3 +1189,70 @@ def test_binding_failure_rearm_uses_only_exact_durable_cache(monkeypatch,error,s
     assert result["fields"]["Voiceover_URL"]==url
     assert json.loads(result["fields"][story.RECEIPT])["state"]=="verified"
     paid.assert_not_called()
+
+
+def test_4632_unscheduled_verified_story_can_reenter_governed_producer(monkeypatch):
+    """A preapproval Story does not need a publishing reservation to recover."""
+    from copy import deepcopy
+    from p2 import elevenlabs_client
+    from studio_produce import story_generation_claim as claim
+    from studio_produce.processor import corrected_story_job_candidate
+    from studio_produce.shared_render import reservation_only_render_candidate
+
+    p = parent()
+    text = story.story_text(p["fields"]["Voiceover_Script"])
+    digest = story.fingerprint(p["id"], "voice-1", text, 10.0)
+    receipt = {
+        "fingerprint": digest, "state": "prepared", "provenance_version": 1,
+        "claim_token": "original-claim", "sha256": "a"*64,
+        "url": f"https://media.chicagoshining.com/studio/previews/story-voiceover/{p['id']}/{digest}.mp3",
+    }
+    row = output(
+        Content_Item=[p["id"]], Platform="Instagram", Output_Status="In Production",
+        Render_Status="Blocked", Remotion_Error_Message="Studio Story narration integrity guard: Story changed before narration binding",
+        Composition_ID="Story", Render_Clip_List_JSON='[{"durationFrames":300}]',
+        Review_Status="Pending Review", Publish_Status="Not Ready",
+        Do_Not_Publish=False, Auto_Publish_Enabled=False,
+        Studio_Story_Voiceover_Receipt_JSON=json.dumps(receipt),
+    )
+    healthy = {"id":"recHealthy","fields":{
+        "Content_Item":[p["id"]], "Output_Status":"Approved for Publishing",
+        "Render_Status":"Rendered", "Final_File_URL":"https://example.test/complete.mp4",
+        "Studio_Preview_URL":"https://example.test/preview.mp4",
+    }}
+    request = {"id":"recRequest","fields":{"Request_Status":"Promoted"}}
+    job = {"job_id":"spj-a","step":"render","updated_at":"2000-01-01T00:00:00Z"}
+    client = Mock()
+    monkeypatch.setattr(elevenlabs_client, "resolve_content_voice_id", lambda *_a, **_k: "voice-1")
+    monkeypatch.setattr(story, "matching_story_claims", lambda *_a, **_k: [receipt])
+    verified = Mock(return_value={"provenance_version": 1})
+    monkeypatch.setattr(claim, "verified_cached_provenance", verified)
+    paid = Mock(side_effect=AssertionError("admission must not synthesize"))
+    monkeypatch.setattr(elevenlabs_client, "synthesize_voiceover_by_id", paid)
+    before = deepcopy([healthy, row])
+    assert corrected_story_job_candidate(request,job,p,[healthy,row],client)
+    verified.assert_called_once()
+    assert [healthy,row] == before
+    client.update_record.assert_not_called()
+    paid.assert_not_called()
+    ready = deepcopy(row)
+    ready["fields"]["Render_Status"] = "Ready for Render"
+    assert not reservation_only_render_candidate(ready)
+    assert reservation_only_render_candidate(ready, allow_unscheduled_story_recovery=True)
+    for change in (
+        {"Do_Not_Publish":True}, {"Auto_Publish_Enabled":True}, {"Auto_Publish_Enabled":None},
+        {"Review_Status":"Approved"}, {"Publish_Hold_Reason":"owner hold"},
+        {"Production_Approved_At":"2026-12-14T20:00:00Z"},
+        {"Studio_Scheduled_At":"2026-12-14T20:00:00Z"},
+        {"YouTube_Scheduled_Publish_At":"2026-12-14T20:00:00Z"},
+        {"Platform_Post_ID":"post"}, {"Platform_Publish_Response":"receipt"},
+        {"Remotion_Job_ID":"job-active"}, {"Final_File_URL":"https://example.test/final.mp4"},
+        {"Studio_Story_Voiceover_Receipt_JSON":""}, {"Studio_Output_Type":"Reel"},
+    ):
+        altered = deepcopy(row)
+        altered["fields"].update(change)
+        assert not corrected_story_job_candidate(request,job,p,[healthy,altered],client),change
+    verified.return_value = None
+    assert not corrected_story_job_candidate(request,job,p,[healthy,row],client)
+    paid.assert_not_called()
+    client.update_record.assert_not_called()
