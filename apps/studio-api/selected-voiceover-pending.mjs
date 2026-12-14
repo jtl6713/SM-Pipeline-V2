@@ -91,6 +91,8 @@ export async function writeSelectedVoIntent(env, rest, row, next, {releasePhotoW
         !selectedVoPreparationEqual(saved[0].payload.Production_Target_Platforms,productionRoute.platforms))) ||
       !actual || ["schema","id","status","idea_id","profile_id","actor_id","organization_id","actor_email","reason","attempts","selection_revision","queued_at","next_attempt_at","last_attempt_at","admission_detail"].some(key=>actual[key]!==next[key]) ||
       (next.recovery_probe && (actual.recovery_probe?.schema!==next.recovery_probe.schema || actual.recovery_probe?.intent_id!==next.recovery_probe.intent_id || actual.recovery_probe?.token!==next.recovery_probe.token)) ||
+      !selectedVoPreparationEqual(actual.automatic_recovery,next.automatic_recovery) ||
+      actual.last_service_status!==next.last_service_status ||
       !selectedVoPreparationEqual(actual.preparation,next.preparation) ||
       !selectedVoPreparationEqual(actual.preparation_failure,next.preparation_failure) ||
       !Array.isArray(actual.selected_ids) || actual.selected_ids.length!==next.selected_ids.length ||
@@ -162,20 +164,62 @@ export function selectedVoRetryDecision(intent,{status=0,admissionReason=null,le
   const nextAttempt=revisionBound&&!blocked?new Date(nowMs+Math.min(30,2**Math.min(5,attempts-1))*60000).toISOString():null;
   return {reason,blocked,attempts,admissionDetail:TRANSIENT_ADMISSION.has(admissionReason)?admissionReason:null,nextAttempt};
 }
+// #4615: a single additional recovery epoch for explicitly identified transient
+// service faults. The same intent, actor, order and revision remain authoritative.
+// Unknown failures and creative/policy review remain blocked.
+export function exhaustedSelectedVoRecovery(intent, nowMs=Date.now()) {
+  if(intent?.status!=="blocked" || intent.reason!=="service_recovery_exhausted" ||
+      intent.selection_revision!==intent.id || !UUID.test(String(intent.id||"")) ||
+      intent.automatic_recovery || intent.attempts!==6 || intent.preparation || intent.recovery_probe ||
+      intent.operator_overlay_release || !Number.isFinite(Date.parse(intent.last_attempt_at||"")) ||
+      nowMs-Date.parse(intent.last_attempt_at)<30*60000) return null;
+  const failure=intent.preparation_failure;
+  if(failure && !["visual_screen_unavailable","watermark_service_failed"].includes(failure.code))return null;
+  const confirmedTransient=TRANSIENT_ADMISSION.has(intent.admission_detail) ||
+    (TRANSIENT_STATUS.has(intent.last_service_status) && ["visual_screen_unavailable","watermark_service_failed"].includes(failure?.code));
+  if(!confirmedTransient)return null;
+  const at=new Date(nowMs).toISOString();
+  return {...intent,status:"queued",reason:"service_retry",attempts:0,next_attempt_at:at,
+    automatic_recovery:{schema:"studio.selected-vo-recovery.1",intent_id:intent.id,rearmed_at:at,prior_attempts:intent.attempts,
+      prior_last_attempt_at:intent.last_attempt_at,prior_admission_detail:intent.admission_detail||null,prior_service_status:intent.last_service_status||null}};
+}
+export async function recoverExhaustedSelectedVo(env,{rest,shape,authorize,verify,now=Date.now}) {
+  if(typeof verify!=="function")return {examined:0};
+  const rows=await rest(env,"idea_candidates?status=eq.Generated&payload->Studio_Selected_VO_Pending->>status=eq.blocked&payload->Studio_Selected_VO_Pending->>reason=eq.service_recovery_exhausted&payload->Studio_Selected_VO_Pending->>automatic_recovery=is.null&select="+PENDING_SELECT+"&order=updated_at.asc&limit=20");
+  if(!Array.isArray(rows))throw Error("selected_vo_recovery_inventory_unavailable");
+  for(const row of rows){
+    const prior=row.payload?.[SELECTED_VO_PENDING],next=exhaustedSelectedVoRecovery(prior,now());
+    if(!next)continue;
+    try{
+      const idea=shape(row),fields=idea.fields;
+      if(!selectedVoCandidate(fields)||fields.Studio_Selected_VO_Receipt||fields["Production Requests"]?.length||fields.Production_Request?.length)continue;
+      const ids=exactSelectedVoIds(fields,prior.selected_ids),links=fields.Content_Profile;
+      if(!Array.isArray(links)||links.length!==1||links[0]!==prior.profile_id)continue;
+      const auth=await authorize(prior.actor_email);
+      if(!auth?.authorized||!auth.permissions?.ideas_promote||!auth.permissions?.production_configure||
+          !selectedVoIntentMatches(next,auth,ids,idea.id,links[0])||!await verify(row,idea,auth,ids))continue;
+      // The existing CAS is the only queue writer; the next minute uses the
+      // existing governor and admission route. No request or render is created here.
+      await writeSelectedVoIntent(env,rest,row,next);
+      return {examined:1,status:"rearmed",reason:"service_retry"};
+    }catch(error){console.warn("SELECTED_VO_EXHAUSTED_RECOVERY_4615",row.airtable_record_id,Number(error?.status||0));}
+  }
+  return {examined:0};
+}
 // One bounded, due candidate per minute. Never let a cooling-down row at the
 // head prevent unrelated due work. The shared Runner lease remains the only
 // heavy-work admission authority.
-export async function runSelectedVoPending(env, {rest, shape, authorize, execute, now=Date.now}) {
+export async function runSelectedVoPending(env, {rest, shape, authorize, execute, verifyRecovery, now=Date.now}) {
   const nowMs=now(), dueAt=new Date(nowMs).toISOString();
   const dueFilter="&or=(payload->Studio_Selected_VO_Pending->>next_attempt_at.is.null,payload->Studio_Selected_VO_Pending->>next_attempt_at.lte."+encodeURIComponent(dueAt)+")";
   const rows = await rest(env,"idea_candidates?payload->Studio_Selected_VO_Pending->>status=eq.queued"+dueFilter+"&select="+PENDING_SELECT+"&order=updated_at.asc&limit=1");
   if (!Array.isArray(rows)) throw Error("selected_vo_pending_inventory_unavailable");
-  if (!rows.length) return {examined:0};
+  if (!rows.length) return recoverExhaustedSelectedVo(env,{rest,shape,authorize,verify:verifyRecovery,now});
   const row=rows[0], p=row.payload?.[SELECTED_VO_PENDING];
   // Defensive due check even if a storage adapter returns a stale result.
   if (p?.next_attempt_at && !Number.isFinite(Date.parse(p.next_attempt_at))) return {examined:1,status:"unverified",reason:"invalid_retry_receipt"};
   if (p?.next_attempt_at && Date.parse(p.next_attempt_at)>nowMs) return {examined:0,status:"cooldown"};
-  const finish=async (reason,blocked,attempts=p?.attempts||0,admissionDetail=null,nextAttempt=null,failure=null)=>{
+  const finish=async (reason,blocked,attempts=p?.attempts||0,admissionDetail=null,nextAttempt=null,failure=null,serviceStatus=null)=>{
     const fresh=await rest(env,scope(row)+"&select="+PENDING_SELECT+"&limit=2");
     if (!Array.isArray(fresh)||fresh.length!==1) return {examined:1,status:"unverified"};
     const current=fresh[0].payload?.[SELECTED_VO_PENDING];
@@ -185,12 +229,12 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
         current.attempts!==p?.attempts || current.last_attempt_at!==p?.last_attempt_at || current.next_attempt_at!==p?.next_attempt_at)
       return {examined:1,status:"changed"};
     const preparation_failure=verifiedPreparationFailure(current,failure)||current.preparation_failure;
-    await writeSelectedVoIntent(env,rest,fresh[0],{...current,status:blocked?"blocked":"queued",reason,attempts,admission_detail:admissionDetail,last_attempt_at:new Date(now()).toISOString(),next_attempt_at:nextAttempt,...(preparation_failure?{preparation_failure}:{})});
+    await writeSelectedVoIntent(env,rest,fresh[0],{...current,status:blocked?"blocked":"queued",reason,attempts,admission_detail:admissionDetail,last_attempt_at:new Date(now()).toISOString(),next_attempt_at:nextAttempt,last_service_status:TRANSIENT_STATUS.has(serviceStatus)?serviceStatus:null,...(preparation_failure?{preparation_failure}:{})});
     return {examined:1,status:blocked?"blocked":"queued",reason,next_attempt_at:nextAttempt};
   };
   const retry=options=>{
     const decision=selectedVoRetryDecision(p,{...options,nowMs:now()});
-    return finish(decision.reason,decision.blocked,decision.attempts,decision.admissionDetail,decision.nextAttempt,options.failure);
+    return finish(decision.reason,decision.blocked,decision.attempts,decision.admissionDetail,decision.nextAttempt,options.failure,options.status);
   };
   try {
     const idea=shape(row);
