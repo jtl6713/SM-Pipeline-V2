@@ -416,15 +416,13 @@ export function assessProductionFactoryHandoff({
     report.status=activeJob(request) ? "in_progress" : "repair_required";
     return report;
   }
-  // A promoted parent can still have a running video/media producer.
-  // Never call this a failed render merely because the final file has not
-  // arrived while its OWN verified execution claim remains active.
-  if (activeJob(request) && !canonical.some(row=>staleStoryQueueIssue(row,at) || narrationFindings?.[str(row.airtable_record_id)]) && canonical.some(row => !terminalOutput(row))
-      && !canonical.some(row => /^(failed|error|blocked)$/i.test(str(row.output_status))
-        || /^(failed|error|blocked)$/i.test(str(row.render_status))
-        || approvedPublishFailure(row))) {
-    report.stage="produce";report.status="in_progress";return report;
-  }
+  // #4632: parent activity must not mask completed siblings. Keep the
+  // existing fanout/ownership fences above, but classify each destination.
+  // An unfinished sibling is normal during active production; a completed
+  // artifact with missing review metadata still needs immediate attention.
+  const producerActive=activeJob(request);
+  let pendingProduction=0;
+  report.pending_production_count=0;
   const cards=Array.isArray(factoryCards) ? new Map(factoryCards.map(x=>[str(x.id||x.airtable_record_id),x])) : null;
   const active=new Set(activeSubmissionIds.map(str));
   let missingProof=false, alreadyPastFactory=0;
@@ -488,6 +486,14 @@ export function assessProductionFactoryHandoff({
       || /^(failed|error)$/i.test(str(row.publish_status));
     if(problem){
       report.findings.push(incident({stage:"produce",kind:"production_factory_handoff",reason:"generation_or_render_failed",output:row,remediation:"Diagnose exact typed job/asset/voiceover error; use existing bounded producer/render recovery and verify public result, never restart a provider publish"}));
+      continue;
+    }
+    const artifactReady= nativePhoto(row)
+      ? str(row.output_status)==="Ready for Review" && publicCdn(row.studio_preview_url)
+      : str(row.render_status)==="Rendered" && nonempty(row.final_file_url);
+    if(producerActive && !artifactReady){
+      pendingProduction++;
+      report.pending_production_count=pendingProduction;
       continue;
     }
     if(!nonempty(row.output_caption)){
@@ -584,6 +590,8 @@ export function assessProductionFactoryHandoff({
     const order=["produce","media","holds","factory","publish"];
     report.findings.sort((a,b)=>order.indexOf(a.stage)-order.indexOf(b.stage));
     report.stage=report.findings[0].stage;report.status="repair_required";
+  } else if (pendingProduction>0) {
+    report.stage="produce";report.status="in_progress";
   } else if (missingProof) {
     report.stage="verification";report.status="verification_required";
   } else if (alreadyPastFactory===plan.length) {
@@ -658,7 +666,7 @@ export async function scanRecentProductionFactoryHandoffs({
       verification_required_count:reports.filter(r=>r.status==="verification_required").length,
       reports:reports.map(r=>({request_id:r.request_id,content_item_id:r.content_item_id,
         status:r.status,stage:r.stage,expected_count:r.expected_count,
-        actual_count:r.actual_count,linked_count:r.linked_count,ready_count:r.ready_count,
+        actual_count:r.actual_count,linked_count:r.linked_count,ready_count:r.ready_count,pending_production_count:r.pending_production_count??0,
         terminal:r.terminal,publishing_authorized:false})),
       scope:scopeName, 
       note:"No linked content owner in sampled requests; verify promotion before any fanout repair",
@@ -711,7 +719,7 @@ export async function scanRecentProductionFactoryHandoffs({
     reports:reports.map(r=>({
       request_id:r.request_id,content_item_id:r.content_item_id,
       status:r.status,stage:r.stage,expected_count:r.expected_count,
-      actual_count:r.actual_count,linked_count:r.linked_count,ready_count:r.ready_count,
+      actual_count:r.actual_count,linked_count:r.linked_count,ready_count:r.ready_count,pending_production_count:r.pending_production_count??0,
       terminal:r.terminal,publishing_authorized:false,
     })),
     scope:scopeName,
