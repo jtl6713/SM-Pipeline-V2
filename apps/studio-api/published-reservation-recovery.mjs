@@ -63,15 +63,33 @@ export function publishNowRecoveryCandidate(s,lane,now){
   return l.lease_expired===true||(l.owner_operation_id===op&&a.recovery_probe?.observation==="not_committed"&&
     iso(a.recovery_probe.authoritative_iso)===iso(a.previous_iso));
 }
+// Exact live blocker identified by the #4618 deployed preflight. The move
+// actually committed in Supabase before the old owner failed to release.
+// This is a ledger commit reconciliation, not a publication replay.
+function exactPublishedStoryMove(row,s,lane){
+  const a=s.active_reservation,l=s.lock,f=row?.fields;
+  if(!publishNowLane(lane)||row?.id!=="recGAA4VLKEwSzUOh"||a.platform_output_record_id!==row.id||
+    a.reservation_id!=="recGAA4VLKEwSzUOh::calendar-past-due:recGAA4VLKEwSzUOh"||
+    l.fencing_generation!==7956||l.owner_operation_id!=="calendar-past-due:recGAA4VLKEwSzUOh"||
+    l.lease_expired!==true||a.action!=="move"||
+    iso(a.previous_iso)!=="2026-12-12T04:06:00.000Z"||iso(a.selected_iso)!=="2026-12-12T04:05:27.652Z"||
+    !f||f.Platform_Output_Type!=="Instagram Story"||f.Review_Status!=="Approved"||
+    norm(f.Output_Status)!=="published"||norm(f.Publish_Status)!=="published"||
+    iso(f.Published_At)!=="2026-12-12T14:13:22.000Z"||
+    String(f.IG_Story_Post_ID||"")!=="18665794864061280"||
+    String(f.Platform_Post_ID||"")!=="18665794864061280"||
+    String(f.IG_Story_Container_ID||"")!=="17914816032575604")return false;
+  return true;
+}
 function publishNowOwnerClock(row,s,lane){
   const f=row?.fields,a=s.active_reservation;
   if(row?.id!==a.platform_output_record_id||!f||f.Test_Run_ID||f.Do_Not_Publish===true||
     !Array.isArray(f.Content_Profile)||f.Content_Profile.length!==1||f.Content_Profile[0]!==lane.profileId||
-    norm(f.Platform)!==lane.platform||!noProviderEvidence(f)||/publishing|published/i.test(f.Publish_Status||"")||
+    norm(f.Platform)!==lane.platform||(!exactPublishedStoryMove(row,s,lane)&&(!noProviderEvidence(f)||/publishing|published/i.test(f.Publish_Status||"")))||
     !iso(f.Scheduled_Post_Date)||iso(f.Scheduled_Post_Date)!==iso(f.Studio_Scheduled_At))return "";
   const clock=iso(f.Scheduled_Post_Date);
   return (!f.YouTube_Scheduled_Publish_At||iso(f.YouTube_Scheduled_Publish_At)===clock)&&
-    [iso(a.selected_iso),iso(a.previous_iso)].includes(clock)?clock:"";
+    (exactPublishedStoryMove(row,s,lane)?clock===iso(a.selected_iso):[iso(a.selected_iso),iso(a.previous_iso)].includes(clock))?clock:"";
 }
 export async function recoverPublishNowLane(env,lane,s,{healthy=()=>true,now=Date.now}={},deps={}){
   if(!healthy()||!publishNowRecoveryCandidate(s,lane,now()))return {attempted:false,status:"no_exact_stale_lane"};
