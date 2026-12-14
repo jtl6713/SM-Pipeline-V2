@@ -1,4 +1,4 @@
-import { readProductionPressure } from "./production-intake-pressure.mjs";
+import { readProductionPressure, ordinaryDraftPressureCandidate } from "./production-intake-pressure.mjs";
 import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
 import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl, preparedLibraryDraftPriority } from "./ready-production-delivery.mjs";
@@ -1491,6 +1491,21 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
         throw new HttpError(409, `Autonomous bridge not ready: ${blockers.join(" ")}`);
       }
     }
+    // Existing draft creation is not admission to I3/I4. Preserve all
+    // submitted commitments and explicit owner workflows; only ordinary
+    // scheduled, not-yet-admitted drafts wait for current capacity.
+    if(ordinaryDraftPressureCandidate({
+      scheduled:options.scheduled===true,status:String(f(current,"Request_Status")||"").trim(),
+      mode:f(idea,"Studio_Production_Mode"),source:f(idea,"Studio_Production_Source"),
+      notes:f(current,"Production_Notes"),promoted:linkedRecordIds(f(current,"Promoted_Content_Item")).length>0,
+      producerStep:parseStudioProductionJob(current)?.step,
+      ownerAccepted:Boolean(acceptedEz||hasSelectedVoMarker(f(current,"Production_Notes"))||ownerPhotoPrepareEvidence(idea,current,f,item4ParseJson)),
+    })){
+      const pressure=await readProductionPressure(env,firstLinkedRecordId(f(idea,"Content_Profile")),path=>supabaseRest(env,path));
+      console.info("4632 pre-promotion draft pressure",JSON.stringify({request_id:requestId,...pressure}));
+      if(pressure.defer)return {waiting:true,waiting_reason:"production_backpressure",
+        production_request_id:requestId,idea_id:idea.id};
+    }
     const promoteCall = studioInternalJsonRequest(`/api/production-requests/${requestId}/promote`, {});
     await promoteProductionRequestViaI3I4(promoteCall.request, env, promoteCall.url, authorization, ctx);
     let after = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
@@ -1540,10 +1555,10 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     ctx.waitUntil(continueAfterPlan().then(async (finished) => {
       await studioSaveAutonomousLastRun(env, {
         status: finished.waiting
-          ? (finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "waiting_variants")
+          ? (finished.waiting_reason === "production_backpressure" ? "production_backpressure" : finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "waiting_variants")
           : "producing",
         skip_reason: finished.waiting
-          ? (finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "variants_still_preparing")
+          ? (finished.waiting_reason === "production_backpressure" ? "production_backpressure" : finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "variants_still_preparing")
           : null,
         idea_id: idea.id,
         production_request_id: requestId,
@@ -1968,7 +1983,7 @@ export async function resumeAutonomousDrafts(env, authorization, ctx, drafts, ch
           production_request_id: finished.production_request_id,
           idea_id: finished.idea_id,
           status: finished.waiting
-            ? (finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "waiting_variants")
+            ? (finished.waiting_reason === "production_backpressure" ? "production_backpressure" : finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "waiting_variants")
             : (finished.deferred_produce ? "promoted_deferred_produce" : "producing"),
         });
       } catch (error) {
@@ -2650,7 +2665,15 @@ export async function executeStudioAutonomousProduce(env, ctx, options = {}) {
         });
       }
     }
-    if (finished?.waiting) {
+    if (finished?.waiting && finished.waiting_reason === "production_backpressure") {
+      // Pressure is a normal admission deferral, never an SLA failure.
+      // Release only the telemetry pointer so committed work can advance.
+      last = await studioSaveAutonomousLastRun(env, {
+        ...last,status:"reset",skip_reason:"production_backpressure",chicago_date:chicago.date,
+        idea_id:null,production_request_id:null,
+        deferred_production_request_id:requestRecord.id,
+      });
+    } else if (finished?.waiting) {
       // Force or 30m SLA breach on the same waiting PR → park and advance FIFO.
       const slaOverdue = photoReadySlaOverdue(draftCreatedAt) || photoReadySlaOverdue(last.at);
       if ((options.force || slaOverdue) && ["waiting_variants", "awaiting_i4"].includes(String(last.status || "").trim())) {
@@ -2666,8 +2689,8 @@ export async function executeStudioAutonomousProduce(env, ctx, options = {}) {
       } else {
         return studioSaveAutonomousLastRun(env, {
           ...last,
-          status: finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "waiting_variants",
-          skip_reason: finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "variants_still_preparing",
+          status: finished.waiting_reason === "production_backpressure" ? "production_backpressure" : finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "waiting_variants",
+          skip_reason: finished.waiting_reason === "production_backpressure" ? "production_backpressure" : finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "variants_still_preparing",
           chicago_date: chicago.date,
         });
       }
