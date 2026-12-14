@@ -46,3 +46,29 @@ test("4612 exact Chicago Instagram pending Story permits only fenced ledger reco
  assert.equal(race.status,"no_exact_recovery_target");assert.equal(calls,1);
  const disabled=await recoverPublishNowLane({},lane,s,{now,healthy:()=>false},deps);assert.equal(disabled.attempted,false);
 });
+
+test("4612 published Story 11438 selected clocks prove the exact abandoned commit without a provider write",async()=>{
+ const lane={profileId:"recT2rbKX3MF7cVFU",platform:"instagram"},target="recRjWGeVnjuACJeN",owner="recGAA4VLKEwSzUOh";
+ const operation="calendar-past-due:"+owner,reservation=owner+"::"+operation;
+ const selected="2026-12-12T04:05:27.652Z",previous="2026-12-12T04:06:00.000Z";
+ const clock=()=>Date.parse("2026-12-14T01:52:05Z");
+ const s=structuredClone(base);s.lane={content_profile_id:lane.profileId,platform:lane.platform};
+ Object.assign(s.lock,{owner_operation_id:operation,reservation_id:reservation,fencing_generation:7956,platform_output_record_id:owner});
+ Object.assign(s.quarantine,{reservation_id:reservation,fencing_generation:7956});
+ Object.assign(s.active_reservation,{reservation_id:reservation,fencing_generation:7956,platform_output_record_id:owner,previous_iso:previous,selected_iso:selected,commit_started_timestamp:"2026-12-12T04:07:00.554Z"});
+ const row={id:owner,fields:{Content_Profile:[lane.profileId],Platform:"Instagram",Platform_Output_Type:"Instagram Story",Review_Status:"Approved",Output_Status:"Published",Publish_Status:"Published",Published_At:"2026-12-12T14:13:22Z",IG_Story_Post_ID:"18665794864061280",Platform_Post_ID:"18665794864061280",IG_Story_Container_ID:"17914816032575604",Scheduled_Post_Date:selected,Studio_Scheduled_At:selected,Do_Not_Publish:false}};
+ const pending={id:target,fields:{Content_Profile:[lane.profileId],Platform:"Instagram",Platform_Output_Type:"Instagram Story",Review_Status:"Approved",Output_Status:"Approved for Publishing",Publish_Status:"Ready to Publish",Auto_Publish_Enabled:true,Do_Not_Publish:false}};
+ let calls=0;
+ const deps={enabled:()=>true,readLane:async()=>structuredClone(s),readOutput:async(_e,id)=>structuredClone(id===target?pending:row),reconcile:async(_e,args)=>{
+   calls++;assert.equal(args.expected_fencing_generation,7956);assert.equal(args.expected_platform_output_record_id,owner);
+   assert.equal(args.expected_reservation_id,reservation);assert.equal(args.observation,"committed");assert.equal(args.authoritative_iso,selected);
+   return {reconciled:true,committed:true};
+ }};
+ const result=await recoverPublishNowLane({},lane,s,{now:clock},deps);assert.equal(result.status,"reconciled");assert.equal(result.committed,true);assert.equal(calls,1);
+ for(const patch of [{Studio_Scheduled_At:previous},{Scheduled_Post_Date:previous,Studio_Scheduled_At:previous},{IG_Story_Post_ID:"different"},{Published_At:null}]){
+   const x=await recoverPublishNowLane({},lane,s,{now:clock},{...deps,readOutput:async(_e,id)=>id===target?pending:{...row,fields:{...row.fields,...patch}}});
+   assert.equal(x.attempted,false);
+ }
+ const changed=structuredClone(s);changed.lock.fencing_generation++;changed.active_reservation.fencing_generation++;changed.quarantine.fencing_generation++;
+ const stale=await recoverPublishNowLane({},lane,changed,{now:clock},deps);assert.equal(stale.attempted,false);assert.equal(calls,1);
+});
