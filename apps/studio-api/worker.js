@@ -1,3 +1,4 @@
+import { recoverCompletedCaptions } from "./completed-caption-recovery.mjs";
 import {correctiveRemixOptions,prepareCorrectiveRemix,acceptCorrectiveRemix,correctiveRemixReleaseEnabled} from "./factory-corrective-remix-2593.mjs";
 import {loadScopedMixOutput,scopedMixInput,acceptScopedMix,scopedMixReceipt,reconcileScopedMixes,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
 import {phase6AudioMixFieldsFromPayload as scopedAudioFields,mapPhase6CreativeOutput as scopedMapOutput} from "./worker-functions-03.mjs";
@@ -5548,6 +5549,21 @@ export default {
         }
         if (collectorMinute % 5 === 4) {
           ctx.waitUntil((async () => {
+            // Caption-only completion is part of the existing nonpublishing
+            // metadata/QA lane; keep the original approval mutex and circuit.
+            if (env.STUDIO_4632_CAPTION_RECOVERY_DISABLED !== "true" && env.STUDIO_MEDIA &&
+                !windowsOutageState().active && !windowsOutageProductionPaused() &&
+                !recoverySupabaseCircuitOpen() && studioWriteSource(env)==="supabase" &&
+                Number.isFinite(scheduledAt) && scheduledAt<=Date.now() && Date.now()-scheduledAt<60000) {
+              try {
+                const repaired=await recoverCompletedCaptions({
+                  read:(path,options)=>adminHoldSupabaseRest(env,path,options),
+                  withLock:(id,fn)=>withOutputApprovalLock(env.STUDIO_MEDIA,id,fn),
+                  limit:4,
+                });
+                console.info("4632 completed caption recovery",JSON.stringify(repaired));
+              }catch(error){console.warn("4632 caption recovery unavailable",String(error?.message||error).slice(0,160));}
+            }
             // No exact-canary repair callback in this recovery phase.
             if (env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true") {
               await runQualityFactoryHandoffCron({
