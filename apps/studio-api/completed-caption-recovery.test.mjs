@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {captionRecoveryEligible,captionRecoverySource,scopedBlankParentCaption,independentPromenadeCaption,recoverCompletedCaptions} from "./completed-caption-recovery.mjs";
+import {captionRecoveryEligible,captionRecoverySource,scopedBlankParentCaption,independentPromenadeCaption,reservedTikTokEligible,reservedTikTokCaption,recoverCompletedCaptions} from "./completed-caption-recovery.mjs";
 const ids=Array.from({length:4},(_,i)=>"00000000-0000-4000-8000-"+String(i+1).padStart(12,"0"));
 function fixture(){
   const sha="a".repeat(64),url="https://media.chicagoshining.com/studio/previews/original.mp4";
@@ -151,5 +151,47 @@ test("exact completed Promenade output can recover while held sibling keeps pare
  assert.equal(result.restored,1);assert.equal(fanoutReads,2);
  assert.equal(result.render_actions,0);assert.equal(result.publish_actions,0);
  assert.equal(row.remotion_job_id,"original");assert.equal(request.production_job.step,"render");assert.equal(parent.extras.Caption,undefined);
+ assert.equal((await recoverCompletedCaptions({read,withLock})).restored,0);assert.equal(writes,1);
+});
+
+
+test("exact rendered TikTok reservation receives existing caption without changing scheduling",async t=>{
+ t.mock.method(Date,"now",()=>Date.parse("2026-12-14T19:00:00Z"));
+ const {row,parent,request,idea}=fixture();
+ Object.assign(parent,{id:"d3053858-3d1b-4ff6-b81b-d37cc9deb62d",content_profile_id:"aa4b857d-e588-46aa-97ba-77cdd3c25dff",production_request_id:"360a3498-f606-45fe-819c-2515f42b73cf"});
+ Object.assign(parent.extras,{Voiceover_Script:"In Los Angeles, the Venice Canals tell the story of a seaside dream. Stroll the footbridges, spot vintage bungalows and wildlife, and hear how Abbot Kinney’s 1905 vision was later restored into today’s peaceful, walkable waterways.",
+ Caption:"Venice Canals, decoded. Where to start, which bridges to cross, and when to catch those glassy reflections. A quiet LA stroll with history, wildlife, and postcard views—steps from the beach.\nSave this for your next Los Angeles walk and tell us your favorite bridge."});
+ Object.assign(request,{id:parent.production_request_id,promoted_content_item_id:parent.id,idea_candidate_id:"cb8df0ed-e7e0-40ae-b1c1-e9e19c8860f8",production_job:{step:"render",job_id:"spj-f89620cf3d3c"},production_notes:"origin=autonomous"});
+ Object.assign(idea,{id:request.idea_candidate_id,content_profile_id:parent.content_profile_id});
+ Object.assign(row,{id:"9a1a4c9b-82a4-4489-a431-d40fd9179728",airtable_record_id:"reclLeVNhty8nWfMb",content_item_id:parent.id,content_profile_id:parent.content_profile_id,platform:"TikTok",publish_status:"Ready to Publish",auto_publish_enabled:null,scheduled_post_date:"2026-12-29T06:01:00Z",remotion_job_id:"job-20261214175859-92454e41-12dc1a7d1dd76fa568c5101d5b5003a0"});
+ const caption=parent.extras.Caption;
+ assert.equal(reservedTikTokCaption(row,parent,request,idea),caption);
+ assert.equal(captionRecoveryEligible(row),false);
+ for(const patch of [{id:ids[0]},{scheduled_post_date:"2026-12-30T06:01:00Z"},{studio_scheduled_at:"2026-12-29T06:01:00Z"},{production_approved_at:"date"},{auto_publish_enabled:true},{do_not_publish:true},{platform_post_url:"provider"},{output_caption:"owner words"}]){
+   assert.equal(reservedTikTokEligible({...row,...patch}),false);
+ }
+ assert.equal(reservedTikTokEligible({...row,error_messages:{...row.error_messages,Studio_Publish_Dispatch_Count:1}}),false);
+ assert.equal(reservedTikTokCaption(row,{...parent,extras:{...parent.extras,Caption:"changed"}},request,idea),null);
+ let writes=0,locked=false,full=false;
+ const read=async(path,opts)=>{
+   if(path.startsWith("platform_outputs?output_status"))return [];
+   if(path.startsWith("content_items?")){assert.notEqual(opts?.method,"PATCH");return [parent];}
+   if(path.startsWith("production_requests?"))return [request];
+   if(path.startsWith("idea_candidates?"))return [idea];
+   if(path.startsWith("rpc/"))return full;
+   if(opts?.method==="PATCH"){
+     assert.equal(locked,true);assert.match(path,/updated_at=eq./);
+     assert.match(path,/publish_status=eq.Ready%20to%20Publish/);
+     assert.match(path,/scheduled_post_date=eq./);
+     assert.match(path,/auto_publish_enabled=is.null/);
+     assert.deepEqual(opts.body,{output_caption:caption});writes++;Object.assign(row,opts.body);
+   }
+   return [row];
+ };
+ const withLock=async(id,fn)=>{assert.equal(id,row.airtable_record_id);locked=true;try{return await fn();}finally{locked=false;}};
+ assert.equal((await recoverCompletedCaptions({read,withLock})).restored,0);
+ full=true;
+ assert.equal((await recoverCompletedCaptions({read,withLock})).restored,1);
+ assert.equal(row.publish_status,"Ready to Publish");assert.equal(row.scheduled_post_date,"2026-12-29T06:01:00Z");assert.equal(row.auto_publish_enabled,null);
  assert.equal((await recoverCompletedCaptions({read,withLock})).restored,0);assert.equal(writes,1);
 });
