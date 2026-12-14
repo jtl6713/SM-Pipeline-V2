@@ -13,7 +13,7 @@ import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
 import { commitSelectedPhotoAcceptance, selectedPhotoReadyNotes } from "./selected-photo-acceptance-cas.mjs";
 import { selectedPhotoReviewFanout, safeUnapprovedSeed, reviewSeedFields } from "./selected-photo-fanout-review.mjs";
 import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoOwnerReviewedSource, selectedVoPreparationError } from "./selected-voiceover-pending.mjs";
-import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
+import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat, withIdeaDraftAdmissionLease } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { candidateAssetIsNew, enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
 import { supabaseRest as selectedVoRest, resolveSupabaseProfileId as selectedVoProfileUuid, airtableShapedIdeaFromSupabase as selectedVoIdeaShape, studioSideTableRead as selectedVoCanonicalRead } from "./supabase-pipeline-reads.mjs";
@@ -3976,7 +3976,7 @@ export async function maybeHealDraftNarrationVoice(env, record, idea, authorizat
 }
 /*__STUDIO_WORKER_END:maybeHealDraftNarrationVoice__*/
 
-export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null, directModeLease = false, finishedMaeAuthorized = false, expectedAutomaticSelection = null, requireNoExistingRequest = false } = {}) {
+export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null, directModeLease = false, finishedMaeAuthorized = false, expectedAutomaticSelection = null, requireNoExistingRequest = false, existingReadyClaim = null } = {}) {
   const now = new Date().toISOString();
   const defaults = productionRequestDefaultsFromIdea(idea);
   // HTML/EZ defaults send Kate. Treat that as unset unless the operator explicitly
@@ -4050,13 +4050,16 @@ export async function createDraftForIdea(env, idea, authorization, input = null,
     method: "POST",
     body: JSON.stringify({ fields, typecast: true }),
   });
+  if (existingReadyClaim !== null && !expectedAutomaticSelection)
+    throw new HttpError(409,"Existing Ready-production claim requires exact automatic selection");
   if ((expectedAutomaticSelection || requireNoExistingRequest) && (!directModeLease || !scopedIdeaModeTransitionEnabled(env)))
     throw new HttpError(503,"Automatic selected-media admission lease unavailable");
   if (!directModeLease || !scopedIdeaModeTransitionEnabled(env)) return save();
-  const token = crypto.randomUUID();
-  if (!(await runnerWorkerLease(env,"claim",idea.id,token)).admitted)
-    throw new HttpError(409,"Idea production admission is busy; refresh and retry");
-  try {
+  return withIdeaDraftAdmissionLease(env, idea.id, {
+    existingClaim: existingReadyClaim,
+    readClaim: id => readyProductionRead(env.STUDIO_MEDIA,id),
+    fail: message => new HttpError(409,message),
+    work: async assertOwned => {
     const current = await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
     if (current?.id !== idea.id || isExplicitManualIdea(current) || f(current,"Candidate_Status") === "On Hold")
       throw new HttpError(409,"Idea mode or hold changed; refresh before production");
@@ -4071,12 +4074,10 @@ export async function createDraftForIdea(env, idea, authorization, input = null,
       if (!Array.isArray(canonical)) throw new HttpError(503,"Production ownership unavailable; check progress before retrying");
       if (canonical.length) throw new HttpError(409,"An existing Production request owns this Idea. Check its progress before retrying.");
     }
-    if (!(await runnerWorkerLease(env,"renew",idea.id,token)).admitted)
-      throw new HttpError(409,"Idea production admission lease lost");
+    await assertOwned();
     return await save();
-  } finally {
-    await runnerWorkerLease(env,"release",idea.id,token);
-  }
+    },
+  });
 }
 /*__STUDIO_WORKER_END:createDraftForIdea__*/
 

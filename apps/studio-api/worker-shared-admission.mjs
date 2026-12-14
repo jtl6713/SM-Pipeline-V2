@@ -87,3 +87,34 @@ export function startRunnerWorkerLeaseHeartbeat(
     },
   };
 }
+
+
+// A Ready-production claim already owns the same Runner key. Borrow that
+// exact owner; only a standalone draft admission may claim/release a new one.
+export async function withIdeaDraftAdmissionLease(env, ideaId, {
+  existingClaim = null, readClaim, work, fail = (message) => new Error(message),
+  broker = runnerWorkerLease, uuid = () => crypto.randomUUID(), now = Date.now,
+}) {
+  const borrowed = existingClaim !== null;
+  const token = borrowed ? existingClaim?.owner : uuid();
+  if (!IDEA_ID.test(String(ideaId || "")) || !OWNER_ID.test(String(token || "")))
+    throw fail("Idea production admission identity is unverified");
+  const matches = job => job?.idea_id === ideaId && job.owner === token &&
+    job.status === "running" && Number(job.lease_expires_ms || 0) > now();
+  if (borrowed && (!matches(existingClaim.job) || typeof readClaim !== "function"))
+    throw fail("Ready-production claim is unverified");
+  const assertOwned = async () => {
+    if (borrowed && !matches(await readClaim(ideaId)))
+      throw fail("Ready-production claim lost");
+    if (!(await broker(env, "renew", ideaId, token)).admitted)
+      throw fail("Idea production admission lease lost");
+  };
+  if (!borrowed && !(await broker(env, "claim", ideaId, token)).admitted)
+    throw fail("Idea production admission is busy; refresh and retry");
+  try {
+    if (borrowed) await assertOwned();
+    return await work(assertOwned);
+  } finally {
+    if (!borrowed) await broker(env, "release", ideaId, token);
+  }
+}
