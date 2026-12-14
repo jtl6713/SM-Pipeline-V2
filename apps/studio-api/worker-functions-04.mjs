@@ -1,3 +1,4 @@
+import { readProductionPressure } from "./production-intake-pressure.mjs";
 import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
 import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl, preparedLibraryDraftPriority } from "./ready-production-delivery.mjs";
@@ -11799,6 +11800,19 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   if (!plan.platforms.length) throw new HttpError(409, "Ready idea has no target platforms");
 
   if (!requestRecord) {
+    // Only new ordinary automatic intake is deferred. Existing requests,
+    // recovery and explicitly accepted owner workflows keep advancing.
+    if (productionModeRoutingEnabled(env) && f(idea,"Studio_Production_Mode")==="automatic"
+        && f(idea,"Studio_Production_Source")==="idea" && !manualAssetSelection && !acceptedEz) {
+      const pressure=await readProductionPressure(env,firstLinkedRecordId(f(idea,"Content_Profile")),
+        path=>supabaseRest(env,path));
+      console.info("4632 automatic intake pressure",JSON.stringify(pressure));
+      if(pressure.defer)return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
+        status:"retry_wait",stage:"production_backpressure",retry_delay_ms:5*60*1000,
+        last_error:null,pressure_reason:pressure.reason,
+        pressure_global:pressure.global??null,pressure_profile:pressure.profile??null,
+      });
+    }
     const input = await cleanProductionRequestPayload({
       ...productionRequestDefaultsFromIdea(idea),
       content_type: plan.contentType,

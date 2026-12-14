@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   FACTORY_HANDOFF_SCHEMA, FACTORY_HANDOFF_SIGNATURE, FACTORY_HANDOFF_RUNBOOK,
   assessProductionFactoryHandoff, auditFactoryCardProjection, scanRecentProductionFactoryHandoffs,
-  newStoryNarrationIssue, newStoryNarrationCandidate, storyMarketIssue, staleStoryQueueIssue,
+  newStoryNarrationIssue, newStoryNarrationCandidate, storyMarketIssue, staleStoryQueueIssue, missingRenderStageIssue,
 } from "./quality-factory-handoff.mjs";
 
 const request=()=>({
@@ -579,4 +579,48 @@ test("independent QA surfaces stale automatic library stamp without claiming mis
  assert.equal(paths.length,1);assert.match(paths[0],/production_job->>step.eq.stamp/);
  assert.equal(scan.incomplete_count,1);assert.equal(scan.reports[0].actual_count,null);
  assert.equal(scan.findings[0].reason,"automatic_library_destination_handoff_stale");
+});
+
+
+test("#4632 active render cannot mask a completed sibling missing its caption",()=>{
+  const p=request();p.production_job.step="rendering";
+  const all=source();
+  all[0].output_caption="";
+  all[3].render_status="Rendering";all[3].output_status="In Production";
+  all[3].final_file_url=null;all[3].output_caption="";
+  const result=assessProductionFactoryHandoff({request:p,outputs:all,
+    gallerySlides:slides(),factoryCards:cards(all),verifiedMediaEvidence:mediaEvidence(all)});
+  assert.equal(result.status,"repair_required");
+  assert.equal(result.pending_production_count,1);
+  assert.equal(result.ready_count,2);
+  assert.deepEqual(result.findings.map(x=>[x.output_id,x.reason]),[[10855,"missing_output_caption"]]);
+  assert.equal(result.publishing_authorized,false);
+});
+
+test("#4632 independently reviewable siblings do not mark an active parent complete",()=>{
+  const p=request();p.production_job.step="rendering";
+  const all=source();
+  all[3].render_status="Rendering";all[3].output_status="In Production";
+  all[3].final_file_url=null;
+  const result=assessProductionFactoryHandoff({request:p,outputs:all,
+    gallerySlides:slides(),factoryCards:cards(all),verifiedMediaEvidence:mediaEvidence(all)});
+  assert.equal(result.status,"in_progress");
+  assert.equal(result.pending_production_count,1);
+  assert.equal(result.ready_count,3);
+  assert.equal(result.findings.length,0);
+  assert.equal(result.stop_before_factory_approval,true);
+});
+
+
+test("#4632 missing render stage distinguishes stale rows from live producer progress and holds",()=>{
+  const row={output_status:"In Production",render_status:null,updated_at:"2026-12-14T05:00:00Z"};
+  const at="2026-12-14T05:30:00Z";
+  const stale={production_job:{step:"stamp",updated_at:"2026-12-14T05:00:00Z"}};
+  const active={production_job:{step:"render",updated_at:"2026-12-14T05:28:00Z"}};
+  assert.equal(missingRenderStageIssue(row,stale,at),"missing_render_stage_requires_reconciliation");
+  assert.equal(missingRenderStageIssue({...row,remotion_job_id:"existing-job"},stale,at),"missing_render_stage_owned_job_requires_reconciliation");
+  assert.equal(missingRenderStageIssue(row,active,at),null);
+  assert.equal(missingRenderStageIssue({...row,do_not_publish:true},stale,at),null);
+  assert.equal(missingRenderStageIssue({...row,render_status:"Rendering"},stale,at),null);
+  assert.equal(missingRenderStageIssue({...row,updated_at:"2026-12-14T05:28:00Z"},stale,at),null);
 });

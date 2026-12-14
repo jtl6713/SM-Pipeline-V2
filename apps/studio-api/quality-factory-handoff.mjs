@@ -251,8 +251,23 @@ async function scanNewStoryNarration(read,outputs,readPreview,checkedAt) {
 }
 
 function activeJob(request) {
-  return /^(queued|running|rendering|processing|producing|promoting|waiting|admitted|claimed)$/i
+  return /^(queued|running|rendering|processing|producing|promoting|waiting|admitted|claimed|themes|audio|images|ingest|queue_crops|crops|stamp|render)$/i
     .test(str(request?.production_job?.step || request?.production_job?.status));
+}
+
+// Record age is only an inactivity signal, not a verified lease or a render
+// runtime limit. Never launch a replacement job from this diagnostic.
+export function missingRenderStageIssue(row,request,checkedAt,{staleMinutes=15}={}){
+  if(str(row.output_status)!=="In Production" || str(row.render_status) ||
+     row.test_run_id || row.do_not_publish===true || row.review_hold_active ||
+     row.safety_hold_active || terminalOutput(row) || str(row.review_status)==="Approved")return null;
+  const observed=Date.parse(checkedAt);
+  const progress=Date.parse(row.updated_at||row.created_at||"");
+  const parentProgress=activeJob(request)?Date.parse(request?.production_job?.updated_at||""):NaN;
+  const threshold=Math.max(1,Number(staleMinutes)||15)*60000;
+  if(!Number.isFinite(observed)||!Number.isFinite(progress)||observed-progress<threshold)return null;
+  if(activeJob(request)&&(!Number.isFinite(parentProgress)||observed-parentProgress<threshold))return null;
+  return row.remotion_job_id?"missing_render_stage_owned_job_requires_reconciliation":"missing_render_stage_requires_reconciliation";
 }
 function planItems(request) {
   const raw=request?.output_plan;
@@ -413,18 +428,23 @@ export function assessProductionFactoryHandoff({
   }
   if (report.findings.length) {
     report.stage="fanout";
-    report.status=activeJob(request) ? "in_progress" : "repair_required";
+    // A parked stamp is not active fanout indefinitely. Preserve the
+    // unresolved 30-minute stamp reconciliation contract.
+    const stampProgress=Date.parse(request.production_job?.updated_at||"");
+    const observedAt=Date.parse(at);
+    const staleStamp=str(request.production_job?.step)==="stamp" &&
+      Number.isFinite(stampProgress) && Number.isFinite(observedAt) &&
+      observedAt-stampProgress>=30*60000;
+    report.status=activeJob(request) && !staleStamp ? "in_progress" : "repair_required";
     return report;
   }
-  // A promoted parent can still have a running video/media producer.
-  // Never call this a failed render merely because the final file has not
-  // arrived while its OWN verified execution claim remains active.
-  if (activeJob(request) && !canonical.some(row=>staleStoryQueueIssue(row,at) || narrationFindings?.[str(row.airtable_record_id)]) && canonical.some(row => !terminalOutput(row))
-      && !canonical.some(row => /^(failed|error|blocked)$/i.test(str(row.output_status))
-        || /^(failed|error|blocked)$/i.test(str(row.render_status))
-        || approvedPublishFailure(row))) {
-    report.stage="produce";report.status="in_progress";return report;
-  }
+  // #4632: parent activity must not mask completed siblings. Keep the
+  // existing fanout/ownership fences above, but classify each destination.
+  // An unfinished sibling is normal during active production; a completed
+  // artifact with missing review metadata still needs immediate attention.
+  const producerActive=activeJob(request);
+  let pendingProduction=0;
+  report.pending_production_count=0;
   const cards=Array.isArray(factoryCards) ? new Map(factoryCards.map(x=>[str(x.id||x.airtable_record_id),x])) : null;
   const active=new Set(activeSubmissionIds.map(str));
   let missingProof=false, alreadyPastFactory=0;
@@ -488,6 +508,21 @@ export function assessProductionFactoryHandoff({
       || /^(failed|error)$/i.test(str(row.publish_status));
     if(problem){
       report.findings.push(incident({stage:"produce",kind:"production_factory_handoff",reason:"generation_or_render_failed",output:row,remediation:"Diagnose exact typed job/asset/voiceover error; use existing bounded producer/render recovery and verify public result, never restart a provider publish"}));
+      continue;
+    }
+    const missingStage=missingRenderStageIssue(row,request,at);
+    if(missingStage){
+      report.findings.push(incident({stage:"produce",kind:"production_factory_handoff",reason:missingStage,output:row,
+        remediation:"Reconcile canonical source, producer lease, render identity and last meaningful stage event. Resume only the missing stage through the existing producer; never relaunch an owned job.",
+        more:{last_record_change:row.updated_at||row.created_at||null,render_job_present:Boolean(row.remotion_job_id),retry_authorized:false}}));
+      continue;
+    }
+    const artifactReady= nativePhoto(row)
+      ? str(row.output_status)==="Ready for Review" && publicCdn(row.studio_preview_url)
+      : str(row.render_status)==="Rendered" && nonempty(row.final_file_url);
+    if(producerActive && !artifactReady){
+      pendingProduction++;
+      report.pending_production_count=pendingProduction;
       continue;
     }
     if(!nonempty(row.output_caption)){
@@ -584,6 +619,8 @@ export function assessProductionFactoryHandoff({
     const order=["produce","media","holds","factory","publish"];
     report.findings.sort((a,b)=>order.indexOf(a.stage)-order.indexOf(b.stage));
     report.stage=report.findings[0].stage;report.status="repair_required";
+  } else if (pendingProduction>0) {
+    report.stage="produce";report.status="in_progress";
   } else if (missingProof) {
     report.stage="verification";report.status="verification_required";
   } else if (alreadyPastFactory===plan.length) {
@@ -658,7 +695,7 @@ export async function scanRecentProductionFactoryHandoffs({
       verification_required_count:reports.filter(r=>r.status==="verification_required").length,
       reports:reports.map(r=>({request_id:r.request_id,content_item_id:r.content_item_id,
         status:r.status,stage:r.stage,expected_count:r.expected_count,
-        actual_count:r.actual_count,linked_count:r.linked_count,ready_count:r.ready_count,
+        actual_count:r.actual_count,linked_count:r.linked_count,ready_count:r.ready_count,pending_production_count:r.pending_production_count??0,
         terminal:r.terminal,publishing_authorized:false})),
       scope:scopeName, 
       note:"No linked content owner in sampled requests; verify promotion before any fanout repair",
@@ -711,7 +748,7 @@ export async function scanRecentProductionFactoryHandoffs({
     reports:reports.map(r=>({
       request_id:r.request_id,content_item_id:r.content_item_id,
       status:r.status,stage:r.stage,expected_count:r.expected_count,
-      actual_count:r.actual_count,linked_count:r.linked_count,ready_count:r.ready_count,
+      actual_count:r.actual_count,linked_count:r.linked_count,ready_count:r.ready_count,pending_production_count:r.pending_production_count??0,
       terminal:r.terminal,publishing_authorized:false,
     })),
     scope:scopeName,
