@@ -84,11 +84,100 @@ STORY_STORAGE_GUARD = "Studio Story narration integrity guard: Story narration s
 STORY_VERIFIED_CACHE_ERROR = "Studio Story narration integrity guard: Story narration cache unavailable; refuse duplicate paid attempt"
 
 
-STORY_CACHE_ERRORS = {
+STORY_BINDING_CACHE_ERRORS = {
+    "Studio Story narration integrity guard: Story changed before narration binding",
+    "Studio Story narration integrity guard: New Story narration binding readback or canonical voice changed",
+}
+
+STORY_CACHE_ERRORS = STORY_BINDING_CACHE_ERRORS | {
     STORY_VERIFIED_CACHE_ERROR,
     "Studio Story narration integrity guard: Story narration preparation failed; reconcile its exact attempt",
     "Studio Story narration integrity guard: Story narration attempt already recorded on a sibling; reconcile before retrying paid generation",
 }
+
+
+def pending_parent_story_handoff(client, output, parent):
+    """The original ordinary producer, not independent R4, owns parent P2.
+
+    Only defer untouched unapproved Stories from the exact promoted automatic
+    photo-sequence producer before its stamp checkpoint completes. A pending
+    dependency is not a narration integrity failure. No canonical writes.
+    """
+    if (not parent or not parent.get("id") or not needs_story_voiceover(output)
+            or field_str(parent, "Voiceover_URL")
+            or field_str(output, "Voiceover_URL") or field_str(output, RECEIPT)
+            or first_linked_id(field(output, "Content_Item")) != parent["id"]
+            or field_str(output, "Output_Status") != "In Production"
+            or field(output, "Do_Not_Publish") is not False
+            or field(output, "Auto_Publish_Enabled") is True
+            or field_str(output, "Review_Status") not in {"", "Pending Review", "Review Sent"}
+            or any(field_str(output, k) for k in (
+                "Test_Run_ID", "Production_Approved_At", "Published_At", "Platform_Post_URL",
+                "Remotion_Job_ID", "Final_File_URL", "Studio_Scheduled_At",
+                "YouTube_Scheduled_Publish_At", "Scheduled_Post_Date", "Publish_Hold_Reason"))):
+        return False
+    from studio_produce.story_generation_claim import _authority, _exact, _rest, RECORD
+    from studio_produce.workload_governor import AdmissionDeferred
+    from uuid import UUID
+    if not RECORD.fullmatch(str(output.get("id") or "")) or not RECORD.fullmatch(parent["id"]):
+        return False
+    try:
+        settings = _authority(client)
+        content = _exact(settings, "content_items", parent["id"],
+            "id,airtable_record_id,production_request_id,content_profile_id,extras")
+        row = _exact(settings, "platform_outputs", output["id"],
+            "airtable_record_id,content_item_id,content_profile_id,studio_output_type,"
+            "output_status,review_status,do_not_publish,auto_publish_enabled,"
+            "production_approved_at,published_at,platform_post_url,remotion_job_id,final_file_url,"
+            "scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at")
+        if (not content.get("id") or not content.get("content_profile_id")
+                or row.get("content_item_id") != content["id"]
+                or row.get("content_profile_id") != content["content_profile_id"]
+                or row.get("studio_output_type") != "Story"
+                or row.get("output_status") != "In Production"
+                or row.get("review_status") not in {None, "", "Pending Review", "Review Sent"}
+                or row.get("do_not_publish") is not False or row.get("auto_publish_enabled") is True
+                or any(row.get(k) for k in ("production_approved_at", "published_at", "platform_post_url",
+                    "remotion_job_id", "final_file_url", "scheduled_post_date", "studio_scheduled_at",
+                    "youtube_scheduled_publish_at"))):
+            return False
+        request_id = content.get("production_request_id")
+        if not request_id:
+            return False
+        if str(UUID(str(request_id))) != request_id:
+            return False
+        rows = _rest(settings, "production_requests?id=eq." + request_id +
+            "&select=id,promoted_content_item_id,request_status,production_notes,production_job,publish_status&limit=2", "GET")
+        if not isinstance(rows, list) or len(rows) != 1:
+            raise AdmissionDeferred("Story parent production request readback unavailable")
+        request = rows[0]
+        job = request.get("production_job") or {}
+        modes = request.get("publish_status") or {}
+        if (request.get("id") != request_id or request.get("promoted_content_item_id") != content["id"]
+                or request.get("request_status") != "Promoted" or request.get("production_notes") != "origin=autonomous"
+                or not isinstance(job, dict) or not isinstance(modes, dict)
+                or modes.get("Test_Run_ID") or modes.get("Script_Mode") != "AI decides"
+                or str(modes.get("Voiceover_Mode") or "").lower() != "yes"
+                or not job.get("job_id") or job.get("route") != "uploaded:photo_sequence"
+                or job.get("step") not in {"themes", "script", "audio", "stamp"}
+                or job.get("paused") or job.get("error")):
+            return False
+        # If P2 completed between reads, ask R4 to reload the fresh parent
+        # instead of feeding its stale empty snapshot into narration synthesis.
+        return True
+    except (OSError, RuntimeError, ValueError, TypeError, requests.RequestException) as exc:
+        raise AdmissionDeferred("Story parent handoff readback unavailable") from exc
+
+
+def binding_cache_receipt(output, parent_id):
+    """Binding failures may reuse only their own checksum-bound v1 receipt."""
+    receipt = parse_json_field(field(output, RECEIPT)) or {}
+    return (isinstance(receipt, dict) and receipt.get("state") in {"prepared", "verified"}
+            and receipt.get("provenance_version") == 1
+            and bool(receipt.get("claim_token"))
+            and bool(re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("fingerprint") or "")))
+            and bool(re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("sha256") or "")))
+            and receipt.get("url") == f"https://media.chicagoshining.com/studio/previews/story-voiceover/{parent_id}/{receipt['fingerprint']}.mp3")
 
 
 # Exact paused Story cache candidates, authenticated inventory 46161305343.
@@ -639,6 +728,9 @@ def story_sentence_recovery_candidate(output, parent, *, cached_only=False):
                       or field_str(output, "Publish_Status") != "Not Ready")
                      and not reserved_highline_identity(output, parent)))):
         return False
+    if field_str(output, "Remotion_Error_Message") in STORY_BINDING_CACHE_ERRORS:
+        if not cached_only or not binding_cache_receipt(output, parent["id"]):
+            return False
     if field_str(output, "Remotion_Error_Message") == STORY_VERIFIED_CACHE_ERROR:
         # This failure is retryable only from its own persisted, verified
         # immutable byte receipt. Never fall through to paid/history recovery.
@@ -809,6 +901,11 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
     receipt=parse_json_field(field(output,RECEIPT)) or {}
     if not isinstance(receipt,dict):
         raise StoryVoiceoverError("Story narration receipt malformed; reconcile before synthesis")
+    binding_cache = field_str(output, "Remotion_Error_Message") in STORY_BINDING_CACHE_ERRORS
+    if binding_cache:
+        if not binding_cache_receipt(output, parent["id"]):
+            raise StoryVoiceoverError("Story binding recovery receipt unavailable; no new synthesis")
+        allow_generate = False
     # A terminal-render repair is explicitly same-creative and cached-only.
     # Losing its narration receipt cannot authorize a new paid generation.
     from studio_produce.verified_story_terminal_retry import MARKER, SIGNATURE
@@ -871,6 +968,10 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
             raise StoryVoiceoverError("Audited held storage recovery identity changed")
         claims=matching_story_claims(client,live_parent,current["id"],digest,url)
         known = {claim["sha256"] for claim in claims if claim.get("sha256")}
+        if binding_cache and (not binding_cache_receipt(current, parent["id"])
+                or parse_json_field(field(current, RECEIPT)) != receipt
+                or known != {receipt.get("sha256")}):
+            raise StoryVoiceoverError("Story binding recovery checksum changed; no new synthesis")
         from studio_produce.story_history_recovery import HISTORY_RECOVERY, download_audited_history, fit_short_audited_history
         history = HISTORY_RECOVERY.get(parent["id"])
         provenance = {}
@@ -1015,6 +1116,8 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                     measured = verified_cached_voice(data, claims, cap)
                     provenance=verified_cached_provenance(client,live_parent,claims,voice_id=voice_id,text=text,
                         frames=round(cap*30),fingerprint=digest,audio_sha256=hashlib.sha256(data).hexdigest())
+                    if binding_cache and provenance.get("provenance_version") != 1:
+                        raise StoryVoiceoverError("Story binding recovery durable provenance unavailable")
                     if history and any(c.get("history_original_sha256")==history["sha256"] for c in claims):
                         provenance={**provenance,"history_original_sha256":history["sha256"],
                                     "history_created_at":history["created_at"]}
