@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { scheduleStudioPublishOutput } from "./worker-functions-04.mjs";
-import { explicitPublishNowReceiptAligned,PUBLISH_NOW_RECEIPT } from "./publish-now-command.mjs";
+import { explicitPublishNowReceiptAligned,PUBLISH_NOW_RECEIPT,commitCanonicalPublishNowPatch,publishNowReceipt } from "./publish-now-command.mjs";
+import {freshVideoRecordGate,freshVideoReservationMatches} from "./staged-fresh-video-policy.mjs";
 
 const source = readFileSync(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
 const start = source.indexOf("export async function scheduleStudioPublishOutput(");
@@ -70,6 +71,22 @@ function fixture({ atomic = true, platform = "Instagram", format = "Story", disp
       Studio_Scheduled_At: row.fields.Studio_Scheduled_At, YouTube_Scheduled_Publish_At: row.fields.YouTube_Scheduled_Publish_At,
       Review_Status: row.fields.Review_Status, Output_Status: row.fields.Output_Status, Publish_Status:row.fields.Publish_Status
     }}), // deliberately no caption/media/auto flag
+    commitCanonicalPublishNowPatch,
+    notifyStudioProfileSummary:async()=>{},
+    supabaseRest:async(_env,q,opts={})=>{
+      const f=row.fields;
+      const canonical={id:"fixture-row-uuid",airtable_record_id:id,platform:f.Platform,platform_output_type:f.Platform_Output_Type,
+        review_status:f.Review_Status,output_status:f.Output_Status,publish_status:f.Publish_Status,do_not_publish:f.Do_Not_Publish,
+        auto_publish_enabled:f.Auto_Publish_Enabled,scheduled_post_date:f.Scheduled_Post_Date,studio_scheduled_at:f.Studio_Scheduled_At,
+        updated_at:"2026-12-13T18:00:00Z",error_messages:Object.hasOwn(f,PUBLISH_NOW_RECEIPT)?{[PUBLISH_NOW_RECEIPT]:f[PUBLISH_NOW_RECEIPT]}:{},
+        content_profiles:{airtable_record_id:profileId},content_items:{airtable_record_id:f.Content_Item[0]}};
+      if(opts.method!=="PATCH")return [canonical];
+      assert.match(q,/updated_at=eq\./);assert.equal(opts.headers.Prefer,"return=representation");
+      writes++; const p=opts.body;
+      row.fields={...f,Scheduled_Post_Date:p.scheduled_post_date,Studio_Scheduled_At:p.studio_scheduled_at,Publish_Status:p.publish_status,
+        ...p.error_messages};
+      return [{...canonical,...p}];
+    },
     studioSupabaseWriteThroughOutput: async () => {},
     studioWriteSource: () => "supabase",
     readSupabaseShapedOutput: async (_env, outputId) => {
@@ -178,4 +195,30 @@ test("read-only preview checks canonical profile and lane, no schedule/provider 
   const x=fixture(); const result=await x.run({scheduled_post_date:"immediate",publish_now:true,publish_now_preview:true});
   assert.equal(result.stage,"canonical_eligibility_verified");assert.equal(result.output_type,"Instagram Story");
   assert.equal(x.state().writes,0);assert.equal(x.state().sends,0);
+});
+
+test("real guarded admission accepts exact authenticated reschedule, not old Factory clock or wrong ledger",()=>{
+  const due=new Date().toISOString(), now=Date.parse(due)+1000, old=new Date(now+20*86400000).toISOString();
+  const record={id,fields:{Output_ID:12782,Platform:"Instagram",Platform_Output_Type:"Instagram Story",
+    Content_Profile:[profileId],Content_Item:["recParent00000001"],Output_Status:"Approved for Publishing",Review_Status:"Approved",
+    Publish_Status:"Ready to Publish",Publish_Method:"Automated",Render_Status:"Rendered",Auto_Publish_Enabled:true,Do_Not_Publish:false,
+    Final_File_URL:"https://example.invalid/final.mp4",Publish_Asset_URL:"https://example.invalid/final.mp4",Output_Caption:"approved caption",
+    Scheduled_Post_Date:old,Studio_Scheduled_At:old,SM_Factory_Supabase_Approval_Receipt:{authority:"supabase",actor_provenance:"authenticated_factory_submission",
+    approval_actor_record_id:actor,output_record_id:id,output_number:12782,profile_record_id:profileId,request_id:"original-factory-request",
+    approved_at:new Date(now-3600000).toISOString(),scheduled_for:old,scheduled:true,published:false}}};
+  const operationId="publish-now-v2:"+id+":fixture";
+  const receipt=publishNowReceipt(record,{actor,profileId,operationId,selectedIso:due,requestedAt:due});
+  record.fields.Scheduled_Post_Date=due;record.fields.Studio_Scheduled_At=due;
+  assert.equal(freshVideoRecordGate(record,now).reason,"exact_factory_approval_required");
+  record.fields[PUBLISH_NOW_RECEIPT]=receipt;
+  const gate=freshVideoRecordGate(record,now);assert.equal(gate.ok,true,gate.reason);
+  const entry={record,profileId,row:{airtable_record_id:id,platform:"Instagram",platform_output_type:"Instagram Story",
+    content_item_airtable_id:"recParent00000001",scheduled_post_date:due,error_messages:{}}};
+  const base={ok:true,lane:{content_profile_id:profileId,platform:"instagram"},recent_reservations:[]};
+  assert.equal(freshVideoReservationMatches(entry,base),false);
+  const exact={platform_output_record_id:id,output_type:"Instagram Story",content_item_id:"recParent00000001",
+    scheduled_iso:due,reservation_id:id+"::"+operationId,fencing_generation:1,committed_timestamp:due};
+  assert.equal(freshVideoReservationMatches(entry,{...base,recent_reservations:[exact]}),true);
+  assert.equal(freshVideoReservationMatches(entry,{...base,recent_reservations:[{...exact,output_type:"Story"}]}),false);
+  assert.equal(freshVideoReservationMatches(entry,{...base,recent_reservations:[{...exact,reservation_id:"prior"}]}),false);
 });
