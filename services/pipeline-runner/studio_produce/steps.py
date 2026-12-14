@@ -1372,6 +1372,56 @@ def _prepare_pending_ai_review_copy(client: AirtableClient, ctx: dict[str, Any],
         raise StepWait("Waiting for persisted platform post caption")
 
 
+def _prepare_ordinary_stamp_narration(client: AirtableClient, ctx: dict[str, Any]) -> None:
+    """Resume ordinary committed automatic work before stamping an empty narration.
+
+    Use the existing P2 owner and deduplication, never a second producer.
+    This is not authority to replace an existing script/audio or repair a
+    sibling with a paid Story receipt or active render.
+    """
+    request, parent = ctx["request"], ctx.get("parent")
+    if (not parent or is_finished(ctx) or script_locked(request)
+            or field_str(request, "Production_Notes").strip() != "origin=autonomous"
+            or field_str(request, "Test_Run_ID")
+            or not requires_committed_fanout(request)
+            or not voiceover_missing(request, parent)):
+        return
+    lease = ctx.get("producer_lease_valid")
+    if not lease or not lease():
+        raise StepWait("Waiting for committed producer lease before narration preparation")
+    parent = client.get_record(CONTENT_ITEMS_TABLE, parent["id"])
+    outputs = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in ctx["outputs"]]
+    ctx["parent"], ctx["outputs"] = parent, outputs
+    if not voiceover_missing(request, parent):
+        return
+    # Preserve a previously authored script; P2 reuses it. Fail closed if
+    # any destination already owns narration/render or has left production.
+    if not outputs or any(
+        field_str(row, "Output_Status") != "In Production"
+        or field_str(row, "Review_Status") == "Approved"
+        or field_str(row, "Publish_Status") in {"Publishing", "Published"}
+        or field_str(row, "Render_Status") in {"Rendering", "Rendered", "Failed"}
+        or any(field_str(row, key) for key in (
+            "Production_Approved_At", "Published_At", "Platform_Post_URL",
+            "Platform_Post_ID", "Platform_Media_ID", "Publish_Started_At",
+            "Remotion_Job_ID", "Remotion_Status_URL", "Final_File_URL",
+            "Studio_Preview_URL", "Studio_Story_Voiceover_Receipt_JSON",
+            "Studio_Selected_Photo_Render_Claim", "Voiceover_URL",
+            "Studio_Render_Review_Hold_Active", "Factory_Review_Handoff_Safety_Hold_At",
+            "SM_Factory_Held_Review_Receipt"))
+        for row in outputs
+    ):
+        raise StepWait("Waiting for existing narration or render ownership reconciliation")
+    _require_committed_destinations(client, ctx)
+    if not lease():
+        raise StepWait("Waiting for committed producer lease before narration preparation")
+    run_voiceover_p2(client, ctx, owned_stamp=True)
+    ctx["parent"] = client.get_record(CONTENT_ITEMS_TABLE, parent["id"])
+    if not lease() or not field_str(ctx["parent"], "Voiceover_URL"):
+        raise StepWait("Waiting for persisted parent narration before stamp")
+    ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in outputs]
+
+
 def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
     _require_committed_destinations(client, ctx)
     if not ctx.get("outputs"):
@@ -1452,10 +1502,9 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
         ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE,row["id"]) for row in ctx["outputs"]]
     stamp_rows = [row for row in ctx["outputs"] if not scoped_targets or row["id"] in scoped_targets]
     _prepare_pending_ai_review_copy(client, ctx, stamp_rows)
-    stamp_rows = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in stamp_rows] if any(
-        field_str(row, "Studio_Effective_Caption_Mode").lower() == "ai decides"
-        and not field_str(row, "Output_Caption").strip() for row in stamp_rows
-    ) else stamp_rows
+    _prepare_ordinary_stamp_narration(client, ctx)
+    # Always use current rows after either checkpoint, not the pre-P2 snapshot.
+    stamp_rows = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in stamp_rows]
     result = stamp_outputs(client, ctx["request"], stamp_rows, ctx["parent"])
     if result["missing"]:
         raise StepBlocked(f"{len(result['missing'])} output(s) are missing a complete source package")

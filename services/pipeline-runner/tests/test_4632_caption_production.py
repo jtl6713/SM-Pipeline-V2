@@ -82,3 +82,66 @@ def test_lost_lease_never_writes(monkeypatch):
     with pytest.raises(steps.StepWait, match="producer lease"):
         steps._prepare_pending_ai_review_copy(client, ctx, [row])
     client.update_record.assert_not_called()
+
+
+def narration_fixture(monkeypatch, **row_fields):
+    client, ctx, row, records = fixture("Existing caption", **row_fields)
+    ctx["request"]["fields"].update({"Production_Notes": "origin=autonomous", "Voiceover_Mode": "Yes"})
+    monkeypatch.setattr(steps, "requires_committed_fanout", lambda request: True)
+    monkeypatch.setattr(steps, "_require_committed_destinations", Mock())
+    def produce(client, ctx, *, owned_stamp=False):
+        assert owned_stamp
+        records["recParent"]["fields"].update({"Voiceover_URL": "https://example.invalid/voice.mp3",
+                                               "Voiceover_Script": "Explore the city today."})
+    p2 = Mock(side_effect=produce)
+    monkeypatch.setattr(steps, "run_voiceover_p2", p2)
+    return client, ctx, row, records, p2
+
+
+def test_ordinary_resumed_stamp_prepares_parent_before_story(monkeypatch):
+    client, ctx, row, records, p2 = narration_fixture(monkeypatch, Render_Status="Blocked")
+    steps._prepare_ordinary_stamp_narration(client, ctx)
+    assert ctx["parent"]["fields"]["Voiceover_URL"]
+    assert ctx["parent"]["fields"]["Voiceover_Script"]
+    assert records[row["id"]]["fields"]["Output_Status"] == "In Production"
+    steps._prepare_ordinary_stamp_narration(client, ctx)
+    p2.assert_called_once()
+
+
+@pytest.mark.parametrize("guard", [
+    {"Remotion_Job_ID": "job"}, {"Voiceover_URL": "existing"},
+    {"Studio_Story_Voiceover_Receipt_JSON": "paid"},
+    {"Studio_Selected_Photo_Render_Claim": "claimed"},
+    {"Review_Status": "Approved"}, {"Render_Status": "Rendered"},
+    {"Production_Approved_At": "date"},
+])
+def test_parent_preparation_defers_existing_ownership(monkeypatch, guard):
+    client, ctx, row, records, p2 = narration_fixture(monkeypatch, **guard)
+    with pytest.raises(steps.StepWait, match="ownership reconciliation"):
+        steps._prepare_ordinary_stamp_narration(client, ctx)
+    p2.assert_not_called()
+    client.update_record.assert_not_called()
+
+
+def test_parent_preparation_requires_current_lease(monkeypatch):
+    client, ctx, row, records, p2 = narration_fixture(monkeypatch)
+    ctx["producer_lease_valid"] = lambda: False
+    with pytest.raises(steps.StepWait, match="producer lease"):
+        steps._prepare_ordinary_stamp_narration(client, ctx)
+    p2.assert_not_called()
+
+
+def test_parent_preparation_waits_for_persisted_audio(monkeypatch):
+    client, ctx, row, records, p2 = narration_fixture(monkeypatch)
+    p2.side_effect = None
+    with pytest.raises(steps.StepWait, match="persisted parent narration"):
+        steps._prepare_ordinary_stamp_narration(client, ctx)
+
+
+def test_parent_preparation_preserves_manual_and_exact_script(monkeypatch):
+    client, ctx, row, records, p2 = narration_fixture(monkeypatch)
+    ctx["request"]["fields"]["Production_Notes"] = "owner initiated"
+    steps._prepare_ordinary_stamp_narration(client, ctx)
+    ctx["request"]["fields"].update({"Production_Notes": "origin=autonomous", "Script_Mode": "Force exact"})
+    steps._prepare_ordinary_stamp_narration(client, ctx)
+    p2.assert_not_called()
