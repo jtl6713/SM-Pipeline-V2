@@ -83,3 +83,21 @@ test("fanout link-only branch holds the existing output approval lock and does n
  assert.match(block,/continue;/);
  assert.doesNotMatch(block,/studioAtomicApplyPlatformOutputSeedSchedule|STUDIO_PLATFORM_OUTPUT_TABLE|Do_Not_Publish:|Scheduled_Post_Date:/);
 });
+
+test("held seed proof distinguishes publication fence, lane identity, active owner, and exact reservation refusals",async()=>{
+ const cases=[
+  [{fence:{}}, "publish_fence_present_or_unknown"],
+  [{failFence:true}, "publish_fence_read_failed"],
+  [{failLane:true}, "lane_read_failed"],
+  [{lane:{ok:false}}, "lane_status_unverified"],
+  [{lane:{lane:null}}, "lane_identity_unverified"],
+  [{lane:{lane:{content_profile_id:t.profile,platform:"instagram"}}}, "lane_identity_unverified"],
+  [{lane:{waiters:null}}, "lane_ledger_unverified"],
+  [{lane:{active_reservation:null}}, "lane_active_owner_unverified"],
+  [{lane:{waiters:[{platform_output_record_id:t.output}]}}, "exact_reservation_present"]
+ ];
+ for(const [changes,reason] of cases){
+  const result=await verify(t,seed,fixture(changes));
+  assert.deepEqual(result,{ok:false,reason:"reservation_or_publish_fence_unverified:"+reason});
+ }
+});
