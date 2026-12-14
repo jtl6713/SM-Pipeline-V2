@@ -363,10 +363,14 @@ def process_one(
             "make_scenario_name": MAKE_SCENARIO_NAME,
         }
 
-    from studio_produce.story_voiceover import needs_story_voiceover, ensure_story_voiceover, StoryVoiceoverError
+    from studio_produce.story_voiceover import (
+        needs_story_voiceover, ensure_story_voiceover, StoryVoiceoverError, pending_parent_story_handoff,
+    )
     from studio_produce.workload_governor import AdmissionDeferred
     if needs_story_voiceover(output) and not dry_run:
         try:
+            if pending_parent_story_handoff(client, output, content_item):
+                return {"processed": False, "reason": "waiting_for_story_voiceover", "output_record_id": output["id"]}
             output = ensure_story_voiceover(client, output, content_item)
         except AdmissionDeferred:
             return {"processed": False, "reason": "waiting_for_story_voiceover", "output_record_id": output["id"]}
