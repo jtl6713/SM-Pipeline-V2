@@ -102,17 +102,26 @@ test("Ready-to-produce failures back off and a completed claim releases its leas
   assert.equal(await readyProductionClaim(bucket, "recReadyIdea000002", "owner-b", 3_000), null);
 });
 
-test("Awaiting final approval requires every output to be review-ready and unapproved", () => {
-  assert.equal(readyProductionOutputsAwaitingFinalApproval([
-    { fields: { Output_Status: "Ready for Review", Review_Status: "Review Sent", Render_Status: "Rendered" } },
-    { fields: { Output_Status: "Ready for Review", Review_Status: "", Render_Status: "Native Photo Route" } },
-  ]), true);
-  assert.equal(readyProductionOutputsAwaitingFinalApproval([
-    { fields: { Output_Status: "Ready for Review", Review_Status: "Approved", Render_Status: "Rendered" } },
-  ]), false);
-  assert.equal(readyProductionOutputsAwaitingFinalApproval([
-    { fields: { Output_Status: "In Production", Review_Status: "", Render_Status: "Rendering" } },
-  ]), false);
+test("Awaiting final approval requires complete review metadata, not a status label (#4632)", () => {
+  const video = {id:"recVideo", fields:{ Output_Status:"Ready for Review",Review_Status:"Review Sent",
+    Publish_Status:"Not Ready",Render_Status:"Rendered",Output_Caption:"Complete copy",
+    Final_File_URL:"https://media.chicagoshining.com/studio/previews/video.mp4",
+    Thumbnail_URL:"https://media.chicagoshining.com/studio/previews/cover.jpg" }};
+  const photo = {id:"recPhoto",fields:{Output_Status:"Ready for Review",Review_Status:"",
+    Publish_Status:"Not Ready",Render_Status:"Native Photo Route",Output_Caption:"Complete copy",
+    Selected_Clip_Count:2,Studio_Preview_URL:"https://media.chicagoshining.com/studio/previews/photo.jpg",
+    Thumbnail_URL:"https://media.chicagoshining.com/studio/previews/cover.jpg"}};
+  assert.equal(readyProductionOutputsAwaitingFinalApproval([video,photo]),true);
+  for (const patch of [{Output_Caption:""},{Render_Status:""},{Review_Status:"Approved"},
+    {Output_Status:"In Production",Render_Status:"Rendering"},{Do_Not_Publish:true},
+    {Final_File_URL:""},{Thumbnail_URL:""},{Publish_Status:"Ready to Schedule"}]) {
+    assert.equal(readyProductionOutputsAwaitingFinalApproval([photo,{...video,fields:{...video.fields,...patch}}]),false);
+  }
+  assert.equal(readyProductionOutputsAwaitingFinalApproval([video,null]),false);
+  assert.equal(readyProductionOutputsAwaitingFinalApproval([{id:"canonical",output_status:"Ready for Review",
+    review_status:"Review Sent",publish_status:"Not Ready",render_status:"Rendered",
+    output_caption:"Complete copy",final_file_url:"https://media.chicagoshining.com/studio/previews/video.mp4",
+    thumbnail_url:"https://media.chicagoshining.com/studio/previews/cover.jpg"}]),true);
 });
 
 test("Worker continuously dispatches every Airtable-ready profile but never performs final approval", async () => {
