@@ -733,3 +733,13 @@ test("#4273 confirmed candidate media survives Prepare settings save with legacy
   assert.deepEqual(legacy.Studio_Matched_Media_Assets,[]);
   assert.throws(()=>assertCandidateSelectionWrite(prior,legacy));
 });
+
+test("legacy escaped machine-note separators preserve all ordered media and canonicalize on save", () => {
+  const ids = ["rec00000000000001","rec00000000000002","rec00000000000003"];
+  const notes = "media_asset_ids="+ids.join(",")+"\\nez-photo-manage-pause=2026-12-12T06:47:21.613Z\\norigin=prepare-to-review";
+  assert.deepEqual(parseIdeaNotedMediaIds(notes), ids);
+  const saved=mergeIdeaProductionNotes(notes, undefined, ids);
+  assert.equal(saved, "media_asset_ids="+ids.join(",")+"\nez-photo-manage-pause=2026-12-12T06:47:21.613Z\norigin=prepare-to-review");
+  assert.equal(mergeIdeaProductionNotes("Human brief: keep literal \\norigin=as text",undefined,ids),
+    "media_asset_ids="+ids.join(",")+"\nHuman brief: keep literal \\norigin=as text");
+});
