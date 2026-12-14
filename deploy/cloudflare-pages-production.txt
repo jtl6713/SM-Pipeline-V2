@@ -1102,3 +1102,5 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 2026-12-12 CT — #4522 owner-submitted Photo Set durable continuation: verified existing draft ownership, exact original still selection and guarded native destination replan; preserve creative approval, no duplicate request, and actionable Manage resume. Existing protected release only. Require canonical City Island acceptance separately.
 
 2026-12-13 CT — #3094 #2852 UI 0.6.1194-recovery-hold-clarity: deploy merged PR #4568 simplified Factory recovery controls after same-commit protected Worker verification; no publishing or approval changes.
+
+2026-12-13 CT — #4615 UI 0.6.1197-selected-photo-recovery-4615: display bounded automatic recovery and exhausted recovery budget in Ideas progress; no changes to approval or publication.

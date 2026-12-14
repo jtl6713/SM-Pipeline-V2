@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1196-publish-now-receipt";
+  const BUILD_ID = "item4-0.6.1197-selected-photo-recovery-4615";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -4018,7 +4018,8 @@
     const failures={visual_screen_unavailable:"Visual screening service unavailable",overlay_review:"Photo needs overlay review",asset_policy_rejected:"Photo is not eligible",watermark_service_failed:"Watermark service failed",prepared_asset_changed:"Previously prepared photo changed",checkpoint_unconfirmed:"Preparation checkpoint not confirmed",preparation_incomplete:"Photo preparation incomplete"};
     const failure=p.preparation_failure;
     const exact=failures[failure?.code] ? failures[failure.code]+(Number.isInteger(failure.position)?` (photo ${failure.position})`:"") : "";
-    return [reason,exact,progress,age,last,next].filter(Boolean).join(" · ");
+    const recovery = p.automatic_recovery_used === true ? (p.status === "blocked" ? "Automatic recovery budget exhausted" : "Bounded automatic service recovery") : "";
+    return [reason,recovery,exact,progress,age,last,next].filter(Boolean).join(" · ");
   }
   function automaticSelectedVoEligible(idea) {
     const count = automaticSelectedVoIds(idea).length;
