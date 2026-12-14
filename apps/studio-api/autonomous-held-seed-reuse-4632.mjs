@@ -36,19 +36,18 @@ function sourceMatches(row,seed,t){
  const c=clipIdentity(actualRender,true),d=clipIdentity(plannedRender,true);
  return !!a&&!!c&&a===b&&c===d&&actual.aspect_ratio===planned.aspect_ratio;
 }
-function noExactReservation(lane,t){
- // The authority canonicalizes lane platform to lowercase; the destination
- // retains its exact title-cased platform. Compare the authority representation.
- if(lane?.ok!==true||lane.schema!=="studio.schedule-reservation-lane.1"||
-    lane.lane?.content_profile_id!==t.profile||lane.lane?.platform!==String(t.platform||"").trim().toLowerCase()||
-    !Array.isArray(lane.recent_reservations)||!Array.isArray(lane.waiters))return false;
- // The active lock/ledger can belong to a different output on this same lane.
- // A missing ledger for a live or quarantined owner is not negative evidence.
+function reservationRefusal(lane,t){
+ // Preserve the original acceptance predicate, but persist actionable,
+ // bounded reason codes instead of conflating independent safety checks.
+ if(lane?.ok!==true||lane.schema!=="studio.schedule-reservation-lane.1")return "lane_status_unverified";
+ if(lane.lane?.content_profile_id!==t.profile||lane.lane?.platform!==String(t.platform||"").trim().toLowerCase())return "lane_identity_unverified";
+ if(!Array.isArray(lane.recent_reservations)||!Array.isArray(lane.waiters))return "lane_ledger_unverified";
  if((lane.lock?.owner_operation_id||lane.quarantine)&&
     (!lane.active_reservation?.platform_output_record_id||
-      (lane.lock?.platform_output_record_id&&lane.lock.platform_output_record_id!==lane.active_reservation.platform_output_record_id)))return false;
- return ![lane.lock,lane.active_reservation,...lane.recent_reservations,...lane.waiters]
-   .some(x=>x?.platform_output_record_id===t.output);
+      (lane.lock?.platform_output_record_id&&lane.lock.platform_output_record_id!==lane.active_reservation.platform_output_record_id)))return "lane_active_owner_unverified";
+ if([lane.lock,lane.active_reservation,...lane.recent_reservations,...lane.waiters]
+   .some(x=>x?.platform_output_record_id===t.output))return "exact_reservation_present";
+ return null;
 }
 export async function verifyExistingAutonomousHeldSeed(t,seed,{read,readLane,readFence}){
  if(![t.request,t.destination,t.parent,t.output,t.profile].every(rec)||!t.platform||!t.type)return fail("identity");
@@ -81,8 +80,13 @@ export async function verifyExistingAutonomousHeldSeed(t,seed,{read,readLane,rea
   if(!sourceMatches(row,seed,t))return fail("source_package_changed");
   const siblings=await read("platform_outputs?content_item_id=eq."+encodeURIComponent(parent.id)+"&platform=eq."+encodeURIComponent(t.platform)+"&studio_output_type=eq."+encodeURIComponent(t.type)+"&select=id,airtable_record_id&limit=2");
   if(one(siblings)?.id!==row.id)return fail("duplicate_or_unknown_output");
-  const [lane,fence]=await Promise.all([readLane(t),readFence(t.output)]);
-  if(fence!==null||!noExactReservation(lane,t))return fail("reservation_or_publish_fence_unverified");
+  const [lane,fence]=await Promise.allSettled([readLane(t),readFence(t.output)]);
+  const prefix="reservation_or_publish_fence_unverified:";
+  if(fence.status!=="fulfilled")return fail(prefix+"publish_fence_read_failed");
+  if(fence.value!==null)return fail(prefix+"publish_fence_present_or_unknown");
+  if(lane.status!=="fulfilled")return fail(prefix+"lane_read_failed");
+  const refusal=reservationRefusal(lane.value,t);
+  if(refusal)return fail(prefix+refusal);
   return {ok:true,outputUuid:row.id,destinationUuid:dest.id,parentUuid:parent.id};
  }catch{return fail("evidence_unavailable");}
 }
