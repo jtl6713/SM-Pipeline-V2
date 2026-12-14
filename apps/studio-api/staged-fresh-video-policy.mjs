@@ -362,7 +362,7 @@ export function freshVideoReservationMatches(entry,lane,{existingTikTok=false}={
     return !lane.lock?.owner_operation_id&&matches.filter(x=>
       x.output_type===r.platform_output_type&&x.content_item_id===r.content_item_airtable_id&&
       ms(x.scheduled_iso)===ms(r.scheduled_post_date)&&
-      x.reservation_id===r.airtable_record_id+":"+command.operation_id&&
+      x.reservation_id===r.airtable_record_id+"::"+command.operation_id&&
       Number(x.fencing_generation)>0&&Number.isFinite(ms(x.committed_timestamp))).length===1;
   }
   if(matches.length===0)return originalLegacyScheduleAuthority(entry,lane,{existingTikTok});
