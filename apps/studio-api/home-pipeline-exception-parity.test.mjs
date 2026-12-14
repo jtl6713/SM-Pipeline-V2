@@ -68,6 +68,19 @@ test("a Facebook Graph 368 cooldown leaves Past Due and Failed", () => {
   assert.equal(homeIsUnpublishedFailure(unverified), false);
   assert.equal(homeApprovedExceptionKind(unverified, now), "");
   assert.equal(homeApprovedCalendarCounts([unverified], now).past_due, 0);
+  const igUnverified = {
+    platform: "Instagram",
+    platform_output_type: "Instagram Story",
+    review_status: "Approved",
+    output_status: "Approved for Publishing",
+    publish_status: "Publishing",
+    auto_publish_enabled: true,
+    scheduled_post_date: "2026-10-19T12:00:00Z",
+    publish_error_stage: "AP1_IGS_PUBLISHED_UNVERIFIED",
+  };
+  assert.equal(homeIsUnpublishedFailure(igUnverified), false);
+  assert.equal(homeApprovedExceptionKind(igUnverified, now), "");
+  assert.equal(homeApprovedCalendarCounts([igUnverified], now).past_due, 0);
 });
 test("a leftover carousel error stays out of Failed and Past Due until the publish status is terminal", () => {
   const queued = {

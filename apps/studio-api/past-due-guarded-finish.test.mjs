@@ -242,8 +242,13 @@ test("past-due inventory quotes spaced publish statuses", () => {
   assert.match(finish, /fb_story_create: 1/);
   assert.match(finish, /publish_status\.desc/);
   assert.match(finish, /studioPublishFacebookPageStory/);
+  assert.match(finish, /ig_reel_create: 0/);
+  assert.match(finish, /preparePastDueInstagramStoryCreate/);
+  assert.match(finish, /IG Story Failed\/empty create reset/);
+  assert.match(arm, /IG_Story_Status: "Ready"/);
   assert.doesNotMatch(finish, /"tiktok_draft_publish_id"/);
   assert.doesNotMatch(finish, /body\.publish_error_stage/);
+  assert.doesNotMatch(finish, /fresh_video_fence/);
 });
 
 test("finish no-ops when Supabase is unavailable", async () => {
