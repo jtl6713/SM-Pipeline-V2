@@ -33,6 +33,9 @@ import {
   pastDueFbPhotoStaleLockCandidate,
   pastDueFbPhotoIdsReadyCandidate,
   parseFbPhotoIdsJson,
+  pastDueIgStoryStillOnlyHoldCandidate,
+  pastDueIgStoryStillOnly,
+  pastDueIgReelAmbiguousErrorRequeueCandidate,
   pastDueTikTokCdnBlankDraftCandidate,
   pastDueTikTokInboxIdProcessingCandidate,
   pastDueProactiveArmPatch,
@@ -485,7 +488,7 @@ test("approved_manifest_source_invalid FB Photo rebooks +24h", () => {
 });
 
 test("IG Story Selected_Clip CDN arms AP1-IGS create when preview blank (9889)", () => {
-  const clip = "https://media.chicagoshining.com/studio/previews/item4/recX/still.jpg";
+  const clip = "https://media.chicagoshining.com/studio/previews/item4/recX/teaser.mp4";
   const r = row({
     platform: "Instagram",
     platform_output_type: "Instagram Story",
@@ -918,6 +921,53 @@ test("FB_Photo_IDs_JSON on Ready for Assets advances to Photo Media Ready for FB
   assert.equal(patch.body.fb_publish_status, "Photo Media Ready");
   assert.equal(patch.body.error_messages.Publish_Started_At, null);
   assert.equal(patch.body.error_messages.FB_Photo_Count, 4);
+});
+
+test("IG Story with only JPG CDN rebooks +24h instead of create/poll", () => {
+  const still = "https://media.chicagoshining.com/studio/previews/item4/x.jpg";
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Story",
+    publish_status: "Publishing",
+    auto_publish_enabled: true,
+    publish_asset_url: still,
+    studio_preview_url: null,
+    final_file_url: "https://drive.google.com/file/d/1abc/view",
+    error_messages: {
+      IG_Story_Container_ID: "17915193873575604",
+      IG_Story_Status: "Publishing",
+      Studio_Preview_URL: still,
+      Selected_Clip_1_URL: still,
+    },
+  });
+  assert.equal(pastDueIgStoryStillOnly(r), true);
+  assert.equal(pastDueIgStoryStillOnlyHoldCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_STORY_STILL_ONLY_HOLD");
+  assert.equal(patch.body.publish_status, "Ready to Schedule");
+  assert.equal(patch.body.error_messages.IG_Story_Container_ID, "");
+  assert.match(String(patch.body.scheduled_post_date), /^2026-12-09/);
+});
+
+test("IG Reel ERROR media id with CDN preview requeues one create", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Reel",
+    publish_status: "Publishing",
+    auto_publish_enabled: true,
+    studio_preview_url: URL,
+    error_messages: {
+      Platform_Media_ID: "18121736576139610",
+      Studio_Publish_Dispatch_Note: "IG_REEL_AMBIGUOUS_RECONCILE: poll existing media_id (no Graph create)",
+      Output_Notes: "Status code: ERROR\nStatus: Error: Media upload has failed with error code 2207076",
+    },
+  });
+  assert.equal(pastDueIgReelAmbiguousErrorRequeueCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_REEL_AMBIGUOUS_ERROR_REQUEUE");
+  assert.equal(patch.body.error_messages.Platform_Media_ID, "");
+  assert.equal(patch.body.publish_asset_url, URL);
+  assert.equal(patch.body.publish_status, "Ready to Publish");
 });
 
 test("a fresh FB photo lock is left in place", () => {

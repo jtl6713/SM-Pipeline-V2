@@ -14826,14 +14826,14 @@ export async function studioHealAmbiguousInstagramReelFailure(env, options = {})
     limit: Math.max(1, Number(options.limit || limit)),
     sortField: "Output_ID",
     sortDirection: "asc",
-    filterFormula: 'AND({Test_Run_ID}=BLANK(),{Platform}="Instagram",{Platform_Output_Type}="Instagram Reel",{Publish_Status}="Failed",{Auto_Publish_Enabled}=1,{Do_Not_Publish}=0,{Published_At}=BLANK(),{Platform_Media_ID}!="",{Publish_Hold_Reason}=BLANK())',
+    filterFormula: 'AND({Test_Run_ID}=BLANK(),{Platform}="Instagram",{Platform_Output_Type}="Instagram Reel",OR({Publish_Status}="Failed",{Publish_Status}="Publishing"),{Auto_Publish_Enabled}=1,{Do_Not_Publish}=0,{Published_At}=BLANK(),{Platform_Media_ID}!="",{Publish_Hold_Reason}=BLANK())',
   });
   const pulses = [];
   for (const row of rows || []) {
     if (pulses.length >= limit) break;
     if (!studioDeskHealAutoPublishEnabled(row)) continue;
     if (String(f(row, "Publish_Hold_Reason") || "").trim()) continue;
-    const err = String(f(row, "Publish_Error_Message") || "");
+    const err = `${f(row, "Publish_Error_Message") || ""} ${f(row, "Output_Notes") || ""}`;
     const mediaId = String(f(row, "Platform_Media_ID") || "").trim();
     if (!mediaId || !/ambiguous|provider reconciliation|status_code:\s*ERROR|2207076|2207082|media upload has failed/i.test(err)) continue;
     const bagNote = String(f(row, "Studio_Publish_Dispatch_Note") || "");

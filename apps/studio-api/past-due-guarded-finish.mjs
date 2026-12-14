@@ -78,6 +78,17 @@ export function pastDueGuardedCreateLane(row, nowMs = Date.now()) {
   if (row.platform === "Instagram" && /Story/i.test(type)) {
     if (String(bag.IG_Story_Container_ID || "").trim()) return null;
     if (String(bag.IG_Story_Post_ID || bag.Platform_Post_ID || "").trim()) return null;
+    // JPG/PNG-only packages need a Remotion teaser; creating another container
+    // just ERROR-loops (9889/9639). The arm rebooks those +24h.
+    if (cdn && CDN_STILL.test(cdn)) {
+      const urls = [
+        row.publish_asset_url, bag.Publish_Asset_URL,
+        row.studio_preview_url, bag.Studio_Preview_URL,
+        bag.Selected_Clip_1_URL, bag.Clip_1_URL,
+      ].map((value) => String(value || "").trim()).filter(Boolean);
+      const hasVideo = urls.some((url) => CDN.test(url) && !CDN_STILL.test(url));
+      if (!hasVideo) return null;
+    }
     return cdn ? "ig_story_create" : null;
   }
   if (row.platform === "Instagram" && /Reel/i.test(type)) {
