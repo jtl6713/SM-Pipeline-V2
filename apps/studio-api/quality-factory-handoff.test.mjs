@@ -580,3 +580,33 @@ test("independent QA surfaces stale automatic library stamp without claiming mis
  assert.equal(scan.incomplete_count,1);assert.equal(scan.reports[0].actual_count,null);
  assert.equal(scan.findings[0].reason,"automatic_library_destination_handoff_stale");
 });
+
+
+test("#4632 active render cannot mask a completed sibling missing its caption",()=>{
+  const p=request();p.production_job.step="rendering";
+  const all=source();
+  all[0].output_caption="";
+  all[3].render_status="Rendering";all[3].output_status="In Production";
+  all[3].final_file_url=null;all[3].output_caption="";
+  const result=assessProductionFactoryHandoff({request:p,outputs:all,
+    gallerySlides:slides(),factoryCards:cards(all),verifiedMediaEvidence:mediaEvidence(all)});
+  assert.equal(result.status,"repair_required");
+  assert.equal(result.pending_production_count,1);
+  assert.equal(result.ready_count,2);
+  assert.deepEqual(result.findings.map(x=>[x.output_id,x.reason]),[[10855,"missing_output_caption"]]);
+  assert.equal(result.publishing_authorized,false);
+});
+
+test("#4632 independently reviewable siblings do not mark an active parent complete",()=>{
+  const p=request();p.production_job.step="rendering";
+  const all=source();
+  all[3].render_status="Rendering";all[3].output_status="In Production";
+  all[3].final_file_url=null;
+  const result=assessProductionFactoryHandoff({request:p,outputs:all,
+    gallerySlides:slides(),factoryCards:cards(all),verifiedMediaEvidence:mediaEvidence(all)});
+  assert.equal(result.status,"in_progress");
+  assert.equal(result.pending_production_count,1);
+  assert.equal(result.ready_count,3);
+  assert.equal(result.findings.length,0);
+  assert.equal(result.stop_before_factory_approval,true);
+});
