@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
-const code=readFileSync(new URL("./assets/autonomous-handoff-health.js",import.meta.url),"utf8");
+const code=readFileSync(new URL("./assets/autonomous-handoff-health-1201.js",import.meta.url),"utf8");
 function harness(){
  const events={},pending=[];
  const classes=new Set(["error-text"]);
