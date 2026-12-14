@@ -8,6 +8,7 @@ import { armNoteUnpublishedFirstSend, assessFreshSupabasePublish, exactOriginalS
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { maeZonedDateTimeParts, maeZonedWallToUtcMs } from "./mae-schedule.mjs";
 import { CALENDAR_PAST_DUE_RECEIPT } from "./calendar-past-due-mae.mjs";
+import {explicitPublishNowApprovalAligned,explicitPublishNowReceiptAligned,PUBLISH_NOW_RECEIPT} from "./publish-now-command.mjs";
 export const FRESH_VIDEO_CUTOFF = Date.parse("2026-11-29T01:15:00Z");
 export const FRESH_VIDEO_FENCE_PREFIX = "studio/state/initial-publish-fence/v1/";
 export const FRESH_VIDEO_TICK_PREFIX = "studio/state/3159-gallery-v1/tick/";
@@ -44,7 +45,7 @@ export function ordinaryTikTokSchedule(record,nowMs=Date.now()){
    a?.authority==="supabase"&&a.actor_provenance==="authenticated_factory_submission"&&id(a.approval_actor_record_id)&&
    a.output_record_id===record.id&&a.scheduled===true&&a.published===false&&
    Array.isArray(f.Content_Profile)&&f.Content_Profile.length===1&&a.profile_record_id===f.Content_Profile[0]&&
-   Number.isFinite(approved)&&approved>=ms(WINDOWS_OUTAGE_RESUMED_AT)&&approved<=due&&ms(a.scheduled_for)===due&&
+   Number.isFinite(approved)&&approved>=ms(WINDOWS_OUTAGE_RESUMED_AT)&&approved<=due&&(ms(a.scheduled_for)===due||explicitPublishNowApprovalAligned(record))&&
    [HISTORICAL_RECEIPT,"Studio_3096_Historical_Qualification","Studio_3096_TikTok_Original_Links_v1","Studio_Overdue_MAE_Recovery_Receipt","SM_3159_Outage_MAE_Receipt",REVIEWED_REPAIR_KEY].every(k=>f[k]==null);
 }
 export function ordinaryTikTokTickKey(slot,profile,type){
@@ -62,7 +63,7 @@ export function ordinaryFreshVideoSchedule(record){
     a?.authority==="supabase"&&a.actor_provenance==="authenticated_factory_submission"&&id(a.approval_actor_record_id)&&
     a.output_record_id===record.id&&a.scheduled===true&&a.published===false&&has(a.request_id)&&
     Array.isArray(f.Content_Profile)&&f.Content_Profile.length===1&&id(f.Content_Profile[0])&&a.profile_record_id===f.Content_Profile[0]&&
-    Number.isFinite(approved)&&approved>=ms(WINDOWS_OUTAGE_RESUMED_AT)&&approved<=due&&ms(a.scheduled_for)===due&&ms(f.Studio_Scheduled_At)===due&&
+    Number.isFinite(approved)&&approved>=ms(WINDOWS_OUTAGE_RESUMED_AT)&&approved<=due&&(ms(a.scheduled_for)===due||explicitPublishNowApprovalAligned(record))&&ms(f.Studio_Scheduled_At)===due&&
     [HISTORICAL_RECEIPT,"Studio_3096_Historical_Qualification","Studio_Overdue_MAE_Recovery_Receipt","SM_3159_Outage_MAE_Receipt",REVIEWED_REPAIR_KEY,
      "Studio_Archived_Hold_Evidence_3096","Studio_Early_Hold_Recovery_Proof"].every(k=>f[k]==null)&&
     !has(f.Studio_Publish_Dispatch_At)&&!has(f.Studio_Publish_Dispatch_Note)&&Number(f.Studio_Publish_Dispatch_Count||0)===0&&Number(f.Publish_Attempt_Count||0)===0;
@@ -146,7 +147,7 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
     if(a.authority!=="supabase"||a.scheduled!==true||a.published!==false||
       a.output_record_id!==record.id||a.profile_record_id!==profile||
       (!actorVerified&&!legacy)||!has(a.request_id)||!Number.isFinite(approved)||approved>due||
-      (ms(a.scheduled_for)!==due&&!scheduleRebookAligned(rebook)&&!scheduleRebookAligned(calendarRebook)))
+      (ms(a.scheduled_for)!==due&&!scheduleRebookAligned(rebook)&&!scheduleRebookAligned(calendarRebook)&&!explicitPublishNowApprovalAligned(record)))
       return no("exact_factory_approval_required");
     if(Number.isFinite(release)&&approved<release)return no("approval_predates_hold_release");
   }
@@ -354,6 +355,16 @@ export function freshVideoReservationMatches(entry,lane,{existingTikTok=false}={
     return proof.ok&&!!reviewedRepairLedgerReceipt(entry,lane,proof.receipt);
   }
   const matches=lane.recent_reservations.filter(x=>x.platform_output_record_id===r.airtable_record_id);
+  // An authenticated explicit command must have its own exact committed
+  // ledger entry; never use a stale Factory slot or virgin bypass.
+  if(explicitPublishNowReceiptAligned(entry.record)){
+    const command=entry.record.fields[PUBLISH_NOW_RECEIPT];
+    return !lane.lock?.owner_operation_id&&matches.filter(x=>
+      x.output_type===r.platform_output_type&&x.content_item_id===r.content_item_airtable_id&&
+      ms(x.scheduled_iso)===ms(r.scheduled_post_date)&&
+      x.reservation_id===r.airtable_record_id+":"+command.operation_id&&
+      Number(x.fencing_generation)>0&&Number.isFinite(ms(x.committed_timestamp))).length===1;
+  }
   if(matches.length===0)return originalLegacyScheduleAuthority(entry,lane,{existingTikTok});
   // Chicago/calendar MAE can leave several ledger rows for one output. Admit when
   // exactly one row matches the current due (3519/2885 chicago@01:23 + due@03:27).
