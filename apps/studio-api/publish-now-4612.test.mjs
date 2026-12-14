@@ -10,7 +10,7 @@ assert.ok(start >= 0 && end > start);
 
 
 const id = "recRjWGeVnjuACJeN";
-const future = "2027-01-04T04:01:00.000Z";
+const future = new Date(Date.now() + 86400000).toISOString();
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
@@ -69,7 +69,8 @@ function fixture({ atomic = true, platform = "Instagram", format = "Story", disp
     studioWriteSource: () => "supabase",
     readSupabaseShapedOutput: async (_env, outputId) => {
       assert.equal(outputId,id); reads++;
-      if (overwrite) row.fields.Scheduled_Post_Date = prior;
+      if (overwrite === "marker") row.fields.Studio_Scheduled_At = prior;
+      else if (overwrite) row.fields.Scheduled_Post_Date = prior;
       return clone(row);
     },
     studioPublishIsDue: record => Date.parse(record.fields.Scheduled_Post_Date) <= Date.now(),
@@ -109,6 +110,11 @@ for (const atomic of [true,false]) {
 }
 test("canonical future schedule restored before dispatch fails closed", async () => {
   const x=fixture({overwrite:true});
+  await assert.rejects(x.run(), /immediate schedule is missing or was replaced/);
+  assert.equal(x.state().sends,0);
+});
+test("stale manual marker alone prevents immediate dispatch", async () => {
+  const x = fixture({overwrite:"marker"});
   await assert.rejects(x.run(), /immediate schedule is missing or was replaced/);
   assert.equal(x.state().sends,0);
 });
