@@ -1,3 +1,4 @@
+import { scopedAutonomousHandoffHealth } from "./autonomous-handoff-health-4632.mjs";
 import { readProductionPressure } from "./production-intake-pressure.mjs";
 import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
@@ -12261,6 +12262,22 @@ export async function getStudioReadyProductionDiagnostic(request, env, url) {
 /*__STUDIO_WORKER_END:getStudioReadyProductionDiagnostic__*/
 
 export async function getStudioOperations(request, env, authorization) {
+  // Lightweight profile-specific Ideas handoff health; avoid the full Ops
+  // dashboard fanout. Resolve permission before any scoped service-role reads.
+  const handoffProfileId=new URL(request.url).searchParams.get("handoff_profile_id");
+  if(handoffProfileId!==null){
+    const profile=await resolveWorkingContentProfile(env,authorization,handoffProfileId);
+    if(profile?.id!==handoffProfileId)throw new HttpError(403,"Profile access is required");
+    const org=String(authorization?.organization?.record_id||"global");
+    const handoff=await studioReadCoalesce("operations:handoff:"+org+":"+handoffProfileId,15000,async()=>{
+      if(studioWriteSource(env)!=="supabase"||!studioSupabaseConfigured(env))return {state:"unknown",scope:"last_saved_run"};
+      try{
+        const row=await readSupabasePipelineSetting(env,STUDIO_AUTONOMOUS_LAST_SETTING,{activeOnly:true});
+        return scopedAutonomousHandoffHealth(parseAutonomousLastRun(f(row,"Setting_Value")),handoffProfileId,path=>supabaseRest(env,path));
+      }catch{return {state:"unknown",scope:"last_saved_run"};}
+    });
+    return respond(request,env,{ok:true,profile_id:handoffProfileId,handoff});
+  }
   // This dashboard fans out across settings, profile, output and media tables.
   // Coalesce repeat poll/refresh calls *per organization* before they reach
   // Airtable's shared per-base rate limit. Authorization-sensitive flags are

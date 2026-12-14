@@ -44,42 +44,65 @@
     return `Production handoff problem from last autonomous run${slot ? " (" + slot + ")" : ""}: ${parts.join(", ")}. Studio owns recovery; no user action is required.`;
   }
 
-  let busy = false;
-  async function refresh() {
-    if (busy || !visible() || !node()) return;
-    busy = true;
+  const profileId = () => String(document.getElementById("studioProfileSelect")?.value || "").trim();
+  function scopedMessage(health) {
+    if (health?.state === "clear") return {message:"",error:false};
+    if (health?.state === "unresolved" && Number(health.unresolved)>0) {
+      const n=Number(health.unresolved);
+      const count=n+" production request"+(n===1?"":"s");
+      const detail=Number(health.schedule_blocked)===n
+        ? " awaiting scheduling reconciliation"
+        : " with unresolved production handoff";
+      return {message:count+detail+". Studio owns recovery; no user action is required."+
+        (Number(health.unknown)>0?" Some last-run results could not be verified.":""),error:Number(health.schedule_blocked)!==n};
+    }
+    return {message:"Production handoff status for this profile could not be verified. See Operations for the last-run history.",error:false};
+  }
+
+  let busy = false, generation=0;
+  const paint=({message,error})=>{
+    const target=node();
+    if(!target)return;
+    target.hidden=!message;
+    target.textContent=message;
+    target.classList.toggle("error-text",Boolean(error));
+  };
+  async function refresh(force=false) {
+    if ((busy&&!force) || !visible() || !node()) return;
+    const profile=profileId();
+    if(!profile){paint({message:"",error:false});return;}
+    const token=++generation;
+    busy=true;
     try {
-      const response = await fetch(`${base}/api/operations`, {
+      const response = await fetch(base+"/api/operations?handoff_profile_id="+encodeURIComponent(profile), {
         credentials: "same-origin", cache: "no-store",
         signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined,
       });
-      if (!response.ok) throw Error(`HTTP ${response.status}`);
+      if (!response.ok) throw Error("HTTP "+response.status);
       const result = await response.json();
-      if (result?.ok === false) throw Error("Operations status unavailable");
-      const message = summary(result.last_autonomous_run || {});
-      const target = node();
-      if (!target) return;
-      target.hidden = !message;
-      target.textContent = message;
+      if (result?.ok !== true || result.profile_id!==profile || !result.handoff) throw Error("Scoped status unavailable");
+      if(token===generation&&profileId()===profile&&visible())paint(scopedMessage(result.handoff));
     } catch {
-      const target = node();
-      if (target) {
-        target.hidden = false;
-        target.textContent = "Production handoff status could not be verified. The hourly countdown does not guarantee production advanced.";
-      }
+      if(token===generation&&profileId()===profile&&visible())paint(scopedMessage(null));
     } finally {
-      busy = false;
+      if(token===generation)busy=false;
     }
   }
 
-  document.addEventListener("click", (event) => {
-    if (event.target?.closest?.('[data-page="ideas"]')) setTimeout(refresh, 0);
+  document.addEventListener("change",event=>{
+    if(event.target?.id!=="studioProfileSelect")return;
+    generation++;busy=false;paint({message:"",error:false});
+    void refresh(true);
   });
-  setInterval(refresh, 60000);
+  document.addEventListener("click", (event) => {
+    if (event.target?.closest?.('[data-page="ideas"]')) setTimeout(()=>refresh(), 0);
+  });
+  setInterval(()=>refresh(), 60000);
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", refresh, { once: true });
   } else {
     void refresh();
   }
   window.studioAutonomousHandoffSummary = summary;
+  window.studioScopedAutonomousHandoffMessage = scopedMessage;
 })();
