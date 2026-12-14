@@ -27,7 +27,7 @@ async function run({changes={}, rowChanges={}, failRead=false}={}){
     seed:{Do_Not_Publish:true,Auto_Publish_Enabled:false},
     env:{},STUDIO_PLATFORM_OUTPUT_TABLE:"outputs",
     outputRow:{id:"destination"},parent:{id:"parent"},
-    effective:{platform:"Facebook",output_type:"Reel"},deferredScheduleMessage:"",
+    effective:{platform:"Facebook",output_type:"Reel"},sourcePackage:{status:"Ready"},deferredScheduleMessage:"",
     airtableFetch:async()=>{reads++;if(failRead)throw Error("read unavailable");return fresh;},
     ...changes
   };
@@ -71,4 +71,17 @@ test("fresh readback mismatch, clocks, approval or publication retains scheduler
 });
 test("unknown canonical read fails closed",async()=>{
   await assert.rejects(run({failRead:true}),/read unavailable/);
+});
+
+test("fresh ordinary autonomous library preapproval can remain unscheduled without a publishing hold",async()=>{
+  const changes={options:{recoveryHold:true,promotionReadbackRecovery:true},
+    requestRecord:{fields:{Production_Notes:"origin=autonomous cited_trend=library",Request_Status:"Submitted",Studio_Master_Asset_Status:"Ready",Studio_Output_Plan_Status:"Ready",Studio_Variant_Status:"Ready"}},
+    seed:{Auto_Publish_Enabled:false,Output_Status:"In Production",Review_Status:"Pending Review",Publish_Status:"Not Ready"}};
+  const rowChanges={Do_Not_Publish:false,Output_Status:"In Production"};
+  const ok=await run({changes,rowChanges});
+  assert.equal(ok.needsSchedule,false);
+  assert.equal(ok.reads,1);
+  for(const row of [{...rowChanges,Publish_Hold_Reason:"owner hold"},{...rowChanges,Auto_Publish_Enabled:true},{...rowChanges,Scheduled_Post_Date:"2027-01-01"}])
+    assert.equal((await run({changes,rowChanges:row})).needsSchedule,true);
+  assert.equal((await run({changes:{...changes,sourcePackage:null},rowChanges})).needsSchedule,true);
 });
