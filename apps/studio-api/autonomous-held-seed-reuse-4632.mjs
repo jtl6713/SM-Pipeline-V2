@@ -37,8 +37,10 @@ function sourceMatches(row,seed,t){
  return !!a&&!!c&&a===b&&c===d&&actual.aspect_ratio===planned.aspect_ratio;
 }
 function noExactReservation(lane,t){
+ // The authority canonicalizes lane platform to lowercase; the destination
+ // retains its exact title-cased platform. Compare the authority representation.
  if(lane?.ok!==true||lane.schema!=="studio.schedule-reservation-lane.1"||
-    lane.lane?.content_profile_id!==t.profile||lane.lane?.platform!==t.platform||
+    lane.lane?.content_profile_id!==t.profile||lane.lane?.platform!==String(t.platform||"").trim().toLowerCase()||
     !Array.isArray(lane.recent_reservations)||!Array.isArray(lane.waiters))return false;
  // The active lock/ledger can belong to a different output on this same lane.
  // A missing ledger for a live or quarantined owner is not negative evidence.

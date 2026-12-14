@@ -21,7 +21,7 @@ function fixture(changes={}){
   output_status:"In Production",review_status:"Pending Review",publish_status:"Not Ready",auto_publish_enabled:false,
   error_messages:{Production_Request_Output:[t.destination]},selected_assets:selected,render_clip_list:render,...changes.row};
  const profile={id:u(5),airtable_record_id:t.profile,...changes.profile};
- const lane={ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id:t.profile,platform:t.platform},
+ const lane={ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id:t.profile,platform:"facebook"},
   lock:{owner_operation_id:"unrelated",platform_output_record_id:rec(99)},quarantine:{reservation_id:"other"},
   active_reservation:{platform_output_record_id:rec(99)},recent_reservations:[],waiters:[],...changes.lane};
  const reads=[];
@@ -37,7 +37,7 @@ function fixture(changes={}){
  },readLane:async()=>{if(changes.failLane)throw Error("lane unavailable");return lane;},
  readFence:async()=>{if(changes.failFence)throw Error("fence unavailable");return changes.fence??null;}};
 }
-test("held unscheduled seed can route despite unrelated quarantined publishing lane",async()=>{
+test("held unscheduled title-cased Facebook seed can route through lowercase authority lane despite unrelated quarantine",async()=>{
  const f=fixture();const result=await verify(t,seed,f);
  assert.deepEqual(result,{ok:true,outputUuid:u(4),destinationUuid:u(2),parentUuid:u(3)});
  assert.equal(f.reads.length,6);
@@ -49,7 +49,9 @@ test("exact active reservation, waiter, historical clock, missing ledger, wrong 
   {lane:{waiters:[{platform_output_record_id:t.output}]}},
   {lane:{recent_reservations:[{platform_output_record_id:t.output,scheduled_iso:"2026-12-15"}]}},
   {lane:{active_reservation:null}},
-  {lane:{lane:{content_profile_id:rec(8),platform:t.platform}}},
+  {lane:{lane:{content_profile_id:rec(8),platform:"facebook"}}},
+  {lane:{lane:{content_profile_id:t.profile,platform:"instagram"}}},
+  {lane:{lane:{content_profile_id:t.profile,platform:"Facebook"}}},
   {fence:{}},{failLane:true},{failFence:true}
  ])assert.equal((await verify(t,seed,fixture(c))).ok,false,JSON.stringify(c));
 });
