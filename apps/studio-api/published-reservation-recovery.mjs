@@ -28,6 +28,74 @@ export function publishedMoveRow(row,s,lane){
   const prior=iso(a.previous_iso),clocks=[f.Scheduled_Post_Date,f.Studio_Scheduled_At,f.YouTube_Scheduled_Publish_At].filter(x=>String(x||"").trim());
   return !!prior&&!!f.Scheduled_Post_Date&&!!f.Studio_Scheduled_At&&clocks.every(x=>iso(x)===prior);
 }
+
+// #4612: one owner-authorized Chicago Instagram lane, ledger reconciliation only.
+// Reuse the existing exact Supabase compare-and-fence helper, never clear a lock
+// directly, update a schedule/output, send a provider request or erase a fence.
+const PUBLISH_NOW_PROFILE="recT2rbKX3MF7cVFU", PUBLISH_NOW_OUTPUT="recRjWGeVnjuACJeN";
+const publishNowLane=lane=>lane.profileId===PUBLISH_NOW_PROFILE&&lane.platform==="instagram";
+const noProviderEvidence=f=>!f.Published_At&&!f.Platform_Post_ID&&!f.Platform_Post_URL&&!f.Platform_Media_ID&&
+  !f.IG_Story_Container_ID&&!f.IG_Story_Post_ID&&!f.Instagram_Reel_Container_ID&&
+  !f.Publish_Locked_By&&!f.Publish_Locked_At&&!f.Studio_Publish_Dispatch_At&&
+  !f.Studio_Publish_Dispatch_Note&&!Number(f.Publish_Attempt_Count||0)&&!Number(f.Studio_Publish_Dispatch_Count||0)&&
+  (!f.Platform_Publish_Response||["{}","[]","null"].includes(typeof f.Platform_Publish_Response==="string"?f.Platform_Publish_Response:JSON.stringify(f.Platform_Publish_Response)));
+function pendingPublishNow(row){
+  const f=row?.fields;
+  return row?.id===PUBLISH_NOW_OUTPUT&&f&&Array.isArray(f.Content_Profile)&&f.Content_Profile.length===1&&
+    f.Content_Profile[0]===PUBLISH_NOW_PROFILE&&norm(f.Platform)==="instagram"&&
+    f.Platform_Output_Type==="Instagram Story"&&f.Review_Status==="Approved"&&
+    f.Output_Status==="Approved for Publishing"&&["Ready to Publish","Ready to Schedule"].includes(f.Publish_Status)&&
+    f.Auto_Publish_Enabled===true&&f.Do_Not_Publish!==true&&!f.Test_Run_ID&&!f.Publish_Hold_Reason&&noProviderEvidence(f);
+}
+export function publishNowRecoveryCandidate(s,lane,now){
+  if(!publishNowLane(lane)||s?.ok!==true||s.schema!=="studio.schedule-reservation-lane.1"||
+    s.lane?.content_profile_id!==lane.profileId||norm(s.lane?.platform)!==lane.platform)return false;
+  const a=s.active_reservation,l=s.lock,q=s.quarantine;
+  if(!q||l?.state!=="Recovery Required"||a?.state!=="Recovery Required"||a.committed!==false||
+    l.external_commit_possible!==true||!["move","reserve"].includes(a.action)||
+    !a.reservation_id||a.reservation_id!==l.reservation_id||a.reservation_id!==q.reservation_id||
+    !Number.isSafeInteger(l.fencing_generation)||l.fencing_generation<=0||
+    a.fencing_generation!==l.fencing_generation||q.fencing_generation!==l.fencing_generation||
+    !/^rec[A-Za-z0-9]{14}$/.test(a.platform_output_record_id||"")||a.platform_output_record_id!==l.platform_output_record_id||
+    !iso(a.selected_iso)||!iso(a.commit_started_timestamp)||now-Date.parse(a.commit_started_timestamp)<SCHEDULE_RESERVATION_AMBIGUOUS_SETTLE_MS)return false;
+  if(a.action==="move"&&(!iso(a.previous_iso)||iso(a.previous_iso)===iso(a.selected_iso)))return false;
+  const op=("qa-recovery:"+a.reservation_id).replace(/[^A-Za-z0-9._:-]+/g,"_").slice(0,180);
+  return l.lease_expired===true||(l.owner_operation_id===op&&a.recovery_probe?.observation==="not_committed"&&
+    iso(a.recovery_probe.authoritative_iso)===iso(a.previous_iso));
+}
+function publishNowOwnerClock(row,s,lane){
+  const f=row?.fields,a=s.active_reservation;
+  if(row?.id!==a.platform_output_record_id||!f||f.Test_Run_ID||f.Do_Not_Publish===true||
+    !Array.isArray(f.Content_Profile)||f.Content_Profile.length!==1||f.Content_Profile[0]!==lane.profileId||
+    norm(f.Platform)!==lane.platform||!noProviderEvidence(f)||/publishing|published/i.test(f.Publish_Status||"")||
+    !iso(f.Scheduled_Post_Date)||iso(f.Scheduled_Post_Date)!==iso(f.Studio_Scheduled_At))return "";
+  const clock=iso(f.Scheduled_Post_Date);
+  return (!f.YouTube_Scheduled_Publish_At||iso(f.YouTube_Scheduled_Publish_At)===clock)&&
+    [iso(a.selected_iso),iso(a.previous_iso)].includes(clock)?clock:"";
+}
+export async function recoverPublishNowLane(env,lane,s,{healthy=()=>true,now=Date.now}={},deps={}){
+  if(!healthy()||!publishNowRecoveryCandidate(s,lane,now()))return {attempted:false,status:"no_exact_stale_lane"};
+  const readOutput=deps.readOutput||readSupabaseShapedOutput,readLane=deps.readLane||readScheduleReservationLane;
+  if(!pendingPublishNow(await readOutput(env,PUBLISH_NOW_OUTPUT)))return {attempted:false,status:"exact_pending_output_unverified"};
+  const first=await readOutput(env,s.active_reservation.platform_output_record_id),clock=publishNowOwnerClock(first,s,lane);
+  if(!clock||!healthy())return {attempted:false,status:"canonical_owner_clock_unverified"};
+  const recover=deps.recover||recoverFinishedVideoReservation;
+  const result=await recover(env,{...lane,error:{code:"lane_quarantined"}},{
+    ...(deps.enabled?{enabled:deps.enabled}:{}),
+    readLane:async(e,k)=>{
+      const fresh=await readLane(e,k);
+      return healthy()&&publishNowRecoveryCandidate(fresh,lane,now())&&
+        fresh.lock.fencing_generation===s.lock.fencing_generation&&fresh.lock.reservation_id===s.lock.reservation_id?fresh:null;
+    },
+    readOutput:async(e,id)=>{
+      const fresh=await readOutput(e,id);
+      return healthy()&&pendingPublishNow(await readOutput(e,PUBLISH_NOW_OUTPUT))&&
+        publishNowOwnerClock(fresh,s,lane)===clock?fresh:null;
+    },...(deps.reconcile?{reconcile:deps.reconcile}:{})
+  });
+  return {attempted:true,...result};
+}
+
 export async function runPublishedReservationRecovery(env,{scheduledMs,healthy=()=>true,now=Date.now}={},deps={}){
   const enabled=deps.enabled||((e,p,k)=>studioWriteSource(e)==="supabase"&&studioSupabaseConfigured(e)&&scheduleReservationLaneEnabled(e,p,k));
   const readLane=deps.readLane||readScheduleReservationLane,readOutput=deps.readOutput||readSupabaseShapedOutput,recover=deps.recover||recoverFinishedVideoReservation;
@@ -40,6 +108,16 @@ export async function runPublishedReservationRecovery(env,{scheduledMs,healthy=(
     const s=await readLane(env,key);
     const row={...lane,quarantine:!!s?.quarantine,lock_state:s?.lock?.state||null,owner:s?.active_reservation?.platform_output_record_id||null,generation:s?.lock?.fencing_generation||null,status:"observed"};
     rows.push(row);
+    if(!attempted&&publishNowLane(lane)&&s?.quarantine){
+      const exact=await recoverPublishNowLane(env,lane,s,{healthy,now},{...deps,readLane,readOutput,enabled,recover});
+      row.publish_now_recovery=exact.status;
+      if(exact.attempted){
+        attempted=true;row.status=exact.status;row.committed=exact.committed??null;
+        const after=await readLane(env,key);
+        row.after_quarantine=!!after?.quarantine;row.after_lock_state=after?.lock?.state||null;row.after_generation=after?.lock?.fencing_generation||null;
+        continue;
+      }
+    }
     if(attempted||!publishedMoveCandidate(s,lane,now()))continue;
     const first=await readOutput(env,s.active_reservation.platform_output_record_id);
     if(!publishedMoveRow(first,s,lane)){row.status="published_prior_not_proven";continue;}
