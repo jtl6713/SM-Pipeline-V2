@@ -1272,8 +1272,11 @@ jobs:
           # One bounded read, using the existing authenticated protected bridge.
           if jq -e '.enabled==true' deploy/idea-mode-transition-3334.json >/dev/null; then
             # A session success at one edge does not establish route propagation
-            # for the next request. Retry bounded transport/routing failures,
-            # never accept a non-200 or skip the exact capability assertions.
+            # for the next request. Retry bounded transport/routing failures and
+            # transient Supabase-edge 500s (same class as overview probe), but
+            # never accept a non-200 final result or skip the exact capability assertions.
+            # A single flaky 500 previously rolled Worker 0.10.1283 back after a
+            # byte-matched upload (run 49419375193).
             CAPABILITY_CODE=000
             for i in $(seq 1 20); do
               rm -f /tmp/idea-mode-capability.json
@@ -1281,7 +1284,7 @@ jobs:
               echo "idea_mode_capability_attempt=$i http=$CAPABILITY_CODE"
               if [[ "$CAPABILITY_CODE" == "200" ]]; then break; fi
               case "$CAPABILITY_CODE" in
-                000|404|502|503|504) sleep 3 ;;
+                000|404|500|502|503|504) sleep 3 ;;
                 *) exit 1 ;;
               esac
             done
