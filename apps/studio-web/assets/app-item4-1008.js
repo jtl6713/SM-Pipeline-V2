@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1195-independent-finished-release";
+  const BUILD_ID = "item4-0.6.1196-publish-now-receipt";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -23668,8 +23668,12 @@ function timedScriptAssetLabel(asset, index) {
         setPipelineLiveHint("Saved as Immediate, but the next open slot is later. Use that time or wait for cadence.");
       } else if (result?.dispatch && result.dispatch.ok === false) {
         setPipelineLiveHint(result.dispatch.message || "Publish now was saved, but the publisher did not start.");
+      } else if (result?.dispatch?.status && result.dispatch.message) {
+        setPipelineLiveHint(result.dispatch.message);
+      } else if (result?.dispatch?.ok === true) {
+        setPipelineLiveHint(`Publish request accepted for ${outputLabel}; verify the provider receipt.`);
       } else {
-        setPipelineLiveHint(`Publish now sent for ${outputLabel}.`);
+        setPipelineLiveHint("Publishing admission was not confirmed. Refresh the output before retrying.");
       }
       pipelinePublishNowPending.delete(recordId);
       renderOutputsTable($("outputsList"), pipelineOutputs);
@@ -31947,8 +31951,12 @@ function timedScriptAssetLabel(asset, index) {
         phase6Message("Saved as Immediate, but the next open slot is later. Use that time or wait for cadence.");
       } else if (publishNow && result?.dispatch && result.dispatch.ok === false) {
         phase6Message(result.dispatch.message || "Publish now was saved, but the publisher did not start.", "error-text");
+      } else if (publishNow && result?.dispatch?.status && result.dispatch.message) {
+        phase6Message(result.dispatch.message);
+      } else if (publishNow && result?.dispatch?.ok !== true) {
+        phase6Message("Publishing admission was not confirmed. Refresh before retrying.", "error-text");
       } else {
-        phase6Message(publishNow ? "Publish now sent." : "Schedule saved.");
+        phase6Message(publishNow ? "Publish request accepted; verify the provider receipt." : "Schedule saved.");
       }
       refreshPipelineOutputs({ silent: true, force: true }).catch(() => {});
     } catch (error) {
