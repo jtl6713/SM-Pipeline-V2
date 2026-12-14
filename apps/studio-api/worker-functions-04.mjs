@@ -1335,7 +1335,10 @@ export async function studioReconcileTiktokDrafts(env, options = {}) {
   // A confirmed inbox delivery can notify the owner without authorizing a
   // fresh upload. The broad stage scan must never compete with the guarded
   // initial publisher, even if a future caller forgets the email-only option.
-  if (windowsOutageGuardedScheduler() || options.guardedEmailOnly === true) {
+  // pastDueAdmission runs TTD0/TTD1 for rows already past their slot. The
+  // guarded email-only return stays in force for every other caller so a
+  // fresh-video tick and this scan do not both create a draft.
+  if ((windowsOutageGuardedScheduler() || options.guardedEmailOnly === true) && options.pastDueAdmission !== true) {
     if (options.guardedEmailOnly !== true || !env.STUDIO_MEDIA ||
         studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) return [];
     const candidates = await listSupabaseDeskHealOutputs(env, {
@@ -1394,7 +1397,10 @@ export async function studioReconcileTiktokDrafts(env, options = {}) {
       formula: 'AND({Test_Run_ID}=BLANK(),{Platform}="TikTok",{Do_Not_Publish}=0,{TikTok_Draft_Delivered_At}!="",{TikTok_Draft_Email_Sent_At}="",{Manual_Completion_Status}="Required",OR({TikTok_Draft_Status}="Draft Delivered — Manual Action Required",{TikTok_Draft_Status}="Manual Completion Received",AND({TikTok_Draft_Status}="Retry Pending",FIND("TTD3",UPPER({Publish_Error_Stage}&""))>0)))',
     },
   ];
-  for (const scan of scans) {
+  const stageScans = options.pastDueAdmission === true
+    ? scans.filter((scan) => scan.stage === "ttd0" || scan.stage === "ttd1")
+    : scans;
+  for (const scan of stageScans) {
     let rows = [];
     try {
       if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
@@ -1418,6 +1424,14 @@ export async function studioReconcileTiktokDrafts(env, options = {}) {
     }
     for (const row of rows) {
       try {
+        if (options.pastDueAdmission === true) {
+          const dueMs = Date.parse(String(f(row, "Scheduled_Post_Date") || ""));
+          const hold = String(f(row, "Publish_Hold_Reason") || "").trim();
+          if (hold || !Number.isFinite(dueMs) || dueMs > Date.now()) {
+            results.push({ id: row.id, stage: scan.stage, skipped: hold ? "publish_hold" : "not_past_due" });
+            continue;
+          }
+        }
         let current = row;
         if (scan.stage === "ttd0") current = await studioPromoteDuePublishStatus(env, row);
         const pulsed = await scan.pulse(env, current);
@@ -2721,11 +2735,16 @@ export async function studioReconcilePublishingInstagramStories(env, options = {
     + 'OR({IG_Story_Last_Attempt_At}=BLANK(),DATETIME_DIFF(NOW(),{IG_Story_Last_Attempt_At},"minutes")>=6))';
   let rows = [];
   try {
-    rows = await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
+    rows = await listReconcileDeskOrAirtable(env, {
+      deskKind: "instagram_story_container_poll",
       limit: Math.max(limit * 6, 12),
-      filterFormula: formula,
+      formula,
       sortField: "IG_Story_Last_Attempt_At",
       sortDirection: "asc",
+      listRecords,
+      listSupabaseDeskHealOutputs,
+      studioWriteSource,
+      studioSupabaseConfigured,
     });
   } catch (error) {
     console.warn("instagram story existing-container continuation scan failed", error);
@@ -2736,7 +2755,9 @@ export async function studioReconcilePublishingInstagramStories(env, options = {
   for (const candidate of rows) {
     if (processed >= limit) break;
     try {
-      const row = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, candidate.id);
+      const row = (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env))
+        ? (await readSupabaseShapedOutput(env, candidate.id)) || await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, candidate.id)
+        : await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, candidate.id);
       const container = String(f(row, "IG_Story_Container_ID") || "");
       const expected = String(f(candidate, "IG_Story_Container_ID") || "");
       const reply = String(f(row, "IG_Story_Response_JSON") || "");
@@ -2749,6 +2770,7 @@ export async function studioReconcilePublishingInstagramStories(env, options = {
           || Boolean(f(row, "IG_Story_Post_ID")) || Boolean(f(row, "Platform_Post_ID"))
           || Boolean(f(row, "Published_At")) || Boolean(f(row, "Test_Run_ID"))
           || Boolean(f(row, "Do_Not_Publish")) || !Boolean(f(row, "Auto_Publish_Enabled"))
+          || Boolean(String(f(row, "Publish_Hold_Reason") || "").trim())
           || String(f(row, "Review_Status") || "") !== "Approved"
           || String(f(row, "Output_Status") || "") !== "Approved for Publishing"
           || !["", "Automated"].includes(String(f(row, "Publish_Method") || "").trim())

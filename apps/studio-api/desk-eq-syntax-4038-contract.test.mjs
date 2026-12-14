@@ -92,3 +92,16 @@ test("ig_poll_failure quotes spaced AP2C messages inside or=()", () => {
   assert.match(f, /error_messages->>IG_Carousel_Error_Message\.ilike\.%22\*AP2C%20verified%20child-count/);
   assert.doesNotMatch(f, /ilike\.\*AP2C%20verified%20terminal(?!%22)/);
 });
+
+test("instagram_story_container_poll selects a Publishing container with no post id", () => {
+  const f = deskHealOutputFilter("instagram_story_container_poll");
+  assertColumnEqForm(f, "instagram_story_container_poll");
+  assert.match(f, /platform=eq\.Instagram/);
+  assert.match(f, /platform_output_type=eq\.Instagram%20Story/);
+  assert.match(f, /error_messages->>IG_Story_Status=eq\.%22Publishing%22/);
+  assert.match(f, /error_messages->>IG_Story_Container_ID=not\.is\.null/);
+  assert.match(f, /error_messages->>IG_Story_Post_ID\.is\.null/);
+  assert.match(f, /publish_hold_reason\.is\.null/);
+  assert.match(f, /AP1_IGS_PUBLISHED_UNVERIFIED/);
+  assert.match(f, /IG_Story_Last_Attempt_At\.lt\./);
+});
