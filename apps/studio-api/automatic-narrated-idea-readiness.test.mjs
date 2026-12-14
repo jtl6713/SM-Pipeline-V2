@@ -1,0 +1,77 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {automaticNarratedCandidate,automaticNarratedRoute,automaticNarratedAsset,automaticNarratedSubset,reconcileAutomaticNarratedIdeas} from "./automatic-narrated-idea-readiness.mjs";
+import {commitCandidateMedia,candidateMediaIds} from "./idea-candidate-media.mjs";
+const rec=n=>"rec"+String(n).padStart(14,"0");
+const ideas=rec(100), ids=Array.from({length:11},(_,i)=>rec(i+1)), instant=Date.parse("2026-12-13T00:00:00Z");
+const env={SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"test",STUDIO_PRODUCTION_MODE_CAPTURE:"true",STUDIO_WRITE_SOURCE:"supabase",STUDIO_PHASE6_WRITE_SOURCE:"supabase"};
+const actor={authorized:true,permissions:{ideas_promote:true,production_configure:true},user:{record_id:rec(101)},organization:{record_id:rec(102)},email:"fixture@example.com"};
+const revision="2026-12-12T12:00:00Z", intent="11111111-1111-4111-8111-111111111111";
+const profileFields={Active:true,Autonomous_Produce_Enabled:true,Default_Formats:["Vertical Short Video","Photo Set"],Default_Platforms:["Instagram","Facebook","TikTok","YouTube","X"]};
+const fields=(profile,selected=ids)=>({Candidate_Status:"Generated",Candidate_Title:"Shining Beyond Downtown: Woodlawn",Content_Profile:[profile],Required_New_Image_Count:8,Primary_Location:"Woodlawn",Create_Date:"2026-12-01T00:00:00Z",Studio_Candidate_Manual_Selection:true,Studio_Matched_Media_Assets:selected,Studio_Photo_Wait_Status:"Not Needed",Production_Config_Notes:"media_asset_ids="+selected.join(",")});
+const asset=(id,profile,extra={})=>({id,fields:{Content_Profile:[profile],Media_Class:"Image",Active:true,Do_Not_Use:false,Classification_Status:"Classified",Asset_Status:"Available",Raw_Source_Eligibility:"Eligible",Rights_Status:"Owned","Google Drive File ID":"drive-"+id,Location:"Woodlawn",Intake_Date:"2026-12-05T00:00:00Z",...extra}});
+const reject=(a,{allowLowQuality=false}={})=>a.fields.blocked || (a.fields.lowQuality&&!allowLowQuality)?"not eligible":null;
+
+for(const [n,profile] of ["Chicago","NYC","LA","Miami"].map((n,i)=>[n,rec(200+i)])){
+  test(n+" exact minimum and surplus use the same automatic readiness rules",()=>{
+    for(const selection of [ids.slice(0,8),ids]){
+      const f=fields(profile,selection);
+      const ready=automaticNarratedCandidate(f,instant);
+      assert.equal(ready.required,8);
+      const qualified=selection.map(id=>automaticNarratedAsset(f,asset(id,profile),profile,reject));
+      assert.deepEqual(automaticNarratedSubset(selection,qualified,8),selection.slice(0,10));
+      assert.deepEqual(automaticNarratedRoute(f,{id:profile,fields:profileFields}),{content_type:"Vertical Short Video",platforms:["Instagram","Facebook","TikTok","YouTube"]});
+    }
+  });
+}
+test("mixed nonphoto, wrong locality, old intake, other profile, duplicate master, and rights/overlay exclusions cannot count",()=>{
+  const profile=rec(200),f=fields(profile),bad=[
+    {Media_Class:"Graphic"},{Location:"Orchard Beach"},{Content_Profile:[rec(300)]},{Intake_Date:"2026-11-01T00:00:00Z"},{Rights_Status:"Unknown"},{blocked:true},{Do_Not_Use:true}
+  ];
+  for(const override of bad)assert.equal(automaticNarratedAsset(f,asset(ids[0],profile,override),profile,reject),null);
+  const mixed=ids.slice(0,9).map((id,i)=>automaticNarratedAsset(f,asset(id,profile,i===8?{Media_Class:"Graphic"}:{}),profile,reject));
+  assert.deepEqual(automaticNarratedSubset(ids.slice(0,9),mixed,8),ids.slice(0,8));
+  const duplicate=ids.slice(0,8).map((id,i)=>automaticNarratedAsset(f,asset(id,profile,i===7?{"Google Drive File ID":"drive-"+ids[0]}:{}),profile,reject));
+  assert.equal(automaticNarratedSubset(ids.slice(0,8),duplicate,8),null);
+});
+test("manual, held, pending, receipt, native and insufficient candidates cannot queue",()=>{
+  const f=fields(rec(200));
+  for(const override of [{Studio_Production_Mode:"manual"},{Candidate_Status:"On Hold"},{Studio_Hold_At:revision},{Studio_Selected_VO_Pending:{status:"blocked"}},{Studio_Selected_VO_Receipt:{}},{"Production Requests":[rec(9)]},{Production_Content_Type:"Photo Set"},{Production_Include_Voiceover:"No"},{Required_New_Image_Count:12},{Test_Run_ID:"test"}])
+    assert.equal(automaticNarratedCandidate({...f,...override},instant),null);
+  assert.equal(automaticNarratedCandidate(fields(rec(200),ids.slice(0,7)),instant),null);
+  assert.equal(automaticNarratedRoute(f,{fields:{...profileFields,Autonomous_Produce_Enabled:false}}),null);
+  assert.equal(automaticNarratedRoute({...f,Production_Target_Platforms:["X"]},{fields:profileFields}),null);
+});
+test("quality-first deterministic subset preserves relative order and inventory",()=>{
+  const profile=rec(200),f=fields(profile);
+  const qualified=ids.map((id,i)=>automaticNarratedAsset(f,asset(id,profile,i===0?{lowQuality:true}:{}),profile,reject));
+  assert.deepEqual(automaticNarratedSubset(ids,qualified,8),ids.slice(1));
+  assert.deepEqual(candidateMediaIds(f),ids);
+});
+test("existing canonical CAS creates one intent with full source receipt; repeated scans and competing save are safe",async()=>{
+  const profile=rec(200),profileUuid="fixture-profile";
+  let row={airtable_record_id:ideas,content_profile_id:profileUuid,candidate_title:"Shining Beyond Downtown: Woodlawn",status:"Generated",production_mode:null,production_source:null,payload:fields(profile),updated_at:revision,created_at:"2026-12-01T00:00:00Z"};
+  const original=structuredClone(row);let writes=0,existing=[],conflict=false;
+  const rest=async(_env,url,opts={})=>{
+    if(opts.method==="PATCH"){
+      assert.ok(url.includes("updated_at=eq."+encodeURIComponent(revision)));
+      if(conflict)return [];
+      writes++;row={...row,...opts.body};return [structuredClone(row)];
+    }
+    if(url.includes("payload->>Studio_Selected_VO_Pending=is.null")&&row.payload.Studio_Selected_VO_Pending)return [];
+    return [structuredClone(row)];
+  };
+  const openRequests=async()=>existing,resolveProfile=async()=>profileUuid;
+  const run=()=>reconcileAutomaticNarratedIdeas(env,{authorization:actor,authorizedProfiles:[{id:profile}],rejectReason:reject,now:()=>instant,uuid:()=>intent,
+    rest,resolveProfile,readProfile:async()=>({id:profile,fields:profileFields}),openRequests,readAsset:async(_e,id)=>asset(id,profile),
+    commit:(_e,args)=>commitCandidateMedia(env,args,{rest,resolveProfile,openRequests})});
+  existing=[{id:rec(99)}];assert.equal((await run()).queued,0);assert.equal(writes,0);existing=[];
+  conflict=true;assert.equal((await run()).queued,0);assert.equal(writes,0);assert.deepEqual(row,original);conflict=false;
+  assert.equal((await run()).queued,1);assert.equal(writes,1);
+  assert.equal(row.payload.Studio_Selected_VO_Pending.id,intent);
+  assert.deepEqual(row.payload.Studio_Selected_VO_Pending.selected_ids,ids.slice(0,10));
+  assert.deepEqual(row.payload.Studio_Automatic_Selected_VO_Source.collected_ids,ids);
+  assert.deepEqual(row.payload.Studio_Automatic_Selected_VO_Source.excluded_ids,ids.slice(10));
+  assert.equal(row.status,"Generated");assert.equal(row.production_mode,null);
+  assert.equal((await run()).queued,0);assert.equal(writes,1);
+});

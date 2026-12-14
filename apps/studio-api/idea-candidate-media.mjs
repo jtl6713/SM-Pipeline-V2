@@ -83,7 +83,7 @@ export function candidateMediaPatch(fields, selected, {uploaded = false} = {}) {
  * request links, content, leases, jobs, approvals or publication. Explicit
  * selection retires the legacy acquisition wait, without admitting production.
  */
-export async function commitCandidateMedia(env, {ideaId, profileId, selected, expectedIds, uploaded = false, validateAsset, prepareSelection = null}, deps = {}) {
+export async function commitCandidateMedia(env, {ideaId, profileId, selected, expectedIds, expectedRevision = null, uploaded = false, validateAsset, prepareSelection = null}, deps = {}) {
   const rest = deps.rest || supabaseRest;
   const resolveProfile = deps.resolveProfile || resolveSupabaseProfileId;
   const openRequests = deps.openRequests || listSupabaseOpenProductionRequestsForIdea;
@@ -99,6 +99,8 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
   if (!Array.isArray(rows) || rows.length !== 1 || rows[0].airtable_record_id !== ideaId || rows[0].content_profile_id !== profileUuid)
     throw fail(404, "Idea not found in the authorized profile");
   const row = rows[0];
+  if (expectedRevision !== null && row.updated_at !== expectedRevision)
+    throw fail(409, "Idea changed before automatic preparation; reconcile the new revision");
   if (!row.updated_at || !row.payload || typeof row.payload !== "object" || Array.isArray(row.payload))
     throw fail(409, "Idea revision is unavailable; reload before editing");
   const record = airtableShapedIdeaFromSupabase(row);
@@ -145,7 +147,9 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
         result.fields.Studio_Selected_VO_Pending?.id!==preparation.Studio_Selected_VO_Pending.id ||
         result.fields.Studio_Selected_VO_Pending?.status!=="queued" ||
         result.fields.Studio_Selected_VO_Pending?.selection_revision!==preparation.Studio_Selected_VO_Pending.selection_revision ||
-        JSON.stringify(result.fields.Studio_Selected_VO_Pending?.selected_ids)!==JSON.stringify(next))) ||
+        JSON.stringify(result.fields.Studio_Selected_VO_Pending?.selected_ids)!==JSON.stringify(next) ||
+        (preparation.Studio_Automatic_Selected_VO_Source &&
+          JSON.stringify(result.fields.Studio_Automatic_Selected_VO_Source?.collected_ids)!==JSON.stringify(preparation.Studio_Automatic_Selected_VO_Source.collected_ids)))) ||
       (patch.Studio_Candidate_Manual_Selection === true &&
         (result.fields.Studio_Candidate_Manual_Selection !== true ||
          JSON.stringify(result.fields.Studio_Matched_Media_Assets) !== JSON.stringify(next))))
