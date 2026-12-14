@@ -145,3 +145,39 @@ def test_parent_preparation_preserves_manual_and_exact_script(monkeypatch):
     ctx["request"]["fields"].update({"Production_Notes": "origin=autonomous", "Script_Mode": "Force exact"})
     steps._prepare_ordinary_stamp_narration(client, ctx)
     p2.assert_not_called()
+
+
+def reservation_fixture(**patch):
+    from datetime import datetime, timedelta, timezone
+    future = (datetime.now(timezone.utc) + timedelta(days=10)).isoformat()
+    values = {"Do_Not_Publish": False, "Render_Status": "Ready for Render",
+              "Publish_Status": "Ready to Publish", "Scheduled_Post_Date": future,
+              "Review_Status": "Pending Review", "Auto_Publish_Enabled": False}
+    values.update(patch)
+    return fixture("Existing parent caption.", **values)
+
+
+def test_preapproval_reservation_receives_copy_before_render(monkeypatch):
+    client, ctx, row, records = reservation_fixture()
+    before = deepcopy(row["fields"])
+    generation = Mock(side_effect=AssertionError("reuse existing parent copy"))
+    monkeypatch.setattr(sai1, "process_request", generation)
+    steps._prepare_pending_ai_review_copy(client, ctx, [row])
+    assert records[row["id"]]["fields"] == {**before, "Output_Caption": "Existing parent caption."}
+    generation.assert_not_called()
+
+
+@pytest.mark.parametrize("guard", [
+    {"Studio_Scheduled_At": "2026-12-29T06:01:00Z"},
+    {"Production_Approved_At": "2026-12-14T00:00:00Z"},
+    {"Scheduled_Post_Date": "2000-01-01T00:00:00Z"},
+    {"Do_Not_Publish": True}, {"Auto_Publish_Enabled": True},
+    {"Platform_Post_ID": "provider"}, {"Remotion_Job_ID": "job"},
+    {"Studio_Render_Review_Hold_Active": True},
+    {"YouTube_Scheduled_Publish_At": "2026-12-29T06:01:00Z"},
+])
+def test_preapproval_caption_never_crosses_actual_publication_fence(monkeypatch, guard):
+    client, ctx, row, records = reservation_fixture(**guard)
+    monkeypatch.setattr(sai1, "process_request", Mock(side_effect=AssertionError("must not generate")))
+    steps._prepare_pending_ai_review_copy(client, ctx, [row])
+    client.update_record.assert_not_called()

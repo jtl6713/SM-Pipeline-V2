@@ -1312,7 +1312,19 @@ def _prepare_pending_ai_review_copy(client: AirtableClient, ctx: dict[str, Any],
     if not parent or is_finished(ctx) or caption_locked(request):
         return
 
+    from studio_produce.shared_render import reservation_only_render_candidate
+
     def eligible(row):
+        # An unapproved future MAE seed can already carry a legacy schedule
+        # or Ready to Publish label. The independent render path explicitly
+        # allows that reservation; its missing copy must not skip preparation.
+        # Reuse the existing predicate rather than weakening real schedule,
+        # approval, provider, or held-output fences.
+        if (field_str(row, "Scheduled_Post_Date")
+                or field_str(row, "YouTube_Scheduled_Publish_At")
+                or field_str(row, "Publish_Status") == "Ready to Publish"):
+            if not reservation_only_render_candidate(row):
+                return False
         return (
             field_str(row, "Studio_Effective_Caption_Mode").lower() == "ai decides"
             and field_str(row, "Output_Status") == "In Production"
@@ -1324,8 +1336,10 @@ def _prepare_pending_ai_review_copy(client: AirtableClient, ctx: dict[str, Any],
                 "Studio_Preview_URL", "Studio_Story_Voiceover_Receipt_JSON",
                 "Studio_Selected_Photo_Render_Claim", "Studio_Scheduled_At",
                 "Studio_Render_Review_Hold_Active", "Factory_Review_Handoff_Safety_Hold_At",
-                "SM_Factory_Held_Review_Receipt", "Scheduled_Post_Date",
+                "SM_Factory_Held_Review_Receipt",
             ))
+            and field(row, "Auto_Publish_Enabled") is not True
+            and not field_str(row, "Publish_Hold_Reason")
             and field_str(row, "Render_Status") not in {"Rendering", "Rendered", "Failed", "Blocked"}
         )
 
