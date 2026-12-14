@@ -17,7 +17,7 @@ const future = new Date(Date.now() + 86400000).toISOString();
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
-function fixture({ atomic = true, platform = "Instagram", format = "Story", dispatch = {ok:true,target:"AP1-IGS"}, overrides = {}, overwrite = false } = {}) {
+function fixture({ atomic = true, platform = "Instagram", format = "Story", dispatch = {ok:true,target:"AP1-IGS"}, overrides = {}, overwrite = false, laneSnapshot = undefined } = {}) {
   const prior = new Date(Date.now() + 20 * 86400000).toISOString();
   let row = {id, fields: {
     Platform: platform, Platform_Output_Type:format==="Story"?"Instagram Story":"Instagram Reel", Studio_Output_Type: format, Format: format, Content_Item: ["recParent00000001"], Content_Profile:[profileId], Output_ID:12782,
@@ -47,7 +47,7 @@ function fixture({ atomic = true, platform = "Instagram", format = "Story", disp
     scheduleReservationLaneEnabled: () => atomic,
     item4ProductionProfileRecord: async () => ({id:profileId}),
     resolveWorkingContentProfile: async (_env,_auth,id) => ({id}),
-    readScheduleReservationLane: async () => ({ok:true,recent_reservations:[]}),
+    readScheduleReservationLane: async () => laneSnapshot===undefined?({ok:true,lane:{content_profile_id:profileId,platform:platform.toLowerCase()},recent_reservations:[]}):clone(laneSnapshot),
     studioScheduleTimeZoneForRecord: async () => "America/Chicago",
     studioFirstLinkedId: ids => ids?.[0],
     studioInvalidateOccupiedScheduleCache: () => {},
@@ -221,4 +221,18 @@ test("real guarded admission accepts exact authenticated reschedule, not old Fac
   assert.equal(freshVideoReservationMatches(entry,{...base,recent_reservations:[exact]}),true);
   assert.equal(freshVideoReservationMatches(entry,{...base,recent_reservations:[{...exact,output_type:"Story"}]}),false);
   assert.equal(freshVideoReservationMatches(entry,{...base,recent_reservations:[{...exact,reservation_id:"prior"}]}),false);
+});
+
+test("read-only Publish Now preview cannot pass an unavailable, wrong, busy or quarantined lane",async()=>{
+  const base={ok:true,lane:{content_profile_id:profileId,platform:"instagram"},recent_reservations:[]};
+  for(const [snapshot,stage] of [[null,"reservation_lane_unavailable"],
+    [{...base,lane:{content_profile_id:"wrong",platform:"instagram"}},"reservation_lane_unavailable"],
+    [{...base,lock:{owner_operation_id:"busy"}},"reservation_lane_blocked"],
+    [{...base,quarantine:{reason:"verification mismatch"},lock:{state:"Recovery Required",owner_operation_id:"expired",lease_expired:true},active_reservation:{platform_output_record_id:id}},"reservation_lane_blocked"]]){
+    const x=fixture({laneSnapshot:snapshot});
+    const result=await x.run({scheduled_post_date:"immediate",publish_now:true,publish_now_preview:true});
+    assert.equal(result.stage,stage);assert.equal(result.lane_ready,false);
+    assert.equal(x.state().writes,0);assert.equal(x.state().sends,0);
+    if(snapshot?.quarantine){assert.equal(result.lane_details.reason,"verification mismatch");assert.equal(result.lane_details.owner_verified,true);}
+  }
 });

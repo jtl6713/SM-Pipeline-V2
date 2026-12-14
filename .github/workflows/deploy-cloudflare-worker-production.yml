@@ -1045,7 +1045,8 @@ jobs:
                 return Response.json({http:response.status,ok:data.ok===true,stage:data.stage||null,
                   output_type:data.output_type||null,scheduled_at:data.scheduled_at||null,
                   studio_scheduled_at:data.studio_scheduled_at||null,atomic_lane:data.atomic_lane===true,
-                  lane_quarantined:data.lane_quarantined===true,lane_busy:data.lane_busy===true,
+                  lane_status_verified:data.lane_status_verified===true,lane_ready:data.lane_ready===true,
+                  lane_quarantined:data.lane_quarantined??null,lane_busy:data.lane_busy??null,lane_details:data.lane_details||null,
                   command_aligned:data.command_aligned===true,reservations:data.reservations||[],
                   initial_provider_fence:fenced,schedule_writes:data.schedule_writes,provider_writes:data.provider_writes,
                   error:response.ok?null:String(data.error||data.message||"preview rejected").slice(0,300)},
@@ -1284,19 +1285,20 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --quiet --depth=1 origin "$BEFORE_SHA"
-          if ! git diff "$BEFORE_SHA" HEAD -- deploy/cloudflare-worker-production.txt | grep -F '+2026-12-14 UTC — #4612 canonical Publish Now v2' >/dev/null; then exit 0; fi
+          if ! git diff "$BEFORE_SHA" HEAD -- deploy/cloudflare-worker-production.txt | grep -E '^\+2026-12-14 UTC — #4612 canonical Publish Now v[23]' >/dev/null; then exit 0; fi
           SUBDOMAIN=$(jq -er '.result.subdomain' /tmp/account-subdomain.json)
           TOKEN=$(cat /tmp/verify-token.txt)
           URL="https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN/publish-now-4612-preview"
           CODE=$(curl -sS --max-time 60 -o /tmp/publish-now-4612-preview.json -w '%{http_code}' "$URL" || true)
           echo "publish_now_preview_http=$CODE"
-          jq -c '{http,ok,stage,output_type,scheduled_at,studio_scheduled_at,atomic_lane,lane_quarantined,lane_busy,command_aligned,reservations,initial_provider_fence,schedule_writes,provider_writes,error}' /tmp/publish-now-4612-preview.json
+          jq -c '{http,ok,stage,output_type,scheduled_at,studio_scheduled_at,atomic_lane,lane_status_verified,lane_ready,lane_quarantined,lane_busy,lane_details,command_aligned,reservations,initial_provider_fence,schedule_writes,provider_writes,error}' /tmp/publish-now-4612-preview.json
           # Independent acceptance signal. A quarantined lane or already published
           # output is a functional blocker, not grounds to roll back unrelated code.
-          if jq -e '.ok==true and .stage=="canonical_eligibility_verified" and .output_type=="Instagram Story" and .schedule_writes==0 and .provider_writes==0' /tmp/publish-now-4612-preview.json >/dev/null; then
-            echo "publish_now_canonical_admission_probe=PASS"
+          if jq -e '.http==200 and .ok==true and .stage=="canonical_eligibility_verified" and .output_type=="Instagram Story" and .atomic_lane==true and .lane_status_verified==true and .lane_ready==true and .lane_quarantined==false and .lane_busy==false and .command_aligned==false and .initial_provider_fence==false and .schedule_writes==0 and .provider_writes==0' /tmp/publish-now-4612-preview.json >/dev/null; then
+            echo "publish_now_lane_preflight=READY_FOR_OWNER_REQUEST (publication not verified)"
           else
-            echo "::warning::Publish Now live admission not verified; keep #4612 open."
+            echo "publish_now_lane_preflight=BLOCKED_OR_UNVERIFIED"
+            echo "::warning::Publish Now lane not ready for a new request; inspect exact lane evidence and keep #4612 open."
           fi
 
       - name: Verify live Geneva eight-result owner picker and private reviews
