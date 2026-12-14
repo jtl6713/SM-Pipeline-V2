@@ -1971,6 +1971,9 @@ export async function studioHealStoryCompanionDriftAtomic(env, row) {
     },
     plan: async ({ occupied_reservations: durableReservations }) => {
       const authoritative = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, row.id);
+      // An explicit schedule may have committed while the scan waited for the lane.
+      if (f(authoritative, "Studio_Scheduled_At"))
+        throw new HttpError(409, "Story companion drift skipped: authoritative manual schedule is present");
       const previousRaw = String(f(authoritative, "Scheduled_Post_Date") || "").trim();
       const previousMs = Date.parse(previousRaw);
       if (!Number.isFinite(previousMs)) {
@@ -12587,6 +12590,23 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
     payload?.publish_now === true
     && (!value || value.toLowerCase() === "immediate")
   );
+  // #4612: the explicit command is not an ordinary MAE/Story companion move.
+  // Never arm an unapproved output or overwrite an active provider operation.
+  const assertImmediateEligible = record => {
+    if (!record?.id || record.id !== match[1]) throw new HttpError(503, "Publish Now requires an authoritative output read");
+    if (f(record, "Do_Not_Publish") || f(record, "Test_Run_ID")
+        || String(f(record, "Review_Status") || "") !== "Approved"
+        || String(f(record, "Output_Status") || "") !== "Approved for Publishing")
+      throw new HttpError(409, "Publish Now requires an approved, unheld production output");
+    if (/publishing|published/i.test(String(f(record, "Publish_Status") || ""))
+        || f(record, "Published_At") || f(record, "Platform_Post_ID") || f(record, "Platform_Post_URL")
+        || f(record, "Publish_Locked_By"))
+      throw new HttpError(409, "Publication already in progress or recorded; check its existing delivery before retrying");
+    const retryAt = Date.parse(String(f(record, "Publish_Next_Retry_At") || ""));
+    if (Number.isFinite(retryAt) && retryAt > Date.now())
+      throw new HttpError(409, "Provider retry is blocked until " + new Date(retryAt).toISOString());
+  };
+  if (publishNowImmediate) assertImmediateEligible(existing);
   let updated;
   const reservationProfile = scheduleReservationAuthorityEnabled(env)
     ? await item4ProductionProfileRecord(env, existing).catch(() => null)
@@ -12657,9 +12677,10 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
         throw new HttpError(503, "Atomic schedule transaction unexpectedly entered legacy mode");
       },
       plan: async ({ occupied_reservations: durableReservations }) => {
-        const authoritative = (qualityRecovery || holdReschedule)
+        const authoritative = (qualityRecovery || holdReschedule || publishNowImmediate)
           ? await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1])
           : existing;
+        if (publishNowImmediate) assertImmediateEligible(authoritative);
         if (qualityRecovery) {
           const blocked = facebookRateLimitResetReason(authoritative);
           if (blocked) throw new HttpError(409, "Return to Approved blocked: " + blocked);
@@ -12669,7 +12690,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
           if (blocked) throw new HttpError(409,"Held spam reschedule blocked: "+blocked);
         }
         studioInvalidateOccupiedScheduleCache();
-        const fresh = await studioOccupiedSchedulesOrEmpty(env, {
+        const fresh = publishNowImmediate ? {} : await studioOccupiedSchedulesOrEmpty(env, {
           excludeIds: [match[1]],
           profile, platform: (qualityRecovery || holdReschedule) ? platform : "", requireComplete: true });
         let platformOccupiedMs = studioOccupiedForPlatform(fresh, platform).slice();
@@ -12705,11 +12726,12 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
             timeZone,
           },
         );
-        if (!manualScheduleOverride) fields.Studio_Scheduled_At = null;
+        if (publishNowImmediate) fields.Studio_Scheduled_At = fields.Scheduled_Post_Date;
+        else if (!manualScheduleOverride) fields.Studio_Scheduled_At = null;
         if (String(f(existing, "Review_Status") || "").trim() === "Approved") {
           fields.Output_Status = "Approved for Publishing";
         }
-        if (!holdReschedule) fields.Publish_Error_Message = "";
+        if (!holdReschedule && !publishNowImmediate) fields.Publish_Error_Message = "";
         if (holdReschedule) Object.assign(fields,{
           Do_Not_Publish: true, Publish_Retry_Eligible: false,
           Publish_Status: "Failed", Output_Status: "Approved for Publishing",
@@ -12758,6 +12780,8 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
           error.authoritative_record = authoritative;
           throw error;
         }
+        if (publishNowImmediate && Date.parse(String(f(authoritative, "Studio_Scheduled_At") || "")) !== selectedMs)
+          throw new HttpError(409, "Publish Now schedule marker was not committed");
         if (platform === "YouTube") {
           const youtubeMs = Date.parse(String(f(authoritative, "YouTube_Scheduled_Publish_At") || "").trim());
           if (!Number.isFinite(youtubeMs)
@@ -12814,11 +12838,12 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
         timeZone,
       },
     );
-    if (!manualScheduleOverride) fields.Studio_Scheduled_At = null;
+    if (publishNowImmediate) fields.Studio_Scheduled_At = fields.Scheduled_Post_Date;
+        else if (!manualScheduleOverride) fields.Studio_Scheduled_At = null;
     if (String(f(existing, "Review_Status") || "").trim() === "Approved") {
       fields.Output_Status = "Approved for Publishing";
     }
-    if (!holdReschedule) fields.Publish_Error_Message = "";
+    if (!holdReschedule && !publishNowImmediate) fields.Publish_Error_Message = "";
     if (holdReschedule) Object.assign(fields,{
       Do_Not_Publish:true,Publish_Retry_Eligible:false,Publish_Status:"Failed",
       Publish_Error_Stage:"FBS3_RATE_LIMIT",
@@ -12882,12 +12907,31 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
     studioInvalidateOccupiedScheduleCache();
     await studioSupabaseWriteThroughOutput(env, updated, "schedule");
   }
+  if (publishNowImmediate) {
+    // Atomic verify returns a schedule-only projection; archived PATCH can
+    // also return a sparse bag. Neither is a valid publisher input.
+    // Re-read the complete canonical output and verify both clocks.
+    updated = studioWriteSource(env) === "supabase"
+      ? await readSupabaseShapedOutput(env, match[1])
+      : await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1]);
+    assertImmediateEligible(updated);
+    const scheduled = Date.parse(String(f(updated, "Scheduled_Post_Date") || ""));
+    const marker = Date.parse(String(f(updated, "Studio_Scheduled_At") || ""));
+    if (!Number.isFinite(scheduled) || scheduled > Date.now() || marker !== scheduled)
+      throw new HttpError(409, "Publish Now was not verified: the immediate schedule is missing or was replaced. Refresh the output before retrying.");
+  }
   const due = studioPublishIsDue(updated);
   const approved = String(f(updated, "Output_Status") || "").trim() === "Approved for Publishing"
     || String(f(updated, "Review_Status") || "").trim() === "Approved";
   let dispatch = null;
   if (!holdReschedule && due && approved && (payload?.publish_now === true || !value || value.toLowerCase() === "immediate")) {
     dispatch = await studioDispatchApprovedPublishNow(env, updated);
+    if (publishNowImmediate && (!dispatch || dispatch.ok !== true || dispatch.skipped)) {
+      // Both existing buttons treat an HTTP success with null dispatch or
+      // an unrecognized skip as a send. Surface the actual blocker instead.
+      const reason = dispatch?.message || dispatch?.skipped || "publisher admission not confirmed";
+      throw new HttpError(409, "Immediate schedule saved, but publishing has not been confirmed: " + reason + ". Check output status before retrying.");
+    }
     if (ctx && typeof ctx.waitUntil === "function") {
       ctx.waitUntil(studioDispatchApprovedPublishTail(env, updated, dispatch).catch((error) => {
         console.warn("schedule publish-now tail failed", match[1], error);
@@ -12896,6 +12940,8 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
   } else if (due && !holdReschedule) {
     cadenceScheduleSync(ctx, env, { startPublish: true });
   }
+  if (publishNowImmediate && !dispatch)
+    throw new HttpError(409, "Immediate publishing was not dispatched. Check the output before retrying.");
   return respond(request, env, {
     ok: true,
     held_spam_rescheduled_pending_verification: holdReschedule,
