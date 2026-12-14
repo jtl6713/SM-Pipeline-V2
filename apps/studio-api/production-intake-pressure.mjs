@@ -33,8 +33,7 @@ export async function readProductionPressure(env,profileRecordId,read){
     // Failed/blocked/error rows remain unfinished and consume recovery capacity.
     const rows=await read("platform_outputs?select=content_profile_id"
       +"&test_run_id=is.null&do_not_publish=is.false&published_at=is.null&platform_post_url=is.null"
-      +"&or=(review_status.is.null,review_status.in.(Review%20Sent,Pending,Pending%20Review))"
-      +"&or=(output_status.eq.In%20Production,and(output_status.eq.Ready%20for%20Review,or(output_caption.is.null,output_caption.eq.)))"
+      +"&and=(or(review_status.is.null,review_status.in.(Review%20Sent,Pending,Pending%20Review)),or(output_status.eq.In%20Production,and(output_status.eq.Ready%20for%20Review,or(output_caption.is.null,output_caption.eq.))))"
       +"&limit="+(config.globalLimit+1));
     return {mode:config.mode,...evaluateProductionPressure(rows,profiles[0].id,config)};
   }catch{
