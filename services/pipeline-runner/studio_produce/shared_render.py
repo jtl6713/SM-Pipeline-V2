@@ -272,7 +272,7 @@ def has_unreconciled_renderer_job(output: dict[str, Any]) -> bool:
     )
 
 
-def reservation_only_render_candidate(output: dict[str, Any]) -> bool:
+def reservation_only_render_candidate(output: dict[str, Any], *, allow_unscheduled_story_recovery: bool = False) -> bool:
     """Pre-approval MAE placeholders are not permission to share over a fence.
 
     A never-launched, unheld output with only a future requested schedule or
@@ -329,7 +329,17 @@ def reservation_only_render_candidate(output: dict[str, Any]) -> bool:
                 return False
         except ValueError:
             return False
-    return bool(scheduled or field_str(output, "Publish_Status") == "Ready to Publish")
+    # The ordinary parked-Story admission also supports exact unscheduled
+    # preapproval recovery. This opt-in is not used by shared-render planning.
+    # All existing ownership and publishing fences above remain mandatory.
+    unscheduled_story = (
+        allow_unscheduled_story_recovery
+        and not scheduled and not youtube_mirror
+        and field_str(output, "Studio_Output_Type") == "Story"
+        and field_str(output, "Publish_Status") == "Not Ready"
+        and field(output, "Auto_Publish_Enabled") is False
+    )
+    return bool(scheduled or field_str(output, "Publish_Status") == "Ready to Publish" or unscheduled_story)
 
 
 def build_shared_render_plan(outputs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
