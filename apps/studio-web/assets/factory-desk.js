@@ -3729,11 +3729,39 @@
     </div>`;
   }
 
+  // Ownership is diagnostic, never a new approval or publication gate.
+  // Unclassified cards stay visible rather than being assigned to the user.
+  function factoryRepairOwnership(card) {
+    if (card.meta_repair_required === true)
+      return card.meta_repair_user_action_required === true ? "human" : "studio";
+    if (card.studio_owned_exception === true || isProductionRecoveryHold(card)) return "studio";
+    if (card.review_resolve_available === true) return "human";
+    return "unknown";
+  }
+
+  function factoryRepairGroups(cards) {
+    const groups = [
+      { key: "human", title: "Needs Your Attention", cards: [] },
+      { key: "studio", title: "System Recovery", cards: [] },
+      { key: "unknown", title: "Diagnosis Pending", cards: [] },
+    ];
+    for (const card of cards || []) groups.find(group => group.key === factoryRepairOwnership(card)).cards.push(card);
+    return groups;
+  }
+
   function renderLane(listId, cards, emptyCopy, options = {}) {
     const node = $(listId);
     if (!node) return;
     if (!cards?.length) {
       node.innerHTML = `<p class="subtle factory-lane-empty">${esc(emptyCopy)}</p>`;
+      return;
+    }
+    if (options.groupRepair) {
+      node.innerHTML = factoryRepairGroups(cards).map(group =>
+        `<h3 class="factory-subhead">${esc(group.title)} (${group.cards.length})</h3>` +
+        (group.cards.length ? group.cards.map(card => renderCard(card, options)).join("") :
+          '<p class="subtle factory-lane-empty">No records in this group.</p>')
+      ).join("");
       return;
     }
     if (options.groupContent) {
@@ -5043,7 +5071,12 @@
     const fbCount = metaRepairs.filter(card => card.platform === "Facebook").length;
     const igCount = metaRepairs.filter(card => card.platform === "Instagram").length;
     if (!metaCount) state.metaRecoveryOnly = false;
-    if (state.metaRecoveryOnly) summary.manual = metaCount;
+    // The explicit Meta-only view changes visible rows, never the total unresolved count.
+    const repairGroups = factoryRepairGroups(filtered(manualCards));
+    const repairHeading = $("factoryLaneManualHeading");
+    const repairHint = repairHeading?.parentElement?.querySelector(".factory-band-hint");
+    if (repairHint) repairHint.textContent = repairGroups.map(group => group.title + ": " + group.cards.length).join(" · ") +
+      (state.metaRecoveryOnly ? " · Showing affected Meta outputs only; total includes all Repair records." : " · All unresolved records remain visible.");
     renderSummary(summary);
     const factoryRoot = $("page-factory");
     const statusBar = $("factoryDeskStatus");
@@ -5088,7 +5121,7 @@
     renderLane("factoryLaneNeedsAssets", filtered(desk.lanes?.needs_assets), "Pile empty — add up to 3 from candidates below.", { pile: true, lane: "needs_assets" });
     renderLane("factoryLaneManual", filtered(state.metaRecoveryOnly
       ? manualCards.filter(card => card.meta_repair_required === true)
-      : manualCards), "No outputs need remediation.", { lane: "manual" });
+      : manualCards), "No outputs need remediation.", { lane: "manual", groupRepair: true });
     renderLane(
       "factoryNeedsAssetsCandidates",
       filtered(desk.needs_assets_candidates),
