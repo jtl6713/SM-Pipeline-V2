@@ -6885,7 +6885,7 @@ test("independent production watchdog has a gated minute owner and does not dupl
   assert.match(worker, /env\.STUDIO_PRODUCE_WATCHDOG_INDEPENDENT_ENABLED !== "false"/);
   assert.match(worker, /if \(independentProduceWatchdog && collectorCron === "\* \* \* \* \*" && collectorMinute % 5 === 2\)/);
   assert.match(worker, /if \(!independentProduceWatchdog\) \{\s*try \{\s*await resumeStaleStudioProductionJobs/);
-  assert.match(worker, /resumeStaleStudioProductionJobs\(env, \{\s*maxCandidates: 4,/);
+  assert.match(worker, /resumeStaleStudioProductionJobs\(env, \{\s*maxCandidates: 25,/);
   assert.match(produce, /createdSince: "2026-11-22T12:48:45Z"/);
   assert.match(produce, /ids\.slice\(offset, offset \+ candidateLimit\)/);
   assert.match(produce, /skipped: "request_no_longer_eligible"/);
@@ -6936,4 +6936,62 @@ test("#3096 overdue triage reads authoritative typed hold reason, including expl
   assert.equal(p.records[0].fields.Publish_Hold_Reason,"Retained quality reason");
   assert.equal(p.records[1].fields.Publish_Hold_Reason,null);
  }finally{globalThis.fetch=saved;}
+});
+
+
+test("production watchdog scans 25 per five-minute window and retains admission fences", async () => {
+  const vm = await import("node:vm");
+  const source = await readFile(new URL("./worker-functions-01.mjs", import.meta.url), "utf8");
+  const start = source.indexOf("export async function resumeStaleStudioProductionJobs(");
+  const end = source.indexOf("/*__STUDIO_WORKER_END:resumeStaleStudioProductionJobs__*/", start);
+  assert.ok(start >= 0 && end > start);
+  const rows = Array.from({length: 58}, (_, i) => ({
+    id: "rec" + String(i).padStart(14, "0"),
+    fields: {Request_Status:"Promoted", Test_Run_ID:""},
+    job: {step:"stamp",job_id:"job-" + i,updated_at:"2020-01-01T00:00:00Z"},
+  }));
+  const byId = new Map(rows.map(row => [row.id,row]));
+  const reads=[], calls=[];
+  const paused = new Set();
+  const run = vm.runInNewContext(source.slice(start,end).replace("export async function","async function")
+    + "\n;resumeStaleStudioProductionJobs;",{
+      studioPhase6WriteSource:()=> "supabase",
+      studioSupabaseConfigured:()=>true,
+      listSupabaseRequestsWithProductionJob:async()=>rows,
+      f:(row,key)=>row.fields[key],
+      parseStudioProductionJob:row=>row.job,
+      readOpsQueueControls:async()=>({}),
+      PRODUCTION_REQUEST_TABLE:"canonical-compatibility-requests",
+      airtableFetch:async(_env,_table,id)=>{reads.push(id);return byId.get(id);},
+      jobIsOpsPaused:()=>false,
+      isProducePaused:(_controls,id)=>paused.has(id),
+      studioProduceHealState:()=>({resume_count:0,max_resumes:5}),
+      enqueueStudioProductionJob:async(_env,id,options)=>{
+        calls.push(id);assert.equal(options.resume,false);return {payload:{accepted:true}};
+      },
+      console:{log(){},warn(){}},
+    });
+  const period = 300000, base = period * 6000000;
+  const windows=[];
+  for(let i=0;i<3;i++){
+    reads.length=0;calls.length=0;
+    const result=await run({}, {maxCandidates:25,scheduledTime:base+i*period});
+    assert.equal(result.length,[25,25,8][i]);
+    assert.equal(reads.length,result.length);
+    assert.equal(calls.length,result.length);
+    windows.push(...calls);
+  }
+  assert.deepEqual(windows,rows.map(row=>row.id));
+  reads.length=0;calls.length=0;
+  paused.add(rows[0].id);
+  rows[1].fields.Test_Run_ID="test";
+  const bounded=await run({}, {maxCandidates:1000,scheduledTime:base});
+  assert.equal(bounded.length,25);
+  assert.equal(reads.length,25);
+  assert.equal(calls.length,23);
+  assert.equal(bounded[0].skipped,"ops_paused");
+  assert.equal(bounded[1].skipped,"request_no_longer_eligible");
+  reads.length=0;
+  await run({}, {scheduledTime:base});
+  assert.equal(reads.length,25);
 });
