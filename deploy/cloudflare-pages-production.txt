@@ -1,3 +1,4 @@
+2026-12-14 UTC — Studio UI 0.6.1196-publish-now-receipt: both Publish Now controls report actual command acceptance, deferred publisher or unconfirmed admission, not a generic success. Protected release contract and live version verification required.
 2026-12-13 UTC — Studio UI 0.6.1195-independent-finished-release: correct progress message for independent destination publishing. Protected release contract and live version verification required.
 2026-12-13 UTC — UI 0.6.1193-storyboard-handoff-status: explicit Prepare for Production and approved storyboard resume/status without forbidden Idea PATCH; preserve selected media and exact existing request.
 2026-12-08 UTC — UI 0.6.1171-home-production-parity: Home production table and drawer use the same verified membership generation; preserve all already deployed 0.6.1170 photo requirement changes and manual-only Production. Protected Pages release; no operational writes.

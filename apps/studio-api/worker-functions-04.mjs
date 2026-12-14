@@ -5,7 +5,9 @@ import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selecte
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
 import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
 import { windowsOutageGuardedScheduler, windowsOutagePublishBlock, guardedTiktokEmailEligible } from "./windows-outage-control.mjs";
-import {ordinaryTikTokSchedule} from "./staged-fresh-video-policy.mjs";
+import {ordinaryTikTokSchedule,FRESH_VIDEO_OUTPUT_TYPES} from "./staged-fresh-video-policy.mjs";
+import {PUBLISH_NOW_RECEIPT,publishNowReceipt,explicitPublishNowReceiptAligned,commitCanonicalPublishNowPatch} from "./publish-now-command.mjs";
+import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea } from "./production-mode-capture.mjs";
 import { storyFirstAutomaticHandoffEnabled, hasStoryHandoffApproval } from "./story-first-automatic-handoff.mjs";
 import { automaticEzIdeaKind, automaticEzAcceptanceMarked, automaticEzAcceptedContext, automaticEzIntakeEnabled, hasAutomaticEzIntakeMarker, automaticEzDestinationPlanMatches } from "./automatic-ez-intake.mjs";
@@ -83,12 +85,15 @@ import {
   publishProfilesOverviewGeneration,
 } from "./profiles-overview-refresh.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
+import {notifyStudioProfileSummary} from "./profile-summary-controller.mjs";
+import {studioInvalidateHotReads} from "./worker-functions-01.mjs";
 import { reconcileCreativeMasterAtFactoryApproval } from "./creative-master-factory-guard.mjs";
 import { creativeSettingName, parseCreativeGuidance, resolveCreativeGuidance, validateCreativeGuidancePatch } from "./profile-creative-guidance.mjs";
 import { ownerGenerationSettingName, parseOwnerGenerationGuidance, validateOwnerGenerationPrompt, effectiveGenerationLayers, effectiveGenerationPrompt } from "./owner-generation-guidance.mjs";
 import { resolveOwnerOrganizationForProfile, loadOwnerGenerationForProfile } from "./owner-generation-supabase.mjs";
 import {
   reconcileScheduleReservation,
+  readScheduleReservationLane,
   scheduleReservationAuthorityEnabled,
   scheduleReservationLaneEnabled,
   SCHEDULE_RESERVATION_STATES,
@@ -12557,7 +12562,8 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
   runAtomicScheduleTransaction, maeVerifiedScheduleRecord, studioSupabaseWriteThroughOutput,
   studioWriteSource, readSupabaseShapedOutput, studioPublishIsDue,
   studioDispatchApprovedPublishNow, mapOperationsOutput, respond,
-  cadenceScheduleSync,
+  cadenceScheduleSync, resolveWorkingContentProfile, readScheduleReservationLane, runStagedFreshVideoPublish,
+  supabaseRest, commitCanonicalPublishNowPatch, notifyStudioProfileSummary, studioInvalidateHotReads,
 }) {
   // Internal dependency seam for hermetic tests; HTTP payload cannot supply it.
   const {
@@ -12568,7 +12574,8 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
   runAtomicScheduleTransaction, maeVerifiedScheduleRecord, studioSupabaseWriteThroughOutput,
   studioWriteSource, readSupabaseShapedOutput, studioPublishIsDue,
   studioDispatchApprovedPublishNow, mapOperationsOutput, respond,
-  cadenceScheduleSync,
+  cadenceScheduleSync, resolveWorkingContentProfile, readScheduleReservationLane, runStagedFreshVideoPublish,
+  supabaseRest, commitCanonicalPublishNowPatch, notifyStudioProfileSummary, studioInvalidateHotReads,
   } = dependencies;
   const match = /^\/api\/operations\/outputs\/(rec[A-Za-z0-9]+)\/schedule$/.exec(url.pathname);
   if (!match) throw new HttpError(400, "Invalid output path");
@@ -12581,7 +12588,14 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
     throw new HttpError(400,"Choose either publication rearm or held scheduling, not both");
   if ((qualityRecovery || holdReschedule) && (value || payload?.publish_now || payload?.manual_schedule_override))
     throw new HttpError(400, "Quality recovery must use a cooldown-paced automatic MAE slot");
-  const existing = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1]);
+  const publishNowImmediate = Boolean(
+    payload?.publish_now === true
+    && (!value || value.toLowerCase() === "immediate")
+  );
+  const canonicalImmediate = publishNowImmediate && studioWriteSource(env) === "supabase";
+  const readImmediate = () => readSupabaseShapedOutput(env, match[1]);
+  const existing = canonicalImmediate ? await readImmediate()
+    : await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1]);
   if (qualityRecovery) {
     const blocked = facebookRateLimitResetReason(existing);
     if (blocked) throw new HttpError(409, "Return to Approved blocked: " + blocked);
@@ -12600,16 +12614,13 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
       || f(existing, "FB_Post_ID") || f(existing, "FB_Video_ID"));
   if (published) throw new HttpError(409, "Published outputs cannot be rescheduled");
   const platform = String(f(existing, "Platform") || "").trim();
-  const outputType = String(f(existing, "Studio_Output_Type") || f(existing, "Format") || "").trim();
+  const outputType = String((canonicalImmediate && f(existing, "Platform_Output_Type")) || f(existing, "Studio_Output_Type") || f(existing, "Format") || "").trim();
   const manualScheduleOverride = Boolean(
     payload?.manual_schedule_override === true
     && value
     && value.toLowerCase() !== "immediate"
   );
-  const publishNowImmediate = Boolean(
-    payload?.publish_now === true
-    && (!value || value.toLowerCase() === "immediate")
-  );
+
   // #4612: the explicit command is not an ordinary MAE/Story companion move.
   // Never arm an unapproved output or overwrite an active provider operation.
   const assertImmediateEligible = record => {
@@ -12627,10 +12638,46 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
       throw new HttpError(409, "Provider retry is blocked until " + new Date(retryAt).toISOString());
   };
   if (publishNowImmediate) assertImmediateEligible(existing);
+  const actor = String(authorization?.user?.record_id || "");
+  const profileId = canonicalImmediate ? studioFirstLinkedId(f(existing, "Content_Profile")) : "";
+  let immediateProfile = null;
+  if (canonicalImmediate) {
+    if (!/^rec[A-Za-z0-9]{14}$/.test(actor) || !/^rec[A-Za-z0-9]{14}$/.test(profileId))
+      throw new HttpError(403, "Publish Now requires an authenticated Studio actor and exact output profile");
+    immediateProfile = await resolveWorkingContentProfile(env, authorization, profileId);
+    if (immediateProfile?.id !== profileId) throw new HttpError(403, "Publish Now profile ownership could not be verified");
+  }
+  // A new explicit click must never replay the old deterministic
+  // schedule:<old-date>->immediate reservation from a previous failed action.
+  const commandId = canonicalImmediate ? "publish-now-v2:" + match[1] + ":" + crypto.randomUUID() : "";
+  const requestedAt = canonicalImmediate ? new Date().toISOString() : "";
+  const attachImmediateReceipt = (fields, record) => {
+    if (!canonicalImmediate) return;
+    fields[PUBLISH_NOW_RECEIPT] = publishNowReceipt(record,{
+      actor, operationId:commandId, profileId, selectedIso:fields.Scheduled_Post_Date, requestedAt
+    });
+  };
   let updated;
   const reservationProfile = scheduleReservationAuthorityEnabled(env)
-    ? await item4ProductionProfileRecord(env, existing).catch(() => null)
+    ? (immediateProfile || await item4ProductionProfileRecord(env, existing).catch(() => null))
     : null;
+  const atomicLane = scheduleReservationLaneEnabled(env, reservationProfile?.id, platform);
+  // Read-only preflight exercises the same canonical output and scope checks.
+  if (payload?.publish_now_preview === true) {
+    if (!canonicalImmediate) throw new HttpError(400,"Preview requires canonical Publish Now");
+    const lane = atomicLane ? await readScheduleReservationLane(env,{content_profile_id:profileId,platform}) : null;
+    const matches = Array.isArray(lane?.recent_reservations)
+      ? lane.recent_reservations.filter(x=>x.platform_output_record_id===match[1]) : [];
+    return respond(request,env,{ok:true,publish_now_preview:true,stage:"canonical_eligibility_verified",
+      output_type:outputType,scheduled_at:f(existing,"Scheduled_Post_Date"),studio_scheduled_at:f(existing,"Studio_Scheduled_At"),
+      atomic_lane:atomicLane,lane_quarantined:!!lane?.quarantine,lane_busy:!!lane?.lock?.owner_operation_id,
+      reservations:matches.map(x=>({scheduled_iso:x.scheduled_iso,output_type:x.output_type,committed_at:x.committed_timestamp})),
+      command_aligned:explicitPublishNowReceiptAligned(existing),provider_writes:0,schedule_writes:0});
+  }
+  if (canonicalImmediate && explicitPublishNowReceiptAligned(existing) && studioPublishIsDue(existing)) {
+    return respond(request,env,{ok:true,record:mapOperationsOutput(existing),
+      dispatch:{ok:true,target:"guarded-publisher",status:"already_queued",message:"Publish Now already accepted; awaiting provider confirmation."}});
+  }
   // Read-only diagnosis of the same recovery eligibility, occupancy, cooldown,
   // and MAE calculation. Never reserves a slot, patches a row, or publishes.
   // Keep it in the existing authenticated schedule route: no new service.
@@ -12684,7 +12731,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
       output_type: outputType,
       platform_output_record_id: match[1],
       content_item_id: studioFirstLinkedId(f(existing, "Content_Item")) || null,
-      operation_id: String(
+      operation_id: commandId || String(
         qualityRecovery
           ? `quality-facebook-reset:${match[1]}:${String(f(existing, "Publish_Attempt_Count") || "0")}:${previousRaw || "blank"}`
           : (holdReschedule
@@ -12697,9 +12744,13 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
         throw new HttpError(503, "Atomic schedule transaction unexpectedly entered legacy mode");
       },
       plan: async ({ occupied_reservations: durableReservations }) => {
-        const authoritative = (qualityRecovery || holdReschedule || publishNowImmediate)
-          ? await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1])
-          : existing;
+        const authoritative = canonicalImmediate ? await readImmediate()
+          : (qualityRecovery || holdReschedule || publishNowImmediate)
+            ? await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1])
+            : existing;
+        if (canonicalImmediate && (String(f(authoritative,"Scheduled_Post_Date")||"")!==String(f(existing,"Scheduled_Post_Date")||"")
+          || studioFirstLinkedId(f(authoritative,"Content_Profile"))!==profileId))
+          throw new HttpError(409,"Publish Now schedule changed concurrently; reload before retrying");
         if (publishNowImmediate) assertImmediateEligible(authoritative);
         if (qualityRecovery) {
           const blocked = facebookRateLimitResetReason(authoritative);
@@ -12769,6 +12820,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
           Publish_Retry_Eligible: true, Studio_Scheduled_At: null,
         });
 
+        attachImmediateReceipt(fields, authoritative);
         const selectedRaw = String(fields.Scheduled_Post_Date || "").trim();
         const selectedMs = Date.parse(selectedRaw);
         if (!Number.isFinite(selectedMs)) {
@@ -12782,7 +12834,9 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
           fields,
         };
       },
-      write: async (plan, { signal }) => airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1], {
+      write: async (plan, { signal }) => canonicalImmediate
+        ? commitCanonicalPublishNowPatch((q,opts)=>supabaseRest(env,q,opts),match[1],plan.fields,{signal})
+        : airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1], {
         method: "PATCH",
         signal,
         skipSupabaseWriteThrough: true,
@@ -12790,7 +12844,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
         body: JSON.stringify({ fields: plan.fields, typecast: true }),
       }),
       verify: async (written, plan) => {
-        const authoritative = await maeVerifiedScheduleRecord(env, match[1]);
+        const authoritative = canonicalImmediate ? await readImmediate() : await maeVerifiedScheduleRecord(env, match[1]);
         const storedRaw = String(f(authoritative, "Scheduled_Post_Date") || "").trim();
         const storedMs = Date.parse(storedRaw);
         const selectedMs = Date.parse(plan.selectedIso);
@@ -12802,6 +12856,8 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
         }
         if (publishNowImmediate && Date.parse(String(f(authoritative, "Studio_Scheduled_At") || "")) !== selectedMs)
           throw new HttpError(409, "Publish Now schedule marker was not committed");
+        if (canonicalImmediate && (!explicitPublishNowReceiptAligned(authoritative) || f(authoritative,PUBLISH_NOW_RECEIPT)?.operation_id!==commandId))
+          throw new HttpError(409,"Publish Now authoritative command receipt was not committed");
         if (platform === "YouTube") {
           const youtubeMs = Date.parse(String(f(authoritative, "YouTube_Scheduled_Publish_At") || "").trim());
           if (!Number.isFinite(youtubeMs)
@@ -12821,6 +12877,8 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
       },
       afterCommit: async (written) => {
         studioInvalidateOccupiedScheduleCache();
+        // Canonical PATCH already committed inside the lane; do not re-write stale state after release.
+        if (canonicalImmediate) return;
         await studioSupabaseWriteThroughOutput(
           env,
           written.__atomic_verified_record || written,
@@ -12879,7 +12937,10 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
       Publish_Locked_At: null, Publish_Locked_By: "",
       Publish_Retry_Eligible: true, Studio_Scheduled_At: null,
     });
-    updated = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1], {
+    attachImmediateReceipt(fields, existing);
+    updated = canonicalImmediate
+      ? await commitCanonicalPublishNowPatch((q,opts)=>supabaseRest(env,q,opts),match[1],fields)
+      : await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1], {
       method: "PATCH",
       skipSupabaseWriteThrough: true,
       maeSupabaseVerify: true,
@@ -12925,7 +12986,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
       });
     }
     studioInvalidateOccupiedScheduleCache();
-    await studioSupabaseWriteThroughOutput(env, updated, "schedule");
+    if (!canonicalImmediate) await studioSupabaseWriteThroughOutput(env, updated, "schedule");
   }
   if (publishNowImmediate) {
     // Atomic verify returns a schedule-only projection; archived PATCH can
@@ -12937,15 +12998,35 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
     assertImmediateEligible(updated);
     const scheduled = Date.parse(String(f(updated, "Scheduled_Post_Date") || ""));
     const marker = Date.parse(String(f(updated, "Studio_Scheduled_At") || ""));
-    if (!Number.isFinite(scheduled) || scheduled > Date.now() || marker !== scheduled)
+    if (!Number.isFinite(scheduled) || scheduled > Date.now() || marker !== scheduled
+        || (canonicalImmediate && (!explicitPublishNowReceiptAligned(updated) || f(updated,PUBLISH_NOW_RECEIPT)?.operation_id!==commandId)))
       throw new HttpError(409, "Publish Now was not verified: the immediate schedule is missing or was replaced. Refresh the output before retrying.");
+  }
+  if (canonicalImmediate) {
+    // The canonical CAS bypasses the retired compatibility mutation transport.
+    // Mark the exact output dirty without rewriting it after the lane release.
+    studioInvalidateHotReads(env,env.AIRTABLE_OUTPUT_TABLE_ID,"PATCH");
+    await notifyStudioProfileSummary(env,env.AIRTABLE_OUTPUT_TABLE_ID,"PATCH",{records:[{id:match[1]}]}).catch(()=>null);
   }
   const due = studioPublishIsDue(updated);
   const approved = String(f(updated, "Output_Status") || "").trim() === "Approved for Publishing"
     || String(f(updated, "Review_Status") || "").trim() === "Approved";
   let dispatch = null;
   if (!holdReschedule && due && approved && (payload?.publish_now === true || !value || value.toLowerCase() === "immediate")) {
-    dispatch = await studioDispatchApprovedPublishNow(env, updated);
+    const guardedFresh = canonicalImmediate && atomicLane && (FRESH_VIDEO_OUTPUT_TYPES.includes(outputType) || outputType==="TikTok Video");
+    if (guardedFresh) {
+      // The minute publisher and this button share the same provider fence,
+      // budget, owner check and exact reservation. Never call a second publisher.
+      const result = await runStagedFreshVideoPublish(env,{onlyOutputId:match[1],ordinaryOnly:ordinaryTikTokSchedule(updated)});
+      const confirmed = result?.status==="dispatch_returned" && !result?.skipped;
+      const uncertain = result?.status==="dispatch_unconfirmed_no_replay";
+      if (uncertain) throw new HttpError(409,"Publish Now command committed; provider result uncertain. Do not resend until reconciled.");
+      const blocker = result?.deferrals?.find(x=>x.output===Number(f(updated,"Output_ID")))?.reason || result?.status || "queued";
+      dispatch = {ok:true,target:result?.target||"guarded-publisher",
+        status:confirmed?"dispatch_returned":"queued",message:confirmed?"Publisher accepted the immediate command; verify the provider receipt.":"Immediate command committed; publisher deferred: "+blocker};
+    } else {
+      dispatch = await studioDispatchApprovedPublishNow(env, updated);
+    }
     if (publishNowImmediate && (!dispatch || dispatch.ok !== true || dispatch.skipped)) {
       // Both existing buttons treat an HTTP success with null dispatch or
       // an unrecognized skip as a send. Surface the actual blocker instead.
@@ -12966,7 +13047,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
     ok: true,
     held_spam_rescheduled_pending_verification: holdReschedule,
     record: mapOperationsOutput(
-      await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1]).catch(() => updated)
+      await (canonicalImmediate ? readImmediate() : airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1])).catch(() => updated) || updated
     ),
     dispatch: dispatch
       ? {
@@ -12974,6 +13055,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
           skipped: dispatch?.skipped || null,
           target: dispatch?.target || dispatch?.plan?.target || null,
           message: dispatch?.message || null,
+          status: dispatch?.status || null,
         }
       : null,
   });
