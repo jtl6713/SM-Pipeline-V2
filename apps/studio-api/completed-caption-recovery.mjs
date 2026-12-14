@@ -32,7 +32,7 @@ export function captionRecoveryEligible(row){
     &&receipt.renderer_terminal_proof?.artifact?.sha256===receipt.sha256
     &&Number(receipt.renderer_terminal_proof?.artifact?.size_bytes)===Number(receipt.size_bytes));
 }
-export function captionRecoverySource(row,parent,request,idea){
+function captionRecoveryContext(row,parent,request,idea){
   if(!captionRecoveryEligible(row)||parent?.id!==row.content_item_id
     ||parent.content_profile_id!==row.content_profile_id||parent.production_request_id!==request?.id
     ||request.promoted_content_item_id!==parent.id||request.request_status!=="Promoted"
@@ -40,11 +40,49 @@ export function captionRecoverySource(row,parent,request,idea){
     ||idea.content_profile_id!==row.content_profile_id||idea.status!=="Promoted"
     ||idea.payload?.Studio_Hold_At||idea.production_mode==="manual"
     ||request.publish_status?.Test_Run_ID||/\[factory-revision|force exact/i.test(str(request.production_notes))
-    ||str(parent.extras?.Requested_Caption_Mode)!=="AI decides")return null;
+    ||str(parent.extras?.Requested_Caption_Mode)!=="AI decides")return false;
+  return true;
+}
+export function captionRecoverySource(row,parent,request,idea){
+  if(!captionRecoveryContext(row,parent,request,idea))return null;
   const caption=str(parent.extras?.Caption);
   if(!caption||/\.(?:jpe?g|png|mp4|mov|heic|webp)\b|^featuring\s*:/i.test(caption))return null;
   return caption;
 }
+
+/* One-time, source-authored remediation of the three Dec 14 blank-parent
+ * families. Exact original narration, owner, profile, producer and request
+ * must still match. No additional paid generation or broad fallback. */
+const blankParentSeeds={
+  "248d0092-f10e-40a8-8ef2-136c9a153c2b":{
+    request:"37cf28a0-5b0a-49ce-be82-e6bd0230e44d",idea:"4da98e61-5976-49cc-9651-25bf2237a425",
+    profile:"63c2e81b-0cd1-423d-a033-11366e69bdee",job:"spj-391aed91a259",
+    script:"In Astoria, New York City, stand two steel giants towering over Astoria Park. Catch sunset from the waterfront path as the skyline glows.",
+    caption:"Two iconic bridges, one waterfront walk. Take in the Hell Gate and RFK bridges from Astoria Park, then enjoy the skyline from the water’s edge. #Astoria #NYC #NewYorkShining"
+  },
+  "e3806924-e862-4955-9145-b2ec8c04157e":{
+    request:"3d34fa52-c288-4482-b3e9-c756ec6c4111",idea:"bf30bbd4-eb72-4c62-8133-8f7f4cba55dd",
+    profile:"aa4b857d-e588-46aa-97ba-77cdd3c25dff",job:"spj-b00364ba44bc",
+    script:"On Los Angeles’ Echo Park Lotus Loop, stroll the lakeside path framed by blooming lotuses.",
+    caption:"Slow down at Echo Park Lake. Follow the lakeside path past lotus blooms and catch glimpses of the Los Angeles skyline. #EchoPark #LosAngeles #LAShining"
+  },
+  "8b2c4b70-93b2-4798-a5ad-f7c0c7157ee7":{
+    request:"119a33a0-5dd2-462e-a895-9833780f7b70",idea:"19e05782-2260-4fcb-95fa-45aa616c3b09",
+    profile:"63c2e81b-0cd1-423d-a033-11366e69bdee",job:"spj-0fbfe82709e8",
+    script:"In New York City, the Brooklyn Heights Promenade was born from a highway battle. In the 1940s, Robert Moses planned the BQE straight through Brooklyn Heights; neighbors pushed back. The compromise stacked the expressway in a triple cantilever along the bluff, with a public walkway on top. It shielded the landmark district from traffic and gave everyone sweeping harbor views. That’s why the Promenade exists—and why it’s beloved today.",
+    caption:"The Brooklyn Heights Promenade is more than a beautiful view. Discover how neighborhood resistance to a highway plan helped create this beloved public walkway above the BQE. #BrooklynHeights #NYC #NewYorkShining"
+  }
+};
+export function scopedBlankParentCaption(row,parent,request,idea){
+  const seed=blankParentSeeds[parent?.id];
+  if(!seed||!captionRecoveryContext(row,parent,request,idea)||!rec(parent.airtable_record_id)
+    ||str(parent.extras?.Caption)||!str(parent.updated_at)
+    ||idea.production_mode!=="automatic"||request.id!==seed.request||idea.id!==seed.idea
+    ||parent.content_profile_id!==seed.profile||request.production_job?.job_id!==seed.job
+    ||parent.extras?.Voiceover_Script!==seed.script)return null;
+  return seed.caption;
+}
+
 export async function recoverCompletedCaptions({read,withLock,limit=4}={}){
   if(typeof read!=="function"||typeof withLock!=="function")throw Error("canonical recovery authority required");
   const n=Math.min(6,Math.max(1,Number(limit)||4));
@@ -62,17 +100,38 @@ export async function recoverCompletedCaptions({read,withLock,limit=4}={}){
         const path="platform_outputs?id=eq."+candidate.id;
         const row=one(await read(path+"&select=*&limit=2"));
         if(row?.airtable_record_id!==candidate.airtable_record_id||!captionRecoveryEligible(row))return "ineligible";
-        const parent=one(await read("content_items?id=eq."+row.content_item_id+"&select=id,content_profile_id,production_request_id,extras,updated_at&limit=2"));
+        const parent=one(await read("content_items?id=eq."+row.content_item_id+"&select=id,airtable_record_id,content_profile_id,production_request_id,extras,updated_at&limit=2"));
         if(!uuid(parent?.production_request_id))return "source_unverified";
         const request=one(await read("production_requests?id=eq."+parent.production_request_id+"&select=id,request_status,promoted_content_item_id,idea_candidate_id,production_job,production_notes,publish_status,output_plan,updated_at&limit=2"));
         if(!uuid(request?.idea_candidate_id))return "source_unverified";
         const idea=one(await read("idea_candidates?id=eq."+request.idea_candidate_id+"&select=id,status,content_profile_id,production_mode,payload&limit=2"));
-        const caption=captionRecoverySource(row,parent,request,idea);
-        if(!caption)return "source_unverified";
+        let caption=captionRecoverySource(row,parent,request,idea);
+        const seed=scopedBlankParentCaption(row,parent,request,idea);
+        if(!caption&&!seed)return "source_unverified";
         const full=await read("rpc/studio_quality_committed_fanout_20261213",{method:"POST",body:{p_request_id:request.id,p_content_id:parent.id,p_plan:request.output_plan}});
         if(full!==true)return "fanout_unverified";
+        if(!caption&&seed){
+          // Serialize with the existing content approval lease as well as
+          // the already-held destination lease. Re-read all source owners.
+          const seeded=await withLock(parent.airtable_record_id,async()=>{
+            const pp="content_items?id=eq."+parent.id;
+            const fresh=one(await read(pp+"&select=id,airtable_record_id,content_profile_id,production_request_id,extras,updated_at&limit=2"));
+            const rr=one(await read("production_requests?id=eq."+request.id+"&select=*&limit=2"));
+            const ii=one(await read("idea_candidates?id=eq."+idea.id+"&select=*&limit=2"));
+            const oo=one(await read(path+"&select=*&limit=2"));
+            if(!fresh||fresh.updated_at!==parent.updated_at||oo?.updated_at!==row.updated_at
+              ||scopedBlankParentCaption(oo,fresh,rr,ii)!==seed)return false;
+            if(await read("rpc/studio_quality_committed_fanout_20261213",{method:"POST",body:{p_request_id:rr.id,p_content_id:fresh.id,p_plan:rr.output_plan}})!==true)return false;
+            const saved=await read(pp+"&updated_at=eq."+encodeURIComponent(fresh.updated_at)+"&select=id,extras",
+              {method:"PATCH",headers:{Prefer:"return=representation"},body:{extras:{...fresh.extras,Caption:seed}}});
+            return Array.isArray(saved)&&saved.length===1&&saved[0].id===fresh.id&&saved[0].extras?.Caption===seed;
+          });
+          // Never use a speculative write or bypass the ordinary exact-copy
+          // recovery. The next nonpublishing cron handles the output.
+          return seeded?"parent_caption_restored":"source_changed";
+        }
         // Recheck the source revision immediately before the conditional write.
-        const fresh=one(await read("content_items?id=eq."+parent.id+"&select=id,content_profile_id,production_request_id,extras,updated_at&limit=2"));
+        const fresh=one(await read("content_items?id=eq."+parent.id+"&select=id,airtable_record_id,content_profile_id,production_request_id,extras,updated_at&limit=2"));
         if(!fresh||fresh.updated_at!==parent.updated_at||captionRecoverySource(row,fresh,request,idea)!==caption)return "source_changed";
         const written=await read(path+"&updated_at=eq."+encodeURIComponent(row.updated_at)
           +"&output_status=eq.Ready%20for%20Review&render_status=eq.Rendered&do_not_publish=is.false"
