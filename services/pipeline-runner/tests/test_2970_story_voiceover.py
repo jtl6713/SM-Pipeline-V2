@@ -551,7 +551,7 @@ def test_3159_new_cached_story_scope_and_no_paid_fallback(monkeypatch, request_i
     row["id"] = target
     url = f"https://media.chicagoshining.com/studio/previews/story-voiceover/{pid}/{'a'*64}.mp3"
     row["fields"].update(Content_Item=[pid], Output_Status="In Production", Render_Status="Blocked",
-                         Review_Status="Pending Review", Remotion_Error_Message=next(iter(story.STORY_CACHE_ERRORS)),
+                         Review_Status="Pending Review", Remotion_Error_Message="Studio Story narration integrity guard: Story narration preparation failed; reconcile its exact attempt",
                          Final_File_URL="", Composition_ID="Story", Render_Clip_List_JSON='[{"durationFrames":300}]')
     proof={"state":"failed","fingerprint":"a"*64,"sha256":"b"*64,"url":url}
     row["fields"][story.RECEIPT]=json.dumps(proof)
@@ -1144,7 +1144,7 @@ def test_binding_failure_rearm_uses_only_exact_durable_cache(monkeypatch,error,s
     p=parent()
     data=b"normalized"
     text=story.story_text(p["fields"]["Voiceover_Script"])
-    digest=story.fingerprint(p["id"],"voice-1",text,10)
+    digest=story.fingerprint(p["id"],"voice-1",text,story.story_seconds(output()))
     url=f"https://media.chicagoshining.com/studio/previews/story-voiceover/{p['id']}/{digest}.mp3"
     claim={"fingerprint":digest,"state":state,"url":url,"sha256":hashlib.sha256(data).hexdigest(),
            "provenance_version":1,"claim_token":"11111111-1111-4111-8111-111111111111"}
