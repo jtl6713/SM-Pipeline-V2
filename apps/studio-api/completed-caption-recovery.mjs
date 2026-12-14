@@ -105,6 +105,39 @@ export function independentPromenadeCaption(row,parent,request,idea){
   return seed.caption;
 }
 
+// Exact completed reservation repair. The future legacy reservation remains
+// unchanged. Never infer approval or dispatch authority from its label.
+const reservedTikTokId="9a1a4c9b-82a4-4489-a431-d40fd9179728";
+const reservedTikTokRec="reclLeVNhty8nWfMb";
+export function reservedTikTokEligible(row){
+  const b=row?.error_messages||{};
+  if(row?.id!==reservedTikTokId||row.airtable_record_id!==reservedTikTokRec
+    ||row.content_item_id!=="d3053858-3d1b-4ff6-b81b-d37cc9deb62d"
+    ||row.content_profile_id!=="aa4b857d-e588-46aa-97ba-77cdd3c25dff"
+    ||row.platform!=="TikTok"||row.publish_status!=="Ready to Publish"
+    ||row.remotion_job_id!=="job-20261214175859-92454e41-12dc1a7d1dd76fa568c5101d5b5003a0"
+    ||Date.parse(row.scheduled_post_date)!==Date.parse("2026-12-29T06:01:00Z")
+    ||Date.parse(row.scheduled_post_date)<=Date.now()
+    ||![null,false].includes(row.auto_publish_enabled)
+    ||["SM_Factory_Supabase_Approval_Receipt","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Locked_At",
+        "Studio_Render_Review_Hold_ID","Studio_Review_Hold_ID","Replace_Transaction_ID","TikTok_Post_ID","TikTok_Video_ID",
+        "Platform_Publish_Response_JSON"].some(k=>present(b[k]))
+    ||["Publish_Attempt_Count","Studio_Publish_Dispatch_Count"].some(k=>str(b[k])!==""&&str(b[k])!=="0"))return false;
+  // Only normalize these three verified preapproval attributes in memory.
+  // The actual conditional PATCH preserves them and writes copy alone.
+  return captionRecoveryEligible({...row,scheduled_post_date:null,publish_status:"Not Ready",auto_publish_enabled:false});
+}
+export function reservedTikTokCaption(row,parent,request,idea){
+  if(!reservedTikTokEligible(row)||!captionRecoveryContext({...row,scheduled_post_date:null,publish_status:"Not Ready",auto_publish_enabled:false},parent,request,idea,{allowRender:true})
+    ||request.id!=="360a3498-f606-45fe-819c-2515f42b73cf"||idea.id!=="cb8df0ed-e7e0-40ae-b1c1-e9e19c8860f8"
+    ||request.production_job?.job_id!=="spj-f89620cf3d3c"||request.production_notes!=="origin=autonomous"
+    ||idea.production_mode!=="automatic"||str(request.publish_status?.Requested_Caption)
+    ||/force exact/i.test(str(request.publish_status?.Caption_Mode))
+    ||parent.extras?.Voiceover_Script!=="In Los Angeles, the Venice Canals tell the story of a seaside dream. Stroll the footbridges, spot vintage bungalows and wildlife, and hear how Abbot Kinney’s 1905 vision was later restored into today’s peaceful, walkable waterways."
+    ||parent.extras?.Caption!=="Venice Canals, decoded. Where to start, which bridges to cross, and when to catch those glassy reflections. A quiet LA stroll with history, wildlife, and postcard views—steps from the beach.\nSave this for your next Los Angeles walk and tell us your favorite bridge.")return null;
+  return parent.extras.Caption;
+}
+
 export async function recoverCompletedCaptions({read,withLock,limit=4}={}){
   if(typeof read!=="function"||typeof withLock!=="function")throw Error("canonical recovery authority required");
   const n=Math.min(6,Math.max(1,Number(limit)||4));
@@ -114,14 +147,16 @@ export async function recoverCompletedCaptions({read,withLock,limit=4}={}){
     +"&error_messages->>Studio_Effective_Caption_Mode=eq.AI%20decides"
     +"&select=id,airtable_record_id&order=output_number.asc&limit="+n);
   if(!Array.isArray(candidates)||candidates.length>n)throw Error("caption recovery inventory unavailable");
+  const reserved=one(await read("platform_outputs?id=eq."+reservedTikTokId+"&select=id,airtable_record_id,output_caption&limit=2"));
+  const work=reserved?.id===reservedTikTokId&&reserved.airtable_record_id===reservedTikTokRec&&!str(reserved.output_caption)?[...candidates,reserved]:candidates;
   const results=[];
-  for(const candidate of candidates){
+  for(const candidate of work){
     if(!uuid(candidate?.id)||!rec(candidate?.airtable_record_id))continue;
     try{
       const result=await withLock(candidate.airtable_record_id,async()=>{
         const path="platform_outputs?id=eq."+candidate.id;
         const row=one(await read(path+"&select=*&limit=2"));
-        if(row?.airtable_record_id!==candidate.airtable_record_id||!captionRecoveryEligible(row))return "ineligible";
+        if(row?.airtable_record_id!==candidate.airtable_record_id||!(captionRecoveryEligible(row)||reservedTikTokEligible(row)))return "ineligible";
         const parent=one(await read("content_items?id=eq."+row.content_item_id+"&select=id,airtable_record_id,content_profile_id,production_request_id,extras,updated_at&limit=2"));
         if(!uuid(parent?.production_request_id))return "source_unverified";
         const request=one(await read("production_requests?id=eq."+parent.production_request_id+"&select=id,request_status,promoted_content_item_id,idea_candidate_id,production_job,production_notes,publish_status,output_plan,updated_at&limit=2"));
@@ -129,7 +164,8 @@ export async function recoverCompletedCaptions({read,withLock,limit=4}={}){
         const idea=one(await read("idea_candidates?id=eq."+request.idea_candidate_id+"&select=id,status,content_profile_id,production_mode,payload&limit=2"));
         let caption=captionRecoverySource(row,parent,request,idea);
         const seed=scopedBlankParentCaption(row,parent,request,idea);
-        const independent=independentPromenadeCaption(row,parent,request,idea);
+        const reservedCopy=reservedTikTokCaption(row,parent,request,idea);
+        const independent=independentPromenadeCaption(row,parent,request,idea)||reservedCopy;
         if(!caption&&!seed&&!independent)return "source_unverified";
         const full=await read("rpc/studio_quality_committed_fanout_20261213",{method:"POST",body:{p_request_id:request.id,p_content_id:parent.id,p_plan:request.output_plan}});
         if(full!==true)return "fanout_unverified";
@@ -160,13 +196,13 @@ export async function recoverCompletedCaptions({read,withLock,limit=4}={}){
           const rr=one(await read("production_requests?id=eq."+request.id+"&select=*&limit=2"));
           const ii=one(await read("idea_candidates?id=eq."+idea.id+"&select=*&limit=2"));
           const oo=one(await read(path+"&select=*&limit=2"));
-          if(oo?.updated_at!==row.updated_at||independentPromenadeCaption(oo,fresh,rr,ii)!==independent)return "source_changed";
+          if(oo?.updated_at!==row.updated_at||(reservedCopy?reservedTikTokCaption(oo,fresh,rr,ii):independentPromenadeCaption(oo,fresh,rr,ii))!==independent)return "source_changed";
           if(await read("rpc/studio_quality_committed_fanout_20261213",{method:"POST",body:{p_request_id:rr.id,p_content_id:fresh.id,p_plan:rr.output_plan}})!==true)return "fanout_unverified";
           caption=independent;
         }else if(captionRecoverySource(row,fresh,request,idea)!==caption)return "source_changed";
         const written=await read(path+"&updated_at=eq."+encodeURIComponent(row.updated_at)
           +"&output_status=eq.Ready%20for%20Review&render_status=eq.Rendered&do_not_publish=is.false"
-          +"&auto_publish_enabled=is.false&test_run_id=is.null&publish_status=eq.Not%20Ready"
+          +(reservedCopy?"&auto_publish_enabled="+(row.auto_publish_enabled===null?"is.null":"is.false")+"&publish_status=eq.Ready%20to%20Publish&scheduled_post_date=eq."+encodeURIComponent(row.scheduled_post_date):"&auto_publish_enabled=is.false&publish_status=eq.Not%20Ready")+"&test_run_id=is.null"
           +"&or=(output_caption.is.null,output_caption.eq.)",
           {method:"PATCH",headers:{Prefer:"return=representation"},body:{output_caption:caption}});
         if(!Array.isArray(written)||written.length!==1||written[0].id!==row.id||written[0].output_caption!==caption)return "write_unconfirmed";
@@ -174,12 +210,13 @@ export async function recoverCompletedCaptions({read,withLock,limit=4}={}){
         if(verified?.output_caption!==caption||verified?.final_file_url!==row.final_file_url
           ||verified?.studio_preview_url!==row.studio_preview_url||verified?.remotion_job_id!==row.remotion_job_id
           ||verified?.output_status!==row.output_status||verified?.review_status!==row.review_status
-          ||verified?.publish_status!==row.publish_status||verified?.do_not_publish!==row.do_not_publish)return "readback_unconfirmed";
+          ||verified?.publish_status!==row.publish_status||verified?.do_not_publish!==row.do_not_publish
+          ||(reservedCopy&&(verified?.scheduled_post_date!==row.scheduled_post_date||verified?.auto_publish_enabled!==row.auto_publish_enabled||verified?.production_approved_at!==row.production_approved_at)))return "readback_unconfirmed";
         return "caption_restored";
       });
       results.push({output:candidate.airtable_record_id,status:result});
     }catch{results.push({output:candidate.airtable_record_id,status:"deferred_or_unconfirmed"});}
   }
-  return {scanned:candidates.length,restored:results.filter(x=>x.status==="caption_restored").length,results,
+  return {scanned:work.length,restored:results.filter(x=>x.status==="caption_restored").length,results,
     approval_actions:0,schedule_actions:0,publish_actions:0,render_actions:0};
 }
