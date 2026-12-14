@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   FACTORY_HANDOFF_SCHEMA, FACTORY_HANDOFF_SIGNATURE, FACTORY_HANDOFF_RUNBOOK,
   assessProductionFactoryHandoff, auditFactoryCardProjection, scanRecentProductionFactoryHandoffs,
-  newStoryNarrationIssue, newStoryNarrationCandidate, storyMarketIssue, staleStoryQueueIssue,
+  newStoryNarrationIssue, newStoryNarrationCandidate, storyMarketIssue, staleStoryQueueIssue, missingRenderStageIssue,
 } from "./quality-factory-handoff.mjs";
 
 const request=()=>({
@@ -609,4 +609,18 @@ test("#4632 independently reviewable siblings do not mark an active parent compl
   assert.equal(result.ready_count,3);
   assert.equal(result.findings.length,0);
   assert.equal(result.stop_before_factory_approval,true);
+});
+
+
+test("#4632 missing render stage distinguishes stale rows from live producer progress and holds",()=>{
+  const row={output_status:"In Production",render_status:null,updated_at:"2026-12-14T05:00:00Z"};
+  const at="2026-12-14T05:30:00Z";
+  const stale={production_job:{step:"stamp",updated_at:"2026-12-14T05:00:00Z"}};
+  const active={production_job:{step:"render",updated_at:"2026-12-14T05:28:00Z"}};
+  assert.equal(missingRenderStageIssue(row,stale,at),"missing_render_stage_requires_reconciliation");
+  assert.equal(missingRenderStageIssue({...row,remotion_job_id:"existing-job"},stale,at),"missing_render_stage_owned_job_requires_reconciliation");
+  assert.equal(missingRenderStageIssue(row,active,at),null);
+  assert.equal(missingRenderStageIssue({...row,do_not_publish:true},stale,at),null);
+  assert.equal(missingRenderStageIssue({...row,render_status:"Rendering"},stale,at),null);
+  assert.equal(missingRenderStageIssue({...row,updated_at:"2026-12-14T05:28:00Z"},stale,at),null);
 });
