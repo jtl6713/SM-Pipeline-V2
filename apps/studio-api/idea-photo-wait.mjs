@@ -480,7 +480,7 @@ export function selectMatchedPhotos({ matches, min, max, pendingBatchIds, force 
 export const IDEA_MANAGE_PHOTO_PAUSE_RE = /^ez-photo-manage-pause=([^\n]+)$/im;
 
 export function ideaManagePhotoPauseUntil(notes) {
-  const match = String(notes || "").match(IDEA_MANAGE_PHOTO_PAUSE_RE);
+  const match = ideaMachineNoteLines(notes).join("\n").match(IDEA_MANAGE_PHOTO_PAUSE_RE);
   if (!match) return null;
   const ms = Date.parse(String(match[1] || "").trim());
   return Number.isFinite(ms) ? ms : null;
