@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1197-selected-photo-recovery-4615";
+  const BUILD_ID = "item4-0.6.1198-actionable-review-4615";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -4017,9 +4017,18 @@
     const progress = Number(p.prepared_count)>0 ? Number(p.prepared_count)+" prepared photos saved" : "";
     const failures={visual_screen_unavailable:"Visual screening service unavailable",overlay_review:"Photo needs overlay review",asset_policy_rejected:"Photo is not eligible",watermark_service_failed:"Watermark service failed",prepared_asset_changed:"Previously prepared photo changed",checkpoint_unconfirmed:"Preparation checkpoint not confirmed",preparation_incomplete:"Photo preparation incomplete"};
     const failure=p.preparation_failure;
-    const exact=failures[failure?.code] ? failures[failure.code]+(Number.isInteger(failure.position)?` (photo ${failure.position})`:"") : "";
+    Object.assign(failures,{asset_missing:"Assigned photo no longer available",asset_profile_mismatch:"Photo belongs to a different profile",asset_rights_unverified:"Photo usage rights not cleared",asset_new_media_required:"Photo predates this new-media brief",request_ownership_conflict:"Existing Production request requires reconciliation",request_review_unverified:"Request rejected; exact cause not recorded"});
+    const exact=failures[failure?.code] ? failures[failure.code]+(failure.asset_name?" — "+failure.asset_name:"")+(Number.isInteger(failure.position)?` (photo ${failure.position})`:"") :
+      p.status==="blocked"&&p.reason==="review_required"?"Exact cause was not recorded; no photo has been identified":"";
+    const action=p.status!=="blocked"?"":failure?.asset_id&&["asset_missing","asset_profile_mismatch","asset_rights_unverified","asset_new_media_required","asset_policy_rejected","overlay_review","prepared_asset_changed"].includes(failure.code)
+      ?"In Manage, find the named photo in the assigned selection; remove or correct it in Asset Manager, save, then Create VO timeline."
+      :p.reason==="review_required"||p.reason==="service_recovery_exhausted"||p.reason==="admission_configuration_requires_review"||failure?.code==="request_ownership_conflict"
+        ?"Technical investigation required. Do not remove photos unless a specific asset is identified."
+        :p.reason==="authorization_changed"?"Check profile access and production permissions before retrying."
+        :p.reason==="idea_changed"?"Reopen Manage and verify the saved selection, route and hold status before retrying.":"";
+
     const recovery = p.automatic_recovery_used === true ? (p.status === "blocked" ? "Automatic recovery budget exhausted" : "Bounded automatic service recovery") : "";
-    return [reason,recovery,exact,progress,age,last,next].filter(Boolean).join(" · ");
+    return [reason,recovery,exact,action,progress,age,last,next].filter(Boolean).join(" · ");
   }
   function automaticSelectedVoEligible(idea) {
     const count = automaticSelectedVoIds(idea).length;
@@ -4107,7 +4116,7 @@
           : idea?.selected_vo_pending?.status === "blocked"
           ? idea.selected_vo_pending.reason === "service_recovery_exhausted"
             ? selectedVoQueueDescription(idea)+". Your selection and saved preparation are retained. Technical recovery is needed; changing your photos is not required."
-            : "The queued request needs review. "+selectedVoQueueDescription(idea)+". Verify the selected photos and click Create VO timeline to try again."
+            : "The queued request needs review. "+selectedVoQueueDescription(idea)
           : idea?.library_asset_ids?.some(id=>idea.library_asset_kinds?.[id]==="clip")
           ? "Your clips are saved. Use a clip-capable Production workflow; Create VO timeline accepts stills only."
           : count >= 2 && count <= 10
