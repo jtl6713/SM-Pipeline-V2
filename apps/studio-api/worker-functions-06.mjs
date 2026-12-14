@@ -1,3 +1,4 @@
+import { readProductionPressure } from "./production-intake-pressure.mjs";
 import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
 import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl, preparedLibraryDraftPriority } from "./ready-production-delivery.mjs";
@@ -2440,6 +2441,7 @@ export async function fillAutonomousScheduledHour(env, authorization, {
   let createdCount = 0;
   let workingLast = last;
   const failedProfiles = [];
+  const pressureDeferrals = [];
   for (const candidate of order) {
     const createBudget = Math.min(
       autonomousOpenIdeasCreateBudget(openIdeasCount, createdCount),
@@ -2447,6 +2449,14 @@ export async function fillAutonomousScheduledHour(env, authorization, {
     );
     if (createBudget <= 0) break;
     if (!candidate?.id || !autonomousProfileHourOpen({ slot, ideas_by_profile: counts, hour_profile_skip: skips }, slot, candidate.id)) {
+      continue;
+    }
+    // This hourly lane creates an Idea AND its Production draft. Defer only
+    // the speculative new pair; existing drafts were drained before this call.
+    const pressure=await readProductionPressure(env,candidate.id,path=>supabaseRest(env,path));
+    console.info("4632 hourly intake pressure",JSON.stringify({profile_id:candidate.id,...pressure}));
+    if(pressure.defer){
+      pressureDeferrals.push({profile_id:candidate.id,reason:pressure.reason});
       continue;
     }
     let outcome;
@@ -2477,12 +2487,20 @@ export async function fillAutonomousScheduledHour(env, authorization, {
     ...workingLast, status: "failed",
     skip_reason: unavailable.length ? "profile_inventory_unavailable" : "hour_creation_failed", unavailable, failed_profiles:failedProfiles, hour_complete: false,
   });
+  if(pressureDeferrals.length && !unavailable.length && !failedProfiles.length){
+    workingLast=await studioSaveAutonomousLastRun(env,{
+      ...workingLast,slot,status:createdCount?"producing":"skipped",
+      skip_reason:createdCount?null:"production_backpressure",
+      production_pressure_deferrals:pressureDeferrals,hour_complete:false,
+      ideas_by_profile:counts,hour_profile_skip:skips,
+    });
+  }
   const stillOpen = autonomousRefillProfilesStillOpen(profiles, refillScores, workingLast, slot);
   // Preserve the global open-Idea cap.
   const cappedOut = (openIdeasRoom > 0 && autonomousOpenIdeasCreateBudget(openIdeasCount, createdCount) <= 0)
     || createdCount >= globalInventory.remaining_ideas;
   return {
-    terminal: unavailable.length === 0 && failedProfiles.length === 0 && (stillOpen.length === 0 || cappedOut),
+    terminal: unavailable.length === 0 && failedProfiles.length === 0 && pressureDeferrals.length===0 && (stillOpen.length === 0 || cappedOut),
     created_count: createdCount,
     last: workingLast,
     result: workingLast,
