@@ -1,0 +1,85 @@
+"""Ordinary committed fanout recovery keeps the existing one-shot admission fences."""
+from copy import deepcopy
+from unittest.mock import Mock
+import pytest
+from studio_produce import parked_stamp_recovery as recovery
+
+
+@pytest.fixture
+def family(monkeypatch):
+    monkeypatch.setattr(recovery, "job_is_stale", lambda job: True)
+    monkeypatch.setattr(recovery, "needs_selected_photo_acceptance", lambda request: False)
+    monkeypatch.setattr(recovery, "producer_claim_route", lambda row: False)
+    monkeypatch.setattr(recovery, "claim_marker", lambda row: None)
+    monkeypatch.setattr(recovery, "snapshot", lambda row: {"id": row["id"]})
+    parent={"id":"recParent","fields":{}}
+    request={"id":"recOrdinary","fields":{
+        "Production_Notes":"origin=autonomous","Script_Mode":"AI decides",
+        "Voiceover_Mode":"Yes","Promoted_Content_Item":[parent["id"]],
+        "Request_Status":"Promoted","Studio_Master_Asset_Status":"Ready",
+        "Studio_Variant_Status":"Ready","Studio_Output_Plan_Status":"Ready"}}
+    job={"job_id":"spj-test","step":"stamp","route":"uploaded:photo_sequence",
+         "detail":recovery.WAIT_DETAIL}
+    rows=[{"id":f"recOutput{i}","fields":{"Output_ID":i+1,
+          "Content_Item":[parent["id"]],"Output_Status":"In Production",
+          "Do_Not_Publish":False,"Auto_Publish_Enabled":False,
+          "Publish_Status":"Not Ready"}} for i in range(6)]
+    rows[0]["fields"].update({"Do_Not_Publish":True,
+          "Publish_Hold_Reason":recovery.PUBLISH_ONLY_HOLD,"Publish_Hold_Source":"pipeline"})
+    rows[5]["fields"].update({"Studio_Output_Type":"Story","Render_Status":"Blocked",
+          "Remotion_Error_Message":recovery.STORY_MISSING_SENTENCE})
+    return request,job,parent,rows
+
+
+def candidate(family, *, parity=None, rest=None):
+    request,job,parent,rows=family
+    return recovery.ordinary_committed_stamp_candidate(Mock(),request,job,parent,rows,
+         parity=parity or Mock(return_value=True),rest=rest or Mock(return_value=[]))
+
+
+def test_new_family_reuses_authoritative_parity_and_claim_check(family):
+    before=deepcopy(family)
+    parity=Mock(return_value=True)
+    rest=Mock(return_value=[])
+    assert candidate(family,parity=parity,rest=rest)
+    parity.assert_called_once()
+    rest.assert_called_once()
+    assert "&limit=1" in rest.call_args.args[0]
+    assert family==before
+
+
+@pytest.mark.parametrize("patch",[
+    {"Remotion_Job_ID":"already-running"},{"Production_Approved_At":"date"},
+    {"Voiceover_URL":"paid audio"},{"Studio_Story_Voiceover_Receipt_JSON":"receipt"},
+    {"Scheduled_Post_Date":"date"},{"Auto_Publish_Enabled":True},
+    {"Output_Status":"Ready for Review"},{"Render_Status":"Rendered"},
+    {"Publish_Hold_Reason":"owner hold"},
+])
+def test_refuses_owned_or_changed_outputs(family,patch):
+    family[3][1]["fields"].update(patch)
+    assert not candidate(family)
+
+
+def test_refuses_unknown_fanout_or_existing_claim(family):
+    assert not candidate(family,parity=Mock(return_value=False))
+    assert not candidate(family,rest=Mock(return_value=[{"claim_id":"old"}]))
+    assert not candidate(family,rest=Mock(return_value=None))
+
+
+def test_refuses_manual_exact_or_different_step(family):
+    request,job,parent,rows=family
+    for patch in ({"Production_Notes":"owner requested"},{"Script_Mode":"Force exact"},
+                  {"Test_Run_ID":"test"}):
+        changed=deepcopy(request)
+        changed["fields"].update(patch)
+        assert not candidate((changed,job,parent,rows))
+    assert not candidate((request,{**job,"step":"render"},parent,rows))
+    assert not candidate((request,{**job,"paused":True},parent,rows))
+
+
+def test_refuses_changed_hold_and_duplicate_destination(family):
+    family[3][0]["fields"]["Publish_Hold_Source"]="owner"
+    assert not candidate(family)
+    family[3][0]["fields"]["Publish_Hold_Source"]="pipeline"
+    family[3][1]["fields"]["Output_ID"]=1
+    assert not candidate(family)
