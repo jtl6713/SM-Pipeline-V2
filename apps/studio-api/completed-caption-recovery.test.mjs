@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {captionRecoveryEligible,captionRecoverySource,scopedBlankParentCaption,recoverCompletedCaptions} from "./completed-caption-recovery.mjs";
+import {captionRecoveryEligible,captionRecoverySource,scopedBlankParentCaption,independentPromenadeCaption,recoverCompletedCaptions} from "./completed-caption-recovery.mjs";
 const ids=Array.from({length:4},(_,i)=>"00000000-0000-4000-8000-"+String(i+1).padStart(12,"0"));
 function fixture(){
   const sha="a".repeat(64),url="https://media.chicagoshining.com/studio/previews/original.mp4";
@@ -108,4 +108,48 @@ test("exact blank-parent source is seeded under both locks, then ordinary recove
   assert.equal(row.remotion_job_id,"original");
   assert.deepEqual(writes,["parent","output"]);
   assert.equal((await recoverCompletedCaptions({read,withLock})).restored,0);
+});
+
+
+test("exact completed Promenade output can recover while held sibling keeps parent rendering",async()=>{
+ const {row,parent,request,idea}=fixture();
+ Object.assign(parent,{id:"8b2c4b70-93b2-4798-a5ad-f7c0c7157ee7",
+   content_profile_id:"63c2e81b-0cd1-423d-a033-11366e69bdee",production_request_id:"119a33a0-5dd2-462e-a895-9833780f7b70"});
+ parent.extras={Requested_Caption_Mode:"AI decides",Voiceover_Script:"In New York City, the Brooklyn Heights Promenade was born from a highway battle. In the 1940s, Robert Moses planned the BQE straight through Brooklyn Heights; neighbors pushed back. The compromise stacked the expressway in a triple cantilever along the bluff, with a public walkway on top. It shielded the landmark district from traffic and gave everyone sweeping harbor views. That’s why the Promenade exists—and why it’s beloved today."};
+ Object.assign(request,{id:parent.production_request_id,promoted_content_item_id:parent.id,idea_candidate_id:"19e05782-2260-4fcb-95fa-45aa616c3b09",production_job:{step:"render",job_id:"spj-0fbfe82709e8"},production_notes:"origin=autonomous"});
+ Object.assign(idea,{id:request.idea_candidate_id,content_profile_id:parent.content_profile_id});
+ Object.assign(row,{id:"72c0c1fa-70f0-4a6e-a12b-25d7abb33c6e",airtable_record_id:"recFnFxZCWE2hVSAx",content_item_id:parent.id,content_profile_id:parent.content_profile_id});
+ const caption=independentPromenadeCaption(row,parent,request,idea);
+ assert.match(caption,/Brooklyn Heights Promenade/);
+ assert.equal(captionRecoverySource(row,parent,request,idea),null);
+ for(const patch of [{id:ids[0]},{airtable_record_id:"rec12345678901234"},{do_not_publish:true},{publish_status:"Ready to Publish"},{render_status:"Rendering"},{production_approved_at:"date"},{output_caption:"owner words"}]){
+   assert.equal(independentPromenadeCaption({...row,...patch},parent,request,idea),null);
+ }
+ assert.equal(independentPromenadeCaption(row,{...parent,extras:{...parent.extras,Caption:"different copy"}},request,idea),null);
+ assert.equal(independentPromenadeCaption(row,parent,{...request,production_notes:"other"},idea),null);
+ assert.equal(independentPromenadeCaption(row,parent,{...request,publish_status:{Requested_Caption:"owner copy"}},idea),null);
+ assert.equal(independentPromenadeCaption(row,parent,request,{...idea,production_mode:"manual"}),null);
+ let writes=0,locked=false,full=true,changed=false,fanoutReads=0;
+ const read=async(path,opts)=>{
+   if(path.startsWith("platform_outputs?output_status"))return row.output_caption?[]:[{id:row.id,airtable_record_id:row.airtable_record_id}];
+   if(path.startsWith("content_items?")){assert.notEqual(opts?.method,"PATCH");return [parent];}
+   if(path.startsWith("production_requests?"))return [changed&&path.includes("select=*")?{...request,production_job:{...request.production_job,job_id:"changed"}}:request];
+   if(path.startsWith("idea_candidates?"))return [idea];
+   if(path.startsWith("rpc/")){fanoutReads++;return full;}
+   if(opts?.method==="PATCH"){
+     assert.equal(locked,true);assert.match(path,/updated_at=eq./);
+     assert.deepEqual(opts.body,{output_caption:caption});writes++;Object.assign(row,opts.body);return [row];
+   }
+   return [row];
+ };
+ const withLock=async(id,fn)=>{assert.equal(id,row.airtable_record_id);locked=true;try{return await fn();}finally{locked=false;}};
+ full=false;assert.equal((await recoverCompletedCaptions({read,withLock})).restored,0);
+ full=true;changed=true;assert.equal((await recoverCompletedCaptions({read,withLock})).restored,0);
+ assert.equal(writes,0);
+ changed=false;fanoutReads=0;
+ const result=await recoverCompletedCaptions({read,withLock});
+ assert.equal(result.restored,1);assert.equal(fanoutReads,2);
+ assert.equal(result.render_actions,0);assert.equal(result.publish_actions,0);
+ assert.equal(row.remotion_job_id,"original");assert.equal(request.production_job.step,"render");assert.equal(parent.extras.Caption,undefined);
+ assert.equal((await recoverCompletedCaptions({read,withLock})).restored,0);assert.equal(writes,1);
 });
