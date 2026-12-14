@@ -251,8 +251,23 @@ async function scanNewStoryNarration(read,outputs,readPreview,checkedAt) {
 }
 
 function activeJob(request) {
-  return /^(queued|running|rendering|processing|producing|promoting|waiting|admitted|claimed)$/i
+  return /^(queued|running|rendering|processing|producing|promoting|waiting|admitted|claimed|themes|audio|images|ingest|queue_crops|crops|stamp|render)$/i
     .test(str(request?.production_job?.step || request?.production_job?.status));
+}
+
+// Record age is only an inactivity signal, not a verified lease or a render
+// runtime limit. Never launch a replacement job from this diagnostic.
+export function missingRenderStageIssue(row,request,checkedAt,{staleMinutes=15}={}){
+  if(str(row.output_status)!=="In Production" || str(row.render_status) ||
+     row.test_run_id || row.do_not_publish===true || row.review_hold_active ||
+     row.safety_hold_active || terminalOutput(row) || str(row.review_status)==="Approved")return null;
+  const observed=Date.parse(checkedAt);
+  const progress=Date.parse(row.updated_at||row.created_at||"");
+  const parentProgress=activeJob(request)?Date.parse(request?.production_job?.updated_at||""):NaN;
+  const threshold=Math.max(1,Number(staleMinutes)||15)*60000;
+  if(!Number.isFinite(observed)||!Number.isFinite(progress)||observed-progress<threshold)return null;
+  if(activeJob(request)&&(!Number.isFinite(parentProgress)||observed-parentProgress<threshold))return null;
+  return row.remotion_job_id?"missing_render_stage_owned_job_requires_reconciliation":"missing_render_stage_requires_reconciliation";
 }
 function planItems(request) {
   const raw=request?.output_plan;
@@ -486,6 +501,13 @@ export function assessProductionFactoryHandoff({
       || /^(failed|error)$/i.test(str(row.publish_status));
     if(problem){
       report.findings.push(incident({stage:"produce",kind:"production_factory_handoff",reason:"generation_or_render_failed",output:row,remediation:"Diagnose exact typed job/asset/voiceover error; use existing bounded producer/render recovery and verify public result, never restart a provider publish"}));
+      continue;
+    }
+    const missingStage=missingRenderStageIssue(row,request,at);
+    if(missingStage){
+      report.findings.push(incident({stage:"produce",kind:"production_factory_handoff",reason:missingStage,output:row,
+        remediation:"Reconcile canonical source, producer lease, render identity and last meaningful stage event. Resume only the missing stage through the existing producer; never relaunch an owned job.",
+        more:{last_record_change:row.updated_at||row.created_at||null,render_job_present:Boolean(row.remotion_job_id),retry_authorized:false}}));
       continue;
     }
     const artifactReady= nativePhoto(row)
