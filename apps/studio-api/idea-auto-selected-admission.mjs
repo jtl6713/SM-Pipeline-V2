@@ -1,3 +1,4 @@
+import { qualifyNativePhotoSelection } from "./idea-photo-source-readiness.mjs";
 import { ideaAutoListenContentType, ideaManagePhotoPauseActive, parseIdeaNotedMediaIds } from "./idea-photo-wait.mjs";
 import { candidateMediaEligible, candidateRequiresNewMedia } from "./idea-candidate-media.mjs";
 import { autonomousItem4Platforms } from "./autonomous-produce.mjs";
@@ -21,7 +22,7 @@ export function automaticIdeaRouteDefaults(fields = {}) {
 export function automaticSelectedIdeaAdmission(fields = {}, now = Date.now()) {
   if (fields.Studio_Production_Mode !== "automatic" || fields.Studio_Production_Source !== "idea" ||
       !["Generated","Approved"].includes(fields.Candidate_Status) || !candidateMediaEligible(fields) ||
-      fields.Test_Run_ID || fields.Promoted_Content_Record_ID || fields["Content Items"]?.length ||
+      fields.Studio_Hold_At || fields.Test_Run_ID || fields.Promoted_Content_Record_ID || fields["Content Items"]?.length ||
       fields["Production Requests"]?.length || fields.Production_Request?.length ||
       fields.Studio_Photo_Wait_Status !== "Not Needed" || fields.Studio_Candidate_Manual_Selection !== true ||
       fields.Studio_Selected_VO_Pending || fields.Studio_Selected_VO_Receipt ||
@@ -34,10 +35,21 @@ export function automaticSelectedIdeaAdmission(fields = {}, now = Date.now()) {
       new Set(ids).size!==ids.length || ids.length>50) return null;
   const route = automaticIdeaRouteDefaults(fields);
   if (!["Carousel","Photo Set","Feed Post"].includes(route.content_type) || !route.platforms.length) return null;
+  const explicitPlatforms = Array.isArray(fields.Production_Target_Platforms) ? fields.Production_Target_Platforms : [];
+  if (explicitPlatforms.length && (new Set(explicitPlatforms).size !== explicitPlatforms.length || route.platforms.length !== explicitPlatforms.length)) return null;
   const minimum = Math.max(route.content_type==="Feed Post"?1:2,Number(fields.Required_New_Image_Count)||0,
     Number(fields.Production_Carousel_Slide_Count_Min)||0,
     fields.Production_Carousel_Slide_Count_Mode==="Exact"?Number(fields.Production_Carousel_Slide_Count)||0:0);
   if (ids.length<minimum) return null;
+  if (["Photo Set","Carousel"].includes(route.content_type)) {
+    const mode=fields.Production_Carousel_Slide_Count_Mode;
+    const count=Number(fields.Production_Carousel_Slide_Count),max=Number(fields.Production_Carousel_Slide_Count_Max);
+    if (mode==="Exact" && (!Number.isInteger(count) || count<1 || ids.length!==count)) return null;
+    if (mode==="Target range") {
+      const min=Number(fields.Production_Carousel_Slide_Count_Min);
+      if (!Number.isInteger(min) || min<1 || !Number.isInteger(max) || max<minimum || ids.length>max) return null;
+    }
+  }
   return {...route, ids};
 }
 
@@ -62,18 +74,23 @@ export function readyProductionIdeaPlan(idea, requestRecord, {f,canonicalProduct
 }
 
 export async function validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason}) {
-    const profileId = firstLinkedRecordId(f(idea,"Content_Profile"));
-    const profile = profileId ? await airtableFetch(env,STUDIO_IDEA_PROFILE_TABLE_ID,profileId) : null;
+    const links = f(idea,"Content_Profile");
+    const profileId = firstLinkedRecordId(links);
+    if (!Array.isArray(links) || links.length!==1 || !profileId) throw Error("Automatic Idea content profile identity is unverified");
+    const profile = await airtableFetch(env,STUDIO_IDEA_PROFILE_TABLE_ID,profileId);
+    if (profile?.id!==profileId) throw Error("Automatic Idea content profile readback is unverified");
     if (!f(profile,"Active") || !f(profile,"Autonomous_Produce_Enabled"))
       return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"blocked",stage:"profile_auto_produce_disabled",completed_reason:"profile_auto_produce_disabled"});
-    // Strictly revalidate the exact saved selection at the existing durable
-    // dispatcher. Never replace a restricted/wrong-profile asset silently.
-    for (const id of selectedAdmission.ids) {
-      const media = await airtableFetch(env,env.AIRTABLE_MEDIA_TABLE_ID,id);
-      if (media?.id!==id || firstLinkedRecordId(f(media,"Content_Profile"))!==profileId ||
-          f(media,"Media_Class")!=="Image" || ideaLibraryRejectReason(media))
-        return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"retry_wait",stage:"waiting_assets",retry_delay_ms:5*60*1000,last_error:"Saved selected media requires qualification"});
-    }
+    // Reuse the shared original-source gate. Read failures propagate as
+    // technical retry errors, not a false claim that the owner needs photos.
+    const assets=[];
+    for (const id of selectedAdmission.ids) assets.push(await airtableFetch(env,env.AIRTABLE_MEDIA_TABLE_ID,id));
+    const qualification=qualifyNativePhotoSelection(selectedAdmission.ids,assets,profileId,ideaLibraryRejectReason);
+    if (!qualification.ok)
+      return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
+        status:"retry_wait",stage:"waiting_assets",retry_delay_ms:5*60*1000,
+        last_error:qualification.reason,
+      });
     plan.libraryIds=selectedAdmission.ids;
     plan.contentType=selectedAdmission.content_type;
     plan.platforms=selectedAdmission.platforms;
