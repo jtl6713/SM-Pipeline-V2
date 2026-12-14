@@ -13024,7 +13024,7 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
   // of recent blocked SAI1 retries monopolized the first 16 slots while older
   // otherwise-ready themes remained stalled for hours. Fairly order the 100
   // eligible jobs by their actual job heartbeat, oldest first, and exclude
-  // already-terminal jobs before choosing the 16 bounded pulses.
+  // already-terminal jobs before choosing the 25 bounded pulses.
   const ids = [...new Set((rows || [])
     .filter((row) => {
       const status = String(f(row, "Request_Status") || "").trim();
@@ -13047,7 +13047,7 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
   const now = Date.now();
   const staleAfter = Number(options.staleAfterMs || 180000);
   const queueControls = await readOpsQueueControls(env);
-  const candidateLimit = Math.max(1, Math.min(16, Number(options.maxCandidates) || 16));
+  const candidateLimit = Math.max(1, Math.min(25, Number(options.maxCandidates) || 25));
   // Rotate bounded windows for the scheduled lane so paused/deferred old
   // candidates cannot permanently monopolize all work. On-demand stays oldest first.
   const windows = Math.max(1, Math.ceil(ids.length / candidateLimit));
