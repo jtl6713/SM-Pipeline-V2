@@ -86,6 +86,7 @@ import {
 } from "./profiles-overview-refresh.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import {notifyStudioProfileSummary} from "./profile-summary-controller.mjs";
+import {studioInvalidateHotReads} from "./worker-functions-01.mjs";
 import { reconcileCreativeMasterAtFactoryApproval } from "./creative-master-factory-guard.mjs";
 import { creativeSettingName, parseCreativeGuidance, resolveCreativeGuidance, validateCreativeGuidancePatch } from "./profile-creative-guidance.mjs";
 import { ownerGenerationSettingName, parseOwnerGenerationGuidance, validateOwnerGenerationPrompt, effectiveGenerationLayers, effectiveGenerationPrompt } from "./owner-generation-guidance.mjs";
@@ -12562,7 +12563,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
   studioWriteSource, readSupabaseShapedOutput, studioPublishIsDue,
   studioDispatchApprovedPublishNow, mapOperationsOutput, respond,
   cadenceScheduleSync, resolveWorkingContentProfile, readScheduleReservationLane, runStagedFreshVideoPublish,
-  supabaseRest, commitCanonicalPublishNowPatch, notifyStudioProfileSummary,
+  supabaseRest, commitCanonicalPublishNowPatch, notifyStudioProfileSummary, studioInvalidateHotReads,
 }) {
   // Internal dependency seam for hermetic tests; HTTP payload cannot supply it.
   const {
@@ -12574,7 +12575,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
   studioWriteSource, readSupabaseShapedOutput, studioPublishIsDue,
   studioDispatchApprovedPublishNow, mapOperationsOutput, respond,
   cadenceScheduleSync, resolveWorkingContentProfile, readScheduleReservationLane, runStagedFreshVideoPublish,
-  supabaseRest, commitCanonicalPublishNowPatch, notifyStudioProfileSummary,
+  supabaseRest, commitCanonicalPublishNowPatch, notifyStudioProfileSummary, studioInvalidateHotReads,
   } = dependencies;
   const match = /^\/api\/operations\/outputs\/(rec[A-Za-z0-9]+)\/schedule$/.exec(url.pathname);
   if (!match) throw new HttpError(400, "Invalid output path");
@@ -13004,6 +13005,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
   if (canonicalImmediate) {
     // The canonical CAS bypasses the retired compatibility mutation transport.
     // Mark the exact output dirty without rewriting it after the lane release.
+    studioInvalidateHotReads(env,env.AIRTABLE_OUTPUT_TABLE_ID,"PATCH");
     await notifyStudioProfileSummary(env,env.AIRTABLE_OUTPUT_TABLE_ID,"PATCH",{records:[{id:match[1]}]}).catch(()=>null);
   }
   const due = studioPublishIsDue(updated);
@@ -13045,7 +13047,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
     ok: true,
     held_spam_rescheduled_pending_verification: holdReschedule,
     record: mapOperationsOutput(
-      await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1]).catch(() => updated)
+      await (canonicalImmediate ? readImmediate() : airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1])).catch(() => updated) || updated
     ),
     dispatch: dispatch
       ? {
