@@ -1573,7 +1573,8 @@ export default {
           // Previous release: 0.10.1273-pastdue-zero-975a
           // Previous release: 0.10.1277-exact-photo-ownership-4615
           // Previous release: 0.10.1279-pastdue-sixteen-975a
-          version: "0.10.1280-pastdue-auto-remain-975a",
+          // Previous release: 0.10.1280-pastdue-auto-remain-975a
+          version: "0.10.1281-pastdue-reel-stale-lock-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
