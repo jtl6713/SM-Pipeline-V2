@@ -50,6 +50,10 @@ class DurableRenderWait(StepWait):
     """Exact downstream ownership or explicit admission refusal, not failure."""
 
 
+class DurableFanoutWait(StepWait):
+    """Committed I3/I4 destinations are not yet available; yield heavy capacity."""
+
+
 def _durable_render_wait(request, outputs, shared_plan, capacity_wait_ids):
     from studio_produce.selected_photo_render import (
         request_render_identity, source_receipt, render_receipt,
@@ -1202,7 +1206,7 @@ def _require_committed_destinations(client: AirtableClient, ctx: dict[str, Any])
     if requires_committed_fanout(request) and not read_committed_fanout(
         client, request, ctx.get("parent"), ctx.get("outputs") or []
     ):
-        raise StepWait("Waiting for complete committed platform destination handoff")
+        raise DurableFanoutWait("Waiting for complete committed platform destination handoff")
 
 
 def _ventanita_review_copy(client, ctx, targets):

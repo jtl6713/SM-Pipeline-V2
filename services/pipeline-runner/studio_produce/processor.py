@@ -20,7 +20,7 @@ from studio_produce.selected_photo_identity import (
 from studio_produce.selected_photo_recovery import (
     blocked_selected_photo_job, selected_photo_resume_reason, prepare_selected_photo_resume,
 )
-from studio_produce.steps import STEP_HANDLERS, DurableRenderWait, StepBlocked, StepWait, pick_resume_step, render_progress_detail
+from studio_produce.steps import STEP_HANDLERS, DurableFanoutWait, DurableRenderWait, StepBlocked, StepWait, pick_resume_step, render_progress_detail
 from vibe_cut import is_vibe_cut_notes
 
 logger = logging.getLogger("pipeline-runner.studio-produce")
@@ -551,7 +551,7 @@ def _run(
                 return "yielded_progressed" if advanced else "yielded"
             assert_current_attempt()
             _write_owned_job_if_changed(client, request, read_job(request), with_step(job, step, detail=str(exc.detail), bump_attempt=False))
-            if (lease_token and probe_epoch is None and isinstance(exc, DurableRenderWait)
+            if (lease_token and probe_epoch is None and isinstance(exc, (DurableRenderWait, DurableFanoutWait))
                     and governor.job_valid(request_id, lease_token)
                     and not (heartbeat_stopped and heartbeat_stopped.is_set())
                     and not (global_lease_stopped and global_lease_stopped.is_set())):
