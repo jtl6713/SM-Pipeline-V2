@@ -12719,7 +12719,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
   if (holdReschedule && scheduleReservationAuthorityEnabled(env)
       && !scheduleReservationLaneEnabled(env, reservationProfile?.id, platform))
     throw new HttpError(503,"Held spam reschedule needs an enabled atomic reservation lane");
-  if (atomicLane) {
+  if (scheduleReservationLaneEnabled(env, reservationProfile?.id, platform)) {
     const profile = reservationProfile;
     const timeZone = await studioScheduleTimeZoneForRecord(env, existing, payload);
     const previousRaw = String(
