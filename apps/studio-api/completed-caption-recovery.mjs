@@ -32,11 +32,11 @@ export function captionRecoveryEligible(row){
     &&receipt.renderer_terminal_proof?.artifact?.sha256===receipt.sha256
     &&Number(receipt.renderer_terminal_proof?.artifact?.size_bytes)===Number(receipt.size_bytes));
 }
-function captionRecoveryContext(row,parent,request,idea){
+function captionRecoveryContext(row,parent,request,idea,{allowRender=false}={}){
   if(!captionRecoveryEligible(row)||parent?.id!==row.content_item_id
     ||parent.content_profile_id!==row.content_profile_id||parent.production_request_id!==request?.id
     ||request.promoted_content_item_id!==parent.id||request.request_status!=="Promoted"
-    ||request.production_job?.step!=="done"||request.idea_candidate_id!==idea?.id
+    ||!(allowRender?["done","render"]:["done"]).includes(request.production_job?.step)||request.idea_candidate_id!==idea?.id
     ||idea.content_profile_id!==row.content_profile_id||idea.status!=="Promoted"
     ||idea.payload?.Studio_Hold_At||idea.production_mode==="manual"
     ||request.publish_status?.Test_Run_ID||/\[factory-revision|force exact/i.test(str(request.production_notes))
@@ -83,6 +83,28 @@ export function scopedBlankParentCaption(row,parent,request,idea){
   return seed.caption;
 }
 
+// Exact historical recovery only. A held sibling must not delay the three
+// independently completed ordinary review artifacts. Do not seed or modify
+// the active parent or its producer; the existing source-bound copy is reused.
+const promenadeParent="8b2c4b70-93b2-4798-a5ad-f7c0c7157ee7";
+const promenadeOutputs={
+  "72c0c1fa-70f0-4a6e-a12b-25d7abb33c6e":"recFnFxZCWE2hVSAx",
+  "e3254adb-e2b1-401f-b38e-bfe537a17b71":"recszKUdk5RaX0cI1",
+  "8ab0f216-3a97-42ec-b346-9775f65d4e76":"rece4hkYuiIbbdHqM"
+};
+export function independentPromenadeCaption(row,parent,request,idea){
+  const seed=blankParentSeeds[promenadeParent];
+  if(parent?.id!==promenadeParent||!row?.id||promenadeOutputs[row.id]!==row.airtable_record_id
+    ||!captionRecoveryContext(row,parent,request,idea,{allowRender:true})
+    ||request.production_job?.step!=="render"||request.production_job?.job_id!==seed.job
+    ||request.id!==seed.request||idea.id!==seed.idea||parent.content_profile_id!==seed.profile
+    ||idea.production_mode!=="automatic"||request.production_notes!=="origin=autonomous"
+    ||str(request.publish_status?.Requested_Caption)||/force exact/i.test(str(request.publish_status?.Caption_Mode))
+    ||!str(parent.updated_at)||str(parent.extras?.Caption)
+    ||parent.extras?.Voiceover_Script!==seed.script)return null;
+  return seed.caption;
+}
+
 export async function recoverCompletedCaptions({read,withLock,limit=4}={}){
   if(typeof read!=="function"||typeof withLock!=="function")throw Error("canonical recovery authority required");
   const n=Math.min(6,Math.max(1,Number(limit)||4));
@@ -107,7 +129,8 @@ export async function recoverCompletedCaptions({read,withLock,limit=4}={}){
         const idea=one(await read("idea_candidates?id=eq."+request.idea_candidate_id+"&select=id,status,content_profile_id,production_mode,payload&limit=2"));
         let caption=captionRecoverySource(row,parent,request,idea);
         const seed=scopedBlankParentCaption(row,parent,request,idea);
-        if(!caption&&!seed)return "source_unverified";
+        const independent=independentPromenadeCaption(row,parent,request,idea);
+        if(!caption&&!seed&&!independent)return "source_unverified";
         const full=await read("rpc/studio_quality_committed_fanout_20261213",{method:"POST",body:{p_request_id:request.id,p_content_id:parent.id,p_plan:request.output_plan}});
         if(full!==true)return "fanout_unverified";
         if(!caption&&seed){
@@ -132,7 +155,15 @@ export async function recoverCompletedCaptions({read,withLock,limit=4}={}){
         }
         // Recheck the source revision immediately before the conditional write.
         const fresh=one(await read("content_items?id=eq."+parent.id+"&select=id,airtable_record_id,content_profile_id,production_request_id,extras,updated_at&limit=2"));
-        if(!fresh||fresh.updated_at!==parent.updated_at||captionRecoverySource(row,fresh,request,idea)!==caption)return "source_changed";
+        if(!fresh||fresh.updated_at!==parent.updated_at)return "source_changed";
+        if(independent){
+          const rr=one(await read("production_requests?id=eq."+request.id+"&select=*&limit=2"));
+          const ii=one(await read("idea_candidates?id=eq."+idea.id+"&select=*&limit=2"));
+          const oo=one(await read(path+"&select=*&limit=2"));
+          if(oo?.updated_at!==row.updated_at||independentPromenadeCaption(oo,fresh,rr,ii)!==independent)return "source_changed";
+          if(await read("rpc/studio_quality_committed_fanout_20261213",{method:"POST",body:{p_request_id:rr.id,p_content_id:fresh.id,p_plan:rr.output_plan}})!==true)return "fanout_unverified";
+          caption=independent;
+        }else if(captionRecoverySource(row,fresh,request,idea)!==caption)return "source_changed";
         const written=await read(path+"&updated_at=eq."+encodeURIComponent(row.updated_at)
           +"&output_status=eq.Ready%20for%20Review&render_status=eq.Rendered&do_not_publish=is.false"
           +"&auto_publish_enabled=is.false&test_run_id=is.null&publish_status=eq.Not%20Ready"
