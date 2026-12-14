@@ -12668,9 +12668,27 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
     const lane = atomicLane ? await readScheduleReservationLane(env,{content_profile_id:profileId,platform}) : null;
     const matches = Array.isArray(lane?.recent_reservations)
       ? lane.recent_reservations.filter(x=>x.platform_output_record_id===match[1]) : [];
-    return respond(request,env,{ok:true,publish_now_preview:true,stage:"canonical_eligibility_verified",
+    const verified=lane?.ok===true&&lane.lane?.content_profile_id===profileId&&
+      String(lane.lane?.platform||"").toLowerCase()===platform.toLowerCase();
+    const quarantined=verified?!!lane.quarantine:null,busy=verified?!!lane.lock?.owner_operation_id:null;
+    const ready=atomicLane&&verified&&!quarantined&&!busy;
+    const active=verified?lane.active_reservation:null;
+    const owner=active?.platform_output_record_id?await readSupabaseShapedOutput(env,active.platform_output_record_id).catch(()=>null):null;
+    const ownerVerified=owner?.id===active?.platform_output_record_id&&!!owner?.id&&
+      studioFirstLinkedId(f(owner,"Content_Profile"))===profileId&&String(f(owner,"Platform")||"").toLowerCase()===platform.toLowerCase();
+    return respond(request,env,{ok:true,publish_now_preview:true,
+      stage:ready?"canonical_eligibility_verified":verified?"reservation_lane_blocked":"reservation_lane_unavailable",
       output_type:outputType,scheduled_at:f(existing,"Scheduled_Post_Date"),studio_scheduled_at:f(existing,"Studio_Scheduled_At"),
-      atomic_lane:atomicLane,lane_quarantined:!!lane?.quarantine,lane_busy:!!lane?.lock?.owner_operation_id,
+      atomic_lane:atomicLane,lane_status_verified:verified,lane_ready:ready,lane_quarantined:quarantined,lane_busy:busy,
+      lane_details:verified?{reason:lane.quarantine?.reason||null,quarantined_since:lane.quarantine?.since||null,
+        lock_state:lane.lock?.state||null,lease_expired:lane.lock?.lease_expired??null,lease_expiration:lane.lock?.lease_expiration_timestamp||null,
+        operation_id:lane.lock?.owner_operation_id||null,generation:lane.lock?.fencing_generation||null,
+        reservation_id:active?.reservation_id||null,owner_output_id:active?.platform_output_record_id||null,
+        action:active?.action||null,previous_iso:active?.previous_iso||null,selected_iso:active?.selected_iso||null,
+        commit_started_at:active?.commit_started_timestamp||null,recovery_probe:active?.recovery_probe||null,
+        owner_verified:!!ownerVerified,owner_scheduled_at:ownerVerified?f(owner,"Scheduled_Post_Date"):null,
+        owner_studio_scheduled_at:ownerVerified?f(owner,"Studio_Scheduled_At"):null,
+        owner_publish_status:ownerVerified?f(owner,"Publish_Status"):null}:null,
       reservations:matches.map(x=>({scheduled_iso:x.scheduled_iso,output_type:x.output_type,committed_at:x.committed_timestamp})),
       command_aligned:explicitPublishNowReceiptAligned(existing),provider_writes:0,schedule_writes:0});
   }
