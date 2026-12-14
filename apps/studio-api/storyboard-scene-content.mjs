@@ -194,3 +194,25 @@ export function corruptFallbackProposalFixture(prompt) {
     },
   ];
 }
+
+
+/** Confirmed library photos use exact catalog names, not creative shot prose.
+ * Validate a bijection before ordering scenes; keep every spoken line attached
+ * to its original asset and reject missing, foreign or duplicated IDs.
+ */
+export function exactSelectedPhotoScenes(scenes,catalog,{brief=""}={}){
+  if(!Array.isArray(scenes)||!Array.isArray(catalog)||catalog.length<2||
+      catalog.length>10||scenes.length!==catalog.length)return [];
+  const byId=new Map();
+  const approved=new Map(catalog.map(a=>[String(a.id||""),String(a.name||"").trim()]));
+  if(approved.size!==catalog.length||[...approved].some(([id,name])=>!/^rec[A-Za-z0-9]{14}$/.test(id)||!name))return [];
+  const voices=new Set();
+  for(const scene of scenes){
+    const id=String(scene?.media_asset_id||scene?.asset_id||"").trim(),voice=compact(scene?.voiceover_text);
+    if(!approved.has(id)||byId.has(id)||compact(scene?.suggested_visual)!==compact(approved.get(id))||voice.length<8||voices.has(voice.toLowerCase()))return [];
+    voices.add(voice.toLowerCase());
+    byId.set(id,{...scene,voiceover_text:voice,suggested_visual:approved.get(id),media_asset_id:id,asset_id:id});
+  }
+  const ordered=catalog.map(a=>byId.get(a.id));
+  return storyboardSceneCorruptionErrors(ordered,{brief}).length?[]:ordered;
+}

@@ -2389,3 +2389,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-13 CT — #4615 Worker 0.10.1275-selected-photo-recovery-4615: deploy merged automatic narrated-photo readiness and bounded exact-intent transient recovery. Existing protected deployment, canonical profile/selection/rights checks, governor and final human Factory approval retained. Unknown and policy-review failures remain blocked. No publication or approval bypass.
 
 2026-12-13 CT — #4615 Worker 0.10.1276 actionable-review-4615: retain bounded catalog rejection evidence and distinguish technical review from photo correction; expose the exact affected asset and next action; historical unknown failures remain explicitly unverified. Existing protected release gates, no approval or publication change.
+
+2026-12-13 CT — #4615 Worker 0.10.1277-exact-photo-ownership-4615: fix selected-photo narration validation for short exact catalog labels and safely reconcile obsolete unbound Ready-production reservations. Existing shared Runner lease, exact canonical selection and request ownership checks, Factory approval and protected deployment retained.

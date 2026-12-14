@@ -282,6 +282,31 @@ export async function readyProductionRecoverVerifiedVibeBridge(bucket, ideaId) {
     revived: recovered.status === "queued" && recovered.stage === "recovered_vibe_bridge_snapshot" };
 }
 
+/** Retire an obsolete, unbound discovery job only while the caller owns the
+ * shared Runner lease and has verified the canonical exact selected-photo
+ * intent and absence of any Production request. A bound/leased/review job
+ * is never superseded. Keep the same R2 key so accepted delivery can adopt it.
+ */
+export async function retireUnownedReadyDiscovery(bucket,{ideaId,profileId,snapshot,nowMs=Date.now()}){
+  assertBucket(bucket);
+  const key=readyProductionJobKey(ideaId);
+  const safe=value=>value?.schema===READY_PRODUCTION_SCHEMA&&value.idea_id===ideaId&&
+    value.profile_id===profileId&&!value.production_request_id&&!value.selected_photo_revision&&
+    ["queued","retry_wait","running"].includes(value.status)&&
+    (!value.owner||Number(value.lease_expires_ms||0)<=nowMs)&&
+    value.completed_reason!=="awaiting_final_approval";
+  if(!safe(snapshot))return {retired:false,job:snapshot};
+  const job=await cas(bucket,key,value=>{
+    if(!safe(value)||value.updated_at!==snapshot.updated_at||value.owner!==snapshot.owner||
+        value.status!==snapshot.status||value.attempts!==snapshot.attempts||
+        Number(value.lease_expires_ms||0)!==Number(snapshot.lease_expires_ms||0))return null;
+    return {...value,status:"blocked",stage:"selected_photo_intake_owns_idea",
+      completed_reason:"selected_photo_intake_owns_idea",owner:null,lease_expires_ms:0,
+      next_attempt_ms:0,updated_at:new Date(nowMs).toISOString()};
+  });
+  return {retired:job?.status==="blocked"&&job.completed_reason==="selected_photo_intake_owns_idea"&&job.profile_id===profileId&&!job.production_request_id&&!job.selected_photo_revision,job};
+}
+
 export async function readyProductionRead(bucket, ideaId) {
   assertBucket(bucket);
   return (await read(bucket, readyProductionJobKey(ideaId)))?.value || null;

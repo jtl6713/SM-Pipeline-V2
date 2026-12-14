@@ -655,3 +655,19 @@ test("#3094 dispatcher journals all three preclaim denial branches and exposes r
   assert.match(source, /admission_deferrals: outcome\.admission_deferrals/);
   assert.match(source, /last_admission_denial: job\.last_admission_denial/);
 });
+
+test("#4615 stale unbound discovery can yield to exact selected-photo owner; bound or live work cannot",async()=>{
+ const {retireUnownedReadyDiscovery}=await import("./ready-production-queue.mjs");
+ const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001";
+ const first=await readyProductionEnqueue(bucket,{ideaId,profileId});
+ assert.equal((await retireUnownedReadyDiscovery(bucket,{ideaId,profileId:"other",snapshot:first.job})).retired,false);
+ const lease=await readyProductionClaim(bucket,ideaId,"owner",1000,5000);
+ assert.equal((await retireUnownedReadyDiscovery(bucket,{ideaId,profileId,snapshot:lease.job,nowMs:2000})).retired,false);
+ assert.equal((await retireUnownedReadyDiscovery(bucket,{ideaId,profileId,snapshot:first.job,nowMs:7000})).retired,false);
+ const retired=await retireUnownedReadyDiscovery(bucket,{ideaId,profileId,snapshot:lease.job,nowMs:7000});
+ assert.equal(retired.retired,true);assert.equal(retired.job.status,"blocked");
+ const identity={selection_revision:"12345678-1234-4234-8234-123456789012",production_request_id:"rec00000000000001"};
+ const bound=await readyProductionEnqueue(bucket,{ideaId,profileId,selectedPhotoIdentity:identity});
+ assert.equal(bound.job.selected_photo_revision,identity.selection_revision);
+ assert.equal((await retireUnownedReadyDiscovery(bucket,{ideaId,profileId,snapshot:bound.job})).retired,false);
+});
