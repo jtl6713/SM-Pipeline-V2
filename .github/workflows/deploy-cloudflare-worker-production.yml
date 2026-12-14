@@ -1031,6 +1031,23 @@ jobs:
           export default {
             async fetch(request, env) {
               const url = new URL(request.url);
+              // #4632: bounded GET-only projection canary for the four owner profiles.
+              if (url.pathname === "/$TOKEN/ideas-handoff-4632" && request.method === "GET") {
+                const ids=["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recpNlNn6U6eq0M9r","recgtK8Z7eNADNtVy"];
+                const observations=[];
+                for(const profile of ids){
+                  const internal=new Request("https://studio.chicagoshining.com/api/operations?handoff_profile_id="+encodeURIComponent(profile),{
+                    method:"GET",headers:{"Cf-Access-Authenticated-User-Email":"joseph.t.logan@gmail.com","Origin":"https://studio.chicagoshining.com","Accept":"application/json"}
+                  });
+                  const response=await env.STUDIO_API.fetch(internal);
+                  const data=await response.json().catch(()=>({}));
+                  const h=data.handoff||{};
+                  const valid=response.status===200&&data.ok===true&&data.profile_id===profile&&h.scope==="last_saved_run"&&["clear","unknown","unresolved"].includes(h.state)&&
+                    (h.state!=="unresolved"||(Number.isInteger(h.unresolved)&&h.unresolved>0));
+                  observations.push({profile,http:response.status,valid,state:h.state||null,slot:h.slot||null,unresolved:h.unresolved??null,schedule_blocked:h.schedule_blocked??null});
+                }
+                return Response.json({ok:observations.every(x=>x.valid),observations},{headers:{"Cache-Control":"no-store"}});
+              }
               // #4612: read-only production integration probe for the exact owner-reported output.
               if (url.pathname === "/$TOKEN/publish-now-4612-preview" && request.method === "GET") {
                 const output="recRjWGeVnjuACJeN";
@@ -1488,6 +1505,20 @@ jobs:
           if [[ "${{ steps.rendering_review_http.outcome }}" != "success" ]]; then
             echo '::warning::Rendering Review pilot read-only migration incomplete (#2564); no fabricated empty list or PASS. Core Worker, publishing and Factory acceptance remain enforced.'
           fi
+
+      - name: Verify four authenticated Ideas handoff projections before dependent Pages
+        if: ${{ hashFiles('apps/studio-api/autonomous-handoff-health-4632.mjs') != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SUBDOMAIN=$(jq -er '.result.subdomain' /tmp/account-subdomain.json)
+          TOKEN=$(cat /tmp/verify-token.txt)
+          URL="https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN/ideas-handoff-4632"
+          curl -fsS --retry 3 --retry-all-errors --retry-delay 2 --max-time 120 "$URL" -o /tmp/ideas-handoff-4632.json
+          jq -e '.ok==true and (.observations|length)==4 and all(.observations[];.valid==true and .http==200)' /tmp/ideas-handoff-4632.json >/dev/null
+          jq -c '.observations' /tmp/ideas-handoff-4632.json
+          echo "ideas_handoff_four_profile_contract=PASS"
+          # Unknown is explicitly valid telemetry, not a recovery or healthy claim.
 
       - name: Verify authenticated Script a Short revision route is deployed (no-write negative probe)
         shell: bash
