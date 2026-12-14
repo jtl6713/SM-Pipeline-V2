@@ -12,7 +12,7 @@ const unique=xs=>[...new Set(xs)];
 const one=(rows,key,id)=>{const matches=rows.filter(x=>x[key]===id);return matches.length===1?matches[0]:null;};
 const requiredArray=x=>{if(!Array.isArray(x))throw Error("handoff source unavailable");return x;};
 
-export async function scopedAutonomousHandoffHealth(run,profileId,read){
+async function scopedLastRunHandoffHealth(run,profileId,read){
   const slot=String(run?.slot||"").slice(0,40);
   const result=(state,extra={})=>({state,slot,scope:"last_saved_run",...extra});
   if(!rec(profileId)||!slot||!status(run))return result("unknown");
@@ -54,4 +54,64 @@ export async function scopedAutonomousHandoffHealth(run,profileId,read){
     }
     return result(unresolved?"unresolved":unknown?"unknown":"clear",{unresolved,recovered,unknown,schedule_blocked:scheduleBlocked});
   }catch{return result("unknown");}
+}
+
+/* A new successful hourly run is not proof that an older interrupted
+ * preapproval seed was recovered. Consult the exact canonical recovery hold
+ * and missing destination ownership only when the last-run projection would
+ * otherwise be clear. This is a bounded read-only fallback, not a whole
+ * backlog census or a reason to touch a publishing reservation. */
+async function pendingHeldSeedFallback(profileId,read){
+  const profiles=requiredArray(await read("content_profiles?airtable_record_id=eq."+encodeURIComponent(profileId)+"&select=id&limit=2"));
+  if(profiles.length!==1||!uuid(profiles[0].id))throw Error("profile unavailable");
+  const profile=profiles[0].id;
+  const hold="Recovery fanout requires separate safety verification before publishing.";
+  const seeds=requiredArray(await read("platform_outputs?content_profile_id=eq."+encodeURIComponent(profile)+"&do_not_publish=eq.true&publish_hold_source=eq.pipeline&publish_hold_actor=eq.system&publish_hold_reason=eq."+encodeURIComponent(hold)+"&output_status=eq.In%20Production&select=id,content_item_id,content_profile_id,production_request_output_text,platform,studio_output_type,review_status,publish_status,auto_publish_enabled&order=output_number.asc&limit=25"));
+  if(seeds.length>=25)throw Error("held seed coverage truncated");
+  if(!seeds.length)return 0;
+  const refs=seeds.map(s=>{
+    let links;
+    try{links=JSON.parse(s.production_request_output_text);}catch{throw Error("seed owner unavailable");}
+    if(!uuid(s.id)||!uuid(s.content_item_id)||s.content_profile_id!==profile||!Array.isArray(links)||links.length!==1||!rec(links[0]))throw Error("seed identity unavailable");
+    return links[0];
+  });
+  if(unique(refs).length!==refs.length)throw Error("duplicate seed ownership");
+  const dests=requiredArray(await read("production_request_outputs?airtable_record_id=in.("+inList(refs)+")&select=id,airtable_record_id,production_request_id,content_item_id,platform_output_id,platform,output_type,enabled&limit=25"));
+  const pending=[];
+  for(let i=0;i<seeds.length;i++){
+    const s=seeds[i],d=one(dests,"airtable_record_id",refs[i]);
+    if(!d||!uuid(d.id)||!uuid(d.production_request_id)||d.platform!==s.platform||d.output_type!==s.studio_output_type)throw Error("destination ownership unavailable");
+    if(d.platform_output_id===s.id&&d.content_item_id===s.content_item_id)continue;
+    if(d.platform_output_id||(d.content_item_id&&d.content_item_id!==s.content_item_id))throw Error("conflicting destination owner");
+    if(d.enabled===false)continue;
+    if(d.enabled!==true||s.review_status!=="Pending Review"||s.publish_status!=="Not Ready"||s.auto_publish_enabled!==false)throw Error("unverified preapproval seed");
+    pending.push({s,d});
+  }
+  if(!pending.length)return 0;
+  const parents=requiredArray(await read("content_items?id=in.("+inList(unique(pending.map(x=>x.s.content_item_id)))+")&select=id,production_request_id,content_profile_id&limit=25"));
+  const requests=requiredArray(await read("production_requests?id=in.("+inList(unique(pending.map(x=>x.d.production_request_id)))+")&select=id,request_status,production_notes&limit=25"));
+  const unresolved=new Set();
+  for(const {s,d} of pending){
+    const p=one(parents,"id",s.content_item_id),r=one(requests,"id",d.production_request_id);
+    if(!p||p.content_profile_id!==profile||p.production_request_id!==d.production_request_id||!r)throw Error("unverified request owner");
+    if(!/(?:^|\n)origin=autonomous(?: cited_trend=library)?(?:\n|$)/.test(String(r.production_notes||"")))continue;
+    if(r.request_status!=="Submitted")throw Error("unverified outstanding request status");
+    unresolved.add(r.id);
+  }
+  return unresolved.size;
+}
+
+export async function scopedAutonomousHandoffHealth(run,profileId,read){
+  const last=await scopedLastRunHandoffHealth(run,profileId,read);
+  if(last.state!=="clear")return last;
+  // Keep the established scope field for old clients; report fallback coverage
+  // explicitly. The number here is a lower bound, not every historic failure.
+  try{
+    const carried=await pendingHeldSeedFallback(profileId,read);
+    if(!carried)return {...last,carryover_checked:true,carryover_unresolved:0};
+    return {...last,state:"unresolved",unresolved:carried,schedule_blocked:0,
+      last_run_unresolved:0,carryover_checked:true,carryover_unresolved:carried};
+  }catch{
+    return {...last,state:"unknown",unresolved:0,carryover_checked:false};
+  }
 }
