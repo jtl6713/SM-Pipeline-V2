@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, guardedAutonomousLibraryRecoveryEligible, planAutonomousLibraryFanout, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent } from "./submitted-approval-recovery.mjs";
+import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, guardedAutonomousLibraryRecoveryEligible, planAutonomousLibraryFanout, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent, repairPhotoWaitRequestBacklink } from "./submitted-approval-recovery.mjs";
 import { CHICAGO_PROFILE_ID, REVIEW_PILOT, reviewEligibility } from "./rendering-review-policy.mjs";
 
 const requestId = "rec9xNB230bZy3I6K";
@@ -426,6 +426,43 @@ test("ordinary photo-wait recovery proves exact accepted video and preserves adv
  assert.deepEqual(await linkAutonomousLibraryFanout({request,parent,rest,assertOwned:()=>{}}),{linked:0,missing:2});
  assert.equal(writes,0);assert.deepEqual(outputs,before);
  await assert.rejects(()=>linkAutonomousLibraryFanout({request,parent,assertOwned:()=>{},rest:async(path,opts)=>path.includes("platform_output_id=in.")?[{id:"other",platform_output_id:"out0"}]:rest(path,opts)}),/already claimed/);
+ // #4632: keep the old eligibility gate strict, but repair the exact
+ // missing backlink without changing the request stage, sibling or hold.
+ const missing={...request,promoted_content_item_id:null,updated_at:"2026-12-14T05:00:00Z"};
+ for(const defect of ["none","competing","manual","reverse","changed","lost_lease"]){
+  let current=structuredClone(missing), writes=[];
+  const ci=structuredClone(idea), cc=structuredClone(parent), oo=structuredClone(outputs);
+  if(defect==="manual")ci.production_mode="manual";
+  if(defect==="reverse")oo[0].production_request_output_text="[]";
+  const read=async(path,opts)=>{
+    if(opts){
+      assert.match(path,/request_status=eq.Submitted&promoted_content_item_id=is.null&updated_at=eq./);
+      assert.deepEqual(opts.body,{promoted_content_item_id:parent.id});
+      writes.push(opts.body);current={...current,...opts.body};
+      return [current];
+    }
+    if(path.startsWith("production_requests?id=eq."))return [defect==="changed"?{...current,updated_at:"changed"}:current];
+    if(path.startsWith("idea_candidates?id=eq."))return [ci];
+    if(path.startsWith("content_items?id=eq."))return [cc];
+    if(path.startsWith("content_items?"))return [{id:parent.id}];
+    if(path.startsWith("production_requests?promoted_content_item_id="))return defect==="competing"?[{id:"other"}]:[];
+    if(path.startsWith("production_requests?idea_candidate_id="))return [{id:request.id}];
+    if(path.startsWith("production_request_outputs?platform_output_id=in."))return plans.slice(0,4).map(p=>({id:p.id,platform_output_id:p.platform_output_id}));
+    if(path.startsWith("production_request_outputs?"))return plans;
+    if(path.startsWith("platform_outputs?"))return oo;
+    throw Error("unexpected query");
+  };
+  const run=()=>repairPhotoWaitRequestBacklink({request:missing,idea,parent,rest:read,assertOwned:()=>{if(defect==="lost_lease")throw Error("lease lost");}});
+  if(defect==="none"){
+    const repaired=await run();
+    assert.equal(repaired.request_status,"Submitted");
+    assert.equal(repaired.promoted_content_item_id,parent.id);
+    assert.equal(repaired.production_job.job_id,request.production_job.job_id);
+    assert.equal(writes.length,1);assert.deepEqual(oo,outputs);
+  }else{
+    await assert.rejects(run);assert.equal(writes.length,0);
+  }
+ }
  const worker=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
  assert.match(worker,/production_notes=eq\."\+encodeURIComponent\("origin=autonomous"\)/);
  assert.match(worker,/libraryRecovery && !photoWaitRecovery && latestProof\.repairParentOwner/);
