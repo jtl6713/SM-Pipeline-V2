@@ -1921,6 +1921,23 @@ jobs:
           fi
           jq -c '{multi_profile_job_evidence:[.jobs[]|{idea_id,found,status,stage,attempts,last_error,updated_at,next_attempt_ms}], cron:{status:.heartbeat.status,stage:.heartbeat.stage,claimed:.heartbeat.claimed,discovered:.heartbeat.discovered,results:.heartbeat.results}}' /tmp/ready-production-city-jobs.json
 
+      - name: Observe exact ordinary automatic Idea queue receipts (#4615 read-only)
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          API_ROOT="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          SUBDOMAIN=$(curl -fsS "$API_ROOT/workers/subdomain" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -er '.result.subdomain')
+          TOKEN=$(cat /tmp/verify-token.txt)
+          URL="https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN/ready-production-diagnostic"
+          TARGETS="recmdxF6NAnq3sZ5v,rec8NSGmpRxgTJxg3"
+          CODE=$(curl -sS --max-time 60 -o /tmp/ready-production-4615.json -w '%{http_code}' "${URL}?ideas=${TARGETS}" || true)
+          if [[ "$CODE" != "200" ]] || ! jq -e '.ok==true and .read_only==true and .source=="worker_r2_binding" and ([.jobs[].idea_id]|sort)==(["recmdxF6NAnq3sZ5v","rec8NSGmpRxgTJxg3"]|sort)' /tmp/ready-production-4615.json >/dev/null 2>&1; then
+            echo "Ordinary Idea diagnostic unavailable; production acceptance remains unverified (HTTP $CODE)" >&2
+            exit 1
+          fi
+          jq -c '{ordinary_idea_queue_evidence:[.jobs[]|{idea_id,found,status,stage,attempts,last_error,updated_at,next_attempt_ms}],cron:{status:.heartbeat.status,stage:.heartbeat.stage,claimed:.heartbeat.claimed,discovered:.heartbeat.discovered,results:.heartbeat.results}}' /tmp/ready-production-4615.json
+
       - name: Run exact authorized Quality Agent canary and report independent Factory proof
         id: quality_canary
         # This is a nonpublishing test, separate from ordinary Worker deployment
