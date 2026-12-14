@@ -45,7 +45,10 @@ export function automaticSelectedIdeaAdmission(fields = {}, now = Date.now()) {
     const mode=fields.Production_Carousel_Slide_Count_Mode;
     const count=Number(fields.Production_Carousel_Slide_Count),max=Number(fields.Production_Carousel_Slide_Count_Max);
     if (mode==="Exact" && (!Number.isInteger(count) || count<1 || ids.length!==count)) return null;
-    if (mode==="Target range" && (!Number.isInteger(max) || max<minimum || ids.length>max)) return null;
+    if (mode==="Target range") {
+      const min=Number(fields.Production_Carousel_Slide_Count_Min);
+      if (!Number.isInteger(min) || min<1 || !Number.isInteger(max) || max<minimum || ids.length>max) return null;
+    }
   }
   return {...route, ids};
 }
@@ -71,9 +74,12 @@ export function readyProductionIdeaPlan(idea, requestRecord, {f,canonicalProduct
 }
 
 export async function validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason}) {
-    const profileId = firstLinkedRecordId(f(idea,"Content_Profile"));
-    const profile = profileId ? await airtableFetch(env,STUDIO_IDEA_PROFILE_TABLE_ID,profileId) : null;
-    if (!profileId || profile?.id!==profileId || !f(profile,"Active") || !f(profile,"Autonomous_Produce_Enabled"))
+    const links = f(idea,"Content_Profile");
+    const profileId = firstLinkedRecordId(links);
+    if (!Array.isArray(links) || links.length!==1 || !profileId) throw Error("Automatic Idea content profile identity is unverified");
+    const profile = await airtableFetch(env,STUDIO_IDEA_PROFILE_TABLE_ID,profileId);
+    if (profile?.id!==profileId) throw Error("Automatic Idea content profile readback is unverified");
+    if (!f(profile,"Active") || !f(profile,"Autonomous_Produce_Enabled"))
       return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"blocked",stage:"profile_auto_produce_disabled",completed_reason:"profile_auto_produce_disabled"});
     // Reuse the shared original-source gate. Read failures propagate as
     // technical retry errors, not a false claim that the owner needs photos.
