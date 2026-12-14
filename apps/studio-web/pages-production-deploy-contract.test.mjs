@@ -69,3 +69,21 @@ test("Mixed-media Ideas release requires the exact Worker before Pages", () => {
   assert.match(section,/production\/studio-api-worker/);
   assert.match(section,/Exact Worker deployment not verified; refusing Pages upload/);
 });
+
+test("Ideas scoped handoff Pages waits for verified four-profile Worker contract", () => {
+  const guard=workflow.indexOf("Require verified owner-action Worker before dependent Pages");
+  const upload=workflow.indexOf("Deploy staged files to existing Pages production branch");
+  assert.ok(guard>=0&&upload>guard);
+  const section=workflow.slice(guard,upload);
+  assert.ok(section.includes("0\\.6\\.1200-profile-handoff-4632"));
+  assert.match(section,/production\/studio-api-worker/);
+  assert.match(workflow,/ideas_handoff_custom_domain_asset_verify=PASS/);
+  const worker=fs.readFileSync(new URL("../../.github/workflows/deploy-cloudflare-worker-production.yml",import.meta.url),"utf8");
+  const probe=worker.indexOf('"/$TOKEN/ideas-handoff-4632"');
+  assert.ok(probe>=0);
+  const bounded=worker.slice(probe,worker.indexOf("// #4612",probe));
+  assert.match(bounded,/method:"GET"/);
+  assert.match(bounded,/handoff_profile_id=/);
+  assert.match(bounded,/data\.profile_id===profile/);
+  assert.match(worker,/ideas_handoff_four_profile_contract=PASS/);
+});
