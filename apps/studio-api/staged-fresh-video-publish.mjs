@@ -412,7 +412,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,onlyOu
         // admits, so the fence forever-skipped Ready to Schedule (LA 5378).
         // Keep the durable same-window fence (due < 5m) so a just-written fence
         // is not deleted before attempt stamps land.
-        const staleVirginFence=!explicit&&gate.virginPastDue===true&&(
+        const staleVirginFence=gate.virginPastDue===true&&!explicit&&(
           now()-gate.due>=300000
           ||Boolean(String(f.Pilot_Recovery_Previous_Publish_Error||"").trim())
           ||Boolean(String(f.Pilot_Recovery_Previous_Publish_Stage||"").trim())
@@ -425,7 +425,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,onlyOu
         // only if the fence is gone. Same-window fences (<5m, no soft_scratch)
         // stay durable so attempt stamps can land (1145 contract).
         if(await bucket.get(key)){
-          const pastDueVirgin=!explicit&&gate.virginPastDue===true&&now()-gate.due>=300000
+          const pastDueVirgin=gate.virginPastDue===true&&!explicit&&now()-gate.due>=300000
             &&Number(f.Publish_Attempt_Count||0)===0
             &&Number(f.Studio_Publish_Dispatch_Count||0)===0;
           if(pastDueVirgin){
