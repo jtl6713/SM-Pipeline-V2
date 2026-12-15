@@ -39,13 +39,15 @@ jobs:
           curl -fsS --max-time 15 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/status" -o /tmp/ops-idle.json
           if ! jq -e '.ok==true and has("activeJobId") and .activeJobId==null' /tmp/ops-idle.json >/dev/null; then echo DIAGNOSTIC_DEFERRED_OPS_BUSY; exit 0; fi
           python - <<'PY'
-          import base64,json
+          import base64,gzip,json
           from pathlib import Path
           source=Path('repair/scripts/issue4632-nine-claim-receipts.cjs').read_bytes()
-          encoded=base64.b64encode(source).decode()
+          encoded=base64.b64encode(gzip.compress(source,mtime=0)).decode()
           # Pass immutable bytes to Node via stdin, not a live checkout or temp file.
           command=("$ErrorActionPreference='Stop';"
-                   "$src=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+encoded+"'));"
+                   "$m=[IO.MemoryStream]::new([Convert]::FromBase64String('"+encoded+"'));"
+                   "$z=[IO.Compression.GZipStream]::new($m,[IO.Compression.CompressionMode]::Decompress);"
+                   "$reader=[IO.StreamReader]::new($z);try{$src=$reader.ReadToEnd()}finally{$reader.Dispose()};"
                    "$src | node -;if($LASTEXITCODE -ne 0){throw 'receipt_observation_failed'}")
           assert len(command)<=8000, 'Ops command too large'
           Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
