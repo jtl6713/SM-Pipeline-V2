@@ -1228,6 +1228,18 @@ def ensure_dispatcher(worker: Callable[[str, str], None],
         if _dispatch_started:
             return
         def _dispatch() -> None:
+            parked_probe = None
+
+            def _reconcile(candidate):
+                try:
+                    with resource_slot("parked_producer_scan", key="singleton", wait_seconds=0):
+                        result = reconcile_parked(candidate)
+                        logger.info("4632 parked producer admission result=%s", result)
+                except AdmissionDeferred:
+                    pass
+                except Exception as exc:
+                    logger.warning("4632 parked producer preflight unavailable class=%s", type(exc).__name__)
+
             while True:
                 try:
                     # Probe after cooldown even when all real jobs are parked.
@@ -1238,16 +1250,14 @@ def ensure_dispatcher(worker: Callable[[str, str], None],
                         request_id, token = claim
                         threading.Thread(target=worker, args=(request_id, token), daemon=True,
                                          name=f"studio-governed-{request_id}").start()
-                    elif reconcile_parked is not None:
+                    elif reconcile_parked is not None and (parked_probe is None or not parked_probe.is_alive()):
                         candidate = next_parked_reconciliation_candidate()
                         if candidate:
-                            # No new producer, forced resume or provider call.
-                            # At most one bounded preflight during a quiet minute.
-                            try:
-                                result = reconcile_parked(candidate)
-                                logger.info("4632 parked producer admission result=%s", result)
-                            except Exception as exc:
-                                logger.warning("4632 parked producer preflight unavailable class=%s", type(exc).__name__)
+                            # Do not block FIFO dispatch during canonical preflight.
+                            # Single local thread plus cross-process resource lease.
+                            parked_probe = threading.Thread(target=_reconcile, args=(candidate,),
+                                daemon=True, name="studio-parked-admission-preflight")
+                            parked_probe.start()
                 except Exception:
                     logger.exception("workload dispatcher failed; retaining durable jobs")
                 time.sleep(DISPATCH_INTERVAL)
