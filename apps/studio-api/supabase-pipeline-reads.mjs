@@ -3198,7 +3198,8 @@ export async function listSupabaseOpenProductionRequestsForIdea(env, ideaAirtabl
   const ideaId = String(ideaAirtableId || "").trim();
   if (!/^rec[A-Za-z0-9]{14}$/.test(ideaId)) return [];
   const ideaUuid = await resolveSupabaseLinkedId(env, "idea_candidates", ideaId);
-  if (!ideaUuid) return [];
+  // No resolved canonical Idea identity is not proof of absent ownership.
+  if (!ideaUuid) return null;
   const rows = await supabaseRest(
     env,
     `production_requests?idea_candidate_id=eq.${encodeURIComponent(ideaUuid)}`
