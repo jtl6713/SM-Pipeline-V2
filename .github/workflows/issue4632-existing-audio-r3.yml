@@ -32,7 +32,7 @@ jobs:
           w=Path('.github/workflows/issue4632-existing-audio-r3.yml').read_text()
           assert 'deadline=$((SECONDS + 180))' in w and 'while (( SECONDS < deadline ))' in w
           # Inspect executable recovery body, not this self-referential test.
-          body=w.split('  exact-preparation:',1)[1]
+          body=w.split('\n  exact-preparation:\n',1)[1]
           assert body.count('-X POST "$BASE/api/shell"')==1
           assert 'for attempt in $(seq 1 1); do' in body
           assert body.index('while (( SECONDS < deadline ))') < body.index('-X POST "$BASE/api/shell"')
