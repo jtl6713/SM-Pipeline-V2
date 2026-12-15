@@ -1291,3 +1291,54 @@ def test_4632_automatic_parked_preflight_never_enqueues_or_forces_resume(isolate
     assert processor.reconcile_idle_parked_family(rid) == "not_eligible"
     launch.assert_not_called()
     client.update_record.assert_not_called()
+
+
+def test_4632_idle_render_scan_reuses_corrected_story_guard_and_one_shot_budget(isolated_governor, monkeypatch):
+    from unittest.mock import Mock
+    from studio_produce import processor, parked_stamp_recovery
+    import supabase_pipeline
+
+    g = isolated_governor
+    rid = "rec00000000000002"
+    g.enqueue(rid)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=? WHERE request_id=?", (g.MAX_CONSECUTIVE_YIELDS,rid))
+    request = {"id":rid,"fields":{"Production_Notes":"origin=autonomous"}}
+    job = {"step":"render","job_id":"spj-existing"}
+    parent = {"id":"recParent"}
+    rows = [{"id":"recStory"}]
+    client = Mock()
+    client.get_record.side_effect = lambda table, oid: {"id":oid,"fields":{}}
+    monkeypatch.setattr(processor,"AirtableClient",lambda:client)
+    monkeypatch.setattr(supabase_pipeline,"studio_write_source",lambda *_:"supabase")
+    monkeypatch.setattr(processor,"load_request",lambda *_:request)
+    monkeypatch.setattr(processor,"read_job",lambda *_:job)
+    monkeypatch.setattr(processor,"job_is_stale",lambda *_:True)
+    monkeypatch.setattr(processor,"needs_selected_photo_acceptance",lambda *_:False)
+    monkeypatch.setattr(processor,"load_parent",lambda *_:parent)
+    monkeypatch.setattr(processor,"load_outputs",lambda *_:rows)
+    proof = Mock(return_value=False)
+    monkeypatch.setattr(processor,"corrected_story_job_candidate",proof)
+    stamp = Mock(side_effect=AssertionError("wrong admission lane"))
+    monkeypatch.setattr(parked_stamp_recovery,"ordinary_committed_stamp_candidate",stamp)
+    launch = Mock(side_effect=AssertionError("no new admission"))
+    monkeypatch.setattr(processor,"_launch",launch)
+    assert processor.reconcile_idle_parked_family(rid) == "canonical_candidate_refused"
+    assert g.producer_queue_state(rid) == "paused"
+    proof.side_effect = [True, False]
+    assert processor.reconcile_idle_parked_family(rid) == "family_changed"
+    assert g.producer_queue_state(rid) == "paused"
+    proof.side_effect = None
+    proof.return_value = True
+    assert processor.reconcile_idle_parked_family(rid) == "rearmed"
+    assert g.producer_queue_state(rid) == "queued"
+    assert processor.reconcile_idle_parked_family(rid) == "not_eligible"
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=? WHERE request_id=?", (g.MAX_CONSECUTIVE_YIELDS,rid))
+    assert processor.reconcile_idle_parked_family(rid) == "story_recovery_budget_exhausted"
+    assert g.producer_queue_state(rid) == "paused"
+    with g._connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM producer_story_recovery_admissions").fetchone()[0] == 1
+    stamp.assert_not_called()
+    launch.assert_not_called()
+    client.update_record.assert_not_called()
