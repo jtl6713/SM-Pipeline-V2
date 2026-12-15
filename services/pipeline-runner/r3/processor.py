@@ -211,8 +211,13 @@ def process_governed_exact_recovery(
         require_owned()
         record_attempt()
         require_owned()
+        def final_write_fence() -> None:
+            # Canonical state may change while the actual processor reads
+            # its package. Revalidate at the final write boundary too.
+            validate_current()
+            require_owned()
         runs = process_batch(output_record_id=output_record_id, max_runs=1, dry_run=False,
-                             _require_write_owner=require_owned)
+                             _require_write_owner=final_write_fence)
         if (len(runs) != 1 or runs[0].get("output_record_id") != output_record_id
                 or runs[0].get("processed") is not True):
             raise RuntimeError("r3_preparation_unconfirmed")
