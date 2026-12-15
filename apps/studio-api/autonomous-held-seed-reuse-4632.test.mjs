@@ -94,10 +94,35 @@ test("held seed proof distinguishes publication fence, lane identity, active own
   [{lane:{lane:{content_profile_id:t.profile,platform:"instagram"}}}, "lane_identity_unverified"],
   [{lane:{waiters:null}}, "lane_ledger_unverified"],
   [{lane:{active_reservation:null}}, "lane_active_owner_unverified"],
-  [{lane:{waiters:[{platform_output_record_id:t.output}]}}, "exact_reservation_present"]
+  [{lane:{waiters:[{platform_output_record_id:t.output}]}}, "exact_waiter_identity_unverified"]
  ];
  for(const [changes,reason] of cases){
   const result=await verify(t,seed,fixture(changes));
   assert.deepEqual(result,{ok:false,reason:"reservation_or_publish_fence_unverified:"+reason});
  }
+});
+
+const waiter={platform_output_record_id:t.output,state:"Waiting",owner_operation_id:"denied-acquire",reservation_id:"denied-reservation",first_waiting_timestamp:stamp,last_waiting_timestamp:stamp,attempt_count:2};
+test("exact denied-acquire waiter alone is not reservation ownership and cannot block a link-only held seed",async()=>{
+ for(const lane of [
+  {waiters:[waiter]},
+  {waiters:[waiter],lock:null,active_reservation:null,quarantine:null},
+  {waiters:[waiter,{...waiter,owner_operation_id:"second-denied",reservation_id:"second-denied"}]}
+ ])assert.equal((await verify(t,seed,fixture({lane}))).ok,true);
+});
+test("exact waiter with unknown or potentially owning identity remains fail closed",async()=>{
+ for(const w of [
+  {...waiter,state:"Acquired"}, {...waiter,reservation_id:"other"},
+  {...waiter,owner_operation_id:"unrelated"}, {...waiter,attempt_count:0},
+  {...waiter,first_waiting_timestamp:"bad"}, {...waiter,last_waiting_timestamp:"2026-01-01"},
+  {...waiter,reservation_id:""}, {...waiter,owner_operation_id:null}
+ ])assert.equal((await verify(t,seed,fixture({lane:{waiters:[w]}}))).ok,false,JSON.stringify(w));
+ for(const lane of [
+  {waiters:[waiter],recent_reservations:[{platform_output_record_id:t.output,scheduled_iso:stamp}]},
+  {waiters:[waiter],recent_reservations:[{platform_output_record_id:rec(99),reservation_id:waiter.reservation_id}]},
+  {waiters:[waiter],active_reservation:{platform_output_record_id:t.output}},
+  {waiters:[waiter],lock:{platform_output_record_id:t.output,owner_operation_id:"exact"},active_reservation:{platform_output_record_id:t.output}}
+ ])assert.equal((await verify(t,seed,fixture({lane}))).ok,false);
+ for(const changes of [{row:{auto_publish_enabled:true}},{row:{scheduled_post_date:stamp}},{fence:{}},{row:{publish_hold_actor:"owner"}}])
+  assert.equal((await verify(t,seed,fixture({...changes,lane:{waiters:[waiter]}}))).ok,false);
 });

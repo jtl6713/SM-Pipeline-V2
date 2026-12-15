@@ -45,8 +45,25 @@ function reservationRefusal(lane,t){
  if((lane.lock?.owner_operation_id||lane.quarantine)&&
     (!lane.active_reservation?.platform_output_record_id||
       (lane.lock?.platform_output_record_id&&lane.lock.platform_output_record_id!==lane.active_reservation.platform_output_record_id)))return "lane_active_owner_unverified";
- if([lane.lock,lane.active_reservation,...lane.recent_reservations,...lane.waiters]
+ // Waiting records are non-owning acquisition-refusal telemetry, not booked
+ // occupancy. The authority creates them only on a denied acquire, prunes
+ // them after 30 minutes, and never automatically grants them ownership.
+ // The caller is already inside the exact output approval lock and only
+ // repairs the typed backlink of the untouched, held, unscheduled seed.
+ // Never clear a waiter or bypass the actual scheduling authority.
+ if([lane.lock,lane.active_reservation,...lane.recent_reservations]
    .some(x=>x?.platform_output_record_id===t.output))return "exact_reservation_present";
+ const exactWaiters=lane.waiters.filter(x=>x?.platform_output_record_id===t.output);
+ for(const w of exactWaiters){
+   const first=Date.parse(w.first_waiting_timestamp),last=Date.parse(w.last_waiting_timestamp);
+   if(w.state!=="Waiting"||typeof w.owner_operation_id!=="string"||!w.owner_operation_id.trim()||
+      typeof w.reservation_id!=="string"||!w.reservation_id.trim()||
+      !Number.isFinite(first)||!Number.isFinite(last)||first>last||
+      !Number.isSafeInteger(w.attempt_count)||w.attempt_count<1||
+      [lane.lock,lane.active_reservation,lane.quarantine,...lane.recent_reservations]
+       .some(x=>x&&(x.reservation_id===w.reservation_id||x.owner_operation_id===w.owner_operation_id)))
+     return "exact_waiter_identity_unverified";
+ }
  return null;
 }
 export async function verifyExistingAutonomousHeldSeed(t,seed,{read,readLane,readFence}){
