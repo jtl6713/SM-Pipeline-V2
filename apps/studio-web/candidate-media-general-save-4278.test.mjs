@@ -162,3 +162,29 @@ test("#4384 owner's adjacent Save click queues eight selected photos without con
  assert.equal(calls[0][3].content_type,"Vertical Short Video");
  assert.match(calls[0][2],/Automatic Production queued/);
 });
+
+
+test("#3334 Hialeah: graphics cannot qualify as acquisition photos even with legacy photo kind",()=>{
+ const start=source.indexOf("  function candidatePhotoHandoffRoute("),end=source.indexOf("  function syncIdeaLibraryContinue(",start);
+ const ids=Array.from({length:8},(_,i)=>"rec"+i),idea={candidate_media_requires_new:true,required_new_image_count:8,candidate_media_editable:true};
+ const sandbox={ordinaryEditorGuardActive:true,candidateMediaUiAllowed:()=>true,managedIdeaDraftDirty:()=>false,managedIdeaProductionPayload:()=>({content_type:"",platforms:[]}),ideaLibraryPickerItems:ids.map(id=>({id,media_kind:"photo",media_class:"Image"})),samePlatformList:()=>true,idea,ids};
+ vm.createContext(sandbox);vm.runInContext(source.slice(start,end),sandbox);
+ const route=()=>vm.runInContext("candidatePhotoHandoffRoute(idea,ids)",sandbox);
+ assert.ok(route());
+ sandbox.ideaLibraryPickerItems[7]={id:ids[7],media_kind:"photo",media_class:"Graphic"};
+ assert.equal(route(),null);
+ sandbox.ideaLibraryPickerItems[7]={id:ids[7],media_kind:"photo",media_class:"Image",candidate_media_block_reason:"This brief requires newly acquired media."};
+ assert.equal(route(),null);
+});
+
+test("#3334 candidate picker blocks incompatible additions but allows removing previously saved media",()=>{
+ const start=source.indexOf('  $("ideaLibraryGrid")?.addEventListener("click",'),end=source.indexOf('  $("ideaLibraryPickerForm")?.addEventListener',start);
+ assert.ok(start>=0&&end>start);
+ let click,paint=0;const messages=[];
+ const sandbox={activeIdea:{},candidateMediaBusy:false,candidateMediaUiAllowed:()=>true,ideaLibraryPickerTouched:false,ideaLibrarySelected:new Set(["recOld"]),ideaLibraryPickerItems:[{id:"recGraphic",candidate_media_block_reason:"Authentic photos required"},{id:"recNew",media_class:"Image"}],renderIdeaLibraryPicker(){paint++;},setManageMessage:(...args)=>messages.push(args),$:()=>({addEventListener:(_event,fn)=>{click=fn;}})};
+ vm.createContext(sandbox);vm.runInContext(source.slice(start,end),sandbox);
+ const pick=id=>click({target:{closest:selector=>selector==="[data-library-id]"?{dataset:{libraryId:id}}:null}});
+ pick("recGraphic");assert.deepEqual([...sandbox.ideaLibrarySelected],["recOld"]);assert.equal(messages.length,1);
+ pick("recNew");assert.deepEqual([...sandbox.ideaLibrarySelected],["recOld","recNew"]);
+ sandbox.ideaLibrarySelected.add("recGraphic");pick("recGraphic");assert.deepEqual([...sandbox.ideaLibrarySelected],["recOld","recNew"]);assert.equal(paint,2);
+});
