@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from airtable.client import AirtableClient
@@ -66,7 +65,7 @@ def process_one(
         # Fetch by ID. Do not re-run the formula that compares Selected_Assets_JSON;
         # Airtable 422s when that long-text field is huge.
         output = client.get_record(PLATFORM_OUTPUTS_TABLE, output_record_id)
-        if not _eligible_exact_output(output, test_run_id=test_run_id):
+        if output.get("id") != output_record_id or not _eligible_exact_output(output, test_run_id=test_run_id):
             return {
                 "processed": False,
                 "reason": "no_eligible_platform_output",
@@ -87,8 +86,11 @@ def process_one(
                 "make_scenario_id": MAKE_SCENARIO_ID,
             }
         output = outputs[0]
-    raw_json = field_str(output, "Selected_Assets_JSON")
-    if not raw_json:
+    # Canonical Supabase exposes selected_assets as a typed JSON object.
+    # field_str() turns that dict into Python repr, which is not JSON.
+    # Accept either the canonical object or a legacy serialized object.
+    raw_json = (output.get("fields") or {}).get("Selected_Assets_JSON")
+    if raw_json is None or raw_json == "":
         return {
             "processed": False,
             "reason": "missing_selected_assets_json",
@@ -96,14 +98,12 @@ def process_one(
             "make_scenario_id": MAKE_SCENARIO_ID,
         }
 
-    try:
-        package = json.loads(raw_json)
-    except json.JSONDecodeError as exc:
+    package = parse_json_field(raw_json)
+    if not isinstance(package, dict) or not isinstance(package.get("render_prep"), dict):
         return {
             "processed": False,
             "reason": "invalid_selected_assets_json",
             "output_record_id": output["id"],
-            "error": str(exc),
             "make_scenario_id": MAKE_SCENARIO_ID,
         }
 
