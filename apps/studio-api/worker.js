@@ -1577,7 +1577,8 @@ export default {
           // Previous release: 0.10.1281-pastdue-reel-stale-lock-975a
           // Previous release: 0.10.1282-pastdue-fb-photo-ids-975a
           // Previous release: 0.10.1283-pastdue-story-still-975a
-          version: "0.10.1284-hialeah-photo-picker-3334",
+          // Previous release: 0.10.1284-hialeah-photo-picker-3334
+          version: "0.10.1285-existing-photo-selection",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,

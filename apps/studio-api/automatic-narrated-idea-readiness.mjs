@@ -53,13 +53,13 @@ export function automaticNarratedRoute(fields,profile){
 function locality(v){return text(v).toLowerCase().replace(/[^a-z0-9]+/g," ").trim();}
 export function automaticNarratedAsset(fields,asset,profileId,rejectReason){
   const a=asset?.fields||{};
+  const ownerSelected=fields.Studio_Candidate_Manual_Selection===true &&
+    !list(fields.Studio_Candidate_Auto_Assigned_Ids).includes(asset?.id);
   if(!asset?.id||productionPhotoWaitRejectedIds(fields.Production_Config_Notes).includes(asset.id)||
-      !candidateAssetIsNew(fields,asset))return null;
+      (!ownerSelected && !candidateAssetIsNew(fields,asset)))return null;
   // For acquisition briefs retain the exact existing locality contract.
   if(candidateRequiresNewMedia(fields)?!candidateWatchLocationMatches(fields,asset):
       (!locality(fields.Primary_Location)||locality(fields.Primary_Location)!==locality(a.Location)))return null;
-  const ownerSelected=fields.Studio_Candidate_Manual_Selection===true &&
-    !list(fields.Studio_Candidate_Auto_Assigned_Ids).includes(asset.id);
   const qualified=qualifyAutomaticIdeaPhoto(asset,profileId,{rejectReason,allowLowQuality:ownerSelected});
   return qualified.ok?{id:qualified.id,drive:qualified.drive,preferred:qualified.preferred}:null;
 }

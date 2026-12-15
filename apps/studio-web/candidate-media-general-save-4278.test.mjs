@@ -173,15 +173,15 @@ test("#3334 Hialeah: graphics cannot qualify as acquisition photos even with leg
  assert.ok(route());
  sandbox.ideaLibraryPickerItems[7]={id:ids[7],media_kind:"photo",media_class:"Graphic"};
  assert.equal(route(),null);
- sandbox.ideaLibraryPickerItems[7]={id:ids[7],media_kind:"photo",media_class:"Image",candidate_media_block_reason:"This brief requires newly acquired media."};
- assert.equal(route(),null);
+ sandbox.ideaLibraryPickerItems[7]={id:ids[7],media_kind:"photo",media_class:"Image",candidate_media_new:false};
+ assert.ok(route(), "older eligible photos can enter an explicit selected-photo handoff");
 });
 
 test("#3334 candidate picker blocks incompatible additions but allows removing previously saved media",()=>{
  const start=source.indexOf('  $("ideaLibraryGrid")?.addEventListener("click",'),end=source.indexOf('  $("ideaLibraryPickerForm")?.addEventListener',start);
  assert.ok(start>=0&&end>start);
  let click,paint=0;const messages=[];
- const sandbox={activeIdea:{},candidateMediaBusy:false,candidateMediaUiAllowed:()=>true,ideaLibraryPickerTouched:false,ideaLibrarySelected:new Set(["recOld"]),ideaLibraryPickerItems:[{id:"recGraphic",candidate_media_block_reason:"Authentic photos required"},{id:"recNew",media_class:"Image"}],renderIdeaLibraryPicker(){paint++;},setManageMessage:(...args)=>messages.push(args),$:()=>({addEventListener:(_event,fn)=>{click=fn;}})};
+ const sandbox={activeIdea:{},candidateMediaBusy:false,candidateMediaUiAllowed:()=>true,ideaLibraryPickerTouched:false,ideaLibrarySelected:new Set(["recOld"]),ideaLibraryPickerItems:[{id:"recGraphic",candidate_media_block_reason:"Authentic photos required"},{id:"recNew",media_class:"Image",candidate_media_new:false}],renderIdeaLibraryPicker(){paint++;},setManageMessage:(...args)=>messages.push(args),$:()=>({addEventListener:(_event,fn)=>{click=fn;}})};
  vm.createContext(sandbox);vm.runInContext(source.slice(start,end),sandbox);
  const pick=id=>click({target:{closest:selector=>selector==="[data-library-id]"?{dataset:{libraryId:id}}:null}});
  pick("recGraphic");assert.deepEqual([...sandbox.ideaLibrarySelected],["recOld"]);assert.equal(messages.length,1);

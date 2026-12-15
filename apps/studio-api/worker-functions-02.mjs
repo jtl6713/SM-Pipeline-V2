@@ -15,7 +15,7 @@ import { selectedPhotoReviewFanout, safeUnapprovedSeed, reviewSeedFields } from 
 import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoOwnerReviewedSource, selectedVoPreparationError } from "./selected-voiceover-pending.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat, withIdeaDraftAdmissionLease } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
-import { candidateAssetIsNew, enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
+import { enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
 import { supabaseRest as selectedVoRest, resolveSupabaseProfileId as selectedVoProfileUuid, airtableShapedIdeaFromSupabase as selectedVoIdeaShape, studioSideTableRead as selectedVoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea, scopedIdeaModeTransitionEnabled } from "./production-mode-capture.mjs";
 import { verifiedVibeDraftInput, verifiedVibeDraftReceipt } from "./vibe-dedicated-intake.mjs";
@@ -15420,7 +15420,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       const code=!asset||asset.id!==id?"asset_missing":
         !Array.isArray(links)||links.length!==1||links[0]!==profileId?"asset_profile_mismatch":
         !["owned","licensed","public domain","cleared"].includes(rights)?"asset_rights_unverified":
-        !candidateAssetIsNew(ideaFields,asset)?"asset_new_media_required":
+        // Exact saved selections can include existing originals. Autonomous discovery checks freshness upstream.
         ((stillsOnly&&f(asset,"Media_Class")!=="Image")||ideaLibraryRejectReason(asset,{allowLowQuality:true}))?"asset_policy_rejected":null;
       if(code)throw selectedVoPreparationError(code,id,409,name);
     };

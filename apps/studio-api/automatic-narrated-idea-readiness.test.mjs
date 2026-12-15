@@ -24,15 +24,22 @@ for(const [n,profile] of ["Chicago","NYC","LA","Miami"].map((n,i)=>[n,rec(200+i)
     }
   });
 }
-test("mixed nonphoto, wrong locality, old intake, other profile, duplicate master, and rights/overlay exclusions cannot count",()=>{
+test("mixed nonphoto, wrong locality, other profile, duplicate master, and rights/overlay exclusions cannot count",()=>{
   const profile=rec(200),f=fields(profile),bad=[
-    {Media_Class:"Graphic"},{Location:"Orchard Beach"},{Content_Profile:[rec(300)]},{Intake_Date:"2026-11-01T00:00:00Z"},{Rights_Status:"Unknown"},{blocked:true},{Do_Not_Use:true}
+    {Media_Class:"Graphic"},{Location:"Orchard Beach"},{Content_Profile:[rec(300)]},{Rights_Status:"Unknown"},{blocked:true},{Do_Not_Use:true}
   ];
   for(const override of bad)assert.equal(automaticNarratedAsset(f,asset(ids[0],profile,override),profile,reject),null);
   const mixed=ids.slice(0,9).map((id,i)=>automaticNarratedAsset(f,asset(id,profile,i===8?{Media_Class:"Graphic"}:{}),profile,reject));
   assert.deepEqual(automaticNarratedSubset(ids.slice(0,9),mixed,8),ids.slice(0,8));
   const duplicate=ids.slice(0,8).map((id,i)=>automaticNarratedAsset(f,asset(id,profile,i===7?{"Google Drive File ID":"drive-"+ids[0]}:{}),profile,reject));
   assert.equal(automaticNarratedSubset(ids.slice(0,8),duplicate,8),null);
+});
+test("older eligible photos can supplement explicit choices but not automatic acquisition",()=>{
+  const profile=rec(200), f=fields(profile), old=asset(ids[0],profile,{Intake_Date:"2026-11-01T00:00:00Z"});
+  assert.ok(automaticNarratedAsset(f,old,profile,reject));
+  assert.equal(automaticNarratedAsset({...f,Studio_Candidate_Auto_Assigned_Ids:[ids[0]]},old,profile,reject),null);
+  assert.equal(automaticNarratedAsset({...f,Studio_Candidate_Manual_Selection:false},old,profile,reject),null);
+  assert.equal(automaticNarratedAsset(f,asset(ids[0],profile,{Intake_Date:"2026-11-01T00:00:00Z",Location:"Orchard Beach"}),profile,reject),null);
 });
 test("manual, held, pending, receipt, native and insufficient candidates cannot queue",()=>{
   const f=fields(rec(200));
