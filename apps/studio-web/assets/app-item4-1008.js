@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1201-profile-handoff-4632";
+  const BUILD_ID = "item4-0.6.1202-hialeah-photo-picker-3334";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -17180,6 +17180,9 @@ function timedScriptAssetLabel(asset, index) {
       if (item.quality_warning === "Low Quality") {
         tags.push('<em class="idea-library-card-tag" title="Lower quality may reduce final image clarity. You can still select it manually.">Low quality · manual choice</em>');
       }
+      const blocked = idAttr === "data-library-id" && !checked && Boolean(item.candidate_media_block_reason);
+      if (item.candidate_media_block_reason && idAttr === "data-library-id") tags.push(`<em class="idea-library-card-tag" title="${escapeHtml(item.candidate_media_block_reason)}">${escapeHtml(item.candidate_media_block_reason)}</em>`);
+      else if (item.media_kind === "graphic") tags.push(`<em class="idea-library-card-tag">Graphic · not a photo</em>`);
       const tag = tags.join("");
       // Eager load: these grids sit in overflow:auto dialogs where WebKit often never
       // starts loading="lazy" images (blank white tiles on iPhone swap-still / library pickers).
@@ -17193,8 +17196,8 @@ function timedScriptAssetLabel(asset, index) {
           preload: false,
         }) || (preview ? `<img src="${escapeHtml(preview)}" alt="" loading="eager" decoding="async">` : `<img alt="">`))
         : (preview ? `<img src="${escapeHtml(preview)}" alt="" loading="eager" decoding="async"${item.google_drive_file_id ? ` data-drive-id="${escapeHtml(item.google_drive_file_id)}"` : ""}>` : `<img alt="">`);
-      return `<div class="idea-library-card" role="button" tabindex="0" ${idAttr}="${escapeHtml(item.id)}" data-selected="${checked ? "true" : "false"}">
-        <input type="checkbox" form="ideaLibraryPickerForm" tabindex="-1" ${checked ? "checked" : ""} aria-hidden="true">
+      return `<div class="idea-library-card" role="button" tabindex="${blocked ? "-1" : "0"}" ${idAttr}="${escapeHtml(item.id)}" data-selected="${checked ? "true" : "false"}" ${blocked ? 'aria-disabled="true"' : ""}>
+        <input type="checkbox" form="ideaLibraryPickerForm" tabindex="-1" ${checked ? "checked" : ""} ${blocked ? "disabled" : ""} aria-hidden="true">
         ${media}
         ${tag}
         <span>${escapeHtml(item.name || item.id)}${duration ? ` · ${escapeHtml(duration)}` : ""}</span>
@@ -17227,7 +17230,7 @@ function timedScriptAssetLabel(asset, index) {
     const chosen=managedIdeaProductionPayload();
     if ((chosen.content_type && chosen.content_type!=="Vertical Short Video") || chosen.include_voiceover==="No" || idea.include_voiceover==="No") return null;
     const known=new Map(ideaLibraryPickerItems.map(item=>[item.id,item]));
-    if (selected.some(id=>{const item=known.get(id);return item ? !(item.media_kind==="photo" || item.media_kind==="image" || item.media_class==="Image") : idea.library_asset_kinds?.[id]!=="photo";})) return null;
+    if (selected.some(id=>{const item=known.get(id);return item ? Boolean(item.candidate_media_block_reason) || (item.media_class ? item.media_class!=="Image" : !(item.media_kind==="photo" || item.media_kind==="image")) : idea.library_asset_kinds?.[id]!=="photo";})) return null;
     const standard=["Instagram","Facebook","TikTok","YouTube"];
     const platforms=chosen.platforms?.length ? chosen.platforms : idea.platforms?.length ? idea.platforms : standard;
     if (platforms.some(p=>!standard.includes(p)) || (idea.platforms?.length && !samePlatformList(platforms,idea.platforms))) return null;
@@ -17239,7 +17242,7 @@ function timedScriptAssetLabel(asset, index) {
       const candidate = candidateMediaUiAllowed(activeIdea);
       const prepare=candidate && candidatePhotoHandoffRoute(activeIdea,[...ideaLibrarySelected]);
       button.textContent = candidate ? "Save selection to Idea" : "Continue to Production";
-      button.title = prepare ? "Save images to this Idea and automatically prepare eligible outputs for human Approval Factory review. Nothing publishes." : "";
+      button.title = prepare ? "Save images to this Idea and automatically prepare eligible outputs for human Approval Factory review. Nothing publishes." : candidate && sameOrderedIdeaMedia([...ideaLibrarySelected], activeIdea?.library_asset_ids || []) ? "No unsaved selection changes." : "";
       button.disabled = candidate ? activeIdea?.selected_vo_pending?.status === "queued" || candidateMediaBusy || ideaLibrarySelected.size > 50 || (!prepare && sameOrderedIdeaMedia([...ideaLibrarySelected], activeIdea?.library_asset_ids || [])) : ideaLibrarySelected.size < 1;
     }
     const selectNone = $("ideaLibrarySelectNone");
@@ -17343,6 +17346,18 @@ function timedScriptAssetLabel(asset, index) {
           : (suggested
             ? `${suggested} suggested. ${checked} checked. Uncheck to drop, search to add.`
             : `No place match yet. ${checked} checked. Search the Drive library and check photos or clips to add.`));
+    }
+    if (hint && candidateMediaUiAllowed(activeIdea)) {
+      const known=new Map(ideaLibraryPickerItems.map(item=>[item.id,item]));
+      const saved=ideaAssignedMediaCounts(activeIdea);
+      let photos=0, unverified=0;
+      for(const id of ideaLibrarySelected){
+        const item=known.get(id), kind=activeIdea?.library_asset_kinds?.[id];
+        if(item ? !item.candidate_media_block_reason && (item.media_class ? item.media_class==="Image" : ["photo","image"].includes(item.media_kind)) : kind==="photo") photos++;
+        else if(!item && !kind) unverified++;
+      }
+      const blocked=ideaLibraryPickerItems.filter(item=>item.candidate_media_block_reason).length;
+      hint.textContent += ` Saved: ${saved.count} photos. Checked: ${photos} photos${unverified ? ` (${unverified} unverified)` : ""}. ${blocked ? `${blocked} unavailable for this brief. ` : ""}${sameOrderedIdeaMedia([...ideaLibrarySelected],activeIdea.library_asset_ids||[]) ? "No unsaved selection changes." : "Save to update the assigned photo count."}`;
     }
     syncIdeaLibraryContinue();
     item4BindClipPlayers(grid);
@@ -18124,7 +18139,8 @@ function timedScriptAssetLabel(asset, index) {
     if (!card) return;
     const id = String(card.dataset.libraryId || "").trim();
     if (!id) return;
-    if (candidateMediaUiAllowed(activeIdea) && !ideaLibrarySelected.has(id) && ideaLibraryPickerItems.find(item=>item.id===id)?.candidate_media_new === false) { setManageMessage("This brief requires newly acquired media. Upload new photos or choose a verified newer intake.","error-text"); return; }
+    const item=ideaLibraryPickerItems.find(item=>item.id===id);
+    if (candidateMediaUiAllowed(activeIdea) && !ideaLibrarySelected.has(id) && (item?.candidate_media_block_reason || item?.candidate_media_new === false)) { setManageMessage(item.candidate_media_block_reason || "This brief requires newly acquired media. Upload new photos or choose a verified newer intake.","error-text"); return; }
     ideaLibraryPickerTouched = true;
     if (ideaLibrarySelected.has(id)) ideaLibrarySelected.delete(id);
     else ideaLibrarySelected.add(id);
