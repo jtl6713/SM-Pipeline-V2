@@ -103,6 +103,9 @@ import {
 import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction.mjs";
 import {
   listScheduleReservationSnapshots,
+  heldSeedDriftPriority,
+  orderedReservationDriftCandidates,
+  stillHeldSeedDriftCandidate,
   readScheduleReservationQualityLatest,
   scheduleReservationAuthoritativeIso,
   scheduleReservationDriftFinding,
@@ -2279,7 +2282,18 @@ export async function studioScheduleReservationQualitySweep(env, options = {}) {
       }
     }
 
-    for (const reservation of snapshot?.recent_reservations || []) {
+  }
+
+  // Reserve at most half the existing drift-read budget for exact held
+  // production seeds. The live full lane read avoids the 64-entry snapshot
+  // truncation. Normal drift reconciliation retains the remaining budget.
+  const priority = studioSupabaseConfigured(env)
+    ? await heldSeedDriftPriority({
+        read: path => supabaseRest(env,path),
+        readLane: args => readScheduleReservationLane(env,args),
+      }, Math.floor(maxDriftReads/2))
+    : [];
+  for (const {snapshot,reservation,priority:heldPriority} of orderedReservationDriftCandidates(snapshots,priority)) {
       if (driftReads >= maxDriftReads) break;
       const outputId = String(reservation?.platform_output_record_id || "").trim();
       if (!outputId) continue;
@@ -2291,12 +2305,23 @@ export async function studioScheduleReservationQualitySweep(env, options = {}) {
         console.warn("schedule reservation drift read failed", outputId, error);
         continue;
       }
+      if (heldPriority && !stillHeldSeedDriftCandidate(record)) continue;
       const drift = scheduleReservationDriftFinding(snapshot, reservation, record, nowMs);
       if (!drift) continue;
       findings.push(drift);
       if (!drift.needs_eyes && options.recover !== false) {
         try {
+          if (heldPriority) {
+            await withOutputApprovalLock(env.STUDIO_MEDIA,outputId,async()=>{
+              const fresh=await airtableFetch(env,env.AIRTABLE_OUTPUT_TABLE_ID,outputId);
+              if(!stillHeldSeedDriftCandidate(fresh)||
+                await env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+outputId+".json")!==null)
+                throw new HttpError(409,"Held production reservation evidence changed");
+              await studioReconcileReservationDriftAtomic(env,snapshot,reservation,fresh);
+            });
+          } else {
           await studioReconcileReservationDriftAtomic(env, snapshot, reservation, record);
+          }
           drift.auto_recovered = true;
           drift.status = "reconciled";
           recoveries.push({
@@ -2312,7 +2337,6 @@ export async function studioScheduleReservationQualitySweep(env, options = {}) {
           console.warn("schedule reservation drift reconciliation failed", outputId, error);
         }
       }
-    }
   }
 
   const activeFindings = findings.filter((row) => row?.auto_recovered !== true);
@@ -2322,6 +2346,7 @@ export async function studioScheduleReservationQualitySweep(env, options = {}) {
     scanned_at: new Date(nowMs).toISOString(),
     lanes_scanned: snapshots.length,
     drift_records_read: driftReads,
+    held_seed_priority_candidates: priority.length,
     finding_count: activeFindings.length,
     findings: activeFindings,
     recovered_count: recoveries.length,
