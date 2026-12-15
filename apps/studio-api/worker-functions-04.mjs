@@ -2091,7 +2091,7 @@ export function studioScheduleReservationPublished(record) {
 
 /*__STUDIO_WORKER_END:studioScheduleReservationPublished__*/
 
-export async function studioReconcileReservationDriftAtomic(env, snapshot, reservation, record) {
+export async function studioReconcileReservationDriftAtomic(env, snapshot, reservation, record, {heldSeedOnly=false}={}) {
   const profileId = String(snapshot?.lane?.content_profile_id || "").trim();
   const platform = String(snapshot?.lane?.platform || f(record, "Platform") || "").trim();
   const outputType = String(
@@ -2124,10 +2124,25 @@ export async function studioReconcileReservationDriftAtomic(env, snapshot, reser
     legacy: async () => {
       throw new HttpError(503, "Reservation drift reconciliation unexpectedly entered legacy mode");
     },
-    plan: async ({ occupied_reservations: durableReservations }) => {
+    plan: async ({ occupied_reservations: durableReservations, token }) => {
       const authoritative = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, outputId);
       if (studioScheduleReservationPublished(authoritative)) {
         throw new HttpError(409, "Published reservation drift requires Needs Eyes");
+      }
+      if(heldSeedOnly){
+        const live=await readScheduleReservationLane(env,{content_profile_id:profileId,platform});
+        const exact=Array.isArray(live?.recent_reservations)
+          ? live.recent_reservations.filter(x=>x.platform_output_record_id===outputId) : [];
+        if(!stillHeldSeedDriftCandidate(authoritative)||
+          await env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+outputId+".json")!==null||
+          live?.ok!==true||live.lane?.content_profile_id!==profileId||live.lane?.platform!==platform||
+          live.lock?.owner_operation_id!==operationId||live.lock?.fencing_generation!==token?.fencing_generation||
+          live.active_reservation?.platform_output_record_id!==outputId||live.quarantine||
+          exact.length!==1||exact[0].reservation_id!==reservation.reservation_id||
+          exact[0].fencing_generation!==reservation.fencing_generation||
+          exact[0].scheduled_iso!==reservation.scheduled_iso||
+          exact[0].content_item_id!==reservation.content_item_id||exact[0].output_type!==reservation.output_type)
+          throw new HttpError(409,"Held production reservation changed under acquired authority");
       }
       const currentIso = scheduleReservationAuthoritativeIso(authoritative);
       if (currentIso) {
@@ -2164,6 +2179,9 @@ export async function studioReconcileReservationDriftAtomic(env, snapshot, reser
     verify: async (_record, plan) => {
       const verified = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, outputId);
       const currentIso = scheduleReservationAuthoritativeIso(verified);
+      if(heldSeedOnly && (!stillHeldSeedDriftCandidate(verified)||
+        await env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+outputId+".json")!==null))
+        throw new HttpError(409,"Held production reservation changed before verification");
       if (currentIso !== String(plan.selectedIso || "")) {
         throw new HttpError(409, "Authoritative schedule changed during reservation drift reconciliation");
       }
@@ -2317,7 +2335,12 @@ export async function studioScheduleReservationQualitySweep(env, options = {}) {
               if(!stillHeldSeedDriftCandidate(fresh)||
                 await env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+outputId+".json")!==null)
                 throw new HttpError(409,"Held production reservation evidence changed");
-              await studioReconcileReservationDriftAtomic(env,snapshot,reservation,fresh);
+              await studioReconcileReservationDriftAtomic(env,snapshot,reservation,fresh,{heldSeedOnly:true});
+              const after=await readScheduleReservationLane(env,{content_profile_id:snapshot.lane.content_profile_id,platform:snapshot.lane.platform});
+              if(after?.ok!==true||after.lane?.content_profile_id!==snapshot.lane.content_profile_id||
+                after.lane?.platform!==snapshot.lane.platform||!Array.isArray(after.recent_reservations)||
+                after.recent_reservations.some(x=>x.platform_output_record_id===outputId))
+                throw new HttpError(409,"Held production reservation vacate not verified");
             });
           } else {
           await studioReconcileReservationDriftAtomic(env, snapshot, reservation, record);
