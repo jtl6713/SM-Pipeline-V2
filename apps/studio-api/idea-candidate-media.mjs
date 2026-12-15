@@ -345,6 +345,7 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
       const matches=await rank(record);
       matchIds=[...new Set(arr(matches).filter(m=>m?.confidence==="high" &&
         arr(m.record?.fields?.Content_Profile)[0]===profileId &&
+        (!candidateRequiresNewMedia(fields) || m.record?.fields?.Media_Class==="Image") &&
         candidateAssetIsNew(fields,m.record) && candidateWatchLocationMatches(fields,m.record)).map(m=>m.id).filter(id=>ID.test(id)))].slice(0,20);
       if(matchIds.length) status="matches";
       mediaPatch=candidateAutoAssignmentPatch(fields,matches,profileId);
