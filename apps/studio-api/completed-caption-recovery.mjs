@@ -90,7 +90,9 @@ const promenadeParent="8b2c4b70-93b2-4798-a5ad-f7c0c7157ee7";
 const promenadeOutputs={
   "72c0c1fa-70f0-4a6e-a12b-25d7abb33c6e":"recFnFxZCWE2hVSAx",
   "e3254adb-e2b1-401f-b38e-bfe537a17b71":"recszKUdk5RaX0cI1",
-  "8ab0f216-3a97-42ec-b346-9775f65d4e76":"rece4hkYuiIbbdHqM"
+  "8ab0f216-3a97-42ec-b346-9775f65d4e76":"rece4hkYuiIbbdHqM",
+  "9e9acc9e-4bc1-44bd-b58f-4a0570c0d10a":"recWC5SKSM5ZJUngi",
+  "b6ed6360-3f13-4eca-a514-156da5eb9be2":"recEBFXlHUbDc729Q"
 };
 export function independentPromenadeCaption(row,parent,request,idea){
   const seed=blankParentSeeds[promenadeParent];
@@ -140,6 +142,10 @@ export function reservedTikTokCaption(row,parent,request,idea){
 
 // Exact unscheduled completed outputs with the legacy fanout status label.
 const legacyCompleted={
+ // Exact final three: preserve proposed schedule and active parent.
+ "7414a03a-23db-4bb6-af2a-afca4bb6b87f":["recDUWdRRrCxnSGLD","17bd8fd5-f8c4-4188-bd72-4d8a561a4389","bc7c558d-e1c2-49c9-9a24-bd81a46e1d54","spj-baada57eeeaf","job-20261214131529-0d24bd5b-d92489b60de5169962c3a3bdeb74871e",null,"2026-12-17T19:05:00Z","done","Instagram"],
+ "9e9acc9e-4bc1-44bd-b58f-4a0570c0d10a":["recWC5SKSM5ZJUngi","8b2c4b70-93b2-4798-a5ad-f7c0c7157ee7","119a33a0-5dd2-462e-a895-9833780f7b70","spj-0fbfe82709e8","job-20261214124726-854f94c2-db103a4d6ad85a2f648479f8ba3bd8c3",false,null,"render","Instagram"],
+ "b6ed6360-3f13-4eca-a514-156da5eb9be2":["recEBFXlHUbDc729Q","8b2c4b70-93b2-4798-a5ad-f7c0c7157ee7","119a33a0-5dd2-462e-a895-9833780f7b70","spj-0fbfe82709e8","job-20261214124841-b9ce4ef2-5f4c38489808f860ff71f3675e18e3e7",false,null,"render","Facebook"],
  "80819b7e-bb7a-4edd-81d6-bae312019a99":["reccXRFco39DoK3s4","e3806924-e862-4955-9145-b2ec8c04157e","3d34fa52-c288-4482-b3e9-c756ec6c4111","spj-b00364ba44bc","job-20261214123023-521fbdf6-d6f99b11c4996a321477bb478ddb6295",null],
  "a891d5bb-8c6f-42c9-9f79-a9f3abc513cb":["rechRnERAyYeeIWAi","248d0092-f10e-40a8-8ef2-136c9a153c2b","37cf28a0-5b0a-49ce-be82-e6bd0230e44d","spj-391aed91a259","job-20261214125037-76ae00a2-68bb1986f8d7a0ff048cbbcae67069c4",false],
  "eccfac27-b8f0-48c3-923e-082878f251bc":["recG5mZNt6Ddg1kUo","248d0092-f10e-40a8-8ef2-136c9a153c2b","37cf28a0-5b0a-49ce-be82-e6bd0230e44d","spj-391aed91a259","job-20261214125520-a8ead436-1fd91655f3c35eba38c718ef585a461b",false],
@@ -151,18 +157,22 @@ export function legacyCompletedEligible(row){
   if(!expected||row.airtable_record_id!==expected[0]||row.content_item_id!==expected[1]
     ||row.remotion_job_id!==expected[4]||row.auto_publish_enabled!==expected[5]
     ||row.publish_status!=="Ready to Publish"||row.review_status!==null
-    ||["publish_next_retry_at","scheduled_post_date","studio_scheduled_at","youtube_scheduled_publish_at"].some(k=>present(row[k]))
+    ||(expected[8]&&row.platform!==expected[8])
+    ||(expected[6]?Date.parse(row.scheduled_post_date)!==Date.parse(expected[6])||Date.parse(row.scheduled_post_date)<=Date.now():present(row.scheduled_post_date))
+    ||["publish_next_retry_at","studio_scheduled_at","youtube_scheduled_publish_at"].some(k=>present(row[k]))
     ||["SM_Factory_Supabase_Approval_Receipt","Review_Decision_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Locked_At","IG_Story_Container_ID","IG_Story_Post_ID","Facebook_Story_ID","Platform_Publish_Response_JSON","Instagram_Reel_Container_ID","Publish_Hold_Released_At","Studio_Render_Review_Hold_ID"].some(k=>present(b[k]))
     ||["Publish_Attempt_Count","Studio_Publish_Dispatch_Count"].some(k=>!["","0"].includes(str(b[k]))))return false;
   // Normalize only the legacy label and exact observed auto flag in memory.
-  return captionRecoveryEligible({...row,publish_status:"Not Ready",auto_publish_enabled:false});
+  return captionRecoveryEligible({...row,publish_status:"Not Ready",auto_publish_enabled:false,scheduled_post_date:null});
 }
 export function legacyCompletedCaption(row,parent,request,idea){
   const expected=legacyCompleted[row?.id];
   if(!legacyCompletedEligible(row)||request?.id!==expected[2]||request.production_job?.job_id!==expected[3]
     ||request.production_notes!=="origin=autonomous"||idea?.production_mode!=="automatic"
     ||str(request.publish_status?.Requested_Caption)||/force exact/i.test(str(request.publish_status?.Caption_Mode)))return null;
-  return captionRecoverySource({...row,publish_status:"Not Ready",auto_publish_enabled:false},parent,request,idea);
+  const normalized={...row,publish_status:"Not Ready",auto_publish_enabled:false,scheduled_post_date:null};
+  if(expected[7]==="render")return independentPromenadeCaption(normalized,parent,request,idea);
+  return captionRecoverySource(normalized,parent,request,idea);
 }
 
 export async function recoverCompletedCaptions({read,withLock,limit=4}={}){
@@ -176,8 +186,8 @@ export async function recoverCompletedCaptions({read,withLock,limit=4}={}){
   if(!Array.isArray(candidates)||candidates.length>n)throw Error("caption recovery inventory unavailable");
   const reserved=one(await read("platform_outputs?id=eq."+reservedTikTokId+"&select=id,airtable_record_id,output_caption&limit=2"));
   const work=reserved?.id===reservedTikTokId&&reserved.airtable_record_id===reservedTikTokRec&&!str(reserved.output_caption)?[...candidates,reserved]:candidates;
-  const legacyRows=await read("platform_outputs?id=in.("+Object.keys(legacyCompleted).join(",")+")&or=(output_caption.is.null,output_caption.eq.)&select=id,airtable_record_id&limit=5");
-  if(!Array.isArray(legacyRows)||legacyRows.length>5)throw Error("legacy inventory unavailable");
+  const legacyRows=await read("platform_outputs?id=in.("+Object.keys(legacyCompleted).join(",")+")&or=(output_caption.is.null,output_caption.eq.)&select=id,airtable_record_id&limit="+Object.keys(legacyCompleted).length);
+  if(!Array.isArray(legacyRows)||legacyRows.length>Object.keys(legacyCompleted).length)throw Error("legacy inventory unavailable");
   const seen=new Set(work.map(x=>x.id));
   for(const row of legacyRows)if(legacyCompleted[row?.id]?.[0]===row.airtable_record_id&&!seen.has(row.id)){work.push(row);seen.add(row.id);}
   const results=[];
@@ -234,7 +244,7 @@ export async function recoverCompletedCaptions({read,withLock,limit=4}={}){
         }else if(captionRecoverySource(row,fresh,request,idea)!==caption)return "source_changed";
         const written=await read(path+"&updated_at=eq."+encodeURIComponent(row.updated_at)
           +"&output_status=eq.Ready%20for%20Review&render_status=eq.Rendered&do_not_publish=is.false"
-          +(reservedCopy?"&auto_publish_enabled="+(row.auto_publish_enabled===null?"is.null":"is.false")+"&publish_status=eq.Ready%20to%20Publish&scheduled_post_date=eq."+encodeURIComponent(row.scheduled_post_date):legacyCopy?"&auto_publish_enabled="+(row.auto_publish_enabled===null?"is.null":"is.false")+"&publish_status=eq.Ready%20to%20Publish&scheduled_post_date=is.null&studio_scheduled_at=is.null&youtube_scheduled_publish_at=is.null":"&auto_publish_enabled=is.false&publish_status=eq.Not%20Ready")+"&test_run_id=is.null"
+          +(reservedCopy?"&auto_publish_enabled="+(row.auto_publish_enabled===null?"is.null":"is.false")+"&publish_status=eq.Ready%20to%20Publish&scheduled_post_date=eq."+encodeURIComponent(row.scheduled_post_date):legacyCopy?"&auto_publish_enabled="+(row.auto_publish_enabled===null?"is.null":"is.false")+"&publish_status=eq.Ready%20to%20Publish&scheduled_post_date="+(row.scheduled_post_date?"eq."+encodeURIComponent(row.scheduled_post_date):"is.null")+"&studio_scheduled_at=is.null&youtube_scheduled_publish_at=is.null":"&auto_publish_enabled=is.false&publish_status=eq.Not%20Ready")+"&test_run_id=is.null"
           +"&or=(output_caption.is.null,output_caption.eq.)",
           {method:"PATCH",headers:{Prefer:"return=representation"},body:{output_caption:caption}});
         if(!Array.isArray(written)||written.length!==1||written[0].id!==row.id||written[0].output_caption!==caption)return "write_unconfirmed";
