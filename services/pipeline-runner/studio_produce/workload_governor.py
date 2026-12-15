@@ -1185,10 +1185,13 @@ def next_parked_reconciliation_candidate() -> str | None:
                 or smv1_maintenance_active(db) or _database_probe_active(db, now)):
             db.commit()
             return None
-        queued = db.execute("SELECT COUNT(*) FROM producer_jobs WHERE state='queued'").fetchone()[0]
+        # Match claim_next's runnable-time FIFO. A queued row in retry
+        # backoff has no runnable work and must not starve the read-only
+        # parked preflight. No lease, retry budget or dispatch rule changes.
+        runnable = db.execute("SELECT 1 FROM producer_jobs WHERE state='queued' AND available_at<=? LIMIT 1", (now,)).fetchone()
         active = db.execute("SELECT COUNT(*) FROM producer_jobs WHERE state='running'").fetchone()[0]
         worker_active = db.execute("SELECT COUNT(*) FROM resource_leases WHERE scope='worker_heavy' AND lease_until>?", (now,)).fetchone()[0]
-        if queued or active + worker_active >= max_jobs() or _fanout_turn_pending(db, now):
+        if runnable or active + worker_active >= max_jobs() or _fanout_turn_pending(db, now):
             db.commit()
             return None
         state = db.execute("SELECT cursor,next_at FROM producer_parked_scan WHERE singleton=1").fetchone()
