@@ -223,7 +223,7 @@ def test_exact_recovery_runs_real_processor_under_reservation_and_preserves_orde
     monkeypatch.setattr(processor,"process_batch",batch)
     result=processor.process_governed_exact_recovery(RID,validate_current=lambda:calls.append("validate"),
         record_attempt=lambda:calls.append("marker"),verify_result=lambda _:calls.append("verify"))
-    assert result["processed"] and calls==["validate","dry","validate","marker","write","verify"]
+    assert result["processed"] and calls==["validate","dry","validate","marker","write","validate","verify"]
     assert g.snapshot()["active_exact_preparation"]==0
 
 @pytest.mark.parametrize("failure",["busy","invalid_preview","drift","marker_exists","ownership_lost"])
@@ -327,3 +327,20 @@ def test_final_write_boundary_checks_ownership_after_canonical_reads(isolated,mo
     marker.assert_called_once()
     client.update_record.assert_not_called()
     assert len(reads)==4
+
+
+def test_final_canonical_drift_after_marker_does_not_write(isolated, monkeypatch):
+    client=Mock()
+    client.get_record.return_value=original_record()
+    monkeypatch.setattr(processor,"AirtableClient",lambda:client)
+    checks=[]
+    def validate():
+        checks.append(1)
+        if len(checks)==3:
+            raise RuntimeError("canonical drift")
+    marker=Mock()
+    with pytest.raises(RuntimeError,match="canonical drift"):
+        processor.process_governed_exact_recovery(RID,validate_current=validate,
+            record_attempt=marker,verify_result=lambda _:pytest.fail("unverified"))
+    marker.assert_called_once()
+    client.update_record.assert_not_called()
