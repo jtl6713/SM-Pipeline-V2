@@ -5,6 +5,11 @@ data, network, publishing, renderer or paid narration.
 """
 from concurrent.futures import ThreadPoolExecutor
 import threading
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 import time
 from unittest.mock import Mock
 import pytest
@@ -210,6 +215,8 @@ def test_exact_recovery_runs_real_processor_under_reservation_and_preserves_orde
         assert g.snapshot()["active_exact_preparation"]==1
         assert g.claim_next() is None
         calls.append("dry" if kw["dry_run"] else "write")
+        if not kw["dry_run"]:
+            kw["_require_write_owner"]()
         assert kw["output_record_id"]==RID and kw["max_runs"]==1
         return [{"output_record_id":RID,"dry_run":True,"render_status":"Ready for Render",
                  "would_update":["Render_Status"]}] if kw["dry_run"] else [{"output_record_id":RID,"processed":True}]
@@ -242,3 +249,81 @@ def test_recovery_refusal_never_writes(isolated, monkeypatch, failure):
     assert "write" not in calls
     if failure in ("busy","invalid_preview","drift"): assert "marker" not in calls
     assert g.snapshot()["active_exact_preparation"]==0
+
+
+def test_cross_process_admission_observes_same_durable_store(isolated):
+    # Unlike a process-local mutex, the governor must fence an independent
+    # Python interpreter on the production host, not just sibling threads.
+    g.enqueue("recA")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(g.__file__).resolve().parents[1])
+    code = """from studio_produce import workload_governor as g
+import json
+claim = g.claim_next()
+worker = g.claim_worker_heavy("recWorker", "a"*32)
+try:
+    with g.exact_preparation_slot():
+        recovered = True
+except g.AdmissionDeferred:
+    recovered = False
+print(json.dumps({"producer":bool(claim),"worker":worker,"recovery":recovered,
+                  "store":g.coordination_store_id()}))
+"""
+    with g.exact_preparation_slot():
+        result = subprocess.run([sys.executable,"-c",code],env=env,
+            capture_output=True,text=True,check=True,timeout=15)
+        proof = json.loads(result.stdout.strip().splitlines()[-1])
+        assert proof == {"producer":False,"worker":False,"recovery":False,
+                         "store":g.coordination_store_id()}
+    assert g.claim_next()[0] == "recA"
+
+def original_record():
+    return {"id": RID, "fields": {
+        "Asset_Selection_Status":"Selected",
+        "Voiceover_URL":"https://example.invalid/original.mp3",
+        "Selected_Assets_JSON":{"selection_status":"Selected","render_prep":{
+            "render_status":"Ready for Render","output_status":"In Production",
+            "validation_passed":True,"render_total_frames":900,
+            "output_filename":"original.mp4","voiceover_url":"",
+            "render_clip_list_json":'[{"url":"https://example.invalid/image.jpg","durationFrames":900}]'
+        }}}}
+
+def test_real_r3_processor_path_writes_once_and_preserves_original_audio(isolated,monkeypatch):
+    client=Mock()
+    client.get_record.return_value=original_record()
+    client.list_records.side_effect=AssertionError("must point-read")
+    monkeypatch.setattr(processor,"AirtableClient",lambda:client)
+    g.enqueue("recA")
+    marker=Mock()
+    verified=Mock()
+    result=processor.process_governed_exact_recovery(RID,validate_current=lambda:None,
+        record_attempt=marker,verify_result=verified)
+    assert result["processed"] is True
+    marker.assert_called_once()
+    verified.assert_called_once_with(result)
+    client.update_record.assert_called_once()
+    _,identity,patch=client.update_record.call_args.args
+    assert identity==RID and patch["Voiceover_URL"]=="https://example.invalid/original.mp3"
+    assert patch["Render_Status"]=="Ready for Render"
+    assert "Do_Not_Publish" not in patch and "Scheduled_Post_Date" not in patch
+    client.list_records.assert_not_called()
+
+def test_final_write_boundary_checks_ownership_after_canonical_reads(isolated,monkeypatch):
+    client=Mock()
+    reads=[]
+    def read(*_):
+        reads.append(1)
+        # Dry selection and point read use two reads; actual selection then
+        # actual point read. Lose authority immediately before real write.
+        if len(reads)==4:
+            g.trip_database_circuit()
+        return original_record()
+    client.get_record.side_effect=read
+    monkeypatch.setattr(processor,"AirtableClient",lambda:client)
+    marker=Mock()
+    with pytest.raises(g.AdmissionDeferred):
+        processor.process_governed_exact_recovery(RID,validate_current=lambda:None,
+            record_attempt=marker,verify_result=lambda _:pytest.fail("unverified"))
+    marker.assert_called_once()
+    client.update_record.assert_not_called()
+    assert len(reads)==4
