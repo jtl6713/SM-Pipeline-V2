@@ -1212,3 +1212,82 @@ def test_committed_stamp_recovery_requires_exhausted_yields_and_is_one_shot(isol
         db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=8 WHERE request_id='recStamp'")
     assert g.rearm_parked_story_job("recStamp","spj-stamp",committed_stamp=True)=="story_recovery_budget_exhausted"
     assert g.producer_queue_state("recStamp")=="paused"
+
+
+def test_4632_idle_parked_scan_round_robin_and_durable_cadence(isolated_governor):
+    g = isolated_governor
+    a, b = "rec00000000000001", "rec00000000000002"
+    for rid in (a, b):
+        g.enqueue(rid)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=?", (g.MAX_CONSECUTIVE_YIELDS,))
+    assert g.next_parked_reconciliation_candidate() == a
+    assert g.next_parked_reconciliation_candidate() is None
+    assert g.producer_queue_state(a) == "paused"
+    with g._connect() as db:
+        db.execute("UPDATE producer_parked_scan SET next_at=0")
+    assert g.next_parked_reconciliation_candidate() == b
+    with g._connect() as db:
+        db.execute("UPDATE producer_parked_scan SET next_at=0")
+    assert g.next_parked_reconciliation_candidate() == a
+    assert g.snapshot()["paused_jobs"] == 2
+
+
+def test_4632_idle_parked_scan_preserves_existing_work_and_outage_fences(isolated_governor, monkeypatch):
+    g = isolated_governor
+    rid = "rec00000000000001"
+    g.enqueue(rid)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=? WHERE request_id=?", (g.MAX_CONSECUTIVE_YIELDS,rid))
+    g.enqueue("recQueued")
+    assert g.next_parked_reconciliation_candidate() is None
+    request, token = g.claim_next()
+    g.finish_job(request, token)
+    monkeypatch.setenv("PIPELINE_RUNNER_RECOVERY_READ_ONLY","true")
+    assert g.next_parked_reconciliation_candidate() is None
+    monkeypatch.delenv("PIPELINE_RUNNER_RECOVERY_READ_ONLY")
+    g.trip_database_circuit(cooldown_seconds=60)
+    assert g.next_parked_reconciliation_candidate() is None
+    with g._connect() as db:
+        db.execute("DELETE FROM governor_control WHERE name='database'")
+        db.execute("UPDATE producer_jobs SET token='unverified' WHERE request_id=?", (rid,))
+    assert g.next_parked_reconciliation_candidate() is None
+    assert g.producer_queue_state(rid) == "paused"
+
+
+def test_4632_automatic_parked_preflight_never_enqueues_or_forces_resume(isolated_governor, monkeypatch):
+    from unittest.mock import Mock
+    from studio_produce import processor, parked_stamp_recovery, constants
+    import supabase_pipeline
+
+    g = isolated_governor
+    rid = "rec00000000000001"
+    g.enqueue(rid)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=? WHERE request_id=?", (g.MAX_CONSECUTIVE_YIELDS,rid))
+    request = {"id":rid,"fields":{"Production_Notes":"origin=autonomous"}}
+    job = {"step":"stamp","job_id":"spj-original"}
+    parent = {"id":"recParent"}
+    rows = [{"id":"recOutput"+str(i)} for i in range(6)]
+    client = Mock()
+    client.get_record.side_effect = lambda table, oid: {"id":oid,"fields":{}}
+    monkeypatch.setattr(processor,"AirtableClient",lambda:client)
+    monkeypatch.setattr(supabase_pipeline,"studio_write_source",lambda *_:"supabase")
+    monkeypatch.setattr(processor,"load_request",lambda *_:request)
+    monkeypatch.setattr(processor,"read_job",lambda *_:job)
+    monkeypatch.setattr(processor,"job_is_stale",lambda *_:True)
+    monkeypatch.setattr(processor,"needs_selected_photo_acceptance",lambda *_:False)
+    monkeypatch.setattr(processor,"load_parent",lambda *_:parent)
+    monkeypatch.setattr(processor,"load_outputs",lambda *_:rows)
+    proof = Mock(return_value=False)
+    monkeypatch.setattr(parked_stamp_recovery,"ordinary_committed_stamp_candidate",proof)
+    launch = Mock(side_effect=AssertionError("no new admission"))
+    monkeypatch.setattr(processor,"_launch",launch)
+    assert processor.reconcile_idle_parked_family(rid) == "canonical_candidate_refused"
+    assert g.producer_queue_state(rid) == "paused"
+    proof.return_value = True
+    assert processor.reconcile_idle_parked_family(rid) == "rearmed"
+    assert g.producer_queue_state(rid) == "queued"
+    assert processor.reconcile_idle_parked_family(rid) == "not_eligible"
+    launch.assert_not_called()
+    client.update_record.assert_not_called()
