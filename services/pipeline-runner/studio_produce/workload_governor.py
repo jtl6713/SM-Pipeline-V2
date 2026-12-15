@@ -1124,7 +1124,10 @@ def resource_slot(
         if claimed:
             break
         if time.monotonic() >= deadline:
-            raise AdmissionDeferred(f"{scope} admission deferred: {reason or 'capacity_or_database_health'}")
+            if scope in (EXACT_PREPARATION_SCOPE, EXTERNAL_R3_SCOPE):
+                raise AdmissionDeferred(f"{scope} admission deferred: {reason or 'capacity_or_database_health'}")
+            # Preserve the existing exception contract for all older callers.
+            raise AdmissionDeferred(f"{scope} admission deferred; capacity or database health unavailable")
         time.sleep(min(DISPATCH_INTERVAL, max(0.0, deadline - time.monotonic())))
     stopped = threading.Event()
     def _renew() -> bool:
