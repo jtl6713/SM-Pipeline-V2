@@ -90,10 +90,14 @@ test("Ideas scoped handoff Pages waits for verified four-profile Worker contract
 
 test("Ideas recovery release uses a fresh physical script URL and verifies exact deployed bytes", () => {
   const html=fs.readFileSync(new URL("./index.html",import.meta.url),"utf8");
-  assert.match(html,/assets\/autonomous-handoff-health-1201\.js\?v=0\.6\.1201-profile-handoff-4632/);
+  const cacheKey=html.match(/assets\/app-item4-1008\.js\?v=([^"&\s]+)/)?.[1];
+  assert.ok(cacheKey,"current app release cache key required");
+  assert.ok(html.includes("/assets/autonomous-handoff-health-1201.js?v="+cacheKey),"scoped handoff must use the current release cache key");
   assert.doesNotMatch(html,/assets\/autonomous-handoff-health\.js\?/);
   assert.match(workflow,/cmp apps\/studio-web\/assets\/autonomous-handoff-health-1201\.js \/tmp\/custom-ideas-handoff\.js/);
   const guard=workflow.indexOf("Require verified owner-action Worker before dependent Pages");
   const upload=workflow.indexOf("Deploy staged files to existing Pages production branch");
   assert.ok(workflow.slice(guard,upload).includes(String.raw`0\.6\.1201-profile-handoff-4632`));
+  assert.ok(workflow.slice(guard,upload).includes(String.raw`0\.6\.1202-hialeah-photo-picker-3334`));
+  assert.match(workflow,/if grep -Fq '\/assets\/autonomous-handoff-health-1201\.js\?'/);
 });
