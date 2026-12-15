@@ -58,17 +58,6 @@ def main():
     require((RUNNER/".env").is_file(),"runner_env_missing")
     os.chdir(RUNNER);sys.path.insert(0,str(RUNNER));load_dotenv(RUNNER/".env",override=False)
     require(os.getenv("SUPABASE_URL","").rstrip("/")==PROJECT,"wrong_project")
-    from airtable.client import AirtableClient
-    from studio_produce.context import load_request,load_parent,load_outputs,read_committed_fanout
-    from studio_produce.timed_script import timed_script_from_request
-    from render.fields import field_str
-    from p2.narration_provenance import narration_identity,read_receipt,receipt_matches
-    from p2.elevenlabs_client import resolve_content_voice_identity
-    from p2.voiceover_claim import drive_voiceover_url
-    from integrations.google_drive import GoogleDriveClient
-    from supabase_pipeline import studio_write_source
-    client=AirtableClient()
-    require(studio_write_source(client._settings)=="supabase","canonical_authority")
     key=os.environ["SUPABASE_SERVICE_ROLE_KEY"]
     sb={"apikey":key,"Authorization":"Bearer "+key};rh={"X-Pipeline-Secret":os.environ["PIPELINE_RUNNER_SHARED_SECRET"]}
     def get(url,**kw):
@@ -107,6 +96,34 @@ def main():
         "circuit_closed":w.get("database_circuit_phase")=="closed","admission_paused":w.get("admission_paused") is True,
         "maintenance":w.get("smv1_maintenance_active") is True,"runner_healthy":h.get("ok") is True}
     print("R3_PREFLIGHT_QUEUE_4632="+json.dumps(queue,separators=(",",":")),flush=True)
+    checkpoint="startup"
+    try:
+        checkpoint="airtable_import"
+        from airtable.client import AirtableClient
+        checkpoint="context_import"
+        from studio_produce.context import load_request,load_parent,load_outputs,read_committed_fanout
+        checkpoint="timed_script_import"
+        from studio_produce.timed_script import timed_script_from_request
+        checkpoint="fields_import"
+        from render.fields import field_str
+        checkpoint="provenance_import"
+        from p2.narration_provenance import narration_identity,read_receipt,receipt_matches
+        checkpoint="voice_import"
+        from p2.elevenlabs_client import resolve_content_voice_identity
+        checkpoint="voice_claim_import"
+        from p2.voiceover_claim import drive_voiceover_url
+        checkpoint="drive_import"
+        from integrations.google_drive import GoogleDriveClient
+        checkpoint="supabase_import"
+        from supabase_pipeline import studio_write_source
+        checkpoint="client_initialization"
+        client=AirtableClient()
+        checkpoint="canonical_authority"
+        require(studio_write_source(client._settings)=="supabase","canonical_authority")
+    except Exception as exc:
+        print("R3_PREFLIGHT_STARTUP_4632="+json.dumps({"checkpoint":checkpoint,"error_type":type(exc).__name__,"port_is_decimal":os.getenv("PORT","3350").strip().isdigit()},separators=(",",":")),flush=True)
+        raise
+    print("R3_PREFLIGHT_STARTUP_4632="+json.dumps({"checkpoint":"complete","status":"pass"}),flush=True)
     for n in TARGETS:
         checkpoint="marker"
         marker=RUNNER/("issue4632-existing-audio-r3-"+str(n)+"-once.json")
