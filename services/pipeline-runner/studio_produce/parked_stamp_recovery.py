@@ -122,6 +122,67 @@ def scope_matches(request, job, parent, *, scope=None):
         and not needs_selected_photo_acceptance(request)
         and (request.get("id") != CHICAGO_REQUEST or chicago_storyboard_authority(request)))
 
+def untouched_ready_story_seed(request, row):
+    """Ready is a fanout seed, not an admitted render, only with exact source evidence."""
+    if (field_str(row,"Studio_Output_Type") != "Story"
+            or field_str(row,"Render_Status") != "Ready for Render"
+            or field_str(row,"Platform") not in {"Instagram","Facebook"}
+            or field(row,"Do_Not_Publish") is not False
+            or field(row,"Auto_Publish_Enabled") is not False
+            or field_str(row,"Publish_Status") not in {"Not Ready","Ready to Publish"}
+            or field_str(row,"Review_Status") not in {"","Pending Review"}
+            or (field_str(row,"Publish_Status") == "Ready to Publish"
+                and field_str(row,"Review_Status") != "Pending Review")
+            # Legacy Story fanout seeds have a Ready to Publish label even
+            # before approval or media exists. It is not publishing authority.
+            or any(field_str(row,k) for k in (
+                "Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At",
+                "Production_Approved_At","Review_Decision_At","SM_Factory_Supabase_Approval_Receipt",
+                "Published_At","Platform_Post_ID","Platform_Post_URL","Platform_Media_ID",
+                "Platform_Publish_Response","Platform_Publish_Response_JSON","Publish_Next_Retry_At",
+                "Publish_Started_At","Publish_Locked_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At",
+                "IG_Story_Container_ID","IG_Story_Post_ID","Facebook_Story_ID",
+                "Studio_Selected_Photo_R5_Artifact_Reservation","Publish_Hold_Reason"))
+            or any(field_str(row,k) not in {"","0"} for k in
+                ("Publish_Attempt_Count","Studio_Publish_Dispatch_Count"))
+            or field_str(row,"Composition_ID") != "ChicagoShiningPhotoSequence"
+            or any(field_str(row,k) for k in ("Voiceover_URL",RECEIPT,"Remotion_Error_Message",
+                "Remotion_Job_ID","Remotion_Status_URL","Final_File_URL","Final_File_ID",
+                "Studio_Preview_URL","Publish_Asset_URL","Output_Caption",
+                "Studio_Selected_Photo_Render_Claim"))):
+        return False
+    try:
+        selected=field(row,"Selected_Assets_JSON")
+        clips=field(row,"Render_Clip_List_JSON")
+        selected=json.loads(selected) if isinstance(selected,str) else selected
+        clips=json.loads(clips) if isinstance(clips,str) else clips
+        dest=first_linked_id(field(row,"Production_Request_Output"))
+        if (not dest or not isinstance(selected,dict) or not isinstance(clips,list)
+                or selected.get("authority") != "studio_owner_uploaded_exact_source"
+                or selected.get("production_request_record_id") != request.get("id")
+                or selected.get("production_request_output_record_id") != dest
+                or selected.get("platform") != field_str(row,"Platform")
+                or selected.get("output_type") != "Story"
+                or selected.get("selection_status") != "Selected"
+                or selected.get("validation_status") != "Valid"):
+            return False
+        planned=selected.get("selected_clips")
+        if not isinstance(planned,list) or not planned or len(planned)!=len(clips):
+            return False
+        def identity(c,render=False):
+            asset=c.get("mediaAssetRecordId") or c.get("media_asset_record_id") if render else c.get("media_asset_record_id")
+            url=c.get("url") or c.get("src")
+            frames=int(c.get("durationFrames") or 0)
+            if not asset or not isinstance(url,str) or not url.startswith("https://") or frames<=0:
+                raise ValueError("incomplete Story source")
+            return asset,url,int(c.get("order")),int(c.get("startFrame") or 0),frames
+        a=[identity(c) for c in planned]
+        b=[identity(c,True) for c in clips]
+        return a==b and sum(c[4] for c in b)==int(selected.get("target_total_frames"))==300
+    except (TypeError,ValueError,KeyError,AttributeError):
+        return False
+
+
 def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=read_committed_fanout, rest=None, admission=True, ordinary_scope=None):
     if (not scope_matches(request,job,parent,scope=ordinary_scope)
             or (admission and (job.get("detail") != WAIT_DETAIL or not job_is_stale(job)))
@@ -180,7 +241,8 @@ def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=r
                     return False
                 continue
             if (field_str(o,"Output_Status") != "In Production"
-                    or status not in {"","Blocked"}
+                    or (status not in {"","Blocked"} and not (ordinary_scope is not None
+                        and untouched_ready_story_seed(request,o)))
                     or (status == "Blocked" and (
                         (ventanita and (field_str(o,"Studio_Output_Type") != ("Video Draft" if number == 11895 else "Reel")
                                        or field_str(o,"Remotion_Error_Message")
@@ -229,7 +291,8 @@ def ordinary_committed_stamp_candidate(client, request, job, parent, outputs, *,
         for row in outputs:
             number=int(field_str(row,"Output_ID"))
             if (number in numbers or field_str(row,"Output_Status") != "In Production"
-                    or field_str(row,"Render_Status") not in {"","Blocked"}
+                    or (field_str(row,"Render_Status") not in {"","Blocked"}
+                        and not untouched_ready_story_seed(request,row))
                     or field_str(row,"Voiceover_URL")
                     or field(row,"Do_Not_Publish") not in (True,False)):
                 return False
