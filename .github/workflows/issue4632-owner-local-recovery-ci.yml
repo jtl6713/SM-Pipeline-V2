@@ -1,0 +1,31 @@
+name: Issue 4632 exact owner-local recovery source regression
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'deploy/local-services/Recover-RunnerDeployment4632.ps1'
+      - '.github/workflows/issue4632-owner-local-recovery-ci.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-source-contract:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Parse and compare exact incident adaptation without executing it
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $prior=Get-Content -LiteralPath 'deploy/local-services/Recover-RunnerDeployment3159.ps1' -Raw
+          $expected=$prior.Replace('49090496427','49470007858').Replace('3159','4632').Replace('9c078a59d42580201e372cf861d6104f615938e6','ad7531e857671fabfb741b2e3850ed270aea1e95').Replace('b1605f7eb4863006ee7d5cebe9d19b3ca21612fc','1bdb01e37da38b7512e7949069b6fab2a34e3bf3').Replace('2026-12-13-miami-hold-source-3094','2026-12-13-held-reel-isolation-3094')
+          $path='deploy/local-services/Recover-RunnerDeployment4632.ps1'
+          $actual=Get-Content -LiteralPath $path -Raw
+          if($actual -cne $expected){throw 'Unexpected behavior change from previously reviewed recovery'}
+          $tokens=$null;$errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Recovery source parse failed'}
+          if($actual -notmatch 'PreflightOnly' -or $actual -notmatch 'ConfirmMaintenanceWindow' -or $actual -notmatch 'ConfirmLegacyLaunchersFenced'){throw 'Recovery gate missing'}
+          Write-Output 'RUNNER4632_EXACT_INCIDENT_SOURCE_CONTRACT=PASS_NO_EXECUTION'
