@@ -34,7 +34,17 @@ def validate(n,o,parent,req,claims,now):
     clips=o.get("render_clip_list")
     require(prep.get("validation_passed") is True and prep.get("render_status")=="Ready for Render" and prep.get("output_status")=="In Production" and prep.get("composition_id")==b.get("Composition_ID")=="ChicagoShiningPhotoSequence" and prep.get("output_filename")==b.get("Output_Filename") and prep.get("music_url")==b.get("Music_URL") and not prep.get("voiceover_url") and str(prep.get("render_total_frames"))==str(b.get("Render_Total_Frames"))=="900" and isinstance(clips,list) and len(clips)==(4 if n in (12942,12949) else 10) and json.loads(prep["render_clip_list_json"])==clips,"render_package_changed")
     require(sum(int(x["durationFrames"]) for x in clips)==900 and all(x.get("url") and int(x["durationFrames"])>0 for x in clips),"clip_timing_changed")
+def align_local_runner_port(environ):
+    from urllib.parse import urlsplit
+    endpoint=urlsplit(LOCAL)
+    require(endpoint.scheme=="http" and endpoint.hostname=="127.0.0.1" and endpoint.port==3350,"unexpected_runner_endpoint")
+    environ["PORT"]=str(endpoint.port)
+
 def selftest():
+    for inherited in ("invalid-port-context","9999","3350",""):
+        env={"PORT":inherited,"UNRELATED":"preserved"}
+        align_local_runner_port(env)
+        assert env=={"PORT":"3350","UNRELATED":"preserved"}
     n=12942;oid,rid,pid,pk,rk,jid,dest,platform,kind,date=TARGETS[n]
     clips=[{"url":"https://example.invalid/"+str(i),"durationFrames":225} for i in range(4)]
     b={"Voiceover_URL":"original","Asset_Selection_Status":"Selected","Studio_Effective_Caption_Mode":"AI decides","Studio_Effective_Script_Mode":"AI decides","Composition_ID":"ChicagoShiningPhotoSequence","Output_Filename":"x.mp4","Music_URL":"music","Render_Total_Frames":900}
@@ -58,6 +68,11 @@ def main():
     require((RUNNER/".env").is_file(),"runner_env_missing")
     os.chdir(RUNNER);sys.path.insert(0,str(RUNNER));load_dotenv(RUNNER/".env",override=False)
     require(os.getenv("SUPABASE_URL","").rstrip("/")==PROJECT,"wrong_project")
+    # Ops shell can inherit a nonnumeric PORT from another service. This
+    # standalone script never listens on a socket; its exact API target is
+    # LOCAL. Align only this Python process with the fixed Runner endpoint,
+    # before load_settings is first evaluated by the compatibility client.
+    align_local_runner_port(os.environ)
     from airtable.client import AirtableClient
     from studio_produce.context import load_request,load_parent,load_outputs,read_committed_fanout
     from studio_produce.timed_script import timed_script_from_request
