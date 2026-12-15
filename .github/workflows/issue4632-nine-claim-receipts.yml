@@ -1,0 +1,73 @@
+name: Issue 4632 nine exact renderer claim receipt observations
+on:
+  pull_request:
+    branches: [main]
+    paths: ['repair/scripts/issue4632-nine-claim-receipts.cjs', '.github/workflows/issue4632-nine-claim-receipts.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/issue4632-nine-claim-receipts.cjs', '.github/workflows/issue4632-nine-claim-receipts.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue4632-nine-claim-receipts
+  cancel-in-progress: false
+jobs:
+  fixture:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: node repair/scripts/issue4632-nine-claim-receipts.cjs --fixture
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Exact read-only observation of existing receipt files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${OPS_TOKEN:-}"
+          BASE=https://ops.chicagoshining.com
+          curl -fsS --max-time 15 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/status" -o /tmp/ops-idle.json
+          if ! jq -e '.ok==true and has("activeJobId") and .activeJobId==null' /tmp/ops-idle.json >/dev/null; then echo DIAGNOSTIC_DEFERRED_OPS_BUSY; exit 0; fi
+          python - <<'PY'
+          import base64,gzip,json
+          from pathlib import Path
+          source=Path('repair/scripts/issue4632-nine-claim-receipts.cjs').read_bytes()
+          encoded=base64.b64encode(gzip.compress(source,mtime=0)).decode()
+          # Pass immutable bytes to Node via stdin, not a live checkout or temp file.
+          command=("$ErrorActionPreference='Stop';"
+                   "$m=[IO.MemoryStream]::new([Convert]::FromBase64String('"+encoded+"'));"
+                   "$z=[IO.Compression.GZipStream]::new($m,[IO.Compression.CompressionMode]::Decompress);"
+                   "$reader=[IO.StreamReader]::new($z);try{$src=$reader.ReadToEnd()}finally{$reader.Dispose()};"
+                   "$src | node -;if($LASTEXITCODE -ne 0){throw 'receipt_observation_failed'}")
+          assert len(command)<=8000, 'Ops command too large'
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          code=$(curl -sS --max-time 25 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
+          if [[ "$code" == 409 ]]; then echo DIAGNOSTIC_DEFERRED_OPS_BUSY; exit 0; fi
+          test "$code" = 202
+          job=$(jq -er '.job.id' /tmp/start.json)
+          for attempt in $(seq 1 35); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" >/tmp/job.json
+            state=$(jq -r '.job.status' /tmp/job.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          j=json.loads(Path('/tmp/job.json').read_text())['job']
+          assert j['status']=='ok'
+          rows=[json.loads(x.split('=',1)[1]) for x in j.get('log','').splitlines() if x.startswith('CLAIM_RECEIPT_4632=')]
+          assert sorted(x['output'] for x in rows)==[12925,12926,12932,12933,13100,13101,13104,13105,13140]
+          for x in rows: print(json.dumps(x,separators=(',',':')))
+          PY
