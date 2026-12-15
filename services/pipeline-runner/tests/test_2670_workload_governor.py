@@ -1342,3 +1342,48 @@ def test_4632_idle_render_scan_reuses_corrected_story_guard_and_one_shot_budget(
     stamp.assert_not_called()
     launch.assert_not_called()
     client.update_record.assert_not_called()
+
+
+def test_4632_only_unresolved_story_attempts_yield(monkeypatch):
+    from studio_produce import steps
+    monkeypatch.setattr(steps, "_output_file_ready", lambda row: row["id"] == "done")
+    a = {"id": "a", "fields": {"Studio_Output_Type": "Story", "Render_Status": "Blocked",
+        "Remotion_Error_Message": "Studio Story narration integrity guard: Story narration preparation failed; reconcile its exact attempt"}}
+    b = {"id": "b", "fields": {**a["fields"], "Remotion_Error_Message":
+        "Studio Story narration integrity guard: Story narration attempt already recorded on a sibling; reconcile before retrying paid generation"}}
+    done = {"id": "done"}
+    assert steps._only_story_attempt_reconciliation([done, a, b])
+    assert not steps._only_story_attempt_reconciliation([done])
+    for change in ({"Render_Status": "Ready for Render"}, {"Studio_Output_Type": "Reel"},
+                   {"Remotion_Job_ID": "original"}, {"Remotion_Status_URL": "original"},
+                   {"Remotion_Error_Message": "unknown"}, {"Final_File_URL": "original"}):
+        assert not steps._only_story_attempt_reconciliation([a, {"id":"b", "fields":{**b["fields"], **change}}])
+
+
+def test_4632_paid_story_reconciliation_yields_without_sleep_or_progress(isolated_governor, monkeypatch):
+    from studio_produce import processor
+    g = isolated_governor
+    g.enqueue("recStoryBlocked")
+    g.enqueue("recOther")
+    claim = g.claim_next()
+    assert claim and claim[0] == "recStoryBlocked"
+    job = {"job_id":"existing", "step":"render", "attempt":1}
+    request = {"id":claim[0]}
+    monkeypatch.setattr(processor, "AirtableClient", lambda: object())
+    monkeypatch.setattr(processor, "load_request", lambda *_: request)
+    monkeypatch.setattr(processor, "load_parent", lambda *_: {"id":"recParent"})
+    monkeypatch.setattr(processor, "load_outputs", lambda *_: [])
+    monkeypatch.setattr(processor, "load_slides", lambda *_: [])
+    monkeypatch.setattr(processor, "read_job", lambda *_: job)
+    monkeypatch.setattr(processor, "write_job_if_changed", lambda *_: False)
+    monkeypatch.setattr(processor.time, "sleep", lambda *_: pytest.fail("must yield at first exact reconciliation wait"))
+    monkeypatch.setattr(processor, "write_job", lambda *_: pytest.fail("must not change stage"))
+    def wait(*_):
+        raise processor.StoryReconciliationWait("exact paid Story narration reconciliation required")
+    monkeypatch.setitem(processor.STEP_HANDLERS, "render", wait)
+    assert processor._run(claim[0], lease_token=claim[1]) == "yielded"
+    g.finish_job(*claim, requeue=True, progressed=False)
+    with g._connect() as db:
+        row = db.execute("SELECT consecutive_yields,downstream_wait_since FROM producer_jobs WHERE request_id=?", (claim[0],)).fetchone()
+    assert tuple(row) == (1, None)
+    assert g.claim_next()[0] == "recOther"
