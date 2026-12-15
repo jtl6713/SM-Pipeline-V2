@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {captionRecoveryEligible,captionRecoverySource,scopedBlankParentCaption,independentPromenadeCaption,reservedTikTokEligible,reservedTikTokCaption,recoverCompletedCaptions} from "./completed-caption-recovery.mjs";
+import {captionRecoveryEligible,captionRecoverySource,scopedBlankParentCaption,independentPromenadeCaption,reservedTikTokEligible,reservedTikTokCaption,legacyCompletedEligible,legacyCompletedCaption,recoverCompletedCaptions} from "./completed-caption-recovery.mjs";
 const ids=Array.from({length:4},(_,i)=>"00000000-0000-4000-8000-"+String(i+1).padStart(12,"0"));
 function fixture(){
   const sha="a".repeat(64),url="https://media.chicagoshining.com/studio/previews/original.mp4";
@@ -194,4 +194,49 @@ test("exact rendered TikTok reservation receives existing caption without changi
  assert.equal((await recoverCompletedCaptions({read,withLock})).restored,1);
  assert.equal(row.publish_status,"Ready to Publish");assert.equal(row.scheduled_post_date,"2026-12-29T06:01:00Z");assert.equal(row.auto_publish_enabled,null);
  assert.equal((await recoverCompletedCaptions({read,withLock})).restored,0);assert.equal(writes,1);
+});
+
+
+test("exact unscheduled legacy completed artifact restores existing copy only",async()=>{
+  const {row,parent,request,idea}=fixture();
+  Object.assign(row,{id:"a891d5bb-8c6f-42c9-9f79-a9f3abc513cb",airtable_record_id:"rechRnERAyYeeIWAi",
+    content_item_id:"248d0092-f10e-40a8-8ef2-136c9a153c2b",review_status:null,publish_status:"Ready to Publish",
+    remotion_job_id:"job-20261214125037-76ae00a2-68bb1986f8d7a0ff048cbbcae67069c4",scheduled_post_date:null,studio_scheduled_at:null,youtube_scheduled_publish_at:null});
+  Object.assign(parent,{id:row.content_item_id,production_request_id:"37cf28a0-5b0a-49ce-be82-e6bd0230e44d"});
+  Object.assign(request,{id:parent.production_request_id,promoted_content_item_id:parent.id,
+    production_job:{step:"done",job_id:"spj-391aed91a259"},production_notes:"origin=autonomous"});
+  assert.equal(legacyCompletedEligible(row),true);
+  assert.equal(legacyCompletedCaption(row,parent,request,idea),"Existing original caption.");
+  for(const patch of [{scheduled_post_date:"2027-01-01"},{auto_publish_enabled:true},{auto_publish_enabled:null},
+    {review_status:"Approved"},{do_not_publish:true},{production_approved_at:"date"},
+    {publish_next_retry_at:"date"},{remotion_job_id:"different"},{output_caption:"existing"}])
+    assert.equal(legacyCompletedEligible({...row,...patch}),false);
+  for(const patch of [{SM_Factory_Supabase_Approval_Receipt:{}},{IG_Story_Container_ID:"container"},
+    {Publish_Attempt_Count:1},{Studio_Publish_Dispatch_Count:1},{Studio_Effective_Requested_Caption:"exact"}])
+    assert.equal(legacyCompletedEligible({...row,error_messages:{...row.error_messages,...patch}}),false);
+  assert.equal(legacyCompletedCaption(row,parent,{...request,production_job:{...request.production_job,step:"render"}},idea),null);
+  assert.equal(legacyCompletedCaption(row,parent,{...request,production_job:{...request.production_job,job_id:"other"}},idea),null);
+  let writes=0,locked=false;
+  const read=async(path,options)=>{
+    if(path.startsWith("platform_outputs?output_status"))return [];
+    if(path.startsWith("platform_outputs?id=in."))return row.output_caption?[]:[{id:row.id,airtable_record_id:row.airtable_record_id}];
+    if(path.startsWith("content_items?"))return [parent];
+    if(path.startsWith("production_requests?"))return [request];
+    if(path.startsWith("idea_candidates?"))return [idea];
+    if(path.startsWith("rpc/"))return true;
+    if(options?.method==="PATCH"){
+      assert.equal(locked,true);assert.match(path,/publish_status=eq.Ready%20to%20Publish/);
+      assert.match(path,/scheduled_post_date=is.null/);assert.match(path,/updated_at=eq./);
+      assert.deepEqual(options.body,{output_caption:"Existing original caption."});
+      writes++;Object.assign(row,options.body);return [row];
+    }
+    return [row];
+  };
+  const withLock=async(id,fn)=>{assert.equal(id,row.airtable_record_id);locked=true;try{return await fn();}finally{locked=false;}};
+  const result=await recoverCompletedCaptions({read,withLock});
+  assert.equal(result.restored,1);assert.equal(result.publish_actions,0);assert.equal(result.render_actions,0);
+  assert.equal(row.publish_status,"Ready to Publish");assert.equal(row.review_status,null);
+  assert.equal(row.scheduled_post_date,null);assert.equal(writes,1);
+  assert.equal((await recoverCompletedCaptions({read,withLock})).restored,0);
+  assert.equal(writes,1);
 });
