@@ -1798,11 +1798,19 @@ def stamp_outputs(
     parent = _parent_with_shared_voiceover_duration(parent)
     ensure_catalog_music(client, request, parent, outputs)
     from studio_produce.selected_photo_render import KEY, request_render_identity
+    from render.concurrent_claim import producer_claim_route
 
     selected_identity = request_render_identity(request)
     stamped = 0
     missing = []
     for output in outputs:
+        # An unresolved ordinary R4 claim owns its source package and timeline.
+        # A resumed parent stamp must not overwrite those inputs or reset the
+        # output to Ready for Render while its exact renderer job is in flight.
+        # The existing render step owns reconciliation/harvest of these rows.
+        if producer_claim_route(output) is not None:
+            stamped += 1
+            continue
         status = field_str(output, "Output_Status")
         from studio_produce.native_gallery import owned_gallery, verified_gallery
         # Restamping a committed gallery would replace its verified revision.
@@ -1823,6 +1831,16 @@ def stamp_outputs(
             if not isinstance(selected, dict):
                 raise ValueError("Selected-photo output package is not an object")
             package = {**package, "selected_assets_json": fit_selected_assets_json({**selected, KEY: selected_identity})}
-        client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], stamp_fields(package, parent, existing=output), typecast=True)
+        # Source construction can take time. Recheck claim ownership immediately
+        # before a write, so a newly attached job is not restamped from this
+        # earlier snapshot. This is not a replacement for a database CAS fence.
+        current = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
+        if producer_claim_route(current) is not None:
+            stamped += 1
+            continue
+        if current.get("id") != output["id"]:
+            missing.append(output["id"])
+            continue
+        client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], stamp_fields(package, parent, existing=current), typecast=True)
         stamped += 1
     return {"stamped": stamped, "missing": missing, "total": len(outputs)}
