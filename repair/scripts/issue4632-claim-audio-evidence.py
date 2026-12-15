@@ -14,6 +14,7 @@ PROJECT = "https://vkwvscgisqsbuwagdvtb.supabase.co"
 LOCAL = "http://127.0.0.1:3350"
 RENDER = "http://127.0.0.1:3333"
 TARGETS = {
+    12990:"19c826c0-e2b3-4773-8063-42c97aae1f17",
     12925:"648e8733-4ac4-449c-a525-c5b102334ec0",
     12926:"bb65ce6a-233b-4924-9f70-bbf9db37883a",
     12932:"4bd8ff51-9951-4e2a-b913-86d361a9339e",
@@ -157,6 +158,14 @@ def main():
         except Exception as exc:
             result.update(state="unverified",error_type=type(exc).__name__)
         emit("AUDIO4632",result)
+    # The exact second Brickell admission was not confirmed; do not touch
+    # either marker or create a new render. Record existence and canonical
+    # activity only, never the contents of local markers.
+    second=rows("platform_outputs",{"output_number":"eq.12991","select":"id,output_number,render_status,remotion_job_id,do_not_publish","limit":2})
+    require(len(second)==1 and second[0]["output_number"]==12991,"brickell_identity")
+    second_claims=rows("studio_render_claims_4403",{"output_id":"eq."+second[0]["id"],"select":"claim_id,state","limit":2})
+    emit("BRICKELL4632",{"output":12991,"marker_present":os.path.lexists(RUNNER/"issue4632-brickell-r4-12991-once.json"),
+        "job_present":bool(second[0]["remotion_job_id"]),"claim_count":len(second_claims),"held":second[0]["do_not_publish"]})
     emit("EVIDENCE4632",{"claims":len(TARGETS),"families":len(AUDIO_FAMILIES),"production_mutations":0})
 def selftest():
     token=TARGETS[12925]
