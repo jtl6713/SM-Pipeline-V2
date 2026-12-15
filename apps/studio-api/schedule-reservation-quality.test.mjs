@@ -2,6 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   SCHEDULE_RESERVATION_SIGNATURES,
+  heldSeedDriftPriority,
+  orderedReservationDriftCandidates,
+  stillHeldSeedDriftCandidate,
   scheduleReservationCollisionFindings,
   scheduleReservationDriftFinding,
   scheduleReservationRecoveryObservation,
@@ -200,4 +203,58 @@ test("reservation drift reports authoritative/ledger mismatch and published drif
     fields: { Scheduled_Post_Date: "2026-10-18T17:30:00.000Z", Output_Status: "Published", Published_At: "2026-10-18T17:31:00Z" },
   }, now);
   assert.equal(published.needs_eyes, true);
+});
+
+
+test("held seed drift priority uses full live lane, exact canonical owner and bounded budget",async()=>{
+  const rec=n=>"rec"+String(n).padStart(14,"0");
+  const u=n=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");
+  const seeds=[1,2,3].map(n=>({airtable_record_id:rec(n),content_profile_id:u(10),content_item_id:u(20),platform:"Instagram",studio_output_type:"Reel"}));
+  const slot=n=>({platform_output_record_id:rec(n),reservation_id:"res"+n,content_item_id:rec(20),output_type:"Reel",scheduled_iso:"2026-12-15T10:30:00Z",fencing_generation:n});
+  const lane={ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id:rec(10),platform:"instagram"},lock:null,quarantine:null,active_reservation:null,waiters:[],recent_reservations:[slot(1),slot(2),slot(3)]};
+  let calls=0;
+  const read=async path=>{
+    if(path.startsWith("platform_outputs?")){
+      assert.match(path,/do_not_publish=eq.true/);
+      assert.match(path,/scheduled_post_date=is.null/);
+      assert.match(path,/studio_scheduled_at=is.null/);
+      assert.match(path,/youtube_scheduled_publish_at=is.null/);
+      return seeds;
+    }
+    if(path.startsWith("content_profiles?"))return [{id:u(10),airtable_record_id:rec(10)}];
+    if(path.startsWith("content_items?"))return [{id:u(20),airtable_record_id:rec(20),content_profile_id:u(10)}];
+    throw Error("unexpected read");
+  };
+  const rows=await heldSeedDriftPriority({read,readLane:async args=>{calls++;assert.deepEqual(args,{content_profile_id:rec(10),platform:"instagram"});return lane;}},2);
+  assert.equal(calls,1);
+  assert.deepEqual(rows.map(x=>x.reservation.platform_output_record_id),[rec(1),rec(2)]);
+  const normal=[{lane:lane.lane,recent_reservations:[slot(3),slot(1)]}];
+  assert.deepEqual(orderedReservationDriftCandidates(normal,rows).map(x=>[x.reservation.platform_output_record_id,x.priority]),[[rec(1),true],[rec(2),true],[rec(3),false]]);
+  for(const bad of [
+    {...lane,quarantine:{reason:"ambiguous"}},
+    {...lane,lock:{owner_operation_id:"other"}},
+    {...lane,active_reservation:{platform_output_record_id:rec(1)},recent_reservations:[slot(1)]},
+    {...lane,waiters:[{platform_output_record_id:rec(1)}],recent_reservations:[slot(1)]},
+    {...lane,lane:{...lane.lane,platform:"facebook"}},
+    {...lane,recent_reservations:[{...slot(1),content_item_id:rec(21)}]},
+    {...lane,recent_reservations:[{...slot(1),output_type:"Story"}]},
+    {...lane,recent_reservations:[slot(1),slot(1)]},
+    {...lane,recent_reservations:[{...slot(1),fencing_generation:0}]},
+  ])assert.deepEqual(await heldSeedDriftPriority({read,readLane:async()=>bad},12),[]);
+  assert.deepEqual(await heldSeedDriftPriority({read,readLane:async()=>{throw Error("unavailable");}},12),[]);
+});
+
+test("priority drift recheck preserves exact system hold and all provider and Factory fences",()=>{
+  const fields={Do_Not_Publish:true,Publish_Hold_Source:"pipeline",Publish_Hold_Actor:"system",
+    Publish_Hold_Reason:"Recovery fanout requires separate safety verification before publishing.",
+    Output_Status:"In Production",Review_Status:"Pending Review",Publish_Status:"Not Ready",
+    Auto_Publish_Enabled:false};
+  assert.equal(stillHeldSeedDriftCandidate({fields}),true);
+  for(const patch of [
+    {Do_Not_Publish:false},{Publish_Hold_Actor:"owner"},{Publish_Hold_Source:"owner"},{Review_Status:"Approved"},
+    {Auto_Publish_Enabled:true},{Scheduled_Post_Date:"2026-12-15"},{Studio_Scheduled_At:"2026-12-15"},
+    {YouTube_Scheduled_Publish_At:"2026-12-15"},{SM_Factory_Supabase_Approval_Receipt:{}},
+    {Platform_Post_ID:"existing"},{Instagram_Reel_Container_ID:"existing"},{Final_File_URL:"existing"},
+    {Publish_Attempt_Count:1},{Remotion_Job_ID:"existing"},{Publish_Hold_Released_At:"2026-12-15"},
+  ])assert.equal(stillHeldSeedDriftCandidate({fields:{...fields,...patch}}),false,JSON.stringify(patch));
 });
