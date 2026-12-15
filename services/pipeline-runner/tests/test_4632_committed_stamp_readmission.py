@@ -137,3 +137,32 @@ def test_4632_ready_story_source_mismatch_and_durable_claim_stay_parked(family):
     assert not candidate(family,rest=Mock(return_value=[{"claim_id":"existing"}]))
     row["fields"]["Render_Clip_List_JSON"][0]["durationFrames"]=299
     assert not candidate(family)
+
+
+def test_4632_live_legacy_publish_label_is_not_approval(family):
+    row=ready_story(family)
+    row["fields"].update({"Publish_Status":"Ready to Publish","Review_Status":"Pending Review",
+                          "Publish_Retry_Eligible":True})
+    before=deepcopy(family)
+    assert candidate(family)
+    assert family==before
+
+
+@pytest.mark.parametrize("patch",[
+    {"Review_Status":""},{"Review_Status":"Approved"},{"Auto_Publish_Enabled":True},
+    {"SM_Factory_Supabase_Approval_Receipt":{"approved":True}},
+    {"Review_Decision_At":"2026-12-14T23:00:00Z"},
+    {"Publish_Next_Retry_At":"2026-12-14T23:00:00Z"},
+    {"IG_Story_Container_ID":"existing"},{"Studio_Publish_Dispatch_Count":1},
+    {"Publish_Attempt_Count":1},{"Production_Approved_At":"2026-12-14T23:00:00Z"},
+    {"Studio_Scheduled_At":"2026-12-14T23:00:00Z"},
+    {"Scheduled_Post_Date":"2026-12-14T23:00:00Z"},
+    {"Platform_Publish_Response":{"id":"existing"}},
+    {"Studio_Selected_Photo_R5_Artifact_Reservation":"existing"},
+])
+def test_4632_legacy_publish_label_never_bypasses_activity_or_approval(family,patch):
+    row=ready_story(family)
+    row["fields"].update({"Publish_Status":"Ready to Publish","Review_Status":"Pending Review",
+                          "Publish_Retry_Eligible":True})
+    row["fields"].update(patch)
+    assert not candidate(family)
