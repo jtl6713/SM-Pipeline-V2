@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+import re
+from typing import Any, Callable
 
 from airtable.client import AirtableClient
 from airtable.constants import CONTENT_ITEMS_TABLE, PLATFORM_OUTPUTS_TABLE
@@ -171,3 +172,39 @@ def process_batch(
         if dry_run:
             break
     return results
+
+
+def process_governed_exact_recovery(
+    output_record_id: str, *,
+    validate_current: Callable[[], None],
+    record_attempt: Callable[[], None],
+    verify_result: Callable[[dict[str, Any]], None],
+    wait_seconds: float = 0,
+) -> dict[str, Any]:
+    """Prepare one original package under the shared local governor turn.
+
+    Only trusted local recovery code calls this function. Callbacks retain
+    the caller's exact canonical provenance, lifecycle and durable one-shot
+    marker requirements. No TTS, render admission, publication or retry.
+    """
+    from studio_produce import workload_governor
+    if not re.fullmatch(r"rec[A-Za-z0-9]{14}", output_record_id):
+        raise ValueError("exact_recovery_output_identity")
+    with workload_governor.exact_preparation_slot(wait_seconds=wait_seconds) as require_owned:
+        validate_current()
+        previews = process_batch(output_record_id=output_record_id, max_runs=1, dry_run=True)
+        if (len(previews) != 1 or previews[0].get("output_record_id") != output_record_id
+                or previews[0].get("dry_run") is not True
+                or previews[0].get("render_status") != "Ready for Render"
+                or "Render_Status" not in previews[0].get("would_update", [])):
+            raise RuntimeError("r3_dry_run_unverified")
+        validate_current()
+        require_owned()
+        record_attempt()
+        require_owned()
+        runs = process_batch(output_record_id=output_record_id, max_runs=1, dry_run=False)
+        if (len(runs) != 1 or runs[0].get("output_record_id") != output_record_id
+                or runs[0].get("processed") is not True):
+            raise RuntimeError("r3_preparation_unconfirmed")
+        verify_result(runs[0])
+        return runs[0]
