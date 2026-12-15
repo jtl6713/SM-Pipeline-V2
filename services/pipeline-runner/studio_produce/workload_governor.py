@@ -151,6 +151,12 @@ def _connect() -> Iterator[sqlite3.Connection]:
                         request_id TEXT NOT NULL, job_id TEXT NOT NULL,
                         admitted_at REAL NOT NULL, PRIMARY KEY (request_id, job_id)
                     )""")
+                    # Durable, single-host cursor/cadence for ordinary parked
+                    # admission reconciliation. Not a new producer queue.
+                    init.execute("""CREATE TABLE IF NOT EXISTS producer_parked_scan (
+                        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                        cursor TEXT NOT NULL, next_at REAL NOT NULL
+                    )""")
                     existing = {row[1] for row in init.execute("PRAGMA table_info(producer_jobs)")}
                     if "available_at" not in existing:
                         init.execute("ALTER TABLE producer_jobs ADD COLUMN available_at REAL NOT NULL DEFAULT 0")
@@ -1163,7 +1169,49 @@ def snapshot() -> dict[str, object]:
         }
 
 
-def ensure_dispatcher(worker: Callable[[str, str], None]) -> None:
+def next_parked_reconciliation_candidate() -> str | None:
+    """One round-robin parked candidate per minute when runnable work is scarce.
+
+    No canonical reads or job changes here. The existing admission predicate
+    and one-shot transaction still own every recovery decision.
+    """
+    if not enabled() or recovery_read_only_active() or admission_paused():
+        return None
+    with _connect() as db:
+        _transaction(db)
+        now = time.time()
+        if (recovery_read_only_active() or admission_paused()
+                or db.execute("SELECT 1 FROM governor_control WHERE name='database'").fetchone()
+                or smv1_maintenance_active(db) or _database_probe_active(db, now)):
+            db.commit()
+            return None
+        queued = db.execute("SELECT COUNT(*) FROM producer_jobs WHERE state='queued'").fetchone()[0]
+        active = db.execute("SELECT COUNT(*) FROM producer_jobs WHERE state='running'").fetchone()[0]
+        worker_active = db.execute("SELECT COUNT(*) FROM resource_leases WHERE scope='worker_heavy' AND lease_until>?", (now,)).fetchone()[0]
+        if queued or active + worker_active >= max_jobs() or _fanout_turn_pending(db, now):
+            db.commit()
+            return None
+        state = db.execute("SELECT cursor,next_at FROM producer_parked_scan WHERE singleton=1").fetchone()
+        if state and float(state[1]) > now:
+            db.commit()
+            return None
+        cursor = state[0] if state else ""
+        # Rotate even after a refusal; an ambiguous first record cannot
+        # starve the remaining families. The durable cursor survives restart.
+        row = db.execute("""SELECT request_id FROM producer_jobs
+            WHERE state='paused' AND token IS NULL AND lease_until IS NULL
+            AND consecutive_yields>=? ORDER BY request_id<=?, request_id LIMIT 1""",
+            (MAX_CONSECUTIVE_YIELDS, cursor)).fetchone()
+        request_id = str(row[0]) if row else ""
+        db.execute("""INSERT INTO producer_parked_scan(singleton,cursor,next_at) VALUES(1,?,?)
+            ON CONFLICT(singleton) DO UPDATE SET cursor=excluded.cursor,next_at=excluded.next_at""",
+            (request_id or cursor, now+60))
+        db.commit()
+        return request_id if re.fullmatch(r"rec[A-Za-z0-9]{14}",request_id) else None
+
+
+def ensure_dispatcher(worker: Callable[[str, str], None],
+                      reconcile_parked: Callable[[str], str] | None = None) -> None:
     global _dispatch_started
     if not enabled():
         return
@@ -1190,6 +1238,16 @@ def ensure_dispatcher(worker: Callable[[str, str], None]) -> None:
                         request_id, token = claim
                         threading.Thread(target=worker, args=(request_id, token), daemon=True,
                                          name=f"studio-governed-{request_id}").start()
+                    elif reconcile_parked is not None:
+                        candidate = next_parked_reconciliation_candidate()
+                        if candidate:
+                            # No new producer, forced resume or provider call.
+                            # At most one bounded preflight during a quiet minute.
+                            try:
+                                result = reconcile_parked(candidate)
+                                logger.info("4632 parked producer admission result=%s", result)
+                            except Exception as exc:
+                                logger.warning("4632 parked producer preflight unavailable class=%s", type(exc).__name__)
                 except Exception:
                     logger.exception("workload dispatcher failed; retaining durable jobs")
                 time.sleep(DISPATCH_INTERVAL)
