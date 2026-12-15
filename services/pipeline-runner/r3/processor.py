@@ -60,6 +60,7 @@ def process_one(
     output_record_id: str | None = None,
     test_run_id: str | None = None,
     dry_run: bool = False,
+    _require_write_owner: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     client = AirtableClient()
     if output_record_id:
@@ -134,6 +135,10 @@ def process_one(
             **preview,
         }
 
+    # The exact-recovery adapter checks again at the final mutation
+    # boundary, after point reads and package construction.
+    if _require_write_owner is not None:
+        _require_write_owner()
     client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], update_fields)
     return {"processed": True, "route": "render_prep", **preview}
 
@@ -144,6 +149,7 @@ def process_batch(
     test_run_id: str | None = None,
     max_runs: int = MAX_RECORDS,
     dry_run: bool = False,
+    _require_write_owner: Callable[[], None] | None = None,
 ) -> list[dict[str, Any]]:
     client = AirtableClient()
     outputs = select_outputs(
@@ -163,10 +169,13 @@ def process_batch(
 
     results: list[dict[str, Any]] = []
     for output in outputs:
+        ownership = ({"_require_write_owner": _require_write_owner}
+                     if _require_write_owner is not None else {})
         result = process_one(
             output_record_id=output["id"],
             test_run_id=test_run_id,
             dry_run=dry_run,
+            **ownership,
         )
         results.append(result)
         if dry_run:
@@ -202,7 +211,8 @@ def process_governed_exact_recovery(
         require_owned()
         record_attempt()
         require_owned()
-        runs = process_batch(output_record_id=output_record_id, max_runs=1, dry_run=False)
+        runs = process_batch(output_record_id=output_record_id, max_runs=1, dry_run=False,
+                             _require_write_owner=require_owned)
         if (len(runs) != 1 or runs[0].get("output_record_id") != output_record_id
                 or runs[0].get("processed") is not True):
             raise RuntimeError("r3_preparation_unconfirmed")
