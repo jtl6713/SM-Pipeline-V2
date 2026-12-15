@@ -1387,3 +1387,26 @@ def test_4632_paid_story_reconciliation_yields_without_sleep_or_progress(isolate
         row = db.execute("SELECT consecutive_yields,downstream_wait_since FROM producer_jobs WHERE request_id=?", (claim[0],)).fetchone()
     assert tuple(row) == (1, None)
     assert g.claim_next()[0] == "recOther"
+
+
+def test_4632_parked_scan_can_inspect_during_fifo_backoff(isolated_governor):
+    g = isolated_governor
+    parked, delayed = "rec00000000000001", "rec00000000000002"
+    g.enqueue(parked)
+    g.enqueue(delayed)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=? WHERE request_id=?", (g.MAX_CONSECUTIVE_YIELDS,parked))
+        db.execute("UPDATE producer_jobs SET available_at=available_at+3600,consecutive_yields=4 WHERE request_id=?", (delayed,))
+        before = tuple(db.execute("SELECT state,token,lease_until,available_at,consecutive_yields FROM producer_jobs WHERE request_id=?", (delayed,)).fetchone())
+    assert g.claim_next() is None
+    assert g.next_parked_reconciliation_candidate() == parked
+    assert g.next_parked_reconciliation_candidate() is None
+    assert g.producer_queue_state(parked) == "paused"
+    with g._connect() as db:
+        after = tuple(db.execute("SELECT state,token,lease_until,available_at,consecutive_yields FROM producer_jobs WHERE request_id=?", (delayed,)).fetchone())
+        assert before == after
+        assert db.execute("SELECT COUNT(*) FROM producer_story_recovery_admissions").fetchone()[0] == 0
+        db.execute("UPDATE producer_parked_scan SET next_at=0")
+        db.execute("UPDATE producer_jobs SET available_at=0 WHERE request_id=?", (delayed,))
+    assert g.next_parked_reconciliation_candidate() is None
+    assert g.claim_next()[0] == delayed
