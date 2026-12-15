@@ -94,6 +94,8 @@ jobs:
                   value=json.loads(line.split('=',1)[1])
                   proofs.append(value)
                   print(json.dumps(value,separators=(',',':')))
+              elif re.fullmatch(r'R3_PREFLIGHT_STARTUP_4632=\{.*\}',line):
+                  print(line)
               elif re.fullmatch(r'R3_PREFLIGHT_BLOCKED_4632=[A-Za-z0-9_]+',line): print(line)
           assert job['status']=='ok' and len(proofs)==5
           PY
