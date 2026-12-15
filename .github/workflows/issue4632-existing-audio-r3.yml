@@ -31,7 +31,11 @@ jobs:
           s=Path('repair/scripts/issue4632-existing-audio-r3.py').read_text()
           w=Path('.github/workflows/issue4632-existing-audio-r3.yml').read_text()
           assert 'deadline=$((SECONDS + 180))' in w and 'while (( SECONDS < deadline ))' in w
-          assert w.count('-X POST "$BASE/api/shell"')==1 and 'for attempt in $(seq 1 1); do' in w
+          # Inspect executable recovery body, not this self-referential test.
+          body=w.split('  exact-preparation:',1)[1]
+          assert body.count('-X POST "$BASE/api/shell"')==1
+          assert 'for attempt in $(seq 1 1); do' in body
+          assert body.index('while (( SECONDS < deadline ))') < body.index('-X POST "$BASE/api/shell"')
           assert s.index('present=os.path.lexists(marker)') < s.index('result=stage(n,False)')
           assert 'expected_runner_release_unverified' in s
           assert s.count('session.post(')==1 and 'LOCAL+"/stages/r3"' in s
