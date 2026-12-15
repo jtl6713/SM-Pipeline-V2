@@ -129,8 +129,22 @@ def untouched_ready_story_seed(request, row):
             or field_str(row,"Platform") not in {"Instagram","Facebook"}
             or field(row,"Do_Not_Publish") is not False
             or field(row,"Auto_Publish_Enabled") is not False
-            or field_str(row,"Publish_Status") != "Not Ready"
+            or field_str(row,"Publish_Status") not in {"Not Ready","Ready to Publish"}
             or field_str(row,"Review_Status") not in {"","Pending Review"}
+            or (field_str(row,"Publish_Status") == "Ready to Publish"
+                and field_str(row,"Review_Status") != "Pending Review")
+            # Legacy Story fanout seeds have a Ready to Publish label even
+            # before approval or media exists. It is not publishing authority.
+            or any(field_str(row,k) for k in (
+                "Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At",
+                "Production_Approved_At","Review_Decision_At","SM_Factory_Supabase_Approval_Receipt",
+                "Published_At","Platform_Post_ID","Platform_Post_URL","Platform_Media_ID",
+                "Platform_Publish_Response","Platform_Publish_Response_JSON","Publish_Next_Retry_At",
+                "Publish_Started_At","Publish_Locked_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At",
+                "IG_Story_Container_ID","IG_Story_Post_ID","Facebook_Story_ID",
+                "Studio_Selected_Photo_R5_Artifact_Reservation","Publish_Hold_Reason"))
+            or any(field_str(row,k) not in {"","0"} for k in
+                ("Publish_Attempt_Count","Studio_Publish_Dispatch_Count"))
             or field_str(row,"Composition_ID") != "ChicagoShiningPhotoSequence"
             or any(field_str(row,k) for k in ("Voiceover_URL",RECEIPT,"Remotion_Error_Message",
                 "Remotion_Job_ID","Remotion_Status_URL","Final_File_URL","Final_File_ID",
