@@ -83,3 +83,57 @@ def test_refuses_changed_hold_and_duplicate_destination(family):
     family[3][0]["fields"]["Publish_Hold_Source"]="pipeline"
     family[3][1]["fields"]["Output_ID"]=1
     assert not candidate(family)
+
+
+def ready_story(family):
+    request,job,parent,rows=family
+    row=rows[5]
+    clip={"media_asset_record_id":"recAsset","url":"https://example.test/image.jpg",
+          "order":1,"startFrame":0,"durationFrames":300}
+    row["fields"].update({
+        "Studio_Output_Type":"Story","Platform":"Instagram",
+        "Render_Status":"Ready for Render","Remotion_Error_Message":"",
+        "Composition_ID":"ChicagoShiningPhotoSequence","Production_Request_Output":["recDestination"],
+        "Selected_Assets_JSON":{
+            "authority":"studio_owner_uploaded_exact_source",
+            "production_request_record_id":request["id"],
+            "production_request_output_record_id":"recDestination",
+            "platform":"Instagram","output_type":"Story","selection_status":"Selected",
+            "validation_status":"Valid","target_total_frames":300,"selected_clips":[clip]},
+        "Render_Clip_List_JSON":[{**clip,"mediaAssetRecordId":"recAsset"}],
+    })
+    return row
+
+
+def test_4632_exact_ready_story_seed_does_not_park_complete_family(family):
+    ready_story(family)
+    before=deepcopy(family)
+    parity=Mock(return_value=True)
+    claims=Mock(return_value=[])
+    assert candidate(family,parity=parity,rest=claims)
+    parity.assert_called_once()
+    claims.assert_called_once()
+    assert "recOutput5" in claims.call_args.args[0]
+    assert family==before
+
+
+@pytest.mark.parametrize("patch",[
+    {"Studio_Output_Type":"Reel"},{"Composition_ID":"Other"},
+    {"Production_Request_Output":["different"]},{"Output_Caption":"prepared"},
+    {"Remotion_Job_ID":"claimed"},{"Remotion_Status_URL":"https://example.test/status"},
+    {"Studio_Story_Voiceover_Receipt_JSON":"paid-attempt"},
+    {"Voiceover_URL":"audio"},{"Auto_Publish_Enabled":True},
+    {"Review_Status":"Approved"},{"Scheduled_Post_Date":"2026-12-15"},
+    {"Render_Clip_List_JSON":[]},{"Publish_Asset_URL":"asset"},
+])
+def test_4632_ready_story_with_changed_authority_or_activity_stays_parked(family,patch):
+    row=ready_story(family)
+    row["fields"].update(patch)
+    assert not candidate(family)
+
+
+def test_4632_ready_story_source_mismatch_and_durable_claim_stay_parked(family):
+    row=ready_story(family)
+    assert not candidate(family,rest=Mock(return_value=[{"claim_id":"existing"}]))
+    row["fields"]["Render_Clip_List_JSON"][0]["durationFrames"]=299
+    assert not candidate(family)
