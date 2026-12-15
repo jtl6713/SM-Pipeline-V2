@@ -179,6 +179,46 @@ def seed_mirror_recovery_candidate(request, job, parent, outputs):
                 and reservation_only_render_candidate(target))
 
 
+def reconcile_idle_parked_family(request_id: str) -> str:
+    """Existing ordinary committed-stamp admission, without enqueue fallback.
+
+    The idle dispatcher may inspect only an already parked logical job.
+    A refusal or concurrent state change never creates a new producer job.
+    """
+    if (not governor.enabled() or governor.recovery_read_only_active()
+            or governor.admission_paused() or governor.circuit_open()
+            or governor.maintenance_requested()
+            or governor.producer_queue_state(request_id) != "paused"):
+        return "not_eligible"
+    from studio_produce.parked_stamp_recovery import SCOPE, ordinary_committed_stamp_candidate
+    from studio_produce.constants import PLATFORM_OUTPUTS_TABLE
+    from supabase_pipeline import studio_write_source
+    if request_id in SCOPE:
+        return "special_scope_requires_existing_path"
+    client = AirtableClient()
+    if studio_write_source(client._settings) != "supabase":
+        return "canonical_authority_unavailable"
+    request = load_request(client, request_id)
+    job = read_job(request)
+    if (request.get("id") != request_id or needs_selected_photo_acceptance(request)
+            or job.get("step") != "stamp" or not job.get("job_id")
+            or job.get("paused") or job.get("error") or not job_is_stale(job)):
+        return "not_ordinary_parked_stamp"
+    parent = load_parent(client, request)
+    outputs = load_outputs(client, request_id, parent) if parent else []
+    if len(outputs) != 6 or not all(row.get("id") for row in outputs):
+        return "family_incomplete"
+    outputs = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in outputs]
+    if not ordinary_committed_stamp_candidate(client, request, job, parent, outputs):
+        return "canonical_candidate_refused"
+    # Do not permit a new logical job to inherit the old admission proof.
+    latest = load_request(client, request_id)
+    if (latest.get("id") != request_id or read_job(latest) != job
+            or latest.get("fields") != request.get("fields")):
+        return "request_changed"
+    return governor.rearm_parked_story_job(request_id, job["job_id"], committed_stamp=True)
+
+
 def start_job(
     production_request_record_id: str, *, resume: bool = False, _governed_prepare: bool = False,
 ) -> dict[str, Any]:
@@ -231,7 +271,7 @@ def start_job(
                 if corrected_story_job_candidate(request,job,parent,outputs,client):
                     reason = governor.rearm_parked_story_job(request_id,job["job_id"])
                     if reason == "rearmed":
-                        governor.ensure_dispatcher(_run_governed)
+                        governor.ensure_dispatcher(_run_governed, reconcile_idle_parked_family)
                         return {"accepted":True,"already_running":False,"queued":True,
                                 "recovery":"corrected_story_rearmed","job":job,
                                 "production_request_record_id":request_id}
@@ -254,7 +294,7 @@ def start_job(
                     reason = governor.rearm_parked_story_job(
                         request_id,job["job_id"],committed_stamp=True)
                     if reason == "rearmed":
-                        governor.ensure_dispatcher(_run_governed)
+                        governor.ensure_dispatcher(_run_governed, reconcile_idle_parked_family)
                         return {"accepted":True,"already_running":False,"queued":True,
                                 "recovery":"committed_stamp_rearmed","job":job,
                                 "production_request_record_id":request_id}
@@ -361,7 +401,7 @@ def resume_job(production_request_record_id: str) -> dict[str, Any]:
 def _launch(request_id: str, *, resume: bool = False) -> bool:
     if governor.enabled():
         created = governor.enqueue(request_id, resume=resume)
-        governor.ensure_dispatcher(_run_governed)
+        governor.ensure_dispatcher(_run_governed, reconcile_idle_parked_family)
         return created
     with _LOCK:
         if request_id in _RUNNING:
@@ -652,6 +692,6 @@ def _run(
 # Misconfigured durable storage must not take read-only Studio endpoints offline.
 if governor.enabled():
     try:
-        governor.ensure_dispatcher(_run_governed)
+        governor.ensure_dispatcher(_run_governed, reconcile_idle_parked_family)
     except Exception:
         logger.exception("governed producer admission disabled: durable store unavailable")
