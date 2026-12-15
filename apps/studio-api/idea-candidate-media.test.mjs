@@ -267,6 +267,7 @@ test("listener persists auto assignments in the same fenced scan write without c
   const profile="recChicago",uuid="profile",now=Date.parse("2026-12-08T12:00:00Z");
   let row={airtable_record_id:"recExact",content_profile_id:uuid,status:"Generated",production_mode:null,production_source:null,updated_at:"2026-12-07T00:00:00Z",created_at:"2026-11-26T00:00:00Z",payload:{Content_Profile:[profile],Candidate_Status:"Generated",Idea_Summary:"Shining Beyond Downtown",Primary_Location:"Lockport",Asset_Readiness:"Needs new media",Required_New_Image_Count:8,Studio_Candidate_Photo_Watch:{enabled:true,last_scan_at:null,match_ids:[]}}};
   const matches=[{id:"recPhoto",confidence:"high",record:{id:"recPhoto",fields:{Content_Profile:[profile],Location:"Lockport, Illinois",Media_Class:"Image",Asset_Role:"Raw Photo",Asset_Status:"Available",Active:true,Do_Not_Use:false,Classification_Status:"Classified",Raw_Source_Eligibility:"Eligible",Rights_Status:"Owned",Exclusion_Reasons:[],Intake_Date:"2026-12-07T00:00:00Z","Google Drive File ID":"drive"}}}];
+  matches.push({id:"recGraphic",confidence:"high",record:{id:"recGraphic",fields:{...matches[0].record.fields,Media_Class:"Graphic",Raw_Source_Eligibility:"Not Applicable","Google Drive File ID":"graphic-drive"}}});
   let writes=0,requestReads=0;
   const deps={resolveProfile:async()=>uuid,openRequests:async()=>{requestReads++;return [];},rest:async(_env,url,opts={})=>{
     if(opts.method==="PATCH"){assert.ok(url.includes("updated_at=eq."+encodeURIComponent(row.updated_at)));writes++;row={...row,...opts.body};}
@@ -276,6 +277,7 @@ test("listener persists auto assignments in the same fenced scan write without c
   assert.equal(result.scanned,1);assert.equal(result.errors,0);assert.equal(writes,1);assert.equal(requestReads,2);
   assert.deepEqual(row.payload.Studio_Matched_Media_Assets,["recPhoto"]);
   assert.deepEqual(row.payload.Studio_Candidate_Auto_Assigned_Ids,["recPhoto"]);
+  assert.deepEqual(row.payload.Studio_Candidate_Photo_Watch.match_ids,["recPhoto"]);
   assert.equal(row.payload.Asset_Readiness,"Needs new media");assert.equal(row.status,"Generated");assert.equal(row.production_mode,null);
 });
 
