@@ -54,6 +54,26 @@ class DurableFanoutWait(StepWait):
     """Committed I3/I4 destinations are not yet available; yield heavy capacity."""
 
 
+class StoryReconciliationWait(StepWait):
+    """A paid narration attempt needs reconciliation; use ordinary bounded yield."""
+
+
+def _only_story_attempt_reconciliation(outputs):
+    from studio_produce.story_voiceover import is_story
+    from render.concurrent_claim import claim_marker
+    pending = [row for row in outputs if not _output_file_ready(row)]
+    guards = {
+        "Studio Story narration integrity guard: Story narration preparation failed; reconcile its exact attempt",
+        "Studio Story narration integrity guard: Story narration attempt already recorded on a sibling; reconcile before retrying paid generation",
+    }
+    return bool(pending and all(
+        is_story(row) and field_str(row, "Render_Status") == "Blocked"
+        and field_str(row, "Remotion_Error_Message") in guards
+        and not any(field_str(row, k) for k in ("Remotion_Job_ID", "Remotion_Status_URL", "Final_File_URL", "Studio_Preview_URL"))
+        and claim_marker(row) is None
+        for row in pending))
+
+
 def _durable_render_wait(request, outputs, shared_plan, capacity_wait_ids):
     from studio_produce.selected_photo_render import (
         request_render_identity, source_receipt, render_receipt,
@@ -2336,6 +2356,10 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         detail = render_progress_detail(ctx["outputs"])
         if prelaunch_waits:
             detail += " (" + ", ".join(sorted(set(prelaunch_waits))) + ")"
+        if (not test_run_id and not exact_targets and not transient and not started_r4
+                and not busy_rendering and not prelaunch_waits
+                and not adaptive_selected and _only_story_attempt_reconciliation(ctx["outputs"])):
+            raise StoryReconciliationWait(detail + " (exact paid Story narration reconciliation required)")
         if (adaptive_selected and not transient and not prelaunch_waits
                 and _durable_render_wait(ctx["request"], ctx["outputs"], shared_plan, capacity_wait_ids)):
             raise DurableRenderWait(detail)
