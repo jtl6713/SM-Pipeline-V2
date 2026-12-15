@@ -1,5 +1,5 @@
 """Exact original-audio R3 preparation; never invokes TTS, R4 or publishing."""
-import json, os, re, sys
+import json, os, re, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 RUNNER=Path(r"D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service")
@@ -40,7 +40,50 @@ def align_local_runner_port(environ):
     require(endpoint.scheme=="http" and endpoint.hostname=="127.0.0.1" and endpoint.port==3350,"unexpected_runner_endpoint")
     environ["PORT"]=str(endpoint.port)
 
+def workload_idle(w):
+    # A malformed response, closed admission, maintenance, or a database
+    # circuit event is NOT ordinary capacity contention. Never wait through
+    # those gates or attempt to change their state.
+    require(w.get("ok") is True and w.get("enabled") is True
+            and w.get("database_circuit_phase")=="closed"
+            and w.get("admission_paused") is False
+            and w.get("smv1_maintenance_active") is False,"governor_fence")
+    counts={k:w.get(k) for k in ("queued_jobs","active_jobs","active_worker_heavy")}
+    require(all(type(v) is int and v>=0 for v in counts.values()),"governor_counts_unverified")
+    return not any(counts.values()),counts
+
+def wait_for_idle(check, deadline, *, clock=time.monotonic, sleep=time.sleep, report=lambda _:None):
+    while True:
+        idle,counts=check()
+        if idle:
+            return
+        report(counts)
+        remaining=deadline-clock()
+        require(remaining>0,"governor_capacity_deferred")
+        sleep(min(5,remaining))
+
 def selftest():
+    # Deterministic checks: contention clears, timeout refuses, unsafe
+    # governor state refuses immediately rather than being treated as busy.
+    base={"ok":True,"enabled":True,"database_circuit_phase":"closed","admission_paused":False,
+          "smv1_maintenance_active":False,"queued_jobs":0,"active_jobs":0,"active_worker_heavy":0}
+    assert workload_idle(base)[0]
+    for key in ("queued_jobs","active_jobs","active_worker_heavy"):
+        assert not workload_idle({**base,key:1})[0]
+    for patch in ({"database_circuit_phase":"open"},{"admission_paused":True},
+                  {"smv1_maintenance_active":True},{"queued_jobs":None}):
+        try:workload_idle({**base,**patch})
+        except RuntimeError:pass
+        else:raise AssertionError("unsafe governor admitted")
+    now=[0];observations=[]
+    def advance(seconds):now[0]+=seconds
+    def observe():return workload_idle({**base,"queued_jobs":int(now[0]<5)})
+    wait_for_idle(observe,10,clock=lambda:now[0],sleep=advance,report=observations.append)
+    assert now[0]==5 and len(observations)==1
+    now[0]=0
+    try:wait_for_idle(lambda:workload_idle({**base,"queued_jobs":1}),10,clock=lambda:now[0],sleep=advance)
+    except RuntimeError as exc:assert str(exc)=="governor_capacity_deferred" and now[0]==10
+    else:raise AssertionError("busy governor admitted")
     for inherited in ("invalid-port-context","9999","3350",""):
         env={"PORT":inherited,"UNRELATED":"preserved"}
         align_local_runner_port(env)
@@ -104,7 +147,17 @@ def main():
         h=get(LOCAL+"/health");w=get(LOCAL+"/admin/workload",headers=rh)
         require(h.get("version")=="2026-12-15-exact-r3-canonical-4632","expected_runner_release_unverified")
         require(h.get("ok") is True and h.get("studio_write_source")=="supabase" and h.get("studio_phase6_write_source")=="supabase" and h.get("supabase_pipeline_writes") is True and h.get("workload_governor_enabled") is True and h.get("recovery_read_only") is False and h.get("airtable_activity",{}).get("any_activity") is False,"runner_health")
-        require(w.get("ok") is True and w.get("enabled") is True and w.get("database_circuit_phase")=="closed" and w.get("admission_paused") is False and w.get("smv1_maintenance_active") is False and w.get("queued_jobs")==0 and w.get("active_jobs")==0,"governor_fence")
+        return workload_idle(w)
+    # One shared budget across the entire operation. Only read-only health
+    # checks are repeated; there is no second mutation or claim retry.
+    capacity_deadline=time.monotonic()+90
+    def capacity():
+        wait_for_idle(health,capacity_deadline,report=lambda counts:print("R3_WORKLOAD_4632="+json.dumps(counts),flush=True))
+    def require_idle():
+        idle,counts=health()
+        if not idle:
+            print("R3_WORKLOAD_4632="+json.dumps(counts),flush=True)
+        require(idle,"governor_capacity_deferred")
     def stage(n,dry):
         with requests.Session() as session:
             session.trust_env=False
@@ -124,7 +177,7 @@ def main():
         print("R3_MARKER_4632="+json.dumps({"output":n,"present":present}),flush=True)
         require(not present,"prior_attempt_marker_present")
     for n in TARGETS:
-        health()
+        capacity()
         before=state(n)
         r=load_request(client,TARGETS[n][4]);p=load_parent(client,r)
         family=load_outputs(client,r["id"],p)
@@ -141,8 +194,9 @@ def main():
         require(dry.get("dry_run") is True and dry.get("render_status")=="Ready for Render" and "Render_Status" in dry.get("would_update",[]),"r3_dry_run_unverified")
         # Do not repeat a mutation after uncertain delivery. Original family,
         # parent, request and target must still match after the read-only work.
-        health()
+        capacity()
         require(state(n)==before and load_request(client,r["id"])==r and load_parent(client,r)==p and read_committed_fanout(client,r,p,family),"canonical_drift")
+        require_idle()
         marker=RUNNER/("issue4632-existing-audio-r3-"+str(n)+"-once.json")
         with marker.open("x",encoding="utf-8") as f:
             json.dump({"output":n,"at":datetime.now(timezone.utc).isoformat()},f);f.flush();os.fsync(f.fileno())
