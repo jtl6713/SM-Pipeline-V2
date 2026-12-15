@@ -8,7 +8,7 @@ from typing import Any
 from airtable.client import AirtableClient
 from airtable.constants import CONTENT_ITEMS_TABLE, PLATFORM_OUTPUTS_TABLE
 from r3.constants import MAKE_SCENARIO_ID, MAKE_SCENARIO_NAME, MAX_RECORDS
-from r3.formulas import r3_exact_output_formula, r3_production_formula
+from r3.formulas import r3_production_formula
 from r3.render_prep import build_update_fields
 from render.fields import field_str, first_linked_id, parse_json_field
 
@@ -21,13 +21,15 @@ def select_outputs(
     max_records: int = MAX_RECORDS,
 ) -> list[dict[str, Any]]:
     if output_record_id:
-        formula = r3_exact_output_formula(output_record_id, test_run_id or "")
-        max_records = 1
-    else:
-        formula = r3_production_formula()
+        # Exact stage calls already own a record identity. The list adapter
+        # cannot translate the historical malformed exact formula; use the
+        # same canonical point-read and eligibility gate as process_one.
+        output = client.get_record(PLATFORM_OUTPUTS_TABLE, output_record_id)
+        return [output] if (output.get("id") == output_record_id
+                            and _eligible_exact_output(output, test_run_id=test_run_id)) else []
     return client.list_records(
         PLATFORM_OUTPUTS_TABLE,
-        formula=formula,
+        formula=r3_production_formula(),
         max_records=max_records,
     )
 
