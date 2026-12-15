@@ -102,16 +102,27 @@ def main():
         return o,p,r
     def health():
         h=get(LOCAL+"/health");w=get(LOCAL+"/admin/workload",headers=rh)
+        require(h.get("version")=="2026-12-15-exact-r3-canonical-4632","expected_runner_release_unverified")
         require(h.get("ok") is True and h.get("studio_write_source")=="supabase" and h.get("studio_phase6_write_source")=="supabase" and h.get("supabase_pipeline_writes") is True and h.get("workload_governor_enabled") is True and h.get("recovery_read_only") is False and h.get("airtable_activity",{}).get("any_activity") is False,"runner_health")
         require(w.get("ok") is True and w.get("enabled") is True and w.get("database_circuit_phase")=="closed" and w.get("admission_paused") is False and w.get("smv1_maintenance_active") is False and w.get("queued_jobs")==0 and w.get("active_jobs")==0,"governor_fence")
     def stage(n,dry):
         with requests.Session() as session:
             session.trust_env=False
             res=session.post(LOCAL+"/stages/r3",headers=rh,json={"output_record_id":TARGETS[n][1],"extra":{"dry_run":dry,"max_runs":1}},timeout=90,allow_redirects=False)
-        require(res.ok,"r3_http_unconfirmed")
+        if not res.ok:
+            print("R3_STAGE_HTTP_4632="+json.dumps({"output":n,"dry_run":dry,"http_status":res.status_code}),flush=True)
+            raise RuntimeError("r3_http_unconfirmed")
         runs=res.json().get("details",{}).get("runs")
         require(isinstance(runs,list) and len(runs)==1 and runs[0].get("output_record_id")==TARGETS[n][1],"r3_response_unverified")
         return runs[0]
+    # Prove all original markers absent before the first mutation; never
+    # reset or replace an existing attempt marker. The atomic open below
+    # is still the final authority if another process races this preflight.
+    for n in TARGETS:
+        marker=RUNNER/("issue4632-existing-audio-r3-"+str(n)+"-once.json")
+        present=os.path.lexists(marker)
+        print("R3_MARKER_4632="+json.dumps({"output":n,"present":present}),flush=True)
+        require(not present,"prior_attempt_marker_present")
     for n in TARGETS:
         health()
         before=state(n)
