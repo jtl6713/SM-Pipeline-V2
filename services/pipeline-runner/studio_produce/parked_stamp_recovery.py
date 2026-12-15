@@ -183,6 +183,48 @@ def untouched_ready_story_seed(request, row):
         return False
 
 
+# Protected read-only audit #4690, run 49448375337: exact committed
+# production-seed slots, no initial publish fence or live approval lease.
+# This grants ordinary production admission only, never lane clearance.
+_RESERVED_STAMP = {
+    "recjhtrlC274jC7k5": ("spj-39b2546b522e", "recYbRGfioOUQ8vjs", 12925,
+        "rectRcm1Lbp8Ht6gw", "rec5yJNsWwWm1z7Ui", "2027-01-12T15:00:00+00:00"),
+    "recU4nBGtdQDgVc2P": ("spj-7e8929ba6f30", "recgHD6vQpiMZjF87", 12932,
+        "recoAfzH56VazUKFQ", "recVXG9HkB4NGQoM9", "2027-01-07T20:00:00+00:00"),
+}
+
+
+def exact_reserved_stamp_seed(request, job, parent, row):
+    from datetime import datetime, timezone
+    expected = _RESERVED_STAMP.get(request.get("id"))
+    if not expected:
+        return False
+    logical, parent_id, number, oid, destination, instant = expected
+    if (job.get("job_id") != logical or (parent or {}).get("id") != parent_id
+            or row.get("id") != oid or field_str(row,"Output_ID") != str(number)
+            or first_linked_id(field(row,"Production_Request_Output")) != destination
+            or field_str(row,"Platform") != "Instagram"
+            or field_str(row,"Studio_Output_Type") != "Reel"
+            or field_str(row,"Output_Status") != "In Production"
+            or field_str(row,"Render_Status") != ""
+            or field(row,"Do_Not_Publish") is not False
+            or field(row,"Auto_Publish_Enabled") not in (None, False)
+            or field_str(row,"Publish_Status") != "Ready to Publish"
+            or field_str(row,"Review_Status") != ""
+            or any(field_str(row,k) for k in (
+                "SM_Factory_Supabase_Approval_Receipt","Review_Decision_At",
+                "Platform_Publish_Response","Platform_Publish_Response_JSON",
+                "Publish_Next_Retry_At","Studio_Selected_Photo_R5_Artifact_Reservation",
+                "Factory_Review_Handoff_Safety_Hold_At","SM_Factory_Held_Review_Receipt",
+                "Voiceover_URL","Studio_Render_Review_Hold_Active"))):
+        return False
+    try:
+        actual = datetime.fromisoformat(field_str(row,"Scheduled_Post_Date").replace("Z","+00:00"))
+        return actual == datetime.fromisoformat(instant) and actual > datetime.now(timezone.utc)
+    except ValueError:
+        return False
+
+
 def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=read_committed_fanout, rest=None, admission=True, ordinary_scope=None):
     if (not scope_matches(request,job,parent,scope=ordinary_scope)
             or (admission and (job.get("detail") != WAIT_DETAIL or not job_is_stale(job)))
@@ -251,7 +293,9 @@ def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=r
                             or field_str(o,"Remotion_Error_Message") != STORY_MISSING_SENTENCE))))
                     or any(field_str(o,k) for k in ("Remotion_Job_ID","Remotion_Status_URL",
                         "Final_File_URL","Final_File_ID","Studio_Preview_URL","Publish_Asset_URL",
-                        "Scheduled_Post_Date", RECEIPT,"Studio_Selected_Photo_Render_Claim"))
+                        RECEIPT,"Studio_Selected_Photo_Render_Claim"))
+                    or (field_str(o,"Scheduled_Post_Date") and not (ordinary_scope is not None
+                        and exact_reserved_stamp_seed(request,job,parent,o)))
                     or claim_marker(o) is not None):
                 return False
             pending.append(snapshot(o)["id"])
