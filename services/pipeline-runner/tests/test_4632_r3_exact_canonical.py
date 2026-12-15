@@ -19,13 +19,18 @@ def record(**patch):
         }}), "Voiceover_URL": "https://example.invalid/original.mp3"}
     return {"id": RID, "fields": {**fields, **patch}}
 
-def test_exact_batch_dry_run_and_real_prep_use_point_read(monkeypatch):
+@pytest.mark.parametrize("typed_json", [False, True])
+def test_exact_batch_dry_run_and_real_prep_use_point_read(monkeypatch, typed_json):
     client = Mock()
-    client.get_record.return_value = record()
+    row = record()
+    if typed_json:
+        row["fields"]["Selected_Assets_JSON"] = json.loads(row["fields"]["Selected_Assets_JSON"])
+    client.get_record.return_value = row
     client.list_records.side_effect = AssertionError("exact stage must not list")
     monkeypatch.setattr(processor, "AirtableClient", lambda: client)
     dry = processor.process_batch(output_record_id=RID, dry_run=True)
     assert len(dry) == 1 and dry[0]["dry_run"] and dry[0]["output_record_id"] == RID
+    assert dry[0]["render_status"] == "Ready for Render" and "Render_Status" in dry[0]["would_update"]
     client.update_record.assert_not_called()
     actual = processor.process_batch(output_record_id=RID)
     assert actual[0]["processed"] is True
@@ -64,3 +69,22 @@ def test_broad_selector_unchanged():
     assert processor.select_outputs(client,max_records=7)==[]
     client.list_records.assert_called_once_with(PLATFORM_OUTPUTS_TABLE,formula=processor.r3_production_formula(),max_records=7)
     client.get_record.assert_not_called()
+
+
+@pytest.mark.parametrize("bad", [[], "not-json", "[]", {"render_prep": []}, {"render_prep": "invalid"}, {"selection_status": "Selected"}])
+def test_invalid_selected_package_never_writes(monkeypatch, bad):
+    client = Mock()
+    client.get_record.return_value = record(Selected_Assets_JSON=bad)
+    monkeypatch.setattr(processor, "AirtableClient", lambda: client)
+    for dry in (True, False):
+        result = processor.process_batch(output_record_id=RID, dry_run=dry)[0]
+        assert result["processed"] is False
+        assert result["reason"] in ("invalid_selected_assets_json", "no_eligible_platform_output")
+    client.update_record.assert_not_called()
+
+def test_exact_recheck_refuses_changed_identity(monkeypatch):
+    client = Mock()
+    client.get_record.side_effect = [record(), {**record(), "id":"rec00000000000002"}]
+    monkeypatch.setattr(processor, "AirtableClient", lambda: client)
+    assert processor.process_batch(output_record_id=RID)[0]["processed"] is False
+    client.update_record.assert_not_called()
