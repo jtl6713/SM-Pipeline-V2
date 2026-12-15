@@ -166,3 +166,56 @@ def test_4632_legacy_publish_label_never_bypasses_activity_or_approval(family,pa
                           "Publish_Retry_Eligible":True})
     row["fields"].update(patch)
     assert not candidate(family)
+
+
+def audited_reserved_family(family):
+    request,job,parent,rows=family
+    rid="recjhtrlC274jC7k5"
+    logical,pid,number,oid,dest,instant=recovery._RESERVED_STAMP[rid]
+    request["id"]=rid
+    parent["id"]=pid
+    request["fields"]["Promoted_Content_Item"]=[pid]
+    job["job_id"]=logical
+    for row in rows:
+        row["fields"]["Content_Item"]=[pid]
+    row=rows[1]
+    row["id"]=oid
+    row["fields"].update({"Output_ID":number,"Production_Request_Output":[dest],
+        "Platform":"Instagram","Studio_Output_Type":"Reel","Render_Status":"",
+        "Publish_Status":"Ready to Publish","Review_Status":"","Auto_Publish_Enabled":None,
+        "Scheduled_Post_Date":instant})
+    return row
+
+
+def test_4632_audited_seed_schedule_is_preserved_during_admission(family):
+    row=audited_reserved_family(family)
+    before=deepcopy(family)
+    assert candidate(family)
+    assert family==before
+    assert not candidate(family,parity=Mock(return_value=False))
+    assert not candidate(family,rest=Mock(return_value=[{"claim_id":"existing"}]))
+
+
+@pytest.mark.parametrize("patch",[
+    {"Scheduled_Post_Date":"2027-01-13T15:00:00+00:00"},
+    {"Studio_Scheduled_At":"2027-01-12T15:00:00+00:00"},
+    {"Production_Request_Output":["recOther"]},{"Auto_Publish_Enabled":True},
+    {"Review_Status":"Approved"},{"Production_Approved_At":"date"},
+    {"SM_Factory_Supabase_Approval_Receipt":{"approved":True}},
+    {"Publish_Attempt_Count":1},{"Publish_Next_Retry_At":"date"},
+    {"Platform_Post_URL":"https://example.test/post"},{"Remotion_Job_ID":"existing"},
+    {"Studio_Selected_Photo_Render_Claim":"existing"},{"Voiceover_URL":"audio"},
+    {"Do_Not_Publish":True},{"Platform":"Facebook"},
+])
+def test_4632_audited_seed_changed_state_remains_parked(family,patch):
+    row=audited_reserved_family(family)
+    row["fields"].update(patch)
+    assert not candidate(family)
+
+
+def test_4632_audited_seed_other_job_or_output_stays_parked(family):
+    row=audited_reserved_family(family)
+    request,job,parent,rows=family
+    assert not candidate((request,{**job,"job_id":"spj-other"},parent,rows))
+    row["id"]="recOther"
+    assert not candidate(family)
