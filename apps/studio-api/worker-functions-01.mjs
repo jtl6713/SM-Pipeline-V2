@@ -4778,7 +4778,10 @@ export async function updateIdea(request, env, url, authorization) {
           throw new HttpError(409, "Selected asset has uncleared rights");
         if (prepare && (f(asset,"Media_Class")!=="Image" || !Array.isArray(f(asset,"Content_Profile")) || f(asset,"Content_Profile").length!==1))
           throw new HttpError(409,"Only verified still photos in this exact profile can enter automatic narration.");
-        // Explicit automatic handoff rejects non-images above; ordinary mixed selection retains its existing policy.
+        // Newly acquired photo briefs cannot satisfy their photo requirement with illustrations or clips.
+        if (candidateRequiresNewMedia(fields) && f(asset,"Media_Class")!=="Image")
+          throw new HttpError(409,"This brief requires authentic new photos; graphics and clips cannot be assigned as photos.");
+        // Other ordinary mixed selections retain their existing policy.
         const reason = ideaLibraryRejectReason(asset, {allowVideo: true, allowLowQuality: true});
         if (reason) throw new HttpError(409, reason);
         if (!candidateAssetIsNew(fields, asset)) throw new HttpError(409, "This acquisition brief requires newly acquired media. Upload new photos or select a verified newer intake.");
@@ -8201,7 +8204,16 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
     if (a.preselected !== b.preselected) return a.preselected ? -1 : 1;
     return String(f(a.record, "Asset Name") || "").localeCompare(String(f(b.record, "Asset Name") || ""));
   });
-  const capped = ranked.slice(0, operatorSearch || phrase ? 200 : 40).map((row) => ({...mapIdeaLibraryAsset(row.record, row), ...(candidateOnly ? {candidate_media_new: candidateAssetIsNew(idea.fields, row.record)} : {})}));
+  const capped = ranked.slice(0, operatorSearch || phrase ? 200 : 40).map((row) => {
+    const item=mapIdeaLibraryAsset(row.record,row);
+    if (!candidateOnly) return item;
+    const mediaClass=String(f(row.record,"Media_Class")||"");
+    const isNew=candidateAssetIsNew(idea.fields,row.record);
+    const photoOnly=candidateRequiresNewMedia(idea.fields);
+    return {...item, candidate_media_new:isNew, media_class:mediaClass,
+      ...(mediaClass==="Graphic" ? {media_kind:"graphic"} : {}),
+      candidate_media_block_reason:photoOnly && mediaClass!=="Image" ? "Authentic photos required — graphics and clips do not count." : !isNew ? "This brief requires newly acquired media." : null};
+  });
   return respond(request, env, {
     ok: true,
     idea_id: ideaId,
@@ -8225,8 +8237,8 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
       search_scan_may_be_truncated: records.length >= scanLimit,
     } : {}),
     // Typed search never auto-suggests — every hit is an unchecked match for the operator.
-    suggested: operatorSearch ? [] : capped.filter((row) => row.preselected),
-    matches: operatorSearch ? capped : capped.filter((row) => !row.preselected),
+    suggested: operatorSearch ? [] : capped.filter((row) => row.preselected && !row.candidate_media_block_reason),
+    matches: operatorSearch ? capped : capped.filter((row) => !row.preselected || row.candidate_media_block_reason),
   });
 }
 /*__STUDIO_WORKER_END:getIdeaLibrarySuggestions__*/
