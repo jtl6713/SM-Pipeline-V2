@@ -38,6 +38,7 @@ jobs:
           assert body.index('while (( SECONDS < deadline ))') < body.index('-X POST "$BASE/api/shell"')
           assert s.index('present=os.path.lexists(marker)') < s.index('result=stage(n,False)')
           assert 'expected_runner_release_unverified' in s
+          assert 'capacity_deadline=time.monotonic()+90' in s and 'require_idle()\n        marker=RUNNER' in s
           assert s.count('session.post(')==1 and 'LOCAL+"/stages/r3"' in s
           assert 'state(n)==before' in s and 'marker.open("x"' in s
           assert 'preserve(after)==preserve(before[0])' in s and 'receipt_matches(receipt,identity' in s
@@ -49,7 +50,7 @@ jobs:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 29
+    timeout-minutes: 31
     steps:
       - uses: actions/checkout@v6
         with:
@@ -124,6 +125,11 @@ jobs:
                   print(line)
                   proofs.append(json.loads(line.split('=',1)[1]))
               elif re.fullmatch(r'EXISTING_AUDIO_R3_4632_BLOCKED=[A-Za-z0-9_]+',line): print(line)
+              elif re.fullmatch(r'R3_WORKLOAD_4632=\{.*\}',line):
+                  counts=json.loads(line.split('=',1)[1])
+                  assert set(counts)=={'queued_jobs','active_jobs','active_worker_heavy'}
+                  assert all(type(v) is int and v>=0 for v in counts.values())
+                  print(line)
               elif re.fullmatch(r'R3_(?:MARKER|STAGE_HTTP)_4632=\{.*\}',line):
                   value=json.loads(line.split('=',1)[1])
                   assert value.get('output') in (12942,12949,12987,12988)
