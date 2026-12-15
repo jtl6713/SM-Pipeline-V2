@@ -180,7 +180,7 @@ def seed_mirror_recovery_candidate(request, job, parent, outputs):
 
 
 def reconcile_idle_parked_family(request_id: str) -> str:
-    """Existing ordinary committed-stamp admission, without enqueue fallback.
+    """Existing bounded stamp or corrected-Story admission, without enqueue fallback.
 
     The idle dispatcher may inspect only an already parked logical job.
     A refusal or concurrent state change never creates a new producer job.
@@ -201,22 +201,47 @@ def reconcile_idle_parked_family(request_id: str) -> str:
     request = load_request(client, request_id)
     job = read_job(request)
     if (request.get("id") != request_id or needs_selected_photo_acceptance(request)
-            or job.get("step") != "stamp" or not job.get("job_id")
+            or job.get("step") not in {"stamp", "render"} or not job.get("job_id")
             or job.get("paused") or job.get("error") or not job_is_stale(job)):
-        return "not_ordinary_parked_stamp"
+        return "not_ordinary_parked_checkpoint"
     parent = load_parent(client, request)
     outputs = load_outputs(client, request_id, parent) if parent else []
-    if len(outputs) != 6 or not all(row.get("id") for row in outputs):
+    if not outputs or not all(row.get("id") for row in outputs) or (job.get("step") == "stamp" and len(outputs) != 6):
         return "family_incomplete"
     outputs = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in outputs]
-    if not ordinary_committed_stamp_candidate(client, request, job, parent, outputs):
+    stamp = job["step"] == "stamp"
+    if stamp:
+        candidate = ordinary_committed_stamp_candidate(client, request, job, parent, outputs)
+    else:
+        # Same existing watchdog admission predicate; no generic replay of
+        # durable claims, no new retry budget, no forced resume or new producer.
+        candidate = corrected_story_job_candidate(request, job, parent, outputs, client)
+    if not candidate:
         return "canonical_candidate_refused"
     # Do not permit a new logical job to inherit the old admission proof.
     latest = load_request(client, request_id)
     if (latest.get("id") != request_id or read_job(latest) != job
             or latest.get("fields") != request.get("fields")):
         return "request_changed"
-    return governor.rearm_parked_story_job(request_id, job["job_id"], committed_stamp=True)
+    # Recheck render authority, including original paid-recovery ownership,
+    # after the potentially slow first preflight. A stale view must not rearm.
+    if not stamp:
+        fresh_parent = load_parent(client, latest)
+        fresh_outputs = load_outputs(client, request_id, fresh_parent) if fresh_parent else []
+        if (not fresh_parent or fresh_parent != parent
+                or not all(row.get("id") for row in fresh_outputs)
+                or {row["id"] for row in fresh_outputs} != {row["id"] for row in outputs}
+                or len(fresh_outputs) != len(outputs)):
+            return "family_changed"
+        fresh_outputs = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in fresh_outputs]
+        if ({row["id"]: row for row in fresh_outputs} != {row["id"]: row for row in outputs}
+                or not corrected_story_job_candidate(latest, job, fresh_parent, fresh_outputs, client)):
+            return "family_changed"
+        final_request = load_request(client, request_id)
+        if (final_request.get("id") != request_id or read_job(final_request) != job
+                or final_request.get("fields") != latest.get("fields")):
+            return "request_changed"
+    return governor.rearm_parked_story_job(request_id, job["job_id"], committed_stamp=stamp)
 
 
 def start_job(
