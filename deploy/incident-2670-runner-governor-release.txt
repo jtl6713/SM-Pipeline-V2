@@ -29,3 +29,5 @@ This release does NOT raise max_jobs, enable disabled I1/Rendering Review/native
 2026-12-06 UTC — #4208 resume missing-only finished-video captions without touching published destinations or rerendering the original master; retain protected deployment gates.
 
 2026-12-06 UTC — #4208/#3334 release current main after #4232 and #4234 merged. Runner run 47681273011 refused an obsolete main commit before cutover. Deploy both prior merged changes through existing exact-main, drain, governor and health gates. Preserve original media and provider identities; no status override or publishing by this marker.
+
+2026-12-15 UTC — #4632 protected current-main Runner release including #4710 (6d0cdd05) and #4711 (c183d9df). Run 49617507193 refused changed main before submitting any cutover; #4711 observation 49617582757 completed. Preserve existing exact-main, drain, health, Supabase-only and governor gates. Do not release holds, change capacity, publish, or force a stop. Verify exact deployed commit and natural recovery evidence.
