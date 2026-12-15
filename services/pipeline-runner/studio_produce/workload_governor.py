@@ -7,6 +7,7 @@ without replacing this store with a shared transactional coordinator.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -39,6 +40,14 @@ SMV1_MAINTENANCE_SECONDS = 1800
 DEFAULT_MAX_JOBS = 2
 DEFAULT_MAX_PHOTO_GROUPS = 4
 DEFAULT_RATIO_WORKERS = 2
+
+# Lightweight, exact R3 recovery uses a short, separately governed turn.
+# Until ownership across all Worker and producer aliases can be proven,
+# exclude active heavy work, not queued work. Never increase the heavy cap.
+EXACT_PREPARATION_SCOPE = "exact_preparation"
+EXACT_PREPARATION_KEY = "singleton"
+EXTERNAL_R3_SCOPE = "external_r3"
+EXACT_PREPARATION_COOLDOWN = 5.0
 
 _dispatch_lock = threading.Lock()
 _dispatch_started = False
@@ -120,6 +129,15 @@ def database_path() -> Path:
     if not path.is_absolute():
         raise ValueError("STUDIO_GOVERNOR_DB_PATH must be absolute")
     return path
+
+
+def coordination_store_id() -> str:
+    """Compare coordination authority across local service and Ops processes.
+
+    Do not expose filesystem paths, credentials or lease tokens.
+    """
+    path = os.path.normcase(str(database_path().resolve()))
+    return hashlib.sha256(path.encode("utf-8")).hexdigest()
 
 
 _schema_lock = threading.Lock()
@@ -290,7 +308,8 @@ def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=Fals
         _transaction(db)
         if (recovery_read_only_active() or admission_paused()
                 or db.execute("SELECT 1 FROM governor_control WHERE name='database'").fetchone()
-                or smv1_maintenance_active(db) or _database_probe_active(db, time.time())):
+                or smv1_maintenance_active(db) or _database_probe_active(db, time.time())
+                or _exact_preparation_active(db, time.time())):
             db.commit()
             return "recovery_admission_unavailable"
         row = db.execute("""SELECT state,token,lease_until,consecutive_yields FROM producer_jobs
@@ -377,6 +396,9 @@ def set_smv1_maintenance(token: str, *, begin: bool) -> bool:
     with _connect() as db:
         _transaction(db)
         if begin:
+            if _exact_preparation_active(db, time.time()):
+                db.commit()
+                return False
             current = db.execute("SELECT token,until_at FROM smv1_maintenance WHERE singleton=1").fetchone()
             if current and current[1] > time.time() and current[0] != token:
                 db.commit()
@@ -424,6 +446,73 @@ def _database_probe_active(db, now):
         (DATABASE_PROBE_SCOPE, DATABASE_PROBE_KEY, now)).fetchone())
 
 
+def _scope_active(db, scope: str, now: float) -> bool:
+    return bool(db.execute("SELECT 1 FROM resource_leases WHERE scope=? AND lease_until>? LIMIT 1",
+                           (scope, now)).fetchone())
+
+
+def _exact_preparation_active(db, now: float) -> bool:
+    return _scope_active(db, EXACT_PREPARATION_SCOPE, now)
+
+
+def _exact_preparation_reason(db, now: float) -> str | None:
+    """Admission decision inside the shared SQLite write transaction.
+
+    Queued jobs alone are not active owners. A bounded preparation turn
+    yields to a reserved fanout and gives runnable FIFO a chance between
+    turns. Open AND half-open database circuits remain hard fences.
+    """
+    if not enabled() or recovery_read_only_active() or admission_paused():
+        return "admission_paused"
+    if db.execute("SELECT 1 FROM governor_control WHERE name='database'").fetchone():
+        return "database_circuit"
+    if smv1_maintenance_active(db):
+        return "maintenance"
+    if _database_probe_active(db, now):
+        return "database_probe"
+    if _exact_preparation_active(db, now):
+        return "preparation_owned"
+    if db.execute("SELECT 1 FROM producer_jobs WHERE state='running' LIMIT 1").fetchone():
+        return "active_producer"
+    if _scope_active(db, "worker_heavy", now):
+        return "active_worker"
+    if _scope_active(db, EXTERNAL_R3_SCOPE, now):
+        return "external_r3_active"
+    if _fanout_turn_pending(db, now):
+        return "reserved_fanout_turn"
+    if (db.execute("SELECT 1 FROM producer_jobs WHERE state='queued' AND available_at<=? LIMIT 1", (now,)).fetchone()
+            and db.execute("SELECT 1 FROM governor_control WHERE name='exact_preparation_turn' AND until_at>?", (now,)).fetchone()):
+        return "runnable_fifo_turn"
+    return None
+
+
+@contextmanager
+def exact_preparation_slot(*, wait_seconds: float = 0) -> Iterator[Callable[[], None]]:
+    """One bounded local preparation turn; caller checks ownership before writes.
+
+    Uses the same transaction/heartbeat as other resource slots. The
+    returned check is token-fenced and fails closed on a new outage or
+    maintenance request. No producer rows, render claims or retry budgets
+    are changed by this operation.
+    """
+    if not enabled() or recovery_read_only_active():
+        raise AdmissionDeferred("exact_preparation admission paused")
+    with resource_slot(EXACT_PREPARATION_SCOPE, key=EXACT_PREPARATION_KEY,
+                       limit=1, wait_seconds=wait_seconds) as token:
+        def require_owned() -> None:
+            with _connect() as db:
+                now = time.time()
+                owned = bool(token and db.execute("""SELECT 1 FROM resource_leases
+                    WHERE scope=? AND lease_key=? AND token=? AND lease_until>?""",
+                    (EXACT_PREPARATION_SCOPE, EXACT_PREPARATION_KEY, token, now)).fetchone())
+                if (not owned or not enabled() or recovery_read_only_active() or admission_paused()
+                        or db.execute("SELECT 1 FROM governor_control WHERE name='database'").fetchone()
+                        or smv1_maintenance_active(db) or _database_probe_active(db, now)):
+                    raise AdmissionDeferred("exact_preparation ownership or health changed")
+        require_owned()
+        yield require_owned
+
+
 def claim_idle_database_probe():
     """A cooled circuit may recover without a business job. Single flight,
     fenced against Worker/Python admission and the exact outage epoch."""
@@ -435,6 +524,7 @@ def claim_idle_database_probe():
         row = db.execute("SELECT until_at FROM governor_control WHERE name='database'").fetchone()
         if (not row or float(row[0]) > now or recovery_read_only_active()
                 or smv1_maintenance_active(db) or _database_probe_active(db, now)
+                or _exact_preparation_active(db, now)
                 or db.execute("SELECT 1 FROM producer_jobs WHERE state='running' AND lease_until>?", (now,)).fetchone()
                 or db.execute("SELECT 1 FROM resource_leases WHERE scope='worker_heavy' AND lease_until>?", (now,)).fetchone()):
             db.commit()
@@ -518,7 +608,8 @@ def claim_next() -> tuple[str, str] | None:
                 consecutive_yields=consecutive_yields+1, available_at=?
             WHERE state='running' AND lease_until < ?""",
             (MAX_CONSECUTIVE_YIELDS, now + 60, now))
-        if circuit_open(db) or smv1_maintenance_active(db) or _database_probe_active(db, now):
+        if (circuit_open(db) or smv1_maintenance_active(db) or _database_probe_active(db, now)
+                or _exact_preparation_active(db, now)):
             db.commit()
             return None
         # Worker autonomous ready-production and Python producers share the
@@ -623,7 +714,8 @@ def _claim_worker_heavy(idea_id: str, token: str, *, selected_vo: bool, fanout: 
     with _connect() as db:
         _transaction(db)
         now = time.time()
-        if recovery_read_only_active() or smv1_maintenance_active(db) or _database_probe_active(db, now):
+        if (recovery_read_only_active() or smv1_maintenance_active(db) or _database_probe_active(db, now)
+                or _exact_preparation_active(db, now)):
             db.commit()
             return False, False
         outage = db.execute("SELECT until_at FROM governor_control WHERE name='database'").fetchone()
@@ -976,7 +1068,7 @@ def resource_slot(
     scope: str, *, key: str = "", limit: int = 1,
     allow_during_circuit: bool = False, allow_during_recovery: bool = False,
     wait_seconds: float | None = None,
-) -> Iterator[None]:
+) -> Iterator[str | None]:
     """Atomic, expiring single-host claims for photo-group and transfer work."""
     if not enabled():
         yield
@@ -1001,6 +1093,13 @@ def resource_slot(
             active = db.execute("SELECT COUNT(*) FROM resource_leases WHERE scope=?", (scope,)).fetchone()[0]
             allowed = ((not admission_paused() or recovery_read_allowed)
                        and (allow_during_circuit or not circuit_open(db)))
+            reason = None
+            if scope == EXACT_PREPARATION_SCOPE:
+                reason = _exact_preparation_reason(db, now)
+                allowed = allowed and reason is None and key == EXACT_PREPARATION_KEY and limit == 1
+            elif scope == EXTERNAL_R3_SCOPE and _exact_preparation_active(db, now):
+                reason = "preparation_owned"
+                allowed = False
             # Freeze only new SMV1 roots; already admitted drains must be
             # allowed to finish their child transfers during planned quiesce.
             if scope == "smv1_drain" and smv1_maintenance_active(db):
@@ -1025,7 +1124,7 @@ def resource_slot(
         if claimed:
             break
         if time.monotonic() >= deadline:
-            raise AdmissionDeferred(f"{scope} admission deferred; capacity or database health unavailable")
+            raise AdmissionDeferred(f"{scope} admission deferred: {reason or 'capacity_or_database_health'}")
         time.sleep(min(DISPATCH_INTERVAL, max(0.0, deadline - time.monotonic())))
     stopped = threading.Event()
     def _renew() -> bool:
@@ -1045,14 +1144,23 @@ def resource_slot(
                                    name="studio-resource-lease-heartbeat")
         renewer.start()
     try:
-        yield
+        yield token if scope == EXACT_PREPARATION_SCOPE else None
     finally:
         stopped.set()
         if renewer is not None:
             renewer.join(timeout=1)
         with _connect() as db:
-            db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_key=? AND token=?",
-                       (scope, lease_key, token))
+            if scope == EXACT_PREPARATION_SCOPE:
+                _transaction(db)
+            released = db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_key=? AND token=?",
+                                  (scope, lease_key, token)).rowcount
+            if scope == EXACT_PREPARATION_SCOPE:
+                if released:
+                    db.execute("""INSERT INTO governor_control(name,until_at)
+                        VALUES('exact_preparation_turn',?) ON CONFLICT(name)
+                        DO UPDATE SET until_at=excluded.until_at""",
+                        (time.time()+EXACT_PREPARATION_COOLDOWN,))
+                db.commit()
 
 
 def resource_active(scope: str, key: str) -> bool:
@@ -1101,7 +1209,7 @@ def snapshot() -> dict[str, object]:
         permitted_resource_names = (
             "photo_group", "ratio", "transfer", "supabase_read",
             "supabase_write", "worker_heavy", "library_image_upload",
-            "library_image_classify", "smv1_drain",
+            "library_image_classify", "smv1_drain", EXACT_PREPARATION_SCOPE, EXTERNAL_R3_SCOPE,
         )
         active_resources = {
             scope: int(active_resources.get(scope, 0))
@@ -1152,6 +1260,10 @@ def snapshot() -> dict[str, object]:
             "combined_heavy_active": queued.get("running", 0) + worker_heavy,
             "worker_heavy_limit": WORKER_HEAVY_LIMIT,
             "queued_jobs": queued.get("queued", 0), "paused_jobs": queued.get("paused", 0),
+            "runnable_queued_jobs": db.execute("SELECT COUNT(*) FROM producer_jobs WHERE state='queued' AND available_at<=?", (now,)).fetchone()[0],
+            "active_exact_preparation": active_resources[EXACT_PREPARATION_SCOPE],
+            "exact_preparation_wait_reason": _exact_preparation_reason(db, now),
+            "coordination_store_id": coordination_store_id(),
             "active_photo_groups": groups,
             "max_jobs": max_jobs(), "max_photo_groups": max_photo_groups(),
             "max_ratio_workers": max_ratio_workers(), "database_circuit_open": circuit_open(db),
@@ -1182,7 +1294,8 @@ def next_parked_reconciliation_candidate() -> str | None:
         now = time.time()
         if (recovery_read_only_active() or admission_paused()
                 or db.execute("SELECT 1 FROM governor_control WHERE name='database'").fetchone()
-                or smv1_maintenance_active(db) or _database_probe_active(db, now)):
+                or smv1_maintenance_active(db) or _database_probe_active(db, now)
+                or _exact_preparation_active(db, now)):
             db.commit()
             return None
         # Match claim_next's runnable-time FIFO. A queued row in retry
