@@ -441,6 +441,8 @@ export function stillHeldSeedDriftCandidate(record){
     f.Publish_Hold_Reason==="Recovery fanout requires separate safety verification before publishing."&&
     f.Output_Status==="In Production"&&f.Review_Status==="Pending Review"&&f.Publish_Status==="Not Ready"&&
     f.Auto_Publish_Enabled===false&&
-    ["Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At","Published_At","Platform_Post_ID","Platform_Post_URL","Platform_Media_ID","Review_Decision_At","Studio_Publish_Dispatch_At","Last_Publish_Attempt_At"].every(k=>!f[k])&&
+    ["Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At","Published_At","Platform_Post_ID","Platform_Post_URL","Platform_Media_ID","Review_Decision_At","Studio_Publish_Dispatch_At","Last_Publish_Attempt_At",
+      "SM_Factory_Supabase_Approval_Receipt","Publish_Hold_Released_At","Final_File_URL","Studio_Preview_URL","Remotion_Job_ID",
+      "Platform_Publish_Response","IG_Story_Container_ID","IG_Story_Post_ID","Instagram_Reel_Container_ID","YouTube_Video_ID","TikTok_Draft_Publish_ID","Publish_Started_At","Publish_Locked_At"].every(k=>!f[k])&&
     !Number(f.Publish_Attempt_Count||0)&&!Number(f.Studio_Publish_Dispatch_Count||0);
 }
