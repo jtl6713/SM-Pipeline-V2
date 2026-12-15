@@ -240,3 +240,40 @@ test("exact unscheduled legacy completed artifact restores existing copy only",a
   assert.equal((await recoverCompletedCaptions({read,withLock})).restored,0);
   assert.equal(writes,1);
 });
+
+test("remaining exact three restore copy only, preserving future date and active parent",async t=>{
+ t.mock.method(Date,"now",()=>Date.parse("2026-12-15T03:30:00Z"));
+ for(const [id,v] of [["7414a03a-23db-4bb6-af2a-afca4bb6b87f",["recDUWdRRrCxnSGLD","17bd8fd5-f8c4-4188-bd72-4d8a561a4389","bc7c558d-e1c2-49c9-9a24-bd81a46e1d54","spj-baada57eeeaf","job-20261214131529-0d24bd5b-d92489b60de5169962c3a3bdeb74871e",null,"2026-12-17T19:05:00Z","done","Instagram"]],["9e9acc9e-4bc1-44bd-b58f-4a0570c0d10a",["recWC5SKSM5ZJUngi","8b2c4b70-93b2-4798-a5ad-f7c0c7157ee7","119a33a0-5dd2-462e-a895-9833780f7b70","spj-0fbfe82709e8","job-20261214124726-854f94c2-db103a4d6ad85a2f648479f8ba3bd8c3",false,null,"render","Instagram"]],["b6ed6360-3f13-4eca-a514-156da5eb9be2",["recEBFXlHUbDc729Q","8b2c4b70-93b2-4798-a5ad-f7c0c7157ee7","119a33a0-5dd2-462e-a895-9833780f7b70","spj-0fbfe82709e8","job-20261214124841-b9ce4ef2-5f4c38489808f860ff71f3675e18e3e7",false,null,"render","Facebook"]]]){
+  const {row,parent,request,idea}=fixture();
+  const active=v[7]==="render";
+  Object.assign(row,{id,airtable_record_id:v[0],content_item_id:v[1],remotion_job_id:v[4],auto_publish_enabled:v[5],scheduled_post_date:v[6],platform:v[8],publish_status:"Ready to Publish",review_status:null});
+  if(active)row.content_profile_id="63c2e81b-0cd1-423d-a033-11366e69bdee";
+  Object.assign(parent,{id:v[1],production_request_id:v[2],content_profile_id:row.content_profile_id});
+  if(active)Object.assign(parent.extras,{Caption:null,Voiceover_Script:"In New York City, the Brooklyn Heights Promenade was born from a highway battle. In the 1940s, Robert Moses planned the BQE straight through Brooklyn Heights; neighbors pushed back. The compromise stacked the expressway in a triple cantilever along the bluff, with a public walkway on top. It shielded the landmark district from traffic and gave everyone sweeping harbor views. That’s why the Promenade exists—and why it’s beloved today."});
+  Object.assign(request,{id:v[2],promoted_content_item_id:v[1],production_notes:"origin=autonomous",production_job:{job_id:v[3],step:v[7]}});
+  if(active)idea.id="19e05782-2260-4fcb-95fa-45aa616c3b09";
+  idea.content_profile_id=row.content_profile_id;request.idea_candidate_id=idea.id;
+  const caption=legacyCompletedCaption(row,parent,request,idea);
+  assert.ok(caption);
+  assert.equal(legacyCompletedEligible({...row,scheduled_post_date:"2027-01-01"}),false);
+  assert.equal(legacyCompletedEligible({...row,platform:"TikTok"}),false);
+  assert.equal(legacyCompletedEligible({...row,production_approved_at:"date"}),false);
+  assert.equal(legacyCompletedCaption(row,parent,{...request,production_job:{...request.production_job,job_id:"changed"}},idea),null);
+  if(active)assert.equal(legacyCompletedCaption(row,{...parent,extras:{...parent.extras,Voiceover_Script:"changed"}},request,idea),null);
+  const before=JSON.stringify(parent);let writes=0,locked=false;
+  const read=async(path,options)=>{
+   if(path.startsWith("platform_outputs?output_status"))return [];
+   if(path.startsWith("platform_outputs?id=in."))return row.output_caption?[]:[{id:row.id,airtable_record_id:row.airtable_record_id}];
+   if(path.startsWith("content_items?")){assert.notEqual(options?.method,"PATCH");return [parent];}
+   if(path.startsWith("production_requests?"))return [request];
+   if(path.startsWith("idea_candidates?"))return [idea];
+   if(path.startsWith("rpc/"))return true;
+   if(options?.method==="PATCH"){assert.equal(locked,true);assert.match(path,/updated_at=eq./);assert.ok(path.includes("scheduled_post_date="+(v[6]?"eq."+encodeURIComponent(v[6]):"is.null")));assert.deepEqual(options.body,{output_caption:caption});writes++;Object.assign(row,options.body);return [row];}
+   return [row];
+  };
+  const withLock=async(id,fn)=>{assert.equal(id,row.airtable_record_id);locked=true;try{return await fn();}finally{locked=false;}};
+  assert.equal((await recoverCompletedCaptions({read,withLock})).restored,1);
+  assert.equal(writes,1);assert.equal(row.scheduled_post_date,v[6]);assert.equal(JSON.stringify(parent),before);
+  assert.equal((await recoverCompletedCaptions({read,withLock})).restored,0);
+ }
+});
