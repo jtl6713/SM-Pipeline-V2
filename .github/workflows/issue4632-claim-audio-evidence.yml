@@ -86,10 +86,10 @@ jobs:
           claims=[json.loads(line.split('=',1)[1]) for line in lines if re.fullmatch(r'CLAIM4632=\{.*\}',line)]
           audio=[json.loads(line.split('=',1)[1]) for line in lines if re.fullmatch(r'AUDIO4632=\{.*\}',line)]
           for line in lines:
-              if re.fullmatch(r'(CLAIM4632|AUDIO4632|EVIDENCE4632)=\{.*\}|EVIDENCE4632_STOP=[A-Za-z_]+',line):
+              if re.fullmatch(r'(CLAIM4632|AUDIO4632|BRICKELL4632|EVIDENCE4632)=\{.*\}|EVIDENCE4632_STOP=[A-Za-z_]+',line):
                   print(line)
           assert job['status']=='ok', 'protected_observation_failed'
-          assert sorted(x['output'] for x in claims)==[12925,12926,12932,12933,13010,13017,13100,13101,13104,13105,13137,13138,13140]
+          assert sorted(x['output'] for x in claims)==[12925,12926,12932,12933,12990,13010,13017,13100,13101,13104,13105,13137,13138,13140]
           assert sorted(x['content'] for x in audio)==[2461,2464,2466,2476,2490,2491,2494]
-          assert 'EVIDENCE4632={"claims":13,"families":7,"production_mutations":0}' in lines
+          assert 'EVIDENCE4632={"claims":14,"families":7,"production_mutations":0}' in lines
           PY
