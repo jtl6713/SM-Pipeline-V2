@@ -1,0 +1,41 @@
+name: Issue 4632 exact attached claim renderer readback
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue4632-three-attached-claims.yml']
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Read only public renderer health and report three exact saved job identities
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          const targets={
+            13017:'job-20261214192739-3c96d467-8b3a4e59bfe942439a23eb7e32a6f8fe',
+            13137:'job-20261215024636-5a6fbce9-8217f9c782ba980352bffef1fcfbf025',
+            13138:'job-20261215025735-569d1555-2fb582aaaa2946c414f7ad5b3e49ada4'
+          };
+          const known=new Set(['preparing','queued','rendering','running','completed','failed','cancelled','canceled','pending','processing']);
+          const count=v=>Number.isSafeInteger(v)&&v>=0?v:null;
+          function summarize(h){
+            assert.equal(h.ok,true);
+            const jobs=h.remotionJobs;
+            if(!Array.isArray(jobs))throw Error('job_inventory_unavailable');
+            return {active:count(h.remotionActiveRenders),queued:count(h.remotionQueuedRenders),available:count(h.remotionExecutionCapacity?.available),targets:Object.entries(targets).map(([output,id])=>{
+              const matches=jobs.filter(j=>j.jobId===id);
+              if(matches.length!==1)return {output:Number(output),observed:matches.length===0?'not_listed':'ambiguous'};
+              const j=matches[0];
+              return {output:Number(output),observed:'listed',status:known.has(j.status)?j.status:'unclassified',holds_slot:typeof j.holdsRemotionSlot==='boolean'?j.holdsRemotionSlot:null};
+            })};
+          }
+          assert.equal(summarize({ok:true,remotionJobs:[]}).targets[0].observed,'not_listed');
+          assert.equal(summarize({ok:true,remotionJobs:[{jobId:targets[13017],status:'completed',secret:'never output'}]}).targets[0].status,'completed');
+          assert.throws(()=>summarize({ok:true}));
+          const r=await fetch('https://render.chicagoshining.com/health',{method:'GET',redirect:'error',signal:AbortSignal.timeout(10000),headers:{Accept:'application/json','Cache-Control':'no-cache'}});
+          if(!r.ok)throw Error('renderer_health_unavailable');
+          console.log(JSON.stringify({observed_at:new Date().toISOString(),...summarize(await r.json())}));
+          JS
