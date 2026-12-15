@@ -4097,7 +4097,7 @@
           : "This Idea is not verified for the ordinary Production editor. Use its dedicated workflow or check its saved routing.";
     }
     if (hint && idea?.is_on_hold) hint.textContent += " Lifecycle hold is independent of Production mode; media curation does not release it.";
-    if (hint && idea?.candidate_media_requires_new) hint.textContent += " This brief requires newly acquired media.";
+    if (hint && idea?.candidate_media_requires_new) hint.textContent += " New photos are preferred for automatic discovery; you can also select existing eligible photos.";
     if (hint && candidateMediaUiAllowed(idea) && idea.candidate_media_watch?.enabled) { const watch=idea.candidate_media_watch; hint.hidden=false; hint.textContent += watch.status==="error" ? " Photo listening could not complete its last scan. Find images now or reopen Manage to retry." : " Photo listening is on. Use Find images now to review suggestions."; }
     const selectedVo = automaticSelectedVoCandidate(idea);
     if (selectedVo) {
@@ -18140,7 +18140,7 @@ function timedScriptAssetLabel(asset, index) {
     const id = String(card.dataset.libraryId || "").trim();
     if (!id) return;
     const item=ideaLibraryPickerItems.find(item=>item.id===id);
-    if (candidateMediaUiAllowed(activeIdea) && !ideaLibrarySelected.has(id) && (item?.candidate_media_block_reason || item?.candidate_media_new === false)) { setManageMessage(item.candidate_media_block_reason || "This brief requires newly acquired media. Upload new photos or choose a verified newer intake.","error-text"); return; }
+    if (candidateMediaUiAllowed(activeIdea) && !ideaLibrarySelected.has(id) && item?.candidate_media_block_reason) { setManageMessage(item.candidate_media_block_reason,"error-text"); return; }
     ideaLibraryPickerTouched = true;
     if (ideaLibrarySelected.has(id)) ideaLibrarySelected.delete(id);
     else ideaLibrarySelected.add(id);

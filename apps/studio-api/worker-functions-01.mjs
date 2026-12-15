@@ -4778,13 +4778,12 @@ export async function updateIdea(request, env, url, authorization) {
           throw new HttpError(409, "Selected asset has uncleared rights");
         if (prepare && (f(asset,"Media_Class")!=="Image" || !Array.isArray(f(asset,"Content_Profile")) || f(asset,"Content_Profile").length!==1))
           throw new HttpError(409,"Only verified still photos in this exact profile can enter automatic narration.");
-        // Newly acquired photo briefs cannot satisfy their photo requirement with illustrations or clips.
+        // Explicit operator choices may reuse eligible photos; stills-only briefs still reject graphics and clips.
         if (candidateRequiresNewMedia(fields) && f(asset,"Media_Class")!=="Image")
-          throw new HttpError(409,"This brief requires authentic new photos; graphics and clips cannot be assigned as photos.");
+          throw new HttpError(409,"This brief requires authentic photos; graphics and clips cannot be assigned as photos.");
         // Other ordinary mixed selections retain their existing policy.
         const reason = ideaLibraryRejectReason(asset, {allowVideo: true, allowLowQuality: true});
         if (reason) throw new HttpError(409, reason);
-        if (!candidateAssetIsNew(fields, asset)) throw new HttpError(409, "This acquisition brief requires newly acquired media. Upload new photos or select a verified newer intake.");
       },
     });
     return respond(request, env, {ok: true, updated: true, candidate_media_only: true, ...(prepare ? {automatic_selected_media:true,queued:true} : {}), record: (await enrichIdeaAssignedMediaKinds(env, [mapIdea(saved)]))[0]});
@@ -8210,9 +8209,9 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
     const mediaClass=String(f(row.record,"Media_Class")||"");
     const isNew=candidateAssetIsNew(idea.fields,row.record);
     const photoOnly=candidateRequiresNewMedia(idea.fields);
-    return {...item, candidate_media_new:isNew, media_class:mediaClass,
+    return {...item, preselected: item.preselected && isNew, candidate_media_new:isNew, media_class:mediaClass,
       ...(mediaClass==="Graphic" ? {media_kind:"graphic"} : {}),
-      candidate_media_block_reason:photoOnly && mediaClass!=="Image" ? "Authentic photos required — graphics and clips do not count." : !isNew ? "This brief requires newly acquired media." : null};
+      candidate_media_block_reason:photoOnly && mediaClass!=="Image" ? "Authentic photos required — graphics and clips do not count." : null};
   });
   return respond(request, env, {
     ok: true,
