@@ -219,3 +219,48 @@ def test_4632_audited_seed_other_job_or_output_stays_parked(family):
     assert not candidate((request,{**job,"job_id":"spj-other"},parent,rows))
     row["id"]="recOther"
     assert not candidate(family)
+
+
+_ADLER_CAPTION = "Chasing that iconic Chicago skyline? Start at Adler’s lakefront for the hero shot, stroll Museum Campus, spin up the Centennial Wheel, and finish on an architecture cruise. Save this route for your next golden-hour run and tell us your favorite skyline spot.\n\n#Chicago #AdlerPlanetarium #NavyPier #ArchitectureCruise #Travel"
+
+
+@pytest.mark.parametrize("story_id", list(recovery._CAPTIONED_ADLER_STORIES))
+def test_exact_precaptioned_adler_story_is_eligible_without_mutation(family, story_id):
+    request,job,parent,rows=family
+    audited_reserved_family(family)
+    rid="recU4nBGtdQDgVc2P"
+    logical,pid,number,oid,dest,instant=recovery._RESERVED_STAMP[rid]
+    request["id"]=rid
+    parent["id"]=pid
+    request["fields"]["Promoted_Content_Item"]=[pid]
+    job["job_id"]=logical
+    for output in rows:
+        output["fields"]["Content_Item"]=[pid]
+    rows[1]["id"]=oid
+    rows[1]["fields"].update({"Output_ID":number,"Production_Request_Output":[dest],
+                             "Scheduled_Post_Date":instant})
+    row=ready_story(family)
+    number,dest,platform=recovery._CAPTIONED_ADLER_STORIES[story_id]
+    row["id"]=story_id
+    row["fields"].update({"Output_ID":number,"Production_Request_Output":[dest],
+                          "Platform":platform,"Output_Caption":_ADLER_CAPTION,
+                          "Studio_Effective_Caption_Mode":"AI decides",
+                          "Publish_Status":"Ready to Publish","Review_Status":"Pending Review"})
+    row["fields"]["Selected_Assets_JSON"].update({"production_request_output_record_id":dest,
+                                                 "platform":platform})
+    before=deepcopy(family)
+    assert candidate(family)
+    assert family==before
+    assert not candidate(family,rest=Mock(return_value=[{"claim_id":"existing"}]))
+    assert not candidate(family,parity=Mock(return_value=False))
+    for patch in ({"Output_Caption":_ADLER_CAPTION+" changed"},
+                  {"Studio_Effective_Requested_Caption":"owner copy"},
+                  {"SM_Factory_Supabase_Approval_Receipt":{"approved":True}},
+                  {"Voiceover_URL":"paid audio"}, {"Remotion_Job_ID":"existing"},
+                  {"Auto_Publish_Enabled":True}, {"Scheduled_Post_Date":"2027-01-07"}):
+        saved=deepcopy(row["fields"])
+        row["fields"].update(patch)
+        assert not candidate(family)
+        row["fields"]=saved
+    row["id"]="recOther"
+    assert not candidate(family)

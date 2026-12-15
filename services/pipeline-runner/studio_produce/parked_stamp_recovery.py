@@ -122,6 +122,35 @@ def scope_matches(request, job, parent, *, scope=None):
         and not needs_selected_photo_acceptance(request)
         and (request.get("id") != CHICAGO_REQUEST or chicago_storyboard_authority(request)))
 
+# Exact readback after #4693 deployment: these two unrendered Adler Stories
+# already received ordinary AI-decides captions (parent text plus hashtags).
+# Caption existence alone must not strand their otherwise untouched handoff.
+_CAPTIONED_ADLER_STORIES = {
+    "recxbbF5CAvflOE33": (13104, "reckyptLLErwXTAWx", "Instagram"),
+    "recpjK0MGJqP6ICxr": (13105, "rec0YgJk5d6EkxJXb", "Facebook"),
+}
+_CAPTIONED_ADLER_SHA256 = "00af9e12d1d7597beffbebeef94204cf895f80bb685695eb53d211d862668f65"
+
+
+def exact_captioned_adler_seed(request, row):
+    import hashlib
+    expected = _CAPTIONED_ADLER_STORIES.get(row.get("id"))
+    if request.get("id") != "recU4nBGtdQDgVc2P" or not expected:
+        return False
+    number, destination, platform = expected
+    caption = field(row, "Output_Caption")
+    return bool(
+        field_str(row, "Output_ID") == str(number)
+        and first_linked_id(field(row, "Content_Item")) == "recgHD6vQpiMZjF87"
+        and first_linked_id(field(row, "Production_Request_Output")) == destination
+        and field_str(row, "Platform") == platform
+        and field_str(row, "Studio_Effective_Caption_Mode").lower() == "ai decides"
+        and not field_str(row, "Studio_Effective_Requested_Caption")
+        and isinstance(caption, str)
+        and hashlib.sha256(caption.encode("utf-8")).hexdigest() == _CAPTIONED_ADLER_SHA256
+    )
+
+
 def untouched_ready_story_seed(request, row):
     """Ready is a fanout seed, not an admitted render, only with exact source evidence."""
     if (field_str(row,"Studio_Output_Type") != "Story"
@@ -148,8 +177,9 @@ def untouched_ready_story_seed(request, row):
             or field_str(row,"Composition_ID") != "ChicagoShiningPhotoSequence"
             or any(field_str(row,k) for k in ("Voiceover_URL",RECEIPT,"Remotion_Error_Message",
                 "Remotion_Job_ID","Remotion_Status_URL","Final_File_URL","Final_File_ID",
-                "Studio_Preview_URL","Publish_Asset_URL","Output_Caption",
-                "Studio_Selected_Photo_Render_Claim"))):
+                "Studio_Preview_URL","Publish_Asset_URL",
+                "Studio_Selected_Photo_Render_Claim"))
+            or (field_str(row,"Output_Caption") and not exact_captioned_adler_seed(request,row))):
         return False
     try:
         selected=field(row,"Selected_Assets_JSON")
