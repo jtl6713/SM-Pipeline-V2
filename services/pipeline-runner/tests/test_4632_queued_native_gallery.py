@@ -246,8 +246,15 @@ def test_governors_corrected_package_exact_30_seconds_and_fails_on_source_drift(
     row=dict(airtable_record_id=rid,id=spec[1],output_number=spec[0],content_item_id=gov.PARENT_UUID,content_profile_id=gov.PROFILE,platform=spec[3],studio_output_type=spec[4],aspect_ratio="9:16",output_filename="studio-original.mp4",render_clip_list=old,render_clip_list_text="[]",render_total_frames=178,thumbnail_url="old",output_caption="old caption",selected_assets={"production_request_record_id":gov.REQUEST,"selected_clips":[{} for _ in old],"render_prep":{}},error_messages={"Voiceover_URL":gov.VOICE_URL,"Music_URL":gov.MUSIC_URL,"Music_Volume":.6,"Composition_ID":"ChicagoShiningPhotoSequence","Studio_Effective_Video_Duration_Seconds":30})
     monkeypatch.setattr(gov,"original",lambda row,claims:True)
     patch=gov.build_patch(row,"a"*64)
-    revised={**row,**patch}
+    import json
+    assert "render_clip_list_text" not in patch
+    # JSONB generated text uses database key ordering and whitespace rather
+    # than the producer's compact serialization. Validate semantic parity.
+    revised={**row,**patch,"render_clip_list_text":json.dumps(patch["render_clip_list"],sort_keys=True)}
     assert gov.revised(revised)
+    assert gov.revised({**revised,"render_clip_list_text":json.dumps(patch["render_clip_list"],separators=(",",":"))})
+    assert not gov.revised({**revised,"render_clip_list_text":"[]"})
+    assert not gov.revised({**revised,"render_clip_list_text":"not json"})
     assert len(patch["render_clip_list"])==8 and sum(x["durationFrames"] for x in patch["render_clip_list"])==900
     assert patch["error_messages"][gov.MARKER]["original_sources"]["render_clip_list"]==old
     assert row["output_caption"]=="old caption" and row["render_total_frames"]==178
