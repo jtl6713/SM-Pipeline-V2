@@ -153,5 +153,6 @@ if __name__=="__main__":
     else:
         try: main()
         except Exception as exc:
-            print("NARRATION4615_STOP="+type(exc).__name__,flush=True)
+            reason=str(exc)
+            print("NARRATION4615_STOP="+(reason if re.fullmatch(r"[a-z_]+",reason) else type(exc).__name__),flush=True)
             sys.exit(1)
