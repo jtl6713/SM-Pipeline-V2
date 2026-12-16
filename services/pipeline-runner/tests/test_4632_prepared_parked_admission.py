@@ -170,3 +170,30 @@ def test_hollywood_prepared_original_family_and_all_five_holds_are_fenced():
         row["fields"]["Do_Not_Publish"]=True
     target["fields"]["Scheduled_Post_Date"]="2000-01-01T00:00:00Z"
     assert prove(args) is None
+
+def test_claremont_cached_story_original_scope_and_receipt():
+    assert p.claremont_scoped({"id":p.CLAREMONT_REQUEST},{"job_id":p.CLAREMONT_JOB})
+    assert not p.claremont_scoped({"id":p.CLAREMONT_REQUEST},{"job_id":"replacement"})
+    assert p.scoped_job({"id":p.CLAREMONT_REQUEST},{"job_id":p.CLAREMONT_JOB})
+    receipt={"state":"verified","fingerprint":p.CLAREMONT_FINGERPRINT,"sha256":p.CLAREMONT_SHA,
+        "url":p.CLAREMONT_URL,"seconds":6.223,"timeline_frames":300,"provenance_version":1,
+        "claim_token":"3ce19099-df06-4ab1-93da-31f4dae2afcb"}
+    row={"fields":{"Studio_Story_Voiceover_Receipt_JSON":receipt}}
+    assert p._claremont_receipt(row)
+    for key in receipt:
+        assert not p._claremont_receipt({"fields":{"Studio_Story_Voiceover_Receipt_JSON":{**receipt,key:None}}})
+
+def test_claremont_binding_is_cached_only_and_does_not_render_inline(monkeypatch):
+    from studio_produce import story_voiceover
+    ctx={"request":{"id":p.CLAREMONT_REQUEST},"job":{"job_id":p.CLAREMONT_JOB,"step":"render"},
+         "producer_lease_valid":lambda:True}
+    parent={"id":p.CLAREMONT_PARENT};row={"id":p.CLAREMONT_TARGET}
+    monkeypatch.setattr(p,"fresh_proof",Mock(side_effect=[{p.CLAREMONT_TARGET:"bind"},{p.CLAREMONT_TARGET:"bind"},{p.CLAREMONT_TARGET:"ready"}]))
+    monkeypatch.setattr(p,"trial_enabled",lambda:True)
+    monkeypatch.setattr(p,"load_request",lambda *_:ctx["request"])
+    monkeypatch.setattr(p,"load_parent",lambda *_:parent)
+    cache=Mock();monkeypatch.setattr(story_voiceover,"ensure_story_voiceover",cache)
+    client=Mock();client.get_record.return_value=row
+    with pytest.raises(steps.DurableRenderWait,match="cached Story narration bound"):p.advance_render(client,ctx)
+    cache.assert_called_once_with(client,row,parent,allow_generate=False)
+    client.update_record.assert_not_called()

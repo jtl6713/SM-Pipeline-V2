@@ -257,7 +257,7 @@ def reconcile_idle_parked_family(request_id: str) -> str:
             if revision is None:
                 return "canonical_candidate_refused"
             return governor.rearm_parked_story_job(request_id,job["job_id"],committed_render=True,source_revision=revision)
-        if brickell.scoped_job(request,job):
+        if brickell.scoped_job(request,job) or prepared.claremont_scoped(request,job):
             return governor.rearm_parked_story_job(request_id,job["job_id"],committed_render=True)
     return governor.rearm_parked_story_job(request_id, job["job_id"], committed_stamp=stamp)
 
@@ -308,7 +308,8 @@ def start_job(
             reason = "producer_parked_requires_reconciliation"
             if job.get("step")=="render":
                 from studio_produce import queued_gallery_recovery as gallery, queued_brickell_recovery as brickell, queued_governors_recovery as governors
-                if gallery.scoped_job(request,job) or brickell.scoped_job(request,job) or governors.scoped_job(request,job):
+                from studio_produce import prepared_parked_recovery as prepared
+                if gallery.scoped_job(request,job) or brickell.scoped_job(request,job) or governors.scoped_job(request,job) or prepared.claremont_scoped(request,job):
                     reason=reconcile_idle_parked_family(request_id)
                     if reason=="rearmed":
                         governor.ensure_dispatcher(_run_governed,reconcile_idle_parked_family)

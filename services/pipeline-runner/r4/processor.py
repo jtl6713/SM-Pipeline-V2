@@ -380,7 +380,11 @@ def process_one(
         try:
             if pending_parent_story_handoff(client, output, content_item):
                 return {"processed": False, "reason": "waiting_for_story_voiceover", "output_record_id": output["id"]}
-            output = ensure_story_voiceover(client, output, content_item)
+            # Exact paid sibling cache recovery must never create another TTS attempt.
+            if output.get("id")=="receMmWcDlHoD9OyN":
+                output = ensure_story_voiceover(client, output, content_item, allow_generate=False)
+            else:
+                output = ensure_story_voiceover(client, output, content_item)
         except AdmissionDeferred:
             return {"processed": False, "reason": "waiting_for_story_voiceover", "output_record_id": output["id"]}
         except StoryVoiceoverError as exc:
