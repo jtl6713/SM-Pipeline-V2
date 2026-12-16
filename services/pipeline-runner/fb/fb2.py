@@ -34,7 +34,12 @@ from fb.constants import (
 )
 from fb.eligibility import fb2_eligibility_reason
 from fb.graph import FacebookPhotoClient, FacebookPhotoError, load_facebook_page_settings
-from fb.invalid_media import clear_slide_unpublished_photo_ids, fb2_invalid_media_error
+from fb.invalid_media import (
+    clear_slide_unpublished_photo_ids,
+    fb2_already_posted_error,
+    fb2_error_operator_message,
+    fb2_invalid_media_error,
+)
 from item4.settings import PipelineSettings
 from publish.location import resolve_publish_location
 from render.fields import field, field_str
@@ -168,17 +173,15 @@ def process_request(
     except FacebookPhotoError as exc:
         if exc.ambiguous or exc.stage == "FB2_AMBIGUOUS":
             return _ambiguous(client, record_id, result, message=str(exc), payload=exc.payload)
-        if fb2_invalid_media_error(str(exc), exc.payload):
-            return _invalid_media_rewind(
-                client,
-                output,
-                record_id,
-                result,
-                message=str(exc),
-                payload=exc.payload,
-                photos=photos,
-            )
-        return _confirmed_failure(client, record_id, result, message=str(exc), payload=exc.payload)
+        return _route_invalid_or_failure(
+            client,
+            output,
+            record_id,
+            result,
+            message=str(exc),
+            payload=exc.payload,
+            photos=photos,
+        )
 
     result["http_status"] = status_code
     result["graph_payload"] = data
@@ -208,22 +211,14 @@ def process_request(
             f"FB2 {'Single Photo' if single else 'Attached Media'} publish failed. "
             f"HTTP {status_code}: {(data.get('error') or {}).get('message') or data}"
         )
-        if fb2_invalid_media_error(fail_message, data):
-            return _invalid_media_rewind(
-                client,
-                output,
-                record_id,
-                result,
-                message=fail_message,
-                payload=data,
-                photos=photos,
-            )
-        return _confirmed_failure(
+        return _route_invalid_or_failure(
             client,
+            output,
             record_id,
             result,
             message=fail_message,
             payload=data,
+            photos=photos,
         )
     return _ambiguous(
         client,
@@ -234,6 +229,35 @@ def process_request(
         ),
         payload=data,
     )
+
+
+def _route_invalid_or_failure(
+    client: AirtableClient,
+    output: dict[str, Any],
+    record_id: str,
+    result: dict[str, Any],
+    *,
+    message: str,
+    payload: Any,
+    photos: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    operator = fb2_error_operator_message(message, payload)
+    # 1366051 "These photos were already posted" — reconcile the existing Page
+    # post via FB2R. Never clear ids / recreate (duplicate risk) and never Retry
+    # Pending FB2 (11043/10911 storm).
+    if fb2_already_posted_error(message, payload):
+        return _already_posted_reconcile(client, record_id, result, message=operator, payload=payload)
+    if fb2_invalid_media_error(message, payload):
+        return _invalid_media_rewind(
+            client,
+            output,
+            record_id,
+            result,
+            message=operator,
+            payload=payload,
+            photos=photos,
+        )
+    return _confirmed_failure(client, record_id, result, message=operator, payload=payload)
 
 
 def _confirmed_failure(
@@ -262,6 +286,41 @@ def _confirmed_failure(
     return {"processed": True, "retry": True, "reason": "publish_failed", **result}
 
 
+def _already_posted_reconcile(
+    client: AirtableClient,
+    record_id: str,
+    result: dict[str, Any],
+    *,
+    message: str,
+    payload: Any,
+) -> dict[str, Any]:
+    """Graph already consumed these unpublished photos; FB2R must find the Page post."""
+    note = (
+        "FB2_ALREADY_POSTED: Graph 1366051 — photos already posted; "
+        "FB2R reconcile before any recreate (no Published stamp here)"
+    )
+    client.update_record(
+        PLATFORM_OUTPUTS_TABLE,
+        record_id,
+        {
+            **unlock_fields(),
+            "Publish_Status": PUBLISH_STATUS_PUBLISHING,
+            "FB_Publish_Status": STATUS_RECONCILE,
+            "Publish_Error_Stage": "FB2_ALREADY_POSTED",
+            "Publish_Error_Message": message,
+            "Publish_Next_Retry_At": iso_utc(),
+            "Publish_Retry_Eligible": True,
+            "FB_Reconcile_Attempt_Count": 0,
+            "Studio_Publish_Dispatch_Note": note,
+            "Platform_Publish_Response_JSON": response_json(payload),
+        },
+        typecast=True,
+    )
+    result["needs_reconcile"] = True
+    result["fb_publish_status"] = STATUS_RECONCILE
+    return {"processed": True, "retry": False, "reason": "already_posted_reconcile", **result}
+
+
 def _invalid_media_rewind(
     client: AirtableClient,
     output: dict[str, Any],
@@ -272,10 +331,10 @@ def _invalid_media_rewind(
     payload: Any,
     photos: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Stale/corrupt unpublished photo ids must not FB2-retry forever (11043/10911).
+    """Non-already-posted Invalid parameter: recreate unpublished photos via FB0/FB1.
 
-    Clear slide + parent photo ids and rewind to Ready for Assets so FB0/FB1
-    recreate unpublished Page photos. Never stamps Published.
+    Clear slide + parent photo ids and rewind to Ready for Assets. Never stamps
+    Published. Do not use this path for 1366051 already-posted.
     """
     slides = list(photos or [])
     if not slides:

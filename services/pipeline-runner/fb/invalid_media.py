@@ -1,4 +1,4 @@
-"""FB2 attached_media Invalid parameter — permanent media fence helpers."""
+"""FB2 attached_media Invalid parameter fences (already-posted vs dead media)."""
 
 from __future__ import annotations
 
@@ -8,22 +8,55 @@ from airtable.constants import CAROUSEL_SLIDES_TABLE
 from fb.constants import PHOTO_STATUS_RETRY
 
 
-def fb2_invalid_media_error(message: str | None, payload: Any = None) -> bool:
-    """True when Graph rejected attached_media with a non-retryable Invalid parameter."""
+def _error_parts(message: str | None, payload: Any = None) -> dict[str, str]:
     text = str(message or "")
-    parts = [text]
+    err: dict[str, Any] = {}
+    payload_message = ""
     if isinstance(payload, dict):
-        err = payload.get("error") if isinstance(payload.get("error"), dict) else {}
-        parts.extend(
-            [
-                err.get("message"),
-                err.get("error_user_msg"),
-                err.get("error_user_title"),
-                payload.get("message"),
-            ]
-        )
-    blob = " ".join(str(part or "") for part in parts).casefold()
-    return "invalid parameter" in blob
+        raw = payload.get("error")
+        if isinstance(raw, dict):
+            err = raw
+        payload_message = str(payload.get("message") or "")
+    return {
+        "message": text,
+        "graph_message": str(err.get("message") or payload_message or ""),
+        "user_msg": str(err.get("error_user_msg") or err.get("error_user_title") or ""),
+        "subcode": str(err.get("error_subcode") or ""),
+        "code": str(err.get("code") or ""),
+    }
+
+
+def fb2_graph_error_blob(message: str | None, payload: Any = None) -> str:
+    parts = _error_parts(message, payload)
+    return " ".join(parts.values()).casefold()
+
+
+def fb2_invalid_media_error(message: str | None, payload: Any = None) -> bool:
+    """True when Graph rejected attached_media with Invalid parameter (any subclass)."""
+    return "invalid parameter" in fb2_graph_error_blob(message, payload)
+
+
+def fb2_already_posted_error(message: str | None, payload: Any = None) -> bool:
+    """Graph 1366051: unpublished photo objects were already consumed by a Page post."""
+    parts = _error_parts(message, payload)
+    blob = fb2_graph_error_blob(message, payload)
+    if parts["subcode"] == "1366051":
+        return True
+    return "already posted" in blob or "photos were already posted" in blob
+
+
+def fb2_error_operator_message(message: str | None, payload: Any = None) -> str:
+    """Prefer Graph user-facing text + subcode so Home/Desk see the real reason."""
+    parts = _error_parts(message, payload)
+    base = str(message or "").strip() or "FB2 Attached Media publish failed."
+    detail = parts["user_msg"] or parts["graph_message"]
+    sub = parts["subcode"]
+    bits = [base]
+    if detail and detail.casefold() not in base.casefold():
+        bits.append(detail)
+    if sub:
+        bits.append(f"subcode={sub}")
+    return " ".join(bits)
 
 
 def clear_slide_unpublished_photo_ids(client: Any, slides: list[dict[str, Any]]) -> int:

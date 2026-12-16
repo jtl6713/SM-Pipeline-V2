@@ -923,7 +923,7 @@ test("FB_Photo_IDs_JSON on Ready for Assets advances to Photo Media Ready for FB
   assert.equal(patch.body.error_messages.FB_Photo_Count, 4);
 });
 
-test("Invalid parameter / FB2_INVALID_MEDIA never arm Photo Media Ready", () => {
+test("Invalid parameter / already-posted never arm Photo Media Ready", () => {
   const nycIds = '["122136253881474000","122136253935474000","122136253983474000","122136254043474000"]';
   // NYC Page photo ids often end in 000; that alone must still be armable.
   const nycOk = row({
@@ -950,19 +950,20 @@ test("Invalid parameter / FB2_INVALID_MEDIA never arm Photo Media Ready", () => 
     },
   });
   assert.equal(pastDueFbPhotoIdsReadyCandidate(invalid, NOW), false);
-  const fenced = row({
+  const already = row({
     platform: "Facebook",
     platform_output_type: "Facebook Photo Set",
     studio_output_type: "Multi-Image Post",
-    publish_status: "Ready to Publish",
-    fb_publish_status: "Ready for Assets",
+    publish_status: "Publishing",
+    fb_publish_status: "Reconcile Pending",
     auto_publish_enabled: true,
     error_messages: {
       FB_Photo_IDs_JSON: '["122136090741476558","122136090801476558"]',
-      Publish_Error_Stage: "FB2_INVALID_MEDIA",
+      Publish_Error_Stage: "FB2_ALREADY_POSTED",
+      Publish_Error_Message: "These photos were already posted. subcode=1366051",
     },
   });
-  assert.equal(pastDueFbPhotoIdsReadyCandidate(fenced, NOW), false);
+  assert.equal(pastDueFbPhotoIdsReadyCandidate(already, NOW), false);
 });
 
 test("IG Story with only JPG CDN rebooks +24h instead of create/poll", () => {

@@ -15037,14 +15037,51 @@ export async function studioHealFailedStatuses(env, options = {}) {
     });
     if (status !== "Failed" && !deskTransientPublishError(err) && !needsHeal) continue;
     if (status === "Failed" && !needsHeal) continue;
-    // FB2 Invalid parameter is permanent for the saved unpublished photo ids.
-    // Blind Ready to Publish requeue storms Graph (11043/10911). Rewind to
-    // Ready for Assets so FB0/FB1 recreate; never stamp Published here.
-    const fbInvalidMedia = String(f(row, "Platform") || "") === "Facebook"
+    // FB2 Invalid parameter subclasses (11043/10911 storm):
+    // 1366051 already-posted → Reconcile Pending for FB2R (never recreate).
+    // Other Invalid parameter → Ready for Assets so FB0/FB1 recreate.
+    // Never stamp Published here.
+    const fbPhotoSet = String(f(row, "Platform") || "") === "Facebook"
       && /Photo Set|Multi-Image/i.test(String(f(row, "Platform_Output_Type") || f(row, "Studio_Output_Type") || ""))
-      && status === "Failed"
-      && (/FB2_PUBLISH|FB2_INVALID_MEDIA/i.test(String(f(row, "Publish_Error_Stage") || ""))
-        || /invalid parameter/i.test(err));
+      && status === "Failed";
+    const stage = String(f(row, "Publish_Error_Stage") || "");
+    const fbAlreadyPosted = fbPhotoSet
+      && (/FB2_ALREADY_POSTED|1366051/i.test(`${stage} ${err}`) || /already posted/i.test(err));
+    const fbInvalidMedia = fbPhotoSet
+      && !fbAlreadyPosted
+      && (/FB2_PUBLISH|FB2_INVALID_MEDIA/i.test(stage) || /invalid parameter/i.test(err));
+    if (fbAlreadyPosted) {
+      retried += 1;
+      try {
+        await airtableFetch(env, outputTable, row.id, {
+          method: "PATCH",
+          body: JSON.stringify({
+            fields: {
+              Publish_Status: "Publishing",
+              FB_Publish_Status: "Reconcile Pending",
+              Publish_Error_Stage: "FB2_ALREADY_POSTED",
+              Publish_Error_Message: String(f(row, "Publish_Error_Message") || err || "").slice(0, 500),
+              Publish_Retry_Eligible: true,
+              Publish_Next_Retry_At: new Date().toISOString(),
+              Publish_Locked_By: "",
+              Publish_Locked_At: null,
+              FB_Reconcile_Attempt_Count: 0,
+              Studio_Publish_Dispatch_Note:
+                "FB2_ALREADY_POSTED: Worker heal → FB2R reconcile (no recreate, no Published stamp)",
+            },
+            typecast: true,
+          }),
+        });
+        pulses.push({ key: "FB2_ALREADY_POSTED_RECONCILE", id: row.id, ok: true });
+      } catch (error) {
+        pulses.push({
+          key: "FB2_ALREADY_POSTED_RECONCILE",
+          id: row.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      continue;
+    }
     if (fbInvalidMedia) {
       retried += 1;
       try {

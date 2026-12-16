@@ -834,8 +834,9 @@ export function pastDueFbPhotoIdsReadyCandidate(row, nowMs = Date.now()) {
   if (String(bag.Platform_Post_ID || bag.Platform_Media_ID || "").trim()) return false;
   const stage = String(bag.Publish_Error_Stage || "").trim();
   const err = String(bag.Publish_Error_Message || "").trim();
-  // Stale/expired unpublished media must recreate via FB0/FB1, not skip to FB2.
-  if (/^FB2_INVALID_MEDIA$/i.test(stage) || /invalid parameter/i.test(err)) return false;
+  // Already-posted → FB2R. Other Invalid parameter → FB0/FB1 recreate. Never FB2.
+  if (/^FB2_INVALID_MEDIA$|^FB2_ALREADY_POSTED$/i.test(stage)
+    || /invalid parameter|already posted/i.test(err)) return false;
   const ids = parseFbPhotoIdsJson(bag.FB_Photo_IDs_JSON || bag.FB_Photo_IDs);
   if (ids.length < 2) return false;
   const fb = String(row.fb_publish_status || bag.FB_Publish_Status || "").trim();
