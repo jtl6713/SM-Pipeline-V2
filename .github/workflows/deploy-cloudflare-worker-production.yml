@@ -1972,6 +1972,23 @@ jobs:
           fi
           jq -c '{ordinary_idea_queue_evidence:[.jobs[]|{idea_id,found,status,stage,attempts,last_error,updated_at,next_attempt_ms}],cron:{status:.heartbeat.status,stage:.heartbeat.stage,claimed:.heartbeat.claimed,discovered:.heartbeat.discovered,results:.heartbeat.results}}' /tmp/ready-production-4615.json
 
+      - name: Observe four exact #4615 recovery canaries (read-only)
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          API_ROOT="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          SUBDOMAIN=$(curl -fsS "$API_ROOT/workers/subdomain" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -er '.result.subdomain')
+          TOKEN=$(cat /tmp/verify-token.txt)
+          URL="https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN/ready-production-diagnostic"
+          TARGETS="recS9GV9ms75ehocg,recdb3da763e9edfe,reca2c91fafafdd4d,recqL0Jr2NpVAGMCL"
+          CODE=$(curl -sS --max-time 60 -o /tmp/ready-production-4615-canaries.json -w '%{http_code}' "${URL}?ideas=${TARGETS}" || true)
+          if [[ "$CODE" != "200" ]] || ! jq -e '.ok==true and .read_only==true and .source=="worker_r2_binding" and ([.jobs[].idea_id]|sort)==(["recS9GV9ms75ehocg","recdb3da763e9edfe","reca2c91fafafdd4d","recqL0Jr2NpVAGMCL"]|sort)' /tmp/ready-production-4615-canaries.json >/dev/null 2>&1; then
+            echo "Exact canary queue diagnostic unavailable (HTTP $CODE); no production acceptance claim" >&2
+            exit 1
+          fi
+          jq -c '{inspected_at,canaries:[.jobs[]|{idea_id,found,read_error,status,stage,attempts,consecutive_admission_deferrals,last_admission_denial,last_admission_denied_at,last_error,production_request_id,updated_at,next_attempt_ms,lease_expires_ms}],cron:{status:.heartbeat.status,stage:.heartbeat.stage,claimed:.heartbeat.claimed,discovered:.heartbeat.discovered}}' /tmp/ready-production-4615-canaries.json
+
       - name: Run exact authorized Quality Agent canary and report independent Factory proof
         id: quality_canary
         # This is a nonpublishing test, separate from ordinary Worker deployment
