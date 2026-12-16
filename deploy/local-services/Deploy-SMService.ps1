@@ -859,6 +859,35 @@ function Wait-RemotionOwnerAssistedStop {
 # A same-session listener that still returns Access is denied is elevated above
 # this deploy. Stop that one PID from a Highest task, or from a consented
 # taskkill that expires if it is not approved in time.
+# Classify only a supervisor-proven pre-termination deferral.
+# Never retry a lifecycle mutation or edit the supervisor journal here.
+function Test-RunnerProvenPreStopDeferral {
+    param($Before,$After,$Journal,$Receipt,[string]$PriorSource)
+    if ($PriorSource -cnotmatch '^[a-f0-9]{40}$' -or
+        $Before.state -cne 'running' -or $Before.deployment_fenced -isnot [bool] -or
+        -not $Before.deployment_fenced -or $Before.source -cne $PriorSource -or
+        $After.state -cne 'running' -or $After.deployment_fenced -isnot [bool] -or
+        $After.deployment_fenced -or $After.source -cne $PriorSource -or
+        $After.last_failure.stage -cne 'pre-stop-deferred-incumbent-restored' -or
+        $After.last_failure.exception -cne 'PreStopDeferred' -or
+        $Journal.schema -ne 1 -or $Journal.pending -isnot [bool] -or
+        $Journal.pending -or $Journal.source -cne $PriorSource -or
+        $Receipt.service -cne 'pipeline-runner' -or $Receipt.deployed_commit -cne $PriorSource) {
+        return $false
+    }
+    $old=$Before.owned_listener
+    $live=$After.owned_listener
+    if (-not $old -or -not $live -or $old.session -ne 0 -or $live.session -ne 0 -or
+        $old.inventory_digest -cnotmatch '^[a-f0-9]{64}$' -or
+        $old.inventory_digest -cne $live.inventory_digest) { return $false }
+    foreach($key in @('listener_pid','launcher_pid','supervisor_pid')) {
+        if (($old.$key -isnot [int] -and $old.$key -isnot [long]) -or
+            ($live.$key -isnot [int] -and $live.$key -isnot [long]) -or
+            $old.$key -le 0 -or $old.$key -ne $live.$key) { return $false }
+    }
+    return $true
+}
+
 function Stop-LocalService {
     param([hashtable]$Config)
 
@@ -870,7 +899,28 @@ function Stop-LocalService {
         $script:RunnerLaunchUncertain=$true
         $state=Invoke-RunnerSupervisorControl -Operation status
         if ($state.state -eq 'running') {
-            $state=Invoke-RunnerSupervisorControl -Operation stop -Token $script:RunnerSupervisorLease
+            $before=$state
+            try {
+                $state=Invoke-RunnerSupervisorControl -Operation stop -Token $script:RunnerSupervisorLease
+            } catch {
+                $stopFailure=$_
+                $proven=$false
+                try {
+                    $after=Invoke-RunnerSupervisorControl -Operation status
+                    $root=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'SM-Pipeline-V2-Runner-Supervisor'
+                    $journal=Get-Content -LiteralPath (Join-Path $root 'private\state\intent.json') -Raw -ErrorAction Stop|ConvertFrom-Json
+                    $receipt=Get-Content -LiteralPath $SourceManifestPath -Raw -ErrorAction Stop|ConvertFrom-Json
+                    $proven=Test-RunnerProvenPreStopDeferral $before $after $journal $receipt $PriorCommit
+                } catch { $proven=$false }
+                if ($proven) {
+                    $script:RunnerSupervisorLease=$null
+                    $script:RunnerLaunchUncertain=$false
+                    $script:RunnerPreStopDeferred=$true
+                    Write-Host 'RUNNER3396_PRESTOP_DEFERRED=incumbent_verified_unfenced'
+                    throw 'Runner workload drain deferred; original runtime verified, no cutover performed; fresh deployment required'
+                }
+                throw $stopFailure
+            }
         }
         if ($state.state -ne 'stopped' -or $state.deployment_fenced -ne $true) {
             throw 'Runner supervisor stop not proven; runtime unchanged'
@@ -1086,6 +1136,7 @@ function Get-AdaptiveTwoLaunchEnv([bool]$activate,[ValidateSet(2,3)][int]$target
 # after the hidden launcher printed health ok. Wait on the wrapper process
 # handle only, redirect its streams to files, and never kill its process tree.
 $script:RunnerLaunchUncertain=$false
+$script:RunnerPreStopDeferred=$false
 function Invoke-BoundedRunnerLauncher {
     param([string]$Launcher,[string]$LogDirectory,[int]$TimeoutMilliseconds=120000)
     New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null
@@ -1752,6 +1803,13 @@ try {
         $deploymentFailure = $_
         Write-Host ''
         Write-Host "DEPLOYMENT FAILED: $($deploymentFailure.Exception.Message)" -ForegroundColor Red
+
+        if ($Service -eq 'pipeline-runner' -and $script:RunnerPreStopDeferred -and -not $Modified -and -not $Stopped) {
+            Write-DeploymentHistory -Record @{
+                action='deployment_pre_stop_deferred';service=$Service;completed_at_utc=(Get-Date).ToUniversalTime().ToString('o');target_commit=$ResolvedCommit;prior_commit=$PriorCommit;backup=$BackupRoot;result='DEFERRED'
+            }
+            throw $deploymentFailure
+        }
 
         if ($Service -eq 'pipeline-runner' -and $script:RunnerLaunchUncertain) {
             Write-Warning 'Runner launch completion uncertain; preserving installed runtime and prior deployment receipt. Use owner-local reconciliation after verifying service identity, source and health. Maintenance release still runs.'
