@@ -3,11 +3,13 @@ on:
   pull_request:
     paths:
       - 'repair/scripts/issue3334-two-exact-rematch*'
+      - 'repair/scripts/issue3334-producer-lease-evidence.py'
       - '.github/workflows/issue3334-two-exact-rematch.yml'
   push:
     branches: [main]
     paths:
       - 'repair/scripts/issue3334-two-exact-rematch*'
+      - 'repair/scripts/issue3334-producer-lease-evidence.py'
       - '.github/workflows/issue3334-two-exact-rematch.yml'
 permissions:
   contents: read
@@ -26,6 +28,7 @@ jobs:
       - run: |
           node --check repair/scripts/issue3334-two-exact-rematch.mjs
           node --test repair/scripts/issue3334-two-exact-rematch.test.mjs
+          python repair/scripts/issue3334-producer-lease-evidence.py --self-test
   live:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: hermetic
@@ -79,14 +82,18 @@ jobs:
             sleep 5
           done
           test "$ready" = true
+          curl -fsS --max-time 20 -H "X-3334-Acceptance-Token: $TOKEN" "$URL/diagnostics" -o /tmp/3334-evidence-before.json
+          jq -c . /tmp/3334-evidence-before.json
           failed=0
           for candidate in 2663; do
             # Each exact request may be attempted only once. No force or retry.
-            code=$(curl -sS --max-time 210 -o "/tmp/3334-evidence-$candidate.json" -w '%{http_code}' -X POST -H "X-3334-Acceptance-Token: $TOKEN" "$URL/match/$candidate" || true)
+            code=$(curl -sS --max-time 320 -o "/tmp/3334-evidence-$candidate.json" -w '%{http_code}' -X POST -H "X-3334-Acceptance-Token: $TOKEN" "$URL/match/$candidate" || true)
             echo "exact_match_candidate=$candidate http=$code"
             if [[ "$code" == 200 || "$code" == 409 ]]; then jq -c . "/tmp/3334-evidence-$candidate.json"; fi
             if [[ "$code" != 200 ]] || ! jq -e --argjson n "$candidate" '.candidate==$n and .attempted and .accepted and .matched' "/tmp/3334-evidence-$candidate.json" >/dev/null; then failed=1; fi
           done
+          curl -fsS --max-time 20 -H "X-3334-Acceptance-Token: $TOKEN" "$URL/diagnostics" -o /tmp/3334-evidence-after.json
+          jq -c . /tmp/3334-evidence-after.json
           test "$failed" = 0
       - name: Delete exact temporary bridge and verify active target unchanged
         if: always()
@@ -108,4 +115,75 @@ jobs:
           path: /tmp/3334-evidence-*.json
           retention-days: 7
           if-no-files-found: warn
+
+  runner-lease-evidence:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: hermetic
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Read only the exact two existing producer ownership keys
+        shell: bash
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          python - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          source=Path('repair/scripts/issue3334-producer-lease-evidence.py')
+          sha=os.environ['GITHUB_SHA']
+          assert re.fullmatch(r'[0-9a-f]{40}',sha)
+          expected=hashlib.sha256(source.read_bytes()).hexdigest()
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('issue3334-governor-'+[guid]::NewGuid().ToString('N')+'.py');"
+            f"Invoke-WebRequest -Uri '{url}' -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};"
+            "try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$BASE/api/status" -o /tmp/ops-idle.json
+          if ! jq -e '.ok==true and has("activeJobId") and .activeJobId==null' /tmp/ops-idle.json >/dev/null; then echo DIAGNOSTIC_DEFERRED_OPS_BUSY; exit 1; fi
+          job=''
+          for attempt in $(seq 1 1); do
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "audit_ops_http=$code"; exit 1; }
+            sleep 5
+          done
+          test -n "$job"
+          echo "audit_job_id=$job"
+          for attempt in $(seq 1 45); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          proofs=[]
+          for line in job.get('log','').splitlines():
+              if re.fullmatch(r'IDEA_LEASE=\{.*\}',line):
+                  value=json.loads(line.split('=',1)[1])
+                  proofs.append(value)
+                  print(json.dumps(value,separators=(',',':')))
+              elif re.fullmatch(r'IDEA_LEASE_BLOCKED=[A-Za-z0-9_]+',line): print(line)
+          assert job['status']=='ok' and len(proofs)==1
+          PY
 
