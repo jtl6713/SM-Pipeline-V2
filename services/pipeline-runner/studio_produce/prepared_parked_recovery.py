@@ -29,8 +29,8 @@ SCOPE = {
 HOLD = "Recovery fanout requires separate safety verification before publishing."
 
 def scoped_job(request, job):
-    from studio_produce import queued_gallery_recovery as gallery
-    if gallery.scoped_job(request,job):
+    from studio_produce import queued_gallery_recovery as gallery, queued_brickell_recovery as brickell
+    if gallery.scoped_job(request,job) or brickell.scoped_job(request,job):
         return True
     scope = SCOPE.get(request.get("id"))
     return bool(scope and job.get("job_id") == scope[0])
@@ -66,9 +66,11 @@ def prove_family(client, request, job, parent, outputs, *, admission=False,
     Initial admission requires zero prior claims for every target. Subsequent
     turns may reconcile/harvest only the original attached durable claim.
     """
-    from studio_produce import queued_gallery_recovery as gallery
+    from studio_produce import queued_gallery_recovery as gallery, queued_brickell_recovery as brickell
     if gallery.scoped_job(request,job):
         return gallery.prove_family(client,request,job,parent,outputs,admission=admission,parity=parity,rest=rest)
+    if brickell.scoped_job(request,job):
+        return brickell.prove_family(client,request,job,parent,outputs,admission=admission,parity=parity,rest=rest)
     scope = SCOPE.get(request.get("id"))
     if (not scope or not scoped_job(request,job) or not parent
             or parent.get("id")!=scope[1]
