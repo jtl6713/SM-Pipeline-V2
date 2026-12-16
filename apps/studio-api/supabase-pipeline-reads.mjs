@@ -3932,10 +3932,11 @@ export function deskHealOutputFilter(kind, options = {}) {
       "*media upload has failed*",
     ].map((needle) => "error_messages->>Output_Notes.ilike." + encodeDeskFilterValue(needle)).join(",");
     const publishing = encodeDeskFilterValue("Publishing");
+    // Do not require auto_publish=true or a blank hold: past-due safety_hold_manual
+    // parked ERROR Reels with both set, which left Home Failed permanently hung.
     return `${quiet}&platform=eq.Instagram&platform_output_type=eq.${reel}`
-      + `&publish_status=in.(Failed,${publishing})&published_at=is.null&auto_publish_enabled=eq.true`
+      + `&publish_status=in.(Failed,${publishing})&published_at=is.null`
       + "&error_messages->>Platform_Media_ID=not.is.null"
-      + "&or=(publish_hold_reason.is.null,publish_hold_reason.eq.)"
       + `&or=(${ambiguous},${noteAmbiguous})`;
   }
   if (kind === "render_vo") {
