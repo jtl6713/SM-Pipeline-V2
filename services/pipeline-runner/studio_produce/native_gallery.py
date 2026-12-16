@@ -394,12 +394,16 @@ def _legacy_caption(client, request, parent, row):
     return caption_with_hashtags(text, str(themes.get("hashtags") or ""))
 
 
-def complete_gallery(client, request, parent, output):
+def complete_gallery(client, request, parent, output, *, require_owned=None, expected_revision=None):
     """Rebuild exact unapproved owner-uploaded gallery; retry uses fixed slide IDs."""
     cfg = client._settings
+    def guard():
+        if require_owned is not None:
+            require_owned()
     def read(path):
         return _rest(cfg, path, "GET")
     def write(path, method, body, prefer="return=representation"):
+        guard()
         return _rest(cfg, path, method, body, prefer=prefer)
     oid, pid, rid = output["id"], parent["id"], request["id"]
     if not all(REC.fullmatch(x) for x in (oid, pid, rid)):
@@ -408,6 +412,9 @@ def complete_gallery(client, request, parent, output):
     if not _safe_output(row):
         raise RuntimeError("Native gallery not an unapproved safe production output")
     fanout = _fanout_hold(row)
+    if require_owned is not None and (expected_revision is None or row != expected_revision or fanout or row.get("do_not_publish") is not False):
+        raise RuntimeError("Native gallery governed exact revision changed")
+    guard()
     selected = row.get("selected_assets") or {}
     if selected.get("authority") != AUTHORITY or selected.get("production_request_record_id") != rid:
         raise RuntimeError("Native gallery original selection not verified")
@@ -494,6 +501,7 @@ def complete_gallery(client, request, parent, output):
             raise RuntimeError("Existing cover rights or profile unverified")
         cover_id = prior_cover[0]["airtable_record_id"]
     else:
+        guard()
         cover_asset, _ = client.upsert_record(MEDIA_ASSETS_TABLE, {
             "Asset Name": f"Studio generated cover {pid}", "Google Drive File ID": cover_drive,
             "Media_Class": "Image", "Asset_Status": "Available", "Active": True, "Do_Not_Use": False,
@@ -505,6 +513,7 @@ def complete_gallery(client, request, parent, output):
             raise RuntimeError("Native cover media authority not verified")
     ids = [cover_id]
     prepared = []
+    guard()
     url, sha = _stage(uploader, _cover_jpeg(cover_raw), pid)
     prepared.append(_clip({"asset_name":"Generated cover"}, 1, cover_id, cover_drive, url, sha, True))
     skipped_duplicates = []
@@ -553,6 +562,7 @@ def complete_gallery(client, request, parent, output):
         if final_sha in final_hashes:
             skipped_duplicates.append({"source_asset_id": source_id, "sha256": final_sha})
             continue
+        guard()
         url, sha = _stage(uploader, final, pid)
         if sha != final_sha:
             raise RuntimeError("Native gallery staged final SHA mismatch")
