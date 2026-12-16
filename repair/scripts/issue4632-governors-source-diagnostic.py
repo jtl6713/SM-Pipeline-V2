@@ -112,6 +112,36 @@ def diagnostic(client,parent,check_workload):
     if exists:need(sha(download(public,len(png),"image/png"))==cover_sha,"cover_public_bytes")
     return {"cover_exists":exists,"media_checks_passed":True}
 
+def pin_runner_port(env):
+    # Same process-local value as the reviewed Runner launcher. A standalone
+    # Ops child must not inherit a blank, malformed or unrelated service PORT.
+    env["PORT"]="3350"
+
+def self_test():
+    for prior in ("", "3361", "not-a-port", None):
+        env={"SUPABASE_URL":"unchanged"}
+        if prior is not None:env["PORT"]=prior
+        pin_runner_port(env)
+        assert env=={"PORT":"3350","SUPABASE_URL":"unchanged"}
+    # Exercise the actual config loader in isolation; no network or live env.
+    import ast
+    from typing import Any
+    from functools import lru_cache
+    from unittest.mock import patch
+    config=Path("services/pipeline-runner/config.py")
+    tree=ast.parse(config.read_text(encoding="utf-8"))
+    names={"load_settings","_without_retired_make_urls","_resolve_service_version"}
+    subset=ast.Module(body=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names],type_ignores=[])
+    scope={"os":os,"Any":Any,"lru_cache":lru_cache,"PIPELINE_RUNNER_CODE_VERSION":VERSION}
+    exec(compile(subset,str(config),"exec"),scope)
+    with patch.dict(os.environ,{"PORT":"not-a-port","OPENAI_ACCOUNT":"SECONDARY"},clear=True):
+        try:scope["load_settings"]()
+        except ValueError:pass
+        else:raise AssertionError("malformed inherited port not reproduced")
+        pin_runner_port(os.environ)
+        assert scope["load_settings"]()["port"]==3350
+    print("GOV_SOURCE_FIXTURE=PASS")
+
 def main():
     import requests
     from dotenv import load_dotenv
@@ -119,12 +149,17 @@ def main():
     os.chdir(RUNNER);sys.path.insert(0,str(RUNNER))
     load_dotenv(RUNNER/".env",override=False)
     need(os.getenv("SUPABASE_URL","").rstrip("/")=="https://vkwvscgisqsbuwagdvtb.supabase.co","wrong_project")
-    from config import PIPELINE_RUNNER_CODE_VERSION
+    stage("runtime_settings")
+    pin_runner_port(os.environ)
+    from config import PIPELINE_RUNNER_CODE_VERSION,load_settings
     from airtable.client import AirtableClient
     from supabase_pipeline import _rest,studio_write_source
     from studio_produce.queued_governors_recovery import REQUEST,JOB,CANDIDATE,PARENT_UUID
     need(PIPELINE_RUNNER_CODE_VERSION==VERSION,"wrong_version")
-    client=AirtableClient()
+    settings=load_settings()
+    need(settings.get("port")==3350,"runner_port_unverified")
+    stage("canonical_client")
+    client=AirtableClient(settings=settings)
     need(studio_write_source(client._settings)=="supabase","wrong_authority")
     stage("queue")
     dbpath=Path(os.environ["STUDIO_GOVERNOR_DB_PATH"])
@@ -155,7 +190,7 @@ def main():
         print("GOV_SOURCE_RESULT="+json.dumps(result),flush=True)
 if __name__=="__main__":
     if "--self-test" in sys.argv:
-        print("GOV_SOURCE_FIXTURE=PASS")
+        self_test()
     else:
         try:main()
         except Exception as exc:
