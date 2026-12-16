@@ -14,6 +14,8 @@ import {
   readyProductionOutputsAwaitingFinalApproval,
   readyProductionRetryDelayMs,
   readyProductionSelectJobs,
+  overduePhotoReadyClaim,
+  readyProductionClaimDue,
 } from "./ready-production-queue.mjs";
 
 class FakeR2 {
@@ -704,4 +706,39 @@ test("#4615 duplicate inventory or second-pass filling cannot select an Idea twi
  const b={idea_id:"b",profile_id:"one",status:"awaiting_review"};
  const c={idea_id:"c",profile_id:"two",status:"queued"};
  assert.deepEqual(readyProductionSelectJobs([a,a,b,c],{nowMs:10000,maxConcurrency:4,maxPerProfile:3}).map(j=>j.idea_id),["a","c","b"]);
+});
+
+
+test("#3334 an expired running photo-ready claim cannot starve behind ordinary ready drafts",async()=>{
+  const now=Date.parse("2026-12-16T23:44:00Z");
+  const stale={idea_id:"recPilsenExpired01",profile_id:"chicago",status:"running",stage:"production_backpressure",created_at:"2026-12-14T06:30:19Z",owner:"old-owner",lease_expires_ms:now-15*60*60*1000,next_attempt_ms:now-16*60*60*1000};
+  const ordinary={idea_id:"recOrdinaryReady1",profile_id:"chicago",status:"queued",created_at:"2026-12-13T01:00:00Z",lease_expires_ms:0,next_attempt_ms:0};
+  const monitor={idea_id:"recReviewMonitor1",profile_id:"miami",status:"awaiting_review",created_at:"2026-12-13T01:00:00Z"};
+  assert.equal(overduePhotoReadyClaim(stale,now),true);
+  assert.equal(overduePhotoReadyClaim(ordinary,now),true);
+  const jobs=[ordinary,stale,monitor], priorityIdeaIds=jobs.filter(j=>overduePhotoReadyClaim(j,now)).map(j=>j.idea_id);
+  assert.deepEqual(readyProductionSelectJobs(jobs,{nowMs:now,priorityIdeaIds}).map(j=>j.idea_id),[stale.idea_id,monitor.idea_id]);
+  assert.equal(overduePhotoReadyClaim({...stale,lease_expires_ms:now+1},now),false);
+  assert.equal(overduePhotoReadyClaim({...stale,next_attempt_ms:now+1},now),false);
+  assert.equal(overduePhotoReadyClaim({...stale,status:"awaiting_review"},now),false);
+  assert.equal(overduePhotoReadyClaim({...stale,status:"completed"},now),false);
+  assert.equal(readyProductionClaimDue({...ordinary,owner:null,lease_expires_ms:now+1},now),false);
+  assert.equal(readyProductionClaimDue({...ordinary,next_attempt_ms:"not-a-deadline"},now),false);
+  const src=await readFile(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+  assert.match(src,/overduePhotoReadyClaim\(entry\?\.job,priorityNow\)/);
+  assert.match(src,/runnerWorkerLease\(env, "claim", job\.idea_id, owner\)/);
+});
+
+test("#3334 exact R2 CAS reclaims stale ownership only after expiry and exposes the new claim stage",async()=>{
+  const bucket=new FakeR2(),ideaId="recExpiredClaim001",now=Date.now();
+  await readyProductionEnqueue(bucket,{ideaId,profileId:"recProfile0000001",createdAt:new Date(now-3600000).toISOString()});
+  const old=await readyProductionClaim(bucket,ideaId,"old",now,5000);
+  assert.equal(old.job.stage,"claimed");
+  assert.equal(await readyProductionClaim(bucket,ideaId,"new",now+4999,5000),null);
+  const fresh=await readyProductionClaim(bucket,ideaId,"new",now+5001,5000);
+  assert.equal(fresh.job.stage,"claimed");assert.equal(fresh.owner,"new");
+  assert.equal(fresh.job.attempts,2);assert.equal(fresh.job.prior_stage,"claimed");
+  await readyProductionFinishClaim(bucket,old,{status:"completed",stage:"stale_finish"},now+6000);
+  const current=await readyProductionRead(bucket,ideaId);
+  assert.equal(current.owner,"new");assert.equal(current.status,"running");
 });

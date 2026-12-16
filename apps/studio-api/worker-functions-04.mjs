@@ -139,6 +139,7 @@ import {
   readyProductionListPage,
   readyProductionOutputsAwaitingFinalApproval,
   readyProductionSelectJobs,
+  overduePhotoReadyClaim,
 } from "./ready-production-queue.mjs";
 import { factoryGlobalPolicy, factoryGlobalAcceptsOutput } from "./factory-batch-global-policy.mjs";
 import {
@@ -12129,11 +12130,10 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   // work, not speculative new Ideas. Put their existing queued R2 jobs ahead
   // of historical monitor/retry work; same leases, profile cap and readiness
   // gates still apply on claim. Never skip a live retry backoff or owner.
+  const priorityNow=Date.now();
   const overdueReadyIds = enqueued
-    .filter((entry) => entry?.job && ["queued", "retry_wait"].includes(entry.job.status))
-    .filter((entry) => Date.parse(entry.job.created_at || "") <= Date.now() - 30 * 60 * 1000)
-    .filter((entry) => !entry.job.owner || Number(entry.job.lease_expires_ms || 0) <= Date.now())
-    .map((entry) => entry.idea_id);
+    .filter(entry=>overduePhotoReadyClaim(entry?.job,priorityNow))
+    .map(entry=>entry.idea_id);
   const selected = readyProductionSelectJobs(jobs, {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
