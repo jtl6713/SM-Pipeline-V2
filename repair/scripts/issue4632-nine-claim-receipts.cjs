@@ -11,7 +11,16 @@ const targets={
   13101:'b51c9638-7c8e-44e9-b39c-6d3da69ac718',
   13104:'613c4d28-b053-4a22-8c34-842671eebe0d',
   13105:'19db8bfd-ae72-47fe-b049-06998c1fc313',
-  13140:'19621c02-04df-44ee-a9b3-d0d7672017b7'
+  13140:'19621c02-04df-44ee-a9b3-d0d7672017b7',
+  13017:'ced658f1-5df5-4b75-940c-39b57acc3080',
+  13137:'cc49ca7f-fa76-40d7-8246-da3921a5c25c',
+  13138:'0484ea5f-255c-4484-b020-6e22e9aa6cab'
+};
+// Canonical current unheld attached claims; refuse any changed job binding.
+const expectedJobs={
+  13017:'job-20261214192739-3c96d467-8b3a4e59bfe942439a23eb7e32a6f8fe',
+  13137:'job-20261215024636-5a6fbce9-8217f9c782ba980352bffef1fcfbf025',
+  13138:'job-20261215025735-569d1555-2fb582aaaa2946c414f7ad5b3e49ada4'
 };
 const sha=x=>crypto.createHash('sha256').update(x).digest('hex');
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
@@ -41,6 +50,7 @@ function observe(root,output,claim,health){
     if(a.state!=='present')return {...result,admission:a.state};
     const v=a.value;
     if(v.schema!==1||v.claim!==claim||!digest.test(v.digest)||!job.test(v.jobId)||!filename.test(v.filename)||!v.filename.startsWith('managed-v1-'+v.jobId+'-')||![undefined,1].includes(v.recoveryProtocol))return result;
+    if(expectedJobs[output] && v.jobId!==expectedJobs[output])return {...result,admission:'job_conflict'};
     result.admission='present';
     result.job_id=v.jobId;
     result.recovery_protocol=v.recoveryProtocol===1?1:0;
@@ -59,7 +69,7 @@ function observe(root,output,claim,health){
     if(t.state==='present'){
       const x=t.value;
       if(x.schema===1&&x.claim===claim&&x.jobId===v.jobId&&x.filename===v.filename&&x.admissionDigest===v.digest&&
-        ((x.status==='failed'&&x.artifact===null)||(x.status==='completed'&&x.artifact&&Number.isSafeInteger(x.artifact.bytes)&&x.artifact.bytes>1000&&digest.test(x.artifact.sha256))))result.terminal=x.status;
+        ((x.status==='failed'&&x.artifact===null)||(x.status==='completed'&&x.artifact&&Number.isSafeInteger(x.artifact.bytes)&&x.artifact.bytes>1000&&digest.test(x.artifact.sha256)))){result.terminal=x.status;if(x.status==='completed'){result.artifact_sha256=x.artifact.sha256;result.artifact_bytes=x.artifact.bytes;}}
     }else result.terminal=t.state;
     const listed=Array.isArray(health?.remotionJobs)?health.remotionJobs.filter(j=>j.jobId===v.jobId):null;
     if(listed&&listed.length===0)result.live_status='not_listed';
@@ -80,6 +90,15 @@ async function main(){
     const r=observe(root,12925,claim,{remotionJobs:[{jobId:id,status:'completed'}]});
     assert.equal(r.admission,'present');assert.equal(r.attempts,0);assert.equal(r.live_status,'completed');assert.equal(r.terminal,'directory_absent');
     fs.writeFileSync(f,JSON.stringify({...v,claim:'wrong'}));assert.equal(observe(root,12925,claim,{}).admission,'unverified');
+    // An otherwise valid admission for the wrong original job is not evidence.
+    const active=targets[13017],activeFile=path.join(dir,sha(active)+'.json');
+    fs.writeFileSync(activeFile,JSON.stringify({...v,claim:active}));
+    assert.equal(observe(root,13017,active,{}).admission,'job_conflict');
+    const activeJob=expectedJobs[13017],activeName='managed-v1-'+activeJob+'-'+ 'b'.repeat(32)+'.mp4';
+    fs.writeFileSync(activeFile,JSON.stringify({...v,claim:active,jobId:activeJob,filename:activeName}));
+    const terminalDir=path.join(root,'selected-photo-terminal-journal-v1');fs.mkdirSync(terminalDir);
+    fs.writeFileSync(path.join(terminalDir,sha(activeJob)+'.json'),JSON.stringify({schema:1,claim:active,jobId:activeJob,filename:activeName,admissionDigest:v.digest,status:'completed',artifact:{sha256:'c'.repeat(64),bytes:2000}}));
+    const verified=observe(root,13017,active,{});assert.equal(verified.terminal,'completed');assert.equal(verified.artifact_sha256,'c'.repeat(64));assert.equal(verified.artifact_bytes,2000);
     console.log('CLAIM_RECEIPT_FIXTURE=PASS');
   }finally{fs.rmSync(root,{recursive:true,force:true});}
   return;

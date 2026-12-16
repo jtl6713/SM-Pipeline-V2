@@ -1,4 +1,4 @@
-name: Issue 4632 nine exact renderer claim receipt observations
+name: Issue 4632 batch exact renderer claim receipt observations
 on:
   pull_request:
     branches: [main]
@@ -68,6 +68,6 @@ jobs:
           j=json.loads(Path('/tmp/job.json').read_text())['job']
           assert j['status']=='ok'
           rows=[json.loads(x.split('=',1)[1]) for x in j.get('log','').splitlines() if x.startswith('CLAIM_RECEIPT_4632=')]
-          assert sorted(x['output'] for x in rows)==[12925,12926,12932,12933,13100,13101,13104,13105,13140]
+          assert sorted(x['output'] for x in rows)==[12925,12926,12932,12933,13017,13100,13101,13104,13105,13137,13138,13140]
           for x in rows: print(json.dumps(x,separators=(',',':')))
           PY
