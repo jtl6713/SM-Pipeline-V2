@@ -107,4 +107,17 @@ try{
     foreach($key in @('active_jobs')+$scopes){Write-Output ('RUNNER3396_COUNT_'+$key.ToUpperInvariant()+'='+$counts[$key])}
     Write-Output ('RUNNER3396_ADDITIONAL_SCOPES='+($counts.Count-10))
 }catch{Write-Output 'RUNNER3396_GOVERNOR_OBSERVATION=unavailable'}
+try{
+    $m=Get-Content -LiteralPath (Join-Path $runtime '.smv2-deployment.json') -Raw|ConvertFrom-Json
+    if($m.deployed_commit -cmatch '^[a-f0-9]{40}$'){Write-Output ('RUNNER3396_RECORDED_COMMIT='+$m.deployed_commit)}
+}catch{}
+foreach($scope in @('LOCAL','PUBLIC')){
+    $url=if($scope -eq 'LOCAL'){'http://127.0.0.1:3350/health'}else{'https://pipeline.chicagoshining.com/health'}
+    $version='unavailable'
+    try{
+        $h=Invoke-RestMethod -Uri $url -TimeoutSec 10
+        if($h.ok -eq $true -and $h.version -cmatch '^[a-zA-Z0-9_-]{1,120}$'){$version=$h.version}
+    }catch{}
+    Write-Output ('RUNNER3396_'+$scope+'_HEALTH_VERSION='+$version)
+}
 Write-Output 'RUNNER3396_OBSERVATION_ONLY=COMPLETE'
