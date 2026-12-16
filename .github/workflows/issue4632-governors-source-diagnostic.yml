@@ -38,7 +38,7 @@ jobs:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v6
         with:
@@ -85,7 +85,7 @@ jobs:
           done
           test -n "$job"
           echo "audit_job_id=$job"
-          for attempt in $(seq 1 45); do
+          for attempt in $(seq 1 160); do
             curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
             state=$(jq -r '.job.status' /tmp/status.json)
             [[ "$state" == ok || "$state" == failed ]] && break
