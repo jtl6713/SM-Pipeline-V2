@@ -252,7 +252,9 @@ def reconcile_idle_parked_family(request_id: str) -> str:
             return governor.rearm_parked_story_job(request_id,job["job_id"],gallery_cover_reconciliation=True)
     if prepared_scope and not stamp:
         from studio_produce import queued_brickell_recovery as brickell, queued_governors_recovery as governors
-        if brickell.scoped_job(request,job) or governors.scoped_job(request,job):
+        if governors.scoped_job(request,job):
+            return governor.rearm_parked_story_job(request_id,job["job_id"],committed_render=True,source_revision=governors.CANDIDATE)
+        if brickell.scoped_job(request,job):
             return governor.rearm_parked_story_job(request_id,job["job_id"],committed_render=True)
     return governor.rearm_parked_story_job(request_id, job["job_id"], committed_stamp=stamp)
 

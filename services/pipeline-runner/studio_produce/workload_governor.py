@@ -175,6 +175,13 @@ def _connect() -> Iterator[sqlite3.Connection]:
                         request_id TEXT NOT NULL, job_id TEXT NOT NULL,
                         admitted_at REAL NOT NULL, PRIMARY KEY (request_id, job_id)
                     )""")
+                    # A reviewed source correction is not a replay of the original
+                    # exhausted recovery. Keep both immutable admission receipts.
+                    init.execute("""CREATE TABLE IF NOT EXISTS producer_source_revision_admissions (
+                        request_id TEXT NOT NULL, job_id TEXT NOT NULL,
+                        revision TEXT NOT NULL, admitted_at REAL NOT NULL,
+                        PRIMARY KEY (request_id, job_id, revision)
+                    )""")
                     # Durable, single-host cursor/cadence for ordinary parked
                     # admission reconciliation. Not a new producer queue.
                     init.execute("""CREATE TABLE IF NOT EXISTS producer_parked_scan (
@@ -299,7 +306,7 @@ def producer_queue_state(request_id: str) -> str | None:
     return str(row[0]) if row else None
 
 
-def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=False, gallery_cover_reconciliation=False, committed_render=False) -> str:
+def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=False, gallery_cover_reconciliation=False, committed_render=False, source_revision=None) -> str:
     """One atomic autonomous re-admission per existing logical producer job.
 
     The caller must first prove corrected, unapproved Story-only work from
@@ -309,6 +316,9 @@ def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=Fals
     and maintenance fences. A repeated pulse cannot replenish the budget.
     """
     if not enabled() or recovery_read_only_active() or not request_id or not job_id:
+        return "recovery_admission_unavailable"
+    if source_revision is not None and (not committed_render or committed_stamp or gallery_cover_reconciliation
+            or (request_id,job_id,source_revision)!=("recvKBITrNnmnU4YO","spj-bfa5227e219b","0c94468d18bdc905b3ff7b3949a334337e8f1aa54417c8a9d57f104d8f4d1eae")):
         return "recovery_admission_unavailable"
     if committed_render and (committed_stamp or gallery_cover_reconciliation or (request_id,job_id) not in {("recKcZPfzzKG8iw92","spj-34eb24df05c1"),("recvKBITrNnmnU4YO","spj-bfa5227e219b")}):
         return "recovery_admission_unavailable"
@@ -334,7 +344,14 @@ def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=Fals
             db.commit()
             return "stamp_recovery_yield_budget_not_exhausted"
         now = time.time()
-        if gallery_cover_reconciliation:
+        if source_revision is not None:
+            if not db.execute("SELECT 1 FROM producer_story_recovery_admissions WHERE request_id=? AND job_id=?",(request_id,job_id)).fetchone():
+                db.commit()
+                return "recovery_admission_unavailable"
+            inserted=db.execute("""INSERT OR IGNORE INTO producer_source_revision_admissions
+                (request_id,job_id,revision,admitted_at) VALUES(?,?,?,?)""",
+                (request_id,job_id,source_revision,now)).rowcount
+        elif gallery_cover_reconciliation:
             if not db.execute("SELECT 1 FROM producer_story_recovery_admissions WHERE request_id=? AND job_id=?",(request_id,job_id)).fetchone():
                 db.commit()
                 return "recovery_admission_unavailable"

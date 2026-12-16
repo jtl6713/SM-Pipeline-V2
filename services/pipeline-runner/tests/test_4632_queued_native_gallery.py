@@ -256,3 +256,38 @@ def test_governors_corrected_package_exact_30_seconds_and_fails_on_source_drift(
     assert not gov.revised(bad)
     bad=deepcopy(revised);bad["render_total_frames"]=178
     assert not gov.revised(bad)
+
+
+def test_governors_source_revision_preserves_exhausted_original_receipt(tmp_path,monkeypatch):
+    from studio_produce import queued_governors_recovery as gov
+    monkeypatch.setenv("STUDIO_WORKLOAD_GOVERNOR_ENABLED","true")
+    monkeypatch.setenv("STUDIO_GOVERNOR_DB_PATH",str(tmp_path/"governor.sqlite3"))
+    monkeypatch.delenv("PIPELINE_RUNNER_RECOVERY_READ_ONLY",raising=False)
+    monkeypatch.delenv("PIPELINE_RUNNER_RECOVERY_PRODUCER_ONLY",raising=False)
+    g.enqueue(gov.REQUEST)
+    def park():
+        with g._connect() as db:
+            db.execute("UPDATE producer_jobs SET state='paused',token=NULL,lease_until=NULL,consecutive_yields=? WHERE request_id=?",(g.MAX_CONSECUTIVE_YIELDS,gov.REQUEST))
+    def revision(**kwargs):
+        return g.rearm_parked_story_job(gov.REQUEST,gov.JOB,committed_render=True,source_revision=gov.CANDIDATE,**kwargs)
+    park()
+    assert revision()=="recovery_admission_unavailable"
+    assert g.rearm_parked_story_job(gov.REQUEST,gov.JOB,committed_render=True)=="rearmed"
+    park()
+    with g._connect() as db:
+        old=tuple(db.execute("SELECT * FROM producer_story_recovery_admissions WHERE request_id=?",(gov.REQUEST,)).fetchone())
+    assert g.rearm_parked_story_job(gov.REQUEST,gov.JOB,committed_render=True)=="story_recovery_budget_exhausted"
+    assert g.rearm_parked_story_job(gov.REQUEST,gov.JOB,committed_render=True,source_revision="x"*64)=="recovery_admission_unavailable"
+    assert g.rearm_parked_story_job(gov.REQUEST,"replacement",committed_render=True,source_revision=gov.CANDIDATE)=="recovery_admission_unavailable"
+    assert g.rearm_parked_story_job(gov.REQUEST,gov.JOB,source_revision=gov.CANDIDATE)=="recovery_admission_unavailable"
+    assert revision()=="rearmed"
+    assert revision()=="not_parked"
+    claim=g.claim_next()
+    assert claim and claim[0]==gov.REQUEST and g.job_valid(*claim)
+    assert revision()=="not_parked"
+    park()
+    assert revision()=="story_recovery_budget_exhausted"
+    with g._connect() as db:
+        assert tuple(db.execute("SELECT * FROM producer_story_recovery_admissions WHERE request_id=?",(gov.REQUEST,)).fetchone())==old
+        rows=db.execute("SELECT request_id,job_id,revision FROM producer_source_revision_admissions").fetchall()
+        assert [tuple(row) for row in rows]==[(gov.REQUEST,gov.JOB,gov.CANDIDATE)]
