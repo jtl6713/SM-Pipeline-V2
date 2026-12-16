@@ -26,6 +26,12 @@ def drive_id(url):
     need(u.scheme=="https" and u.netloc=="drive.google.com" and u.path=="/uc" and len(values)==1 and re.fullmatch(r"[A-Za-z0-9_-]{10,100}",values[0]),"drive_input_unverified")
     return values[0]
 def digest(b): return hashlib.sha256(b).hexdigest()
+def image_geometry_ok(index,asset_id,drive,format,size,prior_exact_package):
+    if format!="JPEG":return False
+    if size==(1080,1920):return True
+    # One original, already-accepted 9:16 720p still. The render remains
+    # 1080x1920, and its unchanged final R5 media contract must pass.
+    return (index,asset_id,drive,size)==(5,"recagt9yr2G9yQg84","1-aeZQw0B6Lm2GXaLlx51jJIDtCb7hOnm",(720,1280)) and prior_exact_package is True
 def selftest():
     s={"jobId":JOB,"status":"failed","error":ERROR,"childPid":None,"holdsRemotionSlot":False}
     b={"filename":"original"};p={"ok":True,"schema":"studio.selected-photo-terminal.1","job_id":JOB,"claim_id":CLAIM,"filename":"original","status":"failed","artifact":None}
@@ -39,6 +45,11 @@ def selftest():
         except RuntimeError:pass
         else:raise AssertionError("wrong proof")
     assert drive_id("https://drive.google.com/uc?id=originalDrive123")=="originalDrive123"
+    assert image_geometry_ok(5,"recagt9yr2G9yQg84","1-aeZQw0B6Lm2GXaLlx51jJIDtCb7hOnm","JPEG",(720,1280),True)
+    assert not image_geometry_ok(5,"recagt9yr2G9yQg84","1-aeZQw0B6Lm2GXaLlx51jJIDtCb7hOnm","JPEG",(720,1280),False)
+    assert not image_geometry_ok(4,"recagt9yr2G9yQg84","1-aeZQw0B6Lm2GXaLlx51jJIDtCb7hOnm","JPEG",(720,1280),True)
+    assert not image_geometry_ok(5,"wrong","1-aeZQw0B6Lm2GXaLlx51jJIDtCb7hOnm","JPEG",(720,1280),True)
+    assert not image_geometry_ok(5,"recagt9yr2G9yQg84","1-aeZQw0B6Lm2GXaLlx51jJIDtCb7hOnm","JPEG",(1280,720),True)
     print("KING_TIDES_RETRY_FIXTURE_PASS")
 def main():
     import requests
@@ -96,7 +107,23 @@ def main():
     proof=terminal()
     clips=o["render_clip_list"];saved=props["clips"];ids=identity["selected_ids"]
     need(len(clips)==len(saved)==len(ids)==10 and props["durationInFrames"]==o["render_total_frames"]==1503,"clip_manifest_changed")
-    hashes=[]
+    # These existing independent destination packages used the identical ordered
+    # source manifest, encoded 1503 frames at 1080x1920, and passed human Factory
+    # approval. They are read-only evidence, not a source of replacement audio
+    # or a way to approve this output.
+    sibling=one("platform_outputs","airtable_record_id","rec8NoGQMgrmvoPDS")
+    sb=sibling["error_messages"]
+    media=sb["Studio_Media_Contract_Receipt_JSON"]
+    if isinstance(media,str):media=json.loads(media)
+    approval=sb["SM_Factory_Supabase_Approval_Receipt"]
+    if isinstance(approval,str):approval=json.loads(approval)
+    enc=media["encoded"]
+    prior_exact=(sibling["output_number"]==12835 and sibling["content_item_id"]==PARENT and sibling["render_clip_list"]==clips
+      and sibling["render_status"]=="Rendered" and sibling["review_status"]=="Approved" and sibling["final_file_storage_status"]=="Uploaded"
+      and approval["authority"]=="supabase" and approval["output_number"]==12835 and media["renderer_terminal_proof"]["status"]=="completed"
+      and (enc["width"],enc["height"],enc["encoded_frames"],enc["audio_streams"])==(1080,1920,1503,1))
+    need(prior_exact,"prior_exact_source_package_unverified")
+    hashes=[];geometry=[]
     for idx,(clip,prop,aid) in enumerate(zip(clips,saved,ids)):
         need(clip["mediaAssetRecordId"]==aid and clip["src"]==prop["src"] and clip["durationFrames"]==prop["durationFrames"] and clip["durationFrames"]>0,"source_order_changed")
         a=one("media_assets","airtable_record_id",aid);metadata=a["metadata"]
@@ -106,7 +133,8 @@ def main():
         a1=get(LOCAL+"/internal/drive-media/"+fid,rh);a2=get(url)
         need(a1==a2,"source_bytes_differ")
         with Image.open(io.BytesIO(a1)) as image:
-            need(image.format=="JPEG" and image.size==(1080,1920),"source_geometry");image.verify()
+            need(image_geometry_ok(idx,aid,fid,image.format,image.size,prior_exact),"source_geometry")
+            geometry.append(list(image.size));image.verify()
         hashes.append(digest(a1))
     need(hashes[3]==FAILED_SHA and sum(x["durationFrames"] for x in clips)==1503,"failed_source_bytes_changed")
     need(props["voiceover"]["url"]==b["Voiceover_URL"]==p["extras"]["Voiceover_URL"] and props["music"]["url"]==b["Music_URL"],"audio_identity_changed")
@@ -115,7 +143,7 @@ def main():
     voice=get(LOCAL+"/internal/drive-media/"+drive_id(b["Voiceover_URL"]),rh)
     music=get(LOCAL+"/internal/drive-media/"+drive_id(b["Music_URL"]),rh)
     vd=probe_audio_duration_bytes(voice);md=probe_audio_duration_bytes(music)
-    need(vd and 40<=vd<=51 and md and md>=50 and probe_max_volume_db(voice)>-45 and probe_max_volume_db(music)>-45,"audio_unverified")
+    need(vd and 40<=vd<=51 and md and md>=50 and probe_max_volume_db(voice)>-45 and probe_max_volume_db(music)>-45 and digest(voice)==media["contract"]["input_source_hashes"]["voiceover"],"audio_unverified")
     for url in (props["coverUrl"],props["thumbnailUrl"]):
         need(url==o["thumbnail_url"] and url.startswith("https://media.chicagoshining.com/"),"cover_changed")
         with Image.open(io.BytesIO(get(url))) as image:image.verify()
@@ -125,11 +153,11 @@ def main():
     # Same cross-process governor and canonical group/claim fence as normal R4.
     # The only write is the one-time atomic audit+claim reservation.
     with g.exact_preparation_slot(wait_seconds=90) as owned:
-        owned();health();need(state()==before and terminal()==proof and not renderer.slot_busy(),"precommit_drift")
+        owned();health();need(state()==before and one("platform_outputs","airtable_record_id","rec8NoGQMgrmvoPDS")==sibling and terminal()==proof and not renderer.slot_busy(),"precommit_drift")
         current=client.get_record(PLATFORM_OUTPUTS_TABLE,RECORD)
         need(current_render_identity(client,current)==identity and snapshot_digest(render_snapshot_identity(current))==props["studio_selected_photo_admission_v1"]["snapshot_sha256"],"source_revision_changed")
         token=str(uuid4())
-        receipt={"terminal_proof":proof,"error":ERROR,"failed_drive_sha256":FAILED_SHA,"source_sha256":hashes,"narration_sha256":digest(voice),"music_sha256":digest(music),"checked_at":datetime.now(timezone.utc).isoformat()}
+        receipt={"terminal_proof":proof,"error":ERROR,"failed_drive_sha256":FAILED_SHA,"source_sha256":hashes,"narration_sha256":digest(voice),"music_sha256":digest(music),"source_geometry":geometry,"prior_identical_source_output":12835,"checked_at":datetime.now(timezone.utc).isoformat()}
         owned()
         saved=_rest(cfg,"rpc/studio_4632_king_tides_retry","POST",{"p_expected":o,"p_expected_request":r,"p_expected_idea":i["payload"],"p_expected_parent":p,"p_new_claim_id":token,"p_receipt":receipt},prefer="return=representation")
         need(isinstance(saved,dict) and saved.get("accepted") is True and saved.get("new_claim_id")==token,"atomic_retry_unconfirmed")
