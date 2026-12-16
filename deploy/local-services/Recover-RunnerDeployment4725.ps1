@@ -404,6 +404,27 @@ function Wait-RecoveryDrain($clock,[string]$stamp){
     if($last -ceq 'ops_busy'){throw 'Ops remained busy during bounded drain'}
     throw 'Workload did not drain within bounded window'
 }
+function Wait-RecoveryFinalDrain($clock,[string]$stamp,[scriptblock]$prove){
+    # Recheck the complete final proof after a transient busy observation.
+    # Reuse the original drain budget: never replenish the maintenance window.
+    # No stop, journal change or attempt marker may occur inside this loop.
+    do{
+        Need ($clock.Elapsed.TotalSeconds -lt 480) 'Workload did not drain within bounded window'
+        Wait-RecoveryDrain $clock $stamp
+        try{
+            & $prove
+            Need ($clock.Elapsed.TotalSeconds -lt 480) 'Workload did not drain within bounded window'
+            return
+        }catch{
+            $reason=Get-RecoveryFailureCode $_
+            if($reason -notin @('workload_not_idle','renderer_busy','ops_busy','additional_child')){throw}
+            Write-Host ('RUNNER4725_FINAL_DRAIN_DEFERRED reason='+$reason)
+            Need ($clock.Elapsed.TotalSeconds -lt 480) 'Workload did not drain within bounded window'
+            Start-Sleep -Seconds 3
+        }
+    }while($clock.Elapsed.TotalSeconds -lt 480)
+    throw 'Workload did not drain within bounded window'
+}
 function Confirm-RecoveryMaintenanceReleased([string]$stamp,[string]$token){
     Need ($token -cmatch '^[a-f0-9]{32}$') 'Maintenance ownership not confirmed'
     Need ((TreeStamp (Get-RecoveryTree -AllowAdditionalChildren)) -ceq $stamp) 'Incumbent changed'
@@ -504,32 +525,40 @@ try{
     Need ($gate.ok -is [bool] -and $gate.ok -eq $true) 'Maintenance ownership not confirmed'
     $leased=$true
     Write-Host 'RUNNER4725_MAINTENANCE_ACQUIRED=PASS'
-    $stage='drain-wait'
-    Wait-RecoveryDrain $clock $stamp
-    $stage='drain-renderer'
-    Assert-RendererIdle
-    $stage='drain-ops'
-    Assert-OpsIdle
-    $stage='drain-task'
-    $null=Assert-RunnerSupervisorTask -RequireRunning
-    $null=Assert-OldIntent
-    Assert-OriginalStatus
-    Assert-LegacyFenced
-    $stage='drain-process-tree'
-    Need ((TreeStamp (Get-RecoveryTree)) -ceq $stamp) 'Process tree changed before stop'
-    $stage='drain-counts'
-    $counts=Get-RunnerDeploymentDrainCounts (FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers) $false
-    Need (@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0) 'Workload drain no longer proven'
-    $stage='drain-source'
-    $again=@(& $exe -I -B (Join-Path $code 'verify_boot_source.py') $source)
-    Need ($LASTEXITCODE -eq 0 -and $again.Count -eq 1 -and $again[0] -ceq $sourceResult[0]) 'Original source changed during drain'
-    $stage='drain-final-tree'
-    Need ((TreeStamp (Get-RecoveryTree)) -ceq $stamp) 'Process tree changed after source verification'
-    $stage='drain-final-ops'
-    Assert-OpsIdle
-    $stage='drain-final-counts'
-    $counts=Get-RunnerDeploymentDrainCounts (FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers) $false
-    Need (@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0) 'Final drain no longer proven'
+    $stage='drain-final-proof'
+    Wait-RecoveryFinalDrain $clock $stamp {
+        $stage='drain-renderer'
+        Assert-RendererIdle
+        $stage='drain-ops'
+        Assert-OpsIdle
+        $stage='drain-task'
+        $null=Assert-RunnerSupervisorTask -RequireRunning
+        $null=Assert-OldIntent
+        Assert-OriginalStatus
+        Assert-LegacyFenced
+        $stage='drain-process-tree'
+        Need ((TreeStamp (Get-RecoveryTree)) -ceq $stamp) 'Process tree changed before stop'
+        $stage='drain-counts'
+        $counts=Get-RunnerDeploymentDrainCounts (FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers) $false
+        Need (@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0) 'Workload drain no longer proven'
+        $stage='drain-source'
+        $again=@(& $exe -I -B (Join-Path $code 'verify_boot_source.py') $source)
+        Need ($LASTEXITCODE -eq 0 -and $again.Count -eq 1 -and $again[0] -ceq $sourceResult[0]) 'Original source changed during drain'
+        $stage='drain-final-tree'
+        Need ((TreeStamp (Get-RecoveryTree)) -ceq $stamp) 'Process tree changed after source verification'
+        $stage='drain-final-ops'
+        Assert-OpsIdle
+        $stage='drain-final-counts'
+        $counts=Get-RunnerDeploymentDrainCounts (FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers) $false
+        Need (@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0) 'Final drain no longer proven'
+        # Source and ownership have been rechecked; verify renderer and Ops
+        # again, then the exact full resource snapshot last.
+        Assert-RendererIdle
+        Assert-OpsIdle
+        Need ((TreeStamp (Get-RecoveryTree)) -ceq $stamp) 'Process tree changed after source verification'
+        $counts=Get-RunnerDeploymentDrainCounts (FixedJson 'http://127.0.0.1:3350/admin/workload' 'GET' $headers) $false
+        Need (@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0) 'Final drain no longer proven'
+    }
     Need ($clock.Elapsed.TotalSeconds -lt 600) 'Maintenance too old for stop'
     Write-Output 'RUNNER4725_RECOVERY_DRAIN=PASS'
     $stage='exact-stop-intent'
