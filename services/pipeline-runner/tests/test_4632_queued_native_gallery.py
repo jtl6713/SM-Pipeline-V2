@@ -298,3 +298,52 @@ def test_governors_source_revision_preserves_exhausted_original_receipt(tmp_path
         assert tuple(db.execute("SELECT * FROM producer_story_recovery_admissions WHERE request_id=?",(gov.REQUEST,)).fetchone())==old
         rows=db.execute("SELECT request_id,job_id,revision FROM producer_source_revision_admissions").fetchall()
         assert [tuple(row) for row in rows]==[(gov.REQUEST,gov.JOB,gov.CANDIDATE)]
+
+def test_governors_corrective_checkpoint_is_exact():
+    from studio_produce import queued_governors_recovery as gov
+    job={"job_id":gov.JOB,"step":"render","route":"uploaded:photo_sequence",
+         "detail":gov.CORRECTIVE_DETAIL,"updated_at":gov.CORRECTIVE_CHECKPOINT}
+    assert gov.admission_revision(job)==gov.CORRECTIVE_TRANSACTION
+    for change in ({"job_id":"replacement"},{"updated_at":"2026-12-16T12:53:26Z"},
+                   {"step":"stamp"},{"route":"other"},{"paused":True},{"error":"new error"},
+                   {"detail":"another failure"}):
+        assert gov.admission_revision({**job,**change}) is None
+    assert gov.admission_revision({**job,"detail":"Rendering 2/6 (canonical_render_claim_harvest)"})==gov.CANDIDATE
+
+def test_governors_corrective_transaction_requires_and_preserves_both_receipts(tmp_path,monkeypatch):
+    from studio_produce import queued_governors_recovery as gov
+    monkeypatch.setenv("STUDIO_WORKLOAD_GOVERNOR_ENABLED","true")
+    monkeypatch.setenv("STUDIO_GOVERNOR_DB_PATH",str(tmp_path/"governor.sqlite3"))
+    monkeypatch.delenv("PIPELINE_RUNNER_RECOVERY_READ_ONLY",raising=False)
+    monkeypatch.delenv("PIPELINE_RUNNER_RECOVERY_PRODUCER_ONLY",raising=False)
+    g.enqueue(gov.REQUEST)
+    def park():
+        with g._connect() as db:
+            db.execute("UPDATE producer_jobs SET state='paused',token=NULL,lease_until=NULL,consecutive_yields=? WHERE request_id=?",(g.MAX_CONSECUTIVE_YIELDS,gov.REQUEST))
+    def corrected():
+        return g.rearm_parked_story_job(gov.REQUEST,gov.JOB,committed_render=True,source_revision=gov.CORRECTIVE_TRANSACTION)
+    def receipts():
+        with g._connect() as db:
+            return (tuple(db.execute("SELECT * FROM producer_story_recovery_admissions WHERE request_id=?",(gov.REQUEST,)).fetchone()),
+                    [tuple(x) for x in db.execute("SELECT * FROM producer_source_revision_admissions WHERE request_id=? ORDER BY revision",(gov.REQUEST,)).fetchall()])
+    park()
+    assert corrected()=="recovery_admission_unavailable"
+    assert g.rearm_parked_story_job(gov.REQUEST,gov.JOB,committed_render=True)=="rearmed"
+    park()
+    assert corrected()=="recovery_admission_unavailable"
+    assert g.rearm_parked_story_job(gov.REQUEST,gov.JOB,committed_render=True,source_revision=gov.CANDIDATE)=="rearmed"
+    park()
+    old=receipts()
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET token='owned' WHERE request_id=?",(gov.REQUEST,))
+    assert corrected()=="parked_claim_unverified"
+    park()
+    assert corrected()=="rearmed"
+    new=receipts()
+    assert new[0]==old[0]
+    assert len(new[1])==2 and old[1][0] in new[1]
+    assert any(row[2]==gov.CORRECTIVE_TRANSACTION for row in new[1])
+    assert corrected()=="not_parked"
+    park()
+    assert corrected()=="story_recovery_budget_exhausted"
+    assert receipts()==new

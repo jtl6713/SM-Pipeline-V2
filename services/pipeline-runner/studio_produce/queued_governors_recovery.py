@@ -23,6 +23,12 @@ PROFILE_REC="recgtK8Z7eNADNtVy"
 DONOR="recloIkfgtQT1C1Hy"
 MARKER="Studio_Governors_Source_Revision_4632"
 CANDIDATE="0c94468d18bdc905b3ff7b3949a334337e8f1aa54417c8a9d57f104d8f4d1eae"
+# Eight prior source PATCHes were rejected with SQLSTATE 428C9 before #4768.
+# This receipt names the corrected transaction, not a second source revision.
+CORRECTIVE_TRANSACTION="428c9:7270f6ef44eb5e89d3f12de8745c69a9547ad9c5:0c94468d18bdc905b3ff7b3949a334337e8f1aa54417c8a9d57f104d8f4d1eae"
+CORRECTIVE_REQUEST_HASH="78d46ed70fe287fbd75dd620cda0f6c86fb27b65ebe96b7f05ce878282c3cd1f"
+CORRECTIVE_DETAIL="Governors source correction deferred: RuntimeError"
+CORRECTIVE_CHECKPOINT="2026-12-16T12:53:25Z"
 GROUP=PARENT_UUID+"|governors-source-"+CANDIDATE[:32]+"|9:16"
 CDN="https://media.chicagoshining.com/"
 PARENT_HASH="9e8f6ed50e782fd8265235fa646016028cbd08552b194ad7196a1317a272cdc8"
@@ -152,11 +158,23 @@ def build_patch(row,cover_sha):
     # that projection only in the pure selfcheck; never send it in PATCH.
     need(revised({**row,**patch,"render_clip_list_text":raw}),"revision_selfcheck")
     return patch
+def admission_revision(job):
+    """Only the original audited checkpoint or exact proven rejected-write checkpoint."""
+    if job.get("detail")=="Rendering 2/6 (canonical_render_claim_harvest)":
+        return CANDIDATE
+    if (job.get("job_id")==JOB and job.get("step")=="render"
+            and job.get("route")=="uploaded:photo_sequence"
+            and job.get("detail")==CORRECTIVE_DETAIL
+            and job.get("updated_at")==CORRECTIVE_CHECKPOINT
+            and not job.get("paused") and not job.get("error")):
+        return CORRECTIVE_TRANSACTION
+    return None
+
 def read_family(client,request,job,parent,outputs,*,admission=False,parity=read_committed_fanout,rest=None):
     if (not scoped_job(request,job) or not parent or parent.get("id")!=PARENT or job.get("step")!="render"
         or job.get("route")!="uploaded:photo_sequence" or job.get("paused") or job.get("error")
         or needs_selected_photo_acceptance(request) or field_str(request,"Test_Run_ID")
-        or (admission and (not job_is_stale(job) or job.get("detail")!="Rendering 2/6 (canonical_render_claim_harvest)"))):
+        or (admission and (not job_is_stale(job) or admission_revision(job) is None))):
         return None
     if len(outputs)!=6 or {x.get("id") for x in outputs}!=set(TARGETS)|set(SIBLINGS) or not parity(client,request,parent,outputs):return None
     if rest is None:
@@ -171,7 +189,8 @@ def read_family(client,request,job,parent,outputs,*,admission=False,parity=read_
              and j.get("job_id")==JOB and j.get("step")=="render" and not j.get("paused") and not j.get("error")
              and all(r.get(k)=="Ready" for k in ("master_asset_status","variant_status","output_plan_status"))
              and tuple(x.get("name") for x in r.get("master_assets",[]))==OLD_NAMES
-             and (not admission or digest(r)==REQUEST_HASH),"parent_request_changed")
+             and (not admission or (admission_revision(j)==admission_revision(job)
+                  and digest(r)==(CORRECTIVE_REQUEST_HASH if admission_revision(job)==CORRECTIVE_TRANSACTION else REQUEST_HASH))),"parent_request_changed")
         family=rest("platform_outputs?content_item_id=eq."+PARENT_UUID+"&select=*&limit=7")
         by={x["airtable_record_id"]:x for x in family}
         need(len(family)==len(by)==6 and set(by)==set(TARGETS)|set(SIBLINGS),"family_changed")
