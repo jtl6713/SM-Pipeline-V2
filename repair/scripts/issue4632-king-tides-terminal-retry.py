@@ -32,6 +32,14 @@ def image_geometry_ok(index,asset_id,drive,format,size,prior_exact_package):
     # One original, already-accepted 9:16 720p still. The render remains
     # 1080x1920, and its unchanged final R5 media contract must pass.
     return (index,asset_id,drive,size)==(5,"recagt9yr2G9yQg84","1-aeZQw0B6Lm2GXaLlx51jJIDtCb7hOnm",(720,1280)) and prior_exact_package is True
+def audio_identity_ok(narration,profile,file_id,url,byte_sha,url_sha):
+    return (narration.get("content_id")=="recRjaHVba5em9xVF"
+        and narration.get("profile_id")==profile and narration.get("file_id")==file_id and narration.get("url")==url
+        and narration.get("audio_sha256")=="2329b7d01c909b786078f5f417b06bed1b76f72d72891901c4db19d6df890abd"
+        and byte_sha==narration["audio_sha256"] and narration.get("provider")=="elevenlabs"
+        and len(narration.get("provider_receipts") or [])==10 and digest(url.encode())==url_sha)
+def music_decode_ok(duration,peak,start,loop):
+    return bool(duration and duration>start+1 and (duration>=start+50.1 or loop is not False) and peak is not None and peak>-45)
 def selftest():
     s={"jobId":JOB,"status":"failed","error":ERROR,"childPid":None,"holdsRemotionSlot":False}
     b={"filename":"original"};p={"ok":True,"schema":"studio.selected-photo-terminal.1","job_id":JOB,"claim_id":CLAIM,"filename":"original","status":"failed","artifact":None}
@@ -50,6 +58,13 @@ def selftest():
     assert not image_geometry_ok(4,"recagt9yr2G9yQg84","1-aeZQw0B6Lm2GXaLlx51jJIDtCb7hOnm","JPEG",(720,1280),True)
     assert not image_geometry_ok(5,"wrong","1-aeZQw0B6Lm2GXaLlx51jJIDtCb7hOnm","JPEG",(720,1280),True)
     assert not image_geometry_ok(5,"recagt9yr2G9yQg84","1-aeZQw0B6Lm2GXaLlx51jJIDtCb7hOnm","JPEG",(1280,720),True)
+    url="https://drive.google.com/uc?id=originalDrive123"
+    sample={"content_id":"recRjaHVba5em9xVF","profile_id":"profile","file_id":"originalDrive123","url":url,"audio_sha256":"2329b7d01c909b786078f5f417b06bed1b76f72d72891901c4db19d6df890abd","provider":"elevenlabs","provider_receipts":[{}]*10}
+    assert audio_identity_ok(sample,"profile","originalDrive123",url,sample["audio_sha256"],digest(url.encode()))
+    assert not audio_identity_ok(sample,"profile","originalDrive123",url,"wrong",digest(url.encode()))
+    assert not audio_identity_ok(sample,"profile","originalDrive123",url,sample["audio_sha256"],sample["audio_sha256"])
+    assert music_decode_ok(20,-10,0,True) and not music_decode_ok(20,-10,0,False)
+    assert not music_decode_ok(60,-60,0,True)
     print("KING_TIDES_RETRY_FIXTURE_PASS")
 def main():
     import requests
@@ -143,7 +158,18 @@ def main():
     voice=get(LOCAL+"/internal/drive-media/"+drive_id(b["Voiceover_URL"]),rh)
     music=get(LOCAL+"/internal/drive-media/"+drive_id(b["Music_URL"]),rh)
     vd=probe_audio_duration_bytes(voice);md=probe_audio_duration_bytes(music)
-    need(vd and 40<=vd<=51 and md and md>=50 and probe_max_volume_db(voice)>-45 and probe_max_volume_db(music)>-45 and digest(voice)==media["contract"]["input_source_hashes"]["voiceover"],"audio_unverified")
+    # The encoded sibling receipt's input_source_hashes hash the URL string,
+    # not the file bytes. The original parent P2 receipt is the byte authority.
+    from p2.narration_provenance import read_receipt
+    narration=read_receipt(p["extras"]["Voiceover_Normalization_Details"])
+    need(audio_identity_ok(narration,identity["content_profile_id"],drive_id(b["Voiceover_URL"]),b["Voiceover_URL"],digest(voice),media["contract"]["input_source_hashes"]["voiceover"]),"narration_identity_unverified")
+    vp=probe_max_volume_db(voice);mp=probe_max_volume_db(music)
+    # Narration duration (41.61s) is distinct from the accepted 50.1s
+    # composition duration. Remotion's existing music component loops by
+    # default, so exact owned/decodable music need not equal video duration.
+    start=float(props["music"].get("startFromSeconds") or 0)
+    need(vd and abs(vd-41.61)<=0.25 and vp is not None and vp>-45,"narration_decode_unverified")
+    need(music_decode_ok(md,mp,start,props["music"].get("loop")),"music_decode_unverified")
     for url in (props["coverUrl"],props["thumbnailUrl"]):
         need(url==o["thumbnail_url"] and url.startswith("https://media.chicagoshining.com/"),"cover_changed")
         with Image.open(io.BytesIO(get(url))) as image:image.verify()
