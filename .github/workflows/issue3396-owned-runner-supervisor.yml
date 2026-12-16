@@ -70,6 +70,54 @@ jobs:
             if(-not $refused){throw 'invalid supervisor control request accepted'}
           }
 
+      - name: Distinguish proven pre-stop deferral from unresolved supervisor failure
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Deploy-SMService.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Deployment parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-RunnerProvenPreStopDeferral'},$true))
+          if($defs.Count -ne 1){throw 'Deferral proof fixture ambiguous'}
+          . ([scriptblock]::Create($defs[0].Extent.Text))
+          function New-Fixture {
+            $source='a'*40
+            $owned=@{listener_pid=101;launcher_pid=102;supervisor_pid=103;session=0;inventory_digest=('b'*64)}
+            return @{
+              Before=[pscustomobject]@{state='running';deployment_fenced=$true;source=$source;owned_listener=[pscustomobject]$owned}
+              After=[pscustomobject]@{state='running';deployment_fenced=$false;source=$source;owned_listener=[pscustomobject]$owned.Clone();last_failure=[pscustomobject]@{stage='pre-stop-deferred-incumbent-restored';exception='PreStopDeferred'}}
+              Journal=[pscustomobject]@{schema=1;pending=$false;source=$source}
+              Receipt=[pscustomobject]@{service='pipeline-runner';deployed_commit=$source}
+              PriorSource=$source
+            }
+          }
+          $case=New-Fixture
+          if(-not (Test-RunnerProvenPreStopDeferral @case)){throw 'Verified incumbent deferral rejected'}
+          foreach($mutation in @(
+            {param($c) $c.Before.deployment_fenced=$false},
+            {param($c) $c.After.state='uncertain'},
+            {param($c) $c.After.deployment_fenced=$true},
+            {param($c) $c.After.deployment_fenced='false'},
+            {param($c) $c.After.source='c'*40},
+            {param($c) $c.After.last_failure.stage='verify-stopped'},
+            {param($c) $c.After.last_failure.exception='RuntimeError'},
+            {param($c) $c.After.owned_listener.listener_pid=901},
+            {param($c) $c.After.owned_listener.launcher_pid=902},
+            {param($c) $c.After.owned_listener.supervisor_pid=903},
+            {param($c) $c.After.owned_listener.inventory_digest='c'*64},
+            {param($c) $c.After.owned_listener.session=1},
+            {param($c) $c.Journal.pending=$true},
+            {param($c) $c.Journal.source='c'*40},
+            {param($c) $c.Receipt.deployed_commit='c'*40},
+            {param($c) $c.Receipt.service='other'},
+            {param($c) $c.PriorSource='main'}
+          )){
+            $case=New-Fixture
+            & $mutation $case
+            if(Test-RunnerProvenPreStopDeferral @case){throw 'Unverified stop failure accepted as safe deferral'}
+          }
+          Write-Host 'RUNNER3396_PRESTOP_DEFERRAL_FIXTURES=PASS'
+
       - name: Exercise the real atomic activation journal replacement on PowerShell 5.1
         shell: powershell
         run: |
