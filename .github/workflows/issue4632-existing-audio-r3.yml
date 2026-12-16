@@ -3,12 +3,12 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - 'repair/scripts/issue4632-existing-audio-r3.py'
+      - 'repair/scripts/issue4632-governed-existing-audio-r3.py'
       - '.github/workflows/issue4632-existing-audio-r3.yml'
   push:
     branches: [main]
     paths:
-      - 'repair/scripts/issue4632-existing-audio-r3.py'
+      - 'repair/scripts/issue4632-governed-existing-audio-r3.py'
       - '.github/workflows/issue4632-existing-audio-r3.yml'
 permissions:
   contents: read
@@ -24,11 +24,11 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          python -m py_compile repair/scripts/issue4632-existing-audio-r3.py
-          python repair/scripts/issue4632-existing-audio-r3.py --self-test
+          python -m py_compile repair/scripts/issue4632-governed-existing-audio-r3.py
+          python repair/scripts/issue4632-governed-existing-audio-r3.py --self-test
           python - <<'PY'
           from pathlib import Path
-          s=Path('repair/scripts/issue4632-existing-audio-r3.py').read_text()
+          s=Path('repair/scripts/issue4632-governed-existing-audio-r3.py').read_text()
           w=Path('.github/workflows/issue4632-existing-audio-r3.yml').read_text()
           assert 'deadline=$((SECONDS + 180))' in w and 'while (( SECONDS < deadline ))' in w
           # Inspect executable recovery body, not this self-referential test.
@@ -36,13 +36,17 @@ jobs:
           assert body.count('-X POST "$BASE/api/shell"')==1
           assert 'for attempt in $(seq 1 1); do' in body
           assert body.index('while (( SECONDS < deadline ))') < body.index('-X POST "$BASE/api/shell"')
-          assert s.index('present=os.path.lexists(marker)') < s.index('result=stage(n,False)')
-          assert 'expected_runner_release_unverified' in s
-          assert 'capacity_deadline=time.monotonic()+90' in s and 'require_idle()\n        marker=RUNNER' in s
-          assert s.count('session.post(')==1 and 'LOCAL+"/stages/r3"' in s
+          assert s.index('present=os.path.lexists(marker)') < s.index('process_governed_exact_recovery(TARGETS')
+          assert 'expected_runner_release_unverified' in s and 'local_runner_release_unverified' in s
+          assert '2026-12-15-atomic-preparation-governor-4632' in s
+          assert 'w.get("coordination_store_id")==store_id' in s
+          assert 'capacity_deadline=time.monotonic()+90' in s
+          assert s.count('process_governed_exact_recovery(TARGETS')==1 and 'session.post(' not in s
+          assert 'validate_current=validate_current' in s and 'record_attempt=record_attempt' in s and 'verify_result=verify_result' in s
           assert 'state(n)==before' in s and 'marker.open("x"' in s
           assert 'preserve(after)==preserve(before[0])' in s and 'receipt_matches(receipt,identity' in s
           assert 'read_committed_fanout' in s and 'governor_fence' in s
+          assert 'require(not os.path.lexists(marker),"prior_attempt_reconciliation_required")' in s
           for token in ('requests.patch','requests.put','requests.delete','/rpc/','/publish','/stages/r4','/jobs/studio-produce/resume','synthesize_voiceover'):
               assert token not in s
           PY
@@ -74,13 +78,13 @@ jobs:
           python - <<'PY'
           import hashlib,json,os,re
           from pathlib import Path
-          source=Path('repair/scripts/issue4632-existing-audio-r3.py')
+          source=Path('repair/scripts/issue4632-governed-existing-audio-r3.py')
           sha=os.environ['GITHUB_SHA']
           assert re.fullmatch(r'[0-9a-f]{40}',sha)
           expected=hashlib.sha256(source.read_bytes()).hexdigest()
           url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
           command=("$ErrorActionPreference='Stop';"
-            "$tmp=Join-Path $env:TEMP ('issue4632-existing-audio-r3-'+[guid]::NewGuid().ToString('N')+'.py');"
+            "$tmp=Join-Path $env:TEMP ('issue4632-governed-existing-audio-r3-'+[guid]::NewGuid().ToString('N')+'.py');"
             f"Invoke-WebRequest -Uri '{url}' -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
             f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};"
             "try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
@@ -122,12 +126,16 @@ jobs:
           proofs=[]
           for line in lines:
               if re.fullmatch(r'EXISTING_AUDIO_R3_4632=\{.*\}',line):
+                  value=json.loads(line.split('=',1)[1])
+                  assert set(value)=={'output','status'} and value['output'] in (12942,12949,12987,12988)
+                  assert value['status'] in ('prepared_original_audio','capacity_deferred','prior_attempt_reconciliation_required')
                   print(line)
-                  proofs.append(json.loads(line.split('=',1)[1]))
+                  proofs.append(value)
               elif re.fullmatch(r'EXISTING_AUDIO_R3_4632_BLOCKED=[A-Za-z0-9_]+',line): print(line)
               elif re.fullmatch(r'R3_WORKLOAD_4632=\{.*\}',line):
                   counts=json.loads(line.split('=',1)[1])
-                  assert set(counts)=={'queued_jobs','active_jobs','active_worker_heavy'}
+                  assert set(counts)=={'queued_jobs','runnable_queued_jobs','active_jobs','active_worker_heavy','active_exact_preparation'}
+                  assert counts['runnable_queued_jobs'] <= counts['queued_jobs'] and counts['active_exact_preparation'] <= 1
                   assert all(type(v) is int and v>=0 for v in counts.values())
                   print(line)
               elif re.fullmatch(r'R3_(?:MARKER|STAGE_HTTP)_4632=\{.*\}',line):
