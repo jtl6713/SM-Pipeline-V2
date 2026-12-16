@@ -11,7 +11,7 @@ import time
 import urllib.request
 import urllib.error
 
-from owned_job import OwnedJob
+from owned_job import OwnedJob, DrainBecameBusy
 from lifecycle import PreStopDeferred
 from source_identity import verify, safe_file
 
@@ -251,16 +251,21 @@ class WindowsRunner:
         need(gate.get("ok") is True, "admission begin unconfirmed")
         deadline = time.monotonic() + 480
         def idle():
-            return drain_idle(request(LOCAL, "/admin/workload", secret))
+            drained = drain_idle(request(LOCAL, "/admin/workload", secret))
+            return drained and time.monotonic() < deadline
         while time.monotonic() < deadline:
             if idle():
-                # Recheck after the initial positive observation using the
-                # retained private job, under the same authenticated lease.
-                self.job.stop_drained(self.observe_listener, idle)
-                return True
-            time.sleep(3)
-        # Only this pre-termination branch emits a typed refusal. Do not
-        # release the token here: Lifecycle verifies the retained incumbent,
-        # exact source/receipt and pending journal before releasing our lease.
-        # Never classify an exception from job.stop_drained as safe to abort.
+                # A false final snapshot is a proven pre-termination
+                # deferral, not an ambiguous stop. Retry only that typed
+                # condition under the original maintenance lease/deadline.
+                try:
+                    self.job.stop_drained(self.observe_listener, idle)
+                except DrainBecameBusy:
+                    pass
+                else:
+                    return True
+            time.sleep(min(3, max(0, deadline - time.monotonic())))
+        # No stop was attempted on a typed busy refusal. Lifecycle verifies
+        # incumbent ownership, source, receipt and its own lease before abort.
+        # Any other exception from stop_drained remains ambiguous and fenced.
         raise PreStopDeferred("workload drain timed out; incumbent preserved")
