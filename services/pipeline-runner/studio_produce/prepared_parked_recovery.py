@@ -15,6 +15,11 @@ from studio_produce.selected_photo_identity import needs_selected_photo_acceptan
 
 WAIT_DETAIL = "Waiting for complete committed platform destination handoff"
 SCOPE = {
+    # #4770 protected R3 49810628979: exact original prepared destination.
+    # All five other original destinations retain their independent holds.
+    "recXedpTCnqPb2tMv": ("spj-6d3c40da7e9f", "rec2OlTufD60stpRE",
+        {"recdByGFn23l145Cv": (12911,"Facebook","Reel")},
+        {"recJVaSJOGZcChcWZ","recgddxFxwagtJIB8","recZ7h6cHPXGrVQ2Z","reczYAqby0YHR0t6n","recpusiGAcfWCl2Pv"}),
     "recHhSHLkOSAR09e4": ("spj-c168c0e4096c", "recseVMQGPX01A1J2",
         {"recdKKRUpLGwHs8kH": (12942,"Facebook","Reel")},
         {"rec0aLm2zob5FBaME","recNyPcbSJCoxR6bS","recYD8Q6zxeCgxNIZ","recIy4iapYE4RluDL","recpG1CDeks14Hx1Z"}),

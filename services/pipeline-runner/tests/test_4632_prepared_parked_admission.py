@@ -142,3 +142,31 @@ def test_scanner_rearms_original_job_once_and_rechecks_family(tmp_path,monkeypat
     park()
     assert processor.reconcile_idle_parked_family(RID)=="story_recovery_budget_exhausted"
     client.update_record.assert_not_called()
+
+def test_hollywood_prepared_original_family_and_all_five_holds_are_fenced():
+    rid="recXedpTCnqPb2tMv"
+    logical,parent_key,targets,held=p.SCOPE[rid]
+    assert logical=="spj-6d3c40da7e9f"
+    assert parent_key=="rec2OlTufD60stpRE"
+    assert targets=={"recdByGFn23l145Cv":(12911,"Facebook","Reel")}
+    assert held=={"recJVaSJOGZcChcWZ","recgddxFxwagtJIB8","recZ7h6cHPXGrVQ2Z","reczYAqby0YHR0t6n","recpusiGAcfWCl2Pv"}
+    req,job,parent,rows=family()
+    req["id"]=rid
+    req["fields"]["Promoted_Content_Item"]=[parent_key]
+    job["job_id"]=logical
+    parent["id"]=parent_key
+    target=rows[0]
+    target["id"]="recdByGFn23l145Cv"
+    target["_render_claim_output_snapshot"]={"id":"f7cec60d-d04f-4b3b-8bbb-51a451647388","airtable_record_id":target["id"]}
+    target["fields"].update({"Content_Item":[parent_key],"Output_ID":12911})
+    for row,oid in zip(rows[1:],sorted(held)):
+        row["id"]=oid
+        row["fields"]["Content_Item"]=[parent_key]
+    args=(req,job,parent,rows)
+    assert prove(args)=={target["id"]:"ready"}
+    for row in rows[1:]:
+        row["fields"]["Do_Not_Publish"]=False
+        assert prove(args) is None
+        row["fields"]["Do_Not_Publish"]=True
+    target["fields"]["Scheduled_Post_Date"]="2000-01-01T00:00:00Z"
+    assert prove(args) is None
