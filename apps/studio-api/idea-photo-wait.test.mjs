@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   buildIdeaLibraryKeys,
+  acquisitionPhotoLocationMatches,
   exploreIdeaNeedsApproval,
   photoMatchSkippableOverlayReview,
   ideaAutoListenContentType,
@@ -744,4 +745,28 @@ test("legacy escaped machine-note separators preserve all ordered media and cano
   assert.equal(saved, "media_asset_ids="+ids.join(",")+"\nez-photo-manage-pause=2026-12-12T06:47:21.613Z\norigin=prepare-to-review");
   assert.equal(mergeIdeaProductionNotes("Human brief: keep literal \\norigin=as text",undefined,ids),
     "media_asset_ids="+ids.join(",")+"\nHuman brief: keep literal \\norigin=as text");
+});
+
+
+test("automatic photo readiness requires actual named-place evidence across profiles", () => {
+  const cases = [
+    ["Chicago Cultural Center", "360 CHICAGO, John Hancock Center, Chicago", "Chicago Cultural Center, The Loop, Chicago"],
+    ["16th Street Murals", "Wicker Park, Chicago", "16th Street, Pilsen, Chicago"],
+    ["Getty Villa", "Getty Center, Los Angeles", "Getty Villa, Pacific Palisades, Los Angeles"],
+    ["Echo Park Lake", "Silver Lake, Los Angeles", "Echo Park Lake, Los Angeles"],
+    ["Grand Central Terminal", "Bethesda Terrace, Central Park, Manhattan", "Grand Central Terminal, Manhattan"],
+    ["Coney Island Boardwalk", "City Island, Bronx, New York", "Coney Island, Brooklyn, New York"],
+    ["The High Line", "Central Park, Manhattan", "High Line, Chelsea, Manhattan"],
+    ["Ocean Drive", "South Beach, Miami Beach", "Ocean Drive, South Beach, Miami Beach"],
+    ["Union Station", "Los Angeles, Downtown", "Los Angeles Union Station, Los Angeles"],
+  ];
+  for (const [target, wrong, right] of cases) {
+    const idea = {Primary_Location:target};
+    assert.equal(acquisitionPhotoLocationMatches(idea,{Location:wrong,"Asset Name":target}),false,target);
+    assert.equal(acquisitionPhotoLocationMatches(idea,{Location:right,"Asset Name":target}),true,target);
+  }
+  assert.equal(acquisitionPhotoLocationMatches({Primary_Location:"16th Street Murals"},{Location:"16th Street, Pilsen, Chicago","Asset Name":"Street traffic"}),false);
+  assert.equal(acquisitionPhotoLocationMatches({Primary_Location:"Chicago citywide"},{Location:"Chicago, Pilsen"}),true);
+  assert.equal(acquisitionPhotoLocationMatches({Primary_Location:"Forest Hills",Initiative:"Shining Beyond Downtown"},{Location:"Forest Hills, Queens"}),true);
+  assert.equal(acquisitionPhotoLocationMatches({Primary_Location:"Forest Hills",Initiative:"Shining Beyond Downtown"},{Location:"Forest Hills Gardens, Queens"}),false);
 });
