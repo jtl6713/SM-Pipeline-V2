@@ -197,3 +197,21 @@ def test_claremont_binding_is_cached_only_and_does_not_render_inline(monkeypatch
     with pytest.raises(steps.DurableRenderWait,match="cached Story narration bound"):p.advance_render(client,ctx)
     cache.assert_called_once_with(client,row,parent,allow_generate=False)
     client.update_record.assert_not_called()
+
+def test_claremont_real_versioned_acceptance_requires_exact_original_receipt():
+    import json
+    identity={"production_request_id":p.CLAREMONT_REQUEST,"selection_revision":p.CLAREMONT_SELECTION_REVISION,
+              "selected_ids":p.CLAREMONT_SELECTED_IDS}
+    job={"job_id":p.CLAREMONT_JOB,"step":"render","selected_photo_identity":identity}
+    receipt={"schema":"studio.selected-vo.1","request_id":p.CLAREMONT_REQUEST,
+             "selection_revision":p.CLAREMONT_SELECTION_REVISION,"selected_ids":p.CLAREMONT_SELECTED_IDS,
+             "accepted_at":"2026-12-14T05:33:46.595489+00:00","actor_id":"recaKAksAFrEv21RO"}
+    request={"id":p.CLAREMONT_REQUEST,"fields":{"Production_Notes":"[selected-vo-revision.1] "+p.CLAREMONT_SELECTION_REVISION+
+        "\n[selected-vo-intake.1] "+",".join(p.CLAREMONT_SELECTED_IDS),
+        "Studio_Production_Job_JSON":json.dumps(job),"Request_Status":"Promoted"},
+        "_selected_photo_acceptance":{"idea":{"content_profile_id":p.CLAREMONT_PROFILE,"status":"Promoted","photo_wait_status":"Not Needed","receipt":receipt}}}
+    assert p.claremont_selected_identity(request,job)=={**identity,"production_job_id":p.CLAREMONT_JOB,"content_profile_id":p.CLAREMONT_PROFILE}
+    for changed in ("receipt","hold_at","content_profile_id","status","photo_wait_status"):
+        bad=deepcopy(request);bad["_selected_photo_acceptance"]["idea"][changed]="invalid"
+        assert p.claremont_selected_identity(bad,job) is None
+    assert p.claremont_selected_identity(request,{**job,"job_id":"replacement"}) is None
