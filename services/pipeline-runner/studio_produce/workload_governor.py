@@ -299,7 +299,7 @@ def producer_queue_state(request_id: str) -> str | None:
     return str(row[0]) if row else None
 
 
-def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=False, gallery_cover_reconciliation=False) -> str:
+def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=False, gallery_cover_reconciliation=False, committed_render=False) -> str:
     """One atomic autonomous re-admission per existing logical producer job.
 
     The caller must first prove corrected, unapproved Story-only work from
@@ -309,6 +309,8 @@ def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=Fals
     and maintenance fences. A repeated pulse cannot replenish the budget.
     """
     if not enabled() or recovery_read_only_active() or not request_id or not job_id:
+        return "recovery_admission_unavailable"
+    if committed_render and (committed_stamp or gallery_cover_reconciliation or (request_id,job_id)!=("recKcZPfzzKG8iw92","spj-34eb24df05c1")):
         return "recovery_admission_unavailable"
     if gallery_cover_reconciliation and (committed_stamp or (request_id,job_id)!=("recAALQFBhRD0wZS7","spj-a78dc0e6916b")):
         return "recovery_admission_unavailable"
@@ -328,7 +330,7 @@ def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=Fals
         if row[1] is not None or row[2] is not None:
             db.commit()
             return "parked_claim_unverified"
-        if (committed_stamp or gallery_cover_reconciliation) and int(row[3]) < MAX_CONSECUTIVE_YIELDS:
+        if (committed_stamp or gallery_cover_reconciliation or committed_render) and int(row[3]) < MAX_CONSECUTIVE_YIELDS:
             db.commit()
             return "stamp_recovery_yield_budget_not_exhausted"
         now = time.time()
