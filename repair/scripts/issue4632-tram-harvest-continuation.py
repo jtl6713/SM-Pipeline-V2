@@ -38,7 +38,17 @@ def no_prior_reservation(o,c):
             and c.get("qa_receipt") is None and not o.get("final_file_storage_status")
             and not (o.get("error_messages") or {}).get("Final_File_ID"),"prior_artifact_attempt_requires_reconciliation")
 
+def failure_reason(exc):
+    # Only the installed validator's bounded, static integrity messages.
+    message=str(exc)
+    if type(exc).__name__=="MediaContractError" and re.fullmatch(r"Studio encoded media integrity guard: [A-Za-z0-9 .:+/-]{1,140}",message):
+        return message.split(": ",1)[1]
+    return message if isinstance(exc,RuntimeError) and re.fullmatch(r"[a-z_0-9]+",message) else type(exc).__name__
+
 def selftest():
+    error=type("MediaContractError",(RuntimeError,),{})
+    assert failure_reason(error("Studio encoded media integrity guard: encoded duration 5s differs from planned 4.9s"))=="encoded duration 5s differs from planned 4.9s"
+    assert failure_reason(error("secret=abc"))=="MediaContractError"
     import tempfile
     with tempfile.TemporaryDirectory() as td:
         f=Path(td)/"old.json"
@@ -192,5 +202,5 @@ if __name__=="__main__":
         selftest();sys.exit(0)
     try: main()
     except Exception as exc:
-        reason=str(exc) if isinstance(exc,RuntimeError) and re.fullmatch(r"[a-z_0-9]+",str(exc)) else type(exc).__name__
+        reason=failure_reason(exc)
         report("blocked",reason);sys.exit(1)
