@@ -1,0 +1,76 @@
+// Ordinary automatic photo-wait drafts are distinct from operator-selected,
+// accepted EZ, Vibe Cut, story-first and finished-file workflows.
+import { acquisitionPhotoLocationMatches, ideaManagePhotoPauseActive, productionPhotoWaitAutoOff } from "./idea-photo-wait.mjs";
+import { autonomousItem4Platforms } from "./autonomous-produce.mjs";
+import { ownerPhotoSetPlan, ownerPhotoSetPlanMatches } from "./owner-photo-set-plan-4522.mjs";
+
+const list = value => Array.isArray(value) ? value : [];
+const text = value => String(value ?? "").trim();
+const stillTypes = new Set(["Feed Post", "Carousel", "Photo Set"]);
+const same = (a,b) => a.length === b.length && a.every((v,i) => v === b[i]);
+
+export function ordinaryPhotoReadyDraft(idea, request, masters) {
+  return idea?.Studio_Production_Mode === "automatic" &&
+    idea?.Studio_Production_Source === "idea" &&
+    idea?.Studio_Photo_Wait_Status === "Ready" &&
+    /(?:^|\n)origin=autonomous(?:\r?\n|$)/.test(text(request?.Production_Notes)) &&
+    list(masters).some(a => a?.source === "idea_photo_wait");
+}
+
+export function photoReadyDraftEvidence(idea, request, masters, {ideaId, now = Date.now()} = {}) {
+  if (!ordinaryPhotoReadyDraft(idea,request,masters)) return null;
+  if (!["Generated","Approved"].includes(idea.Candidate_Status) || idea.Studio_Hold_At ||
+      idea.Test_Run_ID || request.Test_Run_ID || !request.Active ||
+      !["Draft","Ready"].includes(request.Request_Status) ||
+      idea.Promoted_Content_Record_ID || list(idea["Content Items"]).length ||
+      list(request.Promoted_Content_Item).length ||
+      !same(list(request.Idea_Candidate),[ideaId]) ||
+      productionPhotoWaitAutoOff(request.Production_Notes) ||
+      ideaManagePhotoPauseActive(idea.Production_Config_Notes,now) ||
+      /\[factory-revision/i.test(text(request.Production_Notes))) {
+    throw new Error("Photo-ready automatic draft is held, changed, or not editable");
+  }
+  const ids = list(idea.Studio_Matched_Media_Assets);
+  const assets = list(masters);
+  const min = Math.max(1,Number(idea.Production_Carousel_Slide_Count_Min)||1);
+  const max = Math.max(min,Number(idea.Production_Carousel_Slide_Count_Max)||min);
+  if (ids.length<min || ids.length>max || new Set(ids).size!==ids.length ||
+      !same(ids,assets.map(a=>a?.media_asset_record_id)) ||
+      assets.some(a=>a?.source!=="idea_photo_wait" || a?.media_kind!=="photo" ||
+        !/^image\//.test(text(a?.mime_type)) || !a?.google_drive_file_id)) {
+    throw new Error("Photo-ready source selection changed or insufficient eligible photos");
+  }
+  const type = text(idea.Production_Content_Type);
+  if (!stillTypes.has(type) && type!=="Vertical Short Video") {
+    throw new Error("Photo-ready production content type requires configuration");
+  }
+  // Use the Idea's explicit destinations, or its suggestions, not the stale
+  // request's video defaults. Unsupported suggestions may be filtered; an
+  // explicit unsupported target must be reconciled rather than silently lost.
+  const explicit = list(idea.Production_Target_Platforms);
+  const platforms = autonomousItem4Platforms(explicit.length?explicit:list(idea.Suggested_Platforms),{fallback:!explicit.length});
+  if (!platforms.length || (explicit.length && platforms.length!==explicit.length))
+    throw new Error("Photo-ready production destinations require configuration");
+  return {ids,type,platforms,still:stillTypes.has(type)};
+}
+
+export function photoReadyNativePlan(route) {
+  if (!route?.still) return null;
+  return ownerPhotoSetPlan("Photo Set",route.platforms,route.ids.length);
+}
+
+export function photoReadyNativePlanMatches(items,plan) {
+  return Boolean(plan && ownerPhotoSetPlanMatches(items,plan.expected));
+}
+
+export function verifyPhotoReadyCatalog(route,ideaFields,assets,profileId,rejectReason) {
+  if (!route || !profileId || typeof rejectReason!=="function" || assets.length!==route.ids.length)
+    throw new Error("Photo-ready catalog evidence unavailable");
+  for (let i=0;i<route.ids.length;i++) {
+    const asset=assets[i],fields=asset?.fields||{};
+    if(asset?.id!==route.ids[i] || !same(list(fields.Content_Profile),[profileId]) ||
+       rejectReason(asset) || !acquisitionPhotoLocationMatches(ideaFields,fields))
+      throw new Error("Photo-ready media needs correction: "+route.ids[i]);
+  }
+  return true;
+}
