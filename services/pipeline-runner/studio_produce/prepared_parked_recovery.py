@@ -45,6 +45,54 @@ CLAREMONT_URL="https://media.chicagoshining.com/studio/previews/story-voiceover/
 def claremont_scoped(request,job):
     return request.get("id")==CLAREMONT_REQUEST and job.get("job_id")==CLAREMONT_JOB
 
+CLAREMONT_SELECTED_IDS=["recJFKVBGqCyaNyyg","reca5lObOaQTRhRsJ","recQVQOEF9BOCogEV","rec48cQTcrgidXIbi","recUh9V07EZDDgcr6","recYxGj0RDEoCeFhU","recSqvy8EC2OTeJaA","recIT6YGIs5ZhjVb0"]
+CLAREMONT_SELECTION_REVISION="eb26baad-1290-4649-b716-858d3a5691a0"
+CLAREMONT_PROFILE="aa4b857d-e588-46aa-97ba-77cdd3c25dff"
+
+def claremont_selected_identity(request,job):
+    """Exact accepted versioned source; never treat a versioned job as legacy."""
+    from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
+    from studio_produce.selected_photo_render import request_render_identity
+    if not claremont_scoped(request,job) or not needs_selected_photo_acceptance(request):
+        return None
+    try:
+        identity=request_render_identity(request)
+    except (SelectedPhotoJobConflict,KeyError,TypeError,ValueError):
+        return None
+    expected={"production_request_id":CLAREMONT_REQUEST,"production_job_id":CLAREMONT_JOB,
+              "selection_revision":CLAREMONT_SELECTION_REVISION,"selected_ids":CLAREMONT_SELECTED_IDS,
+              "content_profile_id":CLAREMONT_PROFILE}
+    return identity if identity==expected else None
+
+def _claremont_versioned_phase(row,identity,*,admission):
+    from studio_produce.selected_photo_r4_launch import launch_claim,ADMISSION
+    from studio_produce.selected_photo_render import render_receipt
+    from render.selected_photo_harvest import exact_binding
+    claim=launch_claim(row)
+    if claim is None:
+        return None
+    if admission or not isinstance(claim,dict) or claim.get("identity")!=identity:
+        return None
+    snap=row.get("_selected_photo_output_snapshot") or {}
+    props=snap.get("remotion_props") or {}
+    marker=props.get(ADMISSION) or {}
+    if (render_receipt(row)!=identity or not claim.get("claim_id")
+            or marker.get("claim_id")!=claim["claim_id"]
+            or claim.get("schema")!="studio.selected-photo.render-claim.1"):
+        return None
+    if claim.get("state")=="claimed" and not snap.get("remotion_job_id") and field_str(row,"Output_Status")=="In Production":
+        return "reconcile"
+    try:
+        exact_binding(row,identity,field_str(row,"Remotion_Job_ID"),field_str(row,"Remotion_Status_URL"))
+    except (ValueError,KeyError,TypeError):
+        return None
+    if (field_str(row,"Render_Status")=="Rendered" and field_str(row,"Output_Status")=="Ready for Review"
+            and field_str(row,"Final_File_URL") and field_str(row,"Studio_Preview_URL")):
+        return "done"
+    if field_str(row,"Output_Status")=="In Production":
+        return "harvest"
+    return None
+
 def _claremont_receipt(row):
     receipt=parse_json_field(field(row,"Studio_Story_Voiceover_Receipt_JSON"))
     return bool(isinstance(receipt,dict) and receipt.get("state")=="verified"
@@ -90,10 +138,14 @@ def _pristine(row, parent):
 def prove_claremont(client,request,job,parent,outputs,*,admission=False,parity=read_committed_fanout,rest=None):
     """Original single Story; five completed siblings and paid donor are immutable."""
     from studio_produce.story_voiceover import needs_story_voiceover, story_seconds
-    if (not claremont_scoped(request,job) or not parent or parent.get("id")!=CLAREMONT_PARENT
+    from studio_produce.selected_photo_render import source_receipt,current_render_identity
+    from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
+    from studio_produce.selected_photo_r4_launch import launch_claim
+    identity=claremont_selected_identity(request,job)
+    if (not identity or not claremont_scoped(request,job) or not parent or parent.get("id")!=CLAREMONT_PARENT
             or first_linked_id(field(request,"Promoted_Content_Item"))!=CLAREMONT_PARENT
             or job.get("step")!="render" or job.get("route")!="uploaded:photo_sequence"
-            or job.get("paused") or job.get("error") or needs_selected_photo_acceptance(request)
+            or job.get("paused") or job.get("error")
             or field_str(request,"Request_Status")!="Promoted" or field_str(request,"Test_Run_ID")
             or (admission and (not job_is_stale(job) or job.get("detail")!="Rendering 2/6"))
             or any(field_str(request,k)!="Ready" for k in ("Studio_Master_Asset_Status","Studio_Variant_Status","Studio_Output_Plan_Status"))):
@@ -102,7 +154,7 @@ def prove_claremont(client,request,job,parent,outputs,*,admission=False,parity=r
     if len(outputs)!=6 or set(rows)!=set(CLAREMONT_SIBLINGS)|{CLAREMONT_TARGET}:return None
     for oid,num in CLAREMONT_SIBLINGS.items():
         row=rows[oid]
-        if (field_str(row,"Output_ID")!=str(num) or first_linked_id(field(row,"Content_Item"))!=CLAREMONT_PARENT
+        if (source_receipt(row)!=identity or field_str(row,"Output_ID")!=str(num) or first_linked_id(field(row,"Content_Item"))!=CLAREMONT_PARENT
                 or field_str(row,"Render_Status")!="Rendered"
                 or field_str(row,"Output_Status") not in {"Ready for Review","Approved for Publishing","Published"}
                 or not field_str(row,"Final_File_URL") or not field_str(row,"Studio_Preview_URL")):return None
@@ -114,6 +166,10 @@ def prove_claremont(client,request,job,parent,outputs,*,admission=False,parity=r
             or not field_str(row,"Studio_Effective_Requested_Script")
             or field(row,"Do_Not_Publish") is not False or field(row,"Auto_Publish_Enabled") is not False
             or not parity(client,request,parent,outputs)):return None
+    try:
+        if current_render_identity(client,row)!=identity:return None
+    except (SelectedPhotoJobConflict,KeyError,TypeError,ValueError):
+        return None
     selected=parse_json_field(field(row,"Selected_Assets_JSON")) or {}
     clips=parse_json_field(field(row,"Render_Clip_List_JSON")) or []
     planned=selected.get("selected_clips") or []
@@ -130,31 +186,21 @@ def prove_claremont(client,request,job,parent,outputs,*,admission=False,parity=r
         from supabase_pipeline import _rest
         rest=lambda path:_rest(client._settings,path,"GET")
     claims=rest(LEDGER+"?output_id=eq.8171f47c-67d2-4fc2-8cdc-6810fe7b485a&select=claim_id,state,job_id,terminal_proof&limit=2")
-    if not isinstance(claims,list) or len(claims)>1:return None
-    marker=claim_marker(row)
-    if not claims:
-        if (marker is not None or not reservation_only_render_candidate(row)
-                or any(field_str(row,k) for k in ("Scheduled_Post_Date","Publish_Next_Retry_At","SM_Factory_Supabase_Approval_Receipt",
-                    "Platform_Publish_Response","Platform_Publish_Response_JSON","Studio_Selected_Photo_Render_Claim"))):return None
-        if _claremont_receipt(row) and field_str(row,"Voiceover_URL")==CLAREMONT_URL:
-            return {CLAREMONT_TARGET:"ready"}
-        if (not field_str(row,"Studio_Story_Voiceover_Receipt_JSON")
-                and field_str(row,"Voiceover_URL")==field_str(parent,"Voiceover_URL")
-                and field_str(row,"Voiceover_URL")):return {CLAREMONT_TARGET:"bind"}
-        return None
-    if admission or not marker or not _claremont_receipt(row) or field_str(row,"Voiceover_URL")!=CLAREMONT_URL:return None
-    c=claims[0]
-    if c.get("claim_id")!=marker.get("claim_id") or c.get("state")!=marker.get("state"):return None
-    if (c.get("state")=="settled" and (c.get("terminal_proof") or {}).get("status")=="completed"
-            and c.get("job_id") and c["job_id"]==field_str(row,"Remotion_Job_ID")
-            and field_str(row,"Render_Status")=="Rendered" and field_str(row,"Output_Status")=="Ready for Review"
-            and field_str(row,"Final_File_URL") and field_str(row,"Studio_Preview_URL")):
-        return {CLAREMONT_TARGET:"done"}
-    if field_str(row,"Output_Status")!="In Production":return None
-    if c.get("state")=="claimed" and not c.get("job_id") and not field_str(row,"Remotion_Job_ID"):
-        return {CLAREMONT_TARGET:"reconcile"}
-    if c.get("state")=="attached" and c.get("job_id") and c["job_id"]==field_str(row,"Remotion_Job_ID"):
-        return {CLAREMONT_TARGET:"harvest"}
+    # Versioned R4 uses its own canonical claim and exact R5 finalization.
+    # Never allow it to enter the unversioned ledger route or mix ownership.
+    if not isinstance(claims,list) or claims or claim_marker(row) is not None:return None
+    if launch_claim(row) is not None:
+        if not _claremont_receipt(row) or field_str(row,"Voiceover_URL")!=CLAREMONT_URL:return None
+        phase=_claremont_versioned_phase(row,identity,admission=admission)
+        return {CLAREMONT_TARGET:phase} if phase else None
+    if (not reservation_only_render_candidate(row)
+            or any(field_str(row,k) for k in ("Scheduled_Post_Date","Publish_Next_Retry_At","SM_Factory_Supabase_Approval_Receipt",
+                "Platform_Publish_Response","Platform_Publish_Response_JSON","Studio_Selected_Photo_Render_Claim"))):return None
+    if _claremont_receipt(row) and field_str(row,"Voiceover_URL")==CLAREMONT_URL:
+        return {CLAREMONT_TARGET:"ready"}
+    if (not field_str(row,"Studio_Story_Voiceover_Receipt_JSON")
+            and field_str(row,"Voiceover_URL")==field_str(parent,"Voiceover_URL")
+            and field_str(row,"Voiceover_URL")):return {CLAREMONT_TARGET:"bind"}
     return None
 
 def prove_family(client, request, job, parent, outputs, *, admission=False,
@@ -279,6 +325,8 @@ def advance_render(client,ctx):
     if not phases:
         raise PreparedRecoveryWait("Prepared family authority changed; reconciliation required")
     if all(phase=="done" for phase in phases.values()):
+        if claremont_scoped(ctx["request"],ctx["job"]):
+            return "done"
         # Do not claim the held siblings completed or remove their holds.
         raise PreparedRecoveryWait("Prepared unheld cohort complete; held siblings preserved")
     # Resolve outstanding original claims before starting the next target.

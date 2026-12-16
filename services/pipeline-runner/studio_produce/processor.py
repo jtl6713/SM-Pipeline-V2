@@ -200,7 +200,10 @@ def reconcile_idle_parked_family(request_id: str) -> str:
         return "canonical_authority_unavailable"
     request = load_request(client, request_id)
     job = read_job(request)
-    if (request.get("id") != request_id or needs_selected_photo_acceptance(request)
+    from studio_produce import prepared_parked_recovery as prepared
+    versioned=needs_selected_photo_acceptance(request)
+    if (request.get("id") != request_id
+            or (versioned and not prepared.claremont_selected_identity(request,job))
             or job.get("step") not in {"stamp", "render"} or not job.get("job_id")
             or job.get("paused") or job.get("error") or not job_is_stale(job)):
         return "not_ordinary_parked_checkpoint"
