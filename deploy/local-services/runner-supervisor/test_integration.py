@@ -11,7 +11,9 @@ from unittest.mock import MagicMock, patch
 
 from control_server import decode_command
 from journal import Journal
-from lifecycle import Lifecycle, Refused
+from lifecycle import Lifecycle, Refused, PreStopDeferred
+from owned_job import DrainBecameBusy
+from windows_runner import WindowsRunner, MAINT
 from source_identity import blob, matches, safe_file, verify
 from test_lifecycle import Fake, SECRET, SOURCE
 from windows_runner import (drain_idle, health_matches, health_observation, request,
@@ -89,6 +91,64 @@ class IntegrationFixtures(unittest.TestCase):
         self.assertFalse(health_matches(dict(h, studio_write_source="airtable"), "v"))
         self.assertFalse(health_matches(dict(h, studio_concurrent_render_claim_protocol=True), "v"))
         self.assertFalse(health_matches(h, "wrong"))
+
+
+    def test_supervisor_final_drain_busy_retries_only_pretermination(self):
+        idle = {"ok":True,"enabled":True,"smv1_maintenance_active":True,
+                "active_jobs":0,"active_resource_slots":dict.fromkeys(SCOPES,0)}
+        for scenario in ("transient","timeout","ambiguous","invalid","expired"):
+            with self.subTest(scenario=scenario):
+                runner = object.__new__(WindowsRunner)
+                runner.job = MagicMock()
+                runner.job.owns_listener.return_value = True
+                runner.observe_listener = MagicMock(return_value=123)
+                runner._secret = MagicMock(return_value="fixture")
+                runner.maintenance = None
+                runner.maintenance_started = None
+                clock = [0]
+                events = []
+                samples = [0]
+                def sleep(seconds):
+                    clock[0] += seconds
+                def req(base, path, secret=None, body=None):
+                    if path == MAINT:
+                        events.append(body["action"])
+                        return {"ok":True}
+                    samples[0] += 1
+                    if scenario == "expired" and samples[0] == 2:
+                        clock[0] = 481
+                    if samples[0] % 2 == 0:
+                        if scenario == "invalid":
+                            return dict(idle,active_jobs=None)
+                        if scenario == "timeout" or (scenario == "transient" and samples[0]==2):
+                            return dict(idle,active_jobs=1)
+                    return idle
+                stops = []
+                def stop(observe, verify):
+                    if verify() is False:
+                        raise DrainBecameBusy("busy")
+                    if scenario=="ambiguous":
+                        raise RuntimeError("termination unverified")
+                    stops.append(observe())
+                runner.job.stop_drained.side_effect = stop
+                with patch("windows_runner.request",side_effect=req), patch("windows_runner.time.monotonic",side_effect=lambda:clock[0]), patch("windows_runner.time.sleep",side_effect=sleep):
+                    if scenario == "transient":
+                        self.assertTrue(runner.stop_drained())
+                        self.assertEqual(stops,[123])
+                        self.assertEqual(runner.job.stop_drained.call_count,2)
+                    elif scenario in ("timeout","expired"):
+                        with self.assertRaises(PreStopDeferred):
+                            runner.stop_drained()
+                        self.assertFalse(stops)
+                        self.assertGreaterEqual(clock[0],480)
+                    else:
+                        with self.assertRaises(RuntimeError) as caught:
+                            runner.stop_drained()
+                        self.assertNotIsInstance(caught.exception,PreStopDeferred)
+                        self.assertEqual(runner.job.stop_drained.call_count,1)
+                        self.assertFalse(stops)
+                self.assertEqual(events,["begin"])
+                self.assertIsNotNone(runner.maintenance)
 
     def test_public_health_transport_and_sanitized_error(self):
         opener = MagicMock()
