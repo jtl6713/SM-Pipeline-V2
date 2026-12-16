@@ -2,10 +2,10 @@ name: Issue 4615 exact original parent narration evidence
 on:
   pull_request:
     branches: [main]
-    paths: ['repair/scripts/issue4615-parent-narration-proof.py', '.github/workflows/issue4615-parent-narration-proof.yml']
+    paths: ['repair/scripts/issue4615-parent-narration-proof.py', '.github/workflows/issue4615-parent-narration-proof.yml', '.github/scripts/issue4615-ops-admit.sh', '.github/scripts/issue4615-ops-admit.test.sh']
   push:
     branches: [main]
-    paths: ['repair/scripts/issue4615-parent-narration-proof.py', '.github/workflows/issue4615-parent-narration-proof.yml']
+    paths: ['repair/scripts/issue4615-parent-narration-proof.py', '.github/workflows/issue4615-parent-narration-proof.yml', '.github/scripts/issue4615-ops-admit.sh', '.github/scripts/issue4615-ops-admit.test.sh']
 permissions:
   contents: read
 concurrency:
@@ -20,6 +20,8 @@ jobs:
         with:
           persist-credentials: false
       - run: |
+          bash -n .github/scripts/issue4615-ops-admit.sh
+          bash .github/scripts/issue4615-ops-admit.test.sh
           python -m py_compile repair/scripts/issue4615-parent-narration-proof.py
           python repair/scripts/issue4615-parent-narration-proof.py --self-test
           python - <<'PY'
@@ -33,7 +35,7 @@ jobs:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v6
         with:
@@ -90,8 +92,7 @@ jobs:
           assert len(command)<8000,"Ops command size"
           Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
           PY
-          code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
-          [[ "$code" == 202 ]] || { echo "audit_ops_http=$code"; exit 1; }
+          BASE="$BASE" OPS_TOKEN="$selected" REQUEST_FILE=/tmp/request.json RESPONSE_FILE=/tmp/start.json bash .github/scripts/issue4615-ops-admit.sh
           job=$(jq -er '.job.id' /tmp/start.json)
           echo "audit_job_id=$job"
           for attempt in $(seq 1 145); do
