@@ -97,7 +97,7 @@ jobs:
           python -m pip install --quiet -r services/pipeline-runner/requirements.txt pytest
           (cd services/pipeline-runner && STUDIO_WORKLOAD_GOVERNOR_ENABLED=false python -m pytest -q tests/test_2670_workload_governor.py)
           (cd services/pipeline-runner && python -m pytest -q tests/test_4632_r3_exact_canonical.py)
-          (cd services/pipeline-runner && STUDIO_WORKLOAD_GOVERNOR_ENABLED=false python -m pytest -q tests/test_4632_atomic_preparation_governor.py tests/test_4632_prepared_parked_admission.py)
+          (cd services/pipeline-runner && STUDIO_WORKLOAD_GOVERNOR_ENABLED=false python -m pytest -q tests/test_4632_atomic_preparation_governor.py tests/test_4632_prepared_parked_admission.py tests/test_4632_queued_native_gallery.py)
           (cd services/pipeline-runner && python -m pytest -q tests/test_2965_smv1_restart.py)
           (cd services/pipeline-runner && python -m pytest -q tests/test_asset_private_preview.py)
           (cd services/pipeline-runner && python -m pytest -q tests/test_2970_story_voiceover.py tests/test_story_voiceover_initialisms.py)
