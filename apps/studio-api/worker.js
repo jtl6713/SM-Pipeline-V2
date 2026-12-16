@@ -1579,7 +1579,8 @@ export default {
           // Previous release: 0.10.1283-pastdue-story-still-975a
           // Previous release: 0.10.1284-hialeah-photo-picker-3334
           // Previous release: 0.10.1285-existing-photo-selection
-          version: "0.10.1286-failed-reel-hold-unblock-975a",
+          // Previous release: 0.10.1286-failed-reel-hold-unblock-975a
+          version: "0.10.1287-fb2-invalid-media-fence-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,

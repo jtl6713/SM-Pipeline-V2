@@ -8,7 +8,14 @@ from airtable.client import AirtableClient
 from airtable.constants import PLATFORM_OUTPUTS_TABLE
 from asset.helpers import parse_int
 from carousel.timeutil import iso_utc
-from fb.assets import facebook_message, list_ready_photos, manifest_location_mismatch, photo_ids, post_fingerprint
+from fb.assets import (
+    facebook_message,
+    list_ready_photos,
+    list_ready_slides,
+    manifest_location_mismatch,
+    photo_ids,
+    post_fingerprint,
+)
 from fb.common import preview, response_json, retry_at, unlock_fields, valid_record_id
 from fb.constants import (
     MAKE_FB2_ID,
@@ -16,15 +23,18 @@ from fb.constants import (
     MODE_SINGLE,
     PUBLISH_STATUS_FAILED,
     PUBLISH_STATUS_PUBLISHING,
+    PUBLISH_STATUS_READY,
     RETRY_MINUTES,
     STAGE_FB2,
     STATUS_PENDING_FINALIZE,
     STATUS_PUBLISHING,
+    STATUS_READY_FOR_ASSETS,
     STATUS_RECONCILE,
     STATUS_RETRY,
 )
 from fb.eligibility import fb2_eligibility_reason
 from fb.graph import FacebookPhotoClient, FacebookPhotoError, load_facebook_page_settings
+from fb.invalid_media import clear_slide_unpublished_photo_ids, fb2_invalid_media_error
 from item4.settings import PipelineSettings
 from publish.location import resolve_publish_location
 from render.fields import field, field_str
@@ -158,6 +168,16 @@ def process_request(
     except FacebookPhotoError as exc:
         if exc.ambiguous or exc.stage == "FB2_AMBIGUOUS":
             return _ambiguous(client, record_id, result, message=str(exc), payload=exc.payload)
+        if fb2_invalid_media_error(str(exc), exc.payload):
+            return _invalid_media_rewind(
+                client,
+                output,
+                record_id,
+                result,
+                message=str(exc),
+                payload=exc.payload,
+                photos=photos,
+            )
         return _confirmed_failure(client, record_id, result, message=str(exc), payload=exc.payload)
 
     result["http_status"] = status_code
@@ -184,14 +204,25 @@ def process_request(
         result["fb_publish_status"] = STATUS_PENDING_FINALIZE
         return {"processed": True, **result}
     if 400 <= status_code <= 499:
+        fail_message = (
+            f"FB2 {'Single Photo' if single else 'Attached Media'} publish failed. "
+            f"HTTP {status_code}: {(data.get('error') or {}).get('message') or data}"
+        )
+        if fb2_invalid_media_error(fail_message, data):
+            return _invalid_media_rewind(
+                client,
+                output,
+                record_id,
+                result,
+                message=fail_message,
+                payload=data,
+                photos=photos,
+            )
         return _confirmed_failure(
             client,
             record_id,
             result,
-            message=(
-                f"FB2 {'Single Photo' if single else 'Attached Media'} publish failed. "
-                f"HTTP {status_code}: {(data.get('error') or {}).get('message') or data}"
-            ),
+            message=fail_message,
             payload=data,
         )
     return _ambiguous(
@@ -229,6 +260,58 @@ def _confirmed_failure(
         typecast=True,
     )
     return {"processed": True, "retry": True, "reason": "publish_failed", **result}
+
+
+def _invalid_media_rewind(
+    client: AirtableClient,
+    output: dict[str, Any],
+    record_id: str,
+    result: dict[str, Any],
+    *,
+    message: str,
+    payload: Any,
+    photos: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Stale/corrupt unpublished photo ids must not FB2-retry forever (11043/10911).
+
+    Clear slide + parent photo ids and rewind to Ready for Assets so FB0/FB1
+    recreate unpublished Page photos. Never stamps Published.
+    """
+    slides = list(photos or [])
+    if not slides:
+        slides = list_ready_slides(
+            client,
+            field_str(output, "Output_ID"),
+            output_record_id=record_id,
+        )
+    cleared = clear_slide_unpublished_photo_ids(client, slides)
+    note = (
+        "FB2_INVALID_MEDIA: cleared unpublished photo ids after Graph Invalid parameter; "
+        "FB0/FB1 must recreate before FB2"
+    )
+    client.update_record(
+        PLATFORM_OUTPUTS_TABLE,
+        record_id,
+        {
+            **unlock_fields(),
+            "Publish_Status": PUBLISH_STATUS_READY,
+            "FB_Publish_Status": STATUS_READY_FOR_ASSETS,
+            "FB_Photo_IDs_JSON": "",
+            "FB_Photo_Count": 0,
+            "Publish_Error_Stage": "FB2_INVALID_MEDIA",
+            "Publish_Error_Message": message,
+            "Publish_Next_Retry_At": None,
+            "Publish_Retry_Eligible": False,
+            "Image_Output_Selected": True,
+            "Studio_Publish_Dispatch_Note": note,
+            "Platform_Publish_Response_JSON": response_json(payload),
+        },
+        typecast=True,
+    )
+    result["invalid_media_rewind"] = True
+    result["slides_cleared"] = cleared
+    result["fb_publish_status"] = STATUS_READY_FOR_ASSETS
+    return {"processed": True, "retry": False, "reason": "invalid_media_rewind", **result}
 
 
 def _ambiguous(

@@ -42,7 +42,19 @@ def error_stage_contains(record: dict[str, Any], prefix: str) -> bool:
 
 
 def is_retry_for(record: dict[str, Any], prefix: str) -> bool:
-    return _ci(field_str(record, "FB_Publish_Status")) == _ci(STATUS_RETRY) and error_stage_contains(record, prefix)
+    if _ci(field_str(record, "FB_Publish_Status")) != _ci(STATUS_RETRY):
+        return False
+    if not error_stage_contains(record, prefix):
+        return False
+    # FB2 Invalid parameter is a permanent media fence: rewind via FB0/FB1,
+    # never Retry Pending → FB2 again (11043/10911 storm).
+    if _ci(prefix).startswith("fb2") and "invalid parameter" in _ci(
+        field_str(record, "Publish_Error_Message")
+    ):
+        return False
+    if _ci(field_str(record, "Publish_Error_Stage")) == "fb2_invalid_media":
+        return False
+    return True
 
 
 def fb0_eligibility_reason(record: dict[str, Any]) -> str | None:

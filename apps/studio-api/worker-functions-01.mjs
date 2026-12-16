@@ -15037,6 +15037,49 @@ export async function studioHealFailedStatuses(env, options = {}) {
     });
     if (status !== "Failed" && !deskTransientPublishError(err) && !needsHeal) continue;
     if (status === "Failed" && !needsHeal) continue;
+    // FB2 Invalid parameter is permanent for the saved unpublished photo ids.
+    // Blind Ready to Publish requeue storms Graph (11043/10911). Rewind to
+    // Ready for Assets so FB0/FB1 recreate; never stamp Published here.
+    const fbInvalidMedia = String(f(row, "Platform") || "") === "Facebook"
+      && /Photo Set|Multi-Image/i.test(String(f(row, "Platform_Output_Type") || f(row, "Studio_Output_Type") || ""))
+      && status === "Failed"
+      && (/FB2_PUBLISH|FB2_INVALID_MEDIA/i.test(String(f(row, "Publish_Error_Stage") || ""))
+        || /invalid parameter/i.test(err));
+    if (fbInvalidMedia) {
+      retried += 1;
+      try {
+        await airtableFetch(env, outputTable, row.id, {
+          method: "PATCH",
+          body: JSON.stringify({
+            fields: {
+              Publish_Status: "Ready to Publish",
+              FB_Publish_Status: "Ready for Assets",
+              FB_Photo_IDs_JSON: "",
+              FB_Photo_Count: 0,
+              Publish_Error_Stage: "FB2_INVALID_MEDIA",
+              Publish_Error_Message: String(f(row, "Publish_Error_Message") || err || "").slice(0, 500),
+              Publish_Retry_Eligible: false,
+              Publish_Next_Retry_At: null,
+              Publish_Locked_By: "",
+              Publish_Locked_At: null,
+              Publish_Started_At: null,
+              Image_Output_Selected: true,
+              Studio_Publish_Dispatch_Note:
+                "FB2_INVALID_MEDIA: Worker heal rewind Ready for Assets; FB0/FB1 recreate unpublished photos",
+            },
+            typecast: true,
+          }),
+        });
+        pulses.push({ key: "FB2_INVALID_MEDIA_REWIND", id: row.id, ok: true });
+      } catch (error) {
+        pulses.push({
+          key: "FB2_INVALID_MEDIA_REWIND",
+          id: row.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      continue;
+    }
     retried += 1;
     // LA 11281 class: ambiguous Meta ERROR with Platform_Media_ID — poll first,
     // never Graph-create a duplicate. After one poll receipt still ERROR, clear
