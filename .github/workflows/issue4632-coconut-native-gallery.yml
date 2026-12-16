@@ -35,6 +35,10 @@ jobs:
           assert 'while (( SECONDS < deadline ))' in body
           assert 'with g.exact_preparation_slot' in s and 'marker.open("x"' in s
           assert 'gallery.complete_gallery' in s and 'gallery.verified_gallery' in s
+          assert s.index('require_unused_markers(inventory)\n    # Reconcile') < s.index('with g.exact_preparation_slot')
+          assert 'capacity_deadline=time.monotonic()+90' in s
+          assert 'capacity_deferred_before_any_marker' in s
+          assert 'owned();return original_stage' in s
           assert 'do_not_publish=eq.false' in s and 'production_approved_at=is.null' in s
           PY
 
@@ -117,6 +121,11 @@ jobs:
                   assert value=={'output':value['output'],'slides':7,'status':'review_package_verified'}
                   assert value['output'] in (12883,12884)
                   proofs.append(value['output']);print(line)
+              elif re.fullmatch(r'COCONUT_GALLERY_MARKER=\{.*\}',line):
+                  value=json.loads(line.split('=',1)[1])
+                  assert set(value)=={'output','phase','present'} and value['output'] in (12883,12884)
+                  assert value['phase'] in ('entry','deferral') and type(value['present']) is bool
+                  print(line)
               elif re.fullmatch(r'COCONUT_GALLERY_BLOCKED=[A-Za-z0-9_]+',line): print(line)
           assert job['status']=='ok' and sorted(proofs)==[12883,12884]
           PY

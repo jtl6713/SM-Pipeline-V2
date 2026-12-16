@@ -1,5 +1,5 @@
 """Exact Coconut Grove native review recovery. No provider dispatch or held writes."""
-import json, os, re, sys
+import json, os, re, sys, time
 from pathlib import Path
 from datetime import datetime, timezone
 from urllib.parse import quote
@@ -31,6 +31,16 @@ def validate(n,row,parent,request,link,claims):
     clips=s.get("selected_clips")
     need(s.get("authority")=="studio_owner_uploaded_exact_source" and s.get("production_request_record_id")==REQUEST and s.get("production_request_output_record_id")==dest and s.get("selection_status")=="Selected" and s.get("validation_status")=="Valid" and s.get("aspect_ratio")=="4:5" and isinstance(clips,list) and len(clips)==6 and all(isinstance(x,dict) and x.get("media_kind")=="photo" and x.get("source_asset_id") for x in clips) and len({x["source_asset_id"] for x in clips})==6 and row.get("output_caption") and row.get("thumbnail_url"),"source_unverified")
     need(parent.get("thumbnail_url") and (parent.get("extras") or {}).get("Thumbnail_Status")=="Generated" and (parent.get("extras") or {}).get("Thumbnail_Google_Drive_File_ID"),"cover_unverified")
+def marker_path(n, root=RUNNER):
+    return root/("issue4632-coconut-gallery-"+str(n)+"-once.json")
+def marker_inventory(root=RUNNER):
+    # A dangling link is also evidence of an existing/ambiguous attempt.
+    return {n:os.path.lexists(marker_path(n,root)) for n in TARGETS}
+def require_unused_markers(inventory):
+    need(set(inventory)==set(TARGETS) and not any(inventory.values()),"prior_attempt_reconciliation_required")
+def emit_markers(phase,inventory):
+    for n,present in inventory.items():
+        print("COCONUT_GALLERY_MARKER="+json.dumps({"output":n,"phase":phase,"present":present}),flush=True)
 def selftest():
     import copy
     n=12883; oid,rid,platform,kind,mapping,dest=TARGETS[n]
@@ -47,6 +57,18 @@ def selftest():
     try: validate(n,o,p,r,l,[{"claim_id":"existing"}])
     except RuntimeError: pass
     else: raise AssertionError("prior claim")
+    import tempfile
+    with tempfile.TemporaryDirectory() as directory:
+        root=Path(directory)
+        clean=marker_inventory(root)
+        require_unused_markers(clean)
+        assert clean=={12883:False,12884:False}
+        marker_path(12884,root).write_text("existing")
+        used=marker_inventory(root)
+        assert used=={12883:False,12884:True}
+        try: require_unused_markers(used)
+        except RuntimeError: pass
+        else: raise AssertionError("ambiguous second target admitted")
     print("COCONUT_GALLERY_FIXTURE=PASS")
 def main():
     import requests
@@ -90,16 +112,26 @@ def main():
         need(p and p.get("id")==PARENT and len(rows)==3 and {x.get("id") for x in rows}=={HELD,*[x[1] for x in TARGETS.values()]} and read_committed_fanout(client,r,p,rows),"fanout_unverified")
         return r,p
     health()
+    inventory=marker_inventory()
+    emit_markers("entry",inventory)
+    require_unused_markers(inventory)
+    # Reconcile both exact canonical revisions and held sibling before
+    # attempting admission. Each target is independently rechecked under
+    # the atomic lease. No earlier marker is ever removed or replaced.
+    for n in TARGETS: state(n)
+    held();family()
+    capacity_deadline=time.monotonic()+90
     for n in TARGETS:
         oid,rid,*_=TARGETS[n]
-        marker=RUNNER/("issue4632-coconut-gallery-"+str(n)+"-once.json")
+        marker=marker_path(n)
         need(not os.path.lexists(marker),"prior_attempt_reconciliation_required")
-        with g.exact_preparation_slot(wait_seconds=30) as owned:
+        with g.exact_preparation_slot(wait_seconds=max(0,capacity_deadline-time.monotonic())) as owned:
             health();owned()
             before=state(n);h=held();r,p=family()
             slides=read("carousel_slides?deleted_from_carousel=eq.false&fields->PO_Output_ID=cs."+quote(json.dumps([n]))+"&select=airtable_record_id&limit=1")
             need(slides==[],"prior_slide_inventory")
             need(state(n)==before and held()==h,"canonical_drift");owned()
+            need(not os.path.lexists(marker),"prior_attempt_reconciliation_required")
             with marker.open("x",encoding="utf-8") as stream:
                 json.dump({"output":n,"at":datetime.now(timezone.utc).isoformat()},stream);stream.flush();os.fsync(stream.fileno())
             # Normalize only an exact unapproved legacy label. Do not pretend
@@ -114,16 +146,18 @@ def main():
             r,p=family();owned()
             output=client.get_record(PLATFORM_OUTPUTS_TABLE,rid)
             need(gallery.pending_gallery(output),"gallery_route_unverified")
-            original_rest=gallery._rest;original_upsert=client.upsert_record
+            original_rest=gallery._rest;original_upsert=client.upsert_record;original_stage=gallery._stage
             def fenced_rest(*args,**kwargs):
                 method=args[2] if len(args)>2 else kwargs.get("method","GET")
                 if method!="GET":owned()
                 return original_rest(*args,**kwargs)
             def fenced_upsert(*args,**kwargs):
                 owned();return original_upsert(*args,**kwargs)
-            gallery._rest=fenced_rest;client.upsert_record=fenced_upsert
+            def fenced_stage(*args,**kwargs):
+                owned();return original_stage(*args,**kwargs)
+            gallery._rest=fenced_rest;client.upsert_record=fenced_upsert;gallery._stage=fenced_stage
             try: receipt=gallery.complete_gallery(client,r,p,output)
-            finally: gallery._rest=original_rest;client.upsert_record=original_upsert
+            finally: gallery._rest=original_rest;client.upsert_record=original_upsert;gallery._stage=original_stage
             owned()
             final=client.get_record(PLATFORM_OUTPUTS_TABLE,rid)
             need(receipt.get("complete") is True and receipt.get("slide_count")==7 and receipt.get("provider_writes")==0 and receipt.get("human_approval_required") is True and gallery.verified_gallery(final) and held()==h,"gallery_completion_unconfirmed")
@@ -134,4 +168,8 @@ if __name__=="__main__":
         try:main()
         except Exception as exc:
             reason=str(exc) if isinstance(exc,RuntimeError) and re.fullmatch(r"[a-z0-9_]+",str(exc)) else type(exc).__name__
+            if reason=="AdmissionDeferred":
+                inventory=marker_inventory()
+                emit_markers("deferral",inventory)
+                reason="prior_attempt_reconciliation_required" if any(inventory.values()) else "capacity_deferred_before_any_marker"
             print("COCONUT_GALLERY_BLOCKED="+reason,flush=True);sys.exit(1)
