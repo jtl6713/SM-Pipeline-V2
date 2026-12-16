@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision } from "./photo-ready-auto-route.mjs";
+import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
 
 const id="recIdea00000000001", profile="recProf00000000001";
 const ids=["recMedia0000000001","recMedia0000000002"];
@@ -47,7 +47,9 @@ test("already attached wrong-place, wrong-profile and excluded media fail admiss
 test("machine-selected mismatched photos reopen only the same untouched Draft",()=>{
   const a={...idea,Content_Profile:[profile],Studio_Photo_Match_JSON:JSON.stringify({action:"ready",selected:ids.map(id=>({id,confidence:"high"}))})};
   const assets=ids.map((id,i)=>({id,fields:{Content_Profile:[profile],Location:i?"Chicago Cultural Center, The Loop":"360 Chicago, John Hancock Center"}}));
-  const opts={ideaId:id,rows:[{fields:{Output_Status:"Draft"}}],job:{},now:0};
+  const requestId="recReq000000000001";
+  const row={id:"recOutput000000001",fields:{Production_Request:[requestId],Platform_Output_Exists:false,Content_Item_Exists:false,Platform_Output:[],Content_Item:[]}};
+  const opts={ideaId:id,requestId,rows:[row],job:{},now:0};
   const decide=(i=a,r=request,media=assets,o=opts)=>photoReadyRematchDecision(i,r,masters,media,profile,()=>null,o);
   assert.deepEqual(decide().invalid,[ids[0]]);
   assert.equal(decide({...a,Studio_Candidate_Manual_Selection:true}),null);
@@ -56,9 +58,32 @@ test("machine-selected mismatched photos reopen only the same untouched Draft",(
   assert.equal(decide({...a,Studio_Photo_Match_JSON:"{}"}),null);
   assert.equal(decide(a,{...request,Request_Status:"Submitted"}),null);
   assert.equal(decide(a,request,assets,{...opts,job:{step:"running"}}),null);
-  assert.equal(decide(a,request,assets,{...opts,rows:[{fields:{Output_Status:"Draft",Platform_Output:["linked"]}}]}),null);
+  assert.equal(decide(a,request,assets,{...opts,rows:[{...row,fields:{...row.fields,Platform_Output_Exists:true,Platform_Output:["linked"]}}]}),null);
   assert.equal(decide(a,request,assets.slice(1)),null);
   assert.equal(decide(a,request,[{...assets[0],fields:{...assets[0].fields,Content_Profile:["other"]}},assets[1]]),null);
   assert.equal(photoReadyRematchDecision(a,request,masters,assets,profile,()=>"excluded",opts),null);
   assert.equal(decide(a,request,[{...assets[0],fields:assets[1].fields},assets[1]]),null);
+});
+
+test("canonical Supabase PRO projection permits only untouched request-owned destination rows",()=>{
+  const requestId="recReq000000000001";
+  const fields={Production_Request:[requestId],Platform_Output_Exists:false,Content_Item_Exists:false,
+    Platform_Output:[],Content_Item:[],Enabled:true,Active:true,Platform:"Instagram",Output_Type:"Reel"};
+  const row={id:"recOutput000000001",fields};
+  const safe=(patch)=>photoReadyUnmaterializedPlanRows([{...row,fields:{...fields,...patch}}],requestId);
+  assert.equal(photoReadyUnmaterializedPlanRows([],requestId),true);
+  assert.equal(safe({}),true); // actual SoR shape: no Output_Status column
+  assert.equal(safe({Enabled:false,Active:false}),true);
+  assert.equal(safe({Platform_Output_Exists:true}),false); // typed FK with missing join
+  assert.equal(safe({Content_Item_Exists:true}),false);
+  assert.equal(safe({Platform_Output:["recLinked"]}),false);
+  assert.equal(safe({Content_Item:["recLinked"]}),false);
+  assert.equal(safe({Platform_Output_Exists:undefined}),false);
+  assert.equal(safe({Content_Item_Exists:undefined}),false);
+  assert.equal(safe({Production_Request:["other"]}),false);
+  assert.equal(safe({Production_Request:[requestId,"other"]}),false);
+  assert.equal(safe({Output_Status:"Submitted"}),false);
+  assert.equal(photoReadyUnmaterializedPlanRows(null,requestId),false);
+  assert.equal(photoReadyUnmaterializedPlanRows([row,row],requestId),false);
+  assert.equal(photoReadyUnmaterializedPlanRows([row],""),false);
 });
