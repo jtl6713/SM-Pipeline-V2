@@ -169,6 +169,12 @@ def _connect() -> Iterator[sqlite3.Connection]:
                         request_id TEXT NOT NULL, job_id TEXT NOT NULL,
                         admitted_at REAL NOT NULL, PRIMARY KEY (request_id, job_id)
                     )""")
+                    # Separate bounded exact continuation receipt; never reset
+                    # the original admission row.
+                    init.execute("""CREATE TABLE IF NOT EXISTS producer_gallery_cover_recovery_admissions (
+                        request_id TEXT NOT NULL, job_id TEXT NOT NULL,
+                        admitted_at REAL NOT NULL, PRIMARY KEY (request_id, job_id)
+                    )""")
                     # Durable, single-host cursor/cadence for ordinary parked
                     # admission reconciliation. Not a new producer queue.
                     init.execute("""CREATE TABLE IF NOT EXISTS producer_parked_scan (
@@ -293,7 +299,7 @@ def producer_queue_state(request_id: str) -> str | None:
     return str(row[0]) if row else None
 
 
-def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=False) -> str:
+def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=False, gallery_cover_reconciliation=False) -> str:
     """One atomic autonomous re-admission per existing logical producer job.
 
     The caller must first prove corrected, unapproved Story-only work from
@@ -303,6 +309,8 @@ def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=Fals
     and maintenance fences. A repeated pulse cannot replenish the budget.
     """
     if not enabled() or recovery_read_only_active() or not request_id or not job_id:
+        return "recovery_admission_unavailable"
+    if gallery_cover_reconciliation and (committed_stamp or (request_id,job_id)!=("recAALQFBhRD0wZS7","spj-a78dc0e6916b")):
         return "recovery_admission_unavailable"
     with _connect() as db:
         _transaction(db)
@@ -320,13 +328,20 @@ def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=Fals
         if row[1] is not None or row[2] is not None:
             db.commit()
             return "parked_claim_unverified"
-        if committed_stamp and int(row[3]) < MAX_CONSECUTIVE_YIELDS:
+        if (committed_stamp or gallery_cover_reconciliation) and int(row[3]) < MAX_CONSECUTIVE_YIELDS:
             db.commit()
             return "stamp_recovery_yield_budget_not_exhausted"
         now = time.time()
-        inserted = db.execute("""INSERT OR IGNORE INTO producer_story_recovery_admissions
-            (request_id,job_id,admitted_at) VALUES(?,?,?)""",
-            (request_id,job_id,now)).rowcount
+        if gallery_cover_reconciliation:
+            if not db.execute("SELECT 1 FROM producer_story_recovery_admissions WHERE request_id=? AND job_id=?",(request_id,job_id)).fetchone():
+                db.commit()
+                return "recovery_admission_unavailable"
+            inserted=db.execute("""INSERT OR IGNORE INTO producer_gallery_cover_recovery_admissions
+                (request_id,job_id,admitted_at) VALUES(?,?,?)""",(request_id,job_id,now)).rowcount
+        else:
+            inserted = db.execute("""INSERT OR IGNORE INTO producer_story_recovery_admissions
+                (request_id,job_id,admitted_at) VALUES(?,?,?)""",
+                (request_id,job_id,now)).rowcount
         if not inserted:
             db.commit()
             return "story_recovery_budget_exhausted"
