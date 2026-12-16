@@ -73,7 +73,7 @@ def no_publish(row):
         and not any(bag.get(k) not in (None,"",0,False,"0","false","null") for k in BAG_FENCES))
 def core(row):
     bag=row.get("error_messages") or {}
-    return {k:row.get(k) for k in ("render_clip_list","render_clip_list_text","render_total_frames","selected_assets","thumbnail_url","output_caption","output_filename","aspect_ratio")}|{
+    return {k:row.get(k) for k in ("render_clip_list","render_total_frames","selected_assets","thumbnail_url","output_caption","output_filename","aspect_ratio")}|{
         k:bag.get(k) for k in ("Voiceover_URL","Music_URL","Music_Volume","Composition_ID","Studio_Effective_Video_Duration_Seconds","Timing_Status","Render_Total_Frames")}
 def revised(row):
     """Exact staged correction; no generic marker-based group bypass."""
@@ -142,13 +142,15 @@ def build_patch(row,cover_sha):
     for i,c in enumerate(clips[:3],1):
         bag[f"Clip_{i}_URL"]=c["url"];bag[f"Selected_Clip_{i}_URL"]=c["url"]
         bag[f"Selected_Clip_{i}_Media_Asset_ID"]=c["mediaAssetRecordId"];bag[f"Clip_{i}_Duration_Frames"]=c["durationFrames"]
-    patch=dict(selected_assets=sel,render_clip_list=clips,render_clip_list_text=raw,render_total_frames=900,
+    patch=dict(selected_assets=sel,render_clip_list=clips,render_total_frames=900,
                thumbnail_url=CDN+"studio/previews/thumbnails/"+PARENT+"/governors-"+cover_sha+".png",
                output_caption=CAPTION,error_messages=bag)
     bag[MARKER]={"candidate_archive_sha256":CANDIDATE,"original_row_sha256":TARGETS[row["airtable_record_id"]][5],
                  "voice_sha256":VOICE_SHA,"cover_sha256":cover_sha,"original_sources":old,
                  "source_revision_sha256":digest(core({**row,**patch}))}
-    need(revised({**row,**patch}),"revision_selfcheck")
+    # PostgreSQL generates render_clip_list_text from render_clip_list. Simulate
+    # that projection only in the pure selfcheck; never send it in PATCH.
+    need(revised({**row,**patch,"render_clip_list_text":raw}),"revision_selfcheck")
     return patch
 def read_family(client,request,job,parent,outputs,*,admission=False,parity=read_committed_fanout,rest=None):
     if (not scoped_job(request,job) or not parent or parent.get("id")!=PARENT or job.get("step")!="render"
