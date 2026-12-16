@@ -1,27 +1,18 @@
-// #3334: exactly two owner-authorized ordinary automatic photo-ready requests.
+// #3334: Pilsen only. Tiffany matched in run 49926114217; never repeat it.
 // The only mutation is Studio's existing authorized match-photos action.
 // Never change production state directly, force matching, approve, publish, or schedule.
 const PROFILE="recT2rbKX3MF7cVFU";
 export const TARGETS=Object.freeze([
-  {number:2664,requestUpdated:"2026-12-16T21:06:47.451Z",idea:"reclVjWmg8dEgeIl0",request:"recdAmrBOcDDm8Z6k",business:"PR-20261214063100-ITQB0Y",title:"Tiffany Dome Secret",type:"Feed Post",min:1,max:4,old:["recZPwZKqvH962dTJ","recB9HELzr1apLrjG","recWpKhMTw6tYjlZ9","rec0CCpsUH5LLKHbL"],wrong:["recZPwZKqvH962dTJ","recB9HELzr1apLrjG"]},
-  {number:2663,requestUpdated:"2026-12-16T21:06:49.292Z",idea:"recInsSQeg8uYfbb9",request:"recuiNyoH2NoyH56h",business:"PR-20261214063019-7U00XX",title:"Pilsen Mural Color Blast",type:"Vertical Short Video",min:5,max:10,old:["recdpYvHC6GkT4ltX","rectimiBApKFyu2eU","recF7ipCbOFkk2DgX","recx2kdgzI2i09dUa","recdaFV1cRWNxj8rC","recVHrJj92YW0J8FZ","recmmfsKYHCJw3dcx","recrsVd8VysgcHNUl","recKc2nFaoR1sVldC","recsDwbVlomWCduue"],wrong:["recdpYvHC6GkT4ltX","rectimiBApKFyu2eU","recF7ipCbOFkk2DgX","recx2kdgzI2i09dUa","recdaFV1cRWNxj8rC","recVHrJj92YW0J8FZ","recmmfsKYHCJw3dcx","recrsVd8VysgcHNUl","recKc2nFaoR1sVldC","recsDwbVlomWCduue"]}
+  {number:2663,verified:["recCKj0QBKLwnqlpL","recnOaHtaHU8C4yy7","recbIK1xrw47LjzNn","recRxg6pNFWJwXU4k","rech34wK0uNzhsHJg","recVEPxw7nJTcXvbH","rec1nTwk171jxI4sA","rec1U2W5XaaEpzaKW","recBWEHfl7ngIFNQp","recfgniLGTG1tTviX"],requestUpdated:"2026-12-16T21:06:49.292Z",idea:"recInsSQeg8uYfbb9",request:"recuiNyoH2NoyH56h",business:"PR-20261214063019-7U00XX",title:"Pilsen Mural Color Blast",type:"Vertical Short Video",min:5,max:10,old:["recdpYvHC6GkT4ltX","rectimiBApKFyu2eU","recF7ipCbOFkk2DgX","recx2kdgzI2i09dUa","recdaFV1cRWNxj8rC","recVHrJj92YW0J8FZ","recmmfsKYHCJw3dcx","recrsVd8VysgcHNUl","recKc2nFaoR1sVldC","recsDwbVlomWCduue"],wrong:["recdpYvHC6GkT4ltX","rectimiBApKFyu2eU","recF7ipCbOFkk2DgX","recx2kdgzI2i09dUa","recdaFV1cRWNxj8rC","recVHrJj92YW0J8FZ","recmmfsKYHCJw3dcx","recrsVd8VysgcHNUl","recKc2nFaoR1sVldC","recsDwbVlomWCduue"]}
 ]);
 const arr=x=>Array.isArray(x)?x:[];
 const same=(x,y)=>Array.isArray(x)&&Array.isArray(y)&&JSON.stringify(x)===JSON.stringify(y);
 const check=(ok,code)=>{if(!ok)throw new Error(code)};
-const masters=r=>arr(r?.studio_master_assets);
-const assetIds=r=>masters(r).map(x=>x.media_asset_record_id);
 const ideaPath=t=>"/api/ideas/"+t.idea;
 const requestPath=t=>"/api/production-requests/"+t.request;
 const progressPath=t=>requestPath(t)+"?fields=producer-progress";
 const profilePath="/api/operations/profiles?selected_only=1&profile="+PROFILE;
 const diagnostic=t=>"/api/admin/ready-production-diagnostic?ideas="+t.idea;
-function correctPlace(t,a){
-  const location=String(a.location||"").toLowerCase();
-  const subject=[a.name,a.description,a.topic].join(" ").toLowerCase();
-  if(t.number===2664)return location.includes("chicago cultural center")&&/\bdome\b/.test(subject);
-  return /\bpilsen\b/.test(location)&&/\bmurals?\b/.test(subject)&&!/wicker park/.test(location);
-}
 function assertIdea(t,i){
   check(i?.id===t.idea&&Number(i.candidate_id)===t.number&&i.title===t.title&&same(i.content_profile_links,[PROFILE]),"idea_identity_changed");
   check(i.status==="Generated"&&i.production_mode==="automatic"&&i.production_source==="idea"&&i.content_type===t.type&&Number(i.carousel_slide_count_min)===t.min&&Number(i.carousel_slide_count_max)===t.max,"idea_mode_or_brief_changed");
@@ -50,21 +41,30 @@ function assertQueue(t,pack,now){
   check(j.found===true&&["queued","retry_wait"].includes(j.status)&&Number(j.lease_expires_ms||0)<=now&&(!j.production_request_id||j.production_request_id===t.request),"live_or_terminal_queue_owner");
   check(!["human_revision","selected_vo_acceptance_unverified","manual_production"].includes(j.stage),"human_review_fence");
 }
-export async function runExactRematch(t,get,post,now=Date.now){
+export async function runExactRematch(t,get,post,now=Date.now,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
   const result={candidate:t.number,idea:t.idea,request:t.request,attempted:false,accepted:false,matched:false};
   try{
     const p=await get(profilePath);check(p?.ok===true&&p.selected_only===true&&p.profiles?.length===1&&p.profiles[0].id===PROFILE&&p.profiles[0].active===true&&p.profiles[0].autonomous_produce_enabled===true,"profile_auto_disabled");
     const i=(await get(ideaPath(t))).record;assertIdea(t,i);
     assertProgress(t,await get(progressPath(t)));
-    const again=(await get(ideaPath(t))).record;assertIdea(t,again);
-    assertProgress(t,await get(progressPath(t)));
-    const q=await get(diagnostic(t));
-    // Safe bounded diagnostics even if the ownership guard rejects this run.
-    const j=q?.jobs?.[0];
-    result.queue_status=j?.found===true?String(j.status||"unknown").slice(0,40):j?.found===false?"not_found":"unknown";
-    result.queue_stage=String(j?.stage||"").slice(0,60);
-    result.heartbeat_at=q?.heartbeat?.updated_at||null;
-    assertQueue(t,q,now());
+    // No competing producer. Poll read-only ownership a bounded number of
+    // times, rechecking the exact untouched Idea and request each time.
+    let q;
+    for(let n=0;n<=12;n++){
+      const again=(await get(ideaPath(t))).record;assertIdea(t,again);
+      assertProgress(t,await get(progressPath(t)));
+      q=await get(diagnostic(t));
+      const j=q?.jobs?.[0];
+      result.queue_status=j?.found===true?String(j.status||"unknown").slice(0,40):j?.found===false?"not_found":"unknown";
+      result.queue_stage=String(j?.stage||"").slice(0,60);
+      result.heartbeat_at=q?.heartbeat?.updated_at||null;
+      try {assertQueue(t,q,now());break;}
+      catch(e){
+        if(e.message!=="live_or_terminal_queue_owner"||j?.status!=="running"||
+          (j.production_request_id&&j.production_request_id!==t.request)||n===12)throw e;
+        await sleep(5000);
+      }
+    }
     result.prior_queue=q.jobs[0].found?q.jobs[0].status:"not_found";
     result.attempted=true;
     // No force, no retries, no direct promotion or publishing.
@@ -72,11 +72,14 @@ export async function runExactRematch(t,get,post,now=Date.now){
     check(receipt?.ok===true&&receipt.record?.id===t.idea&&receipt.production_request?.id===t.request,"match_receipt_unverified");
     result.accepted=true;result.action=receipt.photo_wait?.action||null;
     const after=(await get(ideaPath(t))).record;
-    const req=receipt.production_request;
-    check(after?.id===t.idea&&req?.id===t.request&&req.production_request_id===t.business&&same(req.idea_candidate_links,[t.idea]),"readback_identity_changed");
-    result.photo_wait=after.photo_wait_status;result.request_status=req.status;
-    result.assets=assetIds(req);
-    result.matched=after.photo_wait_status==="Ready"&&arr(after.matched_media_asset_links).length>=t.min&&arr(after.matched_media_asset_links).length<=t.max&&same(after.matched_media_asset_links,result.assets)&&result.assets.every(id=>!t.wrong.includes(id))&&masters(req).every(a=>a.source==="idea_photo_wait"&&a.media_kind==="photo"&&correctPlace(t,a));
+    const progress=await get(progressPath(t));
+    check(after?.id===t.idea&&progress?.ok===true&&progress.record?.id===t.request,"readback_identity_changed");
+    result.photo_wait=after.photo_wait_status;result.request_status=progress.record.status;
+    result.assets=arr(after.matched_media_asset_links);
+    // The mutation receipt may contain a partial request representation.
+    // Verify exact known catalog IDs against the durable Idea read, then
+    // independently verify the canonical request/asset manifest outside this bridge.
+    result.matched=after.photo_wait_status==="Ready"&&result.assets.length>=t.min&&result.assets.length<=t.max&&new Set(result.assets).size===result.assets.length&&result.assets.every(id=>t.verified.includes(id)&&!t.wrong.includes(id));
     if(!result.matched)result.error="corrected_matching_not_verified";
     return result;
   }catch(e){result.error=String(e?.message||"preflight_failed").slice(0,120);return result}

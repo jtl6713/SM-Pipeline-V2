@@ -63,7 +63,7 @@ jobs:
           jq -e '.success==true and .result.enabled==true' /tmp/3334-enable.json >/dev/null
           curl -fsS "$BASE/workers/subdomain" -H "$AUTH" -o /tmp/3334-subdomain.json
           jq -er '.result.subdomain' /tmp/3334-subdomain.json >/tmp/3334-subdomain
-      - name: Run exact authorized matcher once per untouched request
+      - name: Run exact authorized matcher once for Pilsen following read-only ownership wait
         shell: bash
         run: |
           set -euo pipefail
@@ -80,7 +80,7 @@ jobs:
           done
           test "$ready" = true
           failed=0
-          for candidate in 2664 2663; do
+          for candidate in 2663; do
             # Each exact request may be attempted only once. No force or retry.
             code=$(curl -sS --max-time 210 -o "/tmp/3334-evidence-$candidate.json" -w '%{http_code}' -X POST -H "X-3334-Acceptance-Token: $TOKEN" "$URL/match/$candidate" || true)
             echo "exact_match_candidate=$candidate http=$code"
@@ -108,3 +108,4 @@ jobs:
           path: /tmp/3334-evidence-*.json
           retention-days: 7
           if-no-files-found: warn
+
