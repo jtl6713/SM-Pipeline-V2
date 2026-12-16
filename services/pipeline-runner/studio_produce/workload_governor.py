@@ -323,7 +323,7 @@ def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=Fals
             or (request_id,job_id)!=("recvKBITrNnmnU4YO","spj-bfa5227e219b")
             or source_revision not in {original_revision,corrective_transaction}):
         return "recovery_admission_unavailable"
-    if committed_render and (committed_stamp or gallery_cover_reconciliation or (request_id,job_id) not in {("recKcZPfzzKG8iw92","spj-34eb24df05c1"),("recvKBITrNnmnU4YO","spj-bfa5227e219b")}):
+    if committed_render and (committed_stamp or gallery_cover_reconciliation or (request_id,job_id) not in {("recKcZPfzzKG8iw92","spj-34eb24df05c1"),("recvKBITrNnmnU4YO","spj-bfa5227e219b"),("recMf10zctDgTG9EO","spj-8bc9755a6816")}):
         return "recovery_admission_unavailable"
     if gallery_cover_reconciliation and (committed_stamp or (request_id,job_id)!=("recAALQFBhRD0wZS7","spj-a78dc0e6916b")):
         return "recovery_admission_unavailable"

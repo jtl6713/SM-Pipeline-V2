@@ -32,11 +32,33 @@ SCOPE = {
         {"recyktwUFemvpaeoG","rec5GrEGR8woe7IsK"}),
 }
 HOLD = "Recovery fanout requires separate safety verification before publishing."
+CLAREMONT_REQUEST="recMf10zctDgTG9EO"
+CLAREMONT_JOB="spj-8bc9755a6816"
+CLAREMONT_PARENT="recoen2Xxd22sbq6h"
+CLAREMONT_TARGET="receMmWcDlHoD9OyN"
+CLAREMONT_DONOR="recpjstxQEhwRPrPq"
+CLAREMONT_SIBLINGS={"recNzxRWdKqs6sHlu":12895,"rec8FByKd8L1HTt0l":12896,"recNWxhGF67iEBe57":12897,"recPtqCZmTE99CvhS":12898,CLAREMONT_DONOR:12899}
+CLAREMONT_FINGERPRINT="807354040507090ddd03422051cb704f0f10515fcbbd76fd3f99c9b8feaebd54"
+CLAREMONT_SHA="ca0f1930141f3698a9a5f6b5337107d9062046988f3e35babd0e0b04ce7b1688"
+CLAREMONT_URL="https://media.chicagoshining.com/studio/previews/story-voiceover/"+CLAREMONT_PARENT+"/"+CLAREMONT_FINGERPRINT+".mp3"
+
+def claremont_scoped(request,job):
+    return request.get("id")==CLAREMONT_REQUEST and job.get("job_id")==CLAREMONT_JOB
+
+def _claremont_receipt(row):
+    receipt=parse_json_field(field(row,"Studio_Story_Voiceover_Receipt_JSON"))
+    return bool(isinstance(receipt,dict) and receipt.get("state")=="verified"
+        and receipt.get("fingerprint")==CLAREMONT_FINGERPRINT and receipt.get("sha256")==CLAREMONT_SHA
+        and receipt.get("url")==CLAREMONT_URL and receipt.get("seconds")==6.223
+        and receipt.get("timeline_frames")==300 and receipt.get("provenance_version")==1
+        and receipt.get("claim_token")=="3ce19099-df06-4ab1-93da-31f4dae2afcb")
+
 
 def scoped_job(request, job):
     from studio_produce import queued_gallery_recovery as gallery, queued_brickell_recovery as brickell, queued_governors_recovery as governors
     if gallery.scoped_job(request,job) or brickell.scoped_job(request,job) or governors.scoped_job(request,job):
         return True
+    if claremont_scoped(request,job):return True
     scope = SCOPE.get(request.get("id"))
     return bool(scope and job.get("job_id") == scope[0])
 
@@ -64,6 +86,77 @@ def _pristine(row, parent):
             "Studio_Selected_Photo_Render_Claim","Publish_Next_Retry_At"))
         and claim_marker(row) is None)
 
+
+def prove_claremont(client,request,job,parent,outputs,*,admission=False,parity=read_committed_fanout,rest=None):
+    """Original single Story; five completed siblings and paid donor are immutable."""
+    from studio_produce.story_voiceover import needs_story_voiceover, story_seconds
+    if (not claremont_scoped(request,job) or not parent or parent.get("id")!=CLAREMONT_PARENT
+            or first_linked_id(field(request,"Promoted_Content_Item"))!=CLAREMONT_PARENT
+            or job.get("step")!="render" or job.get("route")!="uploaded:photo_sequence"
+            or job.get("paused") or job.get("error") or needs_selected_photo_acceptance(request)
+            or field_str(request,"Request_Status")!="Promoted" or field_str(request,"Test_Run_ID")
+            or (admission and (not job_is_stale(job) or job.get("detail")!="Rendering 2/6"))
+            or any(field_str(request,k)!="Ready" for k in ("Studio_Master_Asset_Status","Studio_Variant_Status","Studio_Output_Plan_Status"))):
+        return None
+    rows={x.get("id"):x for x in outputs}
+    if len(outputs)!=6 or set(rows)!=set(CLAREMONT_SIBLINGS)|{CLAREMONT_TARGET}:return None
+    for oid,num in CLAREMONT_SIBLINGS.items():
+        row=rows[oid]
+        if (field_str(row,"Output_ID")!=str(num) or first_linked_id(field(row,"Content_Item"))!=CLAREMONT_PARENT
+                or field_str(row,"Render_Status")!="Rendered"
+                or field_str(row,"Output_Status") not in {"Ready for Review","Approved for Publishing","Published"}
+                or not field_str(row,"Final_File_URL") or not field_str(row,"Studio_Preview_URL")):return None
+    donor=rows[CLAREMONT_DONOR];row=rows[CLAREMONT_TARGET]
+    if (not _claremont_receipt(donor) or field_str(donor,"Voiceover_URL")!=CLAREMONT_URL
+            or not _target_identity(row,parent,(12900,"Instagram","Story"))
+            or not needs_story_voiceover(row) or story_seconds(row)!=10
+            or field_str(row,"Studio_Effective_Requested_Script")!=field_str(donor,"Studio_Effective_Requested_Script")
+            or not field_str(row,"Studio_Effective_Requested_Script")
+            or field(row,"Do_Not_Publish") is not False or field(row,"Auto_Publish_Enabled") is not False
+            or not parity(client,request,parent,outputs)):return None
+    selected=parse_json_field(field(row,"Selected_Assets_JSON")) or {}
+    clips=parse_json_field(field(row,"Render_Clip_List_JSON")) or []
+    planned=selected.get("selected_clips") or []
+    if (selected.get("authority")!="studio_owner_uploaded_exact_source"
+            or selected.get("production_request_record_id")!=CLAREMONT_REQUEST
+            or selected.get("platform")!="Instagram" or selected.get("output_type")!="Story"
+            or selected.get("selection_status")!="Selected"
+            or len(planned)!=1 or len(clips)!=1 or planned[0].get("media_asset_record_id")!="recJFKVBGqCyaNyyg"
+            or clips[0].get("mediaAssetRecordId")!="recJFKVBGqCyaNyyg"
+            or planned[0].get("url")!=clips[0].get("url") or not clips[0].get("url")
+            or clips[0].get("durationFrames")!=300
+            or field_str(row,"Composition_ID")!="ChicagoShiningPhotoSequence"):return None
+    if rest is None:
+        from supabase_pipeline import _rest
+        rest=lambda path:_rest(client._settings,path,"GET")
+    claims=rest(LEDGER+"?output_id=eq.8171f47c-67d2-4fc2-8cdc-6810fe7b485a&select=claim_id,state,job_id,terminal_proof&limit=2")
+    if not isinstance(claims,list) or len(claims)>1:return None
+    marker=claim_marker(row)
+    if not claims:
+        if (marker is not None or not reservation_only_render_candidate(row)
+                or any(field_str(row,k) for k in ("Scheduled_Post_Date","Publish_Next_Retry_At","SM_Factory_Supabase_Approval_Receipt",
+                    "Platform_Publish_Response","Platform_Publish_Response_JSON","Studio_Selected_Photo_Render_Claim"))):return None
+        if _claremont_receipt(row) and field_str(row,"Voiceover_URL")==CLAREMONT_URL:
+            return {CLAREMONT_TARGET:"ready"}
+        if (not field_str(row,"Studio_Story_Voiceover_Receipt_JSON")
+                and field_str(row,"Voiceover_URL")==field_str(parent,"Voiceover_URL")
+                and field_str(row,"Voiceover_URL")):return {CLAREMONT_TARGET:"bind"}
+        return None
+    if admission or not marker or not _claremont_receipt(row) or field_str(row,"Voiceover_URL")!=CLAREMONT_URL:return None
+    c=claims[0]
+    if c.get("claim_id")!=marker.get("claim_id") or c.get("state")!=marker.get("state"):return None
+    if (c.get("state")=="settled" and (c.get("terminal_proof") or {}).get("status")=="completed"
+            and c.get("job_id") and c["job_id"]==field_str(row,"Remotion_Job_ID")
+            and field_str(row,"Render_Status")=="Rendered" and field_str(row,"Output_Status")=="Ready for Review"
+            and field_str(row,"Final_File_URL") and field_str(row,"Studio_Preview_URL")):
+        return {CLAREMONT_TARGET:"done"}
+    if field_str(row,"Output_Status")!="In Production":return None
+    if c.get("state")=="claimed" and not c.get("job_id") and not field_str(row,"Remotion_Job_ID"):
+        return {CLAREMONT_TARGET:"reconcile"}
+    if c.get("state")=="attached" and c.get("job_id") and c["job_id"]==field_str(row,"Remotion_Job_ID"):
+        return {CLAREMONT_TARGET:"harvest"}
+    return None
+
 def prove_family(client, request, job, parent, outputs, *, admission=False,
                  parity=read_committed_fanout, rest=None):
     """Return per-target verified phase, or None on any unproven state.
@@ -78,6 +171,8 @@ def prove_family(client, request, job, parent, outputs, *, admission=False,
         return governors.prove_family(client,request,job,parent,outputs,admission=admission,parity=parity,rest=rest)
     if brickell.scoped_job(request,job):
         return brickell.prove_family(client,request,job,parent,outputs,admission=admission,parity=parity,rest=rest)
+    if claremont_scoped(request,job):
+        return prove_claremont(client,request,job,parent,outputs,admission=admission,parity=parity,rest=rest)
     scope = SCOPE.get(request.get("id"))
     if (not scope or not scoped_job(request,job) or not parent
             or parent.get("id")!=scope[1]
@@ -187,17 +282,30 @@ def advance_render(client,ctx):
         # Do not claim the held siblings completed or remove their holds.
         raise PreparedRecoveryWait("Prepared unheld cohort complete; held siblings preserved")
     # Resolve outstanding original claims before starting the next target.
-    order={"harvest":0,"reconcile":1,"ready":2,"done":3}
+    order={"harvest":0,"reconcile":1,"bind":2,"ready":3,"done":4}
     oid,phase=min(phases.items(),key=lambda item:order[item[1]])
     if not lease():
         raise PreparedRecoveryWait("Prepared family producer lease changed")
+    if phase=="bind":
+        from studio_produce.story_voiceover import ensure_story_voiceover
+        if oid!=CLAREMONT_TARGET or not claremont_scoped(ctx["request"],ctx["job"]):
+            raise PreparedRecoveryWait("Cached Story authority changed")
+        request=load_request(client,CLAREMONT_REQUEST)
+        parent=load_parent(client,request)
+        row=client.get_record(PLATFORM_OUTPUTS_TABLE,oid)
+        if not lease() or (fresh_proof(client,ctx) or {}).get(oid)!="bind":
+            raise PreparedRecoveryWait("Cached Story binding authority changed")
+        ensure_story_voiceover(client,row,parent,allow_generate=False)
+        if (fresh_proof(client,ctx) or {}).get(oid)!="ready":
+            raise PreparedRecoveryWait("Cached Story binding unconfirmed")
+        raise DurableRenderWait("Original cached Story narration bound; ordinary timing pending")
     if phase=="harvest":
         harvest(output_record_id=oid)
     elif phase=="reconcile":
         render(output_record_id=oid)
     else:
         row=client.get_record(PLATFORM_OUTPUTS_TABLE,oid)
-        if field_str(row,"Render_Status")!="Ready for Render":
+        if field_str(row,"Render_Status")!="Ready for Render" and not (oid==CLAREMONT_TARGET and field_str(row,"Render_Status")=="Waiting in Render Queue"):
             raise PreparedRecoveryWait("Prepared family waiting for Ready for Render")
         if field_str(row,"Timing_Status") not in {"Ready","Skipped"}:
             timing(output_record_id=oid)
