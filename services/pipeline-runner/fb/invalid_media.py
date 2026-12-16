@@ -26,14 +26,6 @@ def fb2_invalid_media_error(message: str | None, payload: Any = None) -> bool:
     return "invalid parameter" in blob
 
 
-def fb_photo_ids_look_corrupted(ids: list[str] | None) -> bool:
-    """Detect JS Number precision loss: every Meta id ends in 000 (10911 class)."""
-    cleaned = [str(item or "").strip() for item in (ids or []) if str(item or "").strip()]
-    if len(cleaned) < 2:
-        return False
-    return all(item.endswith("000") and item.isdigit() and len(item) >= 15 for item in cleaned)
-
-
 def clear_slide_unpublished_photo_ids(client: Any, slides: list[dict[str, Any]]) -> int:
     """Drop unpublished Page photo ids so FB1 recreates them. Never stamps Published."""
     cleared = 0

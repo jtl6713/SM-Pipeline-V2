@@ -2,19 +2,13 @@ from unittest.mock import MagicMock, patch
 
 from fb.eligibility import fb2_eligibility_reason, is_retry_for
 from fb.fb2 import process_request
-from fb.invalid_media import fb2_invalid_media_error, fb_photo_ids_look_corrupted
+from fb.invalid_media import fb2_invalid_media_error
 
 
-def test_invalid_parameter_and_corrupted_ids_helpers():
+def test_invalid_parameter_helper():
     assert fb2_invalid_media_error("FB2 Attached Media publish failed. HTTP 400: Invalid parameter")
     assert fb2_invalid_media_error("x", {"error": {"message": "Invalid parameter"}})
     assert not fb2_invalid_media_error("transient timeout")
-    assert fb_photo_ids_look_corrupted(
-        ["122136253881474000", "122136253935474000", "122136253983474000", "122136254043474000"]
-    )
-    assert not fb_photo_ids_look_corrupted(
-        ["122136090741476558", "122136090801476558", "122136090849476558", "122136090897476558"]
-    )
 
 
 def test_fb2_retry_eligibility_refuses_invalid_parameter():

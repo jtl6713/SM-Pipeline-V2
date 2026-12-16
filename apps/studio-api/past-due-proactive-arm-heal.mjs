@@ -816,19 +816,12 @@ export function parseFbPhotoIdsJson(value) {
 }
 
 /**
- * JS Number precision loss turns Meta photo ids into ...000 values (NYC 10911).
- * Arming Photo Media Ready with those ids FB2-storms Invalid parameter forever.
- */
-export function fbPhotoIdsLookCorrupted(ids) {
-  const cleaned = (Array.isArray(ids) ? ids : []).map((id) => String(id || "").trim()).filter(Boolean);
-  if (cleaned.length < 2) return false;
-  return cleaned.every((id) => id.endsWith("000") && /^[0-9]{15,}$/.test(id));
-}
-
-/**
  * FB Photo already has Graph photo objects (FB1 done) but the parent was
  * rewound to Ready for Assets / Ready for Photo Media. FB0 would clear the
  * id JSON. Arm Photo Media Ready so FB2 publishes (Miami 11043).
+ *
+ * Do not treat Meta ids ending in 000 as corrupt — NYC Page photo ids often
+ * look like that. Only refuse after Graph Invalid parameter / FB2_INVALID_MEDIA.
  */
 export function pastDueFbPhotoIdsReadyCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
@@ -841,11 +834,10 @@ export function pastDueFbPhotoIdsReadyCandidate(row, nowMs = Date.now()) {
   if (String(bag.Platform_Post_ID || bag.Platform_Media_ID || "").trim()) return false;
   const stage = String(bag.Publish_Error_Stage || "").trim();
   const err = String(bag.Publish_Error_Message || "").trim();
-  // Stale/corrupt unpublished media must recreate via FB0/FB1, not skip to FB2.
+  // Stale/expired unpublished media must recreate via FB0/FB1, not skip to FB2.
   if (/^FB2_INVALID_MEDIA$/i.test(stage) || /invalid parameter/i.test(err)) return false;
   const ids = parseFbPhotoIdsJson(bag.FB_Photo_IDs_JSON || bag.FB_Photo_IDs);
   if (ids.length < 2) return false;
-  if (fbPhotoIdsLookCorrupted(ids)) return false;
   const fb = String(row.fb_publish_status || bag.FB_Publish_Status || "").trim();
   if (/^Photo Media Ready$/i.test(fb)) return false;
   if (/^Published Pending Finalize$/i.test(fb)) return false;
