@@ -54,6 +54,10 @@ class DurableFanoutWait(StepWait):
     """Committed I3/I4 destinations are not yet available; yield heavy capacity."""
 
 
+class PreparedRecoveryWait(StepWait):
+    """Bounded yield for a prepared family whose ownership/progress is unresolved."""
+
+
 class StoryReconciliationWait(StepWait):
     """A paid narration attempt needs reconciliation; use ordinary bounded yield."""
 
@@ -1457,6 +1461,13 @@ def _prepare_ordinary_stamp_narration(client: AirtableClient, ctx: dict[str, Any
 
 
 def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
+    from studio_produce import prepared_parked_recovery as prepared
+    if prepared.scoped_job(ctx["request"],ctx["job"]):
+        lease=ctx.get("producer_lease_valid")
+        if not lease or not lease() or not prepared.fresh_proof(client,ctx):
+            raise PreparedRecoveryWait("Prepared family stamp authority unverified")
+        # Already prepared by ordinary R3; do not restamp held siblings.
+        return "render"
     _require_committed_destinations(client, ctx)
     if not ctx.get("outputs"):
         raise StepBlocked("No Platform Outputs found for this Production Request")
@@ -1992,6 +2003,9 @@ def _repair_failed_story_terminal(client, ctx, output):
 
 
 def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
+    from studio_produce import prepared_parked_recovery as prepared
+    if prepared.scoped_job(ctx["request"],ctx.get("job") or {}):
+        return prepared.advance_render(client,ctx)
     _require_committed_destinations(client, ctx)
     if is_finished(ctx):
         return "done"
