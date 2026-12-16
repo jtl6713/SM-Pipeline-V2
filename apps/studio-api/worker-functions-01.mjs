@@ -14837,13 +14837,15 @@ export async function studioHealAmbiguousInstagramReelFailure(env, options = {})
     limit: Math.max(1, Number(options.limit || limit)),
     sortField: "Output_ID",
     sortDirection: "asc",
-    filterFormula: 'AND({Test_Run_ID}=BLANK(),{Platform}="Instagram",{Platform_Output_Type}="Instagram Reel",OR({Publish_Status}="Failed",{Publish_Status}="Publishing"),{Auto_Publish_Enabled}=1,{Do_Not_Publish}=0,{Published_At}=BLANK(),{Platform_Media_ID}!="",{Publish_Hold_Reason}=BLANK())',
+    filterFormula: 'AND({Test_Run_ID}=BLANK(),{Platform}="Instagram",{Platform_Output_Type}="Instagram Reel",OR({Publish_Status}="Failed",{Publish_Status}="Publishing"),{Do_Not_Publish}=0,{Published_At}=BLANK(),{Platform_Media_ID}!="")',
   });
   const pulses = [];
   for (const row of rows || []) {
     if (pulses.length >= limit) break;
-    if (!studioDeskHealAutoPublishEnabled(row)) continue;
-    if (String(f(row, "Publish_Hold_Reason") || "").trim()) continue;
+    const hold = String(f(row, "Publish_Hold_Reason") || "").trim();
+    if (hold && !/music duration not verified|voiceover url missing|recovery fanout requires separate safety verification/i.test(hold)) {
+      continue;
+    }
     const err = `${f(row, "Publish_Error_Message") || ""} ${f(row, "Output_Notes") || ""}`;
     const mediaId = String(f(row, "Platform_Media_ID") || "").trim();
     if (!mediaId || !/ambiguous|provider reconciliation|status_code:\s*ERROR|2207076|2207082|media upload has failed/i.test(err)) continue;
@@ -14857,9 +14859,11 @@ export async function studioHealAmbiguousInstagramReelFailure(env, options = {})
           body: JSON.stringify({
             fields: {
               Publish_Status: "Publishing",
+              Auto_Publish_Enabled: true,
               Publish_Retry_Eligible: true,
               Publish_Next_Retry_At: null,
               Manual_Fallback_Required: false,
+              Publish_Hold_Reason: null,
               Publish_Locked_By: "",
               Publish_Locked_At: null,
               Publish_Error_Message: "",
@@ -14880,22 +14884,30 @@ export async function studioHealAmbiguousInstagramReelFailure(env, options = {})
           media_id: mediaId.slice(0, 40),
         });
       } else if (!requeueDone) {
-        const cdn = String(f(row, "Studio_Preview_URL") || f(row, "Publish_Asset_URL") || "").trim();
+        const r2Key = String(f(row, "Studio_Preview_R2_Key") || "").trim().replace(/^\/+/, "");
+        const cdn = String(f(row, "Studio_Preview_URL") || f(row, "Publish_Asset_URL") || "").trim()
+          || (r2Key && /\.mp4$/i.test(r2Key) ? `https://media.chicagoshining.com/${r2Key}` : "");
         const cdnOk = /^https:\/\/media\.chicagoshining\.com\//i.test(cdn);
+        if (!cdnOk) {
+          pulses.push({ key: "IG_REEL_AMBIGUOUS_REQUEUE", id: row.id, skipped: "missing_cdn_mp4" });
+          continue;
+        }
         await airtableFetch(env, outputTable, row.id, {
           method: "PATCH",
           body: JSON.stringify({
             fields: {
               Publish_Status: "Ready to Publish",
+              Auto_Publish_Enabled: true,
               Publish_Retry_Eligible: true,
               Publish_Next_Retry_At: null,
               Manual_Fallback_Required: false,
+              Publish_Hold_Reason: null,
               Publish_Error_Message: "",
               Publish_Error_Stage: "",
               Publish_Locked_By: "",
               Publish_Locked_At: null,
               Platform_Media_ID: "",
-              ...(cdnOk ? { Publish_Asset_URL: cdn } : {}),
+              Publish_Asset_URL: cdn,
               Studio_Publish_Dispatch_Note:
                 "IG_REEL_AMBIGUOUS_REQUEUE: cleared ERROR media_id; one CDN create",
             },

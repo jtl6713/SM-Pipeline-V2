@@ -970,6 +970,35 @@ test("IG Reel ERROR media id with CDN preview requeues one create", () => {
   assert.equal(patch.body.publish_status, "Ready to Publish");
 });
 
+test("held Failed IG Reel ERROR with R2 key requeues before safety_hold_manual", () => {
+  const r2 = "studio/previews/recv2FiOR2Cirmjq2/jobs/job-20261125132612-6ac29309.mp4";
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Reel",
+    publish_status: "Failed",
+    auto_publish_enabled: false,
+    publish_hold_reason: "Music duration not verified; repair before rendering.",
+    publish_asset_url: "https://drive.google.com/file/d/1Li-6FcUa5UtNHw9MrCKSfBeDJY-7Nh68/view",
+    studio_preview_url: null,
+    final_file_url: null,
+    error_messages: {
+      Platform_Media_ID: "18132209932917943",
+      Publish_Error_Message: "Instagram Reel result ambiguous; provider reconciliation required. Meta status_code: ERROR. Status: Error: Media upload has failed with error code 2207076",
+      Studio_Publish_Dispatch_Note: "past-due-arm: safety hold stays unpublished",
+      Studio_Preview_R2_Key: r2,
+      Final_File_Storage_Status: "Uploaded",
+    },
+  });
+  assert.equal(pastDueIgReelAmbiguousErrorRequeueCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_REEL_AMBIGUOUS_ERROR_REQUEUE");
+  assert.equal(patch.body.auto_publish_enabled, true);
+  assert.equal(patch.body.publish_hold_reason, null);
+  assert.equal(patch.body.error_messages.Platform_Media_ID, "");
+  assert.equal(patch.body.publish_asset_url, `https://media.chicagoshining.com/${r2}`);
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+});
+
 test("a fresh FB photo lock is left in place", () => {
   const r = row({
     platform: "Facebook",
