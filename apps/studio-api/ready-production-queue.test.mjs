@@ -680,3 +680,21 @@ test("#4615 stale unbound discovery can yield to exact selected-photo owner; bou
  assert.equal(bound.job.selected_photo_revision,identity.selection_revision);
  assert.equal((await retireUnownedReadyDiscovery(bucket,{ideaId,profileId,snapshot:bound.job})).retired,false);
 });
+
+test("#4615 selector cannot spend a slot on a live owner regardless of persisted status",()=>{
+ const now=10000;
+ const jobs=[
+  {idea_id:"held-queued",profile_id:"la",status:"queued",owner:"other",lease_expires_ms:now+1000},
+  {idea_id:"held-review",profile_id:"nyc",status:"awaiting_review",owner:"other",lease_expires_ms:now+1000},
+  {idea_id:"available-la",profile_id:"la",status:"queued"},
+  {idea_id:"available-nyc",profile_id:"nyc",status:"awaiting_review"},
+ ];
+ assert.deepEqual(readyProductionSelectJobs(jobs,{nowMs:now,priorityIdeaIds:["held-queued"]}).map(j=>j.idea_id),["available-la","available-nyc"]);
+ assert.deepEqual(readyProductionSelectJobs(jobs,{nowMs:now+1001}).map(j=>j.idea_id),["held-queued","held-review"]);
+});
+test("#4615 duplicate inventory or second-pass filling cannot select an Idea twice",()=>{
+ const a={idea_id:"a",profile_id:"one",status:"queued"};
+ const b={idea_id:"b",profile_id:"one",status:"awaiting_review"};
+ const c={idea_id:"c",profile_id:"two",status:"queued"};
+ assert.deepEqual(readyProductionSelectJobs([a,a,b,c],{nowMs:10000,maxConcurrency:4,maxPerProfile:3}).map(j=>j.idea_id),["a","c","b"]);
+});
