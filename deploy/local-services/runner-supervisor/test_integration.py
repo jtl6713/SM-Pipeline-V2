@@ -11,10 +11,11 @@ from unittest.mock import MagicMock, patch
 
 from control_server import decode_command
 from journal import Journal
-from lifecycle import Lifecycle, Refused
+from lifecycle import Lifecycle, Refused, PreStopDeferred
+from owned_job import PreTerminationBusy
 from source_identity import blob, matches, safe_file, verify
 from test_lifecycle import Fake, SECRET, SOURCE
-from windows_runner import (drain_idle, health_matches, health_observation, request,
+from windows_runner import (WindowsRunner, drain_idle, health_matches, health_observation, request,
                             LOCAL, PUBLIC, PUBLIC_HEALTH_CLIENT, SCOPES, AUTHORITY, NoRedirect)
 
 class IntegrationFixtures(unittest.TestCase):
@@ -89,6 +90,36 @@ class IntegrationFixtures(unittest.TestCase):
         self.assertFalse(health_matches(dict(h, studio_write_source="airtable"), "v"))
         self.assertFalse(health_matches(dict(h, studio_concurrent_render_claim_protocol=True), "v"))
         self.assertFalse(health_matches(h, "wrong"))
+
+    def test_final_busy_sample_retries_only_before_termination(self):
+        adapter = MagicMock()
+        adapter.maintenance = None
+        adapter.job.owns_listener.return_value = True
+        adapter.job.stop_drained.side_effect = [PreTerminationBusy("busy"), None]
+        idle = {"ok": True, "enabled": True, "smv1_maintenance_active": True,
+                "active_jobs": 0, "active_resource_slots": dict.fromkeys(SCOPES, 0)}
+        with patch("windows_runner.request", side_effect=[{"ok": True}, idle, idle]) as req, patch("windows_runner.time.sleep"):
+            self.assertTrue(WindowsRunner.stop_drained(adapter))
+            self.assertEqual(adapter.job.stop_drained.call_count, 2)
+            self.assertEqual(req.call_count, 3)
+        for error in (RuntimeError("ambiguous termination"), ValueError("invalid telemetry")):
+            adapter = MagicMock()
+            adapter.maintenance = None
+            adapter.job.owns_listener.return_value = True
+            adapter.job.stop_drained.side_effect = error
+            with patch("windows_runner.request", side_effect=[{"ok": True}, idle]), patch("windows_runner.time.sleep"):
+                with self.assertRaises(type(error)) as refused:
+                    WindowsRunner.stop_drained(adapter)
+                self.assertIs(refused.exception, error)
+                self.assertEqual(adapter.job.stop_drained.call_count, 1)
+        adapter = MagicMock()
+        adapter.maintenance = None
+        adapter.job.owns_listener.return_value = True
+        adapter.job.stop_drained.side_effect = PreTerminationBusy("busy")
+        with patch("windows_runner.request", side_effect=[{"ok": True}, idle]), patch("windows_runner.time.monotonic", side_effect=[0, 0, 0, 481]), patch("windows_runner.time.sleep"):
+            with self.assertRaises(PreStopDeferred):
+                WindowsRunner.stop_drained(adapter)
+            self.assertEqual(adapter.job.stop_drained.call_count, 1)
 
     def test_public_health_transport_and_sanitized_error(self):
         opener = MagicMock()
