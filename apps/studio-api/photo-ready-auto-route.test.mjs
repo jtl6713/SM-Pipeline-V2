@@ -28,7 +28,7 @@ test("Photo Set and Carousel retain native planner; video retains scoped stories
 });
 test("existing manual, held, changed or linked requests cannot be rewritten",()=>{
   assert.equal(ordinaryPhotoReadyDraft({...idea,Studio_Production_Mode:"manual"},request,masters),false);
-  assert.equal(route({...idea,Studio_Photo_Wait_Status:"Waiting"}),null);
+  assert.throws(()=>route({...idea,Studio_Photo_Wait_Status:"Waiting"}),/not ready/);
   assert.throws(()=>route({...idea,Candidate_Status:"On Hold"}),/held/);
   assert.throws(()=>route(idea,{...request,Request_Status:"Submitted"}),/editable/);
   assert.throws(()=>route(idea,{...request,Promoted_Content_Item:["content"]}),/editable/);
