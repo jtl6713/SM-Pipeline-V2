@@ -1826,9 +1826,16 @@ export async function runWaitingIdeaPhotoMatches(env, { limit = 8 } = {}) {
       // failing unscanned ideas monopolize the next 12 slots forever, while
       // their failure is invisible in Studio_Photo_Match_JSON.
       try {
+        const current=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+        if (f(current,"Studio_Photo_Wait_Status")!=="Waiting") {
+          results.push({action:"error",idea_id:idea.id,error:error?.message||String(error)});
+          continue;
+        }
+        const rematch=item4ParseJson(f(current,"Studio_Photo_Match_JSON"),{})?.rematch_request_id;
         await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id, {
           method: "PATCH",
           body: JSON.stringify({ fields: { Studio_Photo_Match_JSON: JSON.stringify({
+            ...(rematch ? {rematch_request_id:rematch} : {}),
             evaluated_at: new Date().toISOString(),
             action: "error",
             reason: "matcher_error",
