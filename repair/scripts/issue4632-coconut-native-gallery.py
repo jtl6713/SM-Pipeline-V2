@@ -1,5 +1,6 @@
 """Exact Coconut Grove native review recovery. No provider dispatch or held writes."""
-import json, os, re, sys
+import json, os, re, sys, time
+from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime, timezone
 from urllib.parse import quote
@@ -31,6 +32,18 @@ def validate(n,row,parent,request,link,claims):
     clips=s.get("selected_clips")
     need(s.get("authority")=="studio_owner_uploaded_exact_source" and s.get("production_request_record_id")==REQUEST and s.get("production_request_output_record_id")==dest and s.get("selection_status")=="Selected" and s.get("validation_status")=="Valid" and s.get("aspect_ratio")=="4:5" and isinstance(clips,list) and len(clips)==6 and all(isinstance(x,dict) and x.get("media_kind")=="photo" and x.get("source_asset_id") for x in clips) and len({x["source_asset_id"] for x in clips})==6 and row.get("output_caption") and row.get("thumbnail_url"),"source_unverified")
     need(parent.get("thumbnail_url") and (parent.get("extras") or {}).get("Thumbnail_Status")=="Generated" and (parent.get("extras") or {}).get("Thumbnail_Google_Drive_File_ID"),"cover_unverified")
+CAPACITY_REASONS={"active_producer","active_worker","external_r3_active","reserved_fanout_turn","runnable_fifo_turn","preparation_owned","database_circuit","database_probe","maintenance","admission_paused",None}
+def capacity_summary(workload):
+    reason=workload.get("exact_preparation_wait_reason")
+    need(reason in CAPACITY_REASONS,"capacity_reason_unverified")
+    keys=("queued_jobs","runnable_queued_jobs","active_jobs","active_worker_heavy","active_exact_preparation")
+    counts={k:workload.get(k) for k in keys}
+    need(all(type(v) is int and v>=0 for v in counts.values()) and counts["runnable_queued_jobs"]<=counts["queued_jobs"] and counts["active_exact_preparation"]<=1,"capacity_counts_unverified")
+    return {"reason":reason,**counts}
+
+def marker_absent(marker):
+    return not os.path.lexists(marker)
+
 def selftest():
     import copy
     n=12883; oid,rid,platform,kind,mapping,dest=TARGETS[n]
@@ -47,6 +60,18 @@ def selftest():
     try: validate(n,o,p,r,l,[{"claim_id":"existing"}])
     except RuntimeError: pass
     else: raise AssertionError("prior claim")
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory() as tmp:
+        path=Path(tmp)/"attempt.json"
+        assert marker_absent(path)
+        path.write_text("{}")
+        assert not marker_absent(path)
+    counts=dict(queued_jobs=2,runnable_queued_jobs=1,active_jobs=1,active_worker_heavy=0,active_exact_preparation=0,exact_preparation_wait_reason="active_producer")
+    assert capacity_summary(counts)["reason"]=="active_producer"
+    for invalid in ({**counts,"active_jobs":True},{**counts,"exact_preparation_wait_reason":"unknown"},{**counts,"runnable_queued_jobs":3}):
+        try: capacity_summary(invalid)
+        except RuntimeError: pass
+        else: raise AssertionError("invalid capacity sample")
     print("COCONUT_GALLERY_FIXTURE=PASS")
 def main():
     import requests
@@ -70,6 +95,7 @@ def main():
     def health():
         h=get("/health");w=get("/admin/workload")
         need(h.get("version")==VERSION and h.get("ok") is True and h.get("studio_write_source")=="supabase" and h.get("studio_phase6_write_source")=="supabase" and h.get("supabase_pipeline_writes") is True and h.get("airtable_activity",{}).get("any_activity") is False and w.get("coordination_store_id")==g.coordination_store_id(),"live_authority")
+        return w
     def read(path):return _rest(cfg,path,"GET")
     def one(path):
         rows=read(path);need(isinstance(rows,list) and len(rows)==1,"identity_unverified");return rows[0]
@@ -90,13 +116,39 @@ def main():
         need(p and p.get("id")==PARENT and len(rows)==3 and {x.get("id") for x in rows}=={HELD,*[x[1] for x in TARGETS.values()]} and read_committed_fanout(client,r,p,rows),"fanout_unverified")
         return r,p
     health()
+    markers={n:RUNNER/("issue4632-coconut-gallery-"+str(n)+"-once.json") for n in TARGETS}
+    for n,marker in markers.items():
+        print("COCONUT_GALLERY_MARKER="+json.dumps({"output":n,"present":not marker_absent(marker)}),flush=True)
+    # Reconcile the previous attempt before any new mutation. Never delete
+    # or replace the original exclusive marker.
+    need(all(marker_absent(m) for m in markers.values()),"prior_attempt_reconciliation_required")
+    capacity_deadline=time.monotonic()+90
+    unresolved=[]
+    @contextmanager
+    def bounded_turn(n,marker,baseline,held_baseline):
+        # Catch only a confirmed pre-marker capacity refusal. Any lost
+        # ownership or failure after the intent is written is ambiguous.
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            try:
+                owned=stack.enter_context(g.exact_preparation_slot(wait_seconds=max(0,capacity_deadline-time.monotonic())))
+            except g.AdmissionDeferred:
+                need(marker_absent(marker) and state(n)==baseline and held()==held_baseline,"prior_attempt_reconciliation_required")
+                print("COCONUT_GALLERY_CAPACITY="+json.dumps({"output":n,**capacity_summary(health())}),flush=True)
+                unresolved.append(n)
+                yield None
+                return
+            yield owned
     for n in TARGETS:
         oid,rid,*_=TARGETS[n]
-        marker=RUNNER/("issue4632-coconut-gallery-"+str(n)+"-once.json")
-        need(not os.path.lexists(marker),"prior_attempt_reconciliation_required")
-        with g.exact_preparation_slot(wait_seconds=30) as owned:
+        marker=markers[n]
+        baseline=state(n);held_baseline=held()
+        with bounded_turn(n,marker,baseline,held_baseline) as owned:
+            if owned is None:
+                continue
             health();owned()
             before=state(n);h=held();r,p=family()
+            need(before==baseline and h==held_baseline and marker_absent(marker),"canonical_drift")
             slides=read("carousel_slides?deleted_from_carousel=eq.false&fields->PO_Output_ID=cs."+quote(json.dumps([n]))+"&select=airtable_record_id&limit=1")
             need(slides==[],"prior_slide_inventory")
             need(state(n)==before and held()==h,"canonical_drift");owned()
@@ -128,6 +180,7 @@ def main():
             final=client.get_record(PLATFORM_OUTPUTS_TABLE,rid)
             need(receipt.get("complete") is True and receipt.get("slide_count")==7 and receipt.get("provider_writes")==0 and receipt.get("human_approval_required") is True and gallery.verified_gallery(final) and held()==h,"gallery_completion_unconfirmed")
             print("COCONUT_GALLERY_4632="+json.dumps({"output":n,"slides":7,"status":"review_package_verified"}),flush=True)
+    need(not unresolved,"capacity_deferred_before_attempt")
 if __name__=="__main__":
     if "--self-test" in sys.argv:selftest()
     else:
