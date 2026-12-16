@@ -8,13 +8,11 @@ from pathlib import Path
 RUNNER=Path(r"D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service")
 PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
 LOCAL="http://127.0.0.1:3350"
-EXPECTED_VERSION="2026-12-15-atomic-preparation-governor-4632"
+EXPECTED_VERSION="2026-12-16-governors-generated-column-4632"
 # output UUID, legacy identity, parent UUID/key, request key, job, destination, platform, kind, reservation
 TARGETS={
- 12942:("d99ade86-a297-4121-b365-210605340dc3","recdKKRUpLGwHs8kH","b71ec730-fa09-4709-a272-84cd2d4ae5b3","recseVMQGPX01A1J2","recHhSHLkOSAR09e4","spj-c168c0e4096c","recYepmbAVUHl8zmA","Facebook","Reel","2027-01-06T03:23:00+00:00"),
- 12949:("881726aa-1047-4b67-a2eb-0207456e430d","rec9GpAjjAmLUtyzf","bc2112ab-c599-4ecd-b938-fb32d93a0415","recdpHixnIdsmc0o0","recflfnkoXRzanrIc","spj-de20a4b22fd3","recvvUM3HsIwn90ge","Facebook","Reel","2026-12-25T06:06:00+00:00"),
- 12987:("e238b0f8-6c80-4450-b3bb-684ebf519917","recUhaSeUzK64B38d","2092b743-10fc-4f55-9f3a-a78fe4a25b26","recug5lfPnuDnCq3e","recgEUFaGxwxHsRs4","spj-2471d2a047ef","recj1CL3KVbDTlURy","Instagram","Reel","2026-12-30T00:33:00+00:00"),
- 12988:("aae00d4c-3f5e-4a60-92ec-a0975d74156f","recIl4kFGNnRmAaOp","2092b743-10fc-4f55-9f3a-a78fe4a25b26","recug5lfPnuDnCq3e","recgEUFaGxwxHsRs4","spj-2471d2a047ef","reczzVSYDix5B8RNL","TikTok","Video Draft","2026-12-27T03:01:00+00:00"),
+ 12892:("c46ad5f0-82ae-48a4-902e-c4b2a79ac172","recT5B8R0r3CxTPTq","b66b4e8d-a037-4996-84eb-0d5c0b35d034","recNr0Y3Ek9Asz2vI","recUeYnYIXND2T7uu","spj-c40fa63aff10","recMvhGY4v0YcLIyY","Instagram","Reel","2027-01-04T06:06:00+00:00"),
+ 12911:("f7cec60d-d04f-4b3b-8bbb-51a451647388","recdByGFn23l145Cv","09dbc670-3f33-4e9e-879c-bc68d52e70b3","rec2OlTufD60stpRE","recXedpTCnqPb2tMv","spj-6d3c40da7e9f","recE6itxTml6LHQiW","Facebook","Reel","2026-12-21T06:06:00+00:00"),
 }
 PRESERVE=("do_not_publish","auto_publish_enabled","publish_status","review_status","scheduled_post_date","studio_scheduled_at","youtube_scheduled_publish_at","published_at","production_approved_at","platform_post_url","publish_asset_url","publish_retry_eligible","platform_publish_response","platform_publish_response_text","publish_hold_reason","publish_hold_source","selected_assets","render_clip_list","output_caption")
 FENCES=("Platform_Post_ID","Platform_Media_ID","Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Locked_At","YouTube_Video_ID","YouTube_Upload_ID","Publish_Attempt_Count","Studio_Publish_Dispatch_Count","Studio_Render_Review_Hold_Active","Studio_Render_Review_Hold_ID","Studio_Review_Hold_ID","Studio_Selected_Photo_Render_Claim","Studio_Scoped_Mix_4324","Studio_R4_Render_Claim_4403","SM_Factory_Supabase_Approval_Receipt","Studio_Story_Voiceover_Receipt_JSON","Remotion_Status_URL","Remotion_Error_Message","Timing_Status","Timing_Timeline_JSON")
@@ -29,14 +27,14 @@ def validate(n,o,parent,req,claims,now):
     b=o.get("error_messages") or {}; s=o.get("selected_assets") or {}; prep=s.get("render_prep") or {}; job=req.get("production_job") or {}
     require((o.get("id"),o.get("airtable_record_id"),o.get("content_item_id"),o.get("platform"),o.get("studio_output_type"))==(oid,rid,pid,platform,kind) and o.get("output_number")==n and parent.get("id")==pid and parent.get("airtable_record_id")==pk and req.get("airtable_record_id")==rk and req.get("id")==parent.get("production_request_id") and req.get("promoted_content_item_id")==pid and o.get("content_profile_id")==parent.get("content_profile_id"),"identity_changed")
     require(req.get("request_status")=="Promoted" and req.get("production_notes")=="origin=autonomous" and job.get("job_id")==jid and job.get("step")=="stamp" and job.get("route")=="uploaded:photo_sequence" and job.get("detail")=="Waiting for complete committed platform destination handoff" and not job.get("paused") and not job.get("error") and all(req.get(k)=="Ready" for k in ("master_asset_status","variant_status","output_plan_status")),"producer_changed")
-    require(o.get("output_status")=="In Production" and not o.get("render_status") and o.get("do_not_publish") is False and o.get("auto_publish_enabled") is not True and o.get("review_status") in (None,"") and o.get("publish_status")== (None if n==12987 else "Ready to Publish") and o.get("publish_retry_eligible")== (None if n==12987 else True),"lifecycle_fence")
+    require(o.get("output_status")=="In Production" and not o.get("render_status") and o.get("do_not_publish") is False and o.get("auto_publish_enabled") is not True and o.get("review_status") in (None,"") and o.get("publish_status")== (None if n==12892 else "Ready to Publish") and o.get("publish_retry_eligible")== (None if n==12892 else True),"lifecycle_fence")
     require(instant(o["scheduled_post_date"])==instant(date)>now and not any(o.get(k) for k in ("test_run_id","remotion_job_id","final_file_url","studio_preview_url","studio_scheduled_at","youtube_scheduled_publish_at","production_approved_at","published_at","platform_post_url","publish_asset_url","platform_publish_response","platform_publish_response_text","publish_hold_reason","publish_hold_source")) and not claims,"activity_fence")
     require(all(b.get(k) in (None,"",0,False,"0","false","null") for k in FENCES),"provider_fence")
     voice=(parent.get("extras") or {}).get("Voiceover_URL")
     require(voice and b.get("Voiceover_URL")==voice and o.get("output_caption") and b.get("Asset_Selection_Status")=="Selected" and b.get("Studio_Effective_Caption_Mode")=="AI decides" and b.get("Studio_Effective_Script_Mode")=="AI decides","source_copy_or_audio_changed")
     require(s.get("authority")=="studio_owner_uploaded_exact_source" and s.get("production_request_record_id")==rk and s.get("production_request_output_record_id")==dest and s.get("platform")==platform and s.get("output_type")==kind and s.get("selection_status")=="Selected" and s.get("validation_status")=="Valid","selected_authority_changed")
     clips=o.get("render_clip_list")
-    require(prep.get("validation_passed") is True and prep.get("render_status")=="Ready for Render" and prep.get("output_status")=="In Production" and prep.get("composition_id")==b.get("Composition_ID")=="ChicagoShiningPhotoSequence" and prep.get("output_filename")==b.get("Output_Filename") and prep.get("music_url")==b.get("Music_URL") and not prep.get("voiceover_url") and str(prep.get("render_total_frames"))==str(b.get("Render_Total_Frames"))=="900" and isinstance(clips,list) and len(clips)==(4 if n in (12942,12949) else 10) and json.loads(prep["render_clip_list_json"])==clips,"render_package_changed")
+    require(prep.get("validation_passed") is True and prep.get("render_status")=="Ready for Render" and prep.get("output_status")=="In Production" and prep.get("composition_id")==b.get("Composition_ID")=="ChicagoShiningPhotoSequence" and prep.get("output_filename")==b.get("Output_Filename") and prep.get("music_url")==b.get("Music_URL") and not prep.get("voiceover_url") and str(prep.get("render_total_frames"))==str(b.get("Render_Total_Frames"))=="900" and isinstance(clips,list) and len(clips)==(2 if n==12892 else 4) and json.loads(prep["render_clip_list_json"])==clips,"render_package_changed")
     require(sum(int(x["durationFrames"]) for x in clips)==900 and all(x.get("url") and int(x["durationFrames"])>0 for x in clips),"clip_timing_changed")
 def align_local_runner_port(environ):
     from urllib.parse import urlsplit
@@ -80,7 +78,7 @@ def selftest():
         env={"PORT":inherited,"UNRELATED":"preserved"}
         align_local_runner_port(env)
         assert env=={"PORT":"3350","UNRELATED":"preserved"}
-    n=12942;oid,rid,pid,pk,rk,jid,dest,platform,kind,date=TARGETS[n]
+    n=12911;oid,rid,pid,pk,rk,jid,dest,platform,kind,date=TARGETS[n]
     clips=[{"url":"https://example.invalid/"+str(i),"durationFrames":225} for i in range(4)]
     b={"Voiceover_URL":"original","Asset_Selection_Status":"Selected","Studio_Effective_Caption_Mode":"AI decides","Studio_Effective_Script_Mode":"AI decides","Composition_ID":"ChicagoShiningPhotoSequence","Output_Filename":"x.mp4","Music_URL":"music","Render_Total_Frames":900}
     prep={"validation_passed":True,"render_status":"Ready for Render","output_status":"In Production","composition_id":b["Composition_ID"],"output_filename":"x.mp4","music_url":"music","render_total_frames":900,"render_clip_list_json":json.dumps(clips)}
@@ -89,6 +87,18 @@ def selftest():
     r={"id":"request","airtable_record_id":rk,"promoted_content_item_id":pid,"request_status":"Promoted","production_notes":"origin=autonomous","production_job":{"job_id":jid,"step":"stamp","route":"uploaded:photo_sequence","detail":"Waiting for complete committed platform destination handoff"},"master_asset_status":"Ready","variant_status":"Ready","output_plan_status":"Ready"}
     now=datetime(2026,12,15,tzinfo=timezone.utc)
     validate(n,o,p,r,[],now)
+    # The second destination has a different source count and pristine publish fields.
+    n2=12892; a,ak,ap,apk,ar,aj,ad,apl,at,dt=TARGETS[n2]
+    clips2=[{"url":"https://example.invalid/"+str(i),"durationFrames":450} for i in range(2)]
+    p2={**p,"id":ap,"airtable_record_id":apk}
+    r2={**r,"airtable_record_id":ar,"promoted_content_item_id":ap,"production_job":{**r["production_job"],"job_id":aj}}
+    s2={**o["selected_assets"],"production_request_record_id":ar,"production_request_output_record_id":ad,"platform":apl,"output_type":at,"render_prep":{**prep,"render_clip_list_json":json.dumps(clips2)}}
+    o2={**o,"id":a,"airtable_record_id":ak,"content_item_id":ap,"output_number":n2,"platform":apl,"studio_output_type":at,"publish_status":None,"publish_retry_eligible":None,"scheduled_post_date":dt,"render_clip_list":clips2,"selected_assets":s2}
+    validate(n2,o2,p2,r2,[],now)
+    for bad in ({**o2,"render_clip_list":clips},{**o2,"publish_status":"Ready to Publish"},{**o2,"scheduled_post_date":"2026-12-14T00:00:00+00:00"}):
+        try:validate(n2,bad,p2,r2,[],now)
+        except RuntimeError:pass
+        else:raise AssertionError("unsafe second destination admitted")
     for patch in ({"do_not_publish":True},{"scheduled_post_date":"2027-01-07T03:23:00+00:00"},{"render_clip_list":[]},{"production_approved_at":"date"},{"remotion_job_id":"old"},{"error_messages":{**b,"Voiceover_URL":"different"}}):
         try:validate(n,{**o,**patch},p,r,[],now)
         except (RuntimeError,ValueError):pass
