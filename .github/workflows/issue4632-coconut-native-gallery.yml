@@ -33,7 +33,9 @@ jobs:
           body=w.split('\n  exact-gallery:\n',1)[1]
           assert body.count('-X POST "$BASE/api/shell"')==1
           assert 'while (( SECONDS < deadline ))' in body
-          assert 'with g.exact_preparation_slot' in s and 'marker.open("x"' in s
+          assert 'stack.enter_context(g.exact_preparation_slot' in s and 'marker.open("x"' in s
+          assert 'capacity_deadline=time.monotonic()+90' in s and 'capacity_deferred_before_attempt' in s
+          assert s.index('need(all(marker_absent(m)') < s.index('marker.open("x"')
           assert 'gallery.complete_gallery' in s and 'gallery.verified_gallery' in s
           assert 'do_not_publish=eq.false' in s and 'production_approved_at=is.null' in s
           PY
@@ -117,6 +119,17 @@ jobs:
                   assert value=={'output':value['output'],'slides':7,'status':'review_package_verified'}
                   assert value['output'] in (12883,12884)
                   proofs.append(value['output']);print(line)
+              elif re.fullmatch(r'COCONUT_GALLERY_MARKER=\{.*\}',line):
+                  value=json.loads(line.split('=',1)[1])
+                  assert set(value)=={'output','present'} and value['output'] in (12883,12884) and type(value['present']) is bool
+                  print(line)
+              elif re.fullmatch(r'COCONUT_GALLERY_CAPACITY=\{.*\}',line):
+                  value=json.loads(line.split('=',1)[1])
+                  assert set(value)=={'output','reason','queued_jobs','runnable_queued_jobs','active_jobs','active_worker_heavy','active_exact_preparation'}
+                  assert value['output'] in (12883,12884)
+                  assert value['reason'] in (None,'active_producer','active_worker','external_r3_active','reserved_fanout_turn','runnable_fifo_turn','preparation_owned','database_circuit','database_probe','maintenance','admission_paused')
+                  assert all(type(value[k]) is int and value[k]>=0 for k in set(value)-{'output','reason'})
+                  print(line)
               elif re.fullmatch(r'COCONUT_GALLERY_BLOCKED=[A-Za-z0-9_]+',line): print(line)
           assert job['status']=='ok' and sorted(proofs)==[12883,12884]
           PY
