@@ -272,6 +272,26 @@ jobs:
           echo "Exact Worker deployment not verified; refusing Pages upload." >&2
           exit 1
 
+      - name: Require exact verified #4615 Worker before mode-media Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! grep -Fq '0.6.1204-idea-mode-media-separation' apps/studio-web/index.html; then exit 0; fi
+          worker_sha=9ba2a41a1a2bf423aa89a1d62e6316cf46cf5cc9
+          git fetch --no-tags --depth=1 origin "$worker_sha"
+          if ! git diff --quiet "$worker_sha" "$GITHUB_SHA" -- apps/studio-api; then
+            echo "Worker source changed since the exact #4615 release; refusing Pages upload." >&2
+            exit 1
+          fi
+          state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$worker_sha/status" --jq '[.statuses[] | select(.context=="production/studio-api-worker")][0].state // "pending"')
+          if [[ "$state" != "success" ]]; then
+            echo "Exact #4615 Worker deployment not verified; refusing Pages upload." >&2
+            exit 1
+          fi
+          echo "idea_mode_media_worker_verified=$worker_sha"
+
       - name: Deploy staged files to existing Pages production branch
         shell: bash
         run: |
