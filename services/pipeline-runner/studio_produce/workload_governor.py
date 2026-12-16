@@ -317,8 +317,11 @@ def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=Fals
     """
     if not enabled() or recovery_read_only_active() or not request_id or not job_id:
         return "recovery_admission_unavailable"
+    original_revision="0c94468d18bdc905b3ff7b3949a334337e8f1aa54417c8a9d57f104d8f4d1eae"
+    corrective_transaction="428c9:7270f6ef44eb5e89d3f12de8745c69a9547ad9c5:0c94468d18bdc905b3ff7b3949a334337e8f1aa54417c8a9d57f104d8f4d1eae"
     if source_revision is not None and (not committed_render or committed_stamp or gallery_cover_reconciliation
-            or (request_id,job_id,source_revision)!=("recvKBITrNnmnU4YO","spj-bfa5227e219b","0c94468d18bdc905b3ff7b3949a334337e8f1aa54417c8a9d57f104d8f4d1eae")):
+            or (request_id,job_id)!=("recvKBITrNnmnU4YO","spj-bfa5227e219b")
+            or source_revision not in {original_revision,corrective_transaction}):
         return "recovery_admission_unavailable"
     if committed_render and (committed_stamp or gallery_cover_reconciliation or (request_id,job_id) not in {("recKcZPfzzKG8iw92","spj-34eb24df05c1"),("recvKBITrNnmnU4YO","spj-bfa5227e219b")}):
         return "recovery_admission_unavailable"
@@ -346,6 +349,13 @@ def rearm_parked_story_job(request_id: str, job_id: str, *, committed_stamp=Fals
         now = time.time()
         if source_revision is not None:
             if not db.execute("SELECT 1 FROM producer_story_recovery_admissions WHERE request_id=? AND job_id=?",(request_id,job_id)).fetchone():
+                db.commit()
+                return "recovery_admission_unavailable"
+            # A corrective transaction can be admitted only after both historical
+            # receipts exist; no receipt deletion, replacement, or generic replay.
+            if source_revision==corrective_transaction and not db.execute(
+                    "SELECT 1 FROM producer_source_revision_admissions WHERE request_id=? AND job_id=? AND revision=?",
+                    (request_id,job_id,original_revision)).fetchone():
                 db.commit()
                 return "recovery_admission_unavailable"
             inserted=db.execute("""INSERT OR IGNORE INTO producer_source_revision_admissions
