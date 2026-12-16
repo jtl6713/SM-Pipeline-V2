@@ -32,6 +32,8 @@ jobs:
           for token in ('uploader.put_object','session.post','session.patch','session.delete','UPDATE producer_jobs','g.resource_slot','/jobs/studio-produce'):
               assert token not in s,token
           assert 'mode=ro' in s and 'with requests.get' in s
+          assert s.index('pin_runner_port(os.environ)',s.index('def main():')) < s.index('from config import PIPELINE_RUNNER_CODE_VERSION,load_settings')
+          assert 'client=AirtableClient(settings=settings)' in s
           PY
 
   observe:
