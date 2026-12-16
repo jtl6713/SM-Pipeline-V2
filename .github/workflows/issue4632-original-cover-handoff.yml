@@ -36,6 +36,9 @@ jobs:
           assert 'exact_preparation_slot(' not in s
           assert 'generate_thumbnail' not in s
           assert 'read_public(url,sha,fmt)' in s
+          assert 'storage_presence(response.status_code,payload,key,size)' in s
+          assert 'allow_missing' not in s
+          assert 'ensure_original(' in s
           assert 'production_approved_at=is.null' in s
           assert 'after[1:]==before[1:]' in s
           PY
@@ -120,6 +123,14 @@ jobs:
                   assert value['output'] in (12942,12949,12987,12988)
                   assert value['status']=='original_cover_cdn_verified' and re.fullmatch('[a-f0-9]{64}',value['sha256'])
                   proofs.append(value['output']);print(line)
+              elif re.fullmatch(r'ORIGINAL_COVER_(HTTP|STORAGE)=\{.*\}',line):
+                  value=json.loads(line.split('=',1)[1])
+                  assert type(value['status']) is int
+                  if line.startswith('ORIGINAL_COVER_HTTP='):
+                      assert set(value)=={'phase','status','mime_matches'} and value['phase']=='public_read' and type(value['mime_matches']) is bool
+                  else:
+                      assert set(value)=={'present','status'} and type(value['present']) is bool
+                  print(line)
               elif re.fullmatch(r'ORIGINAL_COVER_BLOCKED=[A-Za-z0-9_]+',line): print(line)
           assert job['status']=='ok' and sorted(proofs)==[12942,12949,12987,12988]
           PY
