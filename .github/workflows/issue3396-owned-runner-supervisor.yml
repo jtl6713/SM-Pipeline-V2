@@ -9,7 +9,7 @@ on:
       - 'deploy/local-services/Recover-RunnerSupervisorActivation.ps1'
       - 'deploy/local-services/Recover-RunnerDeployment4273.ps1'
       - 'deploy/local-services/Recover-RunnerDeployment3159.ps1'
-      - 'deploy/local-services/Recover-RunnerDeployment4632.ps1'
+      - 'deploy/local-services/Recover-RunnerDeployment4725.ps1'
       - 'deploy/local-services/Deploy-SMService.ps1'
       - 'deploy/local-services/Runner-LimitedControl.ps1'
       - 'deploy/local-services/Start-ChicagoShiningHidden*.ps1'
@@ -42,7 +42,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
-          foreach($file in @('../Runner-SupervisorControl.ps1','../Runner-SupervisorProvision.ps1','../Recover-RunnerSupervisorActivation.ps1','../Recover-RunnerDeployment4273.ps1','../Recover-RunnerDeployment3159.ps1','../Recover-RunnerDeployment4632.ps1','../Deploy-SMService.ps1','../Runner-LimitedControl.ps1','../Start-ChicagoShiningHidden.ps1','../Start-ChicagoShiningHiddenAll.ps1','../Invoke-OpsDashboardAction.ps1','../Invoke-DeskCompanion.ps1','../Run-DeskCompanionHourly.ps1')){
+          foreach($file in @('../Runner-SupervisorControl.ps1','../Runner-SupervisorProvision.ps1','../Recover-RunnerSupervisorActivation.ps1','../Recover-RunnerDeployment4273.ps1','../Recover-RunnerDeployment3159.ps1','../Recover-RunnerDeployment4725.ps1','../Deploy-SMService.ps1','../Runner-LimitedControl.ps1','../Start-ChicagoShiningHidden.ps1','../Start-ChicagoShiningHiddenAll.ps1','../Invoke-OpsDashboardAction.ps1','../Invoke-DeskCompanion.ps1','../Run-DeskCompanionHourly.ps1')){
             $tokens=$null;$errors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
             if($errors.Count){
@@ -520,14 +520,14 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
-          $text=Get-Content -LiteralPath '../Recover-RunnerDeployment4632.ps1' -Raw
-          foreach($needle in @('6fa66878e24c0910c52a438c51ba1be6f037754c','8d5e2f17916dbf3faebfd29d74b5863c94dd0743','5eb754d6be8f5c92df75a35a329b34abe859c8ca','deployment_fenced -eq $true','Wait-RecoveryDrain','Prior maintenance still active; no change','intent.json.pre-deploy-4632-49678011135-','[IO.File]::Replace($temp,$journalPath,$backup)','Journal rollback backup or ACL unverified','New retained ownership not proven')){
+          $text=Get-Content -LiteralPath '../Recover-RunnerDeployment4725.ps1' -Raw
+          foreach($needle in @('6fa66878e24c0910c52a438c51ba1be6f037754c','8d5e2f17916dbf3faebfd29d74b5863c94dd0743','5eb754d6be8f5c92df75a35a329b34abe859c8ca','deployment_fenced -eq $true','Wait-RecoveryDrain','Prior maintenance still active; no change','intent.json.pre-deploy-4725-49678011135-','[IO.File]::Replace($temp,$journalPath,$backup)','Journal rollback backup or ACL unverified','New retained ownership not proven')){
             if(-not $text.Contains($needle)){throw "Missing exact recovery fence: $needle"}
           }
           if($text.Contains('Replace-Protected $active') -or $text.Contains('initial_activation_recovery=@{') -or $text.Contains('Replace-Protected (Join-Path $code')){throw 'Unexpected supervisor replacement'}
           if($text.IndexOf('[IO.FileMode]::CreateNew') -lt 0 -or $text.IndexOf('[IO.FileMode]::CreateNew') -gt $text.IndexOf('$handles[2].Kill()')){throw 'Stop-attempt intent missing before stop'}
           $tokens=$null;$errors=$null
-          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerDeployment4632.ps1'),[ref]$tokens,[ref]$errors)
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerDeployment4725.ps1'),[ref]$tokens,[ref]$errors)
           if($errors.Count){throw 'Recovery parser error'}
           $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','Get-JournalAclIdentity')},$true))
           if($defs.Count -ne 2){throw 'Journal ACL guard definitions ambiguous'}
@@ -552,5 +552,5 @@ jobs:
             $changed=Get-Acl -LiteralPath $journal
             $changed.SetAccessRuleProtection((-not $changed.AreAccessRulesProtected),$true)
             if((Get-JournalAclIdentity $changed) -ceq $acl){throw 'Changed ACL inheritance protection accepted'}
-            Write-Host 'RUNNER4632_EXACT_ROLLBACK_FIXTURE=PASS'
+            Write-Host 'RUNNER4725_EXACT_ROLLBACK_FIXTURE=PASS'
           }finally{Remove-Item -LiteralPath $root -Recurse -Force}
