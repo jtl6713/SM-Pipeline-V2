@@ -32,12 +32,20 @@ def image_geometry_ok(index,asset_id,drive,format,size,prior_exact_package):
     # One original, already-accepted 9:16 720p still. The render remains
     # 1080x1920, and its unchanged final R5 media contract must pass.
     return (index,asset_id,drive,size)==(5,"recagt9yr2G9yQg84","1-aeZQw0B6Lm2GXaLlx51jJIDtCb7hOnm",(720,1280)) and prior_exact_package is True
+def audio_ledger_ok(narration):
+    receipts=narration.get("provider_receipts") or []
+    voice=narration.get("voice_id")
+    return (len(receipts)==11 and bool(voice)
+        and all(isinstance(r,dict) and r.get("provider")=="elevenlabs" and r.get("requested_voice_id")==voice
+                and bool(r.get("request_id")) and bool(r.get("history_item_id"))
+                and bool(re.fullmatch(r"[0-9a-f]{64}",str(r.get("audio_sha256","")))) for r in receipts)
+        and len({r["request_id"] for r in receipts})==11 and len({r["history_item_id"] for r in receipts})==11)
 def audio_identity_ok(narration,profile,file_id,url,byte_sha,url_sha):
     return (narration.get("content_id")=="recRjaHVba5em9xVF"
         and narration.get("profile_id")==profile and narration.get("file_id")==file_id and narration.get("url")==url
         and narration.get("audio_sha256")=="2329b7d01c909b786078f5f417b06bed1b76f72d72891901c4db19d6df890abd"
         and byte_sha==narration["audio_sha256"] and narration.get("provider")=="elevenlabs"
-        and len(narration.get("provider_receipts") or [])==10 and digest(url.encode())==url_sha)
+        and audio_ledger_ok(narration) and digest(url.encode())==url_sha)
 def music_decode_ok(duration,peak,start,loop):
     return bool(duration and duration>start+1 and (duration>=start+50.1 or loop is not False) and peak is not None and peak>-45)
 def selftest():
@@ -59,7 +67,10 @@ def selftest():
     assert not image_geometry_ok(5,"wrong","1-aeZQw0B6Lm2GXaLlx51jJIDtCb7hOnm","JPEG",(720,1280),True)
     assert not image_geometry_ok(5,"recagt9yr2G9yQg84","1-aeZQw0B6Lm2GXaLlx51jJIDtCb7hOnm","JPEG",(1280,720),True)
     url="https://drive.google.com/uc?id=originalDrive123"
-    sample={"content_id":"recRjaHVba5em9xVF","profile_id":"profile","file_id":"originalDrive123","url":url,"audio_sha256":"2329b7d01c909b786078f5f417b06bed1b76f72d72891901c4db19d6df890abd","provider":"elevenlabs","provider_receipts":[{}]*10}
+    sample={"content_id":"recRjaHVba5em9xVF","profile_id":"profile","file_id":"originalDrive123","url":url,"audio_sha256":"2329b7d01c909b786078f5f417b06bed1b76f72d72891901c4db19d6df890abd","provider":"elevenlabs","voice_id":"voice","provider_receipts":[{"provider":"elevenlabs","requested_voice_id":"voice","request_id":f"req{i}","history_item_id":f"hist{i}","audio_sha256":f"{i+1:064x}"} for i in range(11)]}
+    assert audio_ledger_ok(sample)
+    assert not audio_ledger_ok(dict(sample,provider_receipts=sample["provider_receipts"][:-1]))
+    assert not audio_ledger_ok(dict(sample,provider_receipts=[sample["provider_receipts"][0]]*11))
     assert audio_identity_ok(sample,"profile","originalDrive123",url,sample["audio_sha256"],digest(url.encode()))
     assert not audio_identity_ok(sample,"profile","originalDrive123",url,"wrong",digest(url.encode()))
     assert not audio_identity_ok(sample,"profile","originalDrive123",url,sample["audio_sha256"],sample["audio_sha256"])
@@ -162,6 +173,8 @@ def main():
     # not the file bytes. The original parent P2 receipt is the byte authority.
     from p2.narration_provenance import read_receipt
     narration=read_receipt(p["extras"]["Voiceover_Normalization_Details"])
+    need(audio_ledger_ok(narration),"narration_provider_ledger_unverified")
+    need(digest(voice)==narration.get("audio_sha256"),"narration_byte_checksum_mismatch")
     need(audio_identity_ok(narration,identity["content_profile_id"],drive_id(b["Voiceover_URL"]),b["Voiceover_URL"],digest(voice),media["contract"]["input_source_hashes"]["voiceover"]),"narration_identity_unverified")
     vp=probe_max_volume_db(voice);mp=probe_max_volume_db(music)
     # Narration duration (41.61s) is distinct from the accepted 50.1s
