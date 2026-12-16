@@ -28,6 +28,23 @@ jobs:
           t=ast.parse(Path('repair/scripts/issue4632-parent-audio-history.py').read_text())
           calls=[n.func.attr for n in ast.walk(t) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)]
           assert not set(calls)&{'post','put','patch','delete','request','execute','popen'}
+          # Validate local runner imports against the actual source tree, not
+          # merely syntax-compilation of a script with deferred imports.
+          root=Path('services/pipeline-runner')
+          for n in ast.walk(t):
+              if isinstance(n,ast.ImportFrom) and n.module and n.module.split('.')[0] in {'airtable','p2','studio_produce','render','audio','integrations','supabase_pipeline','config'}:
+                  path=root.joinpath(*n.module.split('.')).with_suffix('.py')
+                  assert path.is_file(), str(path)
+                  module=ast.parse(path.read_text(encoding='utf-8'))
+                  names={node.name for node in module.body if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef))}
+                  for node in module.body:
+                      if isinstance(node,(ast.Assign,ast.AnnAssign)):
+                          targets=node.targets if isinstance(node,ast.Assign) else [node.target]
+                          names.update(x.id for x in targets if isinstance(x,ast.Name))
+                      elif isinstance(node,(ast.Import,ast.ImportFrom)):
+                          names.update(x.asname or x.name.split('.')[0] for x in node.names)
+                  for symbol in n.names:
+                      assert symbol.name in names, f'{n.module}.{symbol.name} absent'
           PY
   observe:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -93,6 +110,8 @@ jobs:
               if re.fullmatch(r'PARENT_AUDIO_4632=\{.*\}',line):
                   row=json.loads(line.split('=',1)[1])
                   assert row.get('content') in (2503,2517) and row.get('provider_writes')==0 and row.get('production_writes')==0
+                  assert row.get('reason') not in ('ImportError','AttributeError','NameError','TypeError'), 'runtime_programming_error'
+                  assert not any(x.get('reason') in ('ImportError','AttributeError','NameError','TypeError') for x in row.get('scene_exceptions',[])), 'scene_programming_error'
                   rows.append(row)
                   print(line)
           assert job['status']=='ok' and sorted(x['content'] for x in rows)==[2503,2517]

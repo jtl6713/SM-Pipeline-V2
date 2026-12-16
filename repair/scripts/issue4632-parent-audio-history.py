@@ -100,6 +100,7 @@ def main():
     from p2.constants import VOICEOVER_DRIVE_FOLDER_ID
     from p2.narration_provenance import timeline_hash
     from studio_produce.timed_script import timed_script_from_request
+    from studio_produce.context import read_job
     from render.fields import field_str
     from audio.voiceover_duration import probe_audio_duration_bytes
     from audio.speech_activity import is_quiet_speech
@@ -134,7 +135,6 @@ def main():
         parent_id,request_id,job_id,profile,lease,count=TARGETS[n]
         item=client.get_record(CONTENT_ITEMS_TABLE,parent_id)
         request=client.get_record(PRODUCTION_REQUESTS_TABLE,request_id)
-        from studio_produce.job import read_job
         job=read_job(request)
         require(item.get("id")==parent_id and request.get("id")==request_id and job.get("job_id")==job_id
                 and job.get("step")=="escalated" and job.get("error")=="voiceover_claim_or_attempt_reconciliation_required","original_job_changed")
@@ -181,6 +181,8 @@ def main():
                     meta=json_get("https://api.elevenlabs.io/v1/history/"+h["history_item_id"])
                     require(match_history({"has_more":False,"history":[meta]},text,voice,start,end)==h,"history_metadata_changed")
                     matches.append({"scene":i,**h,**audio_get(h["history_item_id"])})
+                except (ImportError, AttributeError, NameError, TypeError):
+                    raise
                 except Exception as exc:
                     why=str(exc)
                     errors.append({"scene":i,"reason":why if re.fullmatch(r"[a-z_0-9]{1,80}",why) else type(exc).__name__})
@@ -192,6 +194,8 @@ def main():
                 out["status"]="complete_history_candidate"
                 # Candidate is not a committed P2 receipt; subsequent governed
                 # adoption must bind the exact source and retain the old lease.
+        except (ImportError, AttributeError, NameError, TypeError):
+            raise
         except Exception as exc:
             why=str(exc)
             out["reason"]=why if re.fullmatch(r"[a-z_0-9]{1,80}",why) else type(exc).__name__
