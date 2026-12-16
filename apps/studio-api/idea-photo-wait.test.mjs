@@ -770,3 +770,20 @@ test("automatic photo readiness requires actual named-place evidence across prof
   assert.equal(acquisitionPhotoLocationMatches({Primary_Location:"Forest Hills",Initiative:"Shining Beyond Downtown"},{Location:"Forest Hills, Queens"}),true);
   assert.equal(acquisitionPhotoLocationMatches({Primary_Location:"Forest Hills",Initiative:"Shining Beyond Downtown"},{Location:"Forest Hills Gardens, Queens"}),false);
 });
+
+test("Pilsen broad mural brief admits only classified Pilsen mural subjects, not other Chicago murals",()=>{
+  const brief={Primary_Location:"16th Street Murals",Neighborhood_or_Area:"Pilsen",Candidate_Title:"Pilsen Mural Color Blast",Idea_Summary:"A fast-cut tour of striking Pilsen murals and textures."};
+  const correct={Location:"Pilsen, Chicago", "Asset Name":"Photo 1",Asset_Description:"Colorful painted mural"};
+  assert.equal(acquisitionPhotoLocationMatches(brief,correct),true);
+  assert.equal(acquisitionPhotoLocationMatches(brief,{...correct,Location:"Wicker Park, Chicago"}),false);
+  assert.equal(acquisitionPhotoLocationMatches(brief,{...correct,Asset_Description:"Unrelated building"}),false);
+  assert.equal(acquisitionPhotoLocationMatches(brief,{...correct,Location:"Pilsen, Prague"}),false);
+  assert.equal(acquisitionPhotoLocationMatches({...brief,Idea_Summary:"Show murals on 16th Street."},correct),false);
+  assert.equal(acquisitionPhotoLocationMatches({...brief,Idea_Summary:"Show murals on 16th Street."},{...correct,Location:"16th Street Murals, Pilsen, Chicago"}),true);
+});
+test("Tiffany Dome brief needs actual dome subject at the Cultural Center",()=>{
+  const brief={Primary_Location:"Chicago Cultural Center",Candidate_Title:"Tiffany Dome Secret"};
+  assert.equal(acquisitionPhotoLocationMatches(brief,{Location:"Chicago Cultural Center, The Loop",Asset_Description:"Tiffany glass dome"}),true);
+  assert.equal(acquisitionPhotoLocationMatches(brief,{Location:"Chicago Cultural Center, The Loop",Asset_Description:"Building entrance"}),false);
+  assert.equal(acquisitionPhotoLocationMatches(brief,{Location:"360 Chicago, John Hancock Center",Asset_Description:"Dome"}),false);
+});

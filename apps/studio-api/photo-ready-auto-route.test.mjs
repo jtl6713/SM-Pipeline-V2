@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog } from "./photo-ready-auto-route.mjs";
+import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision } from "./photo-ready-auto-route.mjs";
 
 const id="recIdea00000000001", profile="recProf00000000001";
 const ids=["recMedia0000000001","recMedia0000000002"];
@@ -42,4 +42,23 @@ test("already attached wrong-place, wrong-profile and excluded media fail admiss
   assert.throws(()=>verifyPhotoReadyCatalog(route(),idea,[{...assets[0],fields:{...assets[0].fields,Location:"360 Chicago, John Hancock Center"}},assets[1]],profile,()=>null),/needs correction/);
   assert.throws(()=>verifyPhotoReadyCatalog(route(),idea,assets,"wrong",()=>null),/needs correction/);
   assert.throws(()=>verifyPhotoReadyCatalog(route(),idea,assets,profile,()=>"excluded"),/needs correction/);
+});
+
+test("machine-selected mismatched photos reopen only the same untouched Draft",()=>{
+  const a={...idea,Content_Profile:[profile],Studio_Photo_Match_JSON:JSON.stringify({action:"ready",selected:ids.map(id=>({id,confidence:"high"}))})};
+  const assets=ids.map((id,i)=>({id,fields:{Content_Profile:[profile],Location:i?"Chicago Cultural Center, The Loop":"360 Chicago, John Hancock Center"}}));
+  const opts={ideaId:id,rows:[{fields:{Output_Status:"Draft"}}],job:{},now:0};
+  const decide=(i=a,r=request,media=assets,o=opts)=>photoReadyRematchDecision(i,r,masters,media,profile,()=>null,o);
+  assert.deepEqual(decide().invalid,[ids[0]]);
+  assert.equal(decide({...a,Studio_Candidate_Manual_Selection:true}),null);
+  assert.equal(decide({...a,Candidate_Status:"Approved"}),null);
+  assert.equal(decide({...a,Studio_Hold_At:"now"}),null);
+  assert.equal(decide({...a,Studio_Photo_Match_JSON:"{}"}),null);
+  assert.equal(decide(a,{...request,Request_Status:"Submitted"}),null);
+  assert.equal(decide(a,request,assets,{...opts,job:{step:"running"}}),null);
+  assert.equal(decide(a,request,assets,{...opts,rows:[{fields:{Output_Status:"Draft",Platform_Output:["linked"]}}]}),null);
+  assert.equal(decide(a,request,assets.slice(1)),null);
+  assert.equal(decide(a,request,[{...assets[0],fields:{...assets[0].fields,Content_Profile:["other"]}},assets[1]]),null);
+  assert.equal(photoReadyRematchDecision(a,request,masters,assets,profile,()=>"excluded",opts),null);
+  assert.equal(decide(a,request,[{...assets[0],fields:assets[1].fields},assets[1]]),null);
 });

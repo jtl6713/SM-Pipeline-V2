@@ -73,6 +73,37 @@ export function photoReadyRoutePlanMatches(items,plan) {
     items.every(x=>Boolean(x.companion)===(x.output_type==="Story"));
 }
 
+
+const parse = value => {
+  try { return typeof value === "string" ? JSON.parse(value) : value; }
+  catch { return null; }
+};
+
+// Reopen only machine-selected, untouched Generated drafts with a positive
+// relevance mismatch. Missing catalog evidence, rights/eligibility failure,
+// operator selections and linked or active work are never rematch permission.
+export function photoReadyRematchDecision(idea, request, masters, assets, profileId, rejectReason, {ideaId, rows, job, now=Date.now()}={}) {
+  if (idea?.Candidate_Status !== "Generated" || request?.Request_Status !== "Draft" ||
+      text(request?.Production_Notes).split(/\r?\n/)[0] !== "origin=autonomous" ||
+      idea.Studio_Candidate_Manual_Selection || !Array.isArray(rows) ||
+      !job || typeof job !== "object" || Array.isArray(job) || Object.keys(job).length ||
+      rows.some(row=>list(row?.fields?.Platform_Output).length || row?.fields?.Output_Status!=="Draft")) return null;
+  let route;
+  try { route=photoReadyDraftEvidence(idea,request,masters,{ideaId,now}); } catch { return null; }
+  if (!route || !profileId || !same(list(idea.Content_Profile),[profileId]) ||
+      !Array.isArray(assets) || assets.length!==route.ids.length || typeof rejectReason!=="function") return null;
+  const receipt=parse(idea.Studio_Photo_Match_JSON);
+  if (receipt?.action!=="ready" || receipt.source || !same(list(receipt.selected).map(x=>x?.id),route.ids) ||
+      list(receipt.selected).some(x=>x?.confidence!=="high")) return null;
+  const invalid=[];
+  for (let i=0;i<assets.length;i++) {
+    const a=assets[i], fields=a?.fields||{};
+    if (a?.id!==route.ids[i] || !same(list(fields.Content_Profile),[profileId]) || rejectReason(a)) return null;
+    if (!acquisitionPhotoLocationMatches(idea,fields)) invalid.push(a.id);
+  }
+  return invalid.length ? {ids:route.ids, invalid, receipt} : null;
+}
+
 export function verifyPhotoReadyCatalog(route,ideaFields,assets,profileId,rejectReason) {
   if (!route || !profileId || typeof rejectReason!=="function" || assets.length!==route.ids.length)
     throw new Error("Photo-ready catalog evidence unavailable");
