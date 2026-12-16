@@ -109,7 +109,7 @@ jobs:
           for row in rows:
               print('NARRATION4615='+json.dumps(row,separators=(',',':')))
           for line in lines:
-              if re.fullmatch(r'NARRATION4615_(?:TRANSPORT|STOP)=[A-Za-z_]+',line):
+              if re.fullmatch(r'NARRATION4615_(?:TRANSPORT|STOP|STAGE)=[A-Za-z_]+',line):
                   print(line)
           print('narration4615_probe_rows='+str(len(rows)))
           assert job['status']=='ok', 'protected_observation_failed'
