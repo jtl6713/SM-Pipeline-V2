@@ -248,6 +248,15 @@ def process_one(
             "make_scenario_id": MAKE_SCENARIO_ID,
         }
 
+    from studio_produce import queued_governors_recovery as governors
+    if output.get("id") in governors.TARGETS:
+        from render.concurrent_claim import snapshot
+        try:
+            valid=governors.revised(snapshot(output))
+        except RuntimeError:
+            valid=False
+        if not valid:
+            return {"processed":False,"reason":"governors_source_revision_unverified","output_record_id":output["id"]}
     from studio_produce.selected_photo_render import KEY, current_render_identity, render_identity_error
     from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
 
