@@ -17,7 +17,8 @@ function fixture(t,opts={}){
  const post=async(p,b)=>{
   writes.push([p,b]);assert.equal(p,"/api/ideas/"+t.idea+"/match-photos");assert.deepEqual(b,{force:false});
   if(opts.ambiguous)throw Error("timeout_unknown");
-  const ids=Array.from({length:t.max},(_,i)=>"new"+i);
+  const ids=[...t.verified].slice(0,t.max);
+  if(opts.wrong)ids[0]=t.old[0];
   i.matched_media_asset_links=ids;
   r.studio_master_assets=ids.map(id=>({media_asset_record_id:id,source:"idea_photo_wait",media_kind:"photo",google_drive_file_id:"id",location:t.number===2664?"Chicago Cultural Center, The Loop":"Pilsen, Chicago",name:t.number===2664?"Tiffany Dome":"Pilsen murals"}));
   if(opts.wrong)r.studio_master_assets[0].location="Wicker Park";
@@ -25,8 +26,13 @@ function fixture(t,opts={}){
  };
  return {get,post,writes};
 }
-test("both fixed Ideas use exactly one nonforced authorized matcher and verify fresh masters",async()=>{for(const t of TARGETS){const f=fixture(t);const r=await runExactRematch(t,f.get,f.post,now);assert.equal(r.matched,true,JSON.stringify(r));assert.equal(f.writes.length,1);}});
-test("no mutation with changed selection, hold, manual mode, changed draft revision, producer revision, live claim, stale heartbeat or disabled profile",async()=>{const t=TARGETS[0];for(const opts of [{idea:{matched_media_asset_links:["different"]}},{idea:{is_on_hold:true}},{idea:{production_mode:"manual"}},{request:{status:"Promoted"}},{activeJob:true},{changedRevision:true},{revision:true},{live:true},{stale:true},{disabled:true}]){const f=fixture(t,opts);const r=await runExactRematch(t,f.get,f.post,now);assert.equal(r.attempted,false,JSON.stringify(r));assert.equal(f.writes.length,0);}});
-test("ambiguous result never retried and incorrect actual place never counted",async()=>{for(const opts of [{ambiguous:true},{wrong:true}]){const f=fixture(TARGETS[0],opts);const r=await runExactRematch(TARGETS[0],f.get,f.post,now);assert.equal(r.matched,false);assert.equal(f.writes.length,1);}});
-test("bridge only accepts exact authenticated method/path and no arbitrary parameters",()=>{const token="x".repeat(48),r=(method,path,secret=token)=>new Request("https://example.test"+path,{method,headers:{"X-3334-Acceptance-Token":secret}});assert.equal(exactAction(r("GET","/ready"),token),"ready");assert.equal(exactAction(r("POST","/match/2664"),token).idea,TARGETS[0].idea);for(const request of [r("POST","/match/9999"),r("GET","/match/2664"),r("POST","/match/2664?idea=other"),r("POST","/match/2663","wrong"),r("POST","/ready")])assert.equal(exactAction(request,token),null)});
+test("remaining exact Idea uses exactly one nonforced authorized matcher and verify fresh masters",async()=>{for(const t of TARGETS){const f=fixture(t);const r=await runExactRematch(t,f.get,f.post,now,async()=>{});assert.equal(r.matched,true,JSON.stringify(r));assert.equal(f.writes.length,1);}});
+test("no mutation with changed selection, hold, manual mode, changed draft revision, producer revision, live claim, stale heartbeat or disabled profile",async()=>{const t=TARGETS[0];for(const opts of [{idea:{matched_media_asset_links:["different"]}},{idea:{is_on_hold:true}},{idea:{production_mode:"manual"}},{request:{status:"Promoted"}},{activeJob:true},{changedRevision:true},{revision:true},{live:true},{stale:true},{disabled:true}]){const f=fixture(t,opts);const r=await runExactRematch(t,f.get,f.post,now,async()=>{});assert.equal(r.attempted,false,JSON.stringify(r));assert.equal(f.writes.length,0);}});
+test("ambiguous result never retried and incorrect actual place never counted",async()=>{for(const opts of [{ambiguous:true},{wrong:true}]){const f=fixture(TARGETS[0],opts);const r=await runExactRematch(TARGETS[0],f.get,f.post,now,async()=>{});assert.equal(r.matched,false);assert.equal(f.writes.length,1);}});
+test("bridge only accepts exact authenticated method/path and no arbitrary parameters",()=>{const token="x".repeat(48),r=(method,path,secret=token)=>new Request("https://example.test"+path,{method,headers:{"X-3334-Acceptance-Token":secret}});assert.equal(exactAction(r("GET","/ready"),token),"ready");assert.equal(exactAction(r("POST","/match/2663"),token).idea,TARGETS[0].idea);for(const request of [r("POST","/match/9999"),r("GET","/match/2664"),r("POST","/match/2664"),r("POST","/match/2663?idea=other"),r("POST","/match/2663","wrong"),r("POST","/ready")])assert.equal(exactAction(request,token),null)});
 
+test("a live Pilsen claim is read-only until the existing producer releases it",async()=>{
+  const opts={live:true};const f=fixture(TARGETS[0],opts);let waits=0;
+  const result=await runExactRematch(TARGETS[0],f.get,f.post,now,async()=>{assert.equal(f.writes.length,0);waits++;opts.live=false});
+  assert.equal(waits,1);assert.equal(result.matched,true,JSON.stringify(result));assert.equal(f.writes.length,1);
+});
