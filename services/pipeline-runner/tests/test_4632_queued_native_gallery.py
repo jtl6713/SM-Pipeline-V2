@@ -1,0 +1,142 @@
+"""No network or provider calls; exercise the real shared SQLite admission."""
+from unittest.mock import Mock
+import pytest
+from studio_produce import queued_gallery_recovery as q, prepared_parked_recovery as p
+from studio_produce import processor,steps,workload_governor as g
+
+def test_original_gallery_job_uses_prepared_route_and_never_external_slot(monkeypatch):
+    request={"id":q.REQUEST};job={"job_id":q.JOB,"step":"stamp"}
+    ctx={"request":request,"job":job,"producer_lease_valid":lambda:True}
+    client=Mock()
+    monkeypatch.setattr(p,"fresh_proof",lambda *_:{q.TARGETS[12883][1]:"ready"})
+    assert p.scoped_job(request,job)
+    assert steps.step_stamp(client,ctx)=="render"
+    client.update_record.assert_not_called()
+    monkeypatch.setattr(g,"exact_preparation_slot",Mock(side_effect=AssertionError("external admission")))
+    ctx["producer_lease_valid"]=lambda:False
+    with pytest.raises(steps.PreparedRecoveryWait):
+        steps.step_render(client,ctx)
+    client.update_record.assert_not_called()
+    g.exact_preparation_slot.assert_not_called()
+
+def test_gallery_queues_under_sustained_other_producer_then_claims_normally(tmp_path,monkeypatch):
+    monkeypatch.setenv("STUDIO_WORKLOAD_GOVERNOR_ENABLED","true")
+    monkeypatch.setenv("STUDIO_GOVERNOR_DB_PATH",str(tmp_path/"governor.sqlite3"))
+    monkeypatch.setenv("STUDIO_MAX_PRODUCER_JOBS","2")
+    monkeypatch.delenv("PIPELINE_RUNNER_RECOVERY_READ_ONLY",raising=False)
+    monkeypatch.delenv("PIPELINE_RUNNER_RECOVERY_PRODUCER_ONLY",raising=False)
+    monkeypatch.setattr(g,"max_jobs",lambda:2)
+    other="rec00000000000001"
+    g.enqueue(other)
+    assert g.claim_next()[0]==other
+    g.enqueue(q.REQUEST)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=? WHERE request_id=?",(g.MAX_CONSECUTIVE_YIELDS,q.REQUEST))
+    with pytest.raises(g.AdmissionDeferred):
+        with g.exact_preparation_slot(wait_seconds=0): pass
+    assert g.rearm_parked_story_job(q.REQUEST,q.JOB,committed_stamp=True)=="rearmed"
+    claim=g.claim_next()
+    assert claim and claim[0]==q.REQUEST and g.job_valid(*claim)
+    assert g.claim_next() is None
+    with g._connect() as db:
+        assert db.execute("SELECT count(*) FROM producer_jobs WHERE state='running'").fetchone()[0]==2
+        assert db.execute("SELECT count(*) FROM producer_story_recovery_admissions WHERE request_id=?",(q.REQUEST,)).fetchone()[0]==1
+
+def test_existing_gallery_marker_blocks_new_attempt(tmp_path,monkeypatch):
+    monkeypatch.setattr(q,"RUNNER",tmp_path)
+    assert not q.marker_path(12883).exists()
+    q.marker_path(12883).write_text("original attempt")
+    request={"id":q.REQUEST,"fields":{}}
+    job={"job_id":q.JOB,"step":"stamp","route":"uploaded:photo_sequence","detail":q.WAIT_DETAIL,"updated_at":"2000-01-01T00:00:00Z"}
+    parent={"id":q.PARENT}
+    outputs=[{"id":v[1]} for v in q.TARGETS.values()]+[{"id":q.HELD}]
+    monkeypatch.setattr(q,"canonical_family",lambda *_:({},{"production_job":job},{}))
+    monkeypatch.setattr(q,"target_state",lambda *_:({}, {}, [], []))
+    validate=Mock()
+    monkeypatch.setattr(q,"validate",validate)
+    assert q.prove_family(Mock(),request,job,parent,outputs,admission=True,parity=lambda *_:True,rest=Mock()) is None
+    validate.assert_not_called()
+    assert q.marker_path(12883).read_text()=="original attempt"
+
+def test_no_other_gallery_or_replacement_job_in_scope():
+    assert not p.scoped_job({"id":q.REQUEST},{"job_id":"different"})
+    assert not q.scoped_job({"id":"different"},{"job_id":q.JOB})
+
+def exact_fixture(n):
+    oid,rid,platform,kind,mapping,dest=q.TARGETS[n]
+    o=dict(id=oid,airtable_record_id=rid,output_number=n,content_item_id=q.PARENT_UUID,platform=platform,studio_output_type=kind,platform_output_type=mapping,content_profile_id="profile",output_status="In Production",render_status="Native Photo Route",review_status="Pending Review",publish_status="Ready to Publish",publish_retry_eligible=True,auto_publish_enabled=False,do_not_publish=False,output_caption="caption",thumbnail_url="cover",selected_assets=dict(authority="studio_owner_uploaded_exact_source",production_request_record_id=q.REQUEST,production_request_output_record_id=dest,selection_status="Selected",validation_status="Valid",aspect_ratio="4:5",selected_clips=[dict(media_kind="photo",source_asset_id=str(i)) for i in range(6)]))
+    p=dict(id=q.PARENT_UUID,airtable_record_id=q.PARENT,production_request_id=q.REQUEST_UUID,content_profile_id="profile",thumbnail_url="cover",extras=dict(Thumbnail_Status="Generated",Thumbnail_Google_Drive_File_ID="drive"))
+    r=dict(id=q.REQUEST_UUID,airtable_record_id=q.REQUEST,promoted_content_item_id=q.PARENT_UUID,request_status="Promoted",master_asset_status="Ready",variant_status="Ready",output_plan_status="Ready",production_job=dict(job_id="spj-a78dc0e6916b",step="stamp"))
+    l=dict(airtable_record_id=dest,platform_output_id=oid,production_request_id=q.REQUEST_UUID,content_item_id=q.PARENT_UUID,enabled=True,platform=platform,aspect_ratio="4:5")
+
+    o["updated_at"]="2026-12-15T01:01:39Z"
+    return o,p,r,l
+
+def cohort():
+    a,parent,request,link=exact_fixture(12883)
+    b,_,_,link2=exact_fixture(12884)
+    held={"airtable_record_id":q.HELD,"output_number":13159,"content_item_id":q.PARENT_UUID,
+        "do_not_publish":True,"auto_publish_enabled":False,"publish_hold_source":"pipeline",
+        "publish_hold_reason":q.gallery.FANOUT_HOLD,"output_status":"In Production",
+        "review_status":"Pending Review","publish_status":"Not Ready"}
+    request["production_job"].update(route="uploaded:photo_sequence",detail=q.WAIT_DETAIL,
+                                     updated_at="2000-01-01T00:00:00Z")
+    req={"id":q.REQUEST,"fields":{}}
+    par={"id":q.PARENT}
+    outputs=[{"id":a["airtable_record_id"]},{"id":b["airtable_record_id"]},{"id":q.HELD}]
+    rows={12883:a,12884:b}
+    links={12883:link,12884:link2}
+    def read(path):
+        if path.startswith("content_items?"): return [parent]
+        if path.startswith("production_requests?"): return [request]
+        if path.startswith("platform_outputs?airtable_record_id=eq."+q.HELD): return [held]
+        for n in rows:
+            if path.startswith("platform_outputs?id=eq."+rows[n]["id"]): return [rows[n]]
+            if path.startswith("production_request_outputs?platform_output_id=eq."+rows[n]["id"]): return [links[n]]
+        if path.startswith(("studio_render_claims_4403?","carousel_slides?")): return []
+        raise AssertionError(path)
+    return req,request["production_job"],par,outputs,rows,links,held,read
+
+def test_exact_canonical_gallery_scope_proof_and_held_fence(tmp_path,monkeypatch):
+    monkeypatch.setattr(q,"RUNNER",tmp_path)
+    req,job,par,outputs,rows,links,held,read=cohort()
+    def proof():return q.prove_family(Mock(),req,job,par,outputs,admission=True,parity=lambda *_:True,rest=read)
+    assert proof()=={q.TARGETS[12883][1]:"ready",q.TARGETS[12884][1]:"ready"}
+    held["do_not_publish"]=False
+    assert proof() is None
+    held["do_not_publish"]=True
+    links[12884]["enabled"]=False
+    assert proof() is None
+    links[12884]["enabled"]=True
+    rows[12883]["production_approved_at"]="2026-12-16"
+    assert proof() is None
+
+def test_scanner_actual_route_rearms_gallery_without_exclusive_slot(tmp_path,monkeypatch):
+    import supabase_pipeline
+    monkeypatch.setenv("STUDIO_WORKLOAD_GOVERNOR_ENABLED","true")
+    monkeypatch.setenv("STUDIO_GOVERNOR_DB_PATH",str(tmp_path/"governor.sqlite3"))
+    monkeypatch.delenv("PIPELINE_RUNNER_RECOVERY_READ_ONLY",raising=False)
+    monkeypatch.delenv("PIPELINE_RUNNER_RECOVERY_PRODUCER_ONLY",raising=False)
+    monkeypatch.setattr(g,"max_jobs",lambda:2)
+    monkeypatch.setattr(q,"RUNNER",tmp_path)
+    req,job,par,outputs,rows,links,held,read=cohort()
+    client=Mock()
+    client.get_record.side_effect=lambda _,oid:next(x for x in outputs if x["id"]==oid)
+    monkeypatch.setattr(processor,"AirtableClient",lambda:client)
+    monkeypatch.setattr(supabase_pipeline,"studio_write_source",lambda *_:"supabase")
+    monkeypatch.setattr(processor,"load_request",lambda *_:req)
+    monkeypatch.setattr(processor,"read_job",lambda *_:job)
+    monkeypatch.setattr(processor,"load_parent",lambda *_:par)
+    monkeypatch.setattr(processor,"load_outputs",lambda *_:outputs)
+    original=q.prove_family
+    monkeypatch.setattr(q,"prove_family",lambda *args,**kwargs:original(*args,admission=kwargs["admission"],parity=lambda *_:True,rest=read))
+    other="rec00000000000001"
+    g.enqueue(other);assert g.claim_next()[0]==other
+    g.enqueue(q.REQUEST)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=? WHERE request_id=?",(g.MAX_CONSECUTIVE_YIELDS,q.REQUEST))
+    assert processor.reconcile_idle_parked_family(q.REQUEST)=="rearmed"
+    claim=g.claim_next()
+    assert claim[0]==q.REQUEST and g.job_valid(*claim)
+    client.update_record.assert_not_called()
+    assert not any(q.marker_path(n).exists() for n in q.TARGETS)
