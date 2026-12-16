@@ -894,6 +894,7 @@ function Test-RunnerProvenPreStopDeferral {
                 if ($proven) {
                     $script:RunnerSupervisorLease=$null
                     $script:RunnerLaunchUncertain=$false
+                    $script:RunnerPreStopDeferred=$true
                     Write-Host 'RUNNER3396_PRESTOP_DEFERRED=incumbent_verified_unfenced'
                     throw 'Runner workload drain deferred; original runtime verified, no cutover performed; fresh deployment required'
                 }
@@ -1114,6 +1115,7 @@ function Get-AdaptiveTwoLaunchEnv([bool]$activate,[ValidateSet(2,3)][int]$target
 # after the hidden launcher printed health ok. Wait on the wrapper process
 # handle only, redirect its streams to files, and never kill its process tree.
 $script:RunnerLaunchUncertain=$false
+$script:RunnerPreStopDeferred=$false
 function Invoke-BoundedRunnerLauncher {
     param([string]$Launcher,[string]$LogDirectory,[int]$TimeoutMilliseconds=120000)
     New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null
@@ -1780,6 +1782,13 @@ try {
         $deploymentFailure = $_
         Write-Host ''
         Write-Host "DEPLOYMENT FAILED: $($deploymentFailure.Exception.Message)" -ForegroundColor Red
+
+        if ($Service -eq 'pipeline-runner' -and $script:RunnerPreStopDeferred -and -not $Modified -and -not $Stopped) {
+            Write-DeploymentHistory -Record @{
+                action='deployment_pre_stop_deferred';service=$Service;completed_at_utc=(Get-Date).ToUniversalTime().ToString('o');target_commit=$ResolvedCommit;prior_commit=$PriorCommit;backup=$BackupRoot;result='DEFERRED'
+            }
+            throw $deploymentFailure
+        }
 
         if ($Service -eq 'pipeline-runner' -and $script:RunnerLaunchUncertain) {
             Write-Warning 'Runner launch completion uncertain; preserving installed runtime and prior deployment receipt. Use owner-local reconciliation after verifying service identity, source and health. Maintenance release still runs.'
