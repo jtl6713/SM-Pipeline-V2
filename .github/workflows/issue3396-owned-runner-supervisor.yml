@@ -10,6 +10,7 @@ on:
       - 'deploy/local-services/Recover-RunnerDeployment4273.ps1'
       - 'deploy/local-services/Recover-RunnerDeployment3159.ps1'
       - 'deploy/local-services/Recover-RunnerDeployment4725.ps1'
+      - 'deploy/local-services/Recover-RunnerDeployment4729.ps1'
       - 'deploy/local-services/Deploy-SMService.ps1'
       - 'deploy/local-services/Runner-LimitedControl.ps1'
       - 'deploy/local-services/Start-ChicagoShiningHidden*.ps1'
@@ -42,7 +43,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
-          foreach($file in @('../Runner-SupervisorControl.ps1','../Runner-SupervisorProvision.ps1','../Recover-RunnerSupervisorActivation.ps1','../Recover-RunnerDeployment4273.ps1','../Recover-RunnerDeployment3159.ps1','../Recover-RunnerDeployment4725.ps1','../Deploy-SMService.ps1','../Runner-LimitedControl.ps1','../Start-ChicagoShiningHidden.ps1','../Start-ChicagoShiningHiddenAll.ps1','../Invoke-OpsDashboardAction.ps1','../Invoke-DeskCompanion.ps1','../Run-DeskCompanionHourly.ps1')){
+          foreach($file in @('../Runner-SupervisorControl.ps1','../Runner-SupervisorProvision.ps1','../Recover-RunnerSupervisorActivation.ps1','../Recover-RunnerDeployment4273.ps1','../Recover-RunnerDeployment3159.ps1','../Recover-RunnerDeployment4725.ps1','../Recover-RunnerDeployment4729.ps1','../Deploy-SMService.ps1','../Runner-LimitedControl.ps1','../Start-ChicagoShiningHidden.ps1','../Start-ChicagoShiningHiddenAll.ps1','../Invoke-OpsDashboardAction.ps1','../Invoke-DeskCompanion.ps1','../Run-DeskCompanionHourly.ps1')){
             $tokens=$null;$errors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
             if($errors.Count){
@@ -597,3 +598,16 @@ jobs:
           $text=Get-Content -LiteralPath '../Recover-RunnerDeployment4725.ps1' -Raw
           if($text.IndexOf('Wait-RecoveryFinalDrain $clock $stamp {') -gt $text.IndexOf('[IO.FileMode]::CreateNew') -or $text.IndexOf('[IO.FileMode]::CreateNew') -gt $text.IndexOf('$handles[2].Kill()')){throw 'Final proof/stop intent order invalid'}
           Write-Host 'RUNNER4725_FINAL_DRAIN_CONTENTION_FIXTURE=PASS'
+
+      - name: Assert exact repeated-deploy recovery installs reviewed supervisor before boot
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $s=Get-Content -LiteralPath '../Recover-RunnerDeployment4729.ps1' -Raw
+          foreach($required in @('49696789272','e0f7d9fb4578c5f60d2e16a1f81816be5ff5c002','deployment-4725-49678011135-stop-attempted.json','[IO.FileMode]::CreateNew','Get-JournalAclIdentity','Replace-VerifiedSupervisorFile $active','supervisor_commit=$Commit runner_source=$source')){
+            if(-not $s.Contains($required)){throw "Repeated incident recovery contract missing: $required"}
+          }
+          $stop=$s.IndexOf('RUNNER4729_RECOVERY_EXACT_STOP=PASS')
+          $install=$s.IndexOf('$stage=''install-approved-supervisor''')
+          $start=$s.IndexOf('Start-ScheduledTask -TaskName $taskName')
+          if($stop -lt 0 -or $install -le $stop -or $start -le $install){throw 'Unsafe supervisor installation ordering'}
