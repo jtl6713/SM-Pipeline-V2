@@ -83,3 +83,13 @@ $twoAgain=Get-AdaptiveTwoLaunchEnv $false 3
 if($three.REMOTION_MAX_CONCURRENT -ne '3' -or $three.REMOTION_RESOURCE_CAPACITY_TRIAL -ne '1'){throw 'adaptive three launch invalid'}
 if($twoAgain.REMOTION_MAX_CONCURRENT -ne '2' -or $twoAgain.REMOTION_RESOURCE_CAPACITY_TRIAL -ne '1'){throw 'adaptive three rollback invalid'}
 Write-Output 'REMOTION4403_ADAPTIVE_THREE_ROLLBACK_TESTS=2_PASS'
+
+# Same-cap source release must preserve adaptive three on launch AND rollback.
+foreach($activate in @($true,$false)){
+    $same=Get-AdaptiveTwoLaunchEnv $activate 3 $true
+    if($same.REMOTION_MAX_CONCURRENT -ne '3' -or $same.REMOTION_RESOURCE_CAPACITY_TRIAL -ne '1'){throw 'same-cap three launch or rollback invalid'}
+}
+$blocked=$false
+try{Get-AdaptiveTwoLaunchEnv $true 2 $true|Out-Null}catch{$blocked=$true}
+if(-not $blocked){throw 'same-cap invalid target accepted'}
+Write-Output 'REMOTION4632_SAME_CAP_ROLLBACK_TESTS=3_PASS'

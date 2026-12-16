@@ -1,14 +1,15 @@
-param([string]$Commit,[string]$DeployScript,[string]$HandoffScript,[switch]$OwnerAssistedStop,[switch]$AdaptiveTwoTrial,[switch]$AdaptiveThreeTrial)
+param([string]$Commit,[string]$DeployScript,[string]$HandoffScript,[switch]$OwnerAssistedStop,[switch]$AdaptiveTwoTrial,[switch]$AdaptiveThreeTrial,[switch]$SameCapThreeRelease)
 $ErrorActionPreference='Stop'
+if($SameCapThreeRelease){if($AdaptiveTwoTrial -or $AdaptiveThreeTrial -or $OwnerAssistedStop){throw 'same_cap_stop_mode_invalid'};$AdaptiveTwoTrial=$true}
 if($AdaptiveThreeTrial){if($AdaptiveTwoTrial -or $OwnerAssistedStop){throw 'dual_three_stop_mode_invalid'};$AdaptiveTwoTrial=$true}
-$priorCap=if($AdaptiveThreeTrial){2}else{1}
-$priorEnabled=[bool]$AdaptiveThreeTrial
-$floorCpu=if($AdaptiveThreeTrial){6}else{4}
-$floorRam=if($AdaptiveThreeTrial){10GB}else{8GB}
-$floorDisk=if($AdaptiveThreeTrial){35GB}else{30GB}
+$priorCap=if($SameCapThreeRelease){3}elseif($AdaptiveThreeTrial){2}else{1}
+$priorEnabled=[bool]($SameCapThreeRelease -or $AdaptiveThreeTrial)
+$floorCpu=if($SameCapThreeRelease -or $AdaptiveThreeTrial){6}else{4}
+$floorRam=if($SameCapThreeRelease -or $AdaptiveThreeTrial){10GB}else{8GB}
+$floorDisk=if($SameCapThreeRelease -or $AdaptiveThreeTrial){35GB}else{30GB}
 $priorVersion=if($AdaptiveTwoTrial){'2026-12-09-4403-concurrent-memory-v1'}else{'2026-12-06-4090-interrupted-recovery-v1'}
-$priorCommit=if($AdaptiveThreeTrial){'92089794a6a2d6d9dfdf43a984c3e991e185ed59'}elseif($AdaptiveTwoTrial){'107ad3bae4af918f1269f2888d2233cb25f1da63'}else{'747fbfdec8b68a195004b82d6e59f251a88213c2'}
-$expectedCap=if($AdaptiveThreeTrial){3}elseif($AdaptiveTwoTrial){2}else{1}
+$priorCommit=if($SameCapThreeRelease){'43abd5b7240f56ecda4e7118ace04458aa9a2c36'}elseif($AdaptiveThreeTrial){'92089794a6a2d6d9dfdf43a984c3e991e185ed59'}elseif($AdaptiveTwoTrial){'107ad3bae4af918f1269f2888d2233cb25f1da63'}else{'747fbfdec8b68a195004b82d6e59f251a88213c2'}
+$expectedCap=if($SameCapThreeRelease -or $AdaptiveThreeTrial){3}elseif($AdaptiveTwoTrial){2}else{1}
 $handoffArgs=@();if($AdaptiveTwoTrial){$handoffArgs=@('--current-release')}
 $base='D:\Content Creation\ChicagoShining Pipeline'
 $root=Join-Path $base 'Services\pipeline-runner\service'
@@ -124,7 +125,7 @@ try{
   Write-Output 'REMOTION2846_DRAIN_PASS=runner_and_renderer_idle_terminal_handoff_verified'
   # The new process starts with its local admission closed, before listen().
   [Environment]::SetEnvironmentVariable('REMOTION_BOOTSTRAP_ADMISSION_OWNER',$rendererOwner,'Process')
-  & $DeployScript -Service remotion-renderer -Commit $Commit -Yes -RemotionControlledBootstrap -RemotionTerminalHandoffScript $HandoffScript -RemotionOwnerAssistedStop:$OwnerAssistedStop -RemotionAdaptiveTwoTrial:($AdaptiveTwoTrial -and -not $AdaptiveThreeTrial) -RemotionAdaptiveThreeTrial:$AdaptiveThreeTrial
+  & $DeployScript -Service remotion-renderer -Commit $Commit -Yes -RemotionControlledBootstrap -RemotionTerminalHandoffScript $HandoffScript -RemotionOwnerAssistedStop:$OwnerAssistedStop -RemotionAdaptiveTwoTrial:($AdaptiveTwoTrial -and -not $AdaptiveThreeTrial -and -not $SameCapThreeRelease) -RemotionAdaptiveThreeTrial:$AdaptiveThreeTrial -RemotionSameCapThreeRelease:$SameCapThreeRelease
   if($LASTEXITCODE -and $LASTEXITCODE -ne 0){throw 'deploy_script_failed'}
   $h=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
   $p=Invoke-RestMethod -Uri 'https://render.chicagoshining.com/health' -TimeoutSec 15
