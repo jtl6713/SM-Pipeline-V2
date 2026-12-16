@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 
-from owned_job import OwnedJob
+from owned_job import OwnedJob, DrainBecameBusy
 
 class OwnershipTests(unittest.TestCase):
     def test_descendant_ownership_and_refused_stop(self):
@@ -34,8 +34,12 @@ class OwnershipTests(unittest.TestCase):
                 job.bind_listener(pid)
                 self.assertTrue(job.owns_listener(pid))
                 self.assertFalse(job.owns_listener(unrelated.pid))
-                with self.assertRaises(RuntimeError):
+                with self.assertRaises(DrainBecameBusy):
                     job.stop_drained(lambda: pid, lambda: False)
+                self.assertTrue(job.owns_listener(pid))
+                with self.assertRaises(RuntimeError) as invalid:
+                    job.stop_drained(lambda: pid, lambda: None)
+                self.assertNotIsInstance(invalid.exception, DrainBecameBusy)
                 self.assertTrue(job.owns_listener(pid))
                 with self.assertRaises(RuntimeError):
                     job.stop_drained(lambda: unrelated.pid, lambda: True)
