@@ -554,3 +554,46 @@ jobs:
             if((Get-JournalAclIdentity $changed) -ceq $acl){throw 'Changed ACL inheritance protection accepted'}
             Write-Host 'RUNNER4725_EXACT_ROLLBACK_FIXTURE=PASS'
           }finally{Remove-Item -LiteralPath $root -Recurse -Force}
+
+
+      - name: Exercise bounded final-drain contention without service mutation
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerDeployment4725.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Recovery parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','Get-RecoveryFailureCode','Wait-RecoveryFinalDrain')},$true))
+          if($defs.Count -ne 3){throw 'Final drain fixture function definitions ambiguous'}
+          foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
+          $clock=[pscustomobject]@{Elapsed=[pscustomobject]@{TotalSeconds=0}}
+          $script:drains=0;$script:proofs=0
+          function Wait-RecoveryDrain($clock,[string]$stamp){
+            if($stamp -cne 'exact-tree'){throw 'Changed test identity'}
+            $script:drains++
+          }
+          function Start-Sleep([int]$Seconds){$clock.Elapsed.TotalSeconds+=$Seconds}
+          # Every retry restarts the full drain and final proof.
+          $busy=@('Final drain no longer proven','Ops job active','Renderer not idle; no interruption','Additional child process present; preserve incumbent')
+          Wait-RecoveryFinalDrain $clock 'exact-tree' {
+            $script:proofs++
+            if($script:proofs -le $busy.Count){throw $busy[$script:proofs-1]}
+          }
+          if($script:drains -ne 5 -or $script:proofs -ne 5 -or $clock.Elapsed.TotalSeconds -ne 12){throw 'Transient final drain did not revalidate'}
+          foreach($failure in @('runner quiescence counters missing or invalid','runner quiescence unverifiable','Process tree changed after source verification','Original source changed during drain','Ops status unverified','Renderer counter not verified')){
+            $script:drains=0;$script:proofs=0;$clock.Elapsed.TotalSeconds=0
+            $refused=$false
+            try{Wait-RecoveryFinalDrain $clock 'exact-tree' {$script:proofs++;throw $failure}}catch{if($_.Exception.Message -ne $failure){throw};$refused=$true}
+            if(-not $refused -or $script:drains -ne 1 -or $script:proofs -ne 1 -or $clock.Elapsed.TotalSeconds -ne 0){throw 'Hard fence was retried'}
+          }
+          $script:drains=0;$script:proofs=0;$clock.Elapsed.TotalSeconds=477
+          $refused=$false
+          try{Wait-RecoveryFinalDrain $clock 'exact-tree' {$script:proofs++;throw 'Final drain no longer proven'}}catch{if($_.Exception.Message -ne 'Workload did not drain within bounded window'){throw};$refused=$true}
+          if(-not $refused -or $script:drains -ne 1 -or $script:proofs -ne 1 -or $clock.Elapsed.TotalSeconds -ne 480){throw 'Original budget replenished'}
+          $script:drains=0;$script:proofs=0;$clock.Elapsed.TotalSeconds=479
+          $refused=$false
+          try{Wait-RecoveryFinalDrain $clock 'exact-tree' {$script:proofs++;$clock.Elapsed.TotalSeconds=481}}catch{if($_.Exception.Message -ne 'Workload did not drain within bounded window'){throw};$refused=$true}
+          if(-not $refused -or $script:proofs -ne 1){throw 'Expired proof accepted'}
+          $text=Get-Content -LiteralPath '../Recover-RunnerDeployment4725.ps1' -Raw
+          if($text.IndexOf('Wait-RecoveryFinalDrain $clock $stamp {') -gt $text.IndexOf('[IO.FileMode]::CreateNew') -or $text.IndexOf('[IO.FileMode]::CreateNew') -gt $text.IndexOf('$handles[2].Kill()')){throw 'Final proof/stop intent order invalid'}
+          Write-Host 'RUNNER4725_FINAL_DRAIN_CONTENTION_FIXTURE=PASS'
