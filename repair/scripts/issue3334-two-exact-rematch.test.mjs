@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {TARGETS,runExactRematch,exactAction} from "./issue3334-two-exact-rematch.mjs";
+import {TARGETS,runExactRematch,exactAction,safeObservation} from "./issue3334-two-exact-rematch.mjs";
 const now=()=>Date.parse("2026-12-16T22:00:00Z");
 function fixture(t,opts={}){
  const profile="recT2rbKX3MF7cVFU",writes=[];
@@ -35,4 +35,10 @@ test("a live Pilsen claim is read-only until the existing producer releases it",
   const opts={live:true};const f=fixture(TARGETS[0],opts);let waits=0;
   const result=await runExactRematch(TARGETS[0],f.get,f.post,now,async()=>{assert.equal(f.writes.length,0);waits++;opts.live=false});
   assert.equal(waits,1);assert.equal(result.matched,true,JSON.stringify(result));assert.equal(f.writes.length,1);
+});
+
+test("read-only observation exposes only the fixed pair and never the raw ownership token or last error",()=>{
+ const pack={ok:true,read_only:true,source:"worker_r2_binding",heartbeat:{status:"running"},jobs:[{idea_id:"recInsSQeg8uYfbb9",found:true,status:"running",lease_expires_ms:now()+1000,owner:"private-token",last_error:"private-error"},{idea_id:"reclVjWmg8dEgeIl0",found:false}]};
+ const r=safeObservation(pack,now());assert.equal(r.jobs[0].lease_active,true);assert.equal(r.jobs.length,2);assert.doesNotMatch(JSON.stringify(r),/private-token|private-error/);
+ assert.throws(()=>safeObservation({...pack,jobs:[pack.jobs[0],{idea_id:"other"}]},now()));
 });

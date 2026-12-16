@@ -13,6 +13,13 @@ const requestPath=t=>"/api/production-requests/"+t.request;
 const progressPath=t=>requestPath(t)+"?fields=producer-progress";
 const profilePath="/api/operations/profiles?selected_only=1&profile="+PROFILE;
 const diagnostic=t=>"/api/admin/ready-production-diagnostic?ideas="+t.idea;
+const observationIds=["recInsSQeg8uYfbb9","reclVjWmg8dEgeIl0"];
+const observationPath="/api/admin/ready-production-diagnostic?ideas="+observationIds.join(",");
+export function safeObservation(pack,now=Date.now()){
+  check(pack?.ok===true&&pack.read_only===true&&pack.source==="worker_r2_binding"&&Array.isArray(pack.jobs)&&pack.jobs.length===2&&observationIds.every(id=>pack.jobs.some(j=>j.idea_id===id)),"queue_observation_unverified");
+  const h=pack.heartbeat||{};
+  return {observed_at:new Date(now).toISOString(),heartbeat:{updated_at:h.updated_at||null,status:h.status||null,stage:h.stage||null,claimed:h.claimed??null},jobs:pack.jobs.map(j=>({idea_id:j.idea_id,found:j.found===true,status:j.status||null,stage:j.stage||null,updated_at:j.updated_at||null,lease_expires_ms:Number(j.lease_expires_ms||0),lease_active:Number(j.lease_expires_ms||0)>now,next_attempt_ms:Number(j.next_attempt_ms||0),attempts:Number(j.attempts||0),consecutive_admission_deferrals:Number(j.consecutive_admission_deferrals||0),last_admission_denial:j.last_admission_denial||null,production_request_id:j.production_request_id||null,last_tick_selected:arr(h.selected).includes(j.idea_id),last_tick_result:arr(h.results).find(r=>r.idea_id===j.idea_id)?.status||null}))};
+}
 function assertIdea(t,i){
   check(i?.id===t.idea&&Number(i.candidate_id)===t.number&&i.title===t.title&&same(i.content_profile_links,[PROFILE]),"idea_identity_changed");
   check(i.status==="Generated"&&i.production_mode==="automatic"&&i.production_source==="idea"&&i.content_type===t.type&&Number(i.carousel_slide_count_min)===t.min&&Number(i.carousel_slide_count_max)===t.max,"idea_mode_or_brief_changed");
@@ -50,7 +57,7 @@ export async function runExactRematch(t,get,post,now=Date.now,sleep=ms=>new Prom
     // No competing producer. Poll read-only ownership a bounded number of
     // times, rechecking the exact untouched Idea and request each time.
     let q;
-    for(let n=0;n<=12;n++){
+    for(let n=0;n<=24;n++){
       const again=(await get(ideaPath(t))).record;assertIdea(t,again);
       assertProgress(t,await get(progressPath(t)));
       q=await get(diagnostic(t));
@@ -58,10 +65,22 @@ export async function runExactRematch(t,get,post,now=Date.now,sleep=ms=>new Prom
       result.queue_status=j?.found===true?String(j.status||"unknown").slice(0,40):j?.found===false?"not_found":"unknown";
       result.queue_stage=String(j?.stage||"").slice(0,60);
       result.heartbeat_at=q?.heartbeat?.updated_at||null;
+      result.observed_at=new Date(now()).toISOString();
+      result.queue_updated_at=j?.updated_at||null;
+      result.lease_expires_ms=Number(j?.lease_expires_ms||0);
+      result.lease_active=result.lease_expires_ms>now();
+      result.next_attempt_ms=Number(j?.next_attempt_ms||0);
+      result.attempts=Number(j?.attempts||0);
+      result.admission_deferrals=Number(j?.consecutive_admission_deferrals||0);
+      result.admission_denial=j?.last_admission_denial||null;
+      result.heartbeat_stage=q?.heartbeat?.stage||null;
+      result.heartbeat_status=q?.heartbeat?.status||null;
+      result.last_tick_selected=arr(q?.heartbeat?.selected).includes(t.idea);
+      result.last_tick_result=arr(q?.heartbeat?.results).find(x=>x.idea_id===t.idea)?.status||null;
       try {assertQueue(t,q,now());break;}
       catch(e){
         if(e.message!=="live_or_terminal_queue_owner"||j?.status!=="running"||
-          (j.production_request_id&&j.production_request_id!==t.request)||n===12)throw e;
+          (j.production_request_id&&j.production_request_id!==t.request)||n===24)throw e;
         await sleep(5000);
       }
     }
@@ -88,6 +107,7 @@ export function exactAction(req,token){
   if(typeof token!=="string"||token.length<32||req.headers.get("X-3334-Acceptance-Token")!==token)return null;
   const u=new URL(req.url);if(u.search)return null;
   if(req.method==="GET"&&u.pathname==="/ready")return "ready";
+  if(req.method==="GET"&&u.pathname==="/diagnostics")return "diagnostics";
   if(req.method==="POST"){const t=TARGETS.find(t=>u.pathname==="/match/"+t.number);if(t)return t}
   return null;
 }
@@ -95,7 +115,7 @@ export default {async fetch(request,env){
   const action=exactAction(request,READBACK_TOKEN);
   if(!action)return new Response("Not found",{status:404});
   if(action==="ready")return Response.json({ready:true,scope:"3334-two-exact-rematch"},{headers:{"Cache-Control":"no-store"}});
-  const getAllowed=new Set([profilePath,ideaPath(action),progressPath(action),diagnostic(action)]);
+  const getAllowed=action==="diagnostics"?new Set([observationPath]):new Set([profilePath,ideaPath(action),progressPath(action),diagnostic(action)]);
   const invoke=async(path,body)=>{
     const get=body===undefined;
     check(get?getAllowed.has(path):path===ideaPath(action)+"/match-photos"&&Object.keys(body).length===1&&body.force===false,"route_not_allowlisted");
@@ -104,6 +124,10 @@ export default {async fetch(request,env){
     if(!response.ok)throw Error("studio_http_"+response.status+":"+(path===profilePath?"profile":path===diagnostic(action)?"queue":path===progressPath(action)?"progress":get?"idea":"match"));
     return response.json();
   };
+  if(action==="diagnostics"){
+    try{return Response.json(safeObservation(await invoke(observationPath)),{headers:{"Cache-Control":"no-store"}})}
+    catch{return Response.json({error:"queue_observation_unverified"},{status:503})}
+  }
   const result=await runExactRematch(action,p=>invoke(p),(p,b)=>invoke(p,b));
   return Response.json(result,{status:result.matched?200:409,headers:{"Cache-Control":"no-store"}});
 }};
