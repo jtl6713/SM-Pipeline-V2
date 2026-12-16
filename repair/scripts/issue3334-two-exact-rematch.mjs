@@ -3,8 +3,8 @@
 // Never change production state directly, force matching, approve, publish, or schedule.
 const PROFILE="recT2rbKX3MF7cVFU";
 export const TARGETS=Object.freeze([
-  {number:2664,idea:"reclVjWmg8dEgeIl0",request:"recdAmrBOcDDm8Z6k",business:"PR-20261214063100-ITQB0Y",title:"Tiffany Dome Secret",type:"Feed Post",min:1,max:4,old:["recZPwZKqvH962dTJ","recB9HELzr1apLrjG","recWpKhMTw6tYjlZ9","rec0CCpsUH5LLKHbL"],wrong:["recZPwZKqvH962dTJ","recB9HELzr1apLrjG"]},
-  {number:2663,idea:"recInsSQeg8uYfbb9",request:"recuiNyoH2NoyH56h",business:"PR-20261214063019-7U00XX",title:"Pilsen Mural Color Blast",type:"Vertical Short Video",min:5,max:10,old:["recdpYvHC6GkT4ltX","rectimiBApKFyu2eU","recF7ipCbOFkk2DgX","recx2kdgzI2i09dUa","recdaFV1cRWNxj8rC","recVHrJj92YW0J8FZ","recmmfsKYHCJw3dcx","recrsVd8VysgcHNUl","recKc2nFaoR1sVldC","recsDwbVlomWCduue"],wrong:["recdpYvHC6GkT4ltX","rectimiBApKFyu2eU","recF7ipCbOFkk2DgX","recx2kdgzI2i09dUa","recdaFV1cRWNxj8rC","recVHrJj92YW0J8FZ","recmmfsKYHCJw3dcx","recrsVd8VysgcHNUl","recKc2nFaoR1sVldC","recsDwbVlomWCduue"]}
+  {number:2664,requestUpdated:"2026-12-14T06:31:01.457Z",idea:"reclVjWmg8dEgeIl0",request:"recdAmrBOcDDm8Z6k",business:"PR-20261214063100-ITQB0Y",title:"Tiffany Dome Secret",type:"Feed Post",min:1,max:4,old:["recZPwZKqvH962dTJ","recB9HELzr1apLrjG","recWpKhMTw6tYjlZ9","rec0CCpsUH5LLKHbL"],wrong:["recZPwZKqvH962dTJ","recB9HELzr1apLrjG"]},
+  {number:2663,requestUpdated:"2026-12-14T06:30:19.909Z",idea:"recInsSQeg8uYfbb9",request:"recuiNyoH2NoyH56h",business:"PR-20261214063019-7U00XX",title:"Pilsen Mural Color Blast",type:"Vertical Short Video",min:5,max:10,old:["recdpYvHC6GkT4ltX","rectimiBApKFyu2eU","recF7ipCbOFkk2DgX","recx2kdgzI2i09dUa","recdaFV1cRWNxj8rC","recVHrJj92YW0J8FZ","recmmfsKYHCJw3dcx","recrsVd8VysgcHNUl","recKc2nFaoR1sVldC","recsDwbVlomWCduue"],wrong:["recdpYvHC6GkT4ltX","rectimiBApKFyu2eU","recF7ipCbOFkk2DgX","recx2kdgzI2i09dUa","recdaFV1cRWNxj8rC","recVHrJj92YW0J8FZ","recmmfsKYHCJw3dcx","recrsVd8VysgcHNUl","recKc2nFaoR1sVldC","recsDwbVlomWCduue"]}
 ]);
 const arr=x=>Array.isArray(x)?x:[];
 const same=(x,y)=>Array.isArray(x)&&Array.isArray(y)&&JSON.stringify(x)===JSON.stringify(y);
@@ -13,6 +13,7 @@ const masters=r=>arr(r?.studio_master_assets);
 const assetIds=r=>masters(r).map(x=>x.media_asset_record_id);
 const ideaPath=t=>"/api/ideas/"+t.idea;
 const requestPath=t=>"/api/production-requests/"+t.request;
+const progressPath=t=>requestPath(t)+"?fields=producer-progress";
 const profilePath="/api/operations/profiles?selected_only=1&profile="+PROFILE;
 const diagnostic=t=>"/api/admin/ready-production-diagnostic?ideas="+t.idea;
 function correctPlace(t,a){
@@ -28,10 +29,15 @@ function assertIdea(t,i){
   check(i.photo_wait_status==="Ready"&&!i.photo_match?.rematch_request_id&&i.photo_match?.action==="ready"&&!i.photo_match?.source&&same(i.matched_media_asset_links,t.old)&&same(arr(i.photo_match.selected).map(a=>a.id),t.old)&&arr(i.photo_match.selected).every(a=>a.confidence==="high"),"photo_selection_changed");
   check((!i.production_request_id||i.production_request_id===t.request)&&(!arr(i.production_request_links).length||same(i.production_request_links,[t.request])),"idea_request_changed");
 }
-function assertRequest(t,r){
-  check(r?.id===t.request&&r.production_request_id===t.business&&same(r.idea_candidate_links,[t.idea])&&r.idea_record_id===t.idea,"request_identity_changed");
-  check(r.active===true&&r.status==="Draft"&&!r.test_run_id&&!r.revision_open&&!arr(r.promoted_content_item_links).length&&!r.studio_publish_batch_id&&!r.studio_publish_requested_at&&r.studio_production_job&&Object.keys(r.studio_production_job).length===0,"request_already_owned");
-  check(String(r.production_notes||"").trim()==="origin=autonomous"&&same(assetIds(r),t.old)&&masters(r).every(a=>a.source==="idea_photo_wait"&&a.media_kind==="photo"&&a.google_drive_file_id),"master_selection_changed");
+// Canonical Supabase read-only snapshot on 2026-12-16: these exact request
+// revisions were Draft, one request per Idea, empty production_job, no
+// promoted content, six draft outputs each and zero content/platform links.
+// The authorized producer-progress projection is the only permitted request
+// read for Automatic Production. Reject any drift; never use editor routes.
+function assertProgress(t,packet){
+  const r=packet?.record;
+  check(packet?.ok===true&&r?.id===t.request&&r.status==="Draft"&&!r.revision&&!r.receipt&&!r.historical_disposition&&!r.job,"draft_progress_changed");
+  check(Number.isFinite(Date.parse(r.updated_at))&&Date.parse(r.updated_at)===Date.parse(t.requestUpdated),"canonical_request_revision_changed");
 }
 function assertQueue(t,pack,now){
   check(pack?.ok===true&&pack.read_only===true&&pack.source==="worker_r2_binding"&&arr(pack.jobs).length===1&&pack.jobs[0].idea_id===t.idea,"queue_diagnostic_unverified");
@@ -47,11 +53,9 @@ export async function runExactRematch(t,get,post,now=Date.now){
   try{
     const p=await get(profilePath);check(p?.ok===true&&p.selected_only===true&&p.profiles?.length===1&&p.profiles[0].id===PROFILE&&p.profiles[0].active===true&&p.profiles[0].autonomous_produce_enabled===true,"profile_auto_disabled");
     const i=(await get(ideaPath(t))).record;assertIdea(t,i);
-    const r=(await get(requestPath(t))).record;assertRequest(t,r);
-    const out=await get(requestPath(t)+"/outputs");
-    check(out?.ok===true&&out.production_request?.id===t.request&&Array.isArray(out.records)&&out.records.length===6&&out.records.every(o=>o.status==="Draft"&&same(o.production_request_links,[t.request])&&!o.platform_output_exists&&!arr(o.platform_output_links).length),"output_owner_changed");
+    assertProgress(t,await get(progressPath(t)));
     const again=(await get(ideaPath(t))).record;assertIdea(t,again);
-    assertRequest(t,(await get(requestPath(t))).record);
+    assertProgress(t,await get(progressPath(t)));
     const q=await get(diagnostic(t));assertQueue(t,q,now());
     result.prior_queue=q.jobs[0].found?q.jobs[0].status:"not_found";
     result.attempted=true;
@@ -60,7 +64,7 @@ export async function runExactRematch(t,get,post,now=Date.now){
     check(receipt?.ok===true&&receipt.record?.id===t.idea&&receipt.production_request?.id===t.request,"match_receipt_unverified");
     result.accepted=true;result.action=receipt.photo_wait?.action||null;
     const after=(await get(ideaPath(t))).record;
-    const req=(await get(requestPath(t))).record;
+    const req=receipt.production_request;
     check(after?.id===t.idea&&req?.id===t.request&&req.production_request_id===t.business&&same(req.idea_candidate_links,[t.idea]),"readback_identity_changed");
     result.photo_wait=after.photo_wait_status;result.request_status=req.status;
     result.assets=assetIds(req);
@@ -80,15 +84,16 @@ export default {async fetch(request,env){
   const action=exactAction(request,READBACK_TOKEN);
   if(!action)return new Response("Not found",{status:404});
   if(action==="ready")return Response.json({ready:true,scope:"3334-two-exact-rematch"},{headers:{"Cache-Control":"no-store"}});
-  const getAllowed=new Set([profilePath,ideaPath(action),requestPath(action),requestPath(action)+"/outputs",diagnostic(action)]);
+  const getAllowed=new Set([profilePath,ideaPath(action),progressPath(action),diagnostic(action)]);
   const invoke=async(path,body)=>{
     const get=body===undefined;
     check(get?getAllowed.has(path):path===ideaPath(action)+"/match-photos"&&Object.keys(body).length===1&&body.force===false,"route_not_allowlisted");
     const url=new URL(path,"https://studio.chicagoshining.com");
     const response=await env.STUDIO_API.fetch(new Request(url,{method:get?"GET":"POST",headers:{"Cf-Access-Authenticated-User-Email":"joseph.t.logan@gmail.com","Origin":"https://studio.chicagoshining.com","Accept":"application/json","Content-Type":"application/json"},...(get?{}:{body:JSON.stringify(body)})}));
-    if(!response.ok)throw Error("studio_http_"+response.status);
+    if(!response.ok)throw Error("studio_http_"+response.status+":"+(path===profilePath?"profile":path===diagnostic(action)?"queue":path===progressPath(action)?"progress":get?"idea":"match"));
     return response.json();
   };
   const result=await runExactRematch(action,p=>invoke(p),(p,b)=>invoke(p,b));
   return Response.json(result,{status:result.matched?200:409,headers:{"Cache-Control":"no-store"}});
 }};
+
