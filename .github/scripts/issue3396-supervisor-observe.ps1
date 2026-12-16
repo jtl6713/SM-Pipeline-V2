@@ -112,7 +112,9 @@ try{
     if($m.deployed_commit -cmatch '^[a-f0-9]{40}
 ){Write-Output ('RUNNER3396_RECORDED_COMMIT='+$m.deployed_commit)}
 }catch{}
-foreach($url in @('http://127.0.0.1:3350/health','https://pipeline.chicagoshining.com/health')){
+foreach($scope in @('LOCAL','PUBLIC')){
+    $url=if($scope -eq 'LOCAL'){'http://127.0.0.1:3350/health'}else{'https://pipeline.chicagoshining.com/health'}
+    $version='unavailable'
     try{
         $h=Invoke-RestMethod -Uri $url -TimeoutSec 10
         if($h.ok -eq $true -and $h.version -cmatch '^[a-zA-Z0-9._-]+
