@@ -1101,7 +1101,8 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
       const ownerId=firstLinkedRecordId(f(requestRecord,"Idea_Candidate"));
       const owner=ownerId && await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,ownerId);
       if (!owner || !firstLinkedRecordId(f(owner,"Content_Profile")) ||
-          JSON.stringify(linkedRecordIds(f(media,"Content_Profile")))!==JSON.stringify(linkedRecordIds(f(owner,"Content_Profile"))) ||
+          !Array.isArray(f(media,"Content_Profile")) || f(media,"Content_Profile").length!==1 ||
+          firstLinkedRecordId(f(media,"Content_Profile"))!==firstLinkedRecordId(f(owner,"Content_Profile")) ||
           !acquisitionPhotoLocationMatches(owner.fields,media.fields)) {
         blockedAssetIds.push(mediaId);
         continue;
@@ -1500,7 +1501,7 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
         productionPhotoWaitAutoOff(f(currentRequest,"Production_Notes")) ||
         ideaManagePhotoPauseActive(f(currentIdea,"Production_Config_Notes")) ||
         Object.keys(parseStudioProductionJob(currentRequest)||{}).length ||
-        !Array.isArray(rows) || rows.some(row=>linkedRecordIds(f(row,"Platform_Output")).length || f(row,"Output_Status")!=="Draft"))
+        !Array.isArray(rows) || rows.some(row=>firstLinkedRecordId(f(row,"Platform_Output")) || f(row,"Output_Status")!=="Draft"))
       throw new HttpError(409,"Photo-ready rematch changed ownership or entered production");
   };
   if (rematch) await verifyRematchOwner(idea,requestRecord);
