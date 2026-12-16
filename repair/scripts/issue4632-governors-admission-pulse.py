@@ -4,26 +4,33 @@ No forced resume, queue edits, capacity override, media/provider writes or retri
 import json,os,re,sys,sqlite3
 from pathlib import Path
 RUNNER=Path(r"D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service")
-VERSION="2026-12-16-governors-corrected-source-4632"
+VERSION="2026-12-16-governors-corrective-transaction-4632"
 PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
 REQUEST="recvKBITrNnmnU4YO"
 JOB="spj-bfa5227e219b"
 RESULTS={"rearmed","already_admitted","not_parked","canonical_candidate_refused","family_changed","request_changed","not_eligible","story_recovery_budget_exhausted","recovery_admission_unavailable","parked_claim_unverified","stamp_recovery_yield_budget_not_exhausted","not_ordinary_parked_checkpoint","family_incomplete","canonical_authority_unavailable","producer_parked_requires_reconciliation"}
 def need(ok,reason):
     if not ok:raise RuntimeError(reason)
-def decision(row,count,minimum):
+def decision(row,original,revision,corrective,minimum):
     if row is None:return "not_parked"
-    if row[0] in ("queued","running"):return "already_admitted"
-    if count:return "story_recovery_budget_exhausted"
+    need(original==1 and revision==1 and corrective in (0,1),"historical_receipts_unverified")
+    if row[0] in ("queued","running"):
+        need(corrective==1,"active_corrective_receipt_unverified")
+        return "already_admitted"
+    if corrective:return "story_recovery_budget_exhausted"
     need(row[0]=="paused" and row[1] is None and row[2] is None and row[3]>=minimum,"parked_authority_unverified")
     return "eligible"
 def selftest():
-    assert decision(("paused",None,None,8),0,8)=="eligible"
-    assert decision(("paused",None,None,8),1,8)=="story_recovery_budget_exhausted"
-    assert decision(("running","token",1,0),0,8)=="already_admitted"
-    assert decision(None,0,8)=="not_parked"
-    for row in (("paused","token",None,8),("paused",None,None,7)):
-        try:decision(row,0,8)
+    assert decision(("paused",None,None,8),1,1,0,8)=="eligible"
+    assert decision(("paused",None,None,8),1,1,1,8)=="story_recovery_budget_exhausted"
+    assert decision(("running","token",1,0),1,1,1,8)=="already_admitted"
+    assert decision(None,1,1,0,8)=="not_parked"
+    for args in ((("paused","token",None,8),1,1,0,8),
+                 (("paused",None,None,7),1,1,0,8),
+                 (("paused",None,None,8),0,1,0,8),
+                 (("paused",None,None,8),1,0,0,8),
+                 (("running","token",1,0),1,1,0,8)):
+        try:decision(*args)
         except RuntimeError:pass
         else:raise AssertionError("unsafe admission")
     print("GOVERNORS_PULSE_FIXTURE=PASS")
@@ -55,11 +62,13 @@ def main():
             need(path.is_file(),"coordination_store_missing")
             with sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=5) as db:
                 row=db.execute("SELECT state,token,lease_until,consecutive_yields FROM producer_jobs WHERE request_id=?",(REQUEST,)).fetchone()
-                count=db.execute("SELECT count(*) FROM producer_story_recovery_admissions WHERE request_id=? AND job_id=?",(REQUEST,JOB)).fetchone()[0]
-            return decision(row,count,g.MAX_CONSECUTIVE_YIELDS)
+                original=db.execute("SELECT count(*) FROM producer_story_recovery_admissions WHERE request_id=? AND job_id=?",(REQUEST,JOB)).fetchone()[0]
+                revision=db.execute("SELECT count(*) FROM producer_source_revision_admissions WHERE request_id=? AND job_id=? AND revision=?",(REQUEST,JOB,governors.CANDIDATE)).fetchone()[0]
+                corrective=db.execute("SELECT count(*) FROM producer_source_revision_admissions WHERE request_id=? AND job_id=? AND revision=?",(REQUEST,JOB,governors.CORRECTIVE_TRANSACTION)).fetchone()[0]
+            return decision(row,original,revision,corrective,g.MAX_CONSECUTIVE_YIELDS)
         def proof():
             r=load_request(client,REQUEST);j=read_job(r);p=load_parent(client,r)
-            need(j.get("job_id")==JOB and j.get("step")=="render","original_checkpoint_changed")
+            need(j.get("job_id")==JOB and j.get("step")=="render" and governors.admission_revision(j)==governors.CORRECTIVE_TRANSACTION,"original_checkpoint_changed")
             rows=load_outputs(client,REQUEST,p) if p else []
             need(all(x.get("id") for x in rows),"family_incomplete")
             rows=[client.get_record(PLATFORM_OUTPUTS_TABLE,x["id"]) for x in rows]
@@ -72,7 +81,7 @@ def main():
         health();state=queue()
         if state!="eligible":
             print("GOVERNORS_PULSE="+json.dumps({"result":state}),flush=True);return
-        # The live endpoint repeats its own canonical proof and atomic one-shot
+        # The live endpoint repeats the exact corrected-checkpoint proof and atomic one-shot
         # rearm; no direct SQLite writes or forced resume. Never retry a POST.
         res=session.post("http://127.0.0.1:3350/jobs/studio-produce",headers=headers,
             json={"production_request_record_id":REQUEST,"resume":False},timeout=90,allow_redirects=False)
