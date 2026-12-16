@@ -25,14 +25,17 @@ def clips_of(fields):
     clips=selected.get("selected_clips")
     need(isinstance(clips,list) and len(clips)==8,"selection_count")
     need([int(c.get("order",0)) for c in clips]==list(range(1,9)),"selection_order")
+    need(selected.get("authority")=="studio_owner_uploaded_exact_source" and selected.get("production_request_record_id")==REQUEST,"selection_authority")
+    need([c.get("source_asset_id") for c in clips]==SOURCES and all(c.get("media_kind")=="photo" for c in clips),"source_identity")
     urls=[c.get("url") or c.get("src") for c in clips]
     need(all(safe_url(u) for u in urls) and len(set(urls))==8,"selection_url")
     return clips,urls
 def selftest():
-    clips=[{"order":i,"url":f"https://media.chicagoshining.com/studio/previews/a/{i}.jpg"} for i in range(1,9)]
-    assert len(clips_of({"Selected_Assets_JSON":{"selected_clips":clips}})[1])==8
+    clips=[{"order":i,"source_asset_id":SOURCES[i-1],"media_kind":"photo","url":f"https://media.chicagoshining.com/studio/previews/a/{i}.jpg"} for i in range(1,9)]
+    def fixture(cs):return {"Selected_Assets_JSON":{"authority":"studio_owner_uploaded_exact_source","production_request_record_id":REQUEST,"selected_clips":cs}}
+    assert len(clips_of(fixture(clips))[1])==8
     for bad in (clips[:-1],list(reversed(clips)),[dict(c,url="https://other.example/a.jpg") for c in clips]):
-        try:clips_of({"Selected_Assets_JSON":{"selected_clips":bad}})
+        try:clips_of(fixture(bad))
         except RuntimeError:pass
         else:raise AssertionError("invalid selection accepted")
     print("CITY_ISLAND_FIXTURE=PASS")
