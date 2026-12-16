@@ -1,4 +1,4 @@
-import { ordinaryPhotoReadyDraft } from "./photo-ready-auto-route.mjs";
+import { ordinaryPhotoReadyDraft, photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
 import { stagedMetaGallery4522, metaGalleryStageFields4522, completedMetaGallery4522, producerOwnsMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
 import {scopedMixHandoff,scopedMixPending,scopedMixMarker,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
@@ -1501,7 +1501,7 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
         productionPhotoWaitAutoOff(f(currentRequest,"Production_Notes")) ||
         ideaManagePhotoPauseActive(f(currentIdea,"Production_Config_Notes")) ||
         Object.keys(parseStudioProductionJob(currentRequest)||{}).length ||
-        !Array.isArray(rows) || rows.some(row=>firstLinkedRecordId(f(row,"Platform_Output")) || f(row,"Output_Status")!=="Draft"))
+        !photoReadyUnmaterializedPlanRows(rows,rematch))
       throw new HttpError(409,"Photo-ready rematch changed ownership or entered production");
   };
   if (rematch) await verifyRematchOwner(idea,requestRecord);

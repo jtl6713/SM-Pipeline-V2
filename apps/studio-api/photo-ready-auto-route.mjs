@@ -79,15 +79,32 @@ const parse = value => {
   catch { return null; }
 };
 
+// Supabase PRO records deliberately do not project legacy Output_Status.
+// Require positive typed FK absence (including unprojectable/dangling joins)
+// and exact request ownership for every row, including disabled destinations.
+// The caller must also verify Draft parent, no producer and no promotion.
+export function photoReadyUnmaterializedPlanRows(rows,requestId) {
+  if (!requestId || !Array.isArray(rows) || rows.length>=500) return false;
+  return new Set(rows.map(row=>row?.id)).size===rows.length && rows.every(row=>{
+    const f=row?.fields;
+    return Boolean(row?.id && f &&
+      same(list(f.Production_Request),[requestId]) &&
+      f.Platform_Output_Exists===false && f.Content_Item_Exists===false &&
+      Array.isArray(f.Platform_Output) && !f.Platform_Output.length &&
+      Array.isArray(f.Content_Item) && !f.Content_Item.length &&
+      (f.Output_Status===undefined || f.Output_Status==="Draft"));
+  });
+}
+
 // Reopen only machine-selected, untouched Generated drafts with a positive
 // relevance mismatch. Missing catalog evidence, rights/eligibility failure,
 // operator selections and linked or active work are never rematch permission.
-export function photoReadyRematchDecision(idea, request, masters, assets, profileId, rejectReason, {ideaId, rows, job, now=Date.now()}={}) {
+export function photoReadyRematchDecision(idea, request, masters, assets, profileId, rejectReason, {ideaId, requestId, rows, job, now=Date.now()}={}) {
   if (idea?.Candidate_Status !== "Generated" || request?.Request_Status !== "Draft" ||
       text(request?.Production_Notes).split(/\r?\n/)[0] !== "origin=autonomous" ||
       idea.Studio_Candidate_Manual_Selection || !Array.isArray(rows) ||
       !job || typeof job !== "object" || Array.isArray(job) || Object.keys(job).length ||
-      rows.some(row=>list(row?.fields?.Platform_Output).length || row?.fields?.Output_Status!=="Draft")) return null;
+      !photoReadyUnmaterializedPlanRows(rows,requestId)) return null;
   let route;
   try { route=photoReadyDraftEvidence(idea,request,masters,{ideaId,now}); } catch { return null; }
   if (!route || !profileId || !same(list(idea.Content_Profile),[profileId]) ||

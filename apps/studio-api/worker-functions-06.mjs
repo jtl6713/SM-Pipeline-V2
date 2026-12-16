@@ -1,4 +1,4 @@
-import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision } from "./photo-ready-auto-route.mjs";
+import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
 import { readProductionPressure, ordinaryDraftPressureCandidate } from "./production-intake-pressure.mjs";
 import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
@@ -1403,7 +1403,7 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     if (options.repairPhotoReadySelection) {
       const outputRows=await outputRowsForProductionRequest(env,requestId,{includeInactive:true});
       const initial=photoReadyRematchDecision(idea.fields,requestRecord.fields,item4AssetManifest(requestRecord),assets,profileId,ideaLibraryRejectReason,{
-        ideaId:idea.id,rows:outputRows,job:parseStudioProductionJob(requestRecord),
+        ideaId:idea.id,requestId,rows:outputRows,job:parseStudioProductionJob(requestRecord),
       });
       if (initial) {
         const owners=await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
@@ -1411,7 +1411,7 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
         const latestIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
         const latestRows=await outputRowsForProductionRequest(env,requestId,{includeInactive:true});
         const latest=photoReadyRematchDecision(latestIdea.fields,latestRequest.fields,item4AssetManifest(latestRequest),assets,profileId,ideaLibraryRejectReason,{
-          ideaId:idea.id,rows:latestRows,job:parseStudioProductionJob(latestRequest),
+          ideaId:idea.id,requestId,rows:latestRows,job:parseStudioProductionJob(latestRequest),
         });
         if (!Array.isArray(owners)||owners.length!==1||owners[0].id!==requestId||!latest||
             JSON.stringify(initial)!==JSON.stringify(latest) ||
@@ -1469,7 +1469,7 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     if (!latestRoute || JSON.stringify(latestRoute)!==JSON.stringify(photoReadyRoute) ||
         String(f(latest,"Request_Status")||"")!=="Draft" ||
         Object.keys(parseStudioProductionJob(latest)||{}).length ||
-        rows.some(row=>linkedRecordIds(f(row,"Platform_Output")).length || String(f(row,"Output_Status")||"")!=="Draft") ||
+        !photoReadyUnmaterializedPlanRows(rows,requestId) ||
         String(f(latest,"Studio_Output_Plan_JSON")||"")!==String(f(current,"Studio_Output_Plan_JSON")||""))
       throw new HttpError(409,"Photo-ready plan mismatch; existing production changes preserved");
     current=await alignAutonomousDraftContentType(env,latest,photoReadyRoute.type);
