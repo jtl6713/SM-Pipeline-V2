@@ -97,8 +97,8 @@ BEGIN
   THEN RETURN '{"accepted":false,"reason":"destination"}'; END IF;
   b:=o.error_messages;
   IF coalesce(b->>'Voiceover_URL','')<>'' OR b->>'Remotion_Error_Message' IS DISTINCT FROM
-   CASE WHEN oid=oids[1] THEN 'Studio Story narration integrity guard: Story narration attempt already recorded on a sibling; reconcile before retrying paid generation'
-    ELSE 'Studio Story narration integrity guard: Story narration preparation failed; reconcile its exact attempt' END
+   (CASE WHEN oid=oids[1] THEN 'Studio Story narration integrity guard: Story narration attempt already recorded on a sibling; reconcile before retrying paid generation'
+    ELSE 'Studio Story narration integrity guard: Story narration preparation failed; reconcile its exact attempt' END)
   OR EXISTS(SELECT 1 FROM unnest(ARRAY['Final_File_ID','Studio_Preview_R2_Key','Studio_Selected_Photo_R5_Artifact_Reservation','Studio_R4_Render_Claim_4403','Studio_Selected_Photo_Render_Claim','Studio_Scoped_Mix_4324','SM_Factory_Supabase_Approval_Receipt','SM_2618_Creative_QA_Hold','Studio_Render_Review_Hold_ID','Studio_Review_Hold_ID','Platform_Post_ID','Platform_Media_ID','Publish_Started_At','Last_Publish_Attempt_At','Studio_Publish_Dispatch_At','Publish_Locked_At','YouTube_Video_ID','YouTube_Upload_ID','IG_Story_Container_ID','IG_Story_Post_ID','Review_Decision_At']) k WHERE coalesce(b->>k,'') NOT IN ('','null'))
   OR coalesce(b->>'Publish_Attempt_Count','0') NOT IN ('','0') OR coalesce(b->>'Studio_Publish_Dispatch_Count','0') NOT IN ('','0')
   OR lower(coalesce(b->>'Studio_Render_Review_Hold_Active','false')) IN ('true','1')
