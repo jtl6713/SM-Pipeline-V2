@@ -48,6 +48,10 @@ def require(value):
         raise ctypes.WinError(ctypes.get_last_error())
     return value
 
+class PreTerminationBusy(RuntimeError):
+    """A valid busy drain sample before any termination call."""
+
+
 class OwnedJob:
     """Own one process tree; caller supplies fixed, verified launch configuration.
 
@@ -144,7 +148,10 @@ class OwnedJob:
         """
         if not self.owns_listener(observe_listener()):
             raise RuntimeError("listener ownership unverified")
-        if verify_drain() is not True:
+        verified = verify_drain()
+        if verified is False:
+            raise PreTerminationBusy("workload became busy before termination")
+        if verified is not True:
             raise RuntimeError("workload drain unverified")
         if not self.owns_listener(observe_listener()):
             raise RuntimeError("listener identity changed during drain")

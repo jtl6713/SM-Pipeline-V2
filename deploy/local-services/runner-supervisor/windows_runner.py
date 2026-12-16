@@ -11,7 +11,7 @@ import time
 import urllib.request
 import urllib.error
 
-from owned_job import OwnedJob
+from owned_job import OwnedJob, PreTerminationBusy
 from lifecycle import PreStopDeferred
 from source_identity import verify, safe_file
 
@@ -256,11 +256,20 @@ class WindowsRunner:
             if idle():
                 # Recheck after the initial positive observation using the
                 # retained private job, under the same authenticated lease.
-                self.job.stop_drained(self.observe_listener, idle)
-                return True
+                try:
+                    self.job.stop_drained(self.observe_listener, idle)
+                except PreTerminationBusy:
+                    # The owned-job primitive raised before TerminateJobObject.
+                    # Recheck the whole gate under the original deadline/token.
+                    # Identity errors, invalid telemetry and stop errors propagate.
+                    if not self.job.owns_listener(self.observe_listener()):
+                        raise RuntimeError("listener identity changed during drain")
+                else:
+                    return True
             time.sleep(3)
         # Only this pre-termination branch emits a typed refusal. Do not
         # release the token here: Lifecycle verifies the retained incumbent,
         # exact source/receipt and pending journal before releasing our lease.
-        # Never classify an exception from job.stop_drained as safe to abort.
+        # Only PreTerminationBusy is handled before termination. All other
+        # exceptions from job.stop_drained remain uncertain.
         raise PreStopDeferred("workload drain timed out; incumbent preserved")
