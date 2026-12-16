@@ -14,7 +14,15 @@ from studio_produce.job import job_is_stale
 from studio_produce.selected_photo_identity import needs_selected_photo_acceptance
 
 WAIT_DETAIL = "Waiting for complete committed platform destination handoff"
+LITTLE_TOKYO_REQUEST = "recUeYnYIXND2T7uu"
+LITTLE_TOKYO_TARGET = "recT5B8R0r3CxTPTq"
+LITTLE_TOKYO_DEFERRED = "recmyjHSI1tcZSVHW"
 SCOPE = {
+    # #4770 protected R3 49810628979 prepared only the Instagram destination.
+    # The expired unapproved TikTok reservation is independently fenced below.
+    LITTLE_TOKYO_REQUEST: ("spj-c40fa63aff10", "recNr0Y3Ek9Asz2vI",
+        {LITTLE_TOKYO_TARGET: (12892,"Instagram","Reel")},
+        {"recbR5zBN8nFH9krS","recSNLhF3JPdTIYKL","receF59EIzPjnG4I7","recLFZSpZn34YtgFc"}),
     # #4770 protected R3 49810628979: exact original prepared destination.
     # All five other original destinations retain their independent holds.
     "recXedpTCnqPb2tMv": ("spj-6d3c40da7e9f", "rec2OlTufD60stpRE",
@@ -203,6 +211,47 @@ def prove_claremont(client,request,job,parent,outputs,*,admission=False,parity=r
             and field_str(row,"Voiceover_URL")):return {CLAREMONT_TARGET:"bind"}
     return None
 
+def _little_tokyo_deferred(row,parent,rest):
+    """An expired independent preapproval slot is not a hold or render grant."""
+    from datetime import datetime, timezone
+    if (not _target_identity(row,parent,(12893,"TikTok","Video Draft"))
+            or field_str(row,"Output_Status")!="In Production"
+            or field_str(row,"Render_Status") or field(row,"Do_Not_Publish") is not False
+            or field(row,"Auto_Publish_Enabled") is True
+            or field_str(row,"Review_Status") or field_str(row,"Publish_Status")!="Ready to Publish"
+            or any(field_str(row,k) for k in (
+                "Test_Run_ID","Remotion_Job_ID","Remotion_Status_URL","Render_Server_URL",
+                "Final_File_URL","Studio_Preview_URL","Final_File_ID","Publish_Asset_URL",
+                "Production_Approved_At","Studio_Scheduled_At","YouTube_Scheduled_Publish_At",
+                "Published_At","Platform_Post_URL","Platform_Post_ID","Platform_Media_ID",
+                "Publish_Hold_Reason","SM_Factory_Supabase_Approval_Receipt","Publish_Next_Retry_At",
+                "Platform_Publish_Response","Platform_Publish_Response_JSON","Publish_Started_At",
+                "Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Locked_At",
+                "Studio_Selected_Photo_Render_Claim","Studio_Scoped_Mix_4324",
+                "Studio_Render_Review_Hold_ID","Studio_Review_Hold_ID"))
+            or field(row,"Studio_Render_Review_Hold_Active") is True
+            or any(field_str(row,k) not in {"","0"} for k in ("Publish_Attempt_Count","Studio_Publish_Dispatch_Count"))
+            or claim_marker(row) is not None):
+        return False
+    try:
+        slot=datetime.fromisoformat(field_str(row,"Scheduled_Post_Date").replace("Z","+00:00"))
+        if slot != datetime(2026,12,15,6,1,tzinfo=timezone.utc) or slot>=datetime.now(timezone.utc):
+            return False
+    except (TypeError,ValueError):
+        return False
+    s=parse_json_field(field(row,"Selected_Assets_JSON"))
+    if (not isinstance(s,dict) or s.get("production_request_record_id")!=LITTLE_TOKYO_REQUEST
+            or s.get("production_request_output_record_id")!="rec4h9FOMKDnGtErk"
+            or s.get("authority")!="studio_owner_uploaded_exact_source"
+            or field_str(row,"Voiceover_URL")!=field_str(parent,"Voiceover_URL")):
+        return False
+    uuid=snapshot(row)["id"]
+    if uuid!="20dc7cb5-ee2c-454b-b161-3676a74686fe":
+        return False
+    claims=rest(LEDGER+"?output_id=eq."+uuid+"&select=claim_id,state&limit=2")
+    return isinstance(claims,list) and not claims
+
+
 def prove_family(client, request, job, parent, outputs, *, admission=False,
                  parity=read_committed_fanout, rest=None):
     """Return per-target verified phase, or None on any unproven state.
@@ -236,7 +285,8 @@ def prove_family(client, request, job, parent, outputs, *, admission=False,
         return None
     targets, held = scope[2:]
     by_id = {row.get("id"):row for row in outputs}
-    if len(by_id)!=len(outputs) or set(by_id)!=set(targets)|held:
+    deferred={LITTLE_TOKYO_DEFERRED} if request.get("id")==LITTLE_TOKYO_REQUEST else set()
+    if len(by_id)!=len(outputs) or set(by_id)!=set(targets)|held|deferred:
         return None
     for oid in held:
         row = by_id[oid]
@@ -253,6 +303,8 @@ def prove_family(client, request, job, parent, outputs, *, admission=False,
     if rest is None:
         from supabase_pipeline import _rest
         rest = lambda path: _rest(client._settings,path,"GET")
+    if deferred and not _little_tokyo_deferred(by_id[LITTLE_TOKYO_DEFERRED],parent,rest):
+        return None
     phases = {}
     for oid, expected in targets.items():
         row=by_id[oid]
@@ -264,6 +316,17 @@ def prove_family(client, request, job, parent, outputs, *, admission=False,
             return None
         marker=claim_marker(row)
         if not claims:
+            if oid==LITTLE_TOKYO_TARGET:
+                s=parse_json_field(field(row,"Selected_Assets_JSON")) or {}
+                clips=parse_json_field(field(row,"Render_Clip_List_JSON")) or []
+                if (uuid!="c46ad5f0-82ae-48a4-902e-c4b2a79ac172"
+                        or s.get("production_request_record_id")!=LITTLE_TOKYO_REQUEST
+                        or s.get("production_request_output_record_id")!="recMvhGY4v0YcLIyY"
+                        or s.get("authority")!="studio_owner_uploaded_exact_source"
+                        or not isinstance(clips,list) or len(clips)!=2
+                        or not all(isinstance(c,dict) and c.get("url") and type(c.get("durationFrames")) is int and c["durationFrames"]>0 for c in clips)
+                        or sum(c["durationFrames"] for c in clips)!=900):
+                    return None
             if not _pristine(row,parent):
                 return None
             phases[oid]="ready"
@@ -327,6 +390,8 @@ def advance_render(client,ctx):
     if all(phase=="done" for phase in phases.values()):
         if claremont_scoped(ctx["request"],ctx["job"]):
             return "done"
+        if ctx["request"].get("id")==LITTLE_TOKYO_REQUEST:
+            raise PreparedRecoveryWait("Prepared destination complete; independent expired reservation remains fenced")
         # Do not claim the held siblings completed or remove their holds.
         raise PreparedRecoveryWait("Prepared unheld cohort complete; held siblings preserved")
     # Resolve outstanding original claims before starting the next target.
@@ -353,6 +418,16 @@ def advance_render(client,ctx):
         render(output_record_id=oid)
     else:
         row=client.get_record(PLATFORM_OUTPUTS_TABLE,oid)
+        if oid==LITTLE_TOKYO_TARGET and field_str(row,"Render_Status")=="Waiting in Render Queue":
+            # Same ordinary queued-to-timing transition as step_render. The
+            # current original producer lease and repeated zero-claim proof
+            # are required; the active-claim DB fence remains authoritative.
+            if not lease() or (fresh_proof(client,ctx) or {}).get(oid)!="ready":
+                raise PreparedRecoveryWait("Prepared queue authority changed")
+            client.update_record(PLATFORM_OUTPUTS_TABLE,oid,{"Render_Status":"Ready for Render"},typecast=True)
+            row=client.get_record(PLATFORM_OUTPUTS_TABLE,oid)
+            if not lease() or (fresh_proof(client,ctx) or {}).get(oid)!="ready":
+                raise PreparedRecoveryWait("Prepared queue transition unconfirmed")
         if field_str(row,"Render_Status")!="Ready for Render" and not (oid==CLAREMONT_TARGET and field_str(row,"Render_Status")=="Waiting in Render Queue"):
             raise PreparedRecoveryWait("Prepared family waiting for Ready for Render")
         if field_str(row,"Timing_Status") not in {"Ready","Skipped"}:

@@ -215,3 +215,60 @@ def test_claremont_real_versioned_acceptance_requires_exact_original_receipt():
         bad=deepcopy(request);bad["_selected_photo_acceptance"]["idea"][changed]="invalid"
         assert p.claremont_selected_identity(bad,job) is None
     assert p.claremont_selected_identity(request,{**job,"job_id":"replacement"}) is None
+
+
+def little_tokyo_family():
+    req,job,parent,rows=family()
+    rid=p.LITTLE_TOKYO_REQUEST
+    logical,pid,targets,held=p.SCOPE[rid]
+    req["id"]=rid;req["fields"]["Promoted_Content_Item"]=[pid]
+    job["job_id"]=logical;parent["id"]=pid
+    target=rows[0];target["id"]=p.LITTLE_TOKYO_TARGET
+    target["_render_claim_output_snapshot"]={"id":"c46ad5f0-82ae-48a4-902e-c4b2a79ac172","airtable_record_id":target["id"]}
+    f=target["fields"]
+    f.update({"Content_Item":[pid],"Output_ID":12892,"Platform":"Instagram","Render_Status":"Waiting in Render Queue",
+              "Render_Clip_List_JSON":[{"url":"https://example.invalid/a.jpg","durationFrames":450},{"url":"https://example.invalid/b.jpg","durationFrames":450}]})
+    f["Selected_Assets_JSON"].update({"production_request_record_id":rid,"production_request_output_record_id":"recMvhGY4v0YcLIyY","authority":"studio_owner_uploaded_exact_source"})
+    spare=deepcopy(target);spare["id"]=p.LITTLE_TOKYO_DEFERRED
+    spare["_render_claim_output_snapshot"]={"id":"20dc7cb5-ee2c-454b-b161-3676a74686fe","airtable_record_id":spare["id"]}
+    spare["fields"].update({"Output_ID":12893,"Platform":"TikTok","Studio_Output_Type":"Video Draft","Render_Status":"","Scheduled_Post_Date":"2026-12-15T06:01:00Z"})
+    spare["fields"]["Selected_Assets_JSON"]["production_request_output_record_id"]="rec4h9FOMKDnGtErk"
+    held_rows=rows[1:5]
+    for row,oid in zip(held_rows,sorted(held)):
+        row["id"]=oid;row["fields"]["Content_Item"]=[pid]
+    return req,job,parent,[target,spare,*held_rows]
+
+
+def test_little_tokyo_partial_family_preserves_expired_unheld_sibling():
+    args=little_tokyo_family();before=deepcopy(args)
+    assert prove(args)=={p.LITTLE_TOKYO_TARGET:"ready"}
+    assert args==before
+    assert not prove(args,parity=False)
+    assert not prove(args,claims=[{"claim_id":"unexpected"}])
+    for patch in ({"Do_Not_Publish":True},{"Render_Status":"Rendering"},{"Scheduled_Post_Date":"2027-01-04T06:06:00Z"},{"Production_Approved_At":"date"},{"Remotion_Job_ID":"existing"},{"Publish_Attempt_Count":1}):
+        bad=deepcopy(args);bad[3][1]["fields"].update(patch)
+        assert not prove(bad)
+    bad=deepcopy(args);bad[3][0]["fields"]["Render_Clip_List_JSON"][0]["durationFrames"]=449
+    assert not prove(bad)
+
+
+def test_little_tokyo_queue_advances_only_prepared_target(monkeypatch):
+    from r4 import processor as r4
+    from t1 import processor as t1
+    req,job,parent,rows=little_tokyo_family();job["step"]="render"
+    target=rows[0];target["fields"]["Timing_Status"]="Pending"
+    before=deepcopy(rows[1:]);ctx={"request":req,"job":job,"parent":parent,"outputs":rows,"producer_lease_valid":lambda:True}
+    client=Mock();client.get_record.return_value=target
+    def advance(*args,**kwargs):target["fields"]["Render_Status"]="Ready for Render"
+    client.update_record.side_effect=advance
+    monkeypatch.setattr(p,"fresh_proof",lambda *_:{target["id"]:"ready"})
+    monkeypatch.setattr(p,"trial_enabled",lambda:True)
+    def timing(**kwargs):target["fields"]["Timing_Status"]="Ready"
+    t=Mock(side_effect=timing);render=Mock(return_value={"processed":True})
+    monkeypatch.setattr(t1,"process_one",t);monkeypatch.setattr(r4,"process_one",render)
+    with pytest.raises(steps.DurableRenderWait):steps.step_render(client,ctx)
+    client.update_record.assert_called_once_with(p.PLATFORM_OUTPUTS_TABLE,target["id"],{"Render_Status":"Ready for Render"},typecast=True)
+    t.assert_called_once_with(output_record_id=target["id"]);render.assert_called_once_with(output_record_id=target["id"])
+    assert rows[1:]==before
+    monkeypatch.setattr(p,"fresh_proof",lambda *_:{target["id"]:"done"})
+    with pytest.raises(steps.PreparedRecoveryWait,match="independent expired reservation"):steps.step_render(client,ctx)
