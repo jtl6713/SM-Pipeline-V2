@@ -417,13 +417,35 @@ export function exploreIdeaNeedsApproval({
 // A named-place acquisition brief requires the actual municipality or neighborhood,
 // not generic words from its checklist or another idea in the same profile.
 export function acquisitionPhotoLocationMatches(ideaFields = {}, assetFields = {}) {
-  if (ideaFields.Initiative !== "Shining Beyond Downtown") return true;
   const norm = value => String(value || "").normalize("NFKD").replace(/\p{M}/gu,"")
     .toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
   const target = norm(String(ideaFields.Primary_Location || "").split(",")[0]);
   const components = String(assetFields.Location || "").split(",").map(norm).filter(Boolean);
-  if (!target || !components.length) return false;
-  return components.includes(target);
+  if (ideaFields.Initiative === "Shining Beyond Downtown") {
+    return Boolean(target && components.length && components.includes(target));
+  }
+  // Fuzzy ranking is a discovery aid, not geographic proof. A structured
+  // location brief needs its distinctive place in the classified Location.
+  // Never count a generic overlap (center, murals, park, island) as proof.
+  // Leave citywide/topic-only and explicit multi-location briefs to their
+  // existing subject matching path; do not narrow manual library search.
+  if (!target || /\b(city\s*wide|multiple locations|various locations|throughout|across)\b/.test(target)) return true;
+  const cityOnly = new Set(["chicago","los angeles","miami","miami beach","new york","new york city","nyc","manhattan","brooklyn","queens","bronx"]);
+  if (cityOnly.has(target)) return true;
+  const geographic = target.split(/\s+/).filter(token =>
+    !["the","a","an","of","at","in","murals","mural","boardwalk","terminal"].includes(token));
+  // No specific named location in a generic one-word brief.
+  if (geographic.length === 0 || (geographic.length === 1 &&
+      (IDEA_LIBRARY_AMBIGUOUS_PLACE_TOKENS.has(geographic[0]) || IDEA_LIBRARY_WEAK_TOKENS.has(geographic[0])))) return true;
+  const location = components.join(" ");
+  const matchesPlace = geographic.every(token => ideaLibraryHasToken(location, token));
+  if (!matchesPlace) return false;
+  // Where the brief explicitly calls for murals, require subject evidence too.
+  if (/\bmurals?\b/.test(target)) {
+    const subject = norm([assetFields["Asset Name"], assetFields.Description, assetFields.Location].join(" "));
+    if (!ideaLibraryFieldHits(subject, ["mural"]).length) return false;
+  }
+  return true;
 }
 
 export const selectLegacyIdeaListenerCandidates = selectProfileFairIdeaPhotoCandidates;
