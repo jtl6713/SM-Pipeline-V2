@@ -394,7 +394,7 @@ def _legacy_caption(client, request, parent, row):
     return caption_with_hashtags(text, str(themes.get("hashtags") or ""))
 
 
-def complete_gallery(client, request, parent, output, *, require_owned=None, expected_revision=None):
+def complete_gallery(client, request, parent, output, *, require_owned=None, expected_revision=None, exact_original_drive_cover=None):
     """Rebuild exact unapproved owner-uploaded gallery; retry uses fixed slide IDs."""
     cfg = client._settings
     def guard():
@@ -472,7 +472,14 @@ def complete_gallery(client, request, parent, output, *, require_owned=None, exp
     cover_url = str(parent_row.get("thumbnail_url") or "")
     cover_status = (parent_row.get("extras") or {}).get("Thumbnail_Status")
     recovered_cover = cover_status == "Not Needed" and bool((parent_row.get("extras") or {}).get("Thumbnail_Prompt"))
-    if (not cover_drive or not cover_url.startswith(CDN + "studio/previews/thumbnails/" + pid + "/")
+    # Exact guarded original Drive identity still needs the same decoder,
+    # rights checks and staged public full-byte hash proof.
+    exact_drive = bool(require_owned is not None and expected_revision is not None
+        and not fanout and exact_original_drive_cover
+        and cover_drive == exact_original_drive_cover
+        and cover_status == "Generated"
+        and cover_url == "https://drive.google.com/uc?id="+cover_drive+"&export=download")
+    if (not cover_drive or (not cover_url.startswith(CDN + "studio/previews/thumbnails/" + pid + "/") and not exact_drive)
             or (cover_status != "Generated" and not recovered_cover)):
         raise RuntimeError("Native gallery generated cover provenance missing")
     drive = GoogleDriveClient()

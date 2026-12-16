@@ -246,6 +246,10 @@ def reconcile_idle_parked_family(request_id: str) -> str:
         if (final_request.get("id") != request_id or read_job(final_request) != job
                 or final_request.get("fields") != latest.get("fields")):
             return "request_changed"
+    if prepared_scope and not stamp:
+        from studio_produce import queued_gallery_recovery as gallery
+        if gallery.scoped_job(request,job):
+            return governor.rearm_parked_story_job(request_id,job["job_id"],gallery_cover_reconciliation=True)
     return governor.rearm_parked_story_job(request_id, job["job_id"], committed_stamp=stamp)
 
 
@@ -293,6 +297,17 @@ def start_job(
         # only stale render jobs with newly valid, unheld Story-only work.
         if not resume and governor.producer_queue_state(request_id) == "paused":
             reason = "producer_parked_requires_reconciliation"
+            if job.get("step")=="render":
+                from studio_produce import queued_gallery_recovery as gallery
+                if gallery.scoped_job(request,job):
+                    reason=reconcile_idle_parked_family(request_id)
+                    if reason=="rearmed":
+                        governor.ensure_dispatcher(_run_governed,reconcile_idle_parked_family)
+                        return {"accepted":True,"already_running":False,"queued":True,
+                                "recovery":"gallery_cover_reconciliation_rearmed","job":job,
+                                "production_request_record_id":request_id}
+                    return {"accepted":False,"already_running":False,"queued":False,
+                            "reason":reason,"job":job,"production_request_record_id":request_id}
             if (not needs_selected_photo_acceptance(request) and job.get("step") == "render"
                     and job.get("job_id") and not job.get("paused") and not job.get("error")
                     and job_is_stale(job)):

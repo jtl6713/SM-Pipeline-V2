@@ -140,3 +140,44 @@ def test_scanner_actual_route_rearms_gallery_without_exclusive_slot(tmp_path,mon
     assert claim[0]==q.REQUEST and g.job_valid(*claim)
     client.update_record.assert_not_called()
     assert not any(q.marker_path(n).exists() for n in q.TARGETS)
+
+def test_exact_partial_intent_is_never_reset(tmp_path,monkeypatch):
+    monkeypatch.setattr(q,"RUNNER",tmp_path)
+    req,job,par,outputs,rows,links,held,read=cohort()
+    parent=read("content_items?")[0]
+    parent["thumbnail_url"]=q.ORIGINAL_COVER_URL
+    parent["updated_at"]=q.ORIGINAL_PARENT_REVISION
+    parent["extras"]["Thumbnail_Google_Drive_File_ID"]=q.ORIGINAL_COVER
+    job.update(step="render",detail=q.RECONCILE_DETAIL)
+    rows[12883].update(publish_status="Not Ready",publish_retry_eligible=False,updated_at=q.NORMALIZED_REVISION)
+    import json
+    marker=q.marker_path(12883)
+    marker.write_text(json.dumps({"output":12883,"job_id":q.JOB,"at":"2026-12-16T03:44:24Z"}))
+    def proof():return q.prove_family(Mock(),req,job,par,outputs,admission=True,parity=lambda *_:True,rest=read)
+    assert proof()=={q.TARGETS[12883][1]:"normalized",q.TARGETS[12884][1]:"ready"}
+    original=marker.read_bytes()
+    parent["thumbnail_url"]="https://other.invalid/cover"
+    assert proof() is None
+    parent["thumbnail_url"]=q.ORIGINAL_COVER_URL
+    q.continuation_marker(12883).write_text("later intent")
+    assert proof() is None and marker.read_bytes()==original
+
+def test_partial_admission_is_distinct_and_bounded(tmp_path,monkeypatch):
+    monkeypatch.setenv("STUDIO_WORKLOAD_GOVERNOR_ENABLED","true")
+    monkeypatch.setenv("STUDIO_GOVERNOR_DB_PATH",str(tmp_path/"governor.sqlite3"))
+    monkeypatch.delenv("PIPELINE_RUNNER_RECOVERY_READ_ONLY",raising=False)
+    monkeypatch.delenv("PIPELINE_RUNNER_RECOVERY_PRODUCER_ONLY",raising=False)
+    g.enqueue(q.REQUEST)
+    def park():
+        with g._connect() as db:
+            db.execute("UPDATE producer_jobs SET state='paused',token=NULL,lease_until=NULL,consecutive_yields=? WHERE request_id=?",(g.MAX_CONSECUTIVE_YIELDS,q.REQUEST))
+    park()
+    assert g.rearm_parked_story_job(q.REQUEST,q.JOB,gallery_cover_reconciliation=True)=="recovery_admission_unavailable"
+    assert g.rearm_parked_story_job(q.REQUEST,q.JOB,committed_stamp=True)=="rearmed"
+    park()
+    assert g.rearm_parked_story_job(q.REQUEST,q.JOB,gallery_cover_reconciliation=True)=="rearmed"
+    park()
+    assert g.rearm_parked_story_job(q.REQUEST,q.JOB,gallery_cover_reconciliation=True)=="story_recovery_budget_exhausted"
+    with g._connect() as db:
+        assert db.execute("SELECT count(*) FROM producer_story_recovery_admissions WHERE request_id=?",(q.REQUEST,)).fetchone()[0]==1
+        assert db.execute("SELECT count(*) FROM producer_gallery_cover_recovery_admissions WHERE request_id=?",(q.REQUEST,)).fetchone()[0]==1
