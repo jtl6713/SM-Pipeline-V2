@@ -1462,7 +1462,7 @@ def _prepare_ordinary_stamp_narration(client: AirtableClient, ctx: dict[str, Any
 
 def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
     from studio_produce import prepared_parked_recovery as prepared
-    if prepared.scoped_job(ctx["request"],ctx["job"]):
+    if prepared.scoped_job(ctx["request"],ctx.get("job") or {}):
         lease=ctx.get("producer_lease_valid")
         if not lease or not lease() or not prepared.fresh_proof(client,ctx):
             raise PreparedRecoveryWait("Prepared family stamp authority unverified")
