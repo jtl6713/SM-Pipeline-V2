@@ -118,13 +118,19 @@ def main():
     need((RUNNER/".env").is_file(),"runner_env_missing")
     os.chdir(RUNNER);sys.path.insert(0,str(RUNNER))
     load_dotenv(RUNNER/".env",override=False)
+    # Ops shell may inherit its own nonnumeric PORT; this process never listens.
+    os.environ["PORT"]="3350"
+    stage("runtime_config")
     need(os.getenv("SUPABASE_URL","").rstrip("/")=="https://vkwvscgisqsbuwagdvtb.supabase.co","wrong_project")
     from config import PIPELINE_RUNNER_CODE_VERSION
     from airtable.client import AirtableClient
     from supabase_pipeline import _rest,studio_write_source
     from studio_produce.queued_governors_recovery import REQUEST,JOB,CANDIDATE,PARENT_UUID
     need(PIPELINE_RUNNER_CODE_VERSION==VERSION,"wrong_version")
-    client=AirtableClient()
+    from config import load_settings
+    settings=load_settings()
+    stage("canonical_client")
+    client=AirtableClient(settings)
     need(studio_write_source(client._settings)=="supabase","wrong_authority")
     stage("queue")
     dbpath=Path(os.environ["STUDIO_GOVERNOR_DB_PATH"])
@@ -160,6 +166,6 @@ if __name__=="__main__":
         try:main()
         except Exception as exc:
             reason=str(exc) if isinstance(exc,RuntimeError) and re.fullmatch(r"[a-z_]{1,80}",str(exc)) else type(exc).__name__
-            frames=[{"file":Path(f.filename).name,"line":f.lineno,"function":f.name} for f in traceback.extract_tb(exc.__traceback__) if Path(f.filename).name in {"issue4632-governors-source-diagnostic.py","watermark.py","google_drive.py","leading_silence.py","voiceover_duration.py","r2_upload.py","client.py","supabase_pipeline.py","settings.py"}]
+            frames=[{"file":Path(f.filename).name,"line":f.lineno,"function":f.name} for f in traceback.extract_tb(exc.__traceback__) if Path(f.filename).name in {"issue4632-governors-source-diagnostic.py","watermark.py","google_drive.py","leading_silence.py","voiceover_duration.py","r2_upload.py","client.py","supabase_pipeline.py","settings.py","config.py"}]
             print("GOV_SOURCE_FAILURE="+json.dumps({"phase":PHASE,"reason":reason,"frames":frames[-6:]}),flush=True)
             sys.exit(1)
