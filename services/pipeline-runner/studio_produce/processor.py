@@ -20,7 +20,7 @@ from studio_produce.selected_photo_identity import (
 from studio_produce.selected_photo_recovery import (
     blocked_selected_photo_job, selected_photo_resume_reason, prepare_selected_photo_resume,
 )
-from studio_produce.steps import STEP_HANDLERS, DurableFanoutWait, DurableRenderWait, StoryReconciliationWait, StepBlocked, StepWait, pick_resume_step, render_progress_detail
+from studio_produce.steps import STEP_HANDLERS, DurableFanoutWait, DurableRenderWait, StoryReconciliationWait, PreparedRecoveryWait, StepBlocked, StepWait, pick_resume_step, render_progress_detail
 from vibe_cut import is_vibe_cut_notes
 
 logger = logging.getLogger("pipeline-runner.studio-produce")
@@ -206,11 +206,15 @@ def reconcile_idle_parked_family(request_id: str) -> str:
         return "not_ordinary_parked_checkpoint"
     parent = load_parent(client, request)
     outputs = load_outputs(client, request_id, parent) if parent else []
-    if not outputs or not all(row.get("id") for row in outputs) or (job.get("step") == "stamp" and len(outputs) != 6):
+    from studio_produce import prepared_parked_recovery as prepared
+    prepared_scope = prepared.scoped_job(request,job)
+    if not outputs or not all(row.get("id") for row in outputs) or (job.get("step") == "stamp" and len(outputs) != 6 and not prepared_scope):
         return "family_incomplete"
     outputs = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in outputs]
     stamp = job["step"] == "stamp"
-    if stamp:
+    if prepared_scope:
+        candidate = bool(prepared.prove_family(client,request,job,parent,outputs,admission=True))
+    elif stamp:
         candidate = ordinary_committed_stamp_candidate(client, request, job, parent, outputs)
     else:
         # Same existing watchdog admission predicate; no generic replay of
@@ -225,7 +229,7 @@ def reconcile_idle_parked_family(request_id: str) -> str:
         return "request_changed"
     # Recheck render authority, including original paid-recovery ownership,
     # after the potentially slow first preflight. A stale view must not rearm.
-    if not stamp:
+    if not stamp or prepared_scope:
         fresh_parent = load_parent(client, latest)
         fresh_outputs = load_outputs(client, request_id, fresh_parent) if fresh_parent else []
         if (not fresh_parent or fresh_parent != parent
@@ -235,7 +239,8 @@ def reconcile_idle_parked_family(request_id: str) -> str:
             return "family_changed"
         fresh_outputs = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in fresh_outputs]
         if ({row["id"]: row for row in fresh_outputs} != {row["id"]: row for row in outputs}
-                or not corrected_story_job_candidate(latest, job, fresh_parent, fresh_outputs, client)):
+                or not (prepared.prove_family(client,latest,job,fresh_parent,fresh_outputs,admission=True)
+                        if prepared_scope else corrected_story_job_candidate(latest, job, fresh_parent, fresh_outputs, client))):
             return "family_changed"
         final_request = load_request(client, request_id)
         if (final_request.get("id") != request_id or read_job(final_request) != job
@@ -301,6 +306,16 @@ def start_job(
                                 "recovery":"corrected_story_rearmed","job":job,
                                 "production_request_record_id":request_id}
             if job.get("step") == "stamp":
+                from studio_produce import prepared_parked_recovery as prepared
+                if prepared.scoped_job(request,job):
+                    reason = reconcile_idle_parked_family(request_id)
+                    if reason == "rearmed":
+                        governor.ensure_dispatcher(_run_governed,reconcile_idle_parked_family)
+                        return {"accepted":True,"already_running":False,"queued":True,
+                                "recovery":"prepared_family_rearmed","job":job,
+                                "production_request_record_id":request_id}
+                    return {"accepted":False,"already_running":False,"queued":False,
+                            "reason":reason,"job":job,"production_request_record_id":request_id}
                 from studio_produce.parked_stamp_recovery import (
                     SCOPE, committed_stamp_candidate, ordinary_committed_stamp_candidate,
                 )
@@ -631,7 +646,7 @@ def _run(
                     and not (heartbeat_stopped and heartbeat_stopped.is_set())
                     and not (global_lease_stopped and global_lease_stopped.is_set())):
                 return "downstream_wait"
-            if (lease_token and isinstance(exc, StoryReconciliationWait)
+            if (lease_token and isinstance(exc, (StoryReconciliationWait, PreparedRecoveryWait))
                     and governor.job_valid(request_id, lease_token)
                     and not (heartbeat_stopped and heartbeat_stopped.is_set())
                     and not (global_lease_stopped and global_lease_stopped.is_set())):
