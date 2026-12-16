@@ -221,3 +221,38 @@ def test_brickell_original_intent_and_unchanged_ready_fences(tmp_path,monkeypatc
     (tmp_path/"issue4632-brickell-r4-12991-cleared-group-once.json").write_text("ambiguous")
     with pytest.raises(RuntimeError):b.ready_phase(row,[],[])
     assert marker.read_text()==original
+
+def test_governors_original_producer_scope_and_corrected_group(monkeypatch,tmp_path):
+    from studio_produce import queued_governors_recovery as gov
+    from render import concurrent_claim as cc
+    assert p.scoped_job({"id":gov.REQUEST},{"job_id":gov.JOB})
+    assert not gov.scoped_job({"id":gov.REQUEST},{"job_id":"replacement"})
+    assert not gov.scoped_job({"id":"replacement"},{"job_id":gov.JOB})
+    assert len(gov.SOURCES)==8 and len({x[5] for x in gov.SOURCES})==8
+    assert gov.GROUP.startswith(gov.PARENT_UUID+"|governors-source-")
+    assert sum(112+(i>=4) for i in range(8))==900
+    target=next(iter(gov.TARGETS))
+    with pytest.raises(RuntimeError,match="governors_source_revision_unverified"):
+        monkeypatch.setattr(cc,"snapshot",lambda _: {})
+        cc._group({"id":target})
+    monkeypatch.setattr(gov,"revised",lambda row:row=={"exact":True})
+    monkeypatch.setattr(cc,"snapshot",lambda _:{"exact":True})
+    assert cc._group({"id":target})==gov.GROUP
+
+def test_governors_corrected_package_exact_30_seconds_and_fails_on_source_drift(monkeypatch):
+    from studio_produce import queued_governors_recovery as gov
+    rid,spec=next(iter(gov.TARGETS.items()))
+    old=[{"url":"old","src":"old","startFrame":i*22,"durationFrames":22,"overlay":None} for i in range(8)]
+    row=dict(airtable_record_id=rid,id=spec[1],output_number=spec[0],content_item_id=gov.PARENT_UUID,content_profile_id=gov.PROFILE,platform=spec[3],studio_output_type=spec[4],aspect_ratio="9:16",output_filename="studio-original.mp4",render_clip_list=old,render_clip_list_text="[]",render_total_frames=178,thumbnail_url="old",output_caption="old caption",selected_assets={"production_request_record_id":gov.REQUEST,"selected_clips":[{} for _ in old],"render_prep":{}},error_messages={"Voiceover_URL":gov.VOICE_URL,"Music_URL":gov.MUSIC_URL,"Music_Volume":.6,"Composition_ID":"ChicagoShiningPhotoSequence","Studio_Effective_Video_Duration_Seconds":30})
+    monkeypatch.setattr(gov,"original",lambda row,claims:True)
+    patch=gov.build_patch(row,"a"*64)
+    revised={**row,**patch}
+    assert gov.revised(revised)
+    assert len(patch["render_clip_list"])==8 and sum(x["durationFrames"] for x in patch["render_clip_list"])==900
+    assert patch["error_messages"][gov.MARKER]["original_sources"]["render_clip_list"]==old
+    assert row["output_caption"]=="old caption" and row["render_total_frames"]==178
+    from copy import deepcopy
+    bad=deepcopy(revised);bad["render_clip_list"][0]["url"]="https://example.invalid"
+    assert not gov.revised(bad)
+    bad=deepcopy(revised);bad["render_total_frames"]=178
+    assert not gov.revised(bad)
