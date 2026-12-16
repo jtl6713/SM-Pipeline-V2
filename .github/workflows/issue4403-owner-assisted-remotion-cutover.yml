@@ -19,6 +19,11 @@ on:
         required: false
         type: boolean
         default: false
+      same_cap_three:
+        description: 'Release the exact #4756 renderer source while preserving adaptive cap three; existing drain and terminal inventory checks remain mandatory'
+        required: false
+        type: boolean
+        default: false
       adaptive_three:
         description: 'Activate reviewed adaptive ceiling three from verified cap two; exact same-session Ops stop and prior production Worker verification required'
         required: false
@@ -42,6 +47,19 @@ jobs:
       - uses: actions/checkout@v6
       - run: python3 -m py_compile repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-terminal-handoff.py
       - run: python3 repair/scripts/issue2846-remotion-terminal-handoff.py --self-test
+      - run: |
+          python3 - <<'PY'
+          import runpy
+          m=runpy.run_path('repair/scripts/issue2846-remotion-retry-cutover.py')
+          f=m['release_mode']
+          assert f(same_cap_three=True)==(True,m['NEW'],3,3,True)
+          assert f(adaptive_three=True)==(True,m['NEW'],2,3,True)
+          assert f(adaptive_two=True)==(True,m['NEW'],1,2,False)
+          for bad in ({'adaptive_two':True},{'adaptive_three':True},{'owner_assisted_stop':True}):
+              try: f(same_cap_three=True,**bad)
+              except RuntimeError: pass
+              else: raise AssertionError('conflicting release mode accepted')
+          PY
       - shell: pwsh
         run: |
           $errors=$null
@@ -54,7 +72,7 @@ jobs:
       - shell: pwsh
         run: ./deploy/local-services/test-remotion-owner-assisted-stop.ps1
   cutover:
-    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'workflow_dispatch' && (inputs.confirm_local_stop == true || ((inputs.adaptive_two == true || inputs.adaptive_three == true) && inputs.confirm_verified_ops_stop == true)) && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'workflow_dispatch' && (inputs.confirm_local_stop == true || ((inputs.adaptive_two == true || inputs.adaptive_three == true || inputs.same_cap_three == true) && inputs.confirm_verified_ops_stop == true)) && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 22
@@ -76,6 +94,13 @@ jobs:
       - name: Require unchanged installed renderer for adaptive same-source release
         if: inputs.adaptive_two == true || inputs.adaptive_three == true
         run: git diff --exit-code 107ad3bae4af918f1269f2888d2233cb25f1da63 "$GITHUB_SHA" -- services/remotion-renderer
+      - name: Require exact tested renderer source for same-cap release
+        if: inputs.same_cap_three == true
+        run: git diff --exit-code 83404b4b9499e0c2272b8fca71c177108d0e8d61 "$GITHUB_SHA" -- services/remotion-renderer
+      - name: Require existing verified Runner health for same-cap release
+        if: inputs.same_cap_three == true
+        run: |
+          curl -fsS --max-time 15 'https://pipeline.chicagoshining.com/health' | jq -e '.ok==true and .studio_concurrent_render_trial==true and .studio_concurrent_render_claim_protocol==1 and .studio_write_source=="supabase" and .studio_phase6_write_source=="supabase" and .studio_runner_output_read_source=="supabase" and .studio_runner_content_read_source=="supabase" and .supabase_pipeline_writes==true and .workload_governor_enabled==true and .recovery_read_only==false and .recovery_producer_only_enabled==false' >/dev/null
       - name: Require verified cap-three-compatible production Worker and Runner before activation
         if: inputs.adaptive_three == true
         env:
@@ -86,13 +111,17 @@ jobs:
           curl -fsS --max-time 15 'https://pipeline.chicagoshining.com/health' | jq -e '.ok==true and .studio_concurrent_render_trial==true and .studio_concurrent_render_claim_protocol==1 and .studio_write_source=="supabase" and .studio_phase6_write_source=="supabase" and .studio_runner_output_read_source=="supabase" and .studio_runner_content_read_source=="supabase" and .supabase_pipeline_writes==true and .workload_governor_enabled==true and .recovery_read_only==false and .recovery_producer_only_enabled==false' >/dev/null
       - name: Protected owner-assisted release
         env:
+          SAME_CAP_THREE: ${{ inputs.same_cap_three }}
           ADAPTIVE_TWO: ${{ inputs.adaptive_two }}
           ADAPTIVE_THREE: ${{ inputs.adaptive_three }}
           OWNER_STOP: ${{ inputs.confirm_local_stop }}
           OPS_STOP: ${{ inputs.confirm_verified_ops_stop }}
         run: |
           set -euo pipefail
-          if [[ "$ADAPTIVE_THREE" == true ]]; then
+          if [[ "$SAME_CAP_THREE" == true ]]; then
+            test "$ADAPTIVE_TWO" != true && test "$ADAPTIVE_THREE" != true && test "$OWNER_STOP" != true && test "$OPS_STOP" == true
+            python3 repair/scripts/issue2846-remotion-retry-cutover.py --same-cap-three
+          elif [[ "$ADAPTIVE_THREE" == true ]]; then
             test "$ADAPTIVE_TWO" != true && test "$OWNER_STOP" != true && test "$OPS_STOP" == true
             python3 repair/scripts/issue2846-remotion-retry-cutover.py --adaptive-three
           elif [[ "$ADAPTIVE_TWO" == true ]]; then

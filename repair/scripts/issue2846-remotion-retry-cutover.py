@@ -40,12 +40,15 @@ def remove_rule(cfg):
  if not rows or rows[0]!=RULE or rows.count(RULE)!=1:raise RuntimeError("owned_gate_not_exact")
  out["ingress"]=rows[1:]
  return out
-def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False):
- if adaptive_three and (adaptive_two or owner_assisted_stop):raise RuntimeError('adaptive_three_stop_mode_invalid')
- adaptive=adaptive_two or adaptive_three
- prior=NEW if adaptive else LEGACY
- prior_cap=2 if adaptive_three else 1
- expected_cap=3 if adaptive_three else 2 if adaptive_two else 1
+def release_mode(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, same_cap_three=False):
+ if same_cap_three and (owner_assisted_stop or adaptive_two or adaptive_three):raise RuntimeError("same_cap_stop_mode_invalid")
+ if adaptive_three and (adaptive_two or owner_assisted_stop):raise RuntimeError("adaptive_three_stop_mode_invalid")
+ adaptive=adaptive_two or adaptive_three or same_cap_three
+ return (adaptive, NEW if adaptive else LEGACY, 3 if same_cap_three else 2 if adaptive_three else 1,
+         3 if same_cap_three or adaptive_three else 2 if adaptive_two else 1, adaptive_three or same_cap_three)
+
+def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, same_cap_three=False):
+ adaptive,prior,prior_cap,expected_cap,prior_enabled=release_mode(owner_assisted_stop,adaptive_two,adaptive_three,same_cap_three)
  if (owner_assisted_stop or adaptive) and (os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"):
   raise RuntimeError("owner_assisted_dispatch_required")
  sha=os.environ["GITHUB_SHA"]
@@ -83,7 +86,7 @@ def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False):
  else:raise RuntimeError("ops_idle_unverified")
  before=health()
  if before.get("version")!=prior or before.get("cleanup",{}).get("privateRenderTempV1") is not True or before.get("cleanup",{}).get("cleanupAuthorizationConfigured") is not True:raise RuntimeError("prior_version_unverified")
- if adaptive and (before.get("remotionMaxConcurrent")!=prior_cap or before.get("remotionExecutionCapacity",{}).get("configured")!=prior_cap or before.get("remotionExecutionCapacity",{}).get("enabled") is not adaptive_three or before.get("admissionFence",{}).get("admissionClosed") is not False):raise RuntimeError("dual_prior_capacity_unverified")
+ if adaptive and (before.get("remotionMaxConcurrent")!=prior_cap or before.get("remotionExecutionCapacity",{}).get("configured")!=prior_cap or before.get("remotionExecutionCapacity",{}).get("enabled") is not prior_enabled or before.get("admissionFence",{}).get("admissionClosed") is not False):raise RuntimeError("dual_prior_capacity_unverified")
  rows=before.get("remotionJobs")
  if not isinstance(rows,list):raise RuntimeError("consumer_inventory_unverified")
  counters={k:before.get(k) for k in ("remotionActiveRenders","remotionInFlightJobs","remotionPreparingJobs","remotionQueuedRenders")}
@@ -118,7 +121,7 @@ def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False):
    pieces.append(f"{var}=Join-Path $env:TEMP ('2846-cutover-{i}-'+[guid]::NewGuid()+'{suffix}');")
    pieces.append(f"Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{path}' -UseBasicParsing -OutFile {var} -TimeoutSec 55;")
    pieces.append(f"if((Get-FileHash -LiteralPath {var} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};")
-  owner_flag=(" -OwnerAssistedStop" if owner_assisted_stop else "")+(" -AdaptiveTwoTrial" if adaptive_two else "")+(" -AdaptiveThreeTrial" if adaptive_three else "")
+  owner_flag=(" -OwnerAssistedStop" if owner_assisted_stop else "")+(" -AdaptiveTwoTrial" if adaptive_two else "")+(" -AdaptiveThreeTrial" if adaptive_three else "")+(" -SameCapThreeRelease" if same_cap_three else "")
   pieces.append(f"try{{& $p0 -Commit '{sha}' -DeployScript $p1 -HandoffScript $p2{owner_flag}}}finally{{Remove-Item -LiteralPath $p0,$p1,$p2 -Force -ErrorAction SilentlyContinue}}")
   # Retry only explicit lock refusals (no command accepted). Bound the
   # interval with the public fence installed. Ambiguous responses stop.
@@ -167,8 +170,9 @@ if __name__=="__main__":
  parser.add_argument("--owner-assisted-stop",action="store_true")
  parser.add_argument("--adaptive-two",action="store_true")
  parser.add_argument("--adaptive-three",action="store_true")
+ parser.add_argument("--same-cap-three",action="store_true")
  args=parser.parse_args()
- try:main(args.owner_assisted_stop,args.adaptive_two,args.adaptive_three)
+ try:main(args.owner_assisted_stop,args.adaptive_two,args.adaptive_three,args.same_cap_three)
  except Exception as e:
   print("REMOTION2846_CUTOVER_ERROR="+(str(e) if isinstance(e,RuntimeError) and re.fullmatch("[a-zA-Z0-9_]{1,100}",str(e)) else type(e).__name__),flush=True)
   raise SystemExit(1)

@@ -13,6 +13,7 @@
     [switch]$RemotionOwnerAssistedStop,
     [switch]$RemotionAdaptiveTwoTrial,
     [switch]$RemotionAdaptiveThreeTrial,
+    [switch]$RemotionSameCapThreeRelease,
     [switch]$RemotionInitialCredentialBootstrap,
     [string]$RemotionTerminalHandoffScript = '',
 
@@ -24,14 +25,18 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $script:RemotionAdaptiveTwoLaunch=$false
+if($RemotionSameCapThreeRelease){
+    if($RemotionAdaptiveTwoTrial -or $RemotionAdaptiveThreeTrial -or $RemotionOwnerAssistedStop -or $Service -ne 'remotion-renderer' -or -not $RemotionControlledBootstrap -or $RollbackLatest -or $RemotionInitialCredentialBootstrap){throw 'same-cap release requires exclusive protected renderer stop mode'}
+    $RemotionAdaptiveTwoTrial=$true
+}
 if($RemotionAdaptiveThreeTrial){
     if($RemotionAdaptiveTwoTrial -or $RemotionOwnerAssistedStop -or $Service -ne 'remotion-renderer'){throw 'adaptive three requires exclusive verified Ops stop mode'}
     $RemotionAdaptiveTwoTrial=$true
 }
-$adaptivePriorCap=if($RemotionAdaptiveThreeTrial){2}else{1}
-$adaptivePriorEnabled=[bool]$RemotionAdaptiveThreeTrial
-$adaptiveNextCap=if($RemotionAdaptiveThreeTrial){3}else{2}
-$adaptivePriorCommit=if($RemotionAdaptiveThreeTrial){'92089794a6a2d6d9dfdf43a984c3e991e185ed59'}else{'107ad3bae4af918f1269f2888d2233cb25f1da63'}
+$adaptivePriorCap=if($RemotionSameCapThreeRelease){3}elseif($RemotionAdaptiveThreeTrial){2}else{1}
+$adaptivePriorEnabled=[bool]($RemotionSameCapThreeRelease -or $RemotionAdaptiveThreeTrial)
+$adaptiveNextCap=if($RemotionSameCapThreeRelease -or $RemotionAdaptiveThreeTrial){3}else{2}
+$adaptivePriorCommit=if($RemotionSameCapThreeRelease){'43abd5b7240f56ecda4e7118ace04458aa9a2c36'}elseif($RemotionAdaptiveThreeTrial){'92089794a6a2d6d9dfdf43a984c3e991e185ed59'}else{'107ad3bae4af918f1269f2888d2233cb25f1da63'}
 $FrameworkVersion = '1.0.2-keep-dirty-checkout'
 
 if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
@@ -729,7 +734,7 @@ function Assert-RemotionDeploymentDrain {
     if($RemotionAdaptiveTwoTrial){
         $priorManifest=Get-Content -LiteralPath (Join-Path (Join-Path $PipelineRoot $Config.RuntimePath) '.smv2-deployment.json') -Raw|ConvertFrom-Json
         if($priorManifest.deployed_commit -cne $adaptivePriorCommit){throw 'adaptive prior manifest unverified'}
-        if($RemotionAdaptiveThreeTrial){
+        if($RemotionAdaptiveThreeTrial -or $RemotionSameCapThreeRelease){
             $cred=Get-Content -LiteralPath (Join-Path $PipelineRoot 'Services\pipeline-runner\service\.env.remotion-housekeeping') -Raw|ConvertFrom-Json
             if($cred.version -ne 1 -or $cred.admission -cnotmatch '\A[a-f0-9]{64}\z'){throw 'adaptive three credential identity unverified'}
             $capacity=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/internal/render-capacity' -Headers @{Authorization=('Bearer '+$cred.admission)} -TimeoutSec 10
@@ -1127,7 +1132,8 @@ function Stop-LocalService {
 }
 
 # Explicit, process-scoped trial settings. Independent restarts keep safe defaults.
-function Get-AdaptiveTwoLaunchEnv([bool]$activate,[ValidateSet(2,3)][int]$target=2){
+function Get-AdaptiveTwoLaunchEnv([bool]$activate,[ValidateSet(2,3)][int]$target=2,[bool]$preserveThree=$false){
+    if($preserveThree){if($target -ne 3){throw 'same-cap target invalid'};return @{REMOTION_MAX_CONCURRENT='3';REMOTION_RESOURCE_CAPACITY_TRIAL='1'}}
     if($activate){return @{REMOTION_MAX_CONCURRENT=[string]$target;REMOTION_RESOURCE_CAPACITY_TRIAL='1'}}
     if($target -eq 3){return @{REMOTION_MAX_CONCURRENT='2';REMOTION_RESOURCE_CAPACITY_TRIAL='1'}}
     return @{REMOTION_MAX_CONCURRENT='1';REMOTION_RESOURCE_CAPACITY_TRIAL='0'}
@@ -1198,7 +1204,7 @@ function Start-LocalService {
         return
     }
     if($RemotionAdaptiveTwoTrial -and $ServiceName -eq 'remotion-renderer'){
-        $trialEnv=Get-AdaptiveTwoLaunchEnv $script:RemotionAdaptiveTwoLaunch $adaptiveNextCap
+        $trialEnv=Get-AdaptiveTwoLaunchEnv $script:RemotionAdaptiveTwoLaunch $adaptiveNextCap ([bool]$RemotionSameCapThreeRelease)
         $savedTrialEnv=@{}
         try{
             foreach($key in $trialEnv.Keys){
