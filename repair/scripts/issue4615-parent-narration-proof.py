@@ -35,26 +35,65 @@ def candidates(history, text, start, end):
             matches[key]=row
     return list(matches.values())
 
+def stage(name):
+    print("NARRATION4615_STAGE="+name,flush=True)
+
+def script_fingerprint(voice,script):
+    return hashlib.sha256((voice.strip()+"\n"+" ".join(script.split())).encode()).hexdigest()[:16]
+
+def exact_scenes(notes):
+    from urllib.parse import unquote
+    lines=re.findall(r"(?m)^\[timed-script\][ \t]+([^\r\n]+)",notes)
+    need(len(lines)==1,"exact_timed_directive_required")
+    try:
+        timeline=json.loads(lines[0])
+    except json.JSONDecodeError:
+        timeline=json.loads(unquote(lines[0]))
+    need(isinstance(timeline,dict) and timeline.get("mode")=="timed_script","timeline_invalid")
+    segments=timeline.get("segments")
+    need(isinstance(segments,list) and 1<=len(segments)<=20,"scene_scope_invalid")
+    need(all(isinstance(s,dict) and s.get("index")==i for i,s in enumerate(segments,1)),"scene_order_invalid")
+    scenes=[s.get("voiceover_text") for s in segments if not s.get("silent")]
+    need(1<=len(scenes)<=20 and all(isinstance(s,str) and s.strip() for s in scenes),"scene_scope_invalid")
+    return scenes
+
 def main():
-    sys.path.insert(0,str(ROOT))
+    # Do not import Runner application modules: the previous verified source
+    # transport reached Python but startup raised ValueError before any rows.
+    # This bounded observer needs only the existing .env, HTTP and JSON.
+    stage("imports")
     import requests
-    from config import load_settings
-    from supabase_pipeline import _rest, studio_write_source, supabase_configured
-    from p2.voiceover_claim import script_fingerprint
-    from studio_produce.timed_script import timed_script_from_request
-    settings=load_settings()
-    need(supabase_configured(settings) and studio_write_source(settings)=="supabase"
-         and settings["supabase_url"].rstrip("/")==PROJECT,"authority_gate")
+    from dotenv import dotenv_values
+    from urllib.parse import urlsplit
+    stage("environment")
+    need((ROOT/".env").is_file(),"runner_env_missing")
+    env=dotenv_values(ROOT/".env")
+    need(str(env.get("SUPABASE_URL") or "").strip().rstrip("/")==PROJECT,"authority_gate")
+    sbkey=str(env.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+    key=str(env.get("ELEVENLABS_API_KEY") or "").strip().strip('"').strip("'")
+    need(bool(sbkey),"canonical_key_unavailable")
+    need(bool(key),"history_key_unavailable")
+    stage("canonical_reads")
     def rows(path):
-        data=_rest(settings,path,"GET")
+        need(not urlsplit(path).scheme and not urlsplit(path).netloc and
+             path.split("?",1)[0] in ("content_items","production_requests","idea_candidates","studio_story_narration_claims"),"canonical_scope_invalid")
+        with requests.Session() as session:
+            session.trust_env=False
+            with session.get(PROJECT+"/rest/v1/"+path,
+              headers={"apikey":sbkey,"Authorization":"Bearer "+sbkey,"Accept":"application/json"},
+              timeout=(5,20),allow_redirects=False,stream=True) as response:
+                need(response.status_code==200,"canonical_read_failed")
+                body=bytearray()
+                for chunk in response.iter_content(65536):
+                    body.extend(chunk)
+                    need(len(body)<=4*1024*1024,"canonical_response_limit")
+        data=json.loads(body)
         need(isinstance(data,list),"canonical_read_failed")
         return data
     def one(path):
         data=rows(path)
         need(len(data)==1,"canonical_identity_unavailable")
         return data[0]
-    key=str(settings.get("elevenlabs_api_key") or "").strip().strip('"').strip("'")
-    need(bool(key),"history_key_unavailable")
     def history_get(suffix, params=None, audio=False):
         with requests.get("https://api.elevenlabs.io/v1/history"+suffix,
               params=params,headers={"xi-api-key":key,"Accept":"audio/mpeg" if audio else "application/json"},
@@ -88,8 +127,7 @@ def main():
             start=int(lease.split(":")[1])//1000
             end=start+1200
             need(time.time()>end,"claim_window_still_open")
-            timeline=timed_script_from_request({"fields":{"Production_Notes":r["production_notes"]}})
-            scenes=[s.get("voiceover_text") for s in timeline["segments"] if not s.get("silent")] if timeline else [script]
+            scenes=exact_scenes(r["production_notes"])
             need(1<=len(scenes)<=20 and all(isinstance(s,str) and s.strip() for s in scenes),"scene_scope_invalid")
             result["scenes"]=len(scenes)
             result["distinct_scene_texts"]=len(set(scenes))
@@ -145,6 +183,13 @@ def selftest():
     assert candidates([item],"exact",101,102)==[]
     assert candidates([dict(item,voice_id="other")],"exact",99,101)==[]
     assert len(candidates([item,dict(item,history_item_id="original456")],"exact",99,101))==2
+    payload={"mode":"timed_script","segments":[{"index":1,"voiceover_text":"exact","silent":False},{"index":2,"voiceover_text":"","silent":True}]}
+    assert exact_scenes("origin=autonomous\n[timed-script] "+json.dumps(payload))==["exact"]
+    for bad in ("missing", "[timed-script] {}", "[timed-script] "+json.dumps(payload)+"\n[timed-script] "+json.dumps(payload)):
+        try: exact_scenes(bad)
+        except (RuntimeError,ValueError): pass
+        else: raise AssertionError("invalid timeline accepted")
+    assert script_fingerprint(" voice "," words  here ")==hashlib.sha256(b"voice\nwords here").hexdigest()[:16]
     print("NARRATION4615_SELFTEST=PASS")
 
 if __name__=="__main__":
