@@ -411,6 +411,7 @@ export function readyProductionSelectJobs(jobs, {
   preparedLibraryIdeaIds = [],
 } = {}) {
   const selected = [];
+  const selectedIds = new Set();
   const perProfile = new Map();
   // A newly verified user-uploaded Vibe must not wait indefinitely behind
   // older photo-ready planning claims. Priority changes scheduling order only:
@@ -422,7 +423,8 @@ export function readyProductionSelectJobs(jobs, {
   const profileCap = Math.max(1, Math.min(4, Math.trunc(maxPerProfile) || 1));
   const available = (Array.isArray(jobs) ? jobs : []).filter((job) => {
     if (!ACTIVE.has(String(job?.status || ""))) return false;
-    if (job.status === "running" && Number(job.lease_expires_ms || 0) > nowMs) return false;
+    // Match claim ownership even if a persisted status is not running.
+    if ((job.owner || job.status === "running") && Number(job.lease_expires_ms || 0) > nowMs) return false;
     return Number(job.next_attempt_ms || 0) <= nowMs;
   });
   // Planning and rendering are separate lanes. Reserve one slot for a due
@@ -436,8 +438,9 @@ export function readyProductionSelectJobs(jobs, {
     for (const job of candidates) {
       if (selected.length >= cap || taken >= quota) break;
       const profile = String(job.profile_id || "unscoped");
-      if ((perProfile.get(profile) || 0) >= profileCap) continue;
+      if (selectedIds.has(job.idea_id) || (perProfile.get(profile) || 0) >= profileCap) continue;
       selected.push(job);
+      selectedIds.add(job.idea_id);
       perProfile.set(profile, (perProfile.get(profile) || 0) + 1);
       taken += 1;
     }

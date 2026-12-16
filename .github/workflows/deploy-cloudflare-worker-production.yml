@@ -1987,7 +1987,7 @@ jobs:
             echo "Exact canary queue diagnostic unavailable (HTTP $CODE); no production acceptance claim" >&2
             exit 1
           fi
-          jq -c '{inspected_at,canaries:[.jobs[]|{idea_id,found,read_error,status,stage,attempts,consecutive_admission_deferrals,last_admission_denial,last_admission_denied_at,last_error,production_request_id,updated_at,next_attempt_ms,lease_expires_ms}],cron:{status:.heartbeat.status,stage:.heartbeat.stage,claimed:.heartbeat.claimed,discovered:.heartbeat.discovered}}' /tmp/ready-production-4615-canaries.json
+          jq -c '{inspected_at,canaries:[.jobs[]|{idea_id,found,read_error,status,stage,attempts,consecutive_admission_deferrals,last_admission_denial,last_admission_denied_at,last_error,production_request_id,updated_at,next_attempt_ms,lease_expires_ms}],cron:{updated_at:.heartbeat.updated_at,status:.heartbeat.status,stage:.heartbeat.stage,claimed:.heartbeat.claimed,discovered:.heartbeat.discovered,selected:.heartbeat.selected,claim_conflicts:.heartbeat.claim_conflicts,admission_deferrals:.heartbeat.admission_deferrals,optional_draft_read_errors:.heartbeat.optional_draft_read_errors}}' /tmp/ready-production-4615-canaries.json
 
       - name: Run exact authorized Quality Agent canary and report independent Factory proof
         id: quality_canary

@@ -12137,6 +12137,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   });
   stage = "claim";
   const claims = [];
+  const claimConflicts = [];
   const deferredByGovernor = [];
   const deferAdmission = async (job, reason) => {
     deferredByGovernor.push({ idea_id: job.idea_id, reason });
@@ -12179,6 +12180,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       }
       lease = await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner);
       if (lease) claims.push({ lease, owner, globalClaim });
+      else claimConflicts.push(job.idea_id);
     } finally {
       if (!lease) {
         if (globalClaim?.accepted) {
@@ -12257,6 +12259,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     enqueued: enqueued.filter((row) => row.created || row.revived).length + backfilled,
     draft_backfilled: backfilled,
     claimed: claims.length,
+    selected: selected.map(job => job.idea_id),
+    claim_conflicts: claimConflicts,
     deferred_global_admission: deferredByGovernor.length,
     admission_deferrals: deferredByGovernor,
     max_concurrency: READY_PRODUCTION_MAX_CONCURRENCY,
@@ -12267,6 +12271,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   await recordRun("completed", {
     discovered: outcome.discovered, enqueued: outcome.enqueued,
     claimed: outcome.claimed,
+    selected: outcome.selected, claim_conflicts: outcome.claim_conflicts,
     optional_draft_read_errors: draftReadErrors,
     admission_deferrals: outcome.admission_deferrals,
     results: outcome.results.map(row => ({
