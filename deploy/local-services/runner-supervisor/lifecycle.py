@@ -13,6 +13,11 @@ import time
 class Refused(RuntimeError):
     pass
 
+
+class PreStopDeferred(Refused):
+    """Adapter proves no termination was attempted; incumbent retained."""
+
+
 @dataclass
 class Lease:
     token: str
@@ -224,15 +229,59 @@ class Lifecycle:
             raise Refused("not a verified running child")
         # The adapter owns the admission lease, checks all workload counters
         # and retains the exact child/job handle throughout the stop.
+        self._stage = "stop-drain"
         try:
             if self.adapter.stop_drained() is not True:
                 raise Refused("stop not proven")
+            self._stage = "verify-stopped"
             if self.adapter.port_empty() is not True:
                 raise Refused("port not empty")
-        except BaseException:
+        except PreStopDeferred as exc:
+            # A typed refusal is raised only before entering the retained
+            # job's termination function. Verify all incumbent evidence
+            # before aborting the deployment; never infer it from HTTP status.
             self.state = "uncertain"
+            try:
+                self._abort_proven_pre_stop()
+            except BaseException as failure:
+                self.record_failure(failure)
+                raise
+            self.record_failure(exc)
+            raise
+        except BaseException as exc:
+            self.state = "uncertain"
+            self.record_failure(exc)
             raise
         self.state = "stopped"
+
+    def _abort_proven_pre_stop(self):
+        self._stage = "abort-pre-stop-proof"
+        if (self.lease is None or self.lease.purpose != "deployment"
+                or self.source is None or self.journal is None):
+            raise Refused("deployment intent missing")
+        expected = {"schema": 1, "source": self.source, "pending": True}
+        if self.journal.load() != expected:
+            raise Refused("deployment intent changed")
+        if self.adapter.running_observation() is not True:
+            raise Refused("retained incumbent not proven")
+        if self.adapter.verify_running(self.source) is not True:
+            raise Refused("incumbent health or source unverified")
+        self._receipt()
+        if (self.adapter.evidence().get("session") != 0
+                or self.adapter.running_observation() is not True
+                or self.journal.load() != expected):
+            raise Refused("incumbent ownership or intent changed")
+        self._stage = "abort-pre-stop-maintenance"
+        if self.adapter.finish_maintenance() is not True:
+            raise Refused("own maintenance release unconfirmed")
+        self._stage = "abort-pre-stop-commit"
+        if (self.adapter.running_observation() is not True
+                or self.journal.load() != expected):
+            raise Refused("incumbent changed after maintenance release")
+        self._persist(False)
+        self.lease = None
+        self.state = "running"
+        self._stage = "pre-stop-deferred-incumbent-restored"
 
     def _start(self, source):
         if self.state != "stopped" or self.adapter.port_empty() is not True:
