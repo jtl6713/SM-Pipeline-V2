@@ -181,3 +181,43 @@ def test_partial_admission_is_distinct_and_bounded(tmp_path,monkeypatch):
     with g._connect() as db:
         assert db.execute("SELECT count(*) FROM producer_story_recovery_admissions WHERE request_id=?",(q.REQUEST,)).fetchone()[0]==1
         assert db.execute("SELECT count(*) FROM producer_gallery_cover_recovery_admissions WHERE request_id=?",(q.REQUEST,)).fetchone()[0]==1
+
+def test_brickell_reuses_original_fifo_under_contention(tmp_path,monkeypatch):
+    from studio_produce import queued_brickell_recovery as b
+    monkeypatch.setenv("STUDIO_WORKLOAD_GOVERNOR_ENABLED","true")
+    monkeypatch.setenv("STUDIO_GOVERNOR_DB_PATH",str(tmp_path/"governor.sqlite3"))
+    monkeypatch.delenv("PIPELINE_RUNNER_RECOVERY_READ_ONLY",raising=False)
+    monkeypatch.delenv("PIPELINE_RUNNER_RECOVERY_PRODUCER_ONLY",raising=False)
+    monkeypatch.setattr(g,"max_jobs",lambda:2)
+    other="rec00000000000001"
+    g.enqueue(other);assert g.claim_next()[0]==other
+    g.enqueue(b.REQUEST)
+    def park():
+        with g._connect() as db:
+            db.execute("UPDATE producer_jobs SET state='paused',token=NULL,lease_until=NULL,consecutive_yields=? WHERE request_id=?",(g.MAX_CONSECUTIVE_YIELDS,b.REQUEST))
+    park()
+    assert g.rearm_parked_story_job(b.REQUEST,"replacement",committed_render=True)=="recovery_admission_unavailable"
+    assert g.rearm_parked_story_job(b.REQUEST,b.JOB,committed_render=True)=="rearmed"
+    claim=g.claim_next()
+    assert claim[0]==b.REQUEST and g.job_valid(*claim)
+    assert g.claim_next() is None
+    park()
+    assert g.rearm_parked_story_job(b.REQUEST,b.JOB,committed_render=True)=="story_recovery_budget_exhausted"
+
+def test_brickell_original_intent_and_unchanged_ready_fences(tmp_path,monkeypatch):
+    from studio_produce import queued_brickell_recovery as b
+    import json
+    monkeypatch.setattr(b,"ROOT",tmp_path)
+    marker=tmp_path/"issue4632-brickell-r4-12991-once.json"
+    original=json.dumps({"output":12991,"at":"2026-12-15T20:07:12Z"})
+    marker.write_text(original)
+    row=dict(updated_at="2026-12-14T14:36:55.556Z",render_status="Ready for Render",output_status="In Production",
+             publish_status="Not Ready",auto_publish_enabled=False,do_not_publish=False)
+    assert b.ready_phase(row,[],[])=={b.TARGET:"ready"}
+    for patch in ({"updated_at":"2026-12-15T00:00:00Z"},{"do_not_publish":True},{"remotion_job_id":"existing"},{"production_approved_at":"date"}):
+        with pytest.raises(RuntimeError):b.ready_phase({**row,**patch},[],[])
+    with pytest.raises(RuntimeError):b.ready_phase(row,[{"state":"claimed"}],[])
+    with pytest.raises(RuntimeError):b.ready_phase(row,[],[{"state":"attached"}])
+    (tmp_path/"issue4632-brickell-r4-12991-cleared-group-once.json").write_text("ambiguous")
+    with pytest.raises(RuntimeError):b.ready_phase(row,[],[])
+    assert marker.read_text()==original
