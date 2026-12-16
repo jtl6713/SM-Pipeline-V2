@@ -2,10 +2,10 @@
 import hashlib,io,json,os,re,sys
 from datetime import datetime,timezone
 from pathlib import Path
-from urllib.parse import quote,urlparse,parse_qs
+from urllib.parse import quote,urlparse,parse_qs,urlsplit,urlunsplit
 RUNNER=Path(r"D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service")
 PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
-VERSION="2026-12-15-queued-native-gallery-4632"
+VERSION="2026-12-15-gallery-original-cover-reconcile-4632"
 CDN="https://media.chicagoshining.com/"
 MAX_BYTES=16*1024*1024
 # output record, parent record, original request, logical job, destination, platform, type
@@ -50,6 +50,28 @@ def validate(n,o,p,r,l,c):
     need(original and e.get("Thumbnail_Status")=="Generated" and e.get("Thumbnail_Google_Drive_File_ID")==original
         and (o.get("thumbnail_url")==p.get("thumbnail_url") or str(o.get("thumbnail_url") or "").startswith(CDN+"studio/previews/thumbnails/"+pid+"/original-")),"original_cover_unverified")
     return original
+def storage_presence(status,payload,key,size):
+    # The upload Worker currently returns JSON HTTP 200 even for an exact
+    # missing object. A public CDN 403/404 is NEVER authority for absence.
+    need(status in (200,404) and isinstance(payload,dict),"storage_head_unavailable")
+    if payload.get("ok") is False and payload.get("error")=="Not found" and payload.get("key")==key:
+        return False
+    obj=payload.get("object")
+    need(status==200 and payload.get("ok") is True and isinstance(obj,dict)
+         and obj.get("key")==key and obj.get("size")==size,"storage_head_conflict")
+    return True
+
+def ensure_original(head,public,upload,guard):
+    # No mutation of a present key, even when public verification fails.
+    exists=head()
+    if not exists:
+        guard()
+        try:upload()
+        except Exception:
+            if not head():raise
+    need(head(),"storage_create_unconfirmed")
+    public()
+
 def selftest():
     from copy import deepcopy
     for n,(oid,pid,rid,jid,did,platform,kind) in TARGETS.items():
@@ -70,6 +92,28 @@ def selftest():
         except RuntimeError:pass
         else:raise AssertionError("missing QA")
     assert not drive_id("https://drive.google.com.evil.invalid/uc?id=originalDriveFile123")
+    from unittest.mock import Mock
+    key="studio/previews/thumbnails/rec00000000000000/original-test.png"
+    missing={"ok":False,"error":"Not found","key":key}
+    present={"ok":True,"object":{"key":key,"size":42}}
+    assert storage_presence(200,missing,key,42) is False
+    assert storage_presence(404,missing,key,42) is False
+    assert storage_presence(200,present,key,42) is True
+    for status,payload in [(403,missing),(404,{"error":"Not found"}),(200,{"ok":True,"object":{"key":key,"size":41}})]:
+        try:storage_presence(status,payload,key,42)
+        except RuntimeError:pass
+        else:raise AssertionError("ambiguous storage response")
+    upload=Mock();public=Mock();guard=Mock()
+    ensure_original(Mock(side_effect=[False,True]),public,upload,guard)
+    upload.assert_called_once();public.assert_called_once()
+    upload.reset_mock();public.reset_mock()
+    ensure_original(Mock(return_value=True),public,upload,guard)
+    upload.assert_not_called();public.assert_called_once()
+    public.side_effect=RuntimeError("cdn_response")
+    try:ensure_original(Mock(return_value=True),public,upload,guard)
+    except RuntimeError:pass
+    else:raise AssertionError("public verification required")
+    upload.assert_not_called()
     print("ORIGINAL_COVER_FIXTURE=PASS")
 def main():
     import requests
@@ -118,9 +162,9 @@ def main():
             image.verify()
         with Image.open(io.BytesIO(data)) as image:image.load()
         return hashlib.sha256(data).hexdigest(),fmt
-    def read_public(url,sha,fmt,*,allow_missing=False):
+    def read_public(url,sha,fmt):
         with requests.get(url,stream=True,timeout=(5,20),allow_redirects=False) as response:
-            if response.status_code==404 and allow_missing:return False
+            print("ORIGINAL_COVER_HTTP="+json.dumps({"phase":"public_read","status":response.status_code,"mime_matches":response.headers.get("Content-Type","").split(";")[0].lower()==("image/png" if fmt=="PNG" else "image/jpeg")}),flush=True)
             need(response.status_code==200 and response.headers.get("Content-Type","").split(";")[0].lower()==("image/png" if fmt=="PNG" else "image/jpeg"),"cdn_response")
             data=bytearray()
             for part in response.iter_content(65536):
@@ -133,6 +177,16 @@ def main():
     initial={n:state(n) for n in TARGETS}
     uploader=R2UploadClient(PipelineSettings(client));drive=GoogleDriveClient()
     staged={}
+    origin=urlsplit(uploader._upload_url())
+    need(origin.scheme=="https" and origin.hostname and not origin.username and not origin.password,"upload_authority")
+    endpoint=urlunsplit((origin.scheme,origin.netloc,"/lifecycle/object","",""))
+    def head(key,size):
+        with requests.get(endpoint,params={"key":key},headers=uploader._headers(),timeout=(5,20),allow_redirects=False) as response:
+            try:payload=response.json()
+            except ValueError:raise RuntimeError("storage_head_unavailable") from None
+            present=storage_presence(response.status_code,payload,key,size)
+            print("ORIGINAL_COVER_STORAGE="+json.dumps({"present":present,"status":response.status_code}),flush=True)
+            return present
     for n in TARGETS:
         before=initial[n];o,p,r,l,c=before;pid=TARGETS[n][1]
         original=validate(n,*before)
@@ -142,9 +196,11 @@ def main():
             key=f"studio/previews/thumbnails/{pid}/original-{sha}.{ext}"
             url=uploader.preview_url(key);need(url==CDN+key,"cdn_namespace")
             need(state(n)==before,"canonical_drift")
-            if not read_public(url,sha,fmt,allow_missing=True):
-                guard();uploader.put_object(key,data,"image/png" if fmt=="PNG" else "image/jpeg")
-            read_public(url,sha,fmt)
+            def before_upload():
+                guard()
+                need(state(n)==before,"canonical_drift")
+            ensure_original(lambda:head(key,len(data)),lambda:read_public(url,sha,fmt),
+                lambda:uploader.put_object(key,data,"image/png" if fmt=="PNG" else "image/jpeg"),before_upload)
             staged[pid]=(url,sha,fmt)
         url,sha,fmt=staged[pid]
         need(state(n)==before,"canonical_drift")
