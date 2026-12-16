@@ -3,8 +3,8 @@
 // Never change production state directly, force matching, approve, publish, or schedule.
 const PROFILE="recT2rbKX3MF7cVFU";
 export const TARGETS=Object.freeze([
-  {number:2664,requestUpdated:"2026-12-14T06:31:01.457Z",idea:"reclVjWmg8dEgeIl0",request:"recdAmrBOcDDm8Z6k",business:"PR-20261214063100-ITQB0Y",title:"Tiffany Dome Secret",type:"Feed Post",min:1,max:4,old:["recZPwZKqvH962dTJ","recB9HELzr1apLrjG","recWpKhMTw6tYjlZ9","rec0CCpsUH5LLKHbL"],wrong:["recZPwZKqvH962dTJ","recB9HELzr1apLrjG"]},
-  {number:2663,requestUpdated:"2026-12-14T06:30:19.909Z",idea:"recInsSQeg8uYfbb9",request:"recuiNyoH2NoyH56h",business:"PR-20261214063019-7U00XX",title:"Pilsen Mural Color Blast",type:"Vertical Short Video",min:5,max:10,old:["recdpYvHC6GkT4ltX","rectimiBApKFyu2eU","recF7ipCbOFkk2DgX","recx2kdgzI2i09dUa","recdaFV1cRWNxj8rC","recVHrJj92YW0J8FZ","recmmfsKYHCJw3dcx","recrsVd8VysgcHNUl","recKc2nFaoR1sVldC","recsDwbVlomWCduue"],wrong:["recdpYvHC6GkT4ltX","rectimiBApKFyu2eU","recF7ipCbOFkk2DgX","recx2kdgzI2i09dUa","recdaFV1cRWNxj8rC","recVHrJj92YW0J8FZ","recmmfsKYHCJw3dcx","recrsVd8VysgcHNUl","recKc2nFaoR1sVldC","recsDwbVlomWCduue"]}
+  {number:2664,requestUpdated:"2026-12-16T21:06:47.451Z",idea:"reclVjWmg8dEgeIl0",request:"recdAmrBOcDDm8Z6k",business:"PR-20261214063100-ITQB0Y",title:"Tiffany Dome Secret",type:"Feed Post",min:1,max:4,old:["recZPwZKqvH962dTJ","recB9HELzr1apLrjG","recWpKhMTw6tYjlZ9","rec0CCpsUH5LLKHbL"],wrong:["recZPwZKqvH962dTJ","recB9HELzr1apLrjG"]},
+  {number:2663,requestUpdated:"2026-12-16T21:06:49.292Z",idea:"recInsSQeg8uYfbb9",request:"recuiNyoH2NoyH56h",business:"PR-20261214063019-7U00XX",title:"Pilsen Mural Color Blast",type:"Vertical Short Video",min:5,max:10,old:["recdpYvHC6GkT4ltX","rectimiBApKFyu2eU","recF7ipCbOFkk2DgX","recx2kdgzI2i09dUa","recdaFV1cRWNxj8rC","recVHrJj92YW0J8FZ","recmmfsKYHCJw3dcx","recrsVd8VysgcHNUl","recKc2nFaoR1sVldC","recsDwbVlomWCduue"],wrong:["recdpYvHC6GkT4ltX","rectimiBApKFyu2eU","recF7ipCbOFkk2DgX","recx2kdgzI2i09dUa","recdaFV1cRWNxj8rC","recVHrJj92YW0J8FZ","recmmfsKYHCJw3dcx","recrsVd8VysgcHNUl","recKc2nFaoR1sVldC","recsDwbVlomWCduue"]}
 ]);
 const arr=x=>Array.isArray(x)?x:[];
 const same=(x,y)=>Array.isArray(x)&&Array.isArray(y)&&JSON.stringify(x)===JSON.stringify(y);
@@ -33,7 +33,9 @@ function assertIdea(t,i){
 // revisions were Draft, one request per Idea, empty production_job, no
 // promoted content, six draft outputs each and zero content/platform links.
 // The authorized producer-progress projection is the only permitted request
-// read for Automatic Production. Reject any drift; never use editor routes.
+// read for Automatic Production. Compare canonical publish_status.Updated_At,
+// the projection timestamp, not the row creation-era updated_at column.
+// Reject any drift; never use editor routes.
 function assertProgress(t,packet){
   const r=packet?.record;
   check(packet?.ok===true&&r?.id===t.request&&r.status==="Draft"&&!r.revision&&!r.receipt&&!r.historical_disposition&&!r.job,"draft_progress_changed");
@@ -56,7 +58,13 @@ export async function runExactRematch(t,get,post,now=Date.now){
     assertProgress(t,await get(progressPath(t)));
     const again=(await get(ideaPath(t))).record;assertIdea(t,again);
     assertProgress(t,await get(progressPath(t)));
-    const q=await get(diagnostic(t));assertQueue(t,q,now());
+    const q=await get(diagnostic(t));
+    // Safe bounded diagnostics even if the ownership guard rejects this run.
+    const j=q?.jobs?.[0];
+    result.queue_status=j?.found===true?String(j.status||"unknown").slice(0,40):j?.found===false?"not_found":"unknown";
+    result.queue_stage=String(j?.stage||"").slice(0,60);
+    result.heartbeat_at=q?.heartbeat?.updated_at||null;
+    assertQueue(t,q,now());
     result.prior_queue=q.jobs[0].found?q.jobs[0].status:"not_found";
     result.attempted=true;
     // No force, no retries, no direct promotion or publishing.
