@@ -12,13 +12,13 @@ const same = (a,b) => a.length === b.length && a.every((v,i) => v === b[i]);
 export function ordinaryPhotoReadyDraft(idea, request, masters) {
   return idea?.Studio_Production_Mode === "automatic" &&
     idea?.Studio_Production_Source === "idea" &&
-    idea?.Studio_Photo_Wait_Status === "Ready" &&
     /(?:^|\n)origin=autonomous(?:\r?\n|$)/.test(text(request?.Production_Notes)) &&
     list(masters).some(a => a?.source === "idea_photo_wait");
 }
 
 export function photoReadyDraftEvidence(idea, request, masters, {ideaId, now = Date.now()} = {}) {
   if (!ordinaryPhotoReadyDraft(idea,request,masters)) return null;
+  if (idea.Studio_Photo_Wait_Status !== "Ready") throw new Error("Photo-ready automatic draft is not ready for production");
   if (!["Generated","Approved"].includes(idea.Candidate_Status) || idea.Studio_Hold_At ||
       idea.Test_Run_ID || request.Test_Run_ID || !request.Active ||
       !["Draft","Ready"].includes(request.Request_Status) ||
