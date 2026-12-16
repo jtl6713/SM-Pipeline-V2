@@ -118,6 +118,8 @@ def main():
     need((RUNNER/".env").is_file(),"runner_env_missing")
     os.chdir(RUNNER);sys.path.insert(0,str(RUNNER))
     load_dotenv(RUNNER/".env",override=False)
+    # Ops inherits its own PORT (potentially nonnumeric). Match the live Runner.
+    os.environ["PORT"]="3350"
     need(os.getenv("SUPABASE_URL","").rstrip("/")=="https://vkwvscgisqsbuwagdvtb.supabase.co","wrong_project")
     from config import PIPELINE_RUNNER_CODE_VERSION
     from airtable.client import AirtableClient
