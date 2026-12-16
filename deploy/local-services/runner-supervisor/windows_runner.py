@@ -12,6 +12,7 @@ import urllib.request
 import urllib.error
 
 from owned_job import OwnedJob
+from lifecycle import PreStopDeferred
 from source_identity import verify, safe_file
 
 LOCAL = "http://127.0.0.1:3350"
@@ -258,6 +259,8 @@ class WindowsRunner:
                 self.job.stop_drained(self.observe_listener, idle)
                 return True
             time.sleep(3)
-        # Timeout does not authorize termination. Preserve incumbent.
-        self.finish_maintenance()
-        raise RuntimeError("workload drain timed out; incumbent preserved")
+        # Only this pre-termination branch emits a typed refusal. Do not
+        # release the token here: Lifecycle verifies the retained incumbent,
+        # exact source/receipt and pending journal before releasing our lease.
+        # Never classify an exception from job.stop_drained as safe to abort.
+        raise PreStopDeferred("workload drain timed out; incumbent preserved")
