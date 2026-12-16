@@ -8,6 +8,7 @@ TARGETS={
   "recXedpTCnqPb2tMv":2466,"recllkqdZ50HeQzPc":2476,
   "recHhSHLkOSAR09e4":2490,"recflfnkoXRzanrIc":2491,
   "recgEUFaGxwxHsRs4":2494,
+  "recvKBITrNnmnU4YO":2505,
 }
 def observe(db,now):
     db.row_factory=sqlite3.Row
@@ -32,7 +33,12 @@ def observe(db,now):
         if rid in TARGETS:
             admissions=db.execute("SELECT COUNT(*),MAX(admitted_at) FROM producer_story_recovery_admissions WHERE request_id=?",(rid,)).fetchone()
             candidates.append({**data,"content":TARGETS[rid],"admission_count":admissions[0],"last_admission_age_seconds":round(now-admissions[1]) if admissions[1] is not None else None})
-    return {"counts":counts,"running":active,"target_families":sorted(candidates,key=lambda x:x["content"]),
+    revision_table=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='producer_source_revision_admissions'").fetchone()
+    governors=db.execute("SELECT state,token IS NOT NULL,lease_until,consecutive_yields,available_at FROM producer_jobs WHERE request_id=?",("recvKBITrNnmnU4YO",)).fetchone()
+    original=db.execute("SELECT count(*) FROM producer_story_recovery_admissions WHERE request_id=? AND job_id=?",("recvKBITrNnmnU4YO","spj-bfa5227e219b")).fetchone()[0]
+    revision=db.execute("SELECT count(*) FROM producer_source_revision_admissions WHERE request_id=? AND job_id=? AND revision=?",("recvKBITrNnmnU4YO","spj-bfa5227e219b","0c94468d18bdc905b3ff7b3949a334337e8f1aa54417c8a9d57f104d8f4d1eae")).fetchone()[0] if revision_table else None
+    exact={"state":governors[0] if governors else "absent","owned":bool(governors and governors[1]),"lease_present":bool(governors and governors[2] is not None),"yields":governors[3] if governors else None,"available_in_seconds":round(governors[4]-now) if governors else None,"original_receipts":original,"revision_receipts":revision}
+    return {"governors":exact,"counts":counts,"running":active,"target_families":sorted(candidates,key=lambda x:x["content"]),
             "scan_due_seconds":round(scan["next_at"]-now) if scan else None,
             "scan_cursor_is_target":scan["cursor"] in TARGETS if scan else None,
             "scan_row_present":bool(scan),
@@ -58,6 +64,7 @@ def selftest():
             db.execute("INSERT INTO producer_parked_scan VALUES(1,?,?)",(rid,now+60))
             db.execute("INSERT INTO producer_story_recovery_admissions VALUES(?,?,?)",(rid,"job-secret",now-100))
         result=read(p)
+        assert result["governors"]=={"state":"absent","owned":False,"lease_present":False,"yields":None,"available_in_seconds":None,"original_receipts":0,"revision_receipts":None}
         assert result["counts"]=={"running":1} and result["running"][0]["owned"]
         assert result["target_families"][0]["admission_count"]==1 and result["scan_cursor_is_target"]
         assert "secret-test-token" not in json.dumps(result) and "job-secret" not in json.dumps(result)
