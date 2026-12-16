@@ -1,0 +1,149 @@
+"""One exact King Tides terminal failure recovery. No TTS, approval or publishing."""
+import hashlib,io,json,os,re,sys,time
+from datetime import datetime,timezone
+from pathlib import Path
+from urllib.parse import parse_qs,urlparse
+from uuid import uuid4
+RUNNER=Path(r"D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service")
+PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
+LOCAL="http://127.0.0.1:3350"
+VERSION="2026-12-16-fb2-invalid-media-fence-975a"
+OID="0ef706df-d6f5-4211-af79-2435162789d2"; RECORD="recoeFKi6nCDfhzty"
+PARENT="4312c5a5-9614-4961-837a-3d7a17b6ac56"; REQUEST="fcc3d233-27e3-42be-9669-fb34ea00d583"; REQUEST_KEY="recZpT0I3h9BnmdMF"; IDEA="87a6b3c9-1c9f-4dcf-843d-b4ab338a512e"
+JOB="job-20261214035703-e29a1b79-43e9e135b96ec5135b7f75893027a23c"; CLAIM="989cbf1f-8953-4d9d-9dc5-bf85701274d0"
+ERROR="Download failed 500: http://127.0.0.1:3350/internal/drive-media/1Qu1gA4_EIJ2de6ldrbziwq_vequ8tkkt"
+FAILED_SHA="cda438d4459cdbdf668d9c4c07ace7b4df65b555127292acc835bfece520337f"
+def need(ok,reason):
+    if not ok: raise RuntimeError(reason)
+def validate_failure(status,proof,binding):
+    need(status.get("jobId")==JOB and status.get("status")=="failed" and not status.get("childPid")
+         and status.get("holdsRemotionSlot") is not True and status.get("error")==ERROR,"terminal_status_changed")
+    need(proof.get("ok") is True and proof.get("schema")=="studio.selected-photo-terminal.1" and proof.get("job_id")==JOB
+         and proof.get("claim_id")==CLAIM and proof.get("filename")==binding["filename"] and proof.get("status")=="failed" and proof.get("artifact") is None,"terminal_proof_changed")
+def drive_id(url):
+    u=urlparse(url)
+    values=parse_qs(u.query).get("id",[])
+    need(u.scheme=="https" and u.netloc=="drive.google.com" and u.path=="/uc" and len(values)==1 and re.fullmatch(r"[A-Za-z0-9_-]{10,100}",values[0]),"drive_input_unverified")
+    return values[0]
+def digest(b): return hashlib.sha256(b).hexdigest()
+def selftest():
+    s={"jobId":JOB,"status":"failed","error":ERROR,"childPid":None,"holdsRemotionSlot":False}
+    b={"filename":"original"};p={"ok":True,"schema":"studio.selected-photo-terminal.1","job_id":JOB,"claim_id":CLAIM,"filename":"original","status":"failed","artifact":None}
+    validate_failure(s,p,b)
+    for bad in (dict(s,status="completed"),dict(s,childPid=42),dict(s,error="wrong"),dict(s,holdsRemotionSlot=True)):
+        try:validate_failure(bad,p,b)
+        except RuntimeError:pass
+        else:raise AssertionError("not terminal")
+    for bad in (dict(p,claim_id="other"),dict(p,artifact={}),dict(p,status="completed")):
+        try:validate_failure(s,bad,b)
+        except RuntimeError:pass
+        else:raise AssertionError("wrong proof")
+    assert drive_id("https://drive.google.com/uc?id=originalDrive123")=="originalDrive123"
+    print("KING_TIDES_RETRY_FIXTURE_PASS")
+def main():
+    import requests
+    from PIL import Image
+    from dotenv import load_dotenv
+    need((RUNNER/".env").is_file(),"runner_env_missing")
+    os.chdir(RUNNER);sys.path.insert(0,str(RUNNER));load_dotenv(RUNNER/".env",override=False);os.environ["PORT"]="3350"
+    need(os.getenv("SUPABASE_URL","").rstrip("/")==PROJECT,"wrong_project")
+    from config import PIPELINE_RUNNER_CODE_VERSION
+    from airtable.client import AirtableClient
+    from studio_produce import workload_governor as g
+    from supabase_pipeline import _rest,studio_write_source
+    from studio_produce.selected_photo_render import current_render_identity
+    from studio_produce.selected_photo_r4_launch import snapshot_digest
+    from render.selected_photo_harvest import exact_binding,read_status,read_terminal_proof
+    from r4.processor import render_snapshot_identity,process_one
+    from render.remotion_client import RemotionClient
+    from render.settings import get_render_server_url
+    from audio.voiceover_duration import probe_audio_duration_bytes
+    from audio.speech_activity import probe_max_volume_db
+    need(PIPELINE_RUNNER_CODE_VERSION==VERSION and g.enabled(),"runner_version")
+    client=AirtableClient();cfg=client._settings
+    need(studio_write_source(cfg)=="supabase","canonical_authority")
+    rh={"X-Pipeline-Secret":os.environ["PIPELINE_RUNNER_SHARED_SECRET"]}
+    def get(url,headers=None,limit=16*1024*1024):
+        with requests.Session() as session:
+            session.trust_env=False
+            with session.get(url,headers=headers,timeout=(5,30),stream=True,allow_redirects=False) as res:
+                need(res.status_code==200,"source_http")
+                data=bytearray()
+                for part in res.iter_content(65536):
+                    data.extend(part);need(len(data)<=limit,"source_size")
+                return bytes(data)
+    def local(path): return json.loads(get(LOCAL+path,rh))
+    def one(table,field,value):
+        rows=_rest(cfg,table+"?"+field+"=eq."+value+"&select=*&limit=2","GET")
+        need(isinstance(rows,list) and len(rows)==1,"canonical_identity");return rows[0]
+    def state():
+        return (one("platform_outputs","id",OID),one("production_requests","id",REQUEST),one("idea_candidates","id",IDEA),one("content_items","id",PARENT))
+    def health():
+        h=local("/health");w=local("/admin/workload")
+        need(h.get("version")==VERSION and h.get("ok") is True and h.get("studio_write_source")=="supabase" and h.get("studio_phase6_write_source")=="supabase" and h.get("supabase_pipeline_writes") is True and h.get("airtable_activity",{}).get("any_activity") is False and w.get("coordination_store_id")==g.coordination_store_id() and not g.recovery_read_only_active() and not g.admission_paused() and not g.maintenance_requested() and not g.circuit_open(),"live_authority")
+    health()
+    before=state();o,r,i,p=before;b=o["error_messages"];props=o["remotion_props"]
+    need(o["output_number"]==12838 and o["airtable_record_id"]==RECORD and o["render_status"]=="Failed" and o["remotion_job_id"]==JOB and b["Remotion_Error_Message"]==ERROR and o["output_status"]=="In Production" and o["do_not_publish"] is False and o["production_approved_at"] is None,"output_changed")
+    need(g.producer_queue_state(REQUEST_KEY) in ("paused","queued",None),"producer_owned")
+    from airtable.constants import PLATFORM_OUTPUTS_TABLE
+    current=client.get_record(PLATFORM_OUTPUTS_TABLE,RECORD)
+    identity=current_render_identity(client,current)
+    need(identity==props["selected_photo_render_identity"] and snapshot_digest(render_snapshot_identity(current))==props["studio_selected_photo_admission_v1"]["snapshot_sha256"],"source_revision_changed")
+    binding=exact_binding(current,identity,JOB,b["Remotion_Status_URL"])
+    def terminal():
+        status=read_status(binding);proof=read_terminal_proof(binding,"failed")
+        validate_failure(status,proof,binding);return proof
+    proof=terminal()
+    clips=o["render_clip_list"];saved=props["clips"];ids=identity["selected_ids"]
+    need(len(clips)==len(saved)==len(ids)==10 and props["durationInFrames"]==o["render_total_frames"]==1503,"clip_manifest_changed")
+    hashes=[]
+    for idx,(clip,prop,aid) in enumerate(zip(clips,saved,ids)):
+        need(clip["mediaAssetRecordId"]==aid and clip["src"]==prop["src"] and clip["durationFrames"]==prop["durationFrames"] and clip["durationFrames"]>0,"source_order_changed")
+        a=one("media_assets","airtable_record_id",aid);metadata=a["metadata"]
+        need(a["active"] is True and a["do_not_use"] is False and a["asset_status"]=="Available" and metadata["rights_status"]=="Owned" and metadata["content_profile_airtable_id"]=="recpNlNn6U6eq0M9r","source_rights_changed")
+        fid=clip["googleDriveFileId"];url=clip["src"]
+        need(re.fullmatch(r"[A-Za-z0-9_-]{10,100}",fid) and url.startswith("https://media.chicagoshining.com/studio/previews/item4/"+REQUEST_KEY+"/") and url.endswith("-"+fid+".jpg"),"source_variant_changed")
+        a1=get(LOCAL+"/internal/drive-media/"+fid,rh);a2=get(url)
+        need(a1==a2,"source_bytes_differ")
+        with Image.open(io.BytesIO(a1)) as image:
+            need(image.format=="JPEG" and image.size==(1080,1920),"source_geometry");image.verify()
+        hashes.append(digest(a1))
+    need(hashes[3]==FAILED_SHA and sum(x["durationFrames"] for x in clips)==1503,"failed_source_bytes_changed")
+    need(props["voiceover"]["url"]==b["Voiceover_URL"]==p["extras"]["Voiceover_URL"] and props["music"]["url"]==b["Music_URL"],"audio_identity_changed")
+    music_asset=one("media_assets","airtable_record_id",b["Selected_Music_Media_Asset_ID"])
+    need(music_asset["active"] is True and music_asset["do_not_use"] is False and music_asset["asset_status"]=="Available" and music_asset["metadata"]["rights_status"]=="Owned" and music_asset["google_drive_file_id"]==drive_id(props["music"]["url"]),"music_rights_changed")
+    voice=get(LOCAL+"/internal/drive-media/"+drive_id(b["Voiceover_URL"]),rh)
+    music=get(LOCAL+"/internal/drive-media/"+drive_id(b["Music_URL"]),rh)
+    vd=probe_audio_duration_bytes(voice);md=probe_audio_duration_bytes(music)
+    need(vd and 40<=vd<=51 and md and md>=50 and probe_max_volume_db(voice)>-45 and probe_max_volume_db(music)>-45,"audio_unverified")
+    for url in (props["coverUrl"],props["thumbnailUrl"]):
+        need(url==o["thumbnail_url"] and url.startswith("https://media.chicagoshining.com/"),"cover_changed")
+        with Image.open(io.BytesIO(get(url))) as image:image.verify()
+    with Image.open(io.BytesIO(get(LOCAL+"/internal/drive-media/"+drive_id(props["watermarkUrl"]),rh))) as image:image.verify()
+    renderer=RemotionClient(get_render_server_url(client))
+    need(renderer.selected_photo_admission_ready() and not renderer.slot_busy(),"render_capacity_unavailable")
+    # Same cross-process governor and canonical group/claim fence as normal R4.
+    # The only write is the one-time atomic audit+claim reservation.
+    with g.exact_preparation_slot(wait_seconds=90) as owned:
+        owned();health();need(state()==before and terminal()==proof and not renderer.slot_busy(),"precommit_drift")
+        current=client.get_record(PLATFORM_OUTPUTS_TABLE,RECORD)
+        need(current_render_identity(client,current)==identity and snapshot_digest(render_snapshot_identity(current))==props["studio_selected_photo_admission_v1"]["snapshot_sha256"],"source_revision_changed")
+        token=str(uuid4())
+        receipt={"terminal_proof":proof,"error":ERROR,"failed_drive_sha256":FAILED_SHA,"source_sha256":hashes,"narration_sha256":digest(voice),"music_sha256":digest(music),"checked_at":datetime.now(timezone.utc).isoformat()}
+        owned()
+        saved=_rest(cfg,"rpc/studio_4632_king_tides_retry","POST",{"p_expected":o,"p_expected_request":r,"p_expected_idea":i["payload"],"p_expected_parent":p,"p_new_claim_id":token,"p_receipt":receipt},prefer="return=representation")
+        need(isinstance(saved,dict) and saved.get("accepted") is True and saved.get("new_claim_id")==token,"atomic_retry_unconfirmed")
+        print("KING_TIDES_RETRY_4632="+json.dumps({"output":12838,"status":"replacement_claim_reserved","claim_id":token}),flush=True)
+        owned()
+        result=process_one(output_record_id=RECORD)
+        after=one("platform_outputs","id",OID);marker=after["error_messages"]["Studio_Selected_Photo_Render_Claim"]
+        need(result.get("processed") is True and marker["claim_id"]==token and marker["state"]=="attached" and after["remotion_job_id"]==result.get("job_id") and after["remotion_job_id"]!=JOB,"replacement_admission_unconfirmed")
+        print("KING_TIDES_RETRY_4632="+json.dumps({"output":12838,"status":"replacement_claim_attached","claim_id":token,"job_id":after["remotion_job_id"]}),flush=True)
+    # Existing R5 and QA retain ownership; never start another render.
+if __name__=="__main__":
+    if "--self-test" in sys.argv:selftest()
+    else:
+        try:main()
+        except Exception as exc:
+            reason=str(exc) if isinstance(exc,RuntimeError) and re.fullmatch(r"[a-z0-9_]+",str(exc)) else type(exc).__name__
+            print("KING_TIDES_RETRY_BLOCKED="+reason,flush=True);sys.exit(1)
