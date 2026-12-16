@@ -56,13 +56,13 @@ def component_db(pcm, frequency):
     return round(20*math.log10(max(amplitude,1e-9)),2)
 
 
-def verify(path, voiceover, music):
+def verify(path, voiceover, music, expected_frames=FRAMES):
     metadata = json.loads(run(["ffprobe","-v","error","-show_streams","-show_format",
                               "-of","json",str(path)],capture_output=True,text=True).stdout)
     video = [s for s in metadata["streams"] if s["codec_type"]=="video"]
     audio = [s for s in metadata["streams"] if s["codec_type"]=="audio"]
-    assert len(video)==1 and int(video[0]["nb_frames"])==FRAMES, metadata
-    assert abs(float(video[0]["duration"])-FRAMES/FPS)<0.04, video[0]
+    assert len(video)==1 and int(video[0]["nb_frames"])==expected_frames, metadata
+    assert abs(float(video[0]["duration"])-expected_frames/FPS)<0.04, video[0]
     if not audio:
         assert not voiceover and not music, "requested audio stream absent"
         return {"voiceover_dbfs":None,"music_dbfs":None,"audio_streams":0}
@@ -99,7 +99,8 @@ def main():
             tone(public/(name+".wav"),frequency)
         receipt = []
         for name,vo,music in [("both",True,True),("vo_only",True,False),
-                              ("music_only",False,True),("intentional_silence",False,False)]:
+                              ("music_only",False,True),("intentional_silence",False,False),
+                              ("tram_short_clips",True,False)]:
             props = {"width":180,"height":320,"transitionFrames":0,"endHoldFrames":0,
                      "clips":[{"id":"qa-photo","mediaKind":"photo","src":public.name+"/photo.png",
                                "durationFrames":FRAMES}],
@@ -109,13 +110,26 @@ def main():
                               "duckingEnabled":True,"duckingMultiplier":0.5,
                               "fadeInFrames":0,"fadeOutFrames":0,"loop":True},
                      "watermarkRequired":False,"spokenCaptionsEnabled":False}
+            expected_frames=FRAMES
+            if name=="tram_short_clips":
+                # Exact live failing shape, synthetic assets only. Includes
+                # native overlap transitions and independently measured MP4.
+                frame_plan=[18]*7+[21]
+                expected_frames=sum(frame_plan)
+                props["clips"]=[{"id":f"short-{i}","mediaKind":"photo",
+                                 "src":public.name+"/photo.png","durationFrames":n,
+                                 "transition":{"type":"fade","durationFrames":6}}
+                                for i,n in enumerate(frame_plan)]
+                props["transitionFrames"]=6
+                props["voiceoverDurationSeconds"]=3
+                props["voiceoverEndFrame"]=90
             prop_file=work/(name+".json")
             prop_file.write_text(json.dumps(props),encoding="utf-8")
             output=work/(name+".mp4")
             run(["npx","--no-install","remotion","render","src/index.ts","ChicagoShiningPhotoSequence",
                  str(output),"--props="+str(prop_file),"--concurrency=1","--log=error"])
-            result=verify(output,vo,music)
-            receipt.append({"case":name,"frames":FRAMES,"voiceover":vo,"music":music,**result})
+            result=verify(output,vo,music,expected_frames)
+            receipt.append({"case":name,"frames":expected_frames,"voiceover":vo,"music":music,**result})
             print("REAL_REMOTION_AUDIO_PASS "+json.dumps(receipt[-1]),flush=True)
         Path(os.environ.get("QA_RECEIPT_PATH","/tmp/real-remotion-audio-receipt.json")).write_text(
             json.dumps({"composition":"ChicagoShiningPhotoSequence","cases":receipt,
