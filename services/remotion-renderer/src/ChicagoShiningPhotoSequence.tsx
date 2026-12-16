@@ -18,6 +18,7 @@ import {
 } from "@remotion/transitions";
 import {fade} from "@remotion/transitions/fade";
 import {slide} from "@remotion/transitions/slide";
+import {photoSequenceClipFrames, photoSequenceTransitionLimit} from "./photo-sequence-frame-contract";
 
 export type PhotoSequenceTextStyle =
   | "Clean Documentary"
@@ -1091,10 +1092,8 @@ const resolveBoundaryTransition = ({
     : fallback;
 
   // Remotion requires the transition to be shorter than both adjacent scenes.
-  const maxSafeFrames = Math.max(
-    1,
-    Math.min(outgoingDurationFrames - 1, incomingDurationFrames - 1),
-  );
+  const maxSafeFrames = photoSequenceTransitionLimit(outgoingDurationFrames, incomingDurationFrames);
+  if (maxSafeFrames === 0) return null;
 
   return {
     type,
@@ -1110,10 +1109,7 @@ const getVoiceoverIntervals = (
   let cursor = 0;
 
   for (const clip of clips) {
-    const duration = Math.max(
-      1,
-      Math.round(Number(clip.durationFrames) || fps * 3),
-    );
+    const duration = photoSequenceClipFrames(clip.durationFrames, fps);
     const voiceSource = resolveSource(
       clip.voiceover?.src ?? clip.voiceover?.url,
     );
@@ -1400,12 +1396,9 @@ React.FC<ChicagoShiningPhotoSequenceProps> = ({
       clampNumber(music?.fadeOutFrames, 0, fps * 5, fps * 0.5),
     ),
   );
-  const baseDurations = safeClips.map((clip) => {
-    const requested = Number(clip.durationFrames);
-    return Number.isFinite(requested)
-      ? Math.max(fps, Math.round(requested))
-      : fps * 3;
-  });
+  const baseDurations = safeClips.map((clip) =>
+    photoSequenceClipFrames(clip.durationFrames, fps),
+  );
 
   const normalizedEndHoldFrames = Math.max(0, Math.round(endHoldFrames));
   const contentDurations = baseDurations.map((duration, index) =>
