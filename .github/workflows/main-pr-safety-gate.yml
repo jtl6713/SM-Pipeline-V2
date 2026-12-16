@@ -124,6 +124,7 @@ jobs:
             tests/test_2670_workload_governor.py \
             tests/test_4632_r3_exact_canonical.py \
             tests/test_4632_atomic_preparation_governor.py \
+            tests/test_4632_prepared_parked_admission.py \
             tests/test_2965_smv1_restart.py \
             tests/test_runner_routine_deploy_2876.py
 
