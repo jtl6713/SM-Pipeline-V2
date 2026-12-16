@@ -438,13 +438,22 @@ export function acquisitionPhotoLocationMatches(ideaFields = {}, assetFields = {
   if (geographic.length === 0 || (geographic.length === 1 &&
       (IDEA_LIBRARY_AMBIGUOUS_PLACE_TOKENS.has(geographic[0]) || IDEA_LIBRARY_WEAK_TOKENS.has(geographic[0])))) return true;
   const location = components.join(" ");
+  const subject = norm([assetFields["Asset Name"], assetFields.Asset_Description, assetFields.Description, assetFields.Location].join(" "));
+  const title = norm(ideaFields.Candidate_Title);
+  const brief = norm([ideaFields.Candidate_Title, ideaFields.Idea_Summary].join(" "));
+  // The Pilsen neighborhood mural brief is broader than its suggested 16th
+  // Street anchor. A street-specific title/summary still needs street evidence.
+  const neighborhoodMural = target === "16th street murals" &&
+    norm(ideaFields.Neighborhood_or_Area) === "pilsen" &&
+    /\bpilsen\b/.test(title) && /\bmurals?\b/.test(brief) &&
+    !/\b(16th|sixteenth|street|avenue|block|intersection)\b/.test(brief) &&
+    components.includes("pilsen") && components.every(x=>["pilsen","chicago","illinois","il","usa","united states"].includes(x));
   const matchesPlace = geographic.every(token => ideaLibraryHasToken(location, token));
-  if (!matchesPlace) return false;
-  // Where the brief explicitly calls for murals, require subject evidence too.
-  if (/\bmurals?\b/.test(target)) {
-    const subject = norm([assetFields["Asset Name"], assetFields.Description, assetFields.Location].join(" "));
-    if (!ideaLibraryFieldHits(subject, ["mural"]).length) return false;
-  }
+  if (!matchesPlace && !neighborhoodMural) return false;
+  if (/\bmurals?\b/.test(target) && !ideaLibraryFieldHits(subject, ["mural"]).length) return false;
+  // Generic Cultural Center photography is not evidence of the dome itself.
+  if (target === "chicago cultural center" && /\btiffany dome\b/.test(title) &&
+      !/\bdome\b/.test(subject)) return false;
   return true;
 }
 

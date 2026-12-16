@@ -1,3 +1,4 @@
+import { ordinaryPhotoReadyDraft } from "./photo-ready-auto-route.mjs";
 import { stagedMetaGallery4522, metaGalleryStageFields4522, completedMetaGallery4522, producerOwnsMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
 import {scopedMixHandoff,scopedMixPending,scopedMixMarker,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
@@ -1073,7 +1074,7 @@ export async function unfinishedIntakeBatchIds(env, batchIds) {
 }
 /*__STUDIO_WORKER_END:unfinishedIntakeBatchIds__*/
 
-export async function applyLibraryAssetsToProductionRequest(env, requestRecord, mediaIds, { replaceWaitAssets = false, allowManagePaused = false, replaceAll = false, allowVideo = false, maxWaitAssets = null, minWaitAssets = 1, requireAll = false, approvedStoryboard = false, allowLowQuality = false, selectedPhotoCheckpoint = null } = {}) {
+export async function applyLibraryAssetsToProductionRequest(env, requestRecord, mediaIds, { replaceWaitAssets = false, allowManagePaused = false, replaceAll = false, allowVideo = false, maxWaitAssets = null, minWaitAssets = 1, requireAll = false, approvedStoryboard = false, allowLowQuality = false, selectedPhotoCheckpoint = null, rematchGuard = null } = {}) {
   if (selectedPhotoCheckpoint && (!requireAll || !replaceAll || allowVideo || approvedStoryboard || maxWaitAssets != null))
     throw new HttpError(409, "Selected-photo checkpoint requires the exact all-or-nothing still selection.");
   // Vibe Cut masters must come from the user's uploaded footage. Never
@@ -1096,6 +1097,17 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
     if (already.has(mediaId)) continue;
     if (selectedPhotoCheckpoint) await selectedPhotoCheckpoint.guard();
     let media = await airtableFetch(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, mediaId);
+    if (rematchGuard) {
+      const ownerId=firstLinkedRecordId(f(requestRecord,"Idea_Candidate"));
+      const owner=ownerId && await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,ownerId);
+      if (!owner || !firstLinkedRecordId(f(owner,"Content_Profile")) ||
+          !Array.isArray(f(media,"Content_Profile")) || f(media,"Content_Profile").length!==1 ||
+          firstLinkedRecordId(f(media,"Content_Profile"))!==firstLinkedRecordId(f(owner,"Content_Profile")) ||
+          !acquisitionPhotoLocationMatches(owner.fields,media.fields)) {
+        blockedAssetIds.push(mediaId);
+        continue;
+      }
+    }
     // Check the library policy BEFORE calling the provenance-aware watermark
     // runner. A disqualified image must never be fed to that service.
     if (ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard })) {
@@ -1236,6 +1248,7 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
       || (!allowManagePaused && ideaManagePhotoPauseActive(f(latestIdea, "Production_Config_Notes"))))))) {
     return { record: latest, assets: item4AssetManifest(latest), appended: 0, skipped: true };
   }
+  if (rematchGuard) await rematchGuard(latestIdea,latest);
   const assets = [...existing, ...appended];
   const allReady = assets.length > 0 && assets.every((asset) =>
     String(asset?.google_drive_file_id || "").trim() && String(asset?.media_asset_record_id || "").trim()
@@ -1464,16 +1477,45 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
     return resumeIdeaDirectUploadedAssets(env, idea, exactUploads, {authorization,productionRequest});
   }
 
+  const rematch = item4ParseJson(f(idea,"Studio_Photo_Match_JSON"),{})?.rematch_request_id;
   let requestRecord = productionRequest
     || (authorization ? await ideaPhotoWaitStage("find_authorized_request", () => existingDraftForIdea(env, idea.id, authorization)) : null)
     || await ideaPhotoWaitStage("find_draft_request", () => findDraftProductionRequestForIdea(env, idea.id));
+  const verifyRematchOwner = async (currentIdea,currentRequest) => {
+    if (!rematch) return;
+    const owners=await listSupabaseOpenProductionRequestsForIdea(env,currentIdea.id);
+    const profileId=firstLinkedRecordId(f(currentIdea,"Content_Profile"));
+    const profile=profileId && await airtableFetch(env,STUDIO_IDEA_PROFILE_TABLE_ID,profileId);
+    const rows=await outputRowsForProductionRequest(env,rematch,{includeInactive:true});
+    if (currentRequest?.id!==rematch || !Array.isArray(owners) || owners.length!==1 || owners[0].id!==rematch ||
+        !f(profile,"Active") || !f(profile,"Autonomous_Produce_Enabled") ||
+        f(currentIdea,"Studio_Photo_Wait_Status")!=="Waiting" ||
+        item4ParseJson(f(currentIdea,"Studio_Photo_Match_JSON"),{})?.rematch_request_id!==rematch ||
+        f(currentIdea,"Candidate_Status")!=="Generated" || f(currentIdea,"Studio_Candidate_Manual_Selection") ||
+        f(currentIdea,"Studio_Hold_At") || f(currentIdea,"Test_Run_ID") ||
+        f(currentRequest,"Request_Status")!=="Draft" || !f(currentRequest,"Active") || f(currentRequest,"Test_Run_ID") ||
+        !ordinaryPhotoReadyDraft(currentIdea.fields,currentRequest.fields,item4AssetManifest(currentRequest)) ||
+        f(currentIdea,"Promoted_Content_Record_ID") || firstLinkedRecordId(f(currentIdea,"Content Items")) ||
+        firstLinkedRecordId(f(currentRequest,"Promoted_Content_Item")) ||
+        firstLinkedRecordId(f(currentRequest,"Idea_Candidate"))!==currentIdea.id ||
+        productionPhotoWaitAutoOff(f(currentRequest,"Production_Notes")) ||
+        ideaManagePhotoPauseActive(f(currentIdea,"Production_Config_Notes")) ||
+        Object.keys(parseStudioProductionJob(currentRequest)||{}).length ||
+        !Array.isArray(rows) || rows.some(row=>firstLinkedRecordId(f(row,"Platform_Output")) || f(row,"Output_Status")!=="Draft"))
+      throw new HttpError(409,"Photo-ready rematch changed ownership or entered production");
+  };
+  if (rematch) await verifyRematchOwner(idea,requestRecord);
   if (requestRecord && productionPhotoWaitAutoOff(f(requestRecord, "Production_Notes"))) {
     return { action: "manual", idea, production_request: requestRecord, skipped: true };
   }
 
   const min = Number(f(idea, "Production_Carousel_Slide_Count_Min") || 0);
   const max = Number(f(idea, "Production_Carousel_Slide_Count_Max") || 0);
-  const matches = await ideaPhotoWaitStage("rank_stills", () => rankStillsForIdeaPhotoWait(env, idea));
+  // The automatic photo-ready production gate requires exact profile
+  // ownership. Match within that scope rather than repeatedly selecting
+  // assets that the downstream gate correctly refuses.
+  const candidateOnly = f(idea,"Studio_Production_Mode")==="automatic" && f(idea,"Studio_Production_Source")==="idea";
+  const matches = await ideaPhotoWaitStage("rank_stills", () => rankStillsForIdeaPhotoWait(env, idea,{candidateOnly}));
   // An explicit Find images now bypasses incomplete intake batches. Do not
   // perform up to 20 serial Airtable batch scans for a forced request: they can
   // exhaust its Worker budget before the already-classified photos attach.
@@ -1482,6 +1524,7 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
   const evaluatedAt = new Date().toISOString();
   const matchJson = {
     evaluated_at: evaluatedAt,
+    ...(rematch ? {rematch_request_id:rematch} : {}),
     action: decision.action,
     reason: decision.reason,
     high_count: decision.high_count,
@@ -1515,6 +1558,7 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
   if (requestRecord) {
     requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id).catch(() => requestRecord);
   }
+  if (rematch) await verifyRematchOwner(idea,requestRecord);
   const requestNotes = requestRecord ? String(f(requestRecord, "Production_Notes") || "").trim() : "";
   const autoOff = productionPhotoWaitAutoOff(requestNotes);
   if (autoOff) {
@@ -1567,7 +1611,7 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
         requestRecord,
         attachCandidates.map((row) => row.id),
         { replaceWaitAssets: !autoOff, allowManagePaused: force,
-          maxWaitAssets: max, minWaitAssets: min }
+          maxWaitAssets: max, minWaitAssets: min, rematchGuard: rematch ? verifyRematchOwner : null }
       ));
       if (attached.skipped) {
         if (attached.reason !== "insufficient_safe_assets" && attached.reason !== "asset_provenance_review") {
@@ -1597,6 +1641,16 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
       match_reasons: row.match_reasons, intake_date: row.intake_date,
       intake_batch_id: row.intake_batch_id || null,
     }));
+    if (rematch) {
+      // Existing request attachment has committed. Verify the same waiting
+      // owner before writing Ready; never restore an altered operator selection.
+      const latestIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+      const latestRequest=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestRecord.id);
+      await verifyRematchOwner(latestIdea,latestRequest);
+      if (JSON.stringify(item4AssetManifest(latestRequest).map(a=>a.media_asset_record_id))!==JSON.stringify(acceptedRows.map(a=>a.id)))
+        throw new HttpError(409,"Photo-ready rematch attachment changed");
+      delete matchJson.rematch_request_id;
+    }
     const ideaReady = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id, {
       method: "PATCH",
       body: JSON.stringify({
@@ -1772,9 +1826,16 @@ export async function runWaitingIdeaPhotoMatches(env, { limit = 8 } = {}) {
       // failing unscanned ideas monopolize the next 12 slots forever, while
       // their failure is invisible in Studio_Photo_Match_JSON.
       try {
+        const current=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+        if (f(current,"Studio_Photo_Wait_Status")!=="Waiting") {
+          results.push({action:"error",idea_id:idea.id,error:error?.message||String(error)});
+          continue;
+        }
+        const rematch=item4ParseJson(f(current,"Studio_Photo_Match_JSON"),{})?.rematch_request_id;
         await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id, {
           method: "PATCH",
           body: JSON.stringify({ fields: { Studio_Photo_Match_JSON: JSON.stringify({
+            ...(rematch ? {rematch_request_id:rematch} : {}),
             evaluated_at: new Date().toISOString(),
             action: "error",
             reason: "matcher_error",

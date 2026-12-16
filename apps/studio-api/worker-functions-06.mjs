@@ -1,4 +1,4 @@
-import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog } from "./photo-ready-auto-route.mjs";
+import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision } from "./photo-ready-auto-route.mjs";
 import { readProductionPressure, ordinaryDraftPressureCandidate } from "./production-intake-pressure.mjs";
 import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
@@ -1386,6 +1386,10 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
       throw new HttpError(409,"Photo-ready canonical request ownership requires reconciliation");
     idea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
     requestRecord=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
+    // A reopened match remains in the existing listener lane; do not build
+    // a plan from its previous (invalid) selection while it is being repaired.
+    if (f(idea,"Studio_Photo_Wait_Status")==="Waiting")
+      return {waiting:true,waiting_reason:"waiting_assets",production_request_id:requestId,idea_id:idea.id};
     photoReadyRoute=photoReadyDraftEvidence(idea.fields,requestRecord.fields,item4AssetManifest(requestRecord),{ideaId:idea.id});
     if (!photoReadyRoute) throw new HttpError(409,"Photo-ready draft evidence changed");
     const profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
@@ -1393,6 +1397,39 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     if (!f(profile,"Active") || !f(profile,"Autonomous_Produce_Enabled"))
       throw new HttpError(409,"Photo-ready profile automatic production disabled");
     const assets=await Promise.all(photoReadyRoute.ids.map(id=>airtableFetch(env,env.AIRTABLE_MEDIA_TABLE_ID,id)));
+    // Only the durable ready-production claim can reopen this selection.
+    // The existing photo listener, not a second producer, replaces wait-owned
+    // masters and rebuilds the plan through ordinary provenance checks.
+    if (options.repairPhotoReadySelection) {
+      const outputRows=await outputRowsForProductionRequest(env,requestId,{includeInactive:true});
+      const initial=photoReadyRematchDecision(idea.fields,requestRecord.fields,item4AssetManifest(requestRecord),assets,profileId,ideaLibraryRejectReason,{
+        ideaId:idea.id,rows:outputRows,job:parseStudioProductionJob(requestRecord),
+      });
+      if (initial) {
+        const owners=await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
+        const latestRequest=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
+        const latestIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+        const latestRows=await outputRowsForProductionRequest(env,requestId,{includeInactive:true});
+        const latest=photoReadyRematchDecision(latestIdea.fields,latestRequest.fields,item4AssetManifest(latestRequest),assets,profileId,ideaLibraryRejectReason,{
+          ideaId:idea.id,rows:latestRows,job:parseStudioProductionJob(latestRequest),
+        });
+        if (!Array.isArray(owners)||owners.length!==1||owners[0].id!==requestId||!latest||
+            JSON.stringify(initial)!==JSON.stringify(latest) ||
+            JSON.stringify(item4AssetManifest(latestRequest))!==JSON.stringify(item4AssetManifest(requestRecord)) ||
+            f(latestRequest,"Production_Notes")!==f(requestRecord,"Production_Notes") ||
+            f(latestRequest,"Studio_Output_Plan_JSON")!==f(requestRecord,"Studio_Output_Plan_JSON") ||
+            ["Candidate_Title","Idea_Summary","Primary_Location","Neighborhood_or_Area","Production_Config_Notes"].some(k=>f(latestIdea,k)!==f(idea,k)))
+          throw new HttpError(409,"Photo-ready rematch ownership or evidence changed");
+        await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id,{
+          method:"PATCH",body:JSON.stringify({fields:{
+            Studio_Photo_Wait_Status:"Waiting",
+            Studio_Photo_Match_JSON:JSON.stringify({...latest.receipt,action:"wait",reason:"catalog_relevance_rematch",
+              rematch_request_id:requestId,invalid_asset_ids:latest.invalid, evaluated_at:new Date().toISOString()}),
+          },typecast:true}),
+        });
+        return {waiting:true,waiting_reason:"waiting_assets",production_request_id:requestId,idea_id:idea.id};
+      }
+    }
     verifyPhotoReadyCatalog(photoReadyRoute,idea.fields,assets,profileId,ideaLibraryRejectReason);
     photoReadyPlan=photoReadyRoutePlan(photoReadyRoute);
     pick={...pick,content_type:photoReadyRoute.type,media_asset_ids:photoReadyRoute.ids};
