@@ -91,3 +91,35 @@ BEGIN
 END $test$;
 RESET ROLE;
 SELECT 'Idea mode CAS, lifecycle preservation, audit atomicity and grants passed' AS result;
+
+-- #4615: exercise the actual forward migration after the original contract.
+\ir ../migrations/20261216_idea_mode_media_preference_4615.sql
+INSERT INTO public.idea_candidates(airtable_record_id,content_profile_id,status,payload,updated_at)
+SELECT 'recEEEEEEEEEEEEEE',id,'Generated',
+ jsonb_build_object('Candidate_Status','Generated','Content_Profile',jsonb_build_array(airtable_record_id),
+ 'Production_Content_Type','Feed Post','Asset_Readiness','Needs new media',
+ 'Studio_Candidate_Photo_Watch',jsonb_build_object('enabled',true),
+ 'Production_Config_Notes','ordinary'),'2026-11-29T00:00:00Z'
+FROM public.content_profiles WHERE airtable_record_id='recPPPPPPPPPPPPPP';
+DO $$ BEGIN
+ IF has_function_privilege('anon','public.studio_transition_idea_mode_3094(text,text,text,text,timestamptz)','EXECUTE')
+ OR has_function_privilege('authenticated','public.studio_transition_idea_mode_3094(text,text,text,text,timestamptz)','EXECUTE')
+ THEN RAISE EXCEPTION 'Forward migration widened RPC grants'; END IF;
+END $$;
+SET ROLE service_role;
+DO $test$
+DECLARE receipt jsonb; before_payload jsonb; rev timestamptz; denied boolean:=false;
+BEGIN
+ SELECT payload,updated_at INTO before_payload,rev FROM public.idea_candidates WHERE airtable_record_id='recEEEEEEEEEEEEEE';
+ receipt:=public.studio_transition_idea_mode_3094('recEEEEEEEEEEEEEE','recPPPPPPPPPPPPPP','recRRRRRRRRRRRRRR','automatic',rev);
+ IF receipt->>'production_mode'<>'automatic' OR receipt->>'audit_id' IS NULL
+ OR NOT EXISTS(SELECT 1 FROM public.idea_candidates WHERE airtable_record_id='recEEEEEEEEEEEEEE' AND status='Generated' AND payload=before_payload AND production_mode='automatic')
+ THEN RAISE EXCEPTION 'Historical acquisition preference or lifecycle was changed'; END IF;
+ SELECT updated_at INTO rev FROM public.idea_candidates WHERE airtable_record_id='recBBBBBBBBBBBBBB';
+ BEGIN
+  PERFORM public.studio_transition_idea_mode_3094('recBBBBBBBBBBBBBB','recPPPPPPPPPPPPPP','recRRRRRRRRRRRRRR','automatic',rev);
+ EXCEPTION WHEN raise_exception THEN denied:=true; END;
+ IF NOT denied THEN RAISE EXCEPTION 'Forward migration released a lifecycle hold'; END IF;
+END $test$;
+RESET ROLE;
+SELECT 'Forward #4615 RPC migration: preference independent of historical readiness, hold and grants preserved' AS result;
