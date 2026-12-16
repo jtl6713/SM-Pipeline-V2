@@ -1,3 +1,4 @@
+import { ordinaryPhotoReadyDraft } from "./photo-ready-auto-route.mjs";
 import { scopedAutonomousHandoffHealth } from "./autonomous-handoff-health-4632.mjs";
 import { readProductionPressure } from "./production-intake-pressure.mjs";
 import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
@@ -11842,6 +11843,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   if(recovery.blocked)return recovery.result;
   requestRecord=recovery.requestRecord;
   const libraryRecovery=recovery.libraryRecovery;
+  const listenerOwned=Boolean(requestRecord && ordinaryPhotoReadyDraft(idea.fields,requestRecord.fields,item4AssetManifest(requestRecord)));
   const plan = readyProductionIdeaPlan(idea, requestRecord);
   const selectedAdmission = !requestRecord && productionModeRoutingEnabled(env)
     ? automaticSelectedIdeaAdmission(idea.fields) : null;
@@ -11900,7 +11902,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     requestRecord = await createDraftForIdea(env, idea, authorization, input, selectedAdmission ? {directModeLease:true,expectedAutomaticSelection:selectedAdmission,existingReadyClaim:lease} : {});
   }
   if (!manualAssetSelection) {
-    if(!libraryRecovery)await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);
+    if(!libraryRecovery && !listenerOwned)await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);
   }
   requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
   const notes = String(f(requestRecord, "Production_Notes") || "");
@@ -11913,8 +11915,10 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       }),
     });
   }
-  const ownerPhotoPlan = acceptedEz ? null : ownerPhotoSetPlan(plan.contentType, plan.platforms, plan.libraryIds.length);
+  const ownerPhotoPlan = acceptedEz || listenerOwned ? null : ownerPhotoSetPlan(plan.contentType, plan.platforms, plan.libraryIds.length);
   if (!autonomousHasUsableItem4Plan(requestRecord)) {
+    // Listener-owned plans are rebuilt by the validated shared finish path.
+    if (!listenerOwned) {
     const planCall = studioInternalJsonRequest(`/api/production-requests/${requestRecord.id}/plan`, {
       platforms: plan.platforms,
       overrides: acceptedEz?acceptedEz.destination.overrides:autonomousPlanOverrides(plan.contentType),
@@ -11924,11 +11928,12 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     });
     await buildItem4OutputPlan(planCall.request, env, planCall.url, authorization);
     requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
+    }
   }
   if(acceptedEz&&!automaticEzDestinationPlanMatches(requestRecord,acceptedEz.destination))
     throw new HttpError(409,"Saved automatic EZ destination plan does not match acceptance");
   // Align untouched auto companions only; preserve operator and QA authority.
-  if(!acceptedEz)await reconcileAutonomousPlanOutputSpillover(env, requestRecord);
+  if(!acceptedEz && !listenerOwned)await reconcileAutonomousPlanOutputSpillover(env, requestRecord);
   const finished = await finishAutonomousProductionRequest(
     env,
     authorization,

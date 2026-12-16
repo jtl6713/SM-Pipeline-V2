@@ -1,3 +1,4 @@
+import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog } from "./photo-ready-auto-route.mjs";
 import { readProductionPressure, ordinaryDraftPressureCandidate } from "./production-intake-pressure.mjs";
 import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
@@ -1375,6 +1376,27 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     }
   };
   await verifyAutomaticMode(requestRecord);
+  // Every ordinary listener-owned photo-ready Draft follows its saved Idea
+  // format, not the legacy autonomous reels default. Recheck original source
+  // evidence before any plan or promotion work (also on hourly resume).
+  let photoReadyPlan = null, photoReadyRoute = null;
+  if (ordinaryPhotoReadyDraft(idea.fields,requestRecord.fields,item4AssetManifest(requestRecord))) {
+    const canonical = await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
+    if (!Array.isArray(canonical)||canonical.length!==1||canonical[0].id!==requestId)
+      throw new HttpError(409,"Photo-ready canonical request ownership requires reconciliation");
+    idea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+    requestRecord=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
+    photoReadyRoute=photoReadyDraftEvidence(idea.fields,requestRecord.fields,item4AssetManifest(requestRecord),{ideaId:idea.id});
+    if (!photoReadyRoute) throw new HttpError(409,"Photo-ready draft evidence changed");
+    const profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
+    const profile=await airtableFetch(env,STUDIO_IDEA_PROFILE_TABLE_ID,profileId);
+    if (!f(profile,"Active") || !f(profile,"Autonomous_Produce_Enabled"))
+      throw new HttpError(409,"Photo-ready profile automatic production disabled");
+    const assets=await Promise.all(photoReadyRoute.ids.map(id=>airtableFetch(env,env.AIRTABLE_MEDIA_TABLE_ID,id)));
+    verifyPhotoReadyCatalog(photoReadyRoute,idea.fields,assets,profileId,ideaLibraryRejectReason);
+    photoReadyPlan=photoReadyRoutePlan(photoReadyRoute);
+    pick={...pick,content_type:photoReadyRoute.type,media_asset_ids:photoReadyRoute.ids};
+  }
   const acceptedEz=hasAutomaticEzIntakeMarker(idea)?automaticEzAcceptedContext(requestRecord,idea):null;
   if(hasAutomaticEzIntakeMarker(idea)&&!acceptedEz)throw new HttpError(409,"Verified automatic EZ destination receipt required");
   let current = await ensureAutonomousSelectedMusic(env, requestRecord);
@@ -1393,15 +1415,35 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     await attachItem4LibraryAssetIds(env, requestId, incoming, authorization);
     current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
   }
-  const photo = acceptedEz ? {} : await ownerPhotoSetReplanContext(env,current,idea,pick,{f,canonicalProductionPlatforms,item4AssetManifest,item4PlanHasVideo,item4ParseJson,autonomousHasUsableItem4Plan,airtableFetch,PRODUCTION_REQUEST_TABLE,outputRowsForProductionRequest,linkedRecordIds,productionNotesRevisionOpen,parseStudioProductionJob,HttpError,alignAutonomousDraftContentType});
+  const photo = acceptedEz || photoReadyRoute ? {} : await ownerPhotoSetReplanContext(env,current,idea,pick,{f,canonicalProductionPlatforms,item4AssetManifest,item4PlanHasVideo,item4ParseJson,autonomousHasUsableItem4Plan,airtableFetch,PRODUCTION_REQUEST_TABLE,outputRowsForProductionRequest,linkedRecordIds,productionNotesRevisionOpen,parseStudioProductionJob,HttpError,alignAutonomousDraftContentType});
   const {ownerPhotoPlan,ownerPlanMismatch}=photo;
   current=photo.current||current;
-  if (!autonomousHasUsableItem4Plan(current) || ownerPlanMismatch) {
+  const photoReadyTypeMatches = record => !photoReadyRoute ||
+    f(record,"Master_Content_Type")===photoReadyRoute.type ||
+    (photoReadyRoute.type==="Photo Set" && ["Carousel","Feed Post"].includes(f(record,"Master_Content_Type")));
+  const photoReadyMatches = record => !photoReadyPlan ||
+    (photoReadyTypeMatches(record) && photoReadyRoutePlanMatches(item4ParseJson(f(record,"Studio_Output_Plan_JSON"),null)?.items,photoReadyPlan));
+  const photoReadyMismatch = Boolean(photoReadyPlan && !photoReadyMatches(current));
+  if (photoReadyMismatch || (photoReadyPlan && !autonomousHasUsableItem4Plan(current))) {
+    const latest=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
+    const latestIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+    const latestRoute=photoReadyDraftEvidence(latestIdea.fields,latest.fields,item4AssetManifest(latest),{ideaId:idea.id});
+    const rows=await outputRowsForProductionRequest(env,requestId,{includeInactive:true});
+    if (!latestRoute || JSON.stringify(latestRoute)!==JSON.stringify(photoReadyRoute) ||
+        String(f(latest,"Request_Status")||"")!=="Draft" ||
+        Object.keys(parseStudioProductionJob(latest)||{}).length ||
+        rows.some(row=>linkedRecordIds(f(row,"Platform_Output")).length || String(f(row,"Output_Status")||"")!=="Draft") ||
+        String(f(latest,"Studio_Output_Plan_JSON")||"")!==String(f(current,"Studio_Output_Plan_JSON")||""))
+      throw new HttpError(409,"Photo-ready plan mismatch; existing production changes preserved");
+    current=await alignAutonomousDraftContentType(env,latest,photoReadyRoute.type);
+  }
+  if (!autonomousHasUsableItem4Plan(current) || ownerPlanMismatch || photoReadyMismatch) {
     const planCall = studioInternalJsonRequest(`/api/production-requests/${requestId}/plan`, {
       platforms: acceptedEz?acceptedEz.destination.platforms:[...AUTONOMOUS_STANDARD_PLATFORMS],
       overrides: acceptedEz?acceptedEz.destination.overrides:autonomousPlanOverrides(pick.content_type),
       extras: acceptedEz?acceptedEz.destination.extras:autonomousPlanExtras(),
       ...(ownerPhotoPlan ? {platforms:ownerPhotoPlan.platforms,package:ownerPhotoPlan.package,overrides:ownerPhotoPlan.overrides,extras:ownerPhotoPlan.extras} : {}),
+      ...(photoReadyPlan ? {platforms:photoReadyPlan.platforms,package:photoReadyPlan.package,overrides:photoReadyPlan.overrides,extras:photoReadyPlan.extras} : {}),
       skip_fbs1_guard: true,
     });
     await buildItem4OutputPlan(planCall.request, env, planCall.url, authorization);
@@ -1411,7 +1453,9 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     throw new HttpError(409,"Saved automatic EZ destination plan does not match acceptance");
   if (ownerPhotoPlan && !ownerPhotoSetPlanMatches(item4ParseJson(f(current,"Studio_Output_Plan_JSON"),null)?.items,ownerPhotoPlan.expected))
     throw new HttpError(409,"Photo Set destination plan not verified");
-  if (pick.content_type && !ownerPhotoPlan) {
+  if (photoReadyPlan && !photoReadyMatches(current))
+    throw new HttpError(409,"Photo-ready destination plan not verified");
+  if (pick.content_type && !ownerPhotoPlan && !photoReadyPlan) {
     current = await alignAutonomousDraftContentType(env, current, pick.content_type);
   }
 
@@ -1484,6 +1528,12 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
       throw new HttpError(409,"Automatic EZ destination plan changed before promotion");
     if(ownerPhotoPlan && !ownerPhotoSetPlanMatches(item4ParseJson(f(current,"Studio_Output_Plan_JSON"),null)?.items,ownerPhotoPlan.expected))
       throw new HttpError(409,"Photo Set destination plan changed before promotion");
+    if (photoReadyPlan) {
+      const latestIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+      const latestRoute=photoReadyDraftEvidence(latestIdea.fields,current.fields,item4AssetManifest(current),{ideaId:idea.id});
+      if (!latestRoute || JSON.stringify(latestRoute)!==JSON.stringify(photoReadyRoute) || !photoReadyMatches(current))
+        throw new HttpError(409,"Photo-ready source or destination changed before promotion");
+    }
     const preflight = await item4SourceToProductionBridgePreflight(env, current, idea);
     if (!preflight.ready) {
       const blockers = (preflight.issues || []).filter((issue) => !/preview image is still catching up/i.test(String(issue || "")));
@@ -1969,7 +2019,8 @@ export async function resumeAutonomousDrafts(env, authorization, ctx, drafts, ch
       // Serialize Remotion: only the first asset-ready draft enqueues produce in this pass.
       const deferProduce = baseDeferProduce || enqueuedProduce || index > 0;
       try {
-        if(contentType!=="Photo Set") await alignAutonomousDraftContentType(env, requestRecord, contentType);
+        if(contentType!=="Photo Set" && !ordinaryPhotoReadyDraft(idea.fields,requestRecord.fields,item4AssetManifest(requestRecord)))
+          await alignAutonomousDraftContentType(env, requestRecord, contentType);
         const finished = await finishAutonomousProductionRequest(env, authorization, ctx, idea, requestRecord, {
           content_type: contentType,
           media_asset_ids: mediaAssetIds,

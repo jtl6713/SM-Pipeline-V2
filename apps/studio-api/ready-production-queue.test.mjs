@@ -358,8 +358,15 @@ test("P0 #907 never treats an empty Ready plan as complete", async () => {
   assert.match(queued, /if \(!autonomousHasUsableItem4Plan\(requestRecord\)\)/,
     "linked Draft with an empty Ready plan must be rebuilt before preparing variants");
   const finish = autonomous.slice(autonomous.indexOf("export async function finishAutonomousProductionRequest("), autonomous.indexOf("/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/"));
-  assert.match(finish, /if \(!autonomousHasUsableItem4Plan\(current\)(?: \|\| ownerPlanMismatch)?\)/,
-    "automatic continuation must not skip invalid Ready plans");
+  assert.match(finish, /if \(!autonomousHasUsableItem4Plan\(current\) \|\| ownerPlanMismatch \|\| photoReadyMismatch\)/,
+    "automatic continuation must rebuild invalid Ready plans and both types of mismatched destinations");
+  assert.match(queued, /if \(!autonomousHasUsableItem4Plan\(requestRecord\)\) \{[\s\S]*?if \(!listenerOwned\) \{/,
+    "listener-owned empty plans delegate to the same guarded finish path");
+  assert.match(finish, /photoReadyPlan && !autonomousHasUsableItem4Plan\(current\)/,
+    "listener-owned empty plans must pass the untouched-Draft repair fence before rebuilding");
+  assert.match(finish, /await buildItem4OutputPlan\(planCall.request, env, planCall.url, authorization\)/);
+  assert.match(finish, /photoReadyPlan && !photoReadyMatches\(current\)/,
+    "listener-owned rebuilt destinations must be checked before variant preparation");
   const manual = worker04.slice(worker04.indexOf("export async function prepareIdeaToReview("),
     worker04.indexOf("/*__STUDIO_WORKER_END:prepareIdeaToReview__*/"));
   assert.match(manual, /autonomousItem4Platforms\(canonicalProductionPlatforms/);
