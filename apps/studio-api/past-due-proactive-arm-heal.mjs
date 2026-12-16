@@ -819,6 +819,9 @@ export function parseFbPhotoIdsJson(value) {
  * FB Photo already has Graph photo objects (FB1 done) but the parent was
  * rewound to Ready for Assets / Ready for Photo Media. FB0 would clear the
  * id JSON. Arm Photo Media Ready so FB2 publishes (Miami 11043).
+ *
+ * Do not treat Meta ids ending in 000 as corrupt — NYC Page photo ids often
+ * look like that. Only refuse after Graph Invalid parameter / FB2_INVALID_MEDIA.
  */
 export function pastDueFbPhotoIdsReadyCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
@@ -829,6 +832,11 @@ export function pastDueFbPhotoIdsReadyCandidate(row, nowMs = Date.now()) {
   }
   const bag = bagOf(row);
   if (String(bag.Platform_Post_ID || bag.Platform_Media_ID || "").trim()) return false;
+  const stage = String(bag.Publish_Error_Stage || "").trim();
+  const err = String(bag.Publish_Error_Message || "").trim();
+  // Already-posted → FB2R. Other Invalid parameter → FB0/FB1 recreate. Never FB2.
+  if (/^FB2_INVALID_MEDIA$|^FB2_ALREADY_POSTED$/i.test(stage)
+    || /invalid parameter|already posted/i.test(err)) return false;
   const ids = parseFbPhotoIdsJson(bag.FB_Photo_IDs_JSON || bag.FB_Photo_IDs);
   if (ids.length < 2) return false;
   const fb = String(row.fb_publish_status || bag.FB_Publish_Status || "").trim();

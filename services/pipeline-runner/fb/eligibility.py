@@ -42,7 +42,21 @@ def error_stage_contains(record: dict[str, Any], prefix: str) -> bool:
 
 
 def is_retry_for(record: dict[str, Any], prefix: str) -> bool:
-    return _ci(field_str(record, "FB_Publish_Status")) == _ci(STATUS_RETRY) and error_stage_contains(record, prefix)
+    if _ci(field_str(record, "FB_Publish_Status")) != _ci(STATUS_RETRY):
+        return False
+    if not error_stage_contains(record, prefix):
+        return False
+    # FB2 Invalid parameter / already-posted are permanent for FB2 retry.
+    # Already-posted → FB2R. Other Invalid parameter → FB0/FB1 recreate.
+    stage = _ci(field_str(record, "Publish_Error_Stage"))
+    err = _ci(field_str(record, "Publish_Error_Message"))
+    if _ci(prefix).startswith("fb2") and (
+        "invalid parameter" in err
+        or "already posted" in err
+        or stage in {"fb2_invalid_media", "fb2_already_posted"}
+    ):
+        return False
+    return True
 
 
 def fb0_eligibility_reason(record: dict[str, Any]) -> str | None:
