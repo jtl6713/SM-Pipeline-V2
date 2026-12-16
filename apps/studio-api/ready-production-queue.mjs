@@ -403,6 +403,23 @@ export async function readyProductionList(bucket, options = {}) {
   return (await readyProductionListPage(bucket, options)).jobs;
 }
 
+// A persisted running label is not a live owner. Lease and retry deadlines,
+// not the label, decide whether the exact durable job may be claimed again.
+export function readyProductionClaimDue(job, nowMs = Date.now()) {
+  if (!ACTIVE.has(String(job?.status || ""))) return false;
+  const lease=Number(job.lease_expires_ms || 0), retry=Number(job.next_attempt_ms || 0);
+  return Number.isFinite(lease)&&Number.isFinite(retry)&&lease<=nowMs&&retry<=nowMs;
+}
+
+// #3334: Canonically discovered photo-ready jobs are due after 30 minutes,
+// including abandoned running leases. Never prioritize a live or backed-off
+// job, a terminal job, or a render/QA monitor as new planning work.
+export function overduePhotoReadyClaim(job, nowMs = Date.now()) {
+  return ["queued","retry_wait","running"].includes(String(job?.status||"")) &&
+    readyProductionClaimDue(job,nowMs) &&
+    Date.parse(job.created_at||"")<=nowMs-30*60*1000;
+}
+
 export function readyProductionSelectJobs(jobs, {
   nowMs = Date.now(),
   maxConcurrency = READY_PRODUCTION_MAX_CONCURRENCY,
@@ -418,15 +435,12 @@ export function readyProductionSelectJobs(jobs, {
   // the same lease, eligibility, media, revision and human-approval gates apply.
   const priority = new Set(priorityIdeaIds || []);
   const preparedLibrary = new Set(preparedLibraryIdeaIds || []);
-  const rank = job => priority.has(job.idea_id) ? 2 : preparedLibrary.has(job.idea_id) ? 1 : 0;
+  const rank = job => priority.has(job.idea_id)
+    ? job.status==="running" && overduePhotoReadyClaim(job,nowMs) ? 3 : 2
+    : preparedLibrary.has(job.idea_id) ? 1 : 0;
   const cap = Math.max(0, Math.min(8, Math.trunc(maxConcurrency) || 0));
   const profileCap = Math.max(1, Math.min(4, Math.trunc(maxPerProfile) || 1));
-  const available = (Array.isArray(jobs) ? jobs : []).filter((job) => {
-    if (!ACTIVE.has(String(job?.status || ""))) return false;
-    // Match claim ownership even if a persisted status is not running.
-    if ((job.owner || job.status === "running") && Number(job.lease_expires_ms || 0) > nowMs) return false;
-    return Number(job.next_attempt_ms || 0) <= nowMs;
-  });
+  const available = (Array.isArray(jobs) ? jobs : []).filter(job=>readyProductionClaimDue(job,nowMs));
   // Planning and rendering are separate lanes. Reserve one slot for a due
   // render/QA monitor, but never let oldest awaiting_review jobs consume both
   // global slots and block new photo-ready planning indefinitely.
@@ -464,13 +478,12 @@ export async function readyProductionClaim(bucket, ideaId, owner, nowMs = Date.n
     const old = await read(bucket, key);
     if (!old) return null;
     const value = old.value;
-    if (!ACTIVE.has(String(value.status || ""))) return null;
-    if (value.owner && Number(value.lease_expires_ms || 0) > nowMs) return null;
-    if (Number(value.next_attempt_ms || 0) > nowMs) return null;
+    if (!readyProductionClaimDue(value,nowMs)) return null;
     const next = {
       ...value,
       status: "running",
-      stage: value.stage || "claimed",
+      stage: "claimed",
+      prior_stage: value.stage || null,
       attempts: Number(value.attempts || 0) + 1,
       consecutive_admission_deferrals: 0,
       owner,
@@ -567,3 +580,4 @@ export function readyProductionOutputsAwaitingFinalApproval(outputs) {
     return formalFactoryApprovalReady({...row,fields});
   });
 }
+
