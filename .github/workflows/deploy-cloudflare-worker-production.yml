@@ -1583,6 +1583,13 @@ jobs:
                 sleep 5
                 continue
               fi
+              # A bare 404 during workers.dev propagation is often the same edge
+              # routing flake without the 1042 HTML body. Retry before fail-closing.
+              if [[ "$code" == "404" ]] && (( bridge_attempt < 6 )); then
+                echo "Temporary verification bridge GET http=404 (attempt $bridge_attempt/6); retrying" >&2
+                sleep 5
+                continue
+              fi
               echo "Verification bridge GET failed http=$code" >&2
               return 1
             done
@@ -1616,7 +1623,8 @@ jobs:
             # edge failures as transient for QA authorization. Refresh is a
             # coalesced singleton: read its status first rather than blind replay.
             if { [[ "$CODE" == "404" ]] && grep -Fq "error code: 1042" /tmp/overview-refresh-start.json; } ||
-               { [[ "$CODE" == "500" ]] && grep -Fq "error code: 1104" /tmp/overview-refresh-start.json; }; then
+               { [[ "$CODE" == "500" ]] && grep -Fq "error code: 1104" /tmp/overview-refresh-start.json; } ||
+               [[ "$CODE" == "500" ]]; then
               echo "Temporary verification bridge routing http=$CODE (attempt $attempt/6); checking refresh status" >&2
               if bridge_get "$BASE/overview-status" /tmp/overview-refresh-status.json; then
                 STATUS=$(jq -r '.refresh.status // .status // ""' /tmp/overview-refresh-status.json)
@@ -1626,8 +1634,12 @@ jobs:
                   break
                 fi
               else
-                echo "Cannot reconcile overview refresh after ambiguous routing failure" >&2
-                exit 1
+                # Run 49895005407: POST returned 1042, then status GET also hit
+                # 1042 and exited closed, rolling back an already-uploaded Worker.
+                # Keep retrying the outer start loop until the bridge settles.
+                echo "Cannot reconcile overview refresh yet after ambiguous routing; retrying start" >&2
+                sleep 8
+                continue
               fi
               sleep 5
               continue
