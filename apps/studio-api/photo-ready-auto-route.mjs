@@ -1,7 +1,7 @@
 // Ordinary automatic photo-wait drafts are distinct from operator-selected,
 // accepted EZ, Vibe Cut, story-first and finished-file workflows.
 import { acquisitionPhotoLocationMatches, ideaManagePhotoPauseActive, productionPhotoWaitAutoOff } from "./idea-photo-wait.mjs";
-import { autonomousItem4Platforms } from "./autonomous-produce.mjs";
+import { autonomousItem4Platforms, autonomousPlanOverrides, autonomousPlanExtras } from "./autonomous-produce.mjs";
 import { ownerPhotoSetPlan, ownerPhotoSetPlanMatches } from "./owner-photo-set-plan-4522.mjs";
 
 const list = value => Array.isArray(value) ? value : [];
@@ -54,13 +54,23 @@ export function photoReadyDraftEvidence(idea, request, masters, {ideaId, now = D
   return {ids,type,platforms,still:stillTypes.has(type)};
 }
 
-export function photoReadyNativePlan(route) {
-  if (!route?.still) return null;
-  return ownerPhotoSetPlan("Photo Set",route.platforms,route.ids.length);
+export function photoReadyRoutePlan(route) {
+  if (!route) return null;
+  if (route.still) return {...ownerPhotoSetPlan("Photo Set",route.platforms,route.ids.length),still:true};
+  const overrides=autonomousPlanOverrides(route.type);
+  const extras=autonomousPlanExtras().filter(row=>route.platforms.includes(row.platform));
+  return {platforms:route.platforms,package:"video",overrides,extras,still:false,
+    expected:[...route.platforms.map(platform=>({platform,output_type:overrides[platform]})),...extras]};
 }
 
-export function photoReadyNativePlanMatches(items,plan) {
-  return Boolean(plan && ownerPhotoSetPlanMatches(items,plan.expected));
+export function photoReadyRoutePlanMatches(items,plan) {
+  if (!plan || !Array.isArray(items)) return false;
+  if (plan.still) return ownerPhotoSetPlanMatches(items,plan.expected);
+  const key=x=>x.platform+"::"+x.output_type;
+  const actual=items.map(key);
+  return actual.length===plan.expected.length && new Set(actual).size===actual.length &&
+    plan.expected.every(x=>actual.includes(key(x))) &&
+    items.every(x=>Boolean(x.companion)===(x.output_type==="Story"));
 }
 
 export function verifyPhotoReadyCatalog(route,ideaFields,assets,profileId,rejectReason) {
