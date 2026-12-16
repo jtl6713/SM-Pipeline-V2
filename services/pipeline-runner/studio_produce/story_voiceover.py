@@ -515,7 +515,61 @@ def exact_3094_narration_revision(output, parent):
     return spec
 
 
+
+# Exact existing Chess companion Stories: the original sentence is too long
+# for the 10-second timeline. Retain its advice, not its location assertion
+# (selected source is catalogued Marine Park). Do not rewrite parent or image.
+CHESS_PARENT_4632="recQj4jFwwdjJfJc2"
+CHESS_REQUEST_4632="recdBEPFsRWvqyT5g"
+CHESS_STORIES_4632={"recYDH9lGNhTSnjqs":"Facebook","recGPhIYkgtwa4Cvp":"Instagram"}
+CHESS_SOURCE_4632="In New York’s Washington Square Park, here’s how to play chess with respect: ask before sitting, agree stakes upfront, touch-move applies, no kibitzing mid-game, and always offer good game."
+CHESS_TEXT_4632="Ask before sitting, agree on stakes, respect touch-move, and always offer a good game."
+CHESS_ASSET_4632="recEb1sQSy6MDmp4p"
+
+def chess_story_text_4632(output,parent):
+    exact_story_snapshot(output,CHESS_PARENT_4632)
+    manifest=parse_json_field(field(output,"Selected_Assets_JSON"))
+    actual=parse_json_field(field(output,"Render_Clip_List_JSON"))
+    platform=CHESS_STORIES_4632.get(output.get("id"))
+    if (not platform or parent.get("id")!=CHESS_PARENT_4632
+            or field_str(parent,"Voiceover_Script")!=CHESS_SOURCE_4632
+            or field_str(output,"Output_Title")!="Chess Etiquette, Washington Square"
+            or field_str(output,"Platform")!=platform
+            or field_str(output,"Output_Status")!="In Production"
+            or field_str(output,"Review_Status") not in {"","Pending Review","Review Sent"}
+            or field_str(output,"Publish_Status") not in {"Not Ready","Ready to Publish"}
+            or field(output,"Do_Not_Publish") is not False
+            or field(output,"Auto_Publish_Enabled") is not False
+            or field(output,"Studio_Render_Review_Hold_Active") is True
+            or any(field_str(output,k) for k in (
+                "Test_Run_ID","Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At",
+                "Production_Approved_At","Published_At","Platform_Post_URL","Platform_Post_ID","Platform_Media_ID",
+                "Platform_Publish_Response","Platform_Publish_Response_JSON","Publish_Started_At",
+                "Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Locked_At",
+                "IG_Story_Container_ID","IG_Story_Post_ID","Remotion_Status_URL","Studio_Preview_URL",
+                "Publish_Asset_URL","Publish_Hold_Reason","Studio_Render_Review_Hold_ID","Studio_Review_Hold_ID",
+                "Replace_Transaction_ID"))
+            or any(field_str(output,k) not in {"","0"} for k in ("Publish_Attempt_Count","Studio_Publish_Dispatch_Count"))
+            or not isinstance(manifest,dict) or manifest.get("authority")!="studio_owner_uploaded_exact_source"
+            or manifest.get("production_request_record_id")!=CHESS_REQUEST_4632
+            or manifest.get("platform")!=platform or manifest.get("output_type")!="Story"
+            or manifest.get("selection_status")!="Selected"
+            or not isinstance(actual,list) or len(actual)!=1 or not isinstance(actual[0],dict)
+            or story_seconds(output)!=10 or field_str(output,"Render_Total_Frames")!="300"):
+        raise StoryVoiceoverError("Chess Story exact source or publication fence changed")
+    clips=manifest.get("selected_clips")
+    if (not isinstance(clips,list) or len(clips)!=1 or not isinstance(clips[0],dict)
+            or (clips[0].get("media_asset_record_id"),clips[0].get("source_asset_id"),clips[0].get("asset_name"))
+                !=(CHESS_ASSET_4632,"f1892486407842cc86","Marine-Park-10__9x16__fill-crop-v2.jpg")
+            or actual[0].get("mediaAssetRecordId")!=CHESS_ASSET_4632
+            or str(actual[0].get("durationFrames"))!="300"
+            or not actual[0].get("url") or actual[0].get("url")!=clips[0].get("url")):
+        raise StoryVoiceoverError("Chess Story selected image changed")
+    return CHESS_TEXT_4632
+
 def story_text_for_output(output, parent):
+    if output.get("id") in CHESS_STORIES_4632:
+        return chess_story_text_4632(output,parent)
     exact_revision = exact_3094_narration_revision(output, parent)
     if exact_revision:
         return exact_revision['text']
@@ -967,6 +1021,15 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                 or HELD_STORAGE_RECOVERY[current["id"]] != (live_parent["id"], digest)):
             raise StoryVoiceoverError("Audited held storage recovery identity changed")
         claims=matching_story_claims(client,live_parent,current["id"],digest,url)
+        if current.get("id") in CHESS_STORIES_4632:
+            # The pre-revision failure occurred before generation. Refuse any
+            # different durable attempt rather than silently authorizing a new key.
+            from studio_produce.story_generation_claim import _authority, _rest, TABLE
+            attempts=_rest(_authority(client),TABLE+"?content_record_id=eq."+CHESS_PARENT_4632+
+                "&select=fingerprint,output_record_id&limit=2","GET")
+            if (not isinstance(attempts,list) or len(attempts)>1
+                    or any(x.get("fingerprint")!=digest or x.get("output_record_id") not in CHESS_STORIES_4632 for x in attempts)):
+                raise StoryVoiceoverError("Chess Story historical narration attempt requires reconciliation")
         known = {claim["sha256"] for claim in claims if claim.get("sha256")}
         if binding_cache and (not binding_cache_receipt(current, parent["id"])
                 or parse_json_field(field(current, RECEIPT)) != receipt

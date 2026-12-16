@@ -1256,3 +1256,33 @@ def test_4632_unscheduled_verified_story_can_reenter_governed_producer(monkeypat
     assert not corrected_story_job_candidate(request,job,p,[healthy,row],client)
     paid.assert_not_called()
     client.update_record.assert_not_called()
+
+def test_4632_chess_exact_concise_story_preserves_image_and_rejects_drift():
+    from copy import deepcopy
+    parent={"id":story.CHESS_PARENT_4632,"fields":{"Voiceover_Script":story.CHESS_SOURCE_4632}}
+    oid,platform=next(iter(story.CHESS_STORIES_4632.items()))
+    url="https://example.invalid/chess.jpg"
+    row={"id":oid,"fields":{"Content_Item":[story.CHESS_PARENT_4632],"Platform":platform,
+        "Studio_Output_Type":"Story","Output_Title":"Chess Etiquette, Washington Square",
+        "Output_Filename":"studio-chess.mp4","Studio_Effective_Voiceover_Mode":"Yes",
+        "Output_Status":"In Production","Render_Status":"Blocked","Publish_Status":"Ready to Publish",
+        "Do_Not_Publish":False,"Auto_Publish_Enabled":False,"Render_Total_Frames":300,
+        "Selected_Assets_JSON":{"authority":"studio_owner_uploaded_exact_source",
+            "production_request_record_id":story.CHESS_REQUEST_4632,"selection_status":"Selected",
+            "platform":platform,"output_type":"Story","target_total_frames":300,
+            "selected_clips":[{"media_asset_record_id":story.CHESS_ASSET_4632,"source_asset_id":"f1892486407842cc86",
+                "asset_name":"Marine-Park-10__9x16__fill-crop-v2.jpg","url":url}]},
+        "Render_Clip_List_JSON":[{"mediaAssetRecordId":story.CHESS_ASSET_4632,"durationFrames":300,"url":url}]}}
+    original=deepcopy(row)
+    assert story.story_text_for_output(row,parent)==story.CHESS_TEXT_4632
+    assert len(story.CHESS_TEXT_4632.split())<=20
+    assert "Washington" not in story.CHESS_TEXT_4632
+    assert row==original
+    for change in ({"Do_Not_Publish":True},{"Auto_Publish_Enabled":True},{"Scheduled_Post_Date":"2099-01-01"},
+                   {"Render_Total_Frames":301},{"Platform":"TikTok"},{"Final_File_URL":"existing"}):
+        with pytest.raises(story.StoryVoiceoverError):
+            story.story_text_for_output({**row,"fields":{**row["fields"],**change}},parent)
+    changed=deepcopy(row);changed["fields"]["Selected_Assets_JSON"]["selected_clips"][0]["url"]="https://example.invalid/other.jpg"
+    with pytest.raises(story.StoryVoiceoverError):story.story_text_for_output(changed,parent)
+    with pytest.raises(story.StoryVoiceoverError):
+        story.story_text_for_output(row,{"id":parent["id"],"fields":{"Voiceover_Script":"Changed."}})
