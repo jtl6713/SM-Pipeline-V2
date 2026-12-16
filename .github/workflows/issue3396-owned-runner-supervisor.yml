@@ -10,6 +10,7 @@ on:
       - 'deploy/local-services/Recover-RunnerDeployment4273.ps1'
       - 'deploy/local-services/Recover-RunnerDeployment3159.ps1'
       - 'deploy/local-services/Recover-RunnerDeployment4725.ps1'
+      - 'deploy/local-services/Recover-RunnerDeployment4729.ps1'
       - 'deploy/local-services/Deploy-SMService.ps1'
       - 'deploy/local-services/Runner-LimitedControl.ps1'
       - 'deploy/local-services/Start-ChicagoShiningHidden*.ps1'
@@ -42,7 +43,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
-          foreach($file in @('../Runner-SupervisorControl.ps1','../Runner-SupervisorProvision.ps1','../Recover-RunnerSupervisorActivation.ps1','../Recover-RunnerDeployment4273.ps1','../Recover-RunnerDeployment3159.ps1','../Recover-RunnerDeployment4725.ps1','../Deploy-SMService.ps1','../Runner-LimitedControl.ps1','../Start-ChicagoShiningHidden.ps1','../Start-ChicagoShiningHiddenAll.ps1','../Invoke-OpsDashboardAction.ps1','../Invoke-DeskCompanion.ps1','../Run-DeskCompanionHourly.ps1')){
+          foreach($file in @('../Runner-SupervisorControl.ps1','../Runner-SupervisorProvision.ps1','../Recover-RunnerSupervisorActivation.ps1','../Recover-RunnerDeployment4273.ps1','../Recover-RunnerDeployment3159.ps1','../Recover-RunnerDeployment4725.ps1','../Recover-RunnerDeployment4729.ps1','../Deploy-SMService.ps1','../Runner-LimitedControl.ps1','../Start-ChicagoShiningHidden.ps1','../Start-ChicagoShiningHiddenAll.ps1','../Invoke-OpsDashboardAction.ps1','../Invoke-DeskCompanion.ps1','../Run-DeskCompanionHourly.ps1')){
             $tokens=$null;$errors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
             if($errors.Count){
@@ -597,3 +598,52 @@ jobs:
           $text=Get-Content -LiteralPath '../Recover-RunnerDeployment4725.ps1' -Raw
           if($text.IndexOf('Wait-RecoveryFinalDrain $clock $stamp {') -gt $text.IndexOf('[IO.FileMode]::CreateNew') -or $text.IndexOf('[IO.FileMode]::CreateNew') -gt $text.IndexOf('$handles[2].Kill()')){throw 'Final proof/stop intent order invalid'}
           Write-Host 'RUNNER4725_FINAL_DRAIN_CONTENTION_FIXTURE=PASS'
+
+
+      - name: Verify exact incident recovery and protected supervisor replacement (isolated)
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $text=Get-Content -LiteralPath '../Recover-RunnerDeployment4729.ps1' -Raw
+          foreach($needle in @('e0f7d9fb4578c5f60d2e16a1f81816be5ff5c002','8d5e2f17916dbf3faebfd29d74b5863c94dd0743','5eb754d6be8f5c92df75a35a329b34abe859c8ca','deployment-4729-49696789272-stop-attempted.json','Wait-RecoveryFinalDrain','Prior maintenance still active; no change','[IO.File]::Replace($temp,$journalPath,$backup)','RUNNER4729_SUPERVISOR_UPGRADE=INSTALLED')){
+            if(-not $text.Contains($needle)){throw "Missing recovery guard: $needle"}
+          }
+          $stop=$text.IndexOf('$handles[2].Kill()')
+          $disabled=$text.IndexOf('Disable-ScheduledTask -TaskName $taskName',$stop)
+          $upgrade=$text.IndexOf("stage='upgrade-protected-supervisor'",$disabled)
+          $marker=$text.IndexOf('Replace-Protected $active',$upgrade)
+          $start=$text.IndexOf('Start-ScheduledTask -TaskName $taskName',$marker)
+          if($stop -lt 0 -or $disabled -le $stop -or $upgrade -le $disabled -or $marker -le $upgrade -or $start -le $marker){throw 'Unsafe stop/upgrade/start order'}
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerDeployment4729.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Recovery parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','BlobHash','Get-JournalAclIdentity','Replace-Protected')},$true))
+          if($defs.Count -ne 4){throw 'Replacement fixture functions ambiguous'}
+          foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
+          $root=Join-Path $env:TEMP ('smv2-upgrade-4729-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root|Out-Null
+          $taskName='fixture-only';$script:empty=$true;$script:taskState='Disabled'
+          function Assert-EmptyPorts{Need $script:empty 'Recovery ports not empty'}
+          function Get-ScheduledTask{param($TaskName,$TaskPath);[pscustomobject]@{State=$script:taskState}}
+          function Assert-RecoveryProtectedFile([string]$path){Need (Test-Path -LiteralPath $path -PathType Leaf) 'Fixture file missing'}
+          try{
+            $dest=Join-Path $root 'fixture.py'
+            $old=[Text.Encoding]::ASCII.GetBytes('old exact bytes')
+            $new=[Text.Encoding]::ASCII.GetBytes('new exact bytes')
+            [IO.File]::WriteAllBytes($dest,$old)
+            $acl=Get-JournalAclIdentity (Get-Acl -LiteralPath $dest)
+            foreach($case in @('occupied','task_running')){
+              $script:empty=$case -ne 'occupied';$script:taskState=if($case -eq 'task_running'){'Running'}else{'Disabled'}
+              $refused=$false
+              try{Replace-Protected $dest $new}catch{$refused=$true}
+              if(-not $refused -or (BlobHash ([IO.File]::ReadAllBytes($dest))) -cne (BlobHash $old)){throw 'Unsafe replacement accepted'}
+            }
+            $script:empty=$true;$script:taskState='Disabled'
+            Replace-Protected $dest $new
+            $backups=@(Get-ChildItem -LiteralPath $root -Filter '*.pre-upgrade-4729-*.bak')
+            if($backups.Count -ne 1 -or (BlobHash ([IO.File]::ReadAllBytes($backups[0].FullName))) -cne (BlobHash $old) -or (BlobHash ([IO.File]::ReadAllBytes($dest))) -cne (BlobHash $new)){throw 'Protected replacement backup/bytes mismatch'}
+            foreach($file in @($dest,$backups[0].FullName)){
+              if((Get-JournalAclIdentity (Get-Acl -LiteralPath $file)) -cne $acl){throw 'Fixture ACL changed'}
+            }
+            Write-Host 'RUNNER4729_PROTECTED_UPGRADE_FIXTURE=PASS'
+          }finally{Remove-Item -LiteralPath $root -Recurse -Force}
