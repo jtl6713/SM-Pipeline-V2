@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'repair/sql/issue4874_recovery_ownership_contract*'
+      - 'repair/sql/issue4874_recovery_operation_contract*'
       - 'repair/scripts/test-recovery-ownership-4874.sh'
       - '.github/workflows/recovery-ownership-4874-ci.yml'
 permissions:
