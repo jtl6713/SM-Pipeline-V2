@@ -78,13 +78,49 @@ export function automaticNarratedSubset(ids,qualified,required){
   return chosen.size>=required?ids.filter(id=>chosen.has(id)):null;
 }
 
+// Read-only plan for the exact same automatic narrated route used by the
+// legacy reconciler. It does not create an intent, alter selection, or own a
+// production request. The caller must preserve its separate authorization,
+// mutation claim, and revision CAS at execution time.
+export async function qualifyAutomaticNarratedSelection(env,row,idea,{
+  authorizedProfiles,rejectReason,healthy=()=>true,now=Date.now,
+  resolveProfile=resolveSupabaseProfileId,readProfile=readSupabaseContentProfile,
+  openRequests=listSupabaseOpenProductionRequestsForIdea,
+  readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),
+}={}){
+  const result=(status,extra={})=>({status,...extra});
+  if(!healthy()||!Array.isArray(authorizedProfiles)||typeof rejectReason!=="function")return result("unavailable");
+  const fields=idea?.fields||{},ready=automaticNarratedCandidate(fields,now());
+  if(!ready)return result("not_eligible");
+  if(!row?.updated_at||!identity.test(idea?.id||"")||row.airtable_record_id!==idea.id)return result("identity_unverified");
+  const links=list(fields.Content_Profile),profileId=links[0];
+  const allowed=new Set(authorizedProfiles.map(p=>p.id));
+  if(links.length!==1||!allowed.has(profileId)||await resolveProfile(env,profileId)!==row.content_profile_id)return result("identity_unverified");
+  const profile=await readProfile(env,profileId),route=automaticNarratedRoute(fields,profile);
+  if(profile?.id!==profileId||!route)return result("route_unavailable");
+  const requests=await openRequests(env,idea.id);
+  if(!Array.isArray(requests))return result("request_scope_unavailable");
+  if(requests.length)return result("existing_request",{requestCount:requests.length});
+  const qualified=[];
+  for(const id of ready.ids){
+    if(!healthy())break;
+    const asset=await readAsset(env,id);
+    if(asset?.id===id)qualified.push(automaticNarratedAsset(fields,asset,profileId,rejectReason));
+  }
+  if(!healthy())return result("unavailable");
+  const chosen=automaticNarratedSubset(ready.ids,qualified,ready.required);
+  if(!chosen)return result("insufficient_qualified_assets");
+  const freshProfile=await readProfile(env,profileId);
+  if(freshProfile?.id!==profileId||!equal(automaticNarratedRoute(fields,freshProfile),route))return result("route_changed");
+  return result("ready",{ideaId:idea.id,profileId,sourceRevision:row.updated_at,route,originalIds:ready.ids,chosen,required:ready.required});
+}
+
 export async function reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason,healthy=()=>true,now=Date.now,uuid=()=>crypto.randomUUID(),rest=supabaseRest,shape=airtableShapedIdeaFromSupabase,resolveProfile=resolveSupabaseProfileId,readProfile=readSupabaseContentProfile,openRequests=listSupabaseOpenProductionRequestsForIdea,readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),commit=commitCandidateMedia,limit=3}={}){
   if(!healthy()||!authorization?.authorized||!authorization.permissions?.ideas_promote||
       !authorization.permissions?.production_configure||!Array.isArray(authorizedProfiles)||
       typeof rejectReason!=="function")return {examined:0,queued:0,errors:0};
   const result={examined:0,queued:0,errors:0};
   let cursor="";
-  const allowed=new Set(authorizedProfiles.map(p=>p.id));
   // Read the canonical candidates, including stopped/non-listening watches.
   // Keyset pagination avoids skipping rows when successful CAS removes them.
   for(let page=0;page<5&&result.queued<limit&&healthy();page++){
@@ -98,24 +134,9 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
       if(!ready||!row.updated_at||!identity.test(idea.id))continue;
       result.examined++;
       try{
-        const links=list(fields.Content_Profile),profileId=links[0];
-        if(links.length!==1||!allowed.has(profileId)||await resolveProfile(env,profileId)!==row.content_profile_id)continue;
-        const profile=await readProfile(env,profileId);
-        const route=automaticNarratedRoute(fields,profile);
-        if(profile?.id!==profileId||!route)continue;
-        const requests=await openRequests(env,idea.id);
-        if(!Array.isArray(requests)||requests.length)continue;
-        const qualified=[];
-        for(const id of ready.ids){
-          if(!healthy())break;
-          const asset=await readAsset(env,id);
-          if(asset?.id===id)qualified.push(automaticNarratedAsset(fields,asset,profileId,rejectReason));
-        }
-        const chosen=automaticNarratedSubset(ready.ids,qualified,ready.required);
-        if(!chosen||!healthy())continue;
-        const freshProfile=await readProfile(env,profileId);
-        if(freshProfile?.id!==profileId||!equal(automaticNarratedRoute(fields,freshProfile),route))continue;
-        const original=ready.ids;
+        const qualification=await qualifyAutomaticNarratedSelection(env,row,idea,{authorizedProfiles,rejectReason,healthy,now,resolveProfile,readProfile,openRequests,readAsset});
+        if(qualification.status!=="ready")continue;
+        const {profileId,route,chosen,originalIds:original}=qualification;
         const selected=await commit(env,{ideaId:idea.id,profileId,selected:chosen,expectedIds:original,expectedRevision:row.updated_at,
           validateAsset:async(id,current)=>{
             if(!healthy()||!automaticNarratedCandidate(current,now()))throw conflict("Automatic readiness changed");
@@ -127,7 +148,7 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
                 candidate.fields.Studio_Selected_VO_Receipt||!equal(ids,chosen))throw conflict("Automatic readiness changed");
             const intent=buildSelectedVoIntent({idea:candidate,authorization,ids,profileId,id:uuid(),now:new Date(now()).toISOString()});
             return {Production_Content_Type:route.content_type,Production_Target_Platforms:route.platforms,Production_Include_Voiceover:"Yes",Studio_Selected_VO_Pending:intent,
-              Studio_Automatic_Selected_VO_Source:{schema:"studio.automatic-selected-vo-source.1",intent_id:intent.id,source_revision:row.updated_at,collected_ids:original,selected_ids:ids,excluded_ids:original.filter(id=>!ids.includes(id)),required:ready.required,selection_policy:"eligible-distinct-originals-quality-first-stable-order"}};
+              Studio_Automatic_Selected_VO_Source:{schema:"studio.automatic-selected-vo-source.1",intent_id:intent.id,source_revision:row.updated_at,collected_ids:original,selected_ids:ids,excluded_ids:original.filter(id=>!ids.includes(id)),required:qualification.required,selection_policy:"eligible-distinct-originals-quality-first-stable-order"}};
           }});
         if(selected?.fields?.Studio_Selected_VO_Pending?.status==="queued")result.queued++;
       }catch(error){result.errors++;console.warn("AUTOMATIC_NARRATED_IDEA_4615",idea.id,Number(error?.status||0));}

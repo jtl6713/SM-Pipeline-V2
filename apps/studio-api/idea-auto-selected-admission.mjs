@@ -73,27 +73,39 @@ export function readyProductionIdeaPlan(idea, requestRecord, {f,canonicalProduct
   return { platforms, contentType, libraryIds };
 }
 
-export async function validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason}) {
+// Exact read-only qualification shared with the ordinary native route.
+// A successful plan is source/catalog evidence, not a production claim,
+// permission to mutate, proof of original-byte access, or Factory arrival.
+export async function qualifyAutomaticSelection(env,idea,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,ideaLibraryRejectReason}) {
     const links = f(idea,"Content_Profile");
     const profileId = firstLinkedRecordId(links);
     if (!Array.isArray(links) || links.length!==1 || !profileId) throw Error("Automatic Idea content profile identity is unverified");
     const profile = await airtableFetch(env,STUDIO_IDEA_PROFILE_TABLE_ID,profileId);
     if (profile?.id!==profileId) throw Error("Automatic Idea content profile readback is unverified");
     if (!f(profile,"Active") || !f(profile,"Autonomous_Produce_Enabled"))
-      return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"blocked",stage:"profile_auto_produce_disabled",completed_reason:"profile_auto_produce_disabled"});
+      return {status:"profile_auto_produce_disabled"};
     // Reuse the shared original-source gate. Read failures propagate as
     // technical retry errors, not a false claim that the owner needs photos.
     const assets=[];
     for (const id of selectedAdmission.ids) assets.push(await airtableFetch(env,env.AIRTABLE_MEDIA_TABLE_ID,id));
     const qualification=qualifyNativePhotoSelection(selectedAdmission.ids,assets,profileId,ideaLibraryRejectReason);
-    if (!qualification.ok)
+    if (!qualification.ok)return {status:"waiting_assets",reason:qualification.reason};
+    return {status:"ready",profileId,libraryIds:selectedAdmission.ids,contentType:selectedAdmission.content_type,platforms:selectedAdmission.platforms};
+}
+
+export async function validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,deps) {
+    const {readyProductionFinishClaim}=deps;
+    const qualification=await qualifyAutomaticSelection(env,idea,selectedAdmission,deps);
+    if(qualification.status==="profile_auto_produce_disabled")
+      return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"blocked",stage:"profile_auto_produce_disabled",completed_reason:"profile_auto_produce_disabled"});
+    if(qualification.status==="waiting_assets")
       return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
         status:"retry_wait",stage:"waiting_assets",retry_delay_ms:5*60*1000,
         last_error:qualification.reason,
       });
-    plan.libraryIds=selectedAdmission.ids;
-    plan.contentType=selectedAdmission.content_type;
-    plan.platforms=selectedAdmission.platforms;
+    plan.libraryIds=qualification.libraryIds;
+    plan.contentType=qualification.contentType;
+    plan.platforms=qualification.platforms;
   return null;
 }
 
