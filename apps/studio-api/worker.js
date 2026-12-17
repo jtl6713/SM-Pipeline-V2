@@ -10,13 +10,13 @@ import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { concurrentRenderReleaseEnv, concurrentRenderTrial, CONCURRENT_RENDER_MAX } from "./render-refill.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron, CANDIDATE_WATCH_MINUTE_RANK_LIMIT } from "./idea-candidate-media.mjs";
 import { runSelectedVoPending } from "./selected-voiceover-pending.mjs";
-import { reconcileAutomaticNarratedIdeas, automaticNarratedAsset } from "./automatic-narrated-idea-readiness.mjs";
+import { automaticNarratedAsset } from "./automatic-narrated-idea-readiness.mjs";
+import {runRecoveryPriorityIdeas,runRecoveryPriorityProduction} from "./recovery-priority-adapters.mjs";
 import { readSupabaseContentProfile as recoveryReadProfile4615, resolveSupabaseProfileId as recoveryResolveProfile4615, listSupabaseOpenProductionRequestsForIdea as recoveryOpenRequests4615 } from "./supabase-pipeline-reads.mjs";
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
 import { refreshDashboardCache, readDashboardHead } from "./home-dashboard-cache.mjs";
 import { recordDashboardWarmReceipt, warmOutcome } from "./recovery-shadow-warm-receipt.mjs";
-import { recordIdeaQualificationObservations } from "./recovery-shadow-idea-qualification.mjs";
 import { recordPastDueHealth, recordGalleryHealth, readPublicationHealth, postHomePastDueDeskIncident } from "./publication-health-3096.mjs";
 import { listSupabaseContentProfiles as dashboardActiveProfiles } from "./supabase-pipeline-reads.mjs";
 import { mapStudioContentProfile as mapDashboardProfile } from "./worker-functions-01.mjs";
@@ -5038,12 +5038,7 @@ export default {
         }).then(async result=>{
           if(collectorCron!=="* * * * *" || !candidateWatchHealthy() || env.STUDIO_PRODUCTION_MODE_ROUTING!=="true")return result;
           try {
-            const authorization=await resolveStudioCronAuthorization(env);
-            const authorizedProfiles=await resolveAuthorizedContentProfiles(env,authorization);
-            const observations=[];
-            const readiness=await reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,
-              rejectReason:adminMediaRejectReason,healthy:candidateWatchHealthy,observeQualification:r=>{if(observations.length<64)observations.push(r);}});
-            if(observations.length)try{ctx.waitUntil(recordIdeaQualificationObservations(env.STUDIO_MEDIA,"narrated",observations).catch(()=>console.warn("RECOVERY_IDEA_QUALIFICATION_4874 unavailable")));}catch{/* observation cannot affect readiness */}
+            const readiness=await runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor:'legacy',candidateWatchHealthy});
             return {...result,automatic_readiness:readiness};
           } catch(error) {
             console.warn("AUTOMATIC_NARRATED_READINESS_4615 deferred",String(error?.message||error).slice(0,120));
@@ -5237,7 +5232,7 @@ export default {
             && Date.now() - scheduledAt < 60000) {
           // Existing same-minute ready-queue admission must not race this
           // older, already-owned request for the single shared Worker slot.
-          ctx.waitUntil(studioHealPromotedMissingFanout(env, { limit: 4, ctx, guardedSelectedPhotoOnly: true })
+          ctx.waitUntil(runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor:'legacy',guarded:true,limit:4})
             .catch(error => console.warn("4090 guarded selected-photo fanout recovery deferred", String(error?.message || error)))
             .then(() => studioReadyProductionCronResume(env, ctx))
             .catch(error => console.warn("3159 staged production recovery deferred", String(error?.message || error))));
@@ -6228,7 +6223,7 @@ export default {
     // Supabase is the write/read SoR: an Airtable-only cooldown must not
     // silently suppress the bounded, Supabase-backed Submitted recovery pass.
     if (studioPhase6WriteSource(env) === "supabase" || airtableCooldownWaitMs() <= AIRTABLE_SLOT_FAIL_FAST_MS) {
-      ctx.waitUntil(studioHealPromotedMissingFanout(env, { limit: cadence.heavy ? 8 : 4, ctx })
+      ctx.waitUntil(runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor:'legacy',guarded:false,limit:cadence.heavy?8:4})
         .catch(error => console.warn("Independent Submitted approval/fanout recovery failed", error)));
     } else {
       console.warn("Independent Submitted approval/fanout recovery skipped: Airtable cooldown");

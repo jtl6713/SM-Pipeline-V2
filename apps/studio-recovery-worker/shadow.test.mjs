@@ -148,3 +148,23 @@ test('Past Due receives existing structural 60 minute risks without changing any
  s.predueObservation.rows[0].profileId=rid(999);
  assert.equal(validateInventory(s,t).predueObservation,null);
 });
+
+test('priority intervention requests are independent, disabled by default, source decides ownership, duplicate tick is fenced',async()=>{
+ const storage=storageMock();let ideas=0,production=0;const now=Date.now();
+ const binding={runIdeas:async t=>{assert.equal(t,now);ideas++;return {status:'not_owner',owner:'legacy',epoch:1};},runProduction:async()=>{production++;return {status:'returned',owner:'agent',epoch:2};}};
+ const env={...shadowEnv,STUDIO_RECOVERY_SOURCE:{readInventory:async()=>snapshot()},STUDIO_RECOVERY_ACTIONS:binding,RECOVERY_IDEAS_INTERVENTION:'true'};
+ const state=new RecoveryShadowState({storage},env);
+ const result=await(await state.fetch(tick(now))).json();assert.equal(result.status,'observed');assert.equal(result.interventions.asset_ready_ideas.status,'not_owner');assert.equal(ideas,1);assert.equal(production,0);
+ assert.equal((await(await state.fetch(tick(now))).json()).status,'duplicate_or_busy');
+ const health=await(await state.fetch(new Request('https://internal/health'))).json();
+ assert.equal(health.mutationsEnabled,true);assert.equal(health.agents.find(a=>a.agent==='asset_ready_ideas').intervention.owner,'legacy');
+ assert.equal(health.agents.find(a=>a.agent==='stuck_production').mutationsEnabled,false);
+});
+test('priority action is never requested if observations are unavailable or flags absent',async()=>{
+ let calls=0;const binding={runIdeas:async()=>{calls++;return {status:'returned'};}};
+ for(const env of [{...shadowEnv,STUDIO_RECOVERY_SOURCE:{readInventory:async()=>snapshot()},STUDIO_RECOVERY_ACTIONS:binding},
+ {...shadowEnv,RECOVERY_IDEAS_INTERVENTION:'true',STUDIO_RECOVERY_SOURCE:{readInventory:async()=>{throw Error('offline');}},STUDIO_RECOVERY_ACTIONS:binding}]){
+  const state=new RecoveryShadowState({storage:storageMock()},env);await state.fetch(tick(Date.now()));
+ }
+ assert.equal(calls,0);
+});

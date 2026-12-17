@@ -4,3 +4,5 @@
 export { default } from './worker.js';
 export * from './worker.js';
 export { RecoveryShadowSource } from './recovery-shadow-source.mjs';
+
+export { RecoveryPriorityIntervention } from './recovery-priority-source.mjs';

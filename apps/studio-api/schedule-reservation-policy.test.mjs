@@ -104,7 +104,7 @@ test("cron independently recovers stale Submitted approvals even when request pa
   assert.match(healer, /finalizeProductionRequestPromotion\(env, latest\.id, currentIdea, ctx\)/);
   assert.match(healer, /attemptedSubmitted = true/);
   assert.doesNotMatch(healer, /fetchPromotionHandoff/);
-  assert.match(worker, /ctx\.waitUntil\(studioHealPromotedMissingFanout\(env, \{ limit: cadence\.heavy \? 8 : 4, ctx \}\)/);
+  assert.match(worker, /ctx\.waitUntil\(runRecoveryPriorityProduction\(env,ctx,scheduledAt,\{actor:'legacy',guarded:false,limit:cadence\.heavy\?8:4\}\)/);
 });
 
 test("Atomic seed respects separate Story lane and rejects collisions after MAE selection", () => {
