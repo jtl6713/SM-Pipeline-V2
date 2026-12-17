@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth} from './recovery-shadow-canary-4874.mjs';
+import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
 const vars=['RECOVERY_SHADOW_ENABLED','RECOVERY_PAST_DUE_MODE','RECOVERY_FAILED_MODE','RECOVERY_IDEAS_MODE','RECOVERY_PRODUCTION_MODE'];
@@ -79,4 +79,17 @@ test('diagnostic-only health reports null distinctly and cannot certify unauthor
  assert.equal(inspectShadowHealth(v,now)[0].rawCount,null);
  assert.throws(()=>verifyShadowHealth(v,now-1,now));
  v.agents[0].mode='action';assert.throws(()=>inspectShadowHealth(v,now));
+});
+
+test('post-release verifier counts consecutive distinct fresh natural generations only',()=>{
+ const t=Date.now()-600000,minimum=t-1000,scope=Object.fromEntries(profiles.map(id=>[id,0]));
+ const health=(heartbeatAt,observedAt,status='shadow')=>({schema:1,mutationsEnabled:false,agents:AGENTS.map((agent,i)=>({agent,mode:'shadow',status,mutationsEnabled:false,lastHeartbeatAt:heartbeatAt,observedAt,rawCount:status==='shadow'?0:null,actionableCount:null,byProfile:scope,coverage:['home_exception_membership','home_exception_membership','unpromoted_inventory_only','active_inventory_only'][i]}))});
+ let seq=recordNaturalFreshCycle([],health(t,t-10),minimum,minimum,t+10);
+ assert.equal(seq.length,1);
+ assert.deepEqual(recordNaturalFreshCycle(seq,health(t,t-10),minimum,minimum,t+200),seq);
+ assert.equal(recordNaturalFreshCycle(seq,health(t+300000,t-10),minimum,minimum,t+300010).length,1);
+ assert.equal(recordNaturalFreshCycle(seq,health(t+300000,t+290000),minimum,minimum,t+300010).length,2);
+ assert.deepEqual(recordNaturalFreshCycle(seq,health(t+300000, null,'degraded'),minimum,minimum,t+300010),[]);
+ assert.equal(recordNaturalFreshCycle(seq,health(t+600000,t+590000),minimum,minimum,t+600010).length,1);
+ assert.equal(recordNaturalFreshCycle([],health(t,t-1001),minimum,minimum,t+10).length,0);
 });

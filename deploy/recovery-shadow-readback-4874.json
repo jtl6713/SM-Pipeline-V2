@@ -4,6 +4,8 @@
   "target": "studio-recovery-worker",
   "actions_enabled": false,
   "expected_version": "96675949-0974-4f7a-b4a2-f012af58b699",
-  "activation_at": 1797496681000,
-  "prior_run": 50011621121
+  "activation_at": 1797511626000,
+  "min_observed_at": 1797511626000,
+  "verify_cycles": 2,
+  "prior_run": 50056160485
 }

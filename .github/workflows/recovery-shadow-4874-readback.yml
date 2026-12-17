@@ -41,7 +41,18 @@ jobs:
         run: |
           export RECOVERY_SHADOW_ACTIVATION_AT="$(jq -er '.activation_at' deploy/recovery-shadow-readback-4874.json)"
           export RECOVERY_SHADOW_EXPECTED_VERSION="$(jq -er '.expected_version' deploy/recovery-shadow-readback-4874.json)"
+          export RECOVERY_SHADOW_VERIFY_CYCLES="$(jq -er '.verify_cycles // 1' deploy/recovery-shadow-readback-4874.json)"
+          export RECOVERY_SHADOW_MIN_OBSERVED_AT="$(jq -er '.min_observed_at // 0' deploy/recovery-shadow-readback-4874.json)"
           node repair/scripts/recovery-shadow-canary-4874.mjs verify-existing-shadow
+      - name: Independently verify fresh exact canonical source after accepted cycles
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          node repair/scripts/recovery-shadow-canary-4874.mjs source-readback
+          if test "$(jq -er '.verify_cycles // 1' deploy/recovery-shadow-readback-4874.json)" = 2; then
+            test "$(jq -er '.sourceVersion' recovery-shadow-4874-verify-existing-shadow.json)" = "$(jq -er '.targetVersion' recovery-shadow-4874-source-readback.json)"
+          fi
       - name: Retain readback receipts
         if: always()
         uses: actions/upload-artifact@v4
