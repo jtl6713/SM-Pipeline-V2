@@ -1176,7 +1176,14 @@ test("FB2 partial saved IDs never rearm #9777 or fall through to another proacti
   assert.equal(pastDueProactiveArmPatch(failed, NOW), null);
   assert.equal(pastDueProactiveArmPatch({...failed, publish_status: "Ready to Schedule"}, NOW), null);
   assert.deepEqual(failed, prior);
-  const complete = {...failed, error_messages: {...failed.error_messages, FB_Photo_IDs_JSON: JSON.stringify(ids)}};
+  // Live after first release: eight saved objects, but seven ready. A
+  // stale mismatch diagnostic cannot be overridden by cardinality alone.
+  const completeSaved = {...failed, error_messages: {...failed.error_messages, FB_Photo_IDs_JSON: JSON.stringify(ids), FB_Photo_Count: 8}};
+  assert.equal(pastDueFbPhotoSavedSetIncomplete(completeSaved, NOW), true);
+  assert.equal(pastDueFbPhotoIdsReadyCandidate(completeSaved, NOW), false);
+  assert.equal(pastDueProactiveArmPatch(completeSaved, NOW), null);
+  // Only the native repair owner can reconcile readiness and clear the error.
+  const complete = {...completeSaved, error_messages: {...completeSaved.error_messages, Publish_Error_Message: "", Publish_Error_Stage: ""}};
   assert.equal(pastDueFbPhotoSavedSetIncomplete(complete, NOW), false);
   assert.equal(pastDueFbPhotoIdsReadyCandidate(complete, NOW), true);
   assert.equal(pastDueProactiveArmPatch(complete, NOW).key, "PAST_DUE_FB_PHOTO_IDS_READY");
