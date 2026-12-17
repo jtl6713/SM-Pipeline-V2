@@ -12,10 +12,13 @@ for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
 done
 test -n "$selected"
 python3 - "$tmp/request.json" <<'PY'
-import base64,json,pathlib,sys
+import base64,gzip,json,pathlib,sys
 p=pathlib.Path('.github/scripts/issue4891-calibrate.ps1').read_text()
-for marker,path in [('__ALIGNMENT_B64__','repair/scripts/issue4891_copy_alignment.py'),('__CALIBRATION_B64__','repair/scripts/issue4891_calibrate.py')]:
-    p=p.replace(marker,base64.b64encode(pathlib.Path(path).read_bytes()).decode('ascii'))
+payload={k:pathlib.Path(path).read_text(encoding='utf-8') for k,path in [
+    ('module','repair/scripts/issue4891_copy_alignment.py'),('driver','repair/scripts/issue4891_calibrate.py')]}
+encoded=base64.b64encode(gzip.compress(json.dumps(payload,separators=(',',':')).encode(),mtime=0)).decode('ascii')
+p=p.replace('__PAYLOAD_B64__',encoded)
+if len(p)>8000:raise SystemExit('calibration command exceeds Ops limit')
 pathlib.Path(sys.argv[1]).write_text(json.dumps({'command':p,'confirm':True}))
 PY
 job=''
