@@ -12,7 +12,7 @@ trap 'if [[ -n "$first" ]]; then kill "$first" 2>/dev/null || true; fi; rm -f "$
 PGAPPNAME=gate_first_4874 psql -X -q -v ON_ERROR_STOP=1 >"$log" 2>&1 <<'SQL' &
 BEGIN;
 SET ROLE service_role;
-SELECT public.assert_4874(public.studio_recovery_gate_begin_4874('ideas','legacy',7,'00000000-0000-4000-8000-000000000011'),'first overlapping transaction acquired');
+SELECT public.assert_4874(public.studio_recovery_gate_begin_4874('asset_ready_ideas','legacy',7,'00000000-0000-4000-8000-000000000011'),'first overlapping transaction acquired');
 SELECT pg_sleep(8);
 COMMIT;
 SQL
@@ -28,29 +28,29 @@ PGAPPNAME=gate_second_4874 psql -X -q -v ON_ERROR_STOP=1 <<'SQL'
 BEGIN;
 SET LOCAL statement_timeout='2s';
 SET ROLE service_role;
-SELECT public.assert_4874(public.studio_recovery_gate_begin_4874('production','legacy',1,'00000000-0000-4000-8000-000000000012'),'independent agent under lock contention');
+SELECT public.assert_4874(public.studio_recovery_gate_begin_4874('stuck_production','legacy',1,'00000000-0000-4000-8000-000000000012'),'independent agent under lock contention');
 ROLLBACK;
 -- A rolled-back start cannot leave a phantom claim.
 SET ROLE service_role;
-SELECT public.assert_4874(public.studio_recovery_gate_begin_4874('production','legacy',1,'00000000-0000-4000-8000-000000000012'),'aborted invocation may start fresh');
-SELECT public.assert_4874(public.studio_recovery_gate_finish_4874('production','legacy',1,'00000000-0000-4000-8000-000000000012','no_action',repeat('4',64)),'independent claim settled');
-SELECT public.assert_4874(NOT public.studio_recovery_gate_begin_4874('ideas','legacy',7,'00000000-0000-4000-8000-000000000013'),'overlapping legacy acquire rejected after serialized commit');
+SELECT public.assert_4874(public.studio_recovery_gate_begin_4874('stuck_production','legacy',1,'00000000-0000-4000-8000-000000000012'),'aborted invocation may start fresh');
+SELECT public.assert_4874(public.studio_recovery_gate_finish_4874('stuck_production','legacy',1,'00000000-0000-4000-8000-000000000012','no_action',repeat('4',64)),'independent claim settled');
+SELECT public.assert_4874(NOT public.studio_recovery_gate_begin_4874('asset_ready_ideas','legacy',7,'00000000-0000-4000-8000-000000000013'),'overlapping legacy acquire rejected after serialized commit');
 SQL
 wait "$first"
 first=""
 cat "$log"
 psql -X -q -v ON_ERROR_STOP=1 <<'SQL'
 SET ROLE studio_recovery_gate_admin_4874;
-SELECT public.assert_4874(public.studio_recovery_gate_transfer_4874('ideas','legacy',7,'legacy_draining',repeat('5',64)),'fence after overlapping event');
-SELECT public.assert_4874(NOT public.studio_recovery_gate_transfer_4874('ideas','legacy_draining',8,'paused',repeat('6',64)),'persistent claim holds fence even after caller exit');
+SELECT public.assert_4874(public.studio_recovery_gate_transfer_4874('asset_ready_ideas','legacy',7,'legacy_draining',repeat('5',64)),'fence after overlapping event');
+SELECT public.assert_4874(NOT public.studio_recovery_gate_transfer_4874('asset_ready_ideas','legacy_draining',8,'paused',repeat('6',64)),'persistent claim holds fence even after caller exit');
 RESET ROLE;
 SET ROLE service_role;
-SELECT public.assert_4874(NOT public.studio_recovery_gate_begin_4874('ideas','recovery',8,'00000000-0000-4000-8000-000000000014'),'no overlapping new owner');
-SELECT public.assert_4874(public.studio_recovery_gate_finish_4874('ideas','legacy',7,'00000000-0000-4000-8000-000000000011','reconciled_no_execution',repeat('7',64)),'reconciliation settles exact old claim');
+SELECT public.assert_4874(NOT public.studio_recovery_gate_begin_4874('asset_ready_ideas','recovery',8,'00000000-0000-4000-8000-000000000014'),'no overlapping new owner');
+SELECT public.assert_4874(public.studio_recovery_gate_finish_4874('asset_ready_ideas','legacy',7,'00000000-0000-4000-8000-000000000011','reconciled_no_execution',repeat('7',64)),'reconciliation settles exact old claim');
 RESET ROLE;
 SET ROLE studio_recovery_gate_admin_4874;
-SELECT public.assert_4874(public.studio_recovery_gate_transfer_4874('ideas','legacy_draining',8,'paused',repeat('8',64)),'safe pause');
-SELECT public.assert_4874(public.studio_recovery_gate_transfer_4874('ideas','paused',9,'recovery',repeat('9',64)),'safe activation');
+SELECT public.assert_4874(public.studio_recovery_gate_transfer_4874('asset_ready_ideas','legacy_draining',8,'paused',repeat('8',64)),'safe pause');
+SELECT public.assert_4874(public.studio_recovery_gate_transfer_4874('asset_ready_ideas','paused',9,'recovery',repeat('9',64)),'safe activation');
 RESET ROLE;
 SELECT public.assert_4874((SELECT count(*)=0 FROM studio_recovery_4874.invocation WHERE finished_at IS NULL),'no unsettled fixture claims');
 SELECT 'concurrent ownership, crash persistence, rollback and independent agents passed' AS result;

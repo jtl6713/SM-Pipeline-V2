@@ -7,7 +7,7 @@ SET ROLE studio_recovery_gate_owner_4874;
 CREATE SCHEMA studio_recovery_4874;
 REVOKE ALL ON SCHEMA studio_recovery_4874 FROM PUBLIC, anon, authenticated, service_role, studio_recovery_gate_admin_4874;
 CREATE TABLE studio_recovery_4874.agent (
-  agent text PRIMARY KEY CHECK (agent IN ('ideas','production','failed','past_due')),
+  agent text PRIMARY KEY CHECK (agent IN ('asset_ready_ideas','stuck_production','failed','past_due')),
   mode text NOT NULL DEFAULT 'legacy' CHECK (mode IN ('legacy','legacy_draining','paused','recovery','recovery_draining')),
   epoch bigint NOT NULL DEFAULT 1 CHECK(epoch > 0)
 );
@@ -34,7 +34,7 @@ CREATE TABLE studio_recovery_4874.transition (
   changed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY(agent,epoch)
 );
-INSERT INTO studio_recovery_4874.agent(agent) VALUES ('ideas'),('production'),('failed'),('past_due');
+INSERT INTO studio_recovery_4874.agent(agent) VALUES ('asset_ready_ideas'),('stuck_production'),('failed'),('past_due');
 ALTER TABLE studio_recovery_4874.agent ENABLE ROW LEVEL SECURITY;
 ALTER TABLE studio_recovery_4874.invocation ENABLE ROW LEVEL SECURITY;
 ALTER TABLE studio_recovery_4874.transition ENABLE ROW LEVEL SECURITY;
@@ -78,7 +78,7 @@ BEGIN
     OR p_digest IS NULL OR p_digest !~ '^[0-9a-f]{64}$' THEN RETURN false; END IF;
   SELECT * INTO a FROM studio_recovery_4874.agent WHERE agent=p_agent FOR UPDATE;
   IF NOT FOUND OR NOT ((a.mode=p_owner AND a.epoch=p_epoch)
-    OR (a.mode=p_owner||'_draining' AND a.epoch=p_epoch+1)) THEN RETURN false; END IF;
+    OR (a.mode=(p_owner||'_draining') AND a.epoch=p_epoch+1)) THEN RETURN false; END IF;
   UPDATE studio_recovery_4874.invocation
     SET finished_at=clock_timestamp(),disposition=p_disposition,evidence_digest=p_digest
     WHERE invocation_id=p_invocation AND agent=p_agent AND owner_kind=p_owner AND epoch=p_epoch AND finished_at IS NULL;
