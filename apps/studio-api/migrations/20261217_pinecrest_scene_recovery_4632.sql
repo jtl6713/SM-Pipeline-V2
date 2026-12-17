@@ -118,7 +118,7 @@ DECLARE ck jsonb; oldtl jsonb; newtl jsonb; i integer; receipt jsonb; receipts j
 BEGIN
  IF p_phase IS NULL OR p_phase NOT IN ('reserve_upload','commit') OR jsonb_typeof(p_proof) IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'pinecrest_commit_input'; END IF;
  ck:=public.studio_4632_pinecrest_checkpoint();
- SELECT jsonb_agg(receipt ORDER BY scene) INTO receipts FROM public.studio_4632_pinecrest_scene_recovery WHERE state='received';
+ SELECT jsonb_agg(s.receipt ORDER BY s.scene) INTO receipts FROM public.studio_4632_pinecrest_scene_recovery s WHERE s.state='received';
  IF jsonb_array_length(receipts) IS DISTINCT FROM 8 THEN RAISE EXCEPTION 'pinecrest_incomplete_scene_receipts'; END IF;
  IF p_proof->'provider_receipts' IS DISTINCT FROM receipts OR coalesce(p_proof->>'audio_sha256','') !~ '^[a-f0-9]{64}$' OR coalesce(p_proof->>'audio_bytes','') !~ '^[0-9]+$'
  OR (p_proof->>'audio_bytes')::bigint NOT BETWEEN 1001 AND 33554432
