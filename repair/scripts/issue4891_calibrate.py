@@ -56,7 +56,18 @@ def main():
         import ai_api_router
         ai_api_router._alert_if_primary=lambda *args,**kwargs: None
         ai_api_router.record_success=lambda *args,**kwargs: None
-    rows=run(fake if test else review_inherited_copy)
+    def checked_review(prompt):
+        try:
+            return review_inherited_copy(prompt)
+        except Exception as exc:
+            # Only exception type and import module are safe to report. Never
+            # print provider response bodies, credentials, or full tracebacks.
+            kind=type(exc).__name__
+            module=getattr(exc,"name",None) if isinstance(exc,ModuleNotFoundError) else None
+            if not isinstance(module,str) or not all(c.isalnum() or c in "._" for c in module): module=None
+            print("COPY4891_PROVIDER_ERROR="+json.dumps({"kind":kind,"module":module},separators=(",",":")))
+            raise
+    rows=run(fake if test else checked_review)
     problems=[r for r in rows if (r["status"]=="confirmed_mismatch") != r["expected_mismatch"]
               or r["reason"] in {"review_unavailable","review_evidence_invalid"}]
     print("COPY4891_CALIBRATION="+json.dumps({"schema":1,"mode":"self_test" if test else "live",
