@@ -835,7 +835,7 @@ export async function findDraftProductionRequestForIdea(env, ideaRecordId) {
 }
 /*__STUDIO_WORKER_END:findDraftProductionRequestForIdea__*/
 
-export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false}={}) {
+export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false,automaticDiscovery=false}={}) {
   const ideaTokens = ideaLibraryTokens([
     f(idea, "Candidate_Title"),
     f(idea, "Idea_Summary"),
@@ -851,13 +851,23 @@ export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false
   const crossScope = candidateOnly ? false : await readLibraryCrossScopeSetting(env);
   const profileId = firstLinkedRecordId(f(idea, "Content_Profile"));
   if (!crossScope && !profileId) throw new HttpError(503, "Idea photo discovery cannot resolve the content profile");
-  const minimum = Math.max(1, Number(f(idea, "Production_Carousel_Slide_Count_Min")) || 1);
+  const configuredMinimum = Math.max(1, Number(f(idea, "Production_Carousel_Slide_Count_Min")) || 1);
   let records = null;
   let packed = null;
   let pages = 0;
   let readSource = "airtable";
+  // Prefer exact eligible originals before the bounded catalog page, not
+  // hundreds of generated/derived or unclassified media. Only the existing
+  // automatic use-existing listener opts in; interactive library browse and
+  // acquisition/owner selection retain their original search behavior.
+  const automaticOriginalPhotos=candidateOnly&&automaticDiscovery&&f(idea,"Candidate_Status")==="Generated"&&
+    f(idea,"Studio_Production_Mode")==="automatic"&&f(idea,"Studio_Production_Source")==="idea"&&
+    f(idea,"Asset_Sourcing_Mode")==="existing"&&f(idea,"Studio_Photo_Wait_Status")==="Waiting"&&
+    f(idea,"Studio_Candidate_Manual_Selection")!==true&&!f(idea,"Studio_Hold_At")&&!f(idea,"Test_Run_ID")&&
+    ["Carousel","Photo Set","Feed Post"].includes(f(idea,"Production_Content_Type"));
+  const minimum=automaticOriginalPhotos&&f(idea,"Production_Carousel_Slide_Count_Mode")==="Exact"?Math.max(configuredMinimum,Number(f(idea,"Production_Carousel_Slide_Count"))||1):configuredMinimum;
   const loadPage = offset => listSupabaseAssetLibraryRecords(env, {
-    limit: scanLimit, searchTokens: filterKeys, kind: "photo",
+    limit: scanLimit, searchTokens: filterKeys, kind: "photo",automaticOriginalPhotos,
     profileId: crossScope ? "" : profileId, sortField: "Added_At",
     sortDirection: "desc", offset,
   });

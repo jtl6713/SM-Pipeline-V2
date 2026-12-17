@@ -6995,3 +6995,27 @@ test("production watchdog scans 25 per five-minute window and retains admission 
   await run({}, {scheduledTime:base});
   assert.equal(reads.length,25);
 });
+
+test("automatic existing-photo search uses bounded profile and eligibility filters before pagination; normal browse remains unchanged",async()=>{
+ const calls=[],original=globalThis.fetch,profile="rec12345678901234";
+ globalThis.fetch=async(url)=>{calls.push(new URL(String(url)));return {ok:true,text:async()=>JSON.stringify([])}};
+ try {
+  await listSupabaseAssetLibraryRecords(supabaseEnv,{profileId:profile,kind:"photo",automaticOriginalPhotos:true,searchTokens:["Chinatown","bakery"],limit:100,offset:"100"});
+  const p=calls[0].searchParams;
+  assert.ok(p.getAll("media_class").includes("eq.Image"));
+  assert.equal(p.get("asset_role"),"eq.Raw Photo");
+  assert.equal(p.get("asset_status"),"eq.Available");
+  assert.equal(p.get("metadata->>classification_status"),"eq.Classified");
+  assert.equal(p.get("metadata->>raw_source_eligibility"),"eq.Eligible");
+  assert.equal(p.get("metadata->>content_profile_airtable_id"),"eq."+profile);
+  assert.equal(p.get("google_drive_file_id"),"not.is.null");
+  assert.equal(p.get("limit"),"101");assert.equal(p.get("offset"),"100");
+  assert.ok(p.getAll("or").some(x=>x.includes("rights_status.ilike.Owned")));
+  await listSupabaseAssetLibraryRecords(supabaseEnv,{profileId:profile,kind:"photo"});
+  assert.equal(calls[1].searchParams.get("asset_role"),null);
+  assert.equal(calls[1].searchParams.get("metadata->>raw_source_eligibility"),null);
+  for(const options of [{profileId:""},{kind:"video"},{includeActiveHeld:true},{ids:[profile]}])
+   await assert.rejects(listSupabaseAssetLibraryRecords(supabaseEnv,{profileId:profile,kind:"photo",automaticOriginalPhotos:true,...options}),/exact photo profile scope/);
+  assert.equal(calls.length,2);
+ }finally{globalThis.fetch=original}
+});
