@@ -627,3 +627,44 @@ test("confirmed output copy mismatch prevents approval before the canonical writ
   }), /caption or hashtags conflict with its profile/);
   assert.equal(mock.calls.filter(call => call.method === "PATCH").length, 0);
 });
+
+test("#4891 LA Broadway incident passes exact selected sources to reviewer and stops Factory before a write", async t => {
+  const requestId="d58cbf2f-cf39-43b2-9c56-13cfb6f86c31";
+  const incident=output(IDS[0],8946);
+  incident.output_title="Broadway Then/Now";
+  incident.output_caption="Broadway Then/Now in Chicago: a quick look at how our legendary theater scene evolved—from opulent movie palaces to today’s showstopping stages lighting up the Loop.";
+  incident.output_hashtags="#Chicago #BroadwayInChicago #ChicagoTheatre #Travel #History";
+  const sources=[
+    {id:"source-1",location:"Los Angeles, Downtown Los Angeles",description:"Sixth Street Viaduct"},
+    {id:"source-2",location:"Los Angeles, Downtown Los Angeles, Sixth Street Viaduct",description:"Sixth Street Viaduct"},
+    {id:"source-3",location:"Downtown Los Angeles, California",description:"Broadway Theatre District"},
+    {id:"source-4",location:"Downtown Los Angeles - Broadway Theater District",description:"Broadway Theater District"},
+  ];
+  incident.selected_clip_count=4;
+  incident.selected_assets.selected_clips=sources.map((source,i)=>({source_asset_id:source.id,order:i+1,url:CDN+"studio/previews/lettered/"+(i+1)+".jpg",googleDriveFileId:"google_drive_variant_id_"+(i+1)+"_123456",mediaAssetRecordId:"rec"+String(i+1).padStart(14,"A")}));
+  incident.render_clip_list=incident.selected_assets.selected_clips;
+  const mock=mockSupabase(t,[incident],{timeZone:"America/Los_Angeles",audioIntent:{production_request_id:requestId}});
+  const delegated=globalThis.fetch; let seen;
+  globalThis.fetch=async (url,init={})=>{
+    const u=new URL(url);
+    if(u.origin===BASE && u.pathname.endsWith('/production_requests')) {
+      const filter=u.searchParams.get('id');
+      if(filter==='in.('+requestId+')') {
+        const item={platform:incident.platform,output_type:incident.studio_output_type};
+        return Response.json([{id:requestId,request_status:'Promoted',promoted_content_item_id:CONTENT_UUID,output_plan:{schema_version:'item4.output-plan.1',items:[item]},parent:{id:CONTENT_UUID,production_request_id:requestId,content_profile_id:PROFILE_UUID,outputs:[{id:incident.id,content_item_id:CONTENT_UUID,content_profile_id:PROFILE_UUID,platform:item.platform,studio_output_type:item.output_type,output_status:incident.output_status}]},plans:[{id:'plan-1',enabled:true,production_request_id:requestId,content_item_id:CONTENT_UUID,platform_output_id:incident.id,platform:item.platform,output_type:item.output_type}]}]);
+      }
+      assert.equal(filter,'eq.'+requestId);
+      return Response.json([{id:requestId,origin:null,production_notes:null,master_assets:sources}]);
+    }
+    if(u.origin==='https://runner.example' && u.pathname==='/stages/sai1') {
+      assert.equal(init.method,'POST'); seen=JSON.parse(init.body);
+      return Response.json({details:{copy_alignment:{status:'confirmed_mismatch',field:'caption',reason:'Chicago caption conflicts with Los Angeles sources'}}});
+    }
+    return delegated(url,init);
+  };
+  await assert.rejects(factorySupabaseApproveOutput({...env,PIPELINE_RUNNER_URL:'https://runner.example',PIPELINE_RUNNER_SHARED_SECRET:'fixture'},IDS[0],PROFILE_ID,{requestId:'factory-real-case',policy,verifyImages:async r=>r}),/caption or hashtags conflict/);
+  assert.equal(seen.market,'Los Angeles');
+  assert.equal(seen.assets.length,4);
+  assert.match(seen.caption,/Broadway Then\/Now in Chicago/);
+  assert.equal(mock.calls.filter(call=>call.method==='PATCH').length,0);
+});
