@@ -4,6 +4,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
+import {PRIORITY_TRIAGE,validPriorityTriage} from '../../apps/studio-api/recovery-shadow-priority-contract.mjs';
 import {validWarmReceipt} from '../../apps/studio-api/recovery-shadow-warm-receipt.mjs';
 import {validateInventory,AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 
@@ -15,6 +16,21 @@ export function verifySourceSnapshot(value,now=Date.now()) {
  const s=validateInventory(value,now);
  if([...s.profiles].sort().join(',')!==PROFILE_IDS.join(','))throw Error('source_profile_scope_mismatch');
  return {schema:1,generation:s.generation,observedAt:s.observedAt,profiles:s.profiles,buckets:s.buckets};
+}
+export function verifyPrioritySourceSnapshot(value,now=Date.now(),minObservedAt=0){
+ const s=verifySourceSnapshot(value,now);
+ if(!Number.isFinite(minObservedAt)||s.observedAt<minObservedAt)throw Error('priority_source_generation_too_old');
+ for(const agent of Object.keys(PRIORITY_TRIAGE))if(s.buckets[agent].rows.some(r=>!validPriorityTriage(agent,r.triage)))throw Error('priority_source_evidence_missing');
+ return s;
+}
+export function verifyPriorityTriageHealth(value){
+ for(const agent of Object.keys(PRIORITY_TRIAGE)){
+   const row=value?.agents?.find(a=>a.agent===agent),counts=row?.triageByReason;
+   if(row?.actionableCount!==null||row?.mutationsEnabled!==false||!Number.isSafeInteger(row?.rawCount)||row.rawCount<0||
+      Object.keys(counts||{}).sort().join(',')!==[...PRIORITY_TRIAGE[agent]].sort().join(',')||
+      Object.values(counts).some(n=>!Number.isSafeInteger(n)||n<0)||Object.values(counts).reduce((sum,n)=>sum+n,0)!==row.rawCount)throw Error('priority_shadow_triage_unverified');
+ }
+ return value;
 }
 export function verifyWarmStatus(v,now=Date.now()){
  if(v?.schema!==1||v.source!=='existing_home_warmer'||!Number.isSafeInteger(v.asOf)||v.asOf>now||now-v.asOf>60000||!Array.isArray(v.slots)||v.slots.length!==4)throw Error('warm_status_invalid');
@@ -133,6 +149,8 @@ async function main(mode) {
   return v[0].version_id;
  }
  const warmMode=mode==='warm-diagnosis';
+ const requirePriority=process.env.RECOVERY_SHADOW_REQUIRE_PRIORITY_TRIAGE==='true';
+ const expectedSource=process.env.RECOVERY_SHADOW_EXPECTED_SOURCE_VERSION||null;
  const sourceMode=mode==='preflight'||mode==='source-readback'||warmMode;
  const diagnosticMode=mode==='inspect-existing-shadow';
  const shadowMode=mode==='verify-shadow'||mode==='verify-existing-shadow'||diagnosticMode;
@@ -145,6 +163,7 @@ async function main(mode) {
   if(await cf('/workers/scripts/'+bridge+'/settings',{},true)!==null)throw Error('temporary_bridge_already_exists');
   if(mode==='preflight'&&await cf('/workers/scripts/'+RECOVERY_WORKER+'/settings',{},true)!==null)throw Error('existing_recovery_worker_requires_reconciliation');
   const before=await version(target);report.targetVersion=before;
+  if(expectedSource){if(!/^[0-9a-f-]{36}$/i.test(expectedSource))throw Error('expected_source_version_invalid');report.sourceVersion=sourceMode?before:await version(API_WORKER);if(report.sourceVersion!==expectedSource)throw Error('source_version_mismatch');}
   if((mode==='verify-existing-shadow'||diagnosticMode) && before!==process.env.RECOVERY_SHADOW_EXPECTED_VERSION)throw Error('existing_shadow_version_mismatch');
   if(!sourceMode) {
    const [settings,schedules,subdomain]=await Promise.all([
@@ -188,7 +207,7 @@ async function main(mode) {
    if(!Number.isSafeInteger(requestedCycles)||requestedCycles<1||requestedCycles>2||
       !Number.isSafeInteger(minObservedAt)||minObservedAt<0||minObservedAt>Date.now()||
       requestedCycles===2&&(mode!=='verify-existing-shadow'||minObservedAt<activationAt))throw Error('cycle_verification_config_invalid');
-   if(requestedCycles===2)report.sourceVersion=await version(API_WORKER);
+   if(requestedCycles===2&&!report.sourceVersion)report.sourceVersion=await version(API_WORKER);
    const polls=mode==='verify-shadow'?84:requestedCycles===2?52:32;
    let history=[];
    for(let i=0;i<polls;i++){
@@ -196,17 +215,17 @@ async function main(mode) {
     if(requestedCycles===2){
       history=recordNaturalFreshCycle(history,v,activationAt,minObservedAt);
       report.verifiedCycles=history;
-      if(history.length===requestedCycles){report.evidence=verifyShadowHealth(v,activationAt,Date.now(),minObservedAt);break;}
+      if(history.length===requestedCycles){report.evidence=verifyShadowHealth(v,activationAt,Date.now(),minObservedAt);if(requirePriority)verifyPriorityTriageHealth(report.evidence);break;}
       if(i===polls-1)throw Error('consecutive_fresh_cycles_unverified');
     }else{
-      try{report.evidence=verifyShadowHealth(v,activationAt,Date.now(),minObservedAt);break;}catch{if(i===polls-1)throw Error('scheduled_shadow_observation_unverified');}
+      try{report.evidence=verifyShadowHealth(v,activationAt,Date.now(),minObservedAt);if(requirePriority)verifyPriorityTriageHealth(report.evidence);break;}catch{if(i===polls-1)throw Error('scheduled_shadow_observation_unverified');}
     }
     await new Promise(r=>setTimeout(r,15000));
     const response=await fetch(url,{method:'GET',headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(15000)});
     if(!response.ok)throw Error('shadow_health_http_'+response.status);
     v=await response.json();
    }
-  }else report.evidence=warmMode?verifyWarmStatus(v):sourceMode?verifySourceSnapshot(v):verifyDormantHealth(v);
+  }else report.evidence=warmMode?verifyWarmStatus(v):sourceMode?(requirePriority?verifyPrioritySourceSnapshot(v,Date.now(),Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT||0)):verifySourceSnapshot(v)):verifyDormantHealth(v);
   if(await version(target)!==before)throw Error('target_version_changed_during_probe');
   if(report.sourceVersion&&await version(API_WORKER)!==report.sourceVersion)throw Error('source_version_changed_during_probe');
   report.status=diagnosticMode||warmMode?'diagnostic_only':'verified';
@@ -215,7 +234,7 @@ async function main(mode) {
   if(created)try{await cf('/workers/scripts/'+bridge,{method:'DELETE'});report.temporaryBridgeDeleted=true;}catch{report.status='unavailable';report.error='temporary_bridge_cleanup_failed';process.exitCode=1;}
   report.completedAt=new Date().toISOString();
   await fs.writeFile('recovery-shadow-4874-'+mode+'.json',JSON.stringify(report,null,2),{mode:0o600});
-  console.log(JSON.stringify({mode,status:report.status,error:report.error??null,targetVersion:report.targetVersion??null,sourceVersion:report.sourceVersion??null,verifiedCycles:report.verifiedCycles??null,warmStatus:warmMode?report.evidence??null:undefined,temporaryBridgeDeleted:report.temporaryBridgeDeleted,counts:report.evidence?.buckets?Object.fromEntries(Object.entries(report.evidence.buckets).map(([k,v])=>[k,v.rawCount])):report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.rawCount])):null,heartbeats:report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.lastHeartbeatAt])):null,lastHealth:report.status==='unavailable'||diagnosticMode?report.lastHealth??null:undefined}));
+  console.log(JSON.stringify({mode,status:report.status,error:report.error??null,targetVersion:report.targetVersion??null,sourceVersion:report.sourceVersion??null,verifiedCycles:report.verifiedCycles??null,warmStatus:warmMode?report.evidence??null:undefined,priorityTriage:requirePriority&&report.evidence?.agents?Object.fromEntries(report.evidence.agents.filter(a=>Object.hasOwn(PRIORITY_TRIAGE,a.agent)).map(a=>[a.agent,a.triageByReason])):undefined,temporaryBridgeDeleted:report.temporaryBridgeDeleted,counts:report.evidence?.buckets?Object.fromEntries(Object.entries(report.evidence.buckets).map(([k,v])=>[k,v.rawCount])):report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.rawCount])):null,heartbeats:report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.lastHeartbeatAt])):null,lastHealth:report.status==='unavailable'||diagnosticMode?report.lastHealth??null:undefined}));
  }
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)await main(process.argv[2]);
