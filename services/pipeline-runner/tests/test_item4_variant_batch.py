@@ -66,6 +66,10 @@ def test_process_variant_group_downloads_once(monkeypatch):
     class FakeVariant:
         def render(self, source, ratio, _gravity, **_kwargs):
             assert source[:3] == b"\xff\xd8\xff"
+            if ratio == "4:5":
+                out = io.BytesIO()
+                Image.new("RGB", (1080, 1350)).save(out, format="JPEG")
+                return out.getvalue()
             return f"crop-{ratio}".encode()
 
     class FakeAirtable:
@@ -356,3 +360,69 @@ def test_shared_preview_provenance_and_exact_upload_receipt():
     assert receipt["upload_receipt_verified"] is True
     assert receipt["provider_bytes_verified"] is False
     assert _queue_row({"fields": fields})["payload"]["preview_artifact_lifecycle_v1"] == receipt
+
+
+def test_4874_native_gallery_frame_floor_preserves_hd_video_reuse():
+    from item4.processor import _reuse_matching_frame, _gallery_variant_geometry_valid
+    def jpeg(size):
+        out = io.BytesIO()
+        Image.new("RGB", size).save(out, format="JPEG")
+        return out.getvalue()
+    small = jpeg((720, 900))
+    exact = jpeg((1080, 1350))
+    large = jpeg((2160, 2700))
+    vertical = jpeg((720, 1280))
+    assert _reuse_matching_frame(small, "4:5", "center") is None
+    assert not _gallery_variant_geometry_valid(small)
+    assert _reuse_matching_frame(exact, "4:5", "center") == exact
+    assert _reuse_matching_frame(large, "4:5", "center") == large
+    assert _reuse_matching_frame(vertical, "9:16", "center") == vertical
+    assert not _gallery_variant_geometry_valid(vertical)
+    assert not _gallery_variant_geometry_valid(b"not a jpeg")
+    assert _reuse_matching_frame(exact, "4:5", "focal:0.2,0.3") is None
+
+
+def test_4874_undersized_variant_never_uploads(monkeypatch):
+    import pytest
+    from item4 import processor as p
+    monkeypatch.setattr(p, "_production_profile", lambda *a: ("recProfile", "NYC"))
+    monkeypatch.setattr(p, "profile_requires_watermark", lambda *a: False)
+    out = io.BytesIO()
+    Image.new("RGB", (720, 900)).save(out, format="JPEG")
+    # Neither object implements a write method: guard must run first.
+    with pytest.raises(RuntimeError, match="geometry invalid before upload"):
+        p._complete_variant_upload(object(), object(),
+                                   _variant_row("recCrop", "source", "4:5"), out.getvalue())
+
+
+def test_4874_persistent_gallery_cache_requires_actual_geometry(monkeypatch):
+    import pytest
+    from item4 import processor as p
+    monkeypatch.setattr(p, "_production_profile", lambda *a: ("recProfile", "NYC"))
+    monkeypatch.setattr(p.governor, "enabled", lambda: True)
+    row = _variant_row("new", "source", "4:5")
+    row["fields"].update({"Source_Asset_ID": "asset-one", "Source_Size_Bytes": 123})
+    prior = _variant_row("prior", "source", "4:5")
+    prior["fields"].update({"Source_Asset_ID": "asset-one", "Source_Size_Bytes": 123,
+        "Transfer_Status": "Ready", "Drive_File_ID": "verified-drive", "Media_Asset_Record_ID": "recMedia",
+        "Target_File_Name": "asset__" + p.VARIANT_RECIPE_VERSION + ".jpg"})
+    class Client:
+        def list_records(self, *args, **kwargs):
+            return [prior]
+    class Drive:
+        size = (720, 900)
+        unavailable = False
+        def download_file(self, ident):
+            assert ident == "verified-drive"
+            if self.unavailable:
+                raise TimeoutError("unverified provider read")
+            out = io.BytesIO()
+            Image.new("RGB", self.size).save(out, format="JPEG")
+            return out.getvalue(), "image/jpeg"
+    drive = Drive()
+    assert p._find_persistent_variant(Client(), row, drive) is None
+    drive.size = (1080, 1350)
+    assert p._find_persistent_variant(Client(), row, drive) is prior
+    drive.unavailable = True
+    with pytest.raises(p.governor.AdmissionDeferred, match="lookup unverified"):
+        p._find_persistent_variant(Client(), row, drive)
