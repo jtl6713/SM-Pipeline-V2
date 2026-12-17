@@ -257,9 +257,8 @@ export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) 
     || !["single-photo","multiple-photos"].includes(plan.photo_count_kind)
     || !Array.isArray(plan.items)||plan.items.length!==expected.length) return false;
   if (photoWait) {
-    // Photo-wait recovery is only for the already accepted, exact video
-    // configuration and ordered Drive-backed assets. Never reinterpret a
-    // Carousel or a conflicting/new selection as a video.
+    // Preserve the accepted video or carousel configuration and ordered
+    // Drive-backed assets; never reinterpret a conflicting selection.
     const matched=fields.Studio_Matched_Media_Assets;
     const config=String(fields.Production_Config_Notes||"");
     const configMatches = carousel
