@@ -20,13 +20,14 @@ DROP TRIGGER IF EXISTS pinecrest_caption_audit_immutable ON public.studio_4632_p
 CREATE TRIGGER pinecrest_caption_audit_immutable BEFORE UPDATE OR DELETE ON public.studio_4632_pinecrest_caption_audit
 FOR EACH ROW EXECUTE FUNCTION public.studio_4632_pinecrest_caption_audit_immutable();
 
-CREATE OR REPLACE FUNCTION public.studio_4632_pinecrest_caption_repair()
+CREATE OR REPLACE FUNCTION public.studio_4632_pinecrest_caption_repair(
+  p_request_record text, p_parent_record text, p_original_job_id text, p_targets jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path TO '' AS $fn$
 #variable_conflict use_variable
 DECLARE
-  content_id CONSTANT uuid := 'aa0ed831-ac8b-4324-8637-ac84e958e942';
-  request_id CONSTANT uuid := 'ea7acfc7-938d-44df-8068-72a76aedb64d';
-  profile_id CONSTANT uuid := '65e9071a-d2fd-4898-88a4-111bf8a3bfb5';
+  content_id uuid;
+  request_id uuid;
+  profile_id uuid;
   old_caption CONSTANT text := 'Showcase a lush botanical escape.';
   new_caption CONSTANT text := 'Pinecrest: Miami’s tropical paradise, where evenings glow under palms and string lights. 🌴 Which scene would you explore first? #Pinecrest #Miami #MiamiShining #ExploreMiami #SouthFlorida';
   p public.production_requests%ROWTYPE;
@@ -38,20 +39,38 @@ DECLARE
   original_outputs jsonb := '{}'::jsonb;
   affected integer;
 BEGIN
+  IF coalesce(p_request_record,'') !~ '^rec[A-Za-z0-9]{14}$'
+     OR coalesce(p_parent_record,'') !~ '^rec[A-Za-z0-9]{14}$'
+     OR coalesce(p_original_job_id,'') !~ '^spj-[a-zA-Z0-9]+$'
+     OR jsonb_typeof(p_targets) IS DISTINCT FROM 'array'
+     OR jsonb_array_length(p_targets)<>6
+  THEN RETURN jsonb_build_object('result','blocked','reason','invalid_exact_identity'); END IF;
+  IF EXISTS(SELECT 1 FROM jsonb_array_elements(p_targets) x(v) WHERE
+       coalesce(v->>'number','') !~ '^[0-9]{1,9}$'
+       OR coalesce(v->>'record_id','') !~ '^rec[A-Za-z0-9]{14}$'
+       OR (coalesce(v->>'platform',''),coalesce(v->>'kind',''),coalesce(v->>'clips','')) NOT IN (
+         ('Facebook','Reel','8'),('TikTok','Video Draft','8'),('YouTube','Short','8'),
+         ('Instagram','Reel','8'),('Instagram','Story','1'),('Facebook','Story','1')))
+     OR (SELECT count(DISTINCT v->>'number') FROM jsonb_array_elements(p_targets) x(v))<>6
+     OR (SELECT count(DISTINCT v->>'record_id') FROM jsonb_array_elements(p_targets) x(v))<>6
+     OR (SELECT count(DISTINCT (v->>'platform',v->>'kind')) FROM jsonb_array_elements(p_targets) x(v))<>6
+  THEN RETURN jsonb_build_object('result','blocked','reason','invalid_exact_output_set'); END IF;
   -- Parent locks serialize this edit with revisions and FK-backed fanout.
-  SELECT * INTO p FROM public.production_requests WHERE id=request_id FOR UPDATE;
-  IF NOT FOUND OR p.airtable_record_id IS DISTINCT FROM 'recAPc7latcrSRAI6'
-     OR p.promoted_content_item_id IS DISTINCT FROM content_id
+  SELECT * INTO p FROM public.production_requests WHERE airtable_record_id=p_request_record FOR UPDATE;
+  IF NOT FOUND OR p.promoted_content_item_id IS NULL
      OR p.request_status IS DISTINCT FROM 'Promoted'
-     OR p.production_job->>'job_id' IS DISTINCT FROM 'spj-9a15d468284b'
+     OR p.production_job->>'job_id' IS DISTINCT FROM p_original_job_id
      OR p.production_job->>'step' IS DISTINCT FROM 'done'
   THEN RETURN jsonb_build_object('result','blocked','reason','request_or_original_job_changed'); END IF;
+  request_id := p.id;
+  content_id := p.promoted_content_item_id;
 
   SELECT * INTO c FROM public.content_items WHERE id=content_id FOR UPDATE;
-  IF NOT FOUND OR c.airtable_record_id IS DISTINCT FROM 'recVuxNADc4DJ6Zjb'
+  IF NOT FOUND OR c.airtable_record_id IS DISTINCT FROM p_parent_record
      OR c.production_request_id IS DISTINCT FROM request_id
-     OR c.content_profile_id IS DISTINCT FROM profile_id
+     OR c.content_profile_id IS NULL OR c.content_title IS DISTINCT FROM 'Pinecrest: Miami''s Tropical Paradise'
   THEN RETURN jsonb_build_object('result','blocked','reason','parent_identity_changed'); END IF;
+  profile_id := c.content_profile_id;
   IF EXISTS(SELECT 1 FROM public.studio_4632_pinecrest_caption_audit a WHERE a.content_id=content_id)
   THEN RETURN jsonb_build_object('result','already_recorded'); END IF;
   IF c.extras->>'Caption' IS DISTINCT FROM old_caption
@@ -62,14 +81,9 @@ BEGIN
   -- Lock and check the exact complete family before touching any row.
   IF (SELECT count(*) FROM public.platform_outputs WHERE content_item_id=content_id) <> 6
   THEN RETURN jsonb_build_object('result','blocked','reason','output_family_changed'); END IF;
-  FOR target IN SELECT * FROM (VALUES
-    (13224,'recJyehHEPGiJBE7Y','Facebook','Reel',8),
-    (13225,'recl7NKC80xsAt2pn','TikTok','Video Draft',8),
-    (13226,'recE47u9pDxfOUAnd','YouTube','Short',8),
-    (13227,'recV3ERJX3Lhe1YnC','Instagram','Reel',8),
-    (13228,'recAo98Ugi8Vi8oju','Instagram','Story',1),
-    (13229,'rece5DXyHOWzJamru','Facebook','Story',1)
-  ) AS x(n,rid,platform,kind,clips) ORDER BY n LOOP
+  FOR target IN SELECT (v->>'number')::integer AS n, v->>'record_id' AS rid,
+       v->>'platform' AS platform, v->>'kind' AS kind, (v->>'clips')::integer AS clips
+       FROM jsonb_array_elements(p_targets) x(v) ORDER BY n LOOP
     SELECT * INTO o FROM public.platform_outputs WHERE output_number=target.n FOR UPDATE;
     IF NOT FOUND OR o.airtable_record_id IS DISTINCT FROM target.rid
        OR o.content_item_id IS DISTINCT FROM content_id OR o.content_profile_id IS DISTINCT FROM profile_id
@@ -118,7 +132,8 @@ BEGIN
   UPDATE public.content_items SET extras=jsonb_set(coalesce(extras,'{}'::jsonb),'{Caption}',to_jsonb(new_caption),true),
     updated_at=clock_timestamp() WHERE id=content_id;
   UPDATE public.platform_outputs SET output_caption=new_caption,updated_at=clock_timestamp()
-   WHERE content_item_id=content_id AND output_number BETWEEN 13224 AND 13229 AND output_caption=old_caption;
+   WHERE content_item_id=content_id AND airtable_record_id IN
+     (SELECT v->>'record_id' FROM jsonb_array_elements(p_targets) x(v)) AND output_caption=old_caption;
   GET DIAGNOSTICS affected=ROW_COUNT;
   IF affected<>6 THEN RAISE EXCEPTION 'pinecrest_caption_update_count_changed'; END IF;
   IF EXISTS(SELECT 1 FROM public.content_items fresh WHERE fresh.id=content_id
@@ -134,6 +149,6 @@ BEGIN
   VALUES(content_id,request_id,old_caption,new_caption,receipts);
   RETURN jsonb_build_object('result','corrected','outputs',affected);
 END $fn$;
-REVOKE ALL ON FUNCTION public.studio_4632_pinecrest_caption_repair() FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.studio_4632_pinecrest_caption_repair() TO service_role;
+REVOKE ALL ON FUNCTION public.studio_4632_pinecrest_caption_repair(text,text,text,jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_4632_pinecrest_caption_repair(text,text,text,jsonb) TO service_role;
 COMMIT;
