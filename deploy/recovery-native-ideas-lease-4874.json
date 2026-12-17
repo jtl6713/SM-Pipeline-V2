@@ -2,5 +2,6 @@
   "schema": 1,
   "operation": "observe_native_ideas_lease_only",
   "expected_worker_version": "acfffe0d-6444-4273-8a1f-6c9f84032b9a",
-  "expected_source_version": "f941b56d-22e8-4bb3-ad25-c5a50c41625c"
+  "expected_source_version": "11b40c2f-417d-4400-aad0-99e4dad62eda",
+  "observation_attempt": 2
 }
