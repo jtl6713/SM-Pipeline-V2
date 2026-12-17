@@ -152,8 +152,13 @@ export function ideaLibraryNeighborhoodAnchor({ neighborhoodKey, neighborhoodSub
   const normalize = value => String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   const area = ideaLibraryHasToken(normalize(location), neighborhoodKey)
     || ideaLibraryHasToken(normalize(name), neighborhoodKey);
-  return area && (!neighborhoodSubjectKeys.length
-    || ideaLibraryFieldHits(normalize(haystack), neighborhoodSubjectKeys).length > 0);
+  // A nightscape is a nighttime scene, not a literal catalog keyword.
+  // This equivalence is only used after a classified neighborhood hit.
+  const subjectKeys = neighborhoodSubjectKeys.includes("nightscape")
+    ? [...new Set([...neighborhoodSubjectKeys, "night", "nighttime", "nightlife"])]
+    : neighborhoodSubjectKeys;
+  return area && (!subjectKeys.length
+    || ideaLibraryFieldHits(normalize(haystack), subjectKeys).length > 0);
 }
 
 export function buildIdeaLibraryKeys({ primaryLocation = "", neighborhood = "", title = "", summary = "", query = "" } = {}) {
@@ -414,6 +419,49 @@ export function exploreIdeaNeedsApproval({
     && String(candidateStatus || "").trim().toLowerCase() !== "approved";
 }
 
+// A verified intersection may be a suggested shooting anchor rather than a
+// required landmark. Keep the exceptions keyed by geographic alias, not Idea
+// ID. Add new aliases only with classified-location evidence and regression
+// fixtures; arbitrary streets/landmarks must not fall back to their area.
+const IDEA_NEIGHBORHOOD_INTERSECTION_ALIASES = new Map([
+  ["wilshire and normandie", { neighborhood: "koreatown", market: "los angeles", streets: ["wilshire", "normandie"] }],
+  ["wilshire normandie", { neighborhood: "koreatown", market: "los angeles", streets: ["wilshire", "normandie"] }],
+]);
+
+function broaderIntersectionBriefMatches(idea, asset, target, normalize) {
+  const alias = IDEA_NEIGHBORHOOD_INTERSECTION_ALIASES.get(target);
+  if (!alias || normalize(idea.Neighborhood_or_Area) !== alias.neighborhood ||
+      String(idea.Asset_Sourcing_Mode || "").toLowerCase() !== "existing" ||
+      Number(idea.Required_New_Image_Count || 0) > 0 || idea.Initiative) return false;
+  const title = normalize(idea.Candidate_Title);
+  const summary = normalize(idea.Idea_Summary);
+  // The editorial brief must expressly be about the whole area. Any mention
+  // of the specific streets/intersection in editorial requirements wins.
+  const editorial = normalize([idea.Candidate_Title, idea.Idea_Summary,
+    idea.Required_Assets, idea.Suggested_Visuals, idea.Production_Notes].join(" "));
+  if (!ideaLibraryHasToken(title + " " + summary, alias.neighborhood) ||
+      alias.streets.some(street => ideaLibraryHasToken(editorial, street)) ||
+      /\b(intersection|corner|junction|crossroads)\b/.test(editorial)) return false;
+  // Require the same exact profile as well as actual classified locality,
+  // even if a library-wide search is enabled. Names alone are not geography.
+  const ip = idea.Content_Profile, ap = asset.Content_Profile;
+  if (!Array.isArray(ip) || ip.length !== 1 || !ip[0] ||
+      !Array.isArray(ap) || ap.length !== 1 || ip[0] !== ap[0] ||
+      asset.Media_Class !== "Image" || asset.Asset_Role !== "Raw Photo" ||
+      asset.Classification_Status !== "Classified" || asset.Rights_Status !== "Owned") return false;
+  const location = normalize(asset.Location);
+  if (!ideaLibraryHasToken(location, alias.market) ||
+      !ideaLibraryHasToken(location, alias.neighborhood)) return false;
+  const { neighborhoodKey, neighborhoodSubjectKeys } =
+    ideaLibraryNeighborhoodContext(idea.Primary_Location, idea.Neighborhood_or_Area,
+      idea.Candidate_Title, idea.Idea_Summary);
+  if (!neighborhoodKey || !neighborhoodSubjectKeys.length) return false;
+  const subjectEvidence = normalize([asset.Asset_Description, asset.Description,
+    asset.Visible_Subjects, asset.AI_Tags, asset.Time_Of_Day].join(" "));
+  return ideaLibraryNeighborhoodAnchor({ neighborhoodKey, neighborhoodSubjectKeys,
+    location, name: "", haystack: subjectEvidence });
+}
+
 // A named-place acquisition brief requires the actual municipality or neighborhood,
 // not generic words from its checklist or another idea in the same profile.
 export function acquisitionPhotoLocationMatches(ideaFields = {}, assetFields = {}) {
@@ -449,7 +497,8 @@ export function acquisitionPhotoLocationMatches(ideaFields = {}, assetFields = {
     !/\b(16th|sixteenth|street|avenue|block|intersection)\b/.test(brief) &&
     components.includes("pilsen") && components.every(x=>["pilsen","chicago","illinois","il","usa","united states"].includes(x));
   const matchesPlace = geographic.every(token => ideaLibraryHasToken(location, token));
-  if (!matchesPlace && !neighborhoodMural) return false;
+  if (!matchesPlace && !neighborhoodMural &&
+      !broaderIntersectionBriefMatches(ideaFields, assetFields, target, norm)) return false;
   if (/\bmurals?\b/.test(target) && !ideaLibraryFieldHits(subject, ["mural"]).length) return false;
   // Generic Cultural Center photography is not evidence of the dome itself.
   if (target === "chicago cultural center" && /\btiffany dome\b/.test(title) &&

@@ -787,3 +787,62 @@ test("Tiffany Dome brief needs actual dome subject at the Cultural Center",()=>{
   assert.equal(acquisitionPhotoLocationMatches(brief,{Location:"Chicago Cultural Center, The Loop",Asset_Description:"Building entrance"}),false);
   assert.equal(acquisitionPhotoLocationMatches(brief,{Location:"360 Chicago, John Hancock Center",Asset_Description:"Dome"}),false);
 });
+
+
+test("3334: broad Koreatown nightscape brief accepts classified source photos without literal intersection metadata", () => {
+  const brief = {
+    Primary_Location: "Wilshire and Normandie", Neighborhood_or_Area: "Koreatown",
+    Candidate_Title: "K-Town Neon Nightscape", Idea_Summary: "Photo set of Koreatown neon signs and late-night energy.",
+    Required_Assets: "Neon signs, street scenes, detail shots.",
+    Suggested_Visuals: "Signage close-ups, street glow, food storefronts.",
+    Asset_Sourcing_Mode: "existing", Content_Profile: ["recLA"],
+  };
+  const location = "Koreatown, Los Angeles, California";
+  const source = { Location: location, Content_Profile: ["recLA"], Media_Class: "Image",
+    Asset_Role: "Raw Photo", Classification_Status: "Classified", Rights_Status: "Owned" };
+  // Real catalog descriptions from the December 17 read-only inventory of #2711.
+  const assets = [
+    ["recLhFKKnkUblLF6q", "Koreatown 20", "Nighttime photo of a colorful Koreatown street in Los Angeles with hanging paper lanterns."],
+    ["recNHPM4Fe25l6TY7", "Koreatown 16", "Nighttime photo of a Koreatown storefront with a red neon OB BEAR sign and lit awning."],
+    ["recjU1synsaLXVaPb", "Koreatown 13", "Night street scene in Koreatown featuring The Wiltern theater's neon sign."],
+    ["rec0ktOAaldOVifXE", "Koreatown 22", "Night street scene in Koreatown showing The Wiltern neon marquee."],
+    ["reczKYti5jqhxd7Xr", "Koreatown 19", "Neon-lit close-up of a bar shelf with liquor bottles and stacked glassware."],
+    ["reczW479okdZ8yaKn", "Koreatown 21", "Nighttime cityscape from Koreatown looking toward the downtown Los Angeles skyline."],
+    ["rec04CIH5VCOm7gma", "Koreatown 17", "Low-angle night photo of a columned rotunda-style building in Koreatown."],
+  ];
+  const keys = buildIdeaLibraryKeys({ primaryLocation: brief.Primary_Location, neighborhood: brief.Neighborhood_or_Area,
+    title: brief.Candidate_Title, summary: brief.Idea_Summary });
+  const matches = assets.map(([id, name, description]) => {
+    assert.equal(acquisitionPhotoLocationMatches(brief, {...source, "Asset Name":name, Asset_Description:description}), true, id);
+    const ranked = rankIdeaLibraryFields({...keys, location, name, haystack: [location,name,description].join(" ")});
+    assert.equal(ranked?.confidence, "high", id);
+    return {...ranked, id, intake_date:"2026-12-17"};
+  });
+  const result = selectMatchedPhotos({matches, min:5, max:10, force:true});
+  assert.equal(result.action,"ready");
+  assert.equal(result.selected.length,7);
+
+  const photo = {...source, "Asset Name":"Koreatown 13", Asset_Description:"Night street scene and neon marquee"};
+  for (const variant of [
+    { ...photo, Location:"Silver Lake, Los Angeles" },
+    { ...photo, Location:"Koreatown, New York City" },
+    { ...photo, Content_Profile:["recNYC"] },
+    { ...photo, Content_Profile:[] },
+    { ...photo, Media_Class:"Graphic", Asset_Role:"Final Output" },
+    { ...photo, Rights_Status:"Unknown" },
+    { ...photo, Classification_Status:"Needs Review" },
+    { ...photo, Asset_Description:"Daytime architecture, bright sunshine" },
+  ]) assert.equal(acquisitionPhotoLocationMatches(brief, variant),false,JSON.stringify(variant));
+
+  for (const variant of [
+    { ...brief, Idea_Summary:"Visit Wilshire and Normandie for Koreatown neon signs." },
+    { ...brief, Required_Assets:"Neon signage at the intersection." },
+    { ...brief, Primary_Location:"Another Street and Avenue" },
+    { ...brief, Candidate_Title:"Nightscape", Idea_Summary:"Photo set of neon signs." },
+    { ...brief, Asset_Sourcing_Mode:"explore" },
+    { ...brief, Required_New_Image_Count:5 },
+    { ...brief, Initiative:"Shining Beyond Downtown" },
+  ]) assert.equal(acquisitionPhotoLocationMatches(variant,photo),false,JSON.stringify(variant));
+  assert.equal(acquisitionPhotoLocationMatches({...brief,Idea_Summary:"Night photos specifically at Wilshire and Normandie"},
+    {...photo,Location:"Wilshire and Normandie, Koreatown, Los Angeles"}),true);
+});
