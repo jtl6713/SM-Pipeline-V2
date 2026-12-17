@@ -5026,7 +5026,7 @@ export default {
       });
       if (env.STUDIO_MEDIA && candidateWatchHealthy()) ctx.waitUntil(
         runNormalCapacityMaintenance(env.STUDIO_MEDIA,"candidate-media-watch",()=>scanCandidateMediaWatches(env,{
-          rank:idea=>rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true}),
+          rank:idea=>rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true,automaticDiscovery:true}),
           existingLibraryRejectReason:adminMediaRejectReason,
           validateExistingAssignment:validateExistingCandidateAssignment,
           authorizeExistingAssignment:async profileId=>{

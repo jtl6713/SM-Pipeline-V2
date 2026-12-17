@@ -1086,6 +1086,7 @@ export async function listSupabaseAssetLibraryRecords(env, {
   searchTokens = null,
   classificationPending = false,
   includeActiveHeld = false,
+  automaticOriginalPhotos = false,
   kind = "",
   needsProfile = false,
   profileId = "",
@@ -1096,6 +1097,8 @@ export async function listSupabaseAssetLibraryRecords(env, {
 } = {}) {
   // Idea-library scans need up to IDEA_LIBRARY_SCAN_LIMIT (500); Asset Manager
   // pages stay well under that.
+  if (automaticOriginalPhotos && (Array.isArray(ids) || includeActiveHeld || classificationPending || needsProfile || !/^rec[A-Za-z0-9]{14}$/.test(String(profileId || "")) || kind!=="photo"))
+    throw new Error("Automatic original-photo search requires an exact photo profile scope");
   const capped = Math.max(1, Math.min(500, Number(limit) || 50));
   if (Array.isArray(ids) && ids.length) {
     const unique = [...new Set(ids.map((id) => String(id || "").trim()).filter(Boolean))];
@@ -1136,6 +1139,9 @@ export async function listSupabaseAssetLibraryRecords(env, {
     // Keep explicitly retired assets available by ID, but not in ordinary browse.
     includeActiveHeld ? "active=eq.true" : "or=(active.is.null,active.eq.true,do_not_use.is.null,do_not_use.eq.false)",
   ];
+  if (automaticOriginalPhotos) filters.push("media_class=eq.Image","asset_role=eq.Raw%20Photo","asset_status=eq.Available","active=eq.true","do_not_use=not.is.true",
+    "metadata->>classification_status=eq.Classified","metadata->>raw_source_eligibility=eq.Eligible","google_drive_file_id=not.is.null",
+    "or=(metadata->>rights_status.ilike.Owned,metadata->>rights_status.ilike.Licensed,metadata->>rights_status.ilike.Public%20Domain,metadata->>rights_status.ilike.Cleared)");
   if (classificationPending) {
     filters.push("active=eq.true", "do_not_use=not.is.true",
       "asset_status=eq.Available",
