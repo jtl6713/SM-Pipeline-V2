@@ -60,7 +60,7 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
    if(policy.epoch>state.epoch){
     if(policy.epoch!==state.epoch+1||policy.owner===state.owner)return status('transition_invalid');
     if(state.inFlight)return status('draining',{owner:state.owner,epoch:state.epoch});
-    const next={...state,epoch:policy.epoch,owner:policy.owner};
+    const next={...state,epoch:policy.epoch,owner:policy.owner,lastSlot:Math.max(state.lastSlot,slot)};
     if(!await write(bucket,lane,next,etag))return status('contended');
     // Do not begin an operation in the same invocation that transferred
     // ownership. A later natural invocation must reread the committed epoch.
