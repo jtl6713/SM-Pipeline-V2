@@ -90,6 +90,7 @@ def main():
     from audio.voiceover_duration import probe_audio_duration_bytes
     from audio.speech_activity import is_quiet_speech,probe_max_volume_db
     from audio.leading_silence import ffmpeg_bin
+    from studio_produce.story_history_recovery import download_receipted_history
     from audio.concat_mp3 import concat_mp3_bytes
     from integrations.google_drive import GoogleDriveClient
     from integrations.r2_upload import R2UploadClient
@@ -181,7 +182,7 @@ def main():
                     need(score<=14,"variant_not_exact_owned_photo")
         emit("eight_sources_verified")
         with content_tts_lock(PARENT):
-            data={};receipts={}
+            data={};receipts={};history_readback=[]
             for i,txt in enumerate(TEXTS,1):
                 owned();health();row=ledger[i-1];rec=row["receipt"]
                 need(row["script_sha256"]==sha(txt.encode()) and rec["text_sha256"]==row["script_sha256"] and rec["provider"]=="elevenlabs" and rec["requested_voice_id"]==VOICE and rec["origin"]==row["origin"] and row["origin"]==("original_history" if i<=4 else "owner_authorized_missing_scene"),"exact_receipted_scene")
@@ -192,7 +193,17 @@ def main():
                 else:
                     created=datetime.fromisoformat(row["created_at"]).timestamp();received=datetime.fromisoformat(row["received_at"]).timestamp()
                     need(type(h.get("date_unix")) is int and created-5<=h["date_unix"]<=received+5,"authorized_history_timestamp")
-                raw=download_audio(rec,txt);need(sha(raw)==rec["audio_sha256"],"history_bytes_differ_from_durable_receipt")
+                raw=download_audio(rec,txt);actual=sha(raw);diff=actual!=rec["audio_sha256"]
+                if diff:
+                    # Provider history may repackage the audio container. Match
+                    # the original request, item, voice, model, text, and time,
+                    # then use the existing exact-history recovery helper and
+                    # require a second independent GET to be byte-identical.
+                    need(i>=5,"original_history_bytes_changed")
+                    raw2=download_receipted_history(rec,txt,VOICE)
+                    need(raw2==raw and mpeg(raw2),"history_container_unstable")
+                    emit("provider_history_container_reconciled",scene=i,paid_response_sha256=rec["audio_sha256"],history_audio_sha256=actual)
+                history_readback.append({"scene":i,"history_item_id":rec["history_item_id"],"request_id":rec["request_id"],"paid_response_sha256":rec["audio_sha256"],"history_audio_sha256":actual,"container_differs":diff,"history_date_unix":h["date_unix"]})
                 peak=probe_max_volume_db(raw);seconds=probe_audio_duration_bytes(raw)
                 need(peak is not None and math.isfinite(peak) and 1<=seconds<=20,"raw_audio_analysis")
                 # If the original response was merely low-volume, do not charge again:
@@ -225,7 +236,7 @@ def main():
                 need(storage.read_story_audio(key,sh)==parts[0],"story_cache_readback")
             story={"fingerprint":fp,"state":"prepared","url":cache,"sha256":sh,"text":TEXTS[0],"receipt_origin":"owner_authorized_original_scene_reuse","original_scene_receipt":receipts[1]}
             ordered=[receipts[i] for i in range(1,9)]
-            proof={"provider_receipts":ordered,"audio_sha256":sha(normalized),"audio_bytes":len(normalized),"seconds":round(seconds,3),"story_seconds":story_duration,"story_receipt":story}
+            proof={"provider_receipts":ordered,"history_readback":history_readback,"audio_sha256":sha(normalized),"audio_bytes":len(normalized),"seconds":round(seconds,3),"story_seconds":story_duration,"story_receipt":story}
             owned();health();checkpoint();need(not drive.list_files(query=q,page_size=10),"normalized_parent_file_appeared")
             result=rpc("studio_4632_pinecrest_commit",{"p_phase":"reserve_upload","p_proof":proof});need(result.get("accepted") is True,"parent_upload_reservation_failed_no_retry")
             owned();uploaded=drive.upload_and_share(VOICEOVER_DRIVE_FOLDER_ID,name,normalized,"audio/mpeg")
