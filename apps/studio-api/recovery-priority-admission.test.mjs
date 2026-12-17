@@ -84,7 +84,7 @@ test('cutover policy grants ONLY Ideas epoch 2; native lease outcome is not reco
  assert.deepEqual(nativePriorityReceipt(IDEAS,'agent',{status:'scope_or_health_unverified'}),{status:'scope_or_health_unverified'});
 });
 
-test('reserve one healthy five-minute watch slot only after exact durable Ideas ownership; no writes or override',async()=>{
+test('reserve healthy five-minute watch slot and bounded lead-in only after exact durable Ideas ownership; no writes or override',async()=>{
  const b=bucket(),opts={cron:'* * * * *',scheduledAt:at+300000,now:at+300000,guarded:true,outageActive:false,routingEnabled:true};
  assert.equal(await reserveIdeasAgentWatchSlot(b,opts),false);
  await run(b,IDEAS,'legacy',at,()=>({examined:1,queued:0,errors:0}));
@@ -94,8 +94,23 @@ test('reserve one healthy five-minute watch slot only after exact durable Ideas 
  assert.equal(await reserveIdeasAgentWatchSlot({...b,put:()=>assert.fail('read only')},opts),true);
  assert.deepEqual(await readPriorityOwnership(b,IDEAS),before);
  for(let m=1;m<5;m++)assert.equal(await reserveIdeasAgentWatchSlot(b,{...opts,scheduledAt:opts.scheduledAt+m*60000,now:opts.now+m*60000}),false);
+ // Keep ordinary slots and the early part of the fourth minute available.
+ const prior=opts.scheduledAt-60000;
+ for(const [delay,expected] of [[0,false],[14999,false],[15000,true],[30000,true],[51000,true],[59999,true]]){
+  const beforeBoundary={...opts,scheduledAt:prior,now:prior+delay};
+  assert.equal(await reserveIdeasAgentWatchSlot({...b,put:()=>assert.fail('read only')},beforeBoundary),expected);
+ }
+ // Reproduce the observed :44:51 start. No reserved lead-in when the
+ // native recovery policy is paused, unavailable, not healthy or legacy.
+ const late={...opts,scheduledAt:prior,now:prior+51000};
+ for(const bad of [{guarded:false},{outageActive:true},{routingEnabled:false}])assert.equal(await reserveIdeasAgentWatchSlot(b,{...late,...bad}),false);
+ assert.equal(await reserveIdeasAgentWatchSlot({...b,get:async()=>{throw Error('unavailable');}},late),false);
+ // Delayed minute events with a still-fresh timestamp must respect real time.
+ assert.equal(await reserveIdeasAgentWatchSlot(b,{...opts,scheduledAt:opts.scheduledAt-2000,now:opts.now+1000}),true);
+ assert.deepEqual(await readPriorityOwnership(b,IDEAS),before);
  for(const bad of [{cron:'*/5 * * * *'},{guarded:false},{outageActive:true},{routingEnabled:false},{now:opts.now+60000},{now:opts.now-1}])assert.equal(await reserveIdeasAgentWatchSlot(b,{...opts,...bad}),false);
  assert.equal(await reserveIdeasAgentWatchSlot({...b,get:async()=>{throw Error('unavailable');}},opts),false);
  await run(b,IDEAS,'legacy',at+120000,()=>assert.fail('transfer cannot execute'),{epoch:3,owner:'legacy'});
  assert.equal(await reserveIdeasAgentWatchSlot(b,opts),false);
+ assert.equal(await reserveIdeasAgentWatchSlot(b,late),false);
 });
