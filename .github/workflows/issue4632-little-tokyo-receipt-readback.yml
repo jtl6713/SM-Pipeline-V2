@@ -1,0 +1,62 @@
+name: Issue 4632 Little Tokyo exact Ops receipt inspection
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue4632-little-tokyo-receipt-readback.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: GET-only exact failed job evidence
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/c5beb68c-af09-4c79-bceb-a5e56f6a1a96" -o /tmp/receipt.json
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/receipt.json').read_text())['job']
+          assert job.get('id')=='c5beb68c-af09-4c79-bceb-a5e56f6a1a96'
+          log=job.get('log') or ''
+          cats={
+             'download_failed':r'Invoke-WebRequest.*(?:Error|failed|Exception)|WebException|HttpResponseException|Unable to connect|remote server returned an error',
+             'hash_mismatch':r'audit_source_hash_mismatch',
+             'python_failed':r'audit_python_failed',
+             'http_404':r'\b404\b|Not Found',
+             'http_403':r'\b403\b|Forbidden',
+             'http_521':r'\b521\b',
+             'command_not_found':r'CommandNotFoundException|not recognized as the name',
+             'file_not_found':r'FileNotFoundError|cannot find path|No such file',
+             'module_not_found':r'ModuleNotFoundError|ImportError',
+             'syntax_error':r'SyntaxError|ParserError',
+             'permission_denied':r'UnauthorizedAccessException|Access is denied|PermissionError',
+             'timeout':r'timed out|TimeoutException|TimeoutError',
+             'shell_busy':r'busy|already running',
+             'runtime_error':r'RuntimeError',
+             'python_traceback':r'Traceback \(most recent call last\)',
+             'power_shell_error':r'FullyQualifiedErrorId|CategoryInfo|ScriptStackTrace',
+             'blocked_marker':r'LITTLE_TOKYO_BLOCKED=',
+          }
+          result={'job_id':job['id'],'status':job.get('status') if job.get('status') in ('ok','failed','running','queued') else 'unknown',
+                  'exit_code':job.get('exitCode') if isinstance(job.get('exitCode'),int) else None,
+                  'log_chars':len(log),'diagnostic_categories':[k for k,v in cats.items() if re.search(v,log,re.I)],
+                  'blocked_codes':sorted(set(re.findall(r'LITTLE_TOKYO_BLOCKED=([A-Za-z0-9_]{1,80})',log))),
+                  'safe_stage_markers':sorted(set(re.findall(r'"status":"(sources_verified|reserved|received|source_and_audio_committed|prepared|render_owned|pending_admission|delivered)"',log)))}
+          print(json.dumps(result,separators=(',',':')))
+          assert result['status'] in ('ok','failed'), 'receipt_not_terminal'
+          PY
