@@ -94,41 +94,41 @@ def main():
         with sqlite3.connect(g.database_path().resolve().as_uri()+"?mode=ro",uri=True,timeout=5) as db:
             row=db.execute("SELECT state,token,lease_until FROM producer_jobs WHERE request_id=?",(R,)).fetchone()
         need(row is None or (row[0]=="paused" and row[1] is None and row[2] is None),"target_producer_owned_or_queued")
-    # No media generation. Read existing content-addressed JPEGs only after
-    # acquiring the shared preparation/transfer authority; strict byte bound.
-    w=health()
-    if w.get("exact_preparation_wait_reason") is not None or w.get("active_resource_slots",{}).get("transfer")!=0:
-        emit("not_admitted",reason=w.get("exact_preparation_wait_reason"),active_transfer=w.get("active_resource_slots",{}).get("transfer"));return
-    with g.exact_preparation_slot(wait_seconds=10) as owned:
-        owned();health();no_target_owner();before=snapshot();o,sib=before[:2];prepared=sib["selected_assets"]["selected_clips"]
-        with g.resource_slot("transfer",key="4632-tiffany-existing-cdn-proof",limit=1,wait_seconds=5):
-            with requests.Session() as s:
-                s.trust_env=False
-                for c in prepared:
-                    owned()
-                    with s.get(c["url"],stream=True,timeout=(5,15),allow_redirects=False) as response:
-                        need(response.status_code==200 and response.headers.get("Content-Type","").split(";")[0].lower()=="image/jpeg","cdn_media_unavailable")
-                        data=bytearray()
-                        for chunk in response.iter_content(65536):
-                            data.extend(chunk);need(len(data)<=8*1024*1024,"cdn_byte_limit")
-                    need(gal._image_proof(bytes(data))==c["sha256"],"cdn_hash_or_geometry")
-                    emit("slide_verified",slide=c["order"],sha256=c["sha256"])
-        owned();health();no_target_owner();need(snapshot()==before,"canonical_drift")
-        at=datetime.now(timezone.utc).isoformat()
-        marker={**sib["selected_assets"][KEY],"prepared_at":at}
-        selected=o["selected_assets"]
-        package={**selected,"selected_clips":prepared,"aspect_ratio":"4:5","target_total_frames":5,"render_prep":{**(selected.get("render_prep") or {}),"render_total_frames":5,"render_clip_list_json":json.dumps(prepared)},KEY:marker}
-        bag=dict(o["error_messages"]);sig=[O,"Facebook","Multi-Image Post","Native Photo Route",o["final_file_url"],prepared[0]["url"],prepared[0]["url"],5,o["output_caption"]]
-        bag["SM_Scheduling_Approval_Preflight_v1"]={"version":1,"status":"verified","checked_at":at,"signature":json.dumps(sig,ensure_ascii=False,separators=(",",":")),"evidence":"public_media_full_bytes_and_geometry_verified","native_source_count":5,"scope":"technical_media_only","requires_human_approval":True,"scheduling_authorized":False,"publishing_authorized":False}
-        bag[KEY]=marker
-        bag["SM_4632_Existing_Native_Package_Handoff"]={"at":at,"source_sibling":13242,"package_sha256":PACKAGE,"slides_readback":5,"provider_writes":0,"new_uploads":0,"human_approval_required":True}
-        body={"selected_assets":package,"render_clip_list":prepared,"selected_clip_count":5,"aspect_ratio":"4:5","thumbnail_url":prepared[0]["url"],"studio_preview_url":prepared[0]["url"],"output_status":"Ready for Review","review_status":"Review Sent","publish_status":"Not Ready","auto_publish_enabled":False,"publish_retry_eligible":False,"image_output_selected":True,"image_count":5,"asset_aspect_family":"4:5","fb_image_publish_mode":"Multi-Photo Collage","error_messages":bag,"updated_at":at}
-        path="platform_outputs?id=eq."+OID+"&updated_at=eq."+quote(o["updated_at"])+"&output_status=eq.In%20Production&review_status=eq.Pending%20Review&publish_status=eq.Ready%20to%20Publish&production_approved_at=is.null&published_at=is.null&studio_scheduled_at=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.false"
-        owned();changed=_rest(cfg,path,"PATCH",body,prefer="return=representation");need(isinstance(changed,list) and len(changed)==1,"handoff_unconfirmed_no_retry")
-        check=one("platform_outputs?id=eq."+OID+"&select=*&limit=2")
-        need(check["output_status"]=="Ready for Review" and check["selected_assets"][KEY]==marker and check["render_clip_list"]==prepared and check["studio_preview_url"]==prepared[0]["url"] and check["production_approved_at"] is None and check["published_at"] is None and check["publish_status"]=="Not Ready" and read(selector)==before[-1],"handoff_readback")
-        final=client.get_record(PLATFORM_OUTPUTS_TABLE,O);need(gal.verified_gallery(final),"native_review_gate")
-        emit("review_package_verified",output=N,slides=5,uploads=0,provider_writes=0)
+    # This is an already-staged metadata reconciliation, not preparation:
+    # no crop/letter/cover generation, writes to media or producer admission.
+    # _rest uses ordinary supabase_read/supabase_write governor slots; the
+    # five immutable CDN readbacks use the existing transfer limit. Reject
+    # any unrelated target-owner race before CAS, and leave other owners alone.
+    health();no_target_owner()
+    before=snapshot();o,sib=before[:2];prepared=sib["selected_assets"]["selected_clips"]
+    with g.resource_slot("transfer",key="4632-tiffany-existing-cdn-proof",limit=1,wait_seconds=5):
+        with requests.Session() as s:
+            s.trust_env=False
+            for c in prepared:
+                no_target_owner()
+                with s.get(c["url"],stream=True,timeout=(5,15),allow_redirects=False) as response:
+                    need(response.status_code==200 and response.headers.get("Content-Type","").split(";")[0].lower()=="image/jpeg","cdn_media_unavailable")
+                    data=bytearray()
+                    for chunk in response.iter_content(65536):
+                        data.extend(chunk);need(len(data)<=8*1024*1024,"cdn_byte_limit")
+                need(gal._image_proof(bytes(data))==c["sha256"],"cdn_hash_or_geometry")
+                emit("slide_verified",slide=c["order"],sha256=c["sha256"])
+    health();no_target_owner();need(snapshot()==before,"canonical_drift")
+    at=datetime.now(timezone.utc).isoformat()
+    marker={**sib["selected_assets"][KEY],"prepared_at":at}
+    selected=o["selected_assets"]
+    package={**selected,"selected_clips":prepared,"aspect_ratio":"4:5","target_total_frames":5,"render_prep":{**(selected.get("render_prep") or {}),"render_total_frames":5,"render_clip_list_json":json.dumps(prepared)},KEY:marker}
+    bag=dict(o["error_messages"]);sig=[O,"Facebook","Multi-Image Post","Native Photo Route",o["final_file_url"],prepared[0]["url"],prepared[0]["url"],5,o["output_caption"]]
+    bag["SM_Scheduling_Approval_Preflight_v1"]={"version":1,"status":"verified","checked_at":at,"signature":json.dumps(sig,ensure_ascii=False,separators=(",",":")),"evidence":"public_media_full_bytes_and_geometry_verified","native_source_count":5,"scope":"technical_media_only","requires_human_approval":True,"scheduling_authorized":False,"publishing_authorized":False}
+    bag[KEY]=marker
+    bag["SM_4632_Existing_Native_Package_Handoff"]={"at":at,"source_sibling":13242,"package_sha256":PACKAGE,"slides_readback":5,"provider_writes":0,"new_uploads":0,"human_approval_required":True}
+    body={"selected_assets":package,"render_clip_list":prepared,"selected_clip_count":5,"aspect_ratio":"4:5","thumbnail_url":prepared[0]["url"],"studio_preview_url":prepared[0]["url"],"output_status":"Ready for Review","review_status":"Review Sent","publish_status":"Not Ready","auto_publish_enabled":False,"publish_retry_eligible":False,"image_output_selected":True,"image_count":5,"asset_aspect_family":"4:5","fb_image_publish_mode":"Multi-Photo Collage","error_messages":bag,"updated_at":at}
+    path="platform_outputs?id=eq."+OID+"&updated_at=eq."+quote(o["updated_at"])+"&output_status=eq.In%20Production&review_status=eq.Pending%20Review&publish_status=eq.Ready%20to%20Publish&production_approved_at=is.null&published_at=is.null&studio_scheduled_at=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.false"
+    no_target_owner();changed=_rest(cfg,path,"PATCH",body,prefer="return=representation");need(isinstance(changed,list) and len(changed)==1,"handoff_unconfirmed_no_retry")
+    check=one("platform_outputs?id=eq."+OID+"&select=*&limit=2")
+    need(check["output_status"]=="Ready for Review" and check["selected_assets"][KEY]==marker and check["render_clip_list"]==prepared and check["studio_preview_url"]==prepared[0]["url"] and check["production_approved_at"] is None and check["published_at"] is None and check["publish_status"]=="Not Ready" and read(selector)==before[-1],"handoff_readback")
+    final=client.get_record(PLATFORM_OUTPUTS_TABLE,O);need(gal.verified_gallery(final),"native_review_gate")
+    emit("review_package_verified",output=N,slides=5,uploads=0,provider_writes=0)
 if __name__=="__main__":
     if "--self-test" in sys.argv:fixture()
     else:
