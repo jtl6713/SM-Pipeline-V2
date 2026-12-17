@@ -21,6 +21,9 @@ def slide_ok(s,c):
     f=s.get("fields") or {};m=f.get(KEY) or {};i=c["order"]
     sid="rec"+hashlib.sha256(f"studio-gallery-2873:{O}:{i}".encode()).hexdigest()[:14]
     return s.get("airtable_record_id")==sid and s.get("current_order")==i and s.get("deleted_from_carousel") is False and f.get("Platform Output")==[O] and f.get("PO_Output_ID")==[N] and f.get("Content Item")==[P] and f.get("Platform")=="Facebook" and f.get("Aspect Ratio")=="4:5" and f.get("Slide Number")==i and f.get("Current Order")==i and f.get("Is Cover")== (i==1) and f.get("Approved For Final") is False and f.get("Shared_Asset_Approved") is False and f.get("Review Status")=="Review Sent" and f.get("Google Drive File ID")==c["google_drive_file_id"] and f.get("Asset_Family_Key")==c["media_asset_record_id"] and all(f.get(k)==c["url"] for k in ("Final Image URL","Current Image URL","Asset_4x5_Public_URL","IG_Public_Asset_URL")) and m=={"request_id":R,"package_sha256":PACKAGE,"sha256":c["sha256"],"owned_media_verified":True,"human_approval_required":True}
+def crop_lineage(crop,master,original):
+    source_id=master.get("source_google_drive_file_id") or master.get("google_drive_file_id")
+    return bool(source_id and crop.get("source_drive_file_id")==source_id and crop.get("source_media_asset_id")==master.get("media_asset_record_id")==original.get("media_asset_record_id") and crop.get("preview_url")==original.get("url") and DEST in crop.get("target_production_request_output_ids",[]))
 def fixture():
     c={"order":2,"media_asset_record_id":"recFixture000000","google_drive_file_id":"fixture-drive","url":"https://example.test/a.jpg","sha256":"a"*64}
     f={"Platform Output":[O],"PO_Output_ID":[N],"Content Item":[P],"Platform":"Facebook","Aspect Ratio":"4:5","Slide Number":2,"Current Order":2,"Is Cover":False,"Approved For Final":False,"Shared_Asset_Approved":False,"Review Status":"Review Sent","Google Drive File ID":c["google_drive_file_id"],"Asset_Family_Key":c["media_asset_record_id"],KEY:{"request_id":R,"package_sha256":PACKAGE,"sha256":c["sha256"],"owned_media_verified":True,"human_approval_required":True},**{k:c["url"] for k in ("Final Image URL","Current Image URL","Asset_4x5_Public_URL","IG_Public_Asset_URL")}}
@@ -31,6 +34,13 @@ def fixture():
     assert fp([c])!=fp([{**c,"url":"other"}])
     # A sibling approval is evidence only: target slide approval remains forbidden.
     assert not slide_ok({**s,"fields":{**f,"Shared_Asset_Approved":True}},c)
+    master={"google_drive_file_id":"watermarked","source_google_drive_file_id":"original","media_asset_record_id":"master"}
+    original={"media_asset_record_id":"master","url":"https://example.test/crop.jpg"}
+    crop={"source_drive_file_id":"original","source_media_asset_id":"master","preview_url":original["url"],"target_production_request_output_ids":[DEST]}
+    assert crop_lineage(crop,master,original)
+    assert not crop_lineage({**crop,"source_drive_file_id":"different"},master,original)
+    assert not crop_lineage({**crop,"source_media_asset_id":"different"},master,original)
+    assert not crop_lineage({**crop,"target_production_request_output_ids":[]},master,original)
     print("TIFFANY_4632_FIXTURE_PASS")
 def main():
     from dotenv import load_dotenv
@@ -81,7 +91,7 @@ def main():
         profile=one("content_profiles?id=eq."+o["content_profile_id"]+"&select=airtable_record_id&limit=2")["airtable_record_id"]
         for original,final in zip(clips,prepared[1:],strict=True):
             sid=original["source_asset_id"];crop=crops[sid];master=masters[sid]
-            need(final["source_asset_id"]==sid and original["google_drive_file_id"]==final["google_drive_file_id"]==crop["drive_file_id"] and crop["media_asset_record_id"]==final["media_asset_record_id"] and crop["source_drive_file_id"]==master["google_drive_file_id"] and crop["width"]==1080 and crop["height"]==1350 and original["media_kind"]=="photo" and final["media_kind"]=="photo","original_crop_drift")
+            need(final["source_asset_id"]==sid and original["google_drive_file_id"]==final["google_drive_file_id"]==crop["drive_file_id"] and crop["media_asset_record_id"]==final["media_asset_record_id"] and crop_lineage(crop,master,original) and crop["width"]==1080 and crop["height"]==1350 and original["media_kind"]=="photo" and final["media_kind"]=="photo","original_crop_drift")
         assets=[]
         for i,c in enumerate(prepared,1):
             need(c["order"]==i and c["url"]==CDN+c["sha256"]+".jpg" and re.fullmatch("[a-f0-9]{64}",c["sha256"]),"content_address")
