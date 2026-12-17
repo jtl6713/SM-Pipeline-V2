@@ -50,7 +50,29 @@ jobs:
           mkdir -p /tmp/recovery-source-4874 /tmp/recovery-denial-4874
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$sr" > /tmp/recovery-source-4874/run.json
           jq -e '.event=="push" and .head_branch=="main" and .conclusion=="success" and .path==".github/workflows/deploy-cloudflare-worker-production.yml"' /tmp/recovery-source-4874/run.json
-          gh run download "$sr" -n "studio-api-production-deploy-$sr" -D /tmp/recovery-source-4874
+          aid="$(jq -r '.source_artifact_id // empty' "$m")"
+          if [ -n "$aid" ]; then
+            # A protected run may be retried and publish multiple artifacts
+            # with the same name. Bind the exact successful attempt artifact.
+            [[ "$aid" =~ ^[0-9]+$ ]]
+            [ -n "$(jq -r '.source_release_sha // empty' "$m")" ]
+            attempt="$(jq -er '.run_attempt' /tmp/recovery-source-4874/run.json)"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$sr/attempts/$attempt" > /tmp/recovery-source-4874/attempt.json
+            jq -e '.conclusion=="success"' /tmp/recovery-source-4874/attempt.json
+            started="$(jq -er '.run_started_at' /tmp/recovery-source-4874/attempt.json)"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid" > /tmp/recovery-source-4874/artifact.json
+            digest="$(jq -er '.source_artifact_digest|select(test("^sha256:[0-9a-f]{64}$"))' "$m")"
+            sha="$(jq -er '.source_release_sha' "$m")"
+            jq -e --arg sr "$sr" --arg sha "$sha" --arg started "$started" --arg digest "$digest" '
+              .name==("studio-api-production-deploy-"+$sr) and .expired==false and
+              (.workflow_run.id|tostring)==$sr and .workflow_run.head_sha==$sha and
+              .created_at >= $started and .digest==$digest' /tmp/recovery-source-4874/artifact.json
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid/zip" > /tmp/recovery-source-4874/source.zip
+            printf '%s  %s\n' "${digest#sha256:}" /tmp/recovery-source-4874/source.zip | sha256sum -c -
+            unzip -p /tmp/recovery-source-4874/source.zip postdeploy-contract-sanitized.json > /tmp/recovery-source-4874/postdeploy-contract-sanitized.json
+          else
+            gh run download "$sr" -n "studio-api-production-deploy-$sr" -D /tmp/recovery-source-4874
+          fi
           # The immutable protected release run and exact commit can pin the
           # sanitized artifact when the operator cannot open its ZIP locally.
           # Still verify the exact active source UUID against that artifact.
