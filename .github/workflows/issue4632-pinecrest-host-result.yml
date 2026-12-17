@@ -1,0 +1,50 @@
+name: Issue 4632 Pinecrest exact failed host result
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue4632-pinecrest-host-result.yml','repair/scripts/issue4632-pinecrest-host-result.py']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue4632-pinecrest-host-result.yml','repair/scripts/issue4632-pinecrest-host-result.py']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 repair/scripts/issue4632-pinecrest-host-result.py --self-test
+  read-only:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: GET only the two existing failed host jobs
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          for job in 1d06b726-f01a-4496-8a59-68e31d6cd216 5030140b-883d-4063-a172-e144e2b67fe9; do
+            code=$(curl -sS --max-time 20 -H "Authorization: Bearer $selected" -o /tmp/pine-host.json -w '%{http_code}' "$BASE/api/jobs/$job")
+            if [[ "$code" == 200 ]]; then
+              python3 repair/scripts/issue4632-pinecrest-host-result.py "$job" </tmp/pine-host.json
+            else echo "read_only_job_http=$code job=$job"; fi
+            rm -f /tmp/pine-host.json
+          done
