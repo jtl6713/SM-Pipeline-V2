@@ -1,6 +1,6 @@
 // #4874: two fixed existing recovery adapters. Legacy and dedicated callers
 // must cross the same durable admission boundary; no new producer or provider.
-import {exactProductionAgentProfiles,PRODUCTION_AGENT_PROFILE_IDS} from './recovery-priority-production-contract.mjs';
+import {exactProductionAgentProfiles,PRODUCTION_AGENT_PROFILE_IDS,productionTransferProtocolAllowed,unarmedProductionDenial} from './recovery-priority-production-contract.mjs';
 import {runPriorityAdmission,readPriorityOwnership,runIdeasNativeBusyRetry} from './recovery-priority-admission.mjs';
 import {runNormalCapacityMaintenance} from './normal-capacity-maintenance.mjs';
 import {reconcileAutomaticNarratedIdeas} from './automatic-narrated-idea-readiness.mjs';
@@ -58,8 +58,12 @@ export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legac
   },{healthy});
  },{healthy});
 }
-export async function runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor='legacy',guarded=true,limit=4}={}){
+export async function runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor='legacy',guarded=true,limit=4,transferProtocol=null}={}){
  env=effective(env);
+ // Prior target canary requested Production only to prove denial. It must
+ // not transfer while the source deployment is still under verification.
+ if(actor==='agent'&&!productionTransferProtocolAllowed(transferProtocol))
+  return unarmedProductionDenial(await readPriorityOwnership(env.STUDIO_MEDIA,'stuck_production'));
  const healthy=()=>canonicalHealthy(env)&&(actor!=='agent'||(guarded&&windowsOutageGuardedScheduler()&&agentTick(scheduledAt)));
  const verifyAgentAuthorization=async()=>{
   if(!healthy()||!await exactAgentScope(env))return false;
