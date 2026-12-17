@@ -1,0 +1,79 @@
+name: Recovery Worker 4874 Protected Shadow Enable
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-recovery-worker/**'
+      - 'repair/scripts/recovery-shadow-canary-4874*'
+      - 'deploy/recovery-shadow-enable-4874.json'
+      - '.github/workflows/recovery-shadow-4874-enable.yml'
+  push:
+    branches: [main]
+    paths: ['deploy/recovery-shadow-enable-4874.json']
+permissions:
+  contents: read
+concurrency:
+  group: studio-recovery-worker-protected-release
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Hermetic guardrails and exact config delta
+        run: |
+          node --test apps/studio-recovery-worker/shadow.test.mjs repair/scripts/recovery-shadow-canary-4874.test.mjs
+          jq -e '.schema==1 and .operation=="enable_shadow_only" and .target=="studio-recovery-worker" and .actions_enabled==false and .crons==["*/5 * * * *"]' deploy/recovery-shadow-enable-4874.json
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';import fs from 'node:fs';
+          const base=JSON.parse(fs.readFileSync('apps/studio-recovery-worker/wrangler.jsonc'));
+          const shadow=JSON.parse(fs.readFileSync('apps/studio-recovery-worker/wrangler.shadow.jsonc'));
+          assert.deepEqual(shadow,{...base,triggers:{crons:['*/5 * * * *']},vars:{RECOVERY_SHADOW_ENABLED:'true',RECOVERY_PAST_DUE_MODE:'shadow',RECOVERY_FAILED_MODE:'shadow',RECOVERY_IDEAS_MODE:'shadow',RECOVERY_PRODUCTION_MODE:'shadow'}});
+          NODE
+      - name: Pinned Wrangler build (no production credentials)
+        run: |
+          mkdir -p /tmp/recovery-worker-shadow-build-4874
+          cd /tmp/recovery-worker-shadow-build-4874
+          npm install --no-save wrangler@4.123.0
+          ./node_modules/.bin/wrangler deploy --config "$GITHUB_WORKSPACE/apps/studio-recovery-worker/wrangler.shadow.jsonc" --dry-run --outdir ./dryrun
+  enable-shadow:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify dormant Worker and exact fresh private source before enabling observations
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          node repair/scripts/recovery-shadow-canary-4874.mjs verify-dormant
+          node repair/scripts/recovery-shadow-canary-4874.mjs source-readback
+      - name: Enable only one five-minute shadow schedule, action remains impossible
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          mkdir -p /tmp/recovery-worker-shadow-deploy-4874
+          cd /tmp/recovery-worker-shadow-deploy-4874
+          npm install --no-save wrangler@4.123.0
+          echo "RECOVERY_SHADOW_ACTIVATION_AT=$(date +%s%3N)" >> "$GITHUB_ENV"
+          ./node_modules/.bin/wrangler deploy --config "$GITHUB_WORKSPACE/apps/studio-recovery-worker/wrangler.shadow.jsonc"
+      - name: Verify deployed private binding/cron and four naturally scheduled fresh health observations
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node repair/scripts/recovery-shadow-canary-4874.mjs verify-shadow
+      - name: Retain verification receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: recovery-shadow-4874-enable-receipts
+          path: recovery-shadow-4874-*.json
+          if-no-files-found: warn
