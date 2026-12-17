@@ -1,3 +1,4 @@
+import { reviewFactoryOutputCopy } from "./factory-copy-alignment.mjs";
 import { committedItem4FamilyIssue } from "./quality-committed-fanout-20261213.mjs";
 /**
  * Factory global approval authority. Supabase is the ONLY output/profile data
@@ -34,7 +35,7 @@ const FACTORY_APPROVAL_SELECT = [
   "content_item_id", "content_item_airtable_id", "content_profile_id",
   "platform", "format", "studio_output_type", "platform_output_type", "aspect_ratio",
   "output_title", "output_status", "review_status", "publish_status", "publish_method", "render_status",
-  "do_not_publish", "publish_hold_released_at", "publish_hold_set_at", "publish_hold_reason", "publish_hold_source", "publish_hold_release_actor", "publish_retry_eligible", "test_run_id", "output_caption", "thumbnail_url",
+  "do_not_publish", "publish_hold_released_at", "publish_hold_set_at", "publish_hold_reason", "publish_hold_source", "publish_hold_release_actor", "publish_retry_eligible", "test_run_id", "output_caption", "output_hashtags", "thumbnail_url",
   "studio_preview_url", "final_file_url", "remotion_job_id", "publish_asset_url", "publish_next_retry_at", "selected_clip_count", "selected_assets", "render_clip_list",
   "image_count", "assets_ready_count", "image_output_selected", "ig_carousel_status", "fb_publish_status", "ig_carousel_child_count", "ig_carousel_children_ready_count", "fb_image_publish_mode", "fb_resolved_publish_mode", "tiktok_draft_status", "tiktok_9x16_ready_count", "tiktok_draft_type", "asset_aspect_family",
   "render_total_frames", "asset_set_revision", "studio_effective_voiceover_mode", "studio_effective_background_music_mode",
@@ -148,6 +149,7 @@ export async function factorySupabaseApprovalRows(env, ids) {
     throw Error("Factory Supabase profile ownership incomplete");
   }
   const profileMap = new Map(profiles.map(row => [row.id, row.airtable_record_id]));
+  const profileMarkets = new Map(profiles.map(row => [row.id, row.market_name]));
   const profileZones = new Map(profiles.map(row => [row.id, maeNormalizeTimeZone(
     row.platform_setup?.Timezone || row.platform_setup?.timezone || maeTimeZoneFromTheme(row.market_name),
   )]));
@@ -176,6 +178,7 @@ export async function factorySupabaseApprovalRows(env, ids) {
         ? row.selected_assets : JSON.stringify(row.selected_assets);
     }
     result.set(id, { row, record, profileId, profileUuid: direct || linked,
+      profileMarket: profileMarkets.get(direct || linked), productionRequestId: content?.production_request_id,
       profileTimeZone: profileZones.get(direct || linked),
       originalAudioIssue: originalAudioIntentIssue(row,content,
         audioLinkMap.get(audioSources.get(id)?.production_request_output_record_id),audioSources.get(id)) });
@@ -472,7 +475,7 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
   requestId = "", policy = null, pilotRollout = null,
   approvedByUserRecordId = null, submittedAt = null, originalIntentRecovery = false,
   creativeReview = null,
-  verifyImages = verifyReviewImages, onStage = async () => {}, onTiming = async () => {},
+  verifyImages = verifyReviewImages, reviewCopy = reviewFactoryOutputCopy, onStage = async () => {}, onTiming = async () => {},
 } = {}) {
   // These exact awaited checkpoints are observational only; the canonical
   // read, hold check, CAS write and readback remain the approval authority.
@@ -504,6 +507,30 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
   if (state.already_satisfied) {
     return { id, already_approved: true, message: "Already approved or published in Supabase" };
   }
+  // Review this exact output before the existing updated_at compare-and-swap.
+  // Unavailable/ambiguous evidence remains nonblocking; reviewed siblings and
+  // previously approved outputs are never changed by this check.
+  const copyReview = await reviewCopy(entry, {
+    readRequest: async requestId => {
+      const rows = await supabaseRest(env, "production_requests?id=eq." + encodeURIComponent(requestId)
+        + "&select=id,origin,production_notes,master_assets&limit=2");
+      return Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+    },
+    review: async context => {
+      const base = String(env.PIPELINE_RUNNER_URL || "").trim().replace(/\/+$/, "");
+      if (!base || !env.PIPELINE_RUNNER_SHARED_SECRET) throw Error("runner unavailable");
+      const response = await fetch(base + "/stages/sai1", {method:"POST",signal:AbortSignal.timeout(20000),
+        headers:{"Content-Type":"application/json","X-Pipeline-Secret":String(env.PIPELINE_RUNNER_SHARED_SECRET)},
+        body:JSON.stringify({source:"studio-factory-copy-alignment",...context})});
+      if (!response.ok) throw Error("copy review unavailable");
+      const payload = await response.json();
+      return payload?.details?.copy_alignment;
+    },
+  });
+  if (copyReview.status === "uncertain" && copyReview.reason !== "insufficient_output_context")
+    console.warn("Factory output copy review unverified", id, copyReview.reason);
+  if (copyReview.status === "confirmed_mismatch")
+    throw Error("Cannot approve: this output's caption or hashtags conflict with its profile and selected assets. " + copyReview.reason);
   if(id===STORY_2915_ID&&(!story2915NewApprovalValid(entry.row,approvedByUserRecordId,submittedAt)||originalIntentRecovery))throw Error("Corrected Story requires a fresh authenticated approval after release");
   // Selected clips and covers never authorize publishing. For the exact
   // owner-released NYC pair only, distinguish verified gallery structure from
