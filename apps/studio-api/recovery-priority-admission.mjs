@@ -4,7 +4,7 @@
 // No expiry takeover: an ambiguous invocation requires reconciliation.
 export const PRIORITY_LANES=Object.freeze(['asset_ready_ideas','stuck_production']);
 export const PRIORITY_OWNERS=Object.freeze({
- asset_ready_ideas:Object.freeze({epoch:1,owner:'legacy'}),
+ asset_ready_ideas:Object.freeze({epoch:2,owner:'agent'}),
  stuck_production:Object.freeze({epoch:1,owner:'legacy'}),
 });
 const PREFIX='studio/state/recovery-4874/priority-admission-v1/';
@@ -30,6 +30,17 @@ async function write(bucket,lane,state,etag){
  }));
 }
 const status=(s,extra={})=>({status:s,...extra});
+// Distinguish a completed gate invocation from actual native admission. A
+// busy/unavailable native lease and a zero-work scan are never recovery proof.
+export function nativePriorityReceipt(lane,actor,result){
+ const safe=['busy','unavailable','scope_or_health_unverified'];
+ if(safe.includes(result?.status))return {status:result.status};
+ if(lane==='stuck_production')return {status:result?.status==='adapter_returned'?'adapter_returned':'unverified'};
+ const counters=actor==='agent'?(result?.status==='returned'?result.result:null):result;
+ if(!counters||!['examined','queued','errors'].every(k=>Number.isSafeInteger(counters[k])&&counters[k]>=0)||
+    counters.examined>500||counters.queued>3||counters.queued+counters.errors>counters.examined)return {status:'unverified'};
+ return {status:'returned',examined:counters.examined,queued:counters.queued,errors:counters.errors};
+}
 const minute=t=>Math.floor(t/60000);
 const fresh=(scheduledAt,now)=>Number.isSafeInteger(scheduledAt)&&scheduledAt>0&&scheduledAt<=now&&now-scheduledAt<60000;
 export async function readPriorityOwnership(bucket,lane){
@@ -59,12 +70,19 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
    if(policy.epoch===state.epoch&&policy.owner!==state.owner)return status('policy_conflict');
    if(policy.epoch>state.epoch){
     if(policy.epoch!==state.epoch+1||policy.owner===state.owner)return status('transition_invalid');
-    if(state.inFlight)return status('draining',{owner:state.owner,epoch:state.epoch});
-    const next={...state,epoch:policy.epoch,owner:policy.owner,lastSlot:Math.max(state.lastSlot,slot)};
+    // Forward cutover is initiated only by the fresh, scoped new owner.
+    // Until that natural request arrives, the old owner may continue safely
+    // using its existing epoch. Rollback never grants new work to the old agent.
+    if(policy.owner==='agent'&&actor==='legacy'){ /* continue at committed epoch */ }
+    else {
+     if(actor!==policy.owner)return status('not_owner',{owner:state.owner,epoch:state.epoch});
+     if(state.inFlight)return status('draining',{owner:state.owner,epoch:state.epoch});
+     const next={...state,epoch:policy.epoch,owner:policy.owner,lastSlot:Math.max(state.lastSlot,slot)};
     if(!await write(bucket,lane,next,etag))return status('contended');
     // Do not begin an operation in the same invocation that transferred
     // ownership. A later natural invocation must reread the committed epoch.
-    return status('ownership_transferred',{owner:next.owner,epoch:next.epoch});
+     return status('ownership_transferred',{owner:next.owner,epoch:next.epoch});
+    }
    }
   }
   if(state.owner!==actor)return status('not_owner',{owner:state.owner,epoch:state.epoch});
@@ -95,7 +113,7 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
   const current=await read(bucket,lane);
   if(current.state?.inFlight?.token!==claim.inFlight.token||current.state.owner!==actor||current.state.epoch!==claim.epoch)
    return status('settlement_unconfirmed');
-  const settled={...current.state,inFlight:null,lastReceipt:{slot,at:now(),outcome}};
+  const settled={...current.state,inFlight:null,lastReceipt:{slot,at:now(),outcome,owner:actor,epoch:claim.epoch,native:outcome==='returned'?nativePriorityReceipt(lane,actor,result):{status:'not_executed'}}};
   if(!await write(bucket,lane,settled,current.etag))return status('settlement_unconfirmed');
   return status(outcome,{owner:actor,epoch:claim.epoch,result});
  }catch{return status('settlement_unconfirmed');}
