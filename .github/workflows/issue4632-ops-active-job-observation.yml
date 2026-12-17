@@ -1,0 +1,49 @@
+name: Issue 4632 read-only Ops active job observation
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue4632-ops-active-job-observation.yml']
+permissions:
+  contents: read
+jobs:
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read active job metadata only
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          base=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$base/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$base/api/status" -o /tmp/status.json
+          jq -e '.ok==true and has("activeJobId")' /tmp/status.json >/dev/null
+          active=$(jq -r '.activeJobId // empty' /tmp/status.json)
+          if [[ -z "$active" ]]; then echo 'OPS_ACTIVE_OBSERVATION={"state":"idle","write_actions":0}'; exit 0; fi
+          [[ "$active" =~ ^[a-zA-Z0-9_-]{8,128}$ ]]
+          curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$base/api/jobs/$active" -o /tmp/job.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          job=json.loads(Path('/tmp/job.json').read_text())['job']
+          log=(job.get('log') or '').lower()
+          report={k:job.get(k) for k in ('id','action','service','status','exitCode','startedAt','endedAt')}
+          report['log_bytes']=len(log.encode())
+          report['markers']={k:(v in log) for k,v in {
+              'waiting':'waiting', 'maintenance':'maintenance', 'supervisor':'supervisor',
+              'drain':'drain', 'dirty_checkout':'dirty', 'error':'error', 'timeout':'timed out',
+              'version_verified':'verified runner version', 'deployment_completed':'controlled deployment completed and verified'
+          }.items()}
+          report['write_actions']=0
+          print('OPS_ACTIVE_OBSERVATION='+json.dumps(report,separators=(',',':')))
+          PY
