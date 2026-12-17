@@ -55,3 +55,5 @@ RESET ROLE;
 SELECT public.assert_4874((SELECT count(*)=0 FROM studio_recovery_4874.invocation WHERE finished_at IS NULL),'no unsettled fixture claims');
 SELECT 'concurrent ownership, crash persistence, rollback and independent agents passed' AS result;
 SQL
+
+psql -X -q -v ON_ERROR_STOP=1 -f repair/sql/issue4874_recovery_operation_contract.test.sql
