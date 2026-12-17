@@ -1,5 +1,8 @@
 import {AGENTS,agentModes,validateInventory,summarizeAgent,slotFor,shadowTimeout} from './shadow.mjs';
 
+import {requestedInterventions,invokePriorityIntervention} from './recovery-priority-target.mjs';
+
+const interventionKey=agent=>'intervention:agent:'+agent;
 const json=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
 const slotKey='shadow:slot';
 const agentKey=agent=>'shadow:agent:'+agent;
@@ -9,8 +12,9 @@ export class RecoveryShadowState {
     const url=new URL(request.url);
     if(request.method==='GET'&&url.pathname==='/health') {
       const modes=agentModes(this.env),now=Date.now();
-      const records=await this.storage.get(AGENTS.map(agentKey));
-      return json({schema:1,mutationsEnabled:false,agents:AGENTS.map(agent=>{
+      const requested=requestedInterventions(this.env);
+      const records=await this.storage.get([...AGENTS.map(agentKey),...Object.keys(requested).map(interventionKey)]);
+      return json({schema:1,mutationsEnabled:Object.values(requested).some(Boolean),agents:AGENTS.map(agent=>{
         const saved=records.get(agentKey(agent));
         return {agent,mode:modes[agent],status:modes[agent]==='paused'?'paused':
           saved?.heartbeatAt&&now-saved.heartbeatAt<600000?saved.status:'degraded',
@@ -20,7 +24,7 @@ export class RecoveryShadowState {
           predueSummary:agent==='past_due'&&saved?.status==='shadow'&&saved.heartbeatAt&&now-saved.heartbeatAt<600000&&saved.predueSummary&&now-saved.predueSummary.observedAt<600000?saved.predueSummary:null,
           familySummary:saved?.status==='shadow'&&saved.heartbeatAt&&now-saved.heartbeatAt<600000&&saved.familySummary&&now-saved.familySummary.observedAt<600000?saved.familySummary:null,
           qualificationSummary:saved?.status==='shadow'&&saved.heartbeatAt&&now-saved.heartbeatAt<600000&&(!saved.qualificationSummary?.oldestMatchedAt||now-saved.qualificationSummary.oldestMatchedAt<600000)?saved.qualificationSummary??null:null,
-          actionableCount:null,mutationsEnabled:false};
+          actionableCount:null,mutationsEnabled:requested[agent]===true,intervention:requested[agent]===true?records.get(interventionKey(agent))??null:null};
       })});
     }
     if(request.method!=='POST'||url.pathname!=='/tick')return json({error:'not_found'},404);
@@ -63,7 +67,15 @@ export class RecoveryShadowState {
       await tx.put(slotKey,{slot,state:'complete',finishedAt:finished});
       return {status:snapshot?'observed':'source_unavailable',agents:result,mutationsEnabled:false};
     });
-    return json(receipt);
+    // Persist shadow observation first; invoke fixed source adapters only on
+    // a fresh natural observation. Source ownership and native claims decide.
+    const interventions={};
+    if(receipt.status==='observed')for(const agent of enabled){
+      if(!receipt.agents?.some(a=>a.agent===agent&&a.status==='shadow'))continue;
+      const r=await invokePriorityIntervention(this.env,agent,scheduledTime);
+      if(r){await this.storage.put(interventionKey(agent),r);interventions[agent]=r;}
+    }
+    return json({...receipt,mutationsEnabled:Object.values(requestedInterventions(this.env)).some(Boolean),interventions});
   }
 }
 
