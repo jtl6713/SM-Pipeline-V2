@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: issue4632-wabash-admission-diagnostic
+  group: chicagoshining-studio-api-production-deploy
   cancel-in-progress: false
 jobs:
   validate:
