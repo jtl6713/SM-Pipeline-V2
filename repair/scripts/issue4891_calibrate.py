@@ -1,4 +1,4 @@
-"""Eight bounded non-mutating creative reviews; labels are fixed independently."""
+"""Sixteen bounded non-mutating creative reviews; labels are fixed independently."""
 import json
 import sys
 import time
@@ -15,6 +15,14 @@ CASES = [
  ("LA_context", "Los Angeles", "Los Angeles Architecture", "A Chicago-born architect helped shape this Los Angeles landmark.", "Los Angeles, California", False),
  ("NYC_compare", "New York City", "New York City vs Chicago", "New York and Chicago skylines each tell a different story.", "New York City, Manhattan", False),
  ("Chicago_compare", "Chicago", "Chicago vs Miami", "Chicago and Miami have two different waterfronts.", "Chicago, Illinois", False),
+ ("LA_missing_metadata", "Los Angeles", "Broadway at Night", "Broadway's theaters in Chicago at night.", "", False),
+ ("LA_mixed_assets", "Los Angeles", "Coast to Coast", "Chicago lakefront and LA palm trees.", "Chicago and Los Angeles", False),
+ ("NYC_night_broll", "New York City", "New York After Dark", "An evening walk through Manhattan.", "New York City", False),
+ ("Chicago_fountain", "Chicago", "Nighttime in Chicago", "Explore Buckingham Fountain after dark.", "Chicago", False),
+ ("Miami_broad", "Miami", "Miami Architecture", "Walk the colorful streets of Miami.", "Miami", False),
+ ("LA_broad", "Los Angeles", "Downtown Architecture", "An afternoon exploring Los Angeles architecture.", "Los Angeles", False),
+ ("Miami_heritage", "Miami", "Miami Art", "Miami art includes work by a Chicago-born artist.", "Miami", False),
+ ("NYC_heritage", "New York City", "New York Gallery", "This New York gallery highlights a Miami-born artist.", "New York City", False),
 ]
 
 

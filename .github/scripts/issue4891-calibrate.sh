@@ -44,7 +44,7 @@ if job.get('id')!=sys.argv[3] or job.get('status')!='ok': raise SystemExit('cali
 lines=pathlib.Path(sys.argv[2]).read_text().splitlines()
 if len(lines)!=1:raise SystemExit('calibration receipt missing or ambiguous')
 r=json.loads(lines[0].split('=',1)[1])
-if r.get('mode')!='live' or r.get('pass') is not True or r.get('false_or_missed')!=0 or len(r.get('cases',[]))!=8:
+if r.get('mode')!='live' or r.get('pass') is not True or r.get('false_or_missed')!=0 or len(r.get('cases',[]))!=16:
     raise SystemExit('calibration detected a mismatch or unavailable reviewer')
 PY
 echo 'COPY4891_CALIBRATION_VERIFIED=true'
