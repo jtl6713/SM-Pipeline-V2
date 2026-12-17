@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus} from './recovery-shadow-canary-4874.mjs';
+import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
 const vars=['RECOVERY_SHADOW_ENABLED','RECOVERY_PAST_DUE_MODE','RECOVERY_FAILED_MODE','RECOVERY_IDEAS_MODE','RECOVERY_PRODUCTION_MODE'];
@@ -104,4 +104,22 @@ test('warm status only recognizes exact bounded natural-slot receipts; missing i
  const bridge=buildBridgeSource('a'.repeat(64),'warm');
  assert.match(bridge,/env\.SCOPED\.readWarmStatus\(\)/);
  assert.doesNotMatch(bridge,/env\.SCOPED\.readInventory\(\)|env\.SCOPED\.readHealth\(\)/);
+});
+
+test('target refresh requires exact reconciled priority triage, not a raw count or actionable claim',()=>{
+ const agents=[{agent:'asset_ready_ideas',rawCount:1,actionableCount:null,mutationsEnabled:false,triageByReason:{manual_or_held:0,existing_handoff_reference:0,selected_intent_reference:0,native_selection_candidate:1,narrated_selection_candidate:0,unsupported_or_unqualified_route:0,unobserved:0}},{agent:'stuck_production',rawCount:1,actionableCount:null,mutationsEnabled:false,triageByReason:{manual_owner:0,unverified_owner:0,user_review:0,renderer_job_recorded:1,queued_capacity_unverified:0,reconciliation_indicated:0,recorded_blocker:0,recorded_preparation:0,failed_precedence:0,unobserved:0}}];
+ assert.doesNotThrow(()=>verifyPriorityTriageHealth({agents}));
+ assert.throws(()=>verifyPriorityTriageHealth({agents:[{...agents[0],actionableCount:1},agents[1]]}));
+ assert.throws(()=>verifyPriorityTriageHealth({agents:[{...agents[0],triageByReason:null},agents[1]]}));
+ assert.throws(()=>verifyPriorityTriageHealth({agents:[agents[0],{...agents[1],rawCount:2}]}));
+});
+
+test('priority source refresh rejects old prefilter generations and missing triage evidence',()=>{
+ const now=Date.now(),buckets=Object.fromEntries(AGENTS.map((agent,i)=>[agent,{coverage:['home_exception_membership','home_exception_membership','unpromoted_inventory_only','active_inventory_only'][i],unit:i===2?'idea':'output',rawCount:0,rows:[]}]));
+ const snapshot={schema:1,source:'supabase_home_cache',generation:now+'-00000000-0000-4000-8000-000000000001',observedAt:now,profiles,buckets};
+ buckets.asset_ready_ideas={...buckets.asset_ready_ideas,rawCount:1,rows:[{id:'rec00000000000001',entity:'idea',profileId:profiles[0],triage:'native_selection_candidate'}]};
+ assert.equal(verifyPrioritySourceSnapshot(snapshot,now,now).buckets.asset_ready_ideas.rawCount,1);
+ assert.throws(()=>verifyPrioritySourceSnapshot(snapshot,now,now+1));
+ delete buckets.asset_ready_ideas.rows[0].triage;
+ assert.throws(()=>verifyPrioritySourceSnapshot(snapshot,now,now));
 });
