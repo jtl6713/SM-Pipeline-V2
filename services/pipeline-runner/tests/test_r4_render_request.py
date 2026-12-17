@@ -485,3 +485,44 @@ def test_2970_voiceover_healing_never_extends_story(monkeypatch):
         "Render_Clip_List_JSON": '[{"durationFrames":300,"startFrame":0}]',
     }}
     assert vd.extend_render_clips_to_cover_voiceover(story, probe=False) is None
+
+
+def test_little_tokyo_corrected_narration_is_output_local_and_fail_closed():
+    import copy, hashlib, pytest
+    from r4.render_request import (
+        LITTLE_TOKYO_CORRECTED_TEXT, LITTLE_TOKYO_NARRATION_REVISION,
+        render_voiceover_text,
+    )
+    original = "Craving a Little Tokyo snack walk in Chicago? From fluffy sweets to savory street bites, this is your sign to explore Japanese flavors around the city. Save this for your next foodie stroll and tell me which snack you’re grabbing first!"
+    parent = {"id": "recNr0Y3Ek9Asz2vI", "fields": {"Voiceover_Script": original, "Voiceover_URL": "old"}}
+    url = "https://drive.google.com/uc?id=verified_output_local_file&export=download"
+    output = _photo_output(Voiceover_URL=url, Studio_Effective_Voiceover_Mode="Yes")
+    output["id"] = "recmyjHSI1tcZSVHW"
+    receipt = {"state": "committed", "output_record_id": output["id"], "parent_record_id": parent["id"],
+               "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff", "voice_id": "hv8WzBOrsvuSUeIQGOCM",
+               "original_script_sha256": hashlib.sha256(original.encode()).hexdigest(),
+               "text": LITTLE_TOKYO_CORRECTED_TEXT,
+               "script_sha256": hashlib.sha256(LITTLE_TOKYO_CORRECTED_TEXT.encode()).hexdigest(),
+               "provider_receipt": {"provider": "elevenlabs", "requested_voice_id": "hv8WzBOrsvuSUeIQGOCM",
+                                    "request_id": "request123", "history_item_id": "history123", "audio_sha256": "a"*64},
+               "normalized_audio_sha256": "b"*64, "file_id": "verified_output_local_file", "voiceover_url": url}
+    output["fields"][LITTLE_TOKYO_NARRATION_REVISION] = receipt
+    route, payload = choose_render_request(output, parent, default_music=.35, default_voice=1)
+    assert route == "voiceover" and payload["voiceoverText"] == LITTLE_TOKYO_CORRECTED_TEXT and payload["voiceoverUrl"] == url
+    assert "Los Angeles" in payload["voiceoverText"] and "Chicago?" not in payload["voiceoverText"]
+    sibling = _photo_output()
+    sibling["id"] = "recT5B8R0r3CxTPTq"
+    assert render_voiceover_text(sibling, parent) == original
+    for updates in ({"state":"reserved"}, {"output_record_id":"different"}, {"voiceover_url":"other"},
+                    {"script_sha256":"f"*64}, {"provider_receipt":{}}, {"original_script_sha256":"0"*64}):
+        wrong = copy.deepcopy(output)
+        wrong["fields"][LITTLE_TOKYO_NARRATION_REVISION].update(updates)
+        with pytest.raises(RuntimeError, match="little_tokyo_narration_revision_invalid"):
+            choose_render_request(wrong, parent, default_music=.35, default_voice=1)
+        assert render_snapshot_identity(output) != render_snapshot_identity(wrong)
+    wrong = copy.deepcopy(output); wrong["id"] = sibling["id"]
+    with pytest.raises(RuntimeError, match="little_tokyo_narration_revision_invalid"):
+        choose_render_request(wrong, parent, default_music=.35, default_voice=1)
+    wrong = copy.deepcopy(output); wrong["fields"]["Voiceover_URL"] = ""
+    with pytest.raises(RuntimeError, match="little_tokyo_narration_revision_invalid"):
+        choose_render_request(wrong, parent, default_music=.35, default_voice=1)
