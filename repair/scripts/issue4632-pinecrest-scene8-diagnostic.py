@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -97,4 +98,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        detail = str(exc) if re.fullmatch(r"[a-z0-9_]+", str(exc)) else type(exc).__name__
+        print("PINECREST_SCENE8_ERROR=" + json.dumps({"reason": detail}), flush=True)
+        sys.exit(1)

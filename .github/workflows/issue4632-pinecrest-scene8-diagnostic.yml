@@ -72,6 +72,8 @@ jobs:
           from pathlib import Path
           job=json.loads(Path('/tmp/status.json').read_text())['job']
           result=[line for line in job.get('log','').splitlines() if re.fullmatch(r'PINECREST_SCENE8_DIAGNOSTIC=\{.*\}',line)]
+          errors=[line for line in job.get('log','').splitlines() if re.fullmatch(r'PINECREST_SCENE8_ERROR=\{.*\}',line)]
+          for line in errors: print(line)
           assert job['status']=='ok' and len(result)==1, 'diagnostic_incomplete_no_mutation'
           print(result[0])
           PY
