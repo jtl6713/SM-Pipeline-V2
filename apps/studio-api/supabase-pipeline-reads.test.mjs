@@ -7019,3 +7019,64 @@ test("automatic existing-photo search uses bounded profile and eligibility filte
   assert.equal(calls.length,2);
  }finally{globalThis.fetch=original}
 });
+
+
+test("Home past-due candidate scan pushes down exact typed public receipts without dropping any Home exception", async () => {
+  const { listSupabaseOutputCensusPage } = await import("./supabase-pipeline-reads.mjs");
+  const { qaHomePastDueCandidateFormula, QA_HOME_FAILED_CANDIDATE_FORMULA } = await import("./quality-agent-home-parity.mjs");
+  const { homeApprovedExceptionKind } = await import("./profile-summary-classification.mjs");
+  const env = { SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "sb_secret_test" };
+  const now=Date.parse("2026-12-17T21:25:00Z");
+  const base={platform:"Facebook",review_status:"Approved",do_not_publish:false,scheduled_post_date:"2026-12-16T10:00:00Z",output_status:"Approved for Publishing",publish_status:"Ready"};
+  const fixtures=[
+    {...base,airtable_record_id:"rec00000000000001",published_at:"2026-12-16T10:10:00Z",platform_post_url:null},
+    {...base,airtable_record_id:"rec00000000000002",published_at:null,platform_post_url:"https://example.invalid/posted"},
+    {...base,airtable_record_id:"rec00000000000003",published_at:null,platform_post_url:null},
+    {...base,airtable_record_id:"rec00000000000004",published_at:null,platform_post_url:""},
+    {...base,airtable_record_id:"rec00000000000005",published_at:null,platform_post_url:null,publish_status:"Published"},
+    {...base,airtable_record_id:"rec00000000000006",published_at:null,platform_post_url:null,publish_status:"Failed"},
+  ];
+  const paths=[],originalFetch=globalThis.fetch;
+  globalThis.fetch=async(url)=>{
+    const p=new URL(String(url)).searchParams;paths.push(p);
+    const receiptFilter=p.get("published_at")==="is.null" && p.get("or")==="(platform_post_url.is.null,platform_post_url.eq.)";
+    const rows=receiptFilter?fixtures.filter(r=>r.published_at===null && (r.platform_post_url===null||r.platform_post_url==="")):fixtures;
+    return new Response(JSON.stringify(rows),{status:200});
+  };
+  const homeIds=rows=>rows.filter(({fields:f})=>homeApprovedExceptionKind({
+    platform:f.Platform,review_status:f.Review_Status,do_not_publish:f.Do_Not_Publish,
+    scheduled_post_date:f.Scheduled_Post_Date,output_status:f.Output_Status,publish_status:f.Publish_Status,
+    published_at:f.Published_At,platform_post_url:f.Platform_Post_URL,manual_published_url:f.Manual_Published_URL,
+  },now)==="approved_past_due").map(r=>r.id);
+  try{
+    const formula=qaHomePastDueCandidateFormula(now);
+    const broad=await listSupabaseOutputCensusPage(env,{filterFormula:formula});
+    const exact=await listSupabaseOutputCensusPage(env,{filterFormula:formula,homePastDueCandidatesOnly:true});
+    assert.equal(paths[0].get("published_at"),null);
+    assert.equal(paths[0].get("or"),null);
+    assert.equal(paths[1].get("published_at"),"is.null");
+    assert.equal(paths[1].get("or"),"(platform_post_url.is.null,platform_post_url.eq.)");
+    assert.equal(paths[1].get("and"),paths[0].get("and"),"retain original authoritative due/formula constraints");
+    assert.equal(exact.records.length,4);
+    assert.deepEqual(homeIds(exact.records),homeIds(broad.records));
+    assert.deepEqual(homeIds(exact.records),["rec00000000000003","rec00000000000004"]);
+    // Failed, broad diagnostics, and full Home inventory retain the original scans.
+    await listSupabaseOutputCensusPage(env,{filterFormula:QA_HOME_FAILED_CANDIDATE_FORMULA});
+    assert.equal(paths.at(-1).get("home_failure_candidate"),"eq.true");
+    assert.equal(paths.at(-1).get("published_at"),null);
+    await listSupabaseOutputCensusPage(env,{filterFormula:"{Test_Run_ID}=BLANK()"});
+    assert.equal(paths.at(-1).get("published_at"),null);
+    await assert.rejects(listSupabaseOutputCensusPage(env,{filterFormula:QA_HOME_FAILED_CANDIDATE_FORMULA,homePastDueCandidatesOnly:true}),/scoped to the Home past-due/);
+  }finally{globalThis.fetch=originalFetch;}
+});
+
+test("only the ordinary QA Home due scan opts into typed publication receipt exclusion", async()=>{
+  const worker=await readFile(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+  const start=worker.indexOf("async function loadStudioFailedOutputSnapshot(");
+  const end=worker.indexOf("/*__STUDIO_WORKER_END:loadStudioFailedOutputSnapshot__*/",start);
+  const source=worker.slice(start,end>start?end:worker.indexOf("\nexport ",start));
+  assert.match(source,/scanOutstandingFailedOutputs\(options => pageOutputs\(\{ \.\.\.options, homePastDueCandidatesOnly: true \}\),\s*\{ filterFormula: qaHomePastDueCandidateFormula\(scanAtMs\), requireUnique: true \}\)/);
+  assert.match(source,/scanOutstandingFailedOutputs\(pageOutputs,\s*\{ filterFormula: QA_HOME_FAILED_CANDIDATE_FORMULA, requireUnique: true \}\)/);
+  assert.equal((source.match(/homePastDueCandidatesOnly: true/g)||[]).length,1);
+  assert.match(source,/classifyQualityAgentHomeBuckets\(rows, overdueScan.records, mapOutput, scanAtMs\)/);
+});

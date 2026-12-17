@@ -7743,7 +7743,9 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false, observation 
       { filterFormula: 'AND({Outcome}="reconciled_published",{Reconciled_At}!="")' })
         .then((records) => ({ status: "ok", records }))
         .catch((error) => ({ status: "unavailable", records: [], error: String(error?.message || error) })),
-      scanOutstandingFailedOutputs(pageOutputs,
+      // Only the Home-due candidate lane may skip already-public typed receipts.
+      // Frozen observations and Airtable still retain their original predicates.
+      scanOutstandingFailedOutputs(options => pageOutputs({ ...options, homePastDueCandidatesOnly: true }),
         { filterFormula: qaHomePastDueCandidateFormula(scanAtMs), requireUnique: true })
         .then((records) => ({ status: "ok", records }))
         .catch((error) => ({ status: "unavailable", records: [],
