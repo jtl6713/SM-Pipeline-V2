@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1204-idea-mode-media-separation";
+  const BUILD_ID = "item4-0.6.1205-finished-video-recovery-4909";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -6065,6 +6065,8 @@
     const node = $("azFinishedProgress");
     if (!node) return;
     node.hidden = !label;
+    const startAnother = $("azFinishedStartAnother");
+    if (startAnother) startAnother.hidden = !label || !azUploadProgress?.requestId || azUploadProgress.intakeActive === true;
     if (!label) return;
     const view = azUploadProgressView(azUploadProgress, label);
     const bar = $("azFinishedUploadBar");
@@ -6145,6 +6147,16 @@
       if (!current()) return;
       const parent = result.production_request;
       if (parent?.id !== id || !/origin=az-finished-video|az-auto-queue=1/i.test(String(parent.production_notes || ""))) throw new Error("Finished Video request identity not confirmed");
+      if (/^cancelled$/i.test(String(parent.request_status || "").trim())) {
+        stopAzFinishedProgressPolling();
+        try { localStorage.removeItem(azProgressStorageKey(tracking.profile)); } catch {}
+        azUploadProgress = null;
+        $("azFinishedDrop")?.classList.remove("is-busy");
+        $("azFinishedDestinations")?.replaceChildren();
+        setAzFinishedProgress("");
+        setAzFinishedMessage("The previous video request was cancelled. You can upload another video.");
+        return;
+      }
       const source = azVerifiedUpload(workspace);
       const sourceSize = Number(source?.original_size_bytes || source?.size_bytes || 0);
       // Exact authorized saved-request navigation can recover the source
@@ -6218,7 +6230,7 @@
       else if (stage === "published") setAzFinishedMessage("All applicable destinations confirmed published.", "success");
       else if (stage === "draft-delivered") setAzFinishedMessage("TikTok draft delivered. Complete it in TikTok; other destinations are published.", "success");
       else setAzFinishedMessage(note);
-      if (tracking.verified && (["approval","published","draft-delivered","scheduled"].includes(stage) || released || stage === "error")) $("azFinishedDrop")?.classList.remove("is-busy");
+      if (tracking.verified && !tracking.intakeActive && !item4Uploading && !ezStarting && !azStartingTransport) $("azFinishedDrop")?.classList.remove("is-busy");
       if (stage === "published") return;
     } catch {
       if (!current()) return;
@@ -11494,6 +11506,16 @@ function timedScriptAssetLabel(asset, index) {
     const zone = $("azFinishedZone");
     const input = $("azFinishedInput");
     if (!zone || !input) return;
+    $("azFinishedStartAnother")?.addEventListener("click", () => {
+      if (item4Uploading || ezStarting || azStartingTransport || azUploadProgress?.intakeActive) return;
+      stopAzFinishedProgressPolling();
+      try { localStorage.removeItem(azProgressStorageKey()); } catch {}
+      azUploadProgress = null;
+      $("azFinishedDrop")?.classList.remove("is-busy");
+      $("azFinishedDestinations")?.replaceChildren();
+      setAzFinishedProgress("");
+      setAzFinishedMessage("Choose another video. Existing requests continue separately.");
+    });
     const pick = () => {
       if ($("azFinishedDrop")?.classList.contains("is-busy")) return;
       input.click();
