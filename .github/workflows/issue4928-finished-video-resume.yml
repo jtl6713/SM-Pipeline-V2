@@ -17,14 +17,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Parse exact recovery command without production access
+      - name: Parse exact read-only diagnostic without production access
         shell: bash
         run: |
           awk '/cat >\/tmp\/one-4928-video.ps1 <<.PS1./{flag=1;next} flag && /^          PS1$/{exit} flag{sub(/^          /, "");print}' .github/workflows/issue4928-finished-video-resume.yml > /tmp/exact-4928.ps1
           test -s /tmp/exact-4928.ps1
           pwsh -NoProfile -NonInteractive -Command '$t=$null; $e=$null; [System.Management.Automation.Language.Parser]::ParseFile("/tmp/exact-4928.ps1",[ref]$t,[ref]$e)|Out-Null; if($e.Count){exit 1}'
           grep -Fq 'recPbpZzTYtticWQR' /tmp/exact-4928.ps1
-          grep -Fq 'spj-75ea64866d88' /tmp/exact-4928.ps1
+          grep -Fq 'EXACT_4928_RUNNER_DIAGNOSTIC' /tmp/exact-4928.ps1
   resume:
     needs: validate
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -52,7 +52,7 @@ jobs:
           done
           echo "authorized_ops=FAILED"
           exit 1
-      - name: Resume one existing verified finished-video producer
+      - name: Read only the saved video producer log
         shell: bash
         run: |
           set -euo pipefail
@@ -60,39 +60,14 @@ jobs:
           $ErrorActionPreference = "Stop"
           $health = Invoke-RestMethod -Uri "http://127.0.0.1:3350/health" -TimeoutSec 15
           if ($health.ok -ne $true -or $health.service -ne "pipeline-runner" -or $health.studio_write_source -ne "supabase") { throw "runner_source_not_verified" }
-          $p = Join-Path (Get-Location) "Services\pipeline-runner\service\.env"
-          if (-not (Test-Path $p)) { throw "runner_env_unavailable" }
-          $line = @(Get-Content $p | Where-Object { $_ -match '^\s*PIPELINE_RUNNER_SHARED_SECRET\s*=' }) | Select-Object -Last 1
-          if (-not $line) { throw "runner_auth_unavailable" }
-          $secret = ([string]$line -split "=",2)[1].Trim().Trim('"', "'")
-          if (-not $secret) { throw "runner_auth_empty" }
-          # Recheck the exact unresolved release scope immediately before admission.
-          # Read canonical Supabase directly with the existing server credential;
-          # no credential, metadata, or response body is printed.
-          $settings = @{}
-          Get-Content $p | ForEach-Object {
-            if ($_ -match '^\s*(SUPABASE_URL|SUPABASE_SERVICE_ROLE_KEY)\s*=(.*)$') {
-              $settings[$Matches[1]] = $Matches[2].Trim().Trim('"', "'")
-            }
-          }
-          if (-not $settings["SUPABASE_URL"] -or -not $settings["SUPABASE_SERVICE_ROLE_KEY"]) { throw "canonical_read_unavailable" }
-          $base = $settings["SUPABASE_URL"].TrimEnd('/')
-          $key = $settings["SUPABASE_SERVICE_ROLE_KEY"]
-          $record = "recPbpZzTYtticWQR"
-          $headers = @{apikey=$key;Authorization="Bearer $key"}
-          $uri = "$base/rest/v1/production_requests?airtable_record_id=eq.$record&select=id,airtable_record_id,request_status,production_job,promoted_content_item_id,production_notes,master_assets&limit=2"
-          $rows = @(Invoke-RestMethod -Uri $uri -Headers $headers -TimeoutSec 20)
-          if ($rows.Count -ne 1 -or $rows[0].id -ne 'e52557ec-b33c-4630-99f9-6edf2b4ec1dd') { throw "exact_request_unverified" }
-          $row = $rows[0]; $prior = $row.production_job
-          if ($row.request_status -ne "Submitted" -or $row.promoted_content_item_id -ne '089265cc-58c7-4e6d-b9a5-c1b8ed3c4de0' -or $prior.job_id -ne 'spj-75ea64866d88' -or $prior.step -ne 'blocked' -or $prior.error -ne 'Finished files need a promoted Content Item before the 3D thumbnail can be generated' -or $row.production_notes -notmatch 'az-publish-mode=immediate' -or $row.master_assets[0].id -ne '44507bcec6d747de8d' -or $row.master_assets[0].upload_status -ne 'complete') { throw 'scope_changed_no_resume' }
-          $parent=@(Invoke-RestMethod -Uri "$base/rest/v1/content_items?id=eq.089265cc-58c7-4e6d-b9a5-c1b8ed3c4de0&select=production_request_id,airtable_record_id&limit=2" -Headers $headers -TimeoutSec 20)
-          if ($parent.Count -ne 1 -or $parent[0].production_request_id -ne $row.id -or $parent[0].airtable_record_id -ne 'recLO3bjqKdsYPs2G') { throw 'parent_unverified' }
-          $outputs=@(Invoke-RestMethod -Uri "$base/rest/v1/platform_outputs?content_item_id=eq.089265cc-58c7-4e6d-b9a5-c1b8ed3c4de0&select=id&limit=2" -Headers $headers -TimeoutSec 20)
-          if ($outputs.Count -ne 0) { throw 'outputs_already_exist_no_resume' }
-            $body = @{ production_request_record_id=$record; resume=$true } | ConvertTo-Json -Compress
-            $reply = Invoke-RestMethod -Uri "http://127.0.0.1:3350/jobs/studio-produce/resume" -Method POST -Headers @{"X-Pipeline-Secret"=$secret} -Body $body -ContentType "application/json" -TimeoutSec 45
-            if ($reply.ok -ne $true -or $reply.production_request_record_id -ne $record -or $reply.accepted -ne $true) { throw "exact_resume_not_accepted" }
-            Write-Output ("exact_4928_video_resume_accepted=true request=" + $record + " already_running=" + $reply.already_running + " step=" + $reply.job.step)
+          $root = 'D:\Content Creation\ChicagoShining Pipeline'
+          $log = Join-Path $root 'Deployment Logs\Local Services\hidden-pipeline-runner.err.log'
+          $lines = @()
+          if (Test-Path -LiteralPath $log -PathType Leaf) { $lines = @(Get-Content -LiteralPath $log -Tail 5000 | Where-Object { $_ -match 'recPbpZzTYtticWQR' }) }
+          $accepted = @($lines | Where-Object { $_ -match 'studio-produce-resume accepted=True' }).Count
+          $rejected = @($lines | Where-Object { $_ -match 'studio-produce-resume accepted=False' }).Count
+          $errors = @($lines | Where-Object { $_ -match '(?i)error|exception|failed' }).Count
+          Write-Output ("EXACT_4928_RUNNER_DIAGNOSTIC lines=" + $lines.Count + " accepted=" + $accepted + " rejected=" + $rejected + " errors=" + $errors)
           PS1
           pwsh -NoProfile -NonInteractive -Command '$tokens = $null; $errors = $null; [System.Management.Automation.Language.Parser]::ParseFile("/tmp/one-4928-video.ps1", [ref]$tokens, [ref]$errors) | Out-Null; if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }'
           python - <<'PY'
@@ -115,7 +90,7 @@ jobs:
             if [ "$status" = ok ]; then
               jq -r '.job.log // ""' /tmp/4928-video-result.json > /tmp/4928-video-safe-readback.log
               for rid in recPbpZzTYtticWQR; do
-                grep -E "exact_4928_video_(resume_accepted|scope_changed)=true request=$rid" /tmp/4928-video-safe-readback.log
+                grep -E '^EXACT_4928_RUNNER_DIAGNOSTIC ' /tmp/4928-video-safe-readback.log
               done
               exit 0
             fi
