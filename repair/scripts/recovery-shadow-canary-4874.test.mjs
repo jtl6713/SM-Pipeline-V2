@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {recoveryProbeName,inspectPriorityOwnership,inspectIdeasRequestHealth,verifyProductionCanaryBindings,verifyProductionDeniedHealth,verifyIdeasActiveHealth,verifyActiveIdeasOwnership,verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
+import {RECOVERY_PROBE_SUFFIXES,recoveryProbeName,inspectPriorityOwnership,inspectIdeasRequestHealth,verifyProductionCanaryBindings,verifyProductionDeniedHealth,verifyIdeasActiveHealth,verifyActiveIdeasOwnership,verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 import {PRIORITY_TRIAGE} from '../../apps/studio-api/recovery-shadow-priority-contract.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
@@ -192,11 +192,17 @@ test('active Ideas readback needs new source-owned epoch2 actual native evaluati
  assert.throws(()=>verifyActiveIdeasOwnership(value,now,now-180000,slot));
 });
 
-test('independent native ownership diagnostic uses a unique Worker name within the provider limit',()=>{
- const run='50100375928',mode='priority-ownership-inspect';
- const name=recoveryProbeName(run,mode);
- assert.equal(name,'studio-recovery-4874-probe-50100375928-owner-inspect');assert.ok(name.length<=63);
- assert.notEqual(name,recoveryProbeName(run,'ownership-readback'));
- assert.throws(()=>recoveryProbeName('unsafe/id',mode));
- assert.throws(()=>recoveryProbeName(run,'x'.repeat(70)));
+test('every supported recovery mode and maximum valid run/attempt has a unique bounded Cloudflare name',()=>{
+ const run='999999999999999999',attempt='9999';
+ const modes=Object.keys(RECOVERY_PROBE_SUFFIXES);
+ assert.equal(modes.length,14);
+ const names=modes.map(mode=>recoveryProbeName(run,mode,attempt));
+ assert.equal(new Set(names).size,modes.length);
+ for(const name of names){assert.ok(name.startsWith('studio-recovery-4874-probe-'));assert.ok(name.length<=63);}
+ assert.equal(recoveryProbeName('50110723280','priority-production-denied','1'),'studio-recovery-4874-probe-50110723280-1-prod-denied');
+ assert.notEqual(recoveryProbeName(run,'priority-production-denied','1'),recoveryProbeName(run,'priority-production-denied','2'));
+ assert.throws(()=>recoveryProbeName('unsafe/id','preflight'));
+ assert.throws(()=>recoveryProbeName(run,'preflight','10000'));
+ assert.throws(()=>recoveryProbeName(run,'unknown'));
+ assert.throws(()=>recoveryProbeName('1'.repeat(19),'preflight'));
 });
