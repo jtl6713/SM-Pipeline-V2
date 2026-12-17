@@ -27,7 +27,7 @@ jobs:
           node --test apps/studio-api/recovery-priority-admission.test.mjs apps/studio-api/recovery-priority-production-contract.test.mjs apps/studio-recovery-worker/shadow.test.mjs repair/scripts/recovery-shadow-canary-4874.test.mjs
           marker=deploy/recovery-priority-post-source-4874.json
           if test -f "$marker"; then
-            jq -e '.schema==1 and .operation=="verify_post_source_release_only" and .target=="studio-recovery-worker" and .ideas_owner_epoch==2 and ((.phase=="ideas_post_reservation" and .production_owner_epoch==1) or (.phase=="both_active" and .production_owner_epoch==2)) and (.source_release_run|test("^[0-9]+$")) and (.prior_denial_run|test("^[0-9]+$")) and (.expected_worker_version|test("^[0-9a-f-]{36}$")) and (.expected_source_version|test("^[0-9a-f-]{36}$")) and (.previous_idea_slot|type=="number" and .>=0 and floor==.) and ((.source_min_observed_at|fromdateiso8601)>0)' "$marker"
+            jq -e '.schema==1 and .operation=="verify_post_source_release_only" and .target=="studio-recovery-worker" and .ideas_owner_epoch==2 and ((.phase=="ideas_post_reservation" and .production_owner_epoch==1) or (.phase=="both_active" and .production_owner_epoch==2)) and (.source_release_run|test("^[0-9]+$")) and (.prior_denial_run|test("^[0-9]+$")) and (.expected_worker_version|test("^[0-9a-f-]{36}$")) and ((.expected_source_version|if type=="string" then test("^[0-9a-f-]{36}$") else false end) or (.expected_source_version==null and (.source_release_sha|if type=="string" then test("^[0-9a-f]{40}$") else false end))) and (.previous_idea_slot|type=="number" and .>=0 and floor==.) and ((.source_min_observed_at|fromdateiso8601)>0)' "$marker"
           elif [ "$GITHUB_EVENT_NAME" = push ]; then exit 1; fi
   readback:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -51,7 +51,18 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$sr" > /tmp/recovery-source-4874/run.json
           jq -e '.event=="push" and .head_branch=="main" and .conclusion=="success" and .path==".github/workflows/deploy-cloudflare-worker-production.yml"' /tmp/recovery-source-4874/run.json
           gh run download "$sr" -n "studio-api-production-deploy-$sr" -D /tmp/recovery-source-4874
-          jq -e --arg v "$(jq -er '.expected_source_version' "$m")" '.version_id==$v and .core_ok==true' /tmp/recovery-source-4874/postdeploy-contract-sanitized.json
+          # The immutable protected release run and exact commit can pin the
+          # sanitized artifact when the operator cannot open its ZIP locally.
+          # Still verify the exact active source UUID against that artifact.
+          sha="$(jq -r '.source_release_sha // empty' "$m")"
+          if [ -n "$sha" ]; then
+            jq -e --arg sha "$sha" '.head_sha==$sha' /tmp/recovery-source-4874/run.json
+          fi
+          v="$(jq -er '.version_id|select(type=="string" and test("^[0-9a-f-]{36}$"))' /tmp/recovery-source-4874/postdeploy-contract-sanitized.json)"
+          jq -e --arg v "$v" '.version_id==$v and .core_ok==true' /tmp/recovery-source-4874/postdeploy-contract-sanitized.json
+          expected="$(jq -r '.expected_source_version // empty' "$m")"
+          if [ -n "$expected" ]; then test "$v" = "$expected"; else test -n "$sha"; fi
+          printf 'Verified protected source version %s\n' "$v"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$dr" > /tmp/recovery-denial-4874/run.json
           jq -e '.event=="push" and .head_branch=="main" and (.conclusion=="success" or .conclusion=="failure") and .path==".github/workflows/recovery-priority-production-4874-denied-readback.yml"' /tmp/recovery-denial-4874/run.json
           gh run download "$dr" -n recovery-priority-production-4874-existing-denial -D /tmp/recovery-denial-4874
@@ -73,9 +84,11 @@ jobs:
           m=deploy/recovery-priority-post-source-4874.json
           phase="$(jq -er '.phase' "$m")"
           export RECOVERY_SHADOW_EXPECTED_VERSION="$(jq -er '.expected_worker_version' "$m")"
-          export RECOVERY_SHADOW_EXPECTED_SOURCE_VERSION="$(jq -er '.expected_source_version' "$m")"
+          export RECOVERY_SHADOW_EXPECTED_SOURCE_VERSION="$(jq -er '.version_id' /tmp/recovery-source-4874/postdeploy-contract-sanitized.json)"
           export RECOVERY_SHADOW_REQUIRE_PRIORITY_TRIAGE=true
-          export RECOVERY_SHADOW_MIN_OBSERVED_AT="$(date -u -d "$(jq -er '.source_min_observed_at' "$m")" +%s%3N)"
+          min_marker="$(date -u -d "$(jq -er '.source_min_observed_at' "$m")" +%s%3N)"
+          min_release="$(date -u -d "$(jq -er '.updated_at' /tmp/recovery-source-4874/run.json)" +%s%3N)"
+          export RECOVERY_SHADOW_MIN_OBSERVED_AT="$(( min_marker > min_release ? min_marker : min_release ))"
           export RECOVERY_SHADOW_ACTIVATION_AT="$RECOVERY_SHADOW_MIN_OBSERVED_AT"
           export RECOVERY_PRIORITY_MIN_SLOT="$(jq -er '.previous_idea_slot' "$m")"
           if [ "$phase" = ideas_post_reservation ]; then
