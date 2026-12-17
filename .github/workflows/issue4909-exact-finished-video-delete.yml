@@ -92,7 +92,7 @@ jobs:
           done
           echo exact_preflight=UNCONFIRMED
           exit 1
-      - name: Delete only the three owner-authorized finished-video objects
+      - name: Read-only verification of the three named objects
         shell: bash
         run: |
           set -euo pipefail
@@ -125,11 +125,7 @@ jobs:
                 return new Response("Not found", {status:404});
               try {
                 const before = await Promise.all(keys.map(k => env.STUDIO_MEDIA.head(k)));
-                if (!before[0] || before[0].size !== 44255186)
-                  return Response.json({ok:false,error:"source_identity_unverified"},{status:409});
-                await env.STUDIO_MEDIA.delete(keys);
-                const after = await Promise.all(keys.map(k => env.STUDIO_MEDIA.head(k)));
-                return Response.json({ok:after.every(x=>x===null), request:"rec2Gnk1EiGSfrcQY", removed:before.filter(Boolean).length, remaining:after.filter(Boolean).length});
+                return Response.json({ok:true,request:"rec2Gnk1EiGSfrcQY",objects:before.map((o,i)=>({key:keys[i],exists:!!o,size:o?.size??null}))});
               } catch (e) {
                 return Response.json({ok:false,error:String(e?.message||e)},{status:409});
               }
@@ -159,7 +155,8 @@ jobs:
           SUB=$(jq -er '.result.subdomain' /tmp/account.json)
           status=$(curl -sS --max-time 60 -o /tmp/purge.json -w '%{http_code}' \
             -X POST -H "x-qa-token: $TOKEN" "https://$NAME.$SUB.workers.dev/")
-          jq -c . /tmp/purge.json
+          echo "r2_probe_http_status=$status"
           test "$status" = 200
-          jq -e '.ok == true and .request == "rec2Gnk1EiGSfrcQY" and .remaining == 0' /tmp/purge.json >/dev/null
-          echo "ISSUE_4909_EXACT_OBJECT_DELETE_COMPLETE"
+          jq -c . /tmp/purge.json
+          jq -e '.ok == true and .request == "rec2Gnk1EiGSfrcQY" and (.objects|length)==3' /tmp/purge.json >/dev/null
+          echo "ISSUE_4909_READ_ONLY_OBJECT_PROBE_COMPLETE"
