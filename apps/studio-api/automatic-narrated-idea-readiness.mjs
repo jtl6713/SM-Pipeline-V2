@@ -1,6 +1,6 @@
 import {qualifyAutomaticIdeaPhoto} from "./idea-photo-source-readiness.mjs";
 import {candidateMediaEligible,candidateMediaIds,candidateRequiresNewMedia,candidateAssetIsNew,candidateWatchLocationMatches,commitCandidateMedia} from "./idea-candidate-media.mjs";
-import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds} from "./idea-photo-wait.mjs";
+import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds,parseIdeaNotedMediaIds} from "./idea-photo-wait.mjs";
 import {selectedVoCandidate,SELECTED_VO_MAX,SELECTED_VO_MIN} from "./selected-voiceover-intake.mjs";
 import {buildSelectedVoIntent,PENDING_SELECT} from "./selected-voiceover-pending.mjs";
 import {autonomousItem4Platforms} from "./autonomous-produce.mjs";
@@ -25,6 +25,26 @@ export function automaticNarratedCandidate(fields={},now=Date.now()){
       ideaManagePhotoPauseActive(fields.Production_Config_Notes,now) ||
       productionPhotoWaitAutoOff(fields.Production_Config_Notes))return null;
   const configured=text(fields.Production_Content_Type);
+  // Ordinary explicitly automatic selected existing photos are not a new-
+  // acquisition brief. Use the saved count contract (exact/range) rather
+  // than requiring an unrelated Required_New_Image_Count. Preserve explicit
+  // profile-default VO until a canonical effective value can be verified.
+  if(!acquisition&&configured==="Vertical Short Video"&&fields.Asset_Sourcing_Mode==="existing"&&
+      fields.Studio_Production_Mode==="automatic"&&fields.Studio_Production_Source==="idea"&&
+      fields.Studio_Candidate_Manual_Selection===true&&fields.Studio_Photo_Wait_Status==="Not Needed"&&
+      ["","Yes"].includes(text(fields.Production_Include_Voiceover))){
+    const mode=fields.Production_Carousel_Slide_Count_Mode,exact=Number(fields.Production_Carousel_Slide_Count);
+    const required=mode==="Exact"?exact:Number(fields.Production_Carousel_Slide_Count_Min);
+    const max=mode==="Exact"?exact:Number(fields.Production_Carousel_Slide_Count_Max);
+    const matched=list(fields.Studio_Matched_Media_Assets),noted=parseIdeaNotedMediaIds(fields.Production_Config_Notes);
+    if(["Exact","Target range"].includes(mode)&&Number.isInteger(required)&&Number.isInteger(max)&&
+       required>=SELECTED_VO_MIN&&max>=required&&max<=SELECTED_VO_MAX&&matched.length>=required&&matched.length<=50&&
+       new Set(matched).size===matched.length&&equal(matched,noted)&&matched.every(id=>identity.test(id)))
+      return {ids:matched,required,maximum:max,acquisition:false};
+    // Invalid or ambiguous explicit route must not fall through to an
+    // unrelated historical new-image requirement.
+    return null;
+  }
   if((configured && configured!=="Vertical Short Video") ||
       (!configured && !acquisition) ||
       fields.Production_Include_Voiceover==="No" ||
@@ -67,13 +87,13 @@ export function automaticNarratedAsset(fields,asset,profileId,rejectReason){
 // Choose higher-quality originals first, with stable order and one source
 // master per scene. Return in original relative order; retain all collected
 // IDs in an auditable receipt, including incompatible or surplus media.
-export function automaticNarratedSubset(ids,qualified,required){
+export function automaticNarratedSubset(ids,qualified,required,maximum=SELECTED_VO_MAX){
   const seen=new Set(), chosen=new Set(),byId=new Map(qualified.filter(Boolean).map(a=>[a.id,a]));
   for(const id of [...ids.filter(id=>byId.get(id)?.preferred),...ids.filter(id=>byId.has(id)&&!byId.get(id).preferred)]){
     const a=byId.get(id);
     if(seen.has(a.drive))continue;
     seen.add(a.drive);chosen.add(id);
-    if(chosen.size===SELECTED_VO_MAX)break;
+    if(chosen.size===maximum)break;
   }
   return chosen.size>=required?ids.filter(id=>chosen.has(id)):null;
 }
@@ -108,7 +128,7 @@ export async function qualifyAutomaticNarratedSelection(env,row,idea,{
     if(asset?.id===id)qualified.push(automaticNarratedAsset(fields,asset,profileId,rejectReason));
   }
   if(!healthy())return result("unavailable");
-  const chosen=automaticNarratedSubset(ready.ids,qualified,ready.required);
+  const chosen=automaticNarratedSubset(ready.ids,qualified,ready.required,ready.maximum??SELECTED_VO_MAX);
   if(!chosen)return result("insufficient_qualified_assets");
   const freshProfile=await readProfile(env,profileId);
   if(freshProfile?.id!==profileId||!equal(automaticNarratedRoute(fields,freshProfile),route))return result("route_changed");
@@ -124,7 +144,7 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
   // Read the canonical candidates, including stopped/non-listening watches.
   // Keyset pagination avoids skipping rows when successful CAS removes them.
   for(let page=0;page<5&&result.queued<limit&&healthy();page++){
-    const rows=await rest(env,"idea_candidates?status=eq.Generated&or=(production_mode.is.null,production_mode.eq.automatic)&payload->>Required_New_Image_Count=not.is.null&payload->>Studio_Selected_VO_Pending=is.null&payload->>Studio_Selected_VO_Receipt=is.null&select="+PENDING_SELECT+
+    const rows=await rest(env,"idea_candidates?status=eq.Generated&or=(production_mode.is.null,production_mode.eq.automatic)&or=(payload->>Required_New_Image_Count.not.is.null,and(production_mode.eq.automatic,production_source.eq.idea,payload->>Asset_Sourcing_Mode.eq.existing,payload->>Studio_Candidate_Manual_Selection.eq.true,payload->>Production_Content_Type.eq.Vertical%20Short%20Video))&payload->>Studio_Selected_VO_Pending=is.null&payload->>Studio_Selected_VO_Receipt=is.null&select="+PENDING_SELECT+
       (cursor?"&airtable_record_id=gt."+encodeURIComponent(cursor):"")+"&order=airtable_record_id.asc&limit=100");
     if(!Array.isArray(rows))throw Error("automatic_narrated_inventory_unavailable");
     if(!rows.length)break;

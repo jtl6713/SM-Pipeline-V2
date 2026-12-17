@@ -5,6 +5,7 @@ on:
       - 'apps/studio-recovery-worker/**'
       - 'apps/studio-api/recovery-shadow-*.mjs'
       - 'apps/studio-api/existing-library-auto-selection*.mjs'
+      - 'apps/studio-api/automatic-narrated-idea-readiness*.mjs'
       - 'apps/studio-api/idea-candidate-media*.mjs'
       - 'apps/studio-api/worker-functions-03.mjs'
       - 'apps/studio-api/recovery-runtime-entrypoint.mjs'
