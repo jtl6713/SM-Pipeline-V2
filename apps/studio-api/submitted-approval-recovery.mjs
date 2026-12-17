@@ -217,8 +217,15 @@ const CAROUSEL_DESTINATIONS = ["Instagram::Carousel","Facebook::Multi-Image Post
 function isPhotoWaitCarousel(request) {
   return autonomousPhotoWaitOrigin(request?.production_notes) && request?.publish_status?.Master_Content_Type === "Carousel";
 }
+// The accepted native Feed Post pair is distinct from the 3-destination
+// Carousel and 6-destination video contracts. Never infer from existing POs.
+export function isPhotoWaitFeedPost(request) {
+  return autonomousPhotoWaitOrigin(request?.production_notes) && request?.publish_status?.Master_Content_Type === "Feed Post";
+}
+const FEED_POST_DESTINATIONS = ["Instagram::Carousel","Facebook::Multi-Image Post"];
 function expectedRecoveryDestinations(request) {
-  return isPhotoWaitCarousel(request) ? CAROUSEL_DESTINATIONS : VIDEO_DESTINATIONS;
+  return isPhotoWaitFeedPost(request) ? FEED_POST_DESTINATIONS :
+    isPhotoWaitCarousel(request) ? CAROUSEL_DESTINATIONS : VIDEO_DESTINATIONS;
 }
 
 export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) {
@@ -226,6 +233,7 @@ export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) 
   const plan=request?.output_plan, assets=request?.master_assets;
   const photoWait=autonomousPhotoWaitOrigin(request?.production_notes);
   const carousel=isPhotoWaitCarousel(request);
+  const feedPost=isPhotoWaitFeedPost(request);
   const expected=expectedRecoveryDestinations(request);
   if (!validId(request?.airtable_record_id)||windowsOutageRetiredRequest(request.airtable_record_id)
     || request.request_status!=="Submitted" || bag.Active!==true || bag.Test_Run_ID
@@ -243,7 +251,7 @@ export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) 
     || (fields.Studio_Production_Source && fields.Studio_Production_Source!=="idea")
     || fields.Studio_Hold_At || fields.Test_Run_ID
     || !(photoWait ? fields.Studio_Photo_Wait_Status==="Ready" : ["","Not Needed"].includes(String(fields.Studio_Photo_Wait_Status||"")))
-    || fields.Production_Content_Type!==(carousel ? "Carousel" : "Vertical Short Video") || fields.Production_Include_Voiceover!=="Yes"
+    || fields.Production_Content_Type!==(feedPost ? "Feed Post" : carousel ? "Carousel" : "Vertical Short Video") || fields.Production_Include_Voiceover!=="Yes"
     || !parent?.id || !validId(parent.airtable_record_id) || parent.production_request_id!==request.id
     || !idea.content_profile_id || parent.content_profile_id!==idea.content_profile_id || parent.content_status==="Archived"
     || (request.promoted_content_item_id && request.promoted_content_item_id!==parent.id)
@@ -261,7 +269,19 @@ export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) 
     // Drive-backed assets; never reinterpret a conflicting selection.
     const matched=fields.Studio_Matched_Media_Assets;
     const config=String(fields.Production_Config_Notes||"");
-    const configMatches = carousel
+    const configMatches = feedPost
+      ? config.startsWith("Approved via I2 production config button. Content type=Feed Post; platforms=Instagram,Facebook;") &&
+        JSON.stringify(bag.Target_Platforms)===JSON.stringify(["Instagram","Facebook"]) &&
+        plan.items.every(p=>p.aspect_ratio==="4:5") &&
+        assets.length>=2 && request.variant_manifest?.plan_complete===true &&
+        request.variant_manifest?.plan_ready_count===request.variant_manifest?.plan_target_count &&
+        request.variant_manifest?.plan_target_count>=assets.length &&
+        Array.isArray(request.variant_manifest?.assets) &&
+        request.variant_manifest.assets.length===assets.length &&
+        request.variant_manifest.assets.every((a,n)=>a.media_asset_record_id===assets[n].media_asset_record_id &&
+          a.variants?.["4:5"]?.preview_status==="Ready" &&
+          String(a.variants["4:5"].google_drive_file_id||"").trim())
+      : carousel
       ? config.startsWith("Approved via I2/I3 carousel configuration form. Content type=Carousel;") &&
         config.includes("platforms=Instagram,Facebook,TikTok;")
       : bag.Master_Content_Type==="Vertical Short Video" &&
@@ -269,7 +289,7 @@ export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) 
         config.includes("platforms=Instagram,Facebook,TikTok,YouTube;");
     if (request.promoted_content_item_id!==parent.id ||
         bag.Voiceover_Mode!=="Yes" || !configMatches ||
-        !config.includes("include_voiceover=Yes;") ||
+        (!feedPost && !config.includes("include_voiceover=Yes;")) ||
         !Array.isArray(matched) || matched.length!==assets.length ||
         matched.some((id,n)=>!validId(id)||id!==assets[n].media_asset_record_id) ||
         assets.some((a,n)=>a.source!=="idea_photo_wait"||a.authoritative_storage!=="google_drive"||a.order!==n+1)) return false;
@@ -372,9 +392,11 @@ export async function linkAutonomousLibraryOrphanParent({request,idea,parentId,r
   const ideaPath="idea_candidates?id=eq."+encodeURIComponent(idea.id)+"&select=*&limit=2";
   const parentPath="content_items?airtable_record_id=eq."+encodeURIComponent(parentId)+"&select=*&limit=2";
   const [fresh,currentIdea,parent]=await Promise.all([exact(requestPath),exact(ideaPath),exact(parentPath)]);
+  const feedPost=isPhotoWaitFeedPost(fresh);
+  const proofRequest=feedPost?{...fresh,promoted_content_item_id:parent.id}:fresh;
   if(fresh.updated_at!==request.updated_at || fresh.production_job?.job_id!==request.production_job?.job_id ||
      fresh.promoted_content_item_id || parent.production_request_id!==null || !parent.updated_at ||
-     !guardedAutonomousLibraryRecoveryEligible({request:fresh,idea:currentIdea,parent:{...parent,production_request_id:fresh.id}}))
+     !guardedAutonomousLibraryRecoveryEligible({request:proofRequest,idea:currentIdea,parent:{...parent,production_request_id:fresh.id}}))
     throw new Error("Automatic library orphan source authority changed");
   const [owners,reverse,siblings,plans,outputs]=await Promise.all([
     rest("content_items?production_request_id=eq."+encodeURIComponent(fresh.id)+"&select=id&limit=2"),
@@ -388,6 +410,11 @@ export async function linkAutonomousLibraryOrphanParent({request,idea,parentId,r
      !planAutonomousLibraryFanout({request:fresh,parent,plans,outputs}).ok ||
      plans.some(p=>p.platform_output_id||p.content_item_id))
     throw new Error("Automatic library orphan already owned or has destination evidence");
+  if(feedPost){
+    const backlinkOwners=await rest("production_requests?promoted_content_item_id=eq."+encodeURIComponent(parent.id)+"&select=id&limit=2");
+    if(!Array.isArray(backlinkOwners)||backlinkOwners.length!==0)
+      throw new Error("Photo-wait Feed Post orphan parent already claimed");
+  }
   assertOwned();
   const checked=await exact(requestPath);
   if(checked.updated_at!==fresh.updated_at||checked.request_status!=="Submitted"||
@@ -401,7 +428,7 @@ export async function linkAutonomousLibraryOrphanParent({request,idea,parentId,r
   if(rows?.length!==1||rows[0].id!==parent.id||rows[0].production_request_id!==fresh.id)
     throw new Error("Automatic library orphan attach CAS unverified");
   const rebound=await exact(parentPath);
-  if(rebound.id!==parent.id||!guardedAutonomousLibraryRecoveryEligible({request:fresh,idea:currentIdea,parent:rebound}))
+  if(rebound.id!==parent.id||!guardedAutonomousLibraryRecoveryEligible({request:proofRequest,idea:currentIdea,parent:rebound}))
     throw new Error("Automatic library orphan attach readback unverified");
   return rebound;
 }
