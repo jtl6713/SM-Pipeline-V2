@@ -85,12 +85,19 @@ jobs:
           $rows = @(Invoke-RestMethod -Uri $uri -Headers $headers -TimeoutSec 20)
           if ($rows.Count -ne 1 -or $rows[0].id -ne 'e52557ec-b33c-4630-99f9-6edf2b4ec1dd') { throw "exact_request_unverified" }
           $row = $rows[0]; $prior = $row.production_job
-          if ($row.request_status -ne "Submitted" -or $row.promoted_content_item_id -ne '089265cc-58c7-4e6d-b9a5-c1b8ed3c4de0' -or $prior.job_id -ne 'spj-75ea64866d88' -or $prior.step -ne 'blocked' -or $prior.error -ne 'Finished files need a promoted Content Item before the 3D thumbnail can be generated' -or $row.production_notes -notmatch 'az-publish-mode=immediate' -or $row.master_assets[0].id -ne '44507bcec6d747de8d' -or $row.master_assets[0].upload_status -ne 'complete') { throw 'scope_changed_no_resume' }
+          if ($row.request_status -ne "Promoted" -or $row.promoted_content_item_id -ne '089265cc-58c7-4e6d-b9a5-c1b8ed3c4de0' -or $prior.job_id -ne 'spj-75ea64866d88' -or $prior.step -ne 'blocked' -or $prior.error -ne 'Finished files need a promoted Content Item before the 3D thumbnail can be generated' -or $row.production_notes -notmatch 'az-publish-mode=immediate' -or $row.master_assets[0].id -ne '44507bcec6d747de8d' -or $row.master_assets[0].upload_status -ne 'complete') { throw 'scope_changed_no_resume' }
           $parent=@(Invoke-RestMethod -Uri "$base/rest/v1/content_items?id=eq.089265cc-58c7-4e6d-b9a5-c1b8ed3c4de0&select=production_request_id,airtable_record_id&limit=2" -Headers $headers -TimeoutSec 20)
           if ($parent.Count -ne 1 -or $parent[0].production_request_id -ne $row.id -or $parent[0].airtable_record_id -ne 'recLO3bjqKdsYPs2G') { throw 'parent_unverified' }
-          $outputs=Invoke-RestMethod -Uri "$base/rest/v1/platform_outputs?content_item_id=eq.089265cc-58c7-4e6d-b9a5-c1b8ed3c4de0&select=id&limit=2" -Headers $headers -TimeoutSec 20
+          $outputs=Invoke-RestMethod -Uri "$base/rest/v1/platform_outputs?content_item_id=eq.089265cc-58c7-4e6d-b9a5-c1b8ed3c4de0&select=id,output_number&limit=7" -Headers $headers -TimeoutSec 20
           $outputCount=@($outputs | Where-Object { $null -ne $_ }).Count
-          if ($outputCount -ne 0) { throw 'outputs_already_exist_no_resume' }
+          if ($outputCount -ne 6) { throw 'incomplete_output_family_no_resume' }
+          $expectedNumbers=@(13260,13261,13262,13263,13264,13266)
+          $actualNumbers=@($outputs | ForEach-Object { $_.output_number } | Sort-Object -Unique)
+          if ($actualNumbers.Count -ne 6 -or (Compare-Object $expectedNumbers $actualNumbers)) { throw 'output_identity_changed' }
+          $plans=@(Invoke-RestMethod -Uri "$base/rest/v1/production_request_outputs?production_request_id=eq.e52557ec-b33c-4630-99f9-6edf2b4ec1dd&enabled=eq.true&select=platform_output_id&limit=7" -Headers $headers -TimeoutSec 20)
+          $planIds=@($plans | ForEach-Object { $_.platform_output_id } | Where-Object { $_ } | Sort-Object -Unique)
+          $outputIds=@($outputs | ForEach-Object { $_.id } | Sort-Object -Unique)
+          if ($planIds.Count -ne 6 -or (Compare-Object $planIds $outputIds)) { throw 'fanout_not_reciprocal' }
             $body = @{ production_request_record_id=$record; resume=$true } | ConvertTo-Json -Compress
             $reply = Invoke-RestMethod -Uri "http://127.0.0.1:3350/jobs/studio-produce/resume" -Method POST -Headers @{"X-Pipeline-Secret"=$secret} -Body $body -ContentType "application/json" -TimeoutSec 45
             if ($reply.ok -ne $true -or $reply.production_request_record_id -ne $record -or $reply.accepted -ne $true) { throw "exact_resume_not_accepted" }
