@@ -118,3 +118,16 @@ test("protected deploy requests exact census and requires original recovery proo
   assert.equal((workflow.match(/\.output_failures\.verification_recovery\.status=="ok"/g)||[]).length,2);
   assert.equal((workflow.match(/\.output_failures\.count==\(\.output_failures\.items\|length\)/g)||[]).length,2);
 });
+
+
+test("force-refresh release retry requires exact stale singleton receipt and still requires a newer verified generation",()=>{
+  const workflow=fs.readFileSync(path.join(home,"../../.github/workflows/deploy-cloudflare-worker-production.yml"),"utf8");
+  const gate=workflow.slice(workflow.indexOf("Verify authoritative All Profiles force refresh through service binding"),workflow.indexOf("Verify Factory batch rollout via read-only Worker status"));
+  assert.match(gate,/STALE_EXPIRED=\$\(jq -r '\(\.refresh\.stale_operation == true\) and \(\.refresh\.status == "failed"\) and \(\.refresh\.component_status\.outputs == "refreshing"\) and \(\.refresh\.component_status\.ideas == "refreshing"\)'/);
+  assert.match(gate,/\( "\$STALE_EXPIRED" == "true" && "\$ERROR" == "Refresh operation expired before completion; the previous complete snapshot is still in use\." \) \]\] && \(\( BUDGET_RETRIES < 3 \)\)/);
+  assert.match(gate,/BUDGET_RETRIES=\$\(\(BUDGET_RETRIES \+ 1\)\)/);
+  assert.match(gate,/test "\$COMPLETE" = "1"/);
+  assert.match(gate,/\.refresh\.component_status\.outputs=="completed" and \.refresh\.component_status\.ideas=="completed"/);
+  assert.match(gate,/test "\$GENERATION" != "\$BEFORE_GENERATION"/);
+  assert.match(gate,/test "\$SNAPSHOT_AT" -gt "\$BEFORE_AT"/);
+});
