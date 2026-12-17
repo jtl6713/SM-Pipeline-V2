@@ -12,7 +12,7 @@ import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron, CANDIDATE_
 import { runSelectedVoPending } from "./selected-voiceover-pending.mjs";
 import { automaticNarratedAsset } from "./automatic-narrated-idea-readiness.mjs";
 import {runRecoveryPriorityIdeas,runRecoveryPriorityProduction} from "./recovery-priority-adapters.mjs";
-import {reserveIdeasAgentWatchSlot} from "./recovery-priority-admission.mjs";
+import {openIdeasAgentWatchWindow} from "./recovery-priority-admission.mjs";
 import { readSupabaseContentProfile as recoveryReadProfile4615, resolveSupabaseProfileId as recoveryResolveProfile4615, listSupabaseOpenProductionRequestsForIdea as recoveryOpenRequests4615 } from "./supabase-pipeline-reads.mjs";
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
@@ -5026,29 +5026,32 @@ export default {
         disabled:env.STUDIO_CANDIDATE_MEDIA_WATCH_DISABLED==="true",
       });
       if (env.STUDIO_MEDIA && candidateWatchHealthy()) ctx.waitUntil(
-        reserveIdeasAgentWatchSlot(env.STUDIO_MEDIA,{cron:collectorCron,scheduledAt,guarded:windowsOutageGuardedScheduler(),
+        openIdeasAgentWatchWindow(env.STUDIO_MEDIA,{cron:collectorCron,scheduledAt,guarded:windowsOutageGuardedScheduler(),
           outageActive:windowsOutageState().active,routingEnabled:env.STUDIO_PRODUCTION_MODE_ROUTING==="true"})
-        .then(reserved=>reserved?{status:"reserved_for_dedicated_ideas_agent"}:
-        runNormalCapacityMaintenance(env.STUDIO_MEDIA,"candidate-media-watch",()=>scanCandidateMediaWatches(env,{
-          rank:idea=>rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true,automaticDiscovery:true}),
+        .then(window=>{
+          if(window.reserved)return {status:"reserved_for_dedicated_ideas_agent"};
+          const watchHealthy=()=>candidateWatchHealthy()&&(window.deadlineAt===null||Date.now()<window.deadlineAt);
+          return runNormalCapacityMaintenance(env.STUDIO_MEDIA,"candidate-media-watch",()=>scanCandidateMediaWatches(env,{
+          rank:idea=>rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true,automaticDiscovery:true,healthy:watchHealthy}),
           existingLibraryRejectReason:adminMediaRejectReason,
           validateExistingAssignment:validateExistingCandidateAssignment,
           authorizeExistingAssignment:async profileId=>{
-            if(!candidateWatchHealthy()||env.STUDIO_PRODUCTION_MODE_ROUTING!=="true")return false;
+            if(!watchHealthy()||env.STUDIO_PRODUCTION_MODE_ROUTING!=="true")return false;
             const profile=await recoveryReadProfile4615(env,profileId);
             return profile?.id===profileId&&profile.fields?.Active===true&&profile.fields.Autonomous_Produce_Enabled===true;
           },
-          limit:collectorCron==="* * * * *"?CANDIDATE_WATCH_MINUTE_RANK_LIMIT:1,minuteCadence:collectorCron==="* * * * *",healthy:candidateWatchHealthy,
+          limit:collectorCron==="* * * * *"?CANDIDATE_WATCH_MINUTE_RANK_LIMIT:1,minuteCadence:collectorCron==="* * * * *",healthy:watchHealthy,
         }).then(async result=>{
-          if(collectorCron!=="* * * * *" || !candidateWatchHealthy() || env.STUDIO_PRODUCTION_MODE_ROUTING!=="true")return result;
+          if(result?.status==="inventory_unavailable" || collectorCron!=="* * * * *" || !watchHealthy() || env.STUDIO_PRODUCTION_MODE_ROUTING!=="true")return result;
           try {
-            const readiness=await runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor:'legacy',candidateWatchHealthy});
+            const readiness=await runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor:'legacy',candidateWatchHealthy:watchHealthy});
             return {...result,automatic_readiness:readiness};
           } catch(error) {
             console.warn("AUTOMATIC_NARRATED_READINESS_4615 deferred",String(error?.message||error).slice(0,120));
             return result;
           }
-        }),{healthy:candidateWatchHealthy}))
+        }),{healthy:watchHealthy});
+        })
         .then(result=>console.info("CANDIDATE_MEDIA_WATCH_3334",JSON.stringify(result)))
         .catch(()=>console.warn("CANDIDATE_MEDIA_WATCH_3334 unavailable")));
     }
