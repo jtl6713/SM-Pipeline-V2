@@ -84,8 +84,8 @@ jobs:
           # Recheck only when the previous host window explicitly attests that
           # it never entered the recovery script. Any admitted/ambiguous/failed
           # host execution is terminal: the paid scene fence is never retried.
-          stop=$((SECONDS + 900))
-          for window in $(seq 1 20); do
+          stop=$((SECONDS + 180))
+          for window in $(seq 1 5); do
             (( SECONDS < stop )) || break
             idle_deadline=$((SECONDS + 60))
             idle=false
