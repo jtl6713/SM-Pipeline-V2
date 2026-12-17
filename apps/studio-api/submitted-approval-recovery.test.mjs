@@ -185,18 +185,21 @@ test("Submitted recovery persists failure diagnostics but never fabricates appro
 
 test("Submitted approval recovery owns an independent cron task, never two overlapping inline heal calls", () => {
   const entry = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
-  const calls = [...entry.matchAll(/studioHealPromotedMissingFanout\(env,/g)];
+  const calls = [...entry.matchAll(/runRecoveryPriorityProduction\(env,/g)];
   assert.equal(calls.length, 2, "one invocation in each mutually exclusive guarded and legacy branch");
+  assert.doesNotMatch(entry,/studioHealPromotedMissingFanout\(env,/,"native fanout cannot bypass the shared gate");
+  const adapter=readFileSync(new URL("./recovery-priority-adapters.mjs",import.meta.url),"utf8");
+  assert.match(adapter,/runPriorityAdmission\(env\.STUDIO_MEDIA,\x27stuck_production\x27,actor,scheduledAt,async\(\)=>\{[\s\S]*?studioHealPromotedMissingFanout\(env,\{limit:actor===\x27agent\x27\?4:limit,ctx,guardedSelectedPhotoOnly:guarded\}\)/);
   const guardedStart = entry.indexOf("if (windowsOutageGuardedScheduler()) {");
   const guardedEnd = entry.indexOf("// #2853: verified independent Supabase production recovery",guardedStart);
   const guarded = entry.slice(guardedStart,guardedEnd);
-  assert.match(guarded,/collectorMinute % 5 === 1 && !windowsOutageState\(\)\.active[\s\S]*?studioHealPromotedMissingFanout\(env, \{ limit: 4, ctx, guardedSelectedPhotoOnly: true \}\)/);
+  assert.match(guarded,/collectorMinute % 5 === 1 && !windowsOutageState\(\)\.active[\s\S]*?runRecoveryPriorityProduction\(env,ctx,scheduledAt,\{actor:'legacy',guarded:true,limit:4\}\)/);
   assert.match(guarded,/return;\s*\}\s*$/);
   assert.ok(calls[0].index < guardedEnd && calls[1].index > guardedEnd);
-  const independent = entry.indexOf("ctx.waitUntil(studioHealPromotedMissingFanout(env,");
+  const independent = entry.indexOf("ctx.waitUntil(runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor:'legacy',guarded:false");
   const publish = entry.indexOf("await studioReconcileOverdueScheduledPublishes(env");
   assert.ok(independent >= 0 && independent < publish, "recovery begins before lengthy publish maintenance");
-  assert.match(entry, /studioPhase6WriteSource\(env\) === "supabase" \|\| airtableCooldownWaitMs\(\) <= AIRTABLE_SLOT_FAIL_FAST_MS\) \{\s*ctx.waitUntil\(studioHealPromotedMissingFanout/);
+  assert.match(entry, /studioPhase6WriteSource\(env\) === "supabase" \|\| airtableCooldownWaitMs\(\) <= AIRTABLE_SLOT_FAIL_FAST_MS\) \{\s*ctx.waitUntil\(runRecoveryPriorityProduction/);
 });
 
 test("guarded selected-photo recovery proves exact original request, ordered media, receipt and stamp",async()=>{
@@ -262,7 +265,7 @@ test("guarded sweep is scoped, leased and cannot enter the broad Promoted repair
 test("guarded fanout takes its turn before the competing same-minute ready queue and records denied broker receipts",()=>{
  const entry=readFileSync(new URL("./worker.js",import.meta.url),"utf8");
  const body=entry.slice(entry.indexOf("// #4090: the guarded return"),entry.indexOf("// Scan fresh due slots",entry.indexOf("// #4090: the guarded return")));
- assert.match(body,/studioHealPromotedMissingFanout[\s\S]*?\.then\(\(\) => studioReadyProductionCronResume/);
+ assert.match(body,/runRecoveryPriorityProduction[\s\S]*?\.then\(\(\) => studioReadyProductionCronResume/);
  const source=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
  const lane=source.slice(source.indexOf("export async function studioHealPromotedMissingFanout"),source.indexOf("/*__STUDIO_WORKER_END:studioHealPromotedMissingFanout__*/"));
  assert.match(lane,/if \(!admission\.admitted\) \{[\s\S]*?attemptedSubmitted = true;[\s\S]*?throw new Error\(libraryRecovery[\s\S]*?guarded selected-photo admission withheld: "/);
