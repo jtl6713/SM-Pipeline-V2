@@ -29,7 +29,7 @@ if __name__=="__main__":
         if not os.environ.get("PIPELINE_RUNNER_SHARED_SECRET"):raise RuntimeError("runner_credential_unavailable")
         with requests.Session() as session:
             session.trust_env=False
-            for n in range(9):
+            for n in range(7):
                 r=session.get("http://127.0.0.1:3350/admin/workload",headers={"X-Pipeline-Secret":os.environ["PIPELINE_RUNNER_SHARED_SECRET"]},timeout=(5,10),allow_redirects=False)
                 r.raise_for_status()
                 row=report(r.json())
@@ -40,4 +40,6 @@ if __name__=="__main__":
                     sys.argv=[original]
                     runpy.run_path(original,run_name="__main__")
                     break
-                if n<8:time.sleep(5)
+                if n<6:time.sleep(5)
+            else:
+                print('PINECREST_PREPARATION_NOT_READY',flush=True)
