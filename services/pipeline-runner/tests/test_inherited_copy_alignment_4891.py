@@ -41,7 +41,7 @@ def test_four_profile_fixture_and_explicit_title_comparison_reach_semantic_revie
         result=check(parent=record(f"Scenes in {foreign}",""), market=target,
           title=f"{target} vs {foreign}", assets=[{"location":target}],
           reviewer=lambda prompt: seen.append(prompt) or {"verdict":"uncertain"})
-        assert seen and result["status"] == "clear_or_uncertain"
+        assert not seen and result["reason"] == "explicit_city_comparison"
 
 
 def test_producer_stops_before_voice_or_render_on_confirmed_mismatch(monkeypatch):

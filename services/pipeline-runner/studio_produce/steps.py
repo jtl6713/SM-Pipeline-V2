@@ -931,6 +931,8 @@ def step_themes(client: AirtableClient, ctx: dict[str, Any]) -> str:
             market=market, title=theme_title(request, parent), parent=parent, assets=assets,
             reviewer=review_inherited_copy,
         )
+        if result.get("reason") == "review_unavailable":
+            logger.warning("Creative alignment review unavailable for request=%s; evidence remains unverified", request.get("id"))
         if result["status"] == "confirmed_mismatch":
             raise StepBlocked("Creative location mismatch in inherited " + result["field"]
                 + "; reconcile the selected profile and copy before production. " + result["reason"])
