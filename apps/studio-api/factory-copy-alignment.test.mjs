@@ -50,3 +50,18 @@ test("source metadata changed during review cannot produce a stale block",async(
   const read=async()=>({id:"request-1",origin:"idea",master_assets:[{...source,location:++calls===1?"Los Angeles":"Chicago"}]});
   assert.equal((await reviewFactoryOutputCopy(base(),{readRequest:read,review:mismatch})).reason,"source_changed_during_review");
 });
+
+
+test("wrong-city output title is reviewed even when caption is local",async()=>{
+  const entry=base(); entry.row.output_title="Chicago theater district"; entry.row.output_caption="Explore Downtown Los Angeles";
+  let seen;
+  const result=await reviewFactoryOutputCopy(entry,{readRequest:request,review:async ctx=>{seen=ctx;return mismatch();}});
+  assert.equal(result.status,"confirmed_mismatch");
+  assert.match(seen.caption,/Chicago theater district/);
+});
+
+test("cross-city comparison title remains nonblocking when reviewer accepts it",async()=>{
+  const entry=base(); entry.row.output_title="Chicago vs Los Angeles"; entry.row.output_caption="A comparison of theater districts";
+  const result=await reviewFactoryOutputCopy(entry,{readRequest:request,review:async()=>({status:"clear_or_uncertain",reason:"explicit_city_comparison"})});
+  assert.notEqual(result.status,"confirmed_mismatch");
+});
