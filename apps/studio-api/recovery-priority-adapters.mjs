@@ -25,6 +25,15 @@ export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legac
  const healthy=()=>canonicalHealthy(env)&&env.STUDIO_CANDIDATE_MEDIA_WATCH_DISABLED!=='true'
   &&env.STUDIO_PRODUCTION_MODE_ROUTING==='true'&&candidateWatchHealthy()
   &&(actor!=='agent'||(windowsOutageGuardedScheduler()&&agentTick(scheduledAt)));
+ // A dedicated caller must prove the live scope and authorization before it
+ // can even initiate an epoch transfer. Native checks are repeated at action.
+ if(actor==='agent'){
+  try{
+   if(!healthy()||!await exactAgentScope(env))return {status:'unavailable'};
+   const auth=await resolveStudioCronAuthorization(env);
+   if(!auth?.authorized||!auth.permissions?.ideas_promote||!auth.permissions?.production_configure)return {status:'unavailable'};
+  }catch{return {status:'unavailable'};}
+ }
  const invoke=async()=>{
   const authorization=await resolveStudioCronAuthorization(env);
   const authorizedProfiles=await resolveAuthorizedContentProfiles(env,authorization);

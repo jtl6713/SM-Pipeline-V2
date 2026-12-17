@@ -3,8 +3,12 @@
   "operation": "diagnose_existing_shadow_source_only",
   "target": "studio-recovery-worker",
   "actions_enabled": false,
-  "expected_version": "96675949-0974-4f7a-b4a2-f012af58b699",
-  "prior_run": 50057888892,
-  "source_release_run": 50062878694,
-  "include_warm_status": true
+  "expected_version": "5d3eace0-2e87-44fd-aa55-165bd8994b1a",
+  "prior_run": 50094134337,
+  "source_release_run": 50093168517,
+  "include_warm_status": true,
+  "priority_ownership": {
+    "expected_source_version": "cee07489-aa9d-4009-adf1-cba453af23d9",
+    "min_observed_at": 1797522583000
+  }
 }

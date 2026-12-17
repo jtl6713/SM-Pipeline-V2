@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {runPriorityAdmission,readPriorityOwnership,PRIORITY_OWNERS} from './recovery-priority-admission.mjs';
+import {runPriorityAdmission,readPriorityOwnership,PRIORITY_OWNERS,nativePriorityReceipt} from './recovery-priority-admission.mjs';
 const IDEAS='asset_ready_ideas',PROD='stuck_production',at=Date.parse('2026-12-17T15:00:00Z');
 const bucket=()=>{const data=new Map();let revision=0;return {
  get:async key=>{const v=data.get(key);return v?{etag:v.etag,json:async()=>JSON.parse(v.body)}:null;},
  put:async(key,body,{onlyIf})=>{const old=data.get(key);if(onlyIf.etagMatches?old?.etag!==onlyIf.etagMatches:!!old)return null;data.set(key,{etag:String(++revision),body});return {etag:String(revision)};},
 };};
-const run=(b,lane,actor,t,execute,policy=PRIORITY_OWNERS[lane],opts={})=>runPriorityAdmission(b,lane,actor,t,execute,{policy,now:()=>t,uuid:()=>crypto.randomUUID(),...opts});
+const run=(b,lane,actor,t,execute,policy={epoch:1,owner:'legacy'},opts={})=>runPriorityAdmission(b,lane,actor,t,execute,{policy,now:()=>t,uuid:()=>crypto.randomUUID(),...opts});
 test('legacy initializes; agent cannot execute or recreate absent ownership',async()=>{
  const b=bucket();let executed=0;const work=async()=>{executed++;};
  assert.equal((await run(b,IDEAS,'agent',at,work)).status,'ownership_uninitialized');
@@ -60,4 +60,26 @@ test('unconfirmed settlement never permits replay or cutover',async()=>{
  assert.equal((await run(b,IDEAS,'legacy',at,()=>ran++)).status,'settlement_unconfirmed');
  assert.equal((await run(b,IDEAS,'legacy',at+60000,()=>ran++)).status,'unsettled');
  assert.equal((await run(b,IDEAS,'agent',at+60000,()=>ran++,{epoch:2,owner:'agent'})).status,'draining');assert.equal(ran,1);
+});
+
+test('legacy retains committed epoch until a fresh new-owner request initiates cutover',async()=>{
+ const b=bucket(),next=PRIORITY_OWNERS[IDEAS];let ran=0;
+ await run(b,IDEAS,'legacy',at,()=>({examined:1,queued:0,errors:0}));
+ assert.equal((await run(b,IDEAS,'legacy',at+60000,()=>{ran++;return {examined:1,queued:0,errors:0};},next)).status,'returned');
+ assert.equal((await readPriorityOwnership(b,IDEAS)).epoch,1);assert.equal(ran,1);
+ assert.equal((await run(b,IDEAS,'agent',at+120000,()=>assert.fail('transfer must not execute'),next)).status,'ownership_transferred');
+ assert.equal((await run(b,IDEAS,'legacy',at+180000,()=>ran++,next)).status,'not_owner');assert.equal(ran,1);
+});
+test('cutover policy grants ONLY Ideas epoch 2; native lease outcome is not recovery proof',async()=>{
+ assert.deepEqual(PRIORITY_OWNERS,{asset_ready_ideas:{epoch:2,owner:'agent'},stuck_production:{epoch:1,owner:'legacy'}});
+ const b=bucket();await run(b,IDEAS,'legacy',at,()=>({examined:7,queued:1,errors:0}));
+ assert.equal((await run(b,IDEAS,'agent',at+60000,()=>assert.fail('transition cannot execute'),PRIORITY_OWNERS[IDEAS])).status,'ownership_transferred');
+ assert.equal((await run(b,IDEAS,'agent',at+120000,()=>({status:'busy'}),PRIORITY_OWNERS[IDEAS])).status,'returned');
+ let receipt=(await readPriorityOwnership(b,IDEAS)).lastReceipt;
+ assert.deepEqual(receipt.native,{status:'busy'});assert.equal(receipt.owner,'agent');assert.equal(receipt.epoch,2);
+ await run(b,IDEAS,'agent',at+180000,()=>({status:'returned',result:{examined:3,queued:1,errors:0,privateId:'never persist'}}),PRIORITY_OWNERS[IDEAS]);
+ receipt=(await readPriorityOwnership(b,IDEAS)).lastReceipt;
+ assert.deepEqual(receipt.native,{status:'returned',examined:3,queued:1,errors:0});
+ assert.deepEqual(nativePriorityReceipt(IDEAS,'agent',{status:'returned',result:{examined:3,queued:5,errors:0}}),{status:'unverified'});
+ assert.deepEqual(nativePriorityReceipt(IDEAS,'agent',{status:'scope_or_health_unverified'}),{status:'scope_or_health_unverified'});
 });
