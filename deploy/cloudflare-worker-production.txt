@@ -2465,3 +2465,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-14 CT — #3334 protected Worker 0.10.1284-hialeah-photo-picker-3334 release of merged #4698 (4c12d5f4a7d39b02a2335282cd7b66c78c4eb722). Distinguish graphics from authentic acquisition photos, enforce candidate photo-only eligibility without changing ordinary mixed selection, preserve existing profile and owner selection authority. No approval, publishing or hold changes.
 
 2026-12-15 CT — #4702 Worker 0.10.1285-existing-photo-selection, merged 63edb247b5e136162c1852b4eedfe4a0b9410064: allow eligible older operator-selected photos in Ideas and exact production handoff; preserve automatic freshness, catalog restrictions and holds. Verify active Worker before Pages.
+
+2026-12-17 CT — #4891 Worker 0.10.1298-creative-market-4891: deploy merged #4892 profile-scoped creative generation and shadow-only copy alignment contract. No historical content, approvals or publishing changes.

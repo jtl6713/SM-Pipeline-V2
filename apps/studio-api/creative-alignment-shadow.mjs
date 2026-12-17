@@ -16,7 +16,7 @@ const semanticEvidence = new Set(["classification","visual","verified_location",
 const boundedText = (value, max) => text(value).slice(0,max);
 
 /** Caller supplies canonical, actual selected/rendered asset rows, not search suggestions. */
-export function buildCreativeAlignmentContext({ profile, title, caption, storyboard,
+export function buildCreativeAlignmentContext({ profile, title, caption, hashtags, narration, storyboard,
   platform, format, assets, technicalFailures } = {}) {
   const rows = array(assets);
   // Do not silently omit any asset from evaluation or claim a complete sample
@@ -28,6 +28,8 @@ export function buildCreativeAlignmentContext({ profile, title, caption, storybo
     profile: { id:text(profile?.id), scope:boundedText(profile?.scope,1000), city:boundedText(profile?.city,200) },
     title:boundedText(title,500),
     caption:boundedText(caption,5000),
+    hashtags:boundedText(hashtags,2000),
+    narration:boundedText(narration,5000),
     storyboard: storyboard ?? null,
     platform:boundedText(platform,80),
     format:boundedText(format,80),
@@ -102,6 +104,26 @@ export function assessCreativeAlignmentShadow(context, review) {
     } else {
       warnings.push({asset_id:asset.id,reason:"uncertain_or_uncorroborated_alignment"});
     }
+  }
+  // Text is assessed by the same contextual reviewer. Its exact source and
+  // quoted evidence must be present; a mere city mention is not a mismatch.
+  const copyFields = new Set(["title", "caption", "hashtags", "narration"]);
+  const copySeen = new Set();
+  for (const finding of array(review?.copy_findings)) {
+    const name = finding?.field;
+    const value = copyFields.has(name) ? text(context[name]) : "";
+    if (!value || copySeen.has(name) || !nonempty(finding?.excerpt) ||
+        !value.includes(finding.excerpt)) {
+      warnings.push({field:typeof name === "string" ? name : "",reason:"copy_evidence_unverified"});
+      continue;
+    }
+    copySeen.add(name);
+    if (finding.verdict === "supports" || finding.verdict === "plausible_comparison") continue;
+    if (finding.verdict === "material_contradiction" && finding.material_to_story === true &&
+        nonempty(context.profile.city) && nonempty(finding.required_relationship) && nonempty(finding.reason)) {
+      repairs.push({field:name,reason:boundedText(finding.reason,300),
+        required_relationship:boundedText(finding.required_relationship,300),excerpt:boundedText(finding.excerpt,300)});
+    } else warnings.push({field:name,reason:"uncertain_copy_alignment"});
   }
   if (repairs.length) return result("repair","corroborated_material_contradiction",repairs);
   if (warnings.length) return result("warn_pass_through","ambiguous_or_incomplete_evidence",warnings);
