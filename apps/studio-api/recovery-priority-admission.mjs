@@ -6,7 +6,7 @@ import {sanitizeProductionAgentEvaluation} from './recovery-priority-production-
 export const PRIORITY_LANES=Object.freeze(['asset_ready_ideas','stuck_production']);
 export const PRIORITY_OWNERS=Object.freeze({
  asset_ready_ideas:Object.freeze({epoch:2,owner:'agent'}),
- stuck_production:Object.freeze({epoch:1,owner:'legacy'}),
+ stuck_production:Object.freeze({epoch:2,owner:'agent'}),
 });
 const PREFIX='studio/state/recovery-4874/priority-admission-v1/';
 const key=lane=>PREFIX+lane+'.json';

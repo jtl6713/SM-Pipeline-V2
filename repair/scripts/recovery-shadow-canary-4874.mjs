@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {PRIORITY_TRIAGE,validPriorityTriage} from '../../apps/studio-api/recovery-shadow-priority-contract.mjs';
-import {sanitizeProductionAgentEvaluation} from '../../apps/studio-api/recovery-priority-production-contract.mjs';
+import {PRODUCTION_TRANSFER_PROTOCOL,sanitizeProductionAgentEvaluation} from '../../apps/studio-api/recovery-priority-production-contract.mjs';
 import {validWarmReceipt} from '../../apps/studio-api/recovery-shadow-warm-receipt.mjs';
 import {validateInventory,AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 
@@ -76,6 +76,12 @@ export function verifyProductionCanaryBindings(bindings,crons,subdomain){
  const flag=bindings.filter(b=>b.name==='RECOVERY_PRODUCTION_INTERVENTION');
  if(flag.length!==1||flag[0].type!=='plain_text'||flag[0].text!=='true')throw Error('production_canary_action_binding_mismatch');
  verifyIdeasCanaryBindings(bindings.filter(b=>b.name!=='RECOVERY_PRODUCTION_INTERVENTION'),crons,subdomain);
+}
+export function verifyProductionActiveBindings(bindings,crons,subdomain){
+ if(!Array.isArray(bindings))throw Error('production_active_bindings_invalid');
+ const protocol=bindings.filter(b=>b.name==='RECOVERY_PRODUCTION_TRANSFER_PROTOCOL');
+ if(protocol.length!==1||protocol[0].type!=='plain_text'||protocol[0].text!==PRODUCTION_TRANSFER_PROTOCOL)throw Error('production_transfer_protocol_mismatch');
+ verifyProductionCanaryBindings(bindings.filter(b=>b.name!=='RECOVERY_PRODUCTION_TRANSFER_PROTOCOL'),crons,subdomain);
 }
 export function verifyProductionDeniedHealth(value,activationAt,now=Date.now(),minObservedAt=0){
  const production=value?.agents?.find(a=>a.agent==='stuck_production'),r=production?.intervention;
@@ -368,7 +374,7 @@ async function main(mode) {
   if(!sourceMode) {
    const [settings,schedules,subdomain]=await Promise.all([
     cf('/workers/scripts/'+target+'/versions/'+before),cf('/workers/scripts/'+target+'/schedules'),cf('/workers/scripts/'+target+'/subdomain')]);
-   ((productionDenied||productionActive)?verifyProductionCanaryBindings:priorityTarget||ideasInspect?verifyIdeasCanaryBindings:shadowMode?verifyShadowBindings:verifyDormantBindings)(settings?.resources?.bindings,schedules?.schedules,subdomain);
+   (productionActive?verifyProductionActiveBindings:productionDenied?verifyProductionCanaryBindings:priorityTarget||ideasInspect?verifyIdeasCanaryBindings:shadowMode?verifyShadowBindings:verifyDormantBindings)(settings?.resources?.bindings,schedules?.schedules,subdomain);
   }
   const entrypoint=ownershipMode?'RecoveryPriorityIntervention':sourceMode?'RecoveryShadowSource':'RecoveryShadowHealth';
   const source=buildBridgeSource(token,ownershipMode?'ownership':warmMode?'warm':sourceMode?'source':'health');
