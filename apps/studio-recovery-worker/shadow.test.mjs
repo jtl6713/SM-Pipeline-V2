@@ -1,0 +1,98 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {projectRecoveryShadowInventory,RECOVERY_METRICS} from '../studio-api/recovery-shadow-inventory.mjs';
+import {AGENTS,agentModes,validateInventory,summarizeAgent,slotFor} from './shadow.mjs';
+import worker,{RecoveryShadowState} from './worker.mjs';
+import fs from 'node:fs';
+
+const rid=n=>'rec'+String(n).padStart(14,'0');
+const profiles=[1,2,3,4].map(rid);
+const generation=at=>at+'-00000000-0000-4000-8000-000000000001';
+function example(at=Date.now()) {
+  const records={},members={},points=[];
+  for(const [i,[agent,spec]] of Object.entries(RECOVERY_METRICS).entries()) {
+    const id=rid(20+i); records[id]={id,entity:spec.entity,profileId:profiles[i]};
+    members[spec.metric]=[id];points.push({count:1,drilldown:{metricId:spec.metric}});
+  }
+  const head={schema:1,scope:profiles.join(','),base:generation(at),observedAt:at,aggregate:{panels:[{points}]},homePastDueCount:1};
+  const index={schema:1,scope:head.scope,base:head.base,observedAt:at,profiles:profiles.map(id=>({id})),records,members};
+  return {head,index};
+}
+function snapshot(at=Date.now()) {const {head,index}=example(at);return projectRecoveryShadowInventory(head,index,profiles,at);}
+const shadowEnv={RECOVERY_SHADOW_ENABLED:'true',RECOVERY_PAST_DUE_MODE:'shadow',RECOVERY_FAILED_MODE:'shadow',RECOVERY_IDEAS_MODE:'shadow',RECOVERY_PRODUCTION_MODE:'shadow'};
+
+test('reuse exact Home metric membership for all four scopes; ideas and production are explicitly unqualified',()=>{
+ const s=snapshot();assert.deepEqual(Object.keys(s.buckets),AGENTS);assert.equal(s.buckets.past_due.rawCount,1);
+ assert.equal(s.buckets.asset_ready_ideas.coverage,'unpromoted_inventory_only');
+ assert.equal(s.buckets.stuck_production.coverage,'active_inventory_only');
+ assert.equal(s.buckets.asset_ready_ideas.unit,'idea');
+ assert.equal(s.buckets.failed.unit,'output');
+ assert.equal(validateInventory(s,Date.now()),s);
+});
+test('reject mismatched counts, missing IDs, cross-profile records, stale and mixed generations',()=>{
+ for(const damage of [x=>x.head.homePastDueCount++,x=>x.head.aggregate.panels[0].points[0].count++,x=>delete x.index.records[rid(20)],x=>x.index.records[rid(20)].profileId=rid(9),x=>x.index.base='different',x=>x.index.members['attention.failed'].push(rid(21))]) {
+  const x=example();damage(x);assert.throws(()=>projectRecoveryShadowInventory(x.head,x.index,profiles));
+ }
+ const x=example(Date.now()-600000);assert.throws(()=>projectRecoveryShadowInventory(x.head,x.index,profiles));
+ const y=example();assert.throws(()=>projectRecoveryShadowInventory(y.head,y.index,profiles.slice(0,3)));
+});
+test('true zero from a complete pinned generation is distinct from missing data',()=>{
+ const {head,index}=example();head.aggregate.panels[0].points[0].count=0;head.homePastDueCount=0;
+ index.members['attention.past_due']=[];
+ assert.equal(projectRecoveryShadowInventory(head,index,profiles).buckets.past_due.rawCount,0);
+ delete index.members['attention.past_due'];assert.throws(()=>projectRecoveryShadowInventory(head,index,profiles));
+});
+test('modes are independent and unknown/action mode is fail closed',()=>{
+ assert.deepEqual(Object.values(agentModes({})),Array(4).fill('paused'));
+ assert.equal(agentModes({...shadowEnv,RECOVERY_FAILED_MODE:'action'}).failed,'paused');
+ assert.equal(agentModes({...shadowEnv,RECOVERY_FAILED_MODE:'action'}).past_due,'shadow');
+ assert.deepEqual(Object.values(agentModes({...shadowEnv,RECOVERY_SHADOW_ENABLED:'false'})),Array(4).fill('paused'));
+});
+test('departure is not counted as recovery; repeat generation is not a new observation',()=>{
+ const t=Date.now()-1000,s=snapshot(t),first=summarizeAgent('past_due',s,null,t);
+ const t2=t+1000,next=snapshot(t2);next.buckets.past_due={...next.buckets.past_due,rows:[],rawCount:0};
+ const second=summarizeAgent('past_due',next,first,t2);
+ assert.equal(second.departuresObserved,1);assert.equal(second.verifiedRecoveries,null);assert.equal(second.actionableCount,null);
+ assert.equal(summarizeAgent('past_due',next,second,t2).departuresObserved,null);
+});
+test('overlapping explicit failure is visible, but no agent acquires mutation ownership',()=>{
+ const s=snapshot();s.buckets.stuck_production.rows=s.buckets.failed.rows;
+ const state=summarizeAgent('stuck_production',s,null,Date.now());
+ assert.equal(state.failedOverlap,1);assert.equal(state.mutationOwner,'legacy');assert.equal(state.mutationsEnabled,false);
+});
+test('stale and future events cannot be admitted',()=>{
+ const now=Date.now();assert.equal(slotFor(now+1,now),null);assert.equal(slotFor(now-300000,now),null);assert.equal(slotFor(now,now),Math.floor(now/300000));
+});
+
+function storageMock() {
+ const data=new Map();let tail=Promise.resolve();
+ const storage={get:async key=>Array.isArray(key)?new Map(key.filter(k=>data.has(k)).map(k=>[k,data.get(k)])):data.get(key),put:async(k,v)=>{data.set(k,structuredClone(v));}};
+ storage.transaction=fn=>{const task=tail.then(()=>fn(storage));tail=task.catch(()=>{});return task;};return storage;
+}
+const tick=t=>new Request('https://internal/tick',{method:'POST',body:JSON.stringify({scheduledTime:t})});
+test('duplicate tick is durably fenced across coordinator instances; observations survive restart',async()=>{
+ const storage=storageMock(),t=Date.now();let calls=0,release;const wait=new Promise(r=>release=r);
+ const env={...shadowEnv,STUDIO_RECOVERY_SOURCE:{readInventory:async()=>{calls++;await wait;return snapshot();}}};
+ const a=new RecoveryShadowState({storage},env),b=new RecoveryShadowState({storage},env);
+ const pending=a.fetch(tick(t));await new Promise(r=>setImmediate(r));
+ assert.equal((await (await b.fetch(tick(t))).json()).status,'duplicate_or_busy');release();
+ assert.equal((await (await pending).json()).status,'observed');assert.equal(calls,1);
+ const health=await (await b.fetch(new Request('https://internal/health'))).json();
+ assert.equal(health.agents.length,4);assert.ok(health.agents.every(a=>a.status==='shadow'&&a.rawCount===1));
+});
+test('unavailable source is degraded/unknown, never a synthetic zero; paused agent still paused',async()=>{
+ const storage=storageMock(),env={...shadowEnv,RECOVERY_FAILED_MODE:'paused',STUDIO_RECOVERY_SOURCE:{readInventory:async()=>{throw Error('offline');}}};
+ const state=new RecoveryShadowState({storage},env);assert.equal((await (await state.fetch(tick(Date.now()))).json()).status,'source_unavailable');
+ const h=await (await state.fetch(new Request('https://internal/health'))).json();
+ assert.equal(h.agents.find(a=>a.agent==='failed').status,'paused');assert.equal(h.agents.find(a=>a.agent==='past_due').rawCount,null);
+ assert.equal(h.agents.find(a=>a.agent==='past_due').status,'degraded');
+});
+test('public request is unavailable and default release cannot schedule anything or grant mutation credentials',async()=>{
+ assert.equal(worker.fetch().status,404);
+ const config=JSON.parse(fs.readFileSync(new URL('./wrangler.jsonc',import.meta.url),'utf8'));
+ assert.deepEqual(config.triggers.crons,[]);assert.equal(config.workers_dev,false);assert.equal(config.preview_urls,false);
+ assert.ok(Object.values(agentModes(config.vars)).every(mode=>mode==='paused'));
+ assert.deepEqual(config.services.map(s=>s.entrypoint),['RecoveryShadowSource']);
+ assert.equal(config.r2_buckets,undefined);assert.equal(config.vars.SUPABASE_SERVICE_ROLE_KEY,undefined);
+ let calls=0;await worker.scheduled({cron:'*/5 * * * *'},{...config.vars,RECOVERY_SHADOW_STATE:{get:()=>calls++}},{waitUntil:()=>{}});assert.equal(calls,0);
+});

@@ -1,3 +1,4 @@
+import {projectRecoveryShadowInventory} from './recovery-shadow-inventory.mjs';
 // #3289: durable private dashboard cache. No operational record writes.
 import {buildDashboardSnapshot} from './home-dashboard-v2-projection.mjs';
 import {homeApprovedCalendarCounts} from './home-approved-calendar-counts.mjs';
@@ -127,4 +128,12 @@ export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSou
  if(previous?.data.observedAt>observedAt)return {skipped:'newer_head'};
  const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate,homePastDueCount:index.homePastDueCount}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
  return written?{ok:true,observedAt,metrics:Object.keys(index.members).length}:{skipped:'head_contended'};
+}
+
+// #4874: read the same pinned Home generation once. Never refresh or mutate.
+export async function readRecoveryShadowInventory(bucket, profiles, now=Date.now()) {
+ const head=await readDashboardHead(bucket,profiles,now);
+ if(!head)throw Error('recovery_home_snapshot_unavailable');
+ const index=await loadIndex(bucket,profiles,head.base,now);
+ return projectRecoveryShadowInventory(head,index,profiles.map(p=>p.id),now);
 }
