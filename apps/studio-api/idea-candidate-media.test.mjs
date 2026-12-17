@@ -348,3 +348,12 @@ test("#4384 completed acquisition selection and automatic handoff are one revisi
  row=structuredClone(original);await assert.rejects(commitCandidateMedia(env,{...request,prepareSelection:()=>{throw Error("No authority")}},deps),/No authority/);assert.equal(writes,1);assert.deepEqual(row,original);
  omitReceipt=true;await assert.rejects(commitCandidateMedia(env,request,deps),/readback did not match/);
 });
+
+test("4874 scheduled candidate inventory unavailability is explicit, never a rank or write; exact scan still fails",async()=>{
+ for(const rest of [async()=>{throw Error("source unavailable");},async()=>null]){
+  let ranks=0;const opts={rank:async()=>{ranks++;return [];}},deps={rest,resolveProfile:async()=> "profile-uuid"};
+  assert.deepEqual(await scanCandidateMediaWatches(env,opts,deps),{status:"inventory_unavailable",scanned:0,errors:1});
+  await assert.rejects(scanCandidateMediaWatches(env,{...opts,initialIdeaId:"rec"+"a".repeat(14),initialProfileId:"rec"+"b".repeat(14)},deps));
+  assert.equal(ranks,0);
+ }
+});
