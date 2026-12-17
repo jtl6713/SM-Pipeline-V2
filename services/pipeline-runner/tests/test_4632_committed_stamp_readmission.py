@@ -327,3 +327,19 @@ def test_committed_native_original_preview_and_source_order(family):
         elif drift=="manifest": fields["Render_Clip_List_JSON"]=[]
         elif drift=="existing_job": fields["Remotion_Job_ID"]="existing"
         assert not candidate(bad),drift
+
+
+def test_three_destination_video_keeps_original_story_teaser(family):
+    planned_family(family,[("YouTube","Short","9:16"),("Facebook","Reel","9:16"),("Facebook","Story","9:16")])
+    row=family[3][-1]["fields"]
+    row.update({"Render_Status":"Ready for Render","Composition_ID":"ChicagoShiningPhotoSequence",
+                "Selected_Clip_Count":1})
+    clip=row["Selected_Assets_JSON"]["selected_clips"][0]
+    clip.update({"startFrame":0,"durationFrames":300})
+    row["Selected_Assets_JSON"].update({"selected_clips":[clip],"target_total_frames":300})
+    row["Render_Clip_List_JSON"]=[deepcopy(clip)]
+    assert candidate(family)
+    bad=deepcopy(family); bad[3][-1]["fields"]["Selected_Assets_JSON"]["selected_clips"][0]["source_asset_id"]="different"
+    assert not candidate(bad)
+    bad=deepcopy(family); bad[3][0]["fields"]["Selected_Assets_JSON"]["selected_clips"].reverse()
+    assert not candidate(bad)

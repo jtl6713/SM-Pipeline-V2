@@ -24,6 +24,8 @@ jobs:
       - run: |
           node --test apps/studio-recovery-worker/shadow.test.mjs repair/scripts/recovery-shadow-canary-4874.test.mjs
           jq -e '.schema==1 and .operation=="diagnose_existing_shadow_source_only" and .target=="studio-recovery-worker" and .actions_enabled==false and (.expected_version|test("^[0-9a-f-]{36}$"))' deploy/recovery-source-diagnosis-4874.json
+      - run: |
+          jq -e 'if has("priority_ownership") then (.priority_ownership|(.expected_source_version|test("^[0-9a-f-]{36}$")) and (.min_observed_at|type=="number" and .>0)) else true end' deploy/recovery-source-diagnosis-4874.json
   diagnose:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: preflight
@@ -55,6 +57,17 @@ jobs:
         run: |
           if jq -e '.include_warm_status==true' deploy/recovery-source-diagnosis-4874.json >/dev/null; then
             node repair/scripts/recovery-shadow-canary-4874.mjs warm-diagnosis
+          fi
+      - name: Read settled legacy intervention ownership on pinned source only
+        if: always()
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if jq -e 'has("priority_ownership")' deploy/recovery-source-diagnosis-4874.json >/dev/null; then
+            export RECOVERY_SHADOW_EXPECTED_SOURCE_VERSION="$(jq -er '.priority_ownership.expected_source_version' deploy/recovery-source-diagnosis-4874.json)"
+            export RECOVERY_SHADOW_MIN_OBSERVED_AT="$(jq -er '.priority_ownership.min_observed_at' deploy/recovery-source-diagnosis-4874.json)"
+            node repair/scripts/recovery-shadow-canary-4874.mjs ownership-readback
           fi
       - uses: actions/upload-artifact@v4
         if: always()

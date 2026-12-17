@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
+import {verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
+import {PRIORITY_TRIAGE} from '../../apps/studio-api/recovery-shadow-priority-contract.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
 const vars=['RECOVERY_SHADOW_ENABLED','RECOVERY_PAST_DUE_MODE','RECOVERY_FAILED_MODE','RECOVERY_IDEAS_MODE','RECOVERY_PRODUCTION_MODE'];
 const bindings=()=>[...vars.map((name,i)=>({type:'plain_text',name,text:i?'paused':'false'})),{type:'service',name:'STUDIO_RECOVERY_SOURCE',service:'chicagoshining-studio-api',entrypoint:'RecoveryShadowSource'},{type:'durable_object_namespace',name:'RECOVERY_SHADOW_STATE'}];
@@ -139,4 +140,37 @@ test('no retry for invalid pinned bridge, other status or malformed successful r
  }
  let attempts=0;
  await assert.rejects(readShadowHealthWithRoutingRetry({request:async()=>{attempts++;return new Response('invalid json');},verifyPinned:async()=>true,wait:async()=>{}}));assert.equal(attempts,1);
+});
+
+test('ownership readback proves exact legacy epoch, natural returned receipt and drained state',()=>{
+ const now=Date.now(),slot=Math.floor((now-120000)/60000);
+ const row={owner:'legacy',epoch:1,desired:{owner:'legacy',epoch:1},inFlight:false,startedAt:null,lastSlot:slot,lastReceipt:{slot,at:now-120000,outcome:'returned'}};
+ const data={asset_ready_ideas:structuredClone(row),stuck_production:structuredClone(row)};
+ assert.equal(verifyLegacyPriorityOwnership(data,now,now-180000),data);
+ for(const mutate of [r=>r.inFlight=true,r=>r.owner='agent',r=>r.epoch=2,r=>r.lastSlot++,r=>r.desired.epoch=2,r=>r.lastReceipt.outcome='blocked_before_execution',r=>r.lastReceipt.at=now-180001]){
+  const bad=structuredClone(data);mutate(bad.asset_ready_ideas);assert.throws(()=>verifyLegacyPriorityOwnership(bad,now,now-180000));
+ }
+ assert.throws(()=>verifyLegacyPriorityOwnership({...data,failed:{}},now));
+ const bridge=buildBridgeSource('a'.repeat(64),'ownership');
+ assert.match(bridge,/env.SCOPED.readOwnership\(\)/);
+ assert.doesNotMatch(bridge,/runIdeas|runProduction|readInventory/);
+});
+
+test('Ideas denied canary requires exactly one action flag, a fixed private binding and unchanged natural cadence',()=>{
+ const b=bindings();for(const x of b.slice(0,5))x.text=x.name==='RECOVERY_SHADOW_ENABLED'?'true':'shadow';
+ b.push({name:'RECOVERY_IDEAS_INTERVENTION',type:'plain_text',text:'true'},{name:'STUDIO_RECOVERY_ACTIONS',type:'service',service:'chicagoshining-studio-api',entrypoint:'RecoveryPriorityIntervention'});
+ const crons=[{cron:'*/5 * * * *'}];
+ assert.doesNotThrow(()=>verifyIdeasCanaryBindings(b,crons,subdomain));
+ for(const mutate of [x=>x.push({name:'RECOVERY_PRODUCTION_INTERVENTION',type:'plain_text',text:'true'}),x=>delete x.at(-1).entrypoint,x=>x.at(-2).text='false',x=>x.push({name:'SUPABASE_SERVICE_ROLE_KEY',type:'secret_text'})]){
+  const bad=structuredClone(b);mutate(bad);assert.throws(()=>verifyIdeasCanaryBindings(bad,crons,subdomain));
+ }
+});
+test('Ideas denied canary cannot confuse target configuration or stale/accepted action with natural source denial',()=>{
+ const now=Date.now(),byProfile=Object.fromEntries(profiles.map(id=>[id,0]));
+ const value={schema:1,mutationsEnabled:true,agents:AGENTS.map((agent,i)=>({agent,mode:'shadow',status:'shadow',mutationsEnabled:agent==='asset_ready_ideas',lastHeartbeatAt:now-1000,observedAt:now-2000,rawCount:0,actionableCount:null,byProfile,coverage:['home_exception_membership','home_exception_membership','unpromoted_inventory_only','active_inventory_only'][i],triageByReason:Object.fromEntries((PRIORITY_TRIAGE[agent]||[]).map(k=>[k,0])),intervention:agent==='asset_ready_ideas'?{status:'not_owner',owner:'legacy',epoch:1,startedAt:now-900,finishedAt:now-800}:null}))};
+ assert.equal(verifyIdeasDeniedHealth(value,now-3000,now,now-3000),value);
+ for(const mutate of [r=>r.status='returned',r=>r.owner='agent',r=>r.epoch=2,r=>r.startedAt=now-10000]){
+  const bad=structuredClone(value);mutate(bad.agents.find(a=>a.agent==='asset_ready_ideas').intervention);assert.throws(()=>verifyIdeasDeniedHealth(bad,now-3000,now,now-3000));
+ }
+ const bad=structuredClone(value);bad.agents.find(a=>a.agent==='stuck_production').mutationsEnabled=true;assert.throws(()=>verifyIdeasDeniedHealth(bad,now-3000,now,now-3000));
 });
