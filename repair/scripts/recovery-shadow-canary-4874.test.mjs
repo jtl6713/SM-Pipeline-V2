@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
+import {verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
 const vars=['RECOVERY_SHADOW_ENABLED','RECOVERY_PAST_DUE_MODE','RECOVERY_FAILED_MODE','RECOVERY_IDEAS_MODE','RECOVERY_PRODUCTION_MODE'];
@@ -139,4 +139,18 @@ test('no retry for invalid pinned bridge, other status or malformed successful r
  }
  let attempts=0;
  await assert.rejects(readShadowHealthWithRoutingRetry({request:async()=>{attempts++;return new Response('invalid json');},verifyPinned:async()=>true,wait:async()=>{}}));assert.equal(attempts,1);
+});
+
+test('ownership readback proves exact legacy epoch, natural returned receipt and drained state',()=>{
+ const now=Date.now(),slot=Math.floor((now-120000)/60000);
+ const row={owner:'legacy',epoch:1,desired:{owner:'legacy',epoch:1},inFlight:false,startedAt:null,lastSlot:slot,lastReceipt:{slot,at:now-120000,outcome:'returned'}};
+ const data={asset_ready_ideas:structuredClone(row),stuck_production:structuredClone(row)};
+ assert.equal(verifyLegacyPriorityOwnership(data,now,now-180000),data);
+ for(const mutate of [r=>r.inFlight=true,r=>r.owner='agent',r=>r.epoch=2,r=>r.lastSlot++,r=>r.desired.epoch=2,r=>r.lastReceipt.outcome='blocked_before_execution',r=>r.lastReceipt.at=now-180001]){
+  const bad=structuredClone(data);mutate(bad.asset_ready_ideas);assert.throws(()=>verifyLegacyPriorityOwnership(bad,now,now-180000));
+ }
+ assert.throws(()=>verifyLegacyPriorityOwnership({...data,failed:{}},now));
+ const bridge=buildBridgeSource('a'.repeat(64),'ownership');
+ assert.match(bridge,/env.SCOPED.readOwnership\(\)/);
+ assert.doesNotMatch(bridge,/runIdeas|runProduction|readInventory/);
 });
