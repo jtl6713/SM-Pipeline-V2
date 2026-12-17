@@ -48,6 +48,8 @@ EXACT_PREPARATION_SCOPE = "exact_preparation"
 EXACT_PREPARATION_KEY = "singleton"
 EXTERNAL_R3_SCOPE = "external_r3"
 EXACT_PREPARATION_COOLDOWN = 5.0
+EXACT_PREPARATION_WAITER_SCOPE = "exact_preparation_waiter"
+EXACT_PREPARATION_WAIT_MAX = 90.0  # demand only; never an active lease
 
 _dispatch_lock = threading.Lock()
 _dispatch_started = False
@@ -499,7 +501,14 @@ def _exact_preparation_active(db, now: float) -> bool:
     return _scope_active(db, EXACT_PREPARATION_SCOPE, now)
 
 
-def _exact_preparation_reason(db, now: float) -> str | None:
+def _exact_preparation_waiter(db, now: float) -> str | None:
+    row = db.execute("""SELECT token FROM resource_leases
+        WHERE scope=? AND lease_key=? AND lease_until>?""",
+        (EXACT_PREPARATION_WAITER_SCOPE, EXACT_PREPARATION_KEY, now)).fetchone()
+    return str(row[0]) if row else None
+
+
+def _exact_preparation_reason(db, now: float, token: str | None = None) -> str | None:
     """Admission decision inside the shared SQLite write transaction.
 
     Queued jobs alone are not active owners. A bounded preparation turn
@@ -516,6 +525,9 @@ def _exact_preparation_reason(db, now: float) -> str | None:
         return "database_probe"
     if _exact_preparation_active(db, now):
         return "preparation_owned"
+    waiter = _exact_preparation_waiter(db, now)
+    if waiter is not None and waiter != token:
+        return "preparation_waiter"
     if db.execute("SELECT 1 FROM producer_jobs WHERE state='running' LIMIT 1").fetchone():
         return "active_producer"
     if _scope_active(db, "worker_heavy", now):
@@ -666,6 +678,12 @@ def claim_next() -> tuple[str, str] | None:
         # After a circuit cooldown, probe with one producer before returning to
         # normal concurrency. A successful job finish clears the half-open latch.
         has_outage = db.execute("SELECT 1 FROM governor_control WHERE name='database'").fetchone()
+        # A bounded, token-fenced exact-preparation waiter is not an active
+        # claim. Drain current owners naturally, but do not refill their slots.
+        # A database recovery probe always takes precedence.
+        if not has_outage and _exact_preparation_waiter(db, now):
+            db.commit()
+            return None
         allowed = 1 if has_outage else max_jobs()
         # A denied, authenticated fanout request may reserve the next free
         # Worker turn, not a running slot. Preserve one Python slot, the
@@ -773,6 +791,9 @@ def _claim_worker_heavy(idea_id: str, token: str, *, selected_vo: bool, fanout: 
             owned = row[0] == token and (epoch is None or _worker_probe_owned(db, idea_id, token, epoch, now))
             db.commit()
             return owned, owned and epoch is not None
+        if epoch is None and _exact_preparation_waiter(db, now):
+            db.commit()
+            return False, False
         db.execute("""DELETE FROM resource_leases WHERE scope IN (?,?) AND lease_until<=?""",
                    (WORKER_HEAVY_SCOPE, WORKER_RECOVERY_SCOPE, now))
         running = db.execute("""SELECT COUNT(*) FROM producer_jobs
@@ -1129,50 +1150,83 @@ def resource_slot(
     if wait_seconds is None:
         wait_seconds = 30.0 if scope.startswith("supabase_") else 60.0
     deadline = time.monotonic() + max(0.0, wait_seconds)
-    while True:
-        with _connect() as db:
-            _transaction(db)
-            now = time.time()
-            db.execute("DELETE FROM resource_leases WHERE lease_until < ?", (now,))
-            active = db.execute("SELECT COUNT(*) FROM resource_leases WHERE scope=?", (scope,)).fetchone()[0]
-            allowed = ((not admission_paused() or recovery_read_allowed)
-                       and (allow_during_circuit or not circuit_open(db)))
-            reason = None
-            if scope == EXACT_PREPARATION_SCOPE:
-                reason = _exact_preparation_reason(db, now)
-                allowed = allowed and reason is None and key == EXACT_PREPARATION_KEY and limit == 1
-            elif scope == EXTERNAL_R3_SCOPE and _exact_preparation_active(db, now):
-                reason = "preparation_owned"
-                allowed = False
-            # Freeze only new SMV1 roots; already admitted drains must be
-            # allowed to finish their child transfers during planned quiesce.
-            if scope == "smv1_drain" and smv1_maintenance_active(db):
-                allowed = False
-            reaped = 0
-            if allowed and scope in _SMV1_LOCAL_SCOPES:
-                reaped = _reap_dead_smv1_owners(db, now)
+    waiter_published = False
+    # Always clear only our token on timeout/error; process death is covered
+    # by expiry. An exact waiter cannot refresh, extend or steal another turn.
+    try:
+        while True:
+            with _connect() as db:
+                _transaction(db)
+                now = time.time()
+                db.execute("DELETE FROM resource_leases WHERE lease_until < ?", (now,))
                 active = db.execute("SELECT COUNT(*) FROM resource_leases WHERE scope=?", (scope,)).fetchone()[0]
-            if allowed and active >= limit and scope in _DB_REQUEST_SCOPES:
-                reaped = _reap_dead_db_owners(db, scope, now)
-                active -= reaped
-            if allowed and active < limit:
-                claimed = db.execute("""INSERT OR IGNORE INTO resource_leases
-                    (scope,lease_key,token,lease_until,owner_pid) VALUES(?,?,?,?,?)""",
-                    (scope, lease_key, token, now + LEASE_SECONDS,
-                     os.getpid() if scope in _DB_REQUEST_SCOPES or scope in _SMV1_LOCAL_SCOPES else None)).rowcount
-            else:
-                claimed = 0
-            db.commit()
-        if reaped:
-            logger.warning("reclaimed %s proven-dead-owner resource slot(s): %s", reaped, scope)
-        if claimed:
-            break
-        if time.monotonic() >= deadline:
-            if scope in (EXACT_PREPARATION_SCOPE, EXTERNAL_R3_SCOPE):
-                raise AdmissionDeferred(f"{scope} admission deferred: {reason or 'capacity_or_database_health'}")
-            # Preserve the existing exception contract for all older callers.
-            raise AdmissionDeferred(f"{scope} admission deferred; capacity or database health unavailable")
-        time.sleep(min(DISPATCH_INTERVAL, max(0.0, deadline - time.monotonic())))
+                allowed = ((not admission_paused() or recovery_read_allowed)
+                           and (allow_during_circuit or not circuit_open(db)))
+                reason = None
+                if scope == EXACT_PREPARATION_SCOPE:
+                    reason = _exact_preparation_reason(db, now, token)
+                    exact = key == EXACT_PREPARATION_KEY and limit == 1
+                    allowed = allowed and reason is None and exact
+                    remaining = min(EXACT_PREPARATION_WAIT_MAX, deadline - time.monotonic())
+                    # A reserved fanout and post-preparation FIFO chance
+                    # outrank new demand, even if other work is active.
+                    fifo_cooldown = (db.execute("SELECT 1 FROM producer_jobs WHERE state='queued' AND available_at<=? LIMIT 1", (now,)).fetchone()
+                        and db.execute("SELECT 1 FROM governor_control WHERE name='exact_preparation_turn' AND until_at>?", (now,)).fetchone())
+                    if (exact and not waiter_published and remaining > 0
+                            and reason in ("active_producer", "active_worker", "external_r3_active")
+                            and not _fanout_turn_pending(db, now) and not fifo_cooldown):
+                        db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_key=? AND lease_until<=?",
+                                   (EXACT_PREPARATION_WAITER_SCOPE, EXACT_PREPARATION_KEY, now))
+                        waiter_published = bool(db.execute("""INSERT OR IGNORE INTO resource_leases
+                            (scope,lease_key,token,lease_until) VALUES(?,?,?,?)""",
+                            (EXACT_PREPARATION_WAITER_SCOPE, EXACT_PREPARATION_KEY, token, now+remaining)).rowcount)
+                elif scope == EXTERNAL_R3_SCOPE and (_exact_preparation_active(db, now) or _exact_preparation_waiter(db, now)):
+                    reason = "preparation_owned_or_waiting"
+                    allowed = False
+                # Freeze only new SMV1 roots; already admitted drains must be
+                # allowed to finish their child transfers during planned quiesce.
+                if scope == "smv1_drain" and smv1_maintenance_active(db):
+                    allowed = False
+                reaped = 0
+                if allowed and scope in _SMV1_LOCAL_SCOPES:
+                    reaped = _reap_dead_smv1_owners(db, now)
+                    active = db.execute("SELECT COUNT(*) FROM resource_leases WHERE scope=?", (scope,)).fetchone()[0]
+                if allowed and active >= limit and scope in _DB_REQUEST_SCOPES:
+                    reaped = _reap_dead_db_owners(db, scope, now)
+                    active -= reaped
+                if allowed and active < limit:
+                    claimed = db.execute("""INSERT OR IGNORE INTO resource_leases
+                        (scope,lease_key,token,lease_until,owner_pid) VALUES(?,?,?,?,?)""",
+                        (scope, lease_key, token, now + LEASE_SECONDS,
+                         os.getpid() if scope in _DB_REQUEST_SCOPES or scope in _SMV1_LOCAL_SCOPES else None)).rowcount
+                else:
+                    claimed = 0
+                if claimed and scope == EXACT_PREPARATION_SCOPE:
+                    db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_key=? AND token=?",
+                               (EXACT_PREPARATION_WAITER_SCOPE, EXACT_PREPARATION_KEY, token))
+                db.commit()
+            if reaped:
+                logger.warning("reclaimed %s proven-dead-owner resource slot(s): %s", reaped, scope)
+            if claimed:
+                break
+            if time.monotonic() >= deadline:
+                if scope in (EXACT_PREPARATION_SCOPE, EXTERNAL_R3_SCOPE):
+                    raise AdmissionDeferred(f"{scope} admission deferred: {reason or 'capacity_or_database_health'}")
+                # Preserve the existing exception contract for all older callers.
+                raise AdmissionDeferred(f"{scope} admission deferred; capacity or database health unavailable")
+            time.sleep(min(DISPATCH_INTERVAL, max(0.0, deadline - time.monotonic())))
+    finally:
+        if waiter_published:
+            with _connect() as db:
+                _transaction(db)
+                removed = db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_key=? AND token=?",
+                                     (EXACT_PREPARATION_WAITER_SCOPE, EXACT_PREPARATION_KEY, token)).rowcount
+                if removed:
+                    db.execute("""INSERT INTO governor_control(name,until_at)
+                        VALUES('exact_preparation_turn',?) ON CONFLICT(name)
+                        DO UPDATE SET until_at=excluded.until_at""",
+                        (time.time()+EXACT_PREPARATION_COOLDOWN,))
+                db.commit()
     stopped = threading.Event()
     def _renew() -> bool:
         # Never resurrect an expired resource slot; a newer owner may be
@@ -1309,6 +1363,7 @@ def snapshot() -> dict[str, object]:
             "queued_jobs": queued.get("queued", 0), "paused_jobs": queued.get("paused", 0),
             "runnable_queued_jobs": db.execute("SELECT COUNT(*) FROM producer_jobs WHERE state='queued' AND available_at<=?", (now,)).fetchone()[0],
             "active_exact_preparation": active_resources[EXACT_PREPARATION_SCOPE],
+            "exact_preparation_waiter_pending": bool(_exact_preparation_waiter(db, now)),
             "exact_preparation_wait_reason": _exact_preparation_reason(db, now),
             "coordination_store_id": coordination_store_id(),
             "active_photo_groups": groups,
@@ -1342,7 +1397,7 @@ def next_parked_reconciliation_candidate() -> str | None:
         if (recovery_read_only_active() or admission_paused()
                 or db.execute("SELECT 1 FROM governor_control WHERE name='database'").fetchone()
                 or smv1_maintenance_active(db) or _database_probe_active(db, now)
-                or _exact_preparation_active(db, now)):
+                or _exact_preparation_active(db, now) or _exact_preparation_waiter(db, now)):
             db.commit()
             return None
         # Match claim_next's runnable-time FIFO. A queued row in retry

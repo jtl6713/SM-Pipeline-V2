@@ -344,3 +344,106 @@ def test_final_canonical_drift_after_marker_does_not_write(isolated, monkeypatch
             record_attempt=marker,verify_result=lambda _:pytest.fail("unverified"))
     marker.assert_called_once()
     client.update_record.assert_not_called()
+
+def _await_waiter(timeout=3):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if g.snapshot()["exact_preparation_waiter_pending"]:
+            return
+        time.sleep(.01)
+    pytest.fail("exact preparation demand not published")
+
+
+def test_waiter_drains_existing_owners_without_refill(isolated, monkeypatch):
+    monkeypatch.setattr(g, "DISPATCH_INTERVAL", .02)
+    g.enqueue("recA")
+    first = g.claim_next()
+    assert first
+    assert g.claim_worker_heavy("recWorker", WORKER_TOKEN)
+    g.enqueue("recB")
+    entered = threading.Event()
+    release = threading.Event()
+    def prepare():
+        with g.exact_preparation_slot(wait_seconds=3) as owned:
+            owned()
+            entered.set()
+            assert release.wait(3)
+            owned()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(prepare)
+        try:
+            _await_waiter()
+            assert g.snapshot()["active_exact_preparation"] == 0
+            assert g.claim_worker_heavy("recWorker", WORKER_TOKEN)
+            assert g.renew_worker_heavy("recWorker", WORKER_TOKEN)
+            assert g.renew_job(*first)
+            g.finish_job(*first)
+            assert g.claim_next() is None
+            assert not g.claim_worker_fanout_heavy("recFanout", "b"*32)
+            assert g.release_worker_heavy("recWorker", WORKER_TOKEN)
+            assert not g.claim_worker_heavy("recNew", "c"*32)
+            with pytest.raises(g.AdmissionDeferred):
+                with g.resource_slot(g.EXTERNAL_R3_SCOPE, wait_seconds=0):
+                    pytest.fail("R3 refilled the draining lane")
+            assert entered.wait(3)
+            assert not g.snapshot()["exact_preparation_waiter_pending"]
+            assert g.snapshot()["active_exact_preparation"] == 1
+            assert g.claim_next() is None
+        finally:
+            release.set()
+        future.result(timeout=4)
+    assert g.claim_next()[0] == "recB"
+
+
+def test_waiter_timeout_clears_only_own_demand(isolated, monkeypatch):
+    monkeypatch.setattr(g, "DISPATCH_INTERVAL", .02)
+    g.enqueue("recA")
+    first = g.claim_next()
+    g.enqueue("recB")
+    with pytest.raises(g.AdmissionDeferred):
+        with g.exact_preparation_slot(wait_seconds=.2):
+            pytest.fail("admitted during existing work")
+    assert not g.snapshot()["exact_preparation_waiter_pending"]
+    assert g.job_valid(*first)
+    assert g.claim_next()[0] == "recB"
+
+
+def test_expired_waiter_does_not_block_ordinary_claim(isolated):
+    with g._connect() as db:
+        db.execute("INSERT INTO resource_leases(scope,lease_key,token,lease_until) VALUES(?,?,?,?)",
+                   (g.EXACT_PREPARATION_WAITER_SCOPE, g.EXACT_PREPARATION_KEY, "dead_waiter", time.time()-1))
+    g.enqueue("recA")
+    assert not g.snapshot()["exact_preparation_waiter_pending"]
+    assert g.claim_next()[0] == "recA"
+
+
+def test_waited_preparation_respects_existing_fanout_and_fifo(isolated, monkeypatch):
+    monkeypatch.setattr(g, "DISPATCH_INTERVAL", .02)
+    g.enqueue("recA")
+    assert g.claim_next()
+    with g._connect() as db:
+        db.execute("INSERT INTO resource_leases(scope,lease_key,token,lease_until) VALUES(?,?,?,?)",
+                   (g.FANOUT_TURN_SCOPE, g.FANOUT_TURN_KEY, "pending", time.time()+60))
+    with pytest.raises(g.AdmissionDeferred):
+        with g.exact_preparation_slot(wait_seconds=.1):
+            pytest.fail("reserved fanout overtaken")
+    assert not g.snapshot()["exact_preparation_waiter_pending"]
+    assert g.claim_worker_fanout_heavy("recFanout", WORKER_TOKEN)
+
+
+def test_waiter_does_not_fence_circuit_recovery_probe(isolated, monkeypatch):
+    monkeypatch.setattr(g, "DISPATCH_INTERVAL", .02)
+    g.enqueue("recA")
+    first = g.claim_next()
+    with g._connect() as db:
+        db.execute("INSERT INTO resource_leases(scope,lease_key,token,lease_until) VALUES(?,?,?,?)",
+                   (g.EXACT_PREPARATION_WAITER_SCOPE, g.EXACT_PREPARATION_KEY, "waiter", time.time()+30))
+    g.trip_database_circuit()
+    g.finish_job(*first)
+    g.enqueue("recB")
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=0 WHERE name='database'")
+    assert g.claim_next()[0] == "recB"
+    with pytest.raises(g.AdmissionDeferred):
+        with g.exact_preparation_slot():
+            pytest.fail("half-open circuit bypassed")
