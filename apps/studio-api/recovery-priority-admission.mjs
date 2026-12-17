@@ -52,6 +52,17 @@ export async function readPriorityOwnership(bucket,lane){
    lastSlot:state.lastSlot,lastReceipt:state.lastReceipt,desired:PRIORITY_OWNERS[lane]}:null;
  }catch{return null;}
 }
+// The native photo watcher otherwise starts on every minute, contending
+// with the dedicated Ideas request at its only natural five-minute window.
+// Reserve just that minute after verified ownership, preserving incident,
+// rollback, unguarded, uninitialized, and all other normal watch slots.
+// A failed read is never permission to override either durable lease.
+export async function reserveIdeasAgentWatchSlot(bucket,{cron,scheduledAt,guarded,outageActive,routingEnabled,now=Date.now()}={}){
+ if(cron!=='* * * * *'||guarded!==true||outageActive!==false||routingEnabled!==true||
+    !fresh(scheduledAt,now)||minute(scheduledAt)%5!==0)return false;
+ const row=await readPriorityOwnership(bucket,'asset_ready_ideas');
+ return row?.owner==='agent'&&row.epoch===2&&row.desired?.owner==='agent'&&row.desired?.epoch===2;
+}
 export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute,{
  policy=PRIORITY_OWNERS[lane],now=Date.now,uuid=()=>crypto.randomUUID(),healthy=()=>true
 }={}){

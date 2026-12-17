@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {RECOVERY_PROBE_SUFFIXES,recoveryProbeName,inspectPriorityOwnership,inspectIdeasRequestHealth,verifyProductionCanaryBindings,verifyProductionDeniedHealth,verifyIdeasActiveHealth,verifyActiveIdeasOwnership,verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
+import {verifyBothActiveEvidence,verifyBothActiveOwnership,verifyProductionActiveHealth,RECOVERY_PROBE_SUFFIXES,recoveryProbeName,inspectPriorityOwnership,inspectIdeasRequestHealth,verifyProductionCanaryBindings,verifyProductionDeniedHealth,verifyIdeasActiveHealth,verifyActiveIdeasOwnership,verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 import {PRIORITY_TRIAGE} from '../../apps/studio-api/recovery-shadow-priority-contract.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
@@ -174,6 +174,10 @@ test('Ideas denied canary cannot confuse target configuration or stale/accepted 
  assert.equal(verifyIdeasActiveHealth(active,now-3000,now,now-3000),active);assert.equal(inspectIdeasRequestHealth(active,now).ideasReceipt.owner,'agent');assert.throws(()=>verifyIdeasActiveHealth(value,now-3000,now,now-3000));
  const dual=structuredClone(active);Object.assign(dual.agents.find(a=>a.agent==='stuck_production'),{mutationsEnabled:true,intervention:{status:'not_owner',owner:'legacy',epoch:1,startedAt:now-800,finishedAt:now-700}});assert.equal(verifyProductionDeniedHealth(dual,now-3000,now,now-3000),dual);
  const badDual=structuredClone(dual);badDual.agents.find(a=>a.agent==='stuck_production').intervention.status='returned';assert.throws(()=>verifyProductionDeniedHealth(badDual,now-3000,now,now-3000));
+ const both=structuredClone(dual);Object.assign(both.agents.find(a=>a.agent==='stuck_production').intervention,{status:'returned',owner:'agent',epoch:2});
+ assert.equal(verifyProductionActiveHealth(both,now-3000,now,now-3000),both);
+ for(const mutate of [r=>r.status='not_owner',r=>r.owner='legacy',r=>r.epoch=1,r=>r.startedAt=now-10000]){const bad=structuredClone(both);mutate(bad.agents.find(a=>a.agent==='stuck_production').intervention);assert.throws(()=>verifyProductionActiveHealth(bad,now-3000,now,now-3000));}
+ assert.throws(()=>verifyProductionActiveHealth(dual,now-3000,now,now-3000));
  const noIdeas=structuredClone(dual);noIdeas.agents.find(a=>a.agent==='asset_ready_ideas').intervention.status='not_owner';assert.throws(()=>verifyProductionDeniedHealth(noIdeas,now-3000,now,now-3000));
  for(const mutate of [r=>r.status='returned',r=>r.owner='agent',r=>r.epoch=2,r=>r.startedAt=now-10000]){
   const bad=structuredClone(value);mutate(bad.agents.find(a=>a.agent==='asset_ready_ideas').intervention);assert.throws(()=>verifyIdeasDeniedHealth(bad,now-3000,now,now-3000));
@@ -195,7 +199,7 @@ test('active Ideas readback needs new source-owned epoch2 actual native evaluati
 test('every supported recovery mode and maximum valid run/attempt has a unique bounded Cloudflare name',()=>{
  const run='999999999999999999',attempt='9999';
  const modes=Object.keys(RECOVERY_PROBE_SUFFIXES);
- assert.equal(modes.length,14);
+ assert.equal(modes.length,16);
  const names=modes.map(mode=>recoveryProbeName(run,mode,attempt));
  assert.equal(new Set(names).size,modes.length);
  for(const name of names){assert.ok(name.startsWith('studio-recovery-4874-probe-'));assert.ok(name.length<=63);}
@@ -205,4 +209,21 @@ test('every supported recovery mode and maximum valid run/attempt has a unique b
  assert.throws(()=>recoveryProbeName(run,'preflight','10000'));
  assert.throws(()=>recoveryProbeName(run,'unknown'));
  assert.throws(()=>recoveryProbeName('1'.repeat(19),'preflight'));
+});
+
+test('both active lanes require two scoped native receipts, no failed scan, stale slot, or health-deferred result',()=>{
+ const now=Date.now(),slot=Math.floor((now-120000)/60000);
+ const mk=native=>({owner:'agent',epoch:2,desired:{owner:'agent',epoch:2},inFlight:false,startedAt:null,lastSlot:slot,lastReceipt:{slot,at:now-120000,owner:'agent',epoch:2,outcome:'returned',native}});
+ const v={asset_ready_ideas:mk({status:'returned',examined:2,queued:0,errors:0}),stuck_production:mk({status:'adapter_evaluated',scanned:4,examined:2,attempted:1,confirmedPromoted:0,deferred:1,scopeWithheld:0,healthDeferred:false})};
+ assert.equal(verifyBothActiveOwnership(v,now,now-180000,slot-1),v);
+ for(const mutate of [x=>x.asset_ready_ideas.lastReceipt.native.errors=1,x=>x.asset_ready_ideas.lastReceipt.native={status:'busy'},x=>x.stuck_production.lastReceipt.native={status:'adapter_returned'},x=>x.stuck_production.lastReceipt.native={status:'scan_unavailable'},x=>x.stuck_production.lastReceipt.native.healthDeferred=true,x=>x.stuck_production.lastReceipt.native.attempted=2,x=>x.stuck_production.lastReceipt.native.confirmedPromoted=2,x=>x.stuck_production.owner='legacy',x=>x.stuck_production.desired.epoch=1,x=>x.stuck_production.inFlight=true]){
+  const bad=structuredClone(v);mutate(bad);assert.throws(()=>verifyBothActiveOwnership(bad,now,now-180000,slot-1));
+ }
+ assert.throws(()=>verifyBothActiveOwnership(v,now,now-180000,slot));
+ const source={status:'verified',temporaryBridgeDeleted:true,targetVersion:'source-pin',evidence:v};
+ const target={status:'verified',temporaryBridgeDeleted:true,sourceVersion:'source-pin',evidence:{agents:Object.entries(v).map(([agent,r])=>({agent,intervention:{status:'returned',owner:'agent',epoch:2,startedAt:slot*60000,finishedAt:r.lastReceipt.at+1}}))}};
+ assert.equal(verifyBothActiveEvidence(target,source).productionSlot,slot);
+ for(const mutate of [x=>x.sourceVersion='wrong',x=>x.temporaryBridgeDeleted=false,x=>x.evidence.agents[0].intervention.finishedAt=now-120001,x=>x.evidence.agents[1].intervention.startedAt=(slot-1)*60000]){
+  const bad=structuredClone(target);mutate(bad);assert.throws(()=>verifyBothActiveEvidence(bad,source));
+ }
 });

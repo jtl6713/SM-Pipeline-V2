@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {runPriorityAdmission,readPriorityOwnership,PRIORITY_OWNERS,nativePriorityReceipt} from './recovery-priority-admission.mjs';
+import {reserveIdeasAgentWatchSlot,runPriorityAdmission,readPriorityOwnership,PRIORITY_OWNERS,nativePriorityReceipt} from './recovery-priority-admission.mjs';
 const IDEAS='asset_ready_ideas',PROD='stuck_production',at=Date.parse('2026-12-17T15:00:00Z');
 const bucket=()=>{const data=new Map();let revision=0;return {
  get:async key=>{const v=data.get(key);return v?{etag:v.etag,json:async()=>JSON.parse(v.body)}:null;},
@@ -82,4 +82,20 @@ test('cutover policy grants ONLY Ideas epoch 2; native lease outcome is not reco
  assert.deepEqual(receipt.native,{status:'returned',examined:3,queued:1,errors:0});
  assert.deepEqual(nativePriorityReceipt(IDEAS,'agent',{status:'returned',result:{examined:3,queued:5,errors:0}}),{status:'unverified'});
  assert.deepEqual(nativePriorityReceipt(IDEAS,'agent',{status:'scope_or_health_unverified'}),{status:'scope_or_health_unverified'});
+});
+
+test('reserve one healthy five-minute watch slot only after exact durable Ideas ownership; no writes or override',async()=>{
+ const b=bucket(),opts={cron:'* * * * *',scheduledAt:at+300000,now:at+300000,guarded:true,outageActive:false,routingEnabled:true};
+ assert.equal(await reserveIdeasAgentWatchSlot(b,opts),false);
+ await run(b,IDEAS,'legacy',at,()=>({examined:1,queued:0,errors:0}));
+ assert.equal(await reserveIdeasAgentWatchSlot(b,opts),false);
+ await run(b,IDEAS,'agent',at+60000,()=>assert.fail('transfer cannot execute'),PRIORITY_OWNERS[IDEAS]);
+ const before=await readPriorityOwnership(b,IDEAS);
+ assert.equal(await reserveIdeasAgentWatchSlot({...b,put:()=>assert.fail('read only')},opts),true);
+ assert.deepEqual(await readPriorityOwnership(b,IDEAS),before);
+ for(let m=1;m<5;m++)assert.equal(await reserveIdeasAgentWatchSlot(b,{...opts,scheduledAt:opts.scheduledAt+m*60000,now:opts.now+m*60000}),false);
+ for(const bad of [{cron:'*/5 * * * *'},{guarded:false},{outageActive:true},{routingEnabled:false},{now:opts.now+60000},{now:opts.now-1}])assert.equal(await reserveIdeasAgentWatchSlot(b,{...opts,...bad}),false);
+ assert.equal(await reserveIdeasAgentWatchSlot({...b,get:async()=>{throw Error('unavailable');}},opts),false);
+ await run(b,IDEAS,'legacy',at+120000,()=>assert.fail('transfer cannot execute'),{epoch:3,owner:'legacy'});
+ assert.equal(await reserveIdeasAgentWatchSlot(b,opts),false);
 });
