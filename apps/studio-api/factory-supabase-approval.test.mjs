@@ -648,6 +648,7 @@ test("#4891 LA Broadway incident passes exact selected sources to reviewer and s
   globalThis.fetch=async (url,init={})=>{
     const u=new URL(url);
     if(u.origin===BASE && u.pathname.endsWith('/production_requests')) {
+      assert.equal(init.method || 'GET','GET','request source is read-only');
       const filter=u.searchParams.get('id');
       if(filter==='in.('+requestId+')') {
         const item={platform:incident.platform,output_type:incident.studio_output_type};
