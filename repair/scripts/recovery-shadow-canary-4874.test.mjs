@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectPriorityOwnership,inspectIdeasRequestHealth,verifyProductionCanaryBindings,verifyProductionDeniedHealth,verifyIdeasActiveHealth,verifyActiveIdeasOwnership,verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
+import {recoveryProbeName,inspectPriorityOwnership,inspectIdeasRequestHealth,verifyProductionCanaryBindings,verifyProductionDeniedHealth,verifyIdeasActiveHealth,verifyActiveIdeasOwnership,verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 import {PRIORITY_TRIAGE} from '../../apps/studio-api/recovery-shadow-priority-contract.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
@@ -190,4 +190,13 @@ test('active Ideas readback needs new source-owned epoch2 actual native evaluati
   const bad=structuredClone(value);mutate(bad.asset_ready_ideas);assert.throws(()=>verifyActiveIdeasOwnership(bad,now,now-180000,slot-1));
  }
  assert.throws(()=>verifyActiveIdeasOwnership(value,now,now-180000,slot));
+});
+
+test('independent native ownership diagnostic uses a unique Worker name within the provider limit',()=>{
+ const run='50100375928',mode='priority-ownership-inspect';
+ const name=recoveryProbeName(run,mode);
+ assert.equal(name,'studio-recovery-4874-probe-50100375928-owner-inspect');assert.ok(name.length<=63);
+ assert.notEqual(name,recoveryProbeName(run,'ownership-readback'));
+ assert.throws(()=>recoveryProbeName('unsafe/id',mode));
+ assert.throws(()=>recoveryProbeName(run,'x'.repeat(70)));
 });
