@@ -14575,9 +14575,13 @@ export async function pulseIdeaTimedScriptWriter(env, idea, catalog, { creativeF
   const title = String(f(idea, "Candidate_Title") || "").trim();
   const summary = String(f(idea, "Idea_Summary") || "").trim();
   const location = String(f(idea, "Primary_Location") || f(idea, "Neighborhood_or_Area") || "").trim();
-  const marketRaw = f(idea, "Market_Name");
-  const market = (Array.isArray(marketRaw) ? String(marketRaw[0] || "") : String(marketRaw || "")).trim() || "Chicago";
   const profileId = firstLinkedRecordId(f(idea, "Content_Profile"));
+  if (!profileId || !/^rec[A-Za-z0-9]{14}$/.test(profileId))
+    throw new HttpError(409, "Creative market unavailable: select a content profile before generating a script.");
+  const selectedProfile = await airtableFetch(env, "tblNYg2QB0BmmVACy", profileId);
+  const marketRaw = f(selectedProfile, "Market_Name");
+  const market = (Array.isArray(marketRaw) ? String(marketRaw[0] || "") : String(marketRaw || "")).trim();
+  if (!market) throw new HttpError(409, "Creative market unavailable: selected profile has no market.");
   let creativeGuidance = {};
   if (profileId && /^rec[A-Za-z0-9]{14}$/.test(profileId)) {
     // Global and profile directions are read from Supabase only. A profile

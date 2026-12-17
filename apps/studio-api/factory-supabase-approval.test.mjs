@@ -616,3 +616,14 @@ test("#3096 approved reservation read preserves exact Factory projection in one 
   const restored=await factorySupabaseReservationRows({...env,STUDIO_3096_MAE_JOINED_READ_DISABLED:"true"},[IDS[0]],{rest:async()=>{throw Error("rollback must use legacy reader");}});
   assert.deepEqual(restored.get(IDS[0]).record,legacy.record);
 });
+
+
+test("confirmed output copy mismatch prevents approval before the canonical write", async t => {
+  const mock = mockSupabase(t, [output(IDS[0], 8946)]);
+  await assert.rejects(factorySupabaseApproveOutput(env, IDS[0], PROFILE_ID, {
+    requestId: "factory_copy_mismatch", policy,
+    reviewCopy: async () => ({status:"confirmed_mismatch",reason:"Chicago copy on LA output"}),
+    verifyImages: async readiness => readiness,
+  }), /caption or hashtags conflict with its profile/);
+  assert.equal(mock.calls.filter(call => call.method === "PATCH").length, 0);
+});
