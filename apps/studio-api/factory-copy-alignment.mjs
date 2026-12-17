@@ -7,7 +7,7 @@ const masterIds=x=>[x?.id,x?.media_asset_record_id,x?.mediaAssetRecordId].filter
 
 export async function reviewFactoryOutputCopy(entry,{readRequest,review}={}) {
   const row=entry?.row||{}, market=norm(entry?.profileMarket)==="new york"?"new york city":norm(entry?.profileMarket);
-  const copy=[row.output_caption,row.output_hashtags].filter(Boolean).join("\n");
+  const copy=[row.output_title,row.output_caption,row.output_hashtags].filter(Boolean).join("\n");
   if (!Object.hasOwn(CITIES,market)||!copy||!entry?.productionRequestId)
     return {status:"uncertain",reason:"insufficient_output_context"};
   if (!Object.keys(CITIES).some(city=>city!==market&&has(copy,city)))
