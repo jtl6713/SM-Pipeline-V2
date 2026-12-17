@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "operation": "verify_post_source_release_only",
+  "target": "studio-recovery-worker",
+  "phase": "ideas_post_reservation",
+  "ideas_owner_epoch": 2,
+  "production_owner_epoch": 1,
+  "source_release_run": "50114814908",
+  "prior_denial_run": "50113160015",
+  "expected_worker_version": "acfffe0d-6444-4273-8a1f-6c9f84032b9a",
+  "expected_source_version": "f941b56d-22e8-4bb3-ad25-c5a50c41625c",
+  "source_min_observed_at": "2026-12-17T17:32:17Z",
+  "previous_idea_slot": 29958800
+}
