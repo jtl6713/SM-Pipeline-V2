@@ -306,3 +306,72 @@ def test_4522_matching_manifest_and_marker_are_both_required():
     assert g.verified_gallery(row) and _output_file_ready(row)
     row["fields"]["Render_Clip_List_JSON"]=json.dumps(clips[::-1])
     assert not g.native_review_manifest_ready(row) and not _output_file_ready(row)
+
+
+
+def test_large_crop_verified_decoder_draft_preserves_full_composition_and_output_budget():
+    import hashlib
+    from PIL import ImageDraw
+    source=io.BytesIO()
+    with Image.new("RGB",(4320,5400),(230,20,30)) as img:
+        draw=ImageDraw.Draw(img)
+        draw.rectangle((0,0,600,600),fill=(20,220,30))
+        draw.rectangle((3720,4800,4319,5399),fill=(30,40,230))
+        img.save(source,"JPEG",quality=95)
+    data=source.getvalue();sha=hashlib.sha256(data).hexdigest()
+    with pytest.raises(RuntimeError,match="geometry"):
+        g._prepare_body_jpeg(data)
+    normalized=g._prepare_verified_large_body_jpeg(data,len(data),sha)
+    assert len(normalized)<=8*1024*1024 and g._image_proof(normalized)
+    with Image.open(io.BytesIO(normalized)) as image:
+        assert image.size==g.SIZE and image.getpixel((20,20))[1]>180 and image.getpixel((1050,1320))[2]>180
+    with pytest.raises(RuntimeError,match="receipt"):
+        g._prepare_verified_large_body_jpeg(data,len(data),"0"*64)
+    # Bounds must be applied before load even for a real, otherwise correct JPEG.
+    original=g.DRAFT_PIXELS
+    try:
+        g.DRAFT_PIXELS=1
+        with pytest.raises(RuntimeError,match="draft budget"):
+            g._prepare_verified_large_body_jpeg(data,len(data),sha)
+    finally:
+        g.DRAFT_PIXELS=original
+
+
+def test_large_crop_receipt_requires_both_exact_provider_and_preview_lineage():
+    rid="rec"+"r"*14;sid="source";dest="rec"+"d"*14
+    drive="verified_drive_identity";aid="rec"+"a"*14;master_id="rec"+"m"*14
+    tid="ITEM4-VARIANT-fill-crop-v2-"+rid+"-"+sid+"-4x5"
+    size=14_343_915;sha="a"*64
+    master={"id":sid,"source_google_drive_file_id":"master_drive","media_asset_record_id":master_id}
+    clip={"source_asset_id":sid,"google_drive_file_id":drive,"media_asset_record_id":master_id,"url":"preview"}
+    proof={"producer":"item4.platform_variant","provider":"google_drive","schema_version":1,"recipe_version":"fill-crop-v2",
+           "aspect_ratio":"4:5","target_dimensions":{"width":1080,"height":1350},"transfer_id":tid,
+           "provider_file_id":drive,"source_asset_identity":sid,"source_drive_file_id":"master_drive",
+           "source_media_asset_id":master_id,"output_bytes":size,"output_sha256":sha}
+    preview={"schema_version":1,"producer":"item4.preview","provider":"r2","transfer_id":tid,
+             "production_request_record_id":rid,"source_drive_file_id":drive,"provider_key":"preview_key",
+             "content_type":"image/jpeg","upload_receipt_verified":True,"output_bytes":size,"output_sha256":sha}
+    crop={"aspect_ratio":"4:5","width":1080,"height":1350,"drive_file_id":drive,"transfer_id":tid,
+          "production_request_record_id":rid,"media_asset_record_id":aid,"source_asset_id":sid,
+          "source_drive_file_id":"master_drive","source_media_asset_id":master_id,"preview_url":"preview",
+          "target_production_request_output_ids":[dest],"preview_r2_key":"preview_key","preview_artifact_lifecycle_v1":preview}
+    asset={"airtable_record_id":aid,"google_drive_file_id":drive,"file_size_bytes":size,
+           "metadata":{"studio_transfer_id":tid,"artifact_lifecycle_v1":proof}}
+    assert g._large_crop_receipt(asset,crop,clip,master,rid,dest)==(size,sha)
+    for bad in ({**crop,"source_drive_file_id":"foreign"}, {**crop,"target_production_request_output_ids":[]},
+                {**crop,"preview_artifact_lifecycle_v1":{**preview,"output_sha256":"b"*64}}):
+        with pytest.raises(RuntimeError,match="provenance"):
+            g._large_crop_receipt(asset,bad,clip,master,rid,dest)
+    with pytest.raises(RuntimeError,match="provenance"):
+        g._large_crop_receipt({**asset,"file_size_bytes":size+1},crop,clip,master,rid,dest)
+
+
+def test_stale_native_preapproval_only_for_clean_original_unapproved_revision():
+    row={"output_status":"In Production","review_status":"Pending Review","publish_status":"Ready to Publish",
+         "publish_retry_eligible":True,"auto_publish_enabled":False,"do_not_publish":False,
+         "platform_output_type":"Instagram Carousel","render_status":"Native Photo Route","selected_assets":{"authority":g.AUTHORITY}}
+    assert not g._safe_output(row) and g._stale_native_preapproval(row)
+    for change in ({"production_approved_at":"now"},{"scheduled_post_date":"now"},{"publish_retry_eligible":False},
+                   {"auto_publish_enabled":True},{"error_messages":{"Publish_Attempt_Count":1}},
+                   {"selected_assets":{g.KEY:{"complete":True}}},{"review_status":"Approved"}):
+        assert not g._stale_native_preapproval({**row,**change})

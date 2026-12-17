@@ -221,6 +221,116 @@ def _prepare_body_jpeg(data):
     return normalized
 
 
+
+LARGE_CROP_BYTES = 24 * 1024 * 1024
+LARGE_CROP_PIXELS = 84_000_000
+DRAFT_PIXELS = 16_000_000
+
+
+def _large_crop_receipt(asset, crop, clip, master, rid, destination):
+    """Only allow the larger input budget for exact hash-bound Item 4 bytes."""
+    meta=asset.get("metadata") or {}
+    proof=meta.get("artifact_lifecycle_v1") or {}
+    preview=crop.get("preview_artifact_lifecycle_v1") or {}
+    size=proof.get("output_bytes")
+    sha=proof.get("output_sha256")
+    drive=crop.get("drive_file_id")
+    source=master.get("source_google_drive_file_id") or master.get("google_drive_file_id")
+    aid=master.get("media_asset_record_id")
+    sid=clip.get("source_asset_id")
+    tid=crop.get("transfer_id")
+    if not (type(size) is int and 8*1024*1024 < size <= LARGE_CROP_BYTES
+            and asset.get("file_size_bytes")==size and re.fullmatch(r"[a-f0-9]{64}",str(sha or ""))
+            and proof.get("producer")=="item4.platform_variant" and proof.get("provider")=="google_drive"
+            and proof.get("schema_version")==1 and proof.get("recipe_version")=="fill-crop-v2"
+            and proof.get("aspect_ratio")==crop.get("aspect_ratio")=="4:5"
+            and proof.get("target_dimensions")=={"width":1080,"height":1350}
+            and crop.get("width")==1080 and crop.get("height")==1350
+            and proof.get("transfer_id")==meta.get("studio_transfer_id")==tid=="ITEM4-VARIANT-fill-crop-v2-"+rid+"-"+str(sid)+"-4x5"
+            and isinstance(drive,str) and re.fullmatch(r"[A-Za-z0-9_-]{15,}",drive)
+            and proof.get("provider_file_id")==asset.get("google_drive_file_id")==clip.get("google_drive_file_id")==drive
+            and crop.get("production_request_record_id")==rid and asset.get("airtable_record_id")==crop.get("media_asset_record_id")
+            and source and aid and sid and master.get("id")==sid==crop.get("source_asset_id")==proof.get("source_asset_identity")
+            and source==crop.get("source_drive_file_id")==proof.get("source_drive_file_id")
+            and aid==crop.get("source_media_asset_id")==proof.get("source_media_asset_id")==clip.get("media_asset_record_id")
+            and clip.get("url")==crop.get("preview_url") and destination in (crop.get("target_production_request_output_ids") or [])
+            and preview.get("schema_version")==1 and preview.get("producer")=="item4.preview" and preview.get("provider")=="r2"
+            and preview.get("transfer_id")==tid and preview.get("production_request_record_id")==rid
+            and preview.get("source_drive_file_id")==drive and preview.get("provider_key")==crop.get("preview_r2_key")
+            and preview.get("content_type")=="image/jpeg" and preview.get("upload_receipt_verified") is True
+            and preview.get("output_bytes")==size and preview.get("output_sha256")==sha):
+        raise RuntimeError("Native gallery large crop provenance unverified")
+    return size,sha
+
+
+def _download_verified_large_crop(drive, fid, size, sha):
+    """Bound provider reads before buffering, verify exact bytes and revision."""
+    fields="id,mimeType,size,trashed,modifiedTime"
+    before=drive.get_file(fid,fields=fields)
+    if (before.get("id")!=fid or before.get("trashed") is not False or before.get("mimeType")!="image/jpeg"
+            or str(before.get("size"))!=str(size)):
+        raise RuntimeError("Native gallery large crop Drive metadata differs")
+    received=bytearray()
+    with requests.get("https://www.googleapis.com/drive/v3/files/"+fid,
+                      params={"alt":"media","supportsAllDrives":"true"},
+                      headers={"Authorization":"Bearer "+drive.access_token()},
+                      stream=True,timeout=(5,60),allow_redirects=False) as response:
+        if response.status_code!=200 or response.headers.get("Content-Type","").split(";")[0].lower()!="image/jpeg":
+            raise RuntimeError("Native gallery large crop Drive read failed")
+        for chunk in response.iter_content(65536):
+            if len(received)+len(chunk)>size:
+                raise RuntimeError("Native gallery large crop byte budget exceeded")
+            received.extend(chunk)
+    data=bytes(received)
+    if len(data)!=size or hashlib.sha256(data).hexdigest()!=sha or drive.get_file(fid,fields=fields)!=before:
+        raise RuntimeError("Native gallery large crop Drive receipt mismatch")
+    return data
+
+
+def _prepare_verified_large_body_jpeg(data, size, sha):
+    """Decode a verified matching-aspect JPEG using decoder-level subsampling.
+
+    Full input geometry remains bounded. The decoder is asked to downsample
+    before load, and its resulting dimensions must independently fit the
+    ordinary 16M-pixel budget; no uncapped full-resolution pixel allocation.
+    Original Drive bytes and exact crop are never changed.
+    """
+    if not isinstance(data,bytes) or not 0<len(data)==size<=LARGE_CROP_BYTES or hashlib.sha256(data).hexdigest()!=sha:
+        raise RuntimeError("Native gallery large crop byte receipt mismatch")
+    with Image.open(io.BytesIO(data)) as source:
+        w,h=source.size
+        if (source.format!="JPEG" or w*SIZE[1]!=h*SIZE[0] or w<SIZE[0] or h<SIZE[1]
+                or w*h>LARGE_CROP_PIXELS or source.getexif().get(274,1)!=1):
+            raise RuntimeError("Native gallery large crop geometry or orientation invalid")
+        source.verify()
+    with Image.open(io.BytesIO(data)) as source:
+        source.draft("RGB",SIZE)
+        w,h=source.size
+        if w*h>DRAFT_PIXELS or w<SIZE[0] or h<SIZE[1] or w*SIZE[1]!=h*SIZE[0]:
+            raise RuntimeError("Native gallery large crop decoder draft budget or geometry invalid")
+        source.load()
+        out=io.BytesIO()
+        source.convert("RGB").resize(SIZE,Image.Resampling.LANCZOS).save(out,format="JPEG",quality=95,optimize=True)
+    normalized=out.getvalue()
+    _image_proof(normalized)
+    return normalized
+
+
+def _stale_native_preapproval(row):
+    """Exact unapproved native route; a stale label is not publish authority."""
+    bag=row.get("error_messages") or {}
+    return (row.get("output_status")=="In Production" and row.get("review_status")=="Pending Review"
+            and row.get("publish_status")=="Ready to Publish" and row.get("publish_retry_eligible") is True
+            and row.get("auto_publish_enabled") is False and row.get("do_not_publish") is False
+            and _safe_output({**row,"publish_status":"Not Ready"})
+            and not any(row.get(k) for k in ("production_approved_at","scheduled_post_date","studio_scheduled_at",
+                    "youtube_scheduled_publish_at","published_at","platform_post_url","platform_publish_response",
+                    "platform_publish_response_text","publish_asset_url","final_file_url","studio_preview_url","remotion_job_id",
+                    "publish_hold_reason","publish_hold_source"))
+            and not (row.get("selected_assets") or {}).get(KEY)
+            and not any(v for k,v in bag.items() if re.search(r"approval|publish|scheduled|render_claim|hold",k,re.I)))
+
+
 def _stage(uploader, data, parent_id):
     sha = _image_proof(data)
     key = f"studio/previews/watermarked/studio-gallery-2873/{parent_id}/{sha}.jpg"
@@ -394,7 +504,7 @@ def _legacy_caption(client, request, parent, row):
     return caption_with_hashtags(text, str(themes.get("hashtags") or ""))
 
 
-def complete_gallery(client, request, parent, output, *, require_owned=None, expected_revision=None, exact_original_drive_cover=None):
+def complete_gallery(client, request, parent, output, *, require_owned=None, expected_revision=None, exact_original_drive_cover=None, recover_stale_preapproval=False):
     """Rebuild exact unapproved owner-uploaded gallery; retry uses fixed slide IDs."""
     cfg = client._settings
     def guard():
@@ -409,7 +519,8 @@ def complete_gallery(client, request, parent, output, *, require_owned=None, exp
     if not all(REC.fullmatch(x) for x in (oid, pid, rid)):
         raise RuntimeError("Native gallery identity invalid")
     row = _one(read(f"platform_outputs?airtable_record_id=eq.{oid}&select=*&limit=2"))
-    if not _safe_output(row):
+    stale_preapproval = bool(recover_stale_preapproval and require_owned is not None and expected_revision is not None and _stale_native_preapproval(row))
+    if not _safe_output(row) and not stale_preapproval:
         raise RuntimeError("Native gallery not an unapproved safe production output")
     fanout = _fanout_hold(row)
     if require_owned is not None and (expected_revision is None or row != expected_revision or fanout or row.get("do_not_publish") is not False):
@@ -457,6 +568,7 @@ def complete_gallery(client, request, parent, output, *, require_owned=None, exp
     # Preserve the original inventory and never pull unrelated assets.
     sources = request_row.get("master_assets") or []
     source_ids = {str(s.get("id")) for s in sources if isinstance(s, dict)}
+    source_catalog = {str(s.get("id")):s for s in sources if isinstance(s,dict)}
     crop_rows = read(f"studio_media_transfer_queue?payload->>production_request_record_id=eq.{rid}"
                      "&payload->>aspect_ratio=eq.4%3A5&status=eq.Ready&select=payload&limit=100")
     if not isinstance(crop_rows, list):
@@ -541,14 +653,26 @@ def complete_gallery(client, request, parent, output, *, require_owned=None, exp
         if (source_id not in source_ids or not REC.fullmatch(str(asset_id or ""))
                 or not drive_id or crop.get("width") != 1080 or crop.get("height") != 1350):
             raise RuntimeError("Native gallery crop ownership or geometry not verified")
-        asset = _one(read(f"media_assets?airtable_record_id=eq.{asset_id}&select=airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,metadata&limit=2"))
+        asset = _one(read(f"media_assets?airtable_record_id=eq.{asset_id}&select=airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,file_size_bytes,metadata&limit=2"))
         if not _owned(asset, profile, drive_id):
             raise RuntimeError("Native gallery source is unavailable or rights unverified")
         if (legacy or fanout) and drive_id != clip.get("google_drive_file_id"):
             raise RuntimeError("Legacy gallery crop Drive provenance changed")
-        raw, _ = drive.download_file(drive_id, timeout=60)
         try:
-            body = _prepare_body_jpeg(raw)
+            receipt_bytes=(asset.get("metadata") or {}).get("artifact_lifecycle_v1",{}).get("output_bytes")
+            if (type(receipt_bytes) is int and receipt_bytes>8*1024*1024
+                    or type(asset.get("file_size_bytes")) is int and asset["file_size_bytes"]>8*1024*1024):
+                target=_one(read(f"production_request_outputs?platform_output_id=eq.{row['id']}&select=airtable_record_id,production_request_id,content_item_id,platform,enabled,aspect_ratio&limit=2"))
+                if (target.get("production_request_id")!=request_row["id"] or target.get("content_item_id")!=parent_row["id"]
+                        or target.get("platform")!=row.get("platform") or target.get("enabled") is not True or target.get("aspect_ratio")!="4:5"):
+                    raise RuntimeError("Native gallery large crop destination unverified")
+                size,digest=_large_crop_receipt(asset,crop,clip,source_catalog[source_id],rid,target["airtable_record_id"])
+                guard()
+                raw=_download_verified_large_crop(drive,drive_id,size,digest)
+                body=_prepare_verified_large_body_jpeg(raw,size,digest)
+            else:
+                raw, _ = drive.download_file(drive_id, timeout=60)
+                body = _prepare_body_jpeg(raw)
         except (RuntimeError, OSError, ValueError) as exc:
             raise RuntimeError(f"Native gallery source {asset_id}: {exc}") from exc
         # Different Drive IDs can carry identical source bytes (#10430).
@@ -649,6 +773,8 @@ def complete_gallery(client, request, parent, output, *, require_owned=None, exp
                    "image_output_selected":True,"image_count":len(prepared),"asset_aspect_family":"4:5",
                    **({"fb_image_publish_mode":"Multi-Photo Collage"} if row.get("platform")=="Facebook" else {})}
         hold_filter = "&do_not_publish=eq.true&publish_hold_set_at=eq."+quote(row["publish_hold_set_at"])
+    if stale_preapproval:
+        hold_filter += "&publish_status=eq.Ready%20to%20Publish&review_status=eq.Pending%20Review&production_approved_at=is.null&publish_retry_eligible=eq.true"
     # CAS on exact output revision. No approval, schedule or publication.
     changed = write(f"platform_outputs?id=eq.{row['id']}&updated_at=eq."+quote(row["updated_at"])
                     +hold_filter+"&published_at=is.null&studio_scheduled_at=is.null",
