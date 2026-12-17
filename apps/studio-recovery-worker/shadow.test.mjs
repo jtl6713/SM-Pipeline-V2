@@ -136,3 +136,15 @@ test('existing Ideas catalog qualification evidence remains partial, revision-sc
  s.ideaQualifications.rows[0].profileId=rid(999);
  assert.equal(validateInventory(s,t).ideaQualifications,null);
 });
+
+
+test('Past Due receives existing structural 60 minute risks without changing any Home bucket or action owner',()=>{
+ const t=Date.now(),s=snapshot(t),id=s.buckets.failed.rows[0].id,profileId=s.buckets.failed.rows[0].profileId;
+ s.predueObservation={coverage:'existing_structural_predue_receipt_60m',observedAt:t,rows:[{id,profileId,dueAt:t+60*60000,reasons:['missing_studio_clock']}]};
+ const x=validateInventory(s,t),p=summarizeAgent('past_due',x,null,t);
+ assert.equal(p.rawCount,1);assert.equal(p.predueSummary.scanned,1);assert.equal(p.predueSummary.atRisk,1);
+ assert.equal(p.predueSummary.failedOverlap,1);assert.equal(p.verifiedRecoveries,null);assert.equal(p.actionableCount,null);assert.equal(p.mutationsEnabled,false);
+ assert.equal(summarizeAgent('failed',x,null,t).predueSummary,null);
+ s.predueObservation.rows[0].profileId=rid(999);
+ assert.equal(validateInventory(s,t).predueObservation,null);
+});
