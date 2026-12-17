@@ -28,6 +28,7 @@ jobs:
           persist-credentials: false
       - run: |
           bash -n .github/scripts/issue4891-calibrate.sh
+          python3 -c "import base64,gzip,json,pathlib; p=pathlib.Path('.github/scripts/issue4891-calibrate.ps1').read_text(); x={k:pathlib.Path(v).read_text() for k,v in [('module','repair/scripts/issue4891_copy_alignment.py'),('driver','repair/scripts/issue4891_calibrate.py')]}; e=base64.b64encode(gzip.compress(json.dumps(x,separators=(',',':')).encode(),mtime=0)).decode(); assert len(p.replace('__PAYLOAD_B64__',e)) <= 8000"
           python3 -m py_compile repair/scripts/issue4891_calibrate.py repair/scripts/issue4891_copy_alignment.py
           PYTHONPATH=services/pipeline-runner:repair/scripts python3 repair/scripts/issue4891_calibrate.py --self-test
       - shell: pwsh

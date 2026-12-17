@@ -6,8 +6,13 @@ if(-not $python){throw 'calibration_python_unavailable'}
 $tmp=Join-Path ([IO.Path]::GetTempPath()) ('copy4891-'+[Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
-  [IO.File]::WriteAllBytes((Join-Path $tmp 'issue4891_copy_alignment.py'),[Convert]::FromBase64String('__ALIGNMENT_B64__'))
-  [IO.File]::WriteAllBytes((Join-Path $tmp 'issue4891_calibrate.py'),[Convert]::FromBase64String('__CALIBRATION_B64__'))
+  $bytes=[Convert]::FromBase64String('__PAYLOAD_B64__')
+  $inputStream=[IO.MemoryStream]::new($bytes)
+  $gzip=[IO.Compression.GZipStream]::new($inputStream,[IO.Compression.CompressionMode]::Decompress)
+  $reader=[IO.StreamReader]::new($gzip,[Text.Encoding]::UTF8)
+  try {$payload=$reader.ReadToEnd() | ConvertFrom-Json} finally {$reader.Dispose();$gzip.Dispose();$inputStream.Dispose()}
+  [IO.File]::WriteAllText((Join-Path $tmp 'issue4891_copy_alignment.py'),[string]$payload.module,[Text.UTF8Encoding]::new($false))
+  [IO.File]::WriteAllText((Join-Path $tmp 'issue4891_calibrate.py'),[string]$payload.driver,[Text.UTF8Encoding]::new($false))
   $env:PYTHONPATH=$root
   Set-Location -LiteralPath $root
   & $python (Join-Path $tmp 'issue4891_calibrate.py')
