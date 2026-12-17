@@ -1,3 +1,4 @@
+import {sanitizeProductionAgentEvaluation} from './recovery-priority-production-contract.mjs';
 // #4874: private control-plane ownership for two existing recovery admissions.
 // R2 conditional writes fence invocations. Supabase domain state and existing
 // per-Idea revision CAS / Runner native family claim remain authoritative.
@@ -35,7 +36,7 @@ const status=(s,extra={})=>({status:s,...extra});
 export function nativePriorityReceipt(lane,actor,result){
  const safe=['busy','unavailable','scope_or_health_unverified'];
  if(safe.includes(result?.status))return {status:result.status};
- if(lane==='stuck_production')return {status:result?.status==='adapter_returned'?'adapter_returned':'unverified'};
+ if(lane==='stuck_production')return actor==='agent'?sanitizeProductionAgentEvaluation(result):{status:result?.status==='adapter_returned'?'adapter_returned':'unverified'};
  const counters=actor==='agent'?(result?.status==='returned'?result.result:null):result;
  if(!counters||!['examined','queued','errors'].every(k=>Number.isSafeInteger(counters[k])&&counters[k]>=0)||
     counters.examined>500||counters.queued>3||counters.queued+counters.errors>counters.examined)return {status:'unverified'};
