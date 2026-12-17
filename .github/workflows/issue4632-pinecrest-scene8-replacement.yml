@@ -8,9 +8,6 @@ on:
     paths: ['repair/scripts/issue4632-pinecrest-scene8-replacement.py','.github/workflows/issue4632-pinecrest-scene8-replacement.yml','apps/studio-api/migrations/20261217_pinecrest_scene8_replacement_4632.sql','apps/studio-api/tests/pinecrest-scene8-replacement-4632.sql']
 permissions:
   contents: read
-concurrency:
-  group: chicagoshining-studio-api-production-deploy
-  cancel-in-progress: false
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -37,6 +34,9 @@ jobs:
   recover:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: validate
+    concurrency:
+      group: chicagoshining-studio-api-production-deploy
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
