@@ -56,7 +56,9 @@ def main():
         import ai_api_router
         ai_api_router._alert_if_primary=lambda *args,**kwargs: None
         ai_api_router.record_success=lambda *args,**kwargs: None
+    previous_failure = [False]
     def checked_review(prompt):
+        if previous_failure[0]: raise RuntimeError("review previously unavailable")
         try:
             return review_inherited_copy(prompt)
         except Exception as exc:
@@ -65,7 +67,11 @@ def main():
             kind=type(exc).__name__
             module=getattr(exc,"name",None) if isinstance(exc,ModuleNotFoundError) else None
             if not isinstance(module,str) or not all(c.isalnum() or c in "._" for c in module): module=None
-            print("COPY4891_PROVIDER_ERROR="+json.dumps({"kind":kind,"module":module},separators=(",",":")))
+            import os, traceback
+            frames=[{"file":os.path.basename(frame.filename),"function":frame.name,"line":frame.lineno}
+                    for frame in traceback.extract_tb(exc.__traceback__)[-5:]]
+            previous_failure[0] = True
+            print("COPY4891_PROVIDER_ERROR="+json.dumps({"kind":kind,"module":module,"frames":frames},separators=(",",":")))
             raise
     rows=run(fake if test else checked_review)
     problems=[r for r in rows if (r["status"]=="confirmed_mismatch") != r["expected_mismatch"]
