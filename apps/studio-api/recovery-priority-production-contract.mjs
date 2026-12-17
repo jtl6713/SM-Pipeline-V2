@@ -1,5 +1,13 @@
 // Private agent-only Production evaluation contract. Legacy recovery remains
 // on its original path; only the already guarded native adapter may report.
+// A distinct target configuration must be released AFTER the source release
+// is verified. The old target's already-enabled request flag is not a vote
+// to transfer ownership; it can only receive a safe denial.
+export const PRODUCTION_TRANSFER_PROTOCOL='production-agent-epoch2-v1';
+export const productionTransferProtocolAllowed=value=>value===PRODUCTION_TRANSFER_PROTOCOL;
+export function unarmedProductionDenial(row){
+ return row?.owner==='legacy'&&row.epoch===1?{status:'not_owner',owner:'legacy',epoch:1}:{status:'unavailable'};
+}
 export const PRODUCTION_AGENT_PROFILE_IDS=Object.freeze(['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort());
 export const exactProductionAgentProfiles=ids=>Array.isArray(ids)&&ids.length===4&&[...ids].sort().join(',')===PRODUCTION_AGENT_PROFILE_IDS.join(',');
 export function scopedProductionPair(allowed,ideaLinks,parentLinks){
