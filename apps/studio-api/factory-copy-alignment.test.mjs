@@ -65,3 +65,18 @@ test("cross-city comparison title remains nonblocking when reviewer accepts it",
   const result=await reviewFactoryOutputCopy(entry,{readRequest:request,review:async()=>({status:"clear_or_uncertain",reason:"explicit_city_comparison"})});
   assert.notEqual(result.status,"confirmed_mismatch");
 });
+
+
+test("city-prefixed CamelCase hashtags reach contextual review without false certainty",async()=>{
+  const entry=base(); entry.row.output_title="Broadway"; entry.row.output_caption="Historic theaters"; entry.row.output_hashtags="#ChicagoTheatre";
+  let seen;
+  const result=await reviewFactoryOutputCopy(entry,{readRequest:request,review:async ctx=>{seen=ctx;return mismatch();}});
+  assert.equal(result.status,"confirmed_mismatch");
+  assert.match(seen.caption,/#ChicagoTheatre/);
+  assert.notEqual((await reviewFactoryOutputCopy(entry,{readRequest:request,review:async()=>({status:"clear_or_uncertain"})})).status,"confirmed_mismatch");
+});
+
+test("unrelated lowercase hashtag suffix does not trigger city review",async()=>{
+  const entry=base(); entry.row.output_title="Broadway"; entry.row.output_caption="Historic theaters"; entry.row.output_hashtags="#Chicagoan";
+  assert.equal((await reviewFactoryOutputCopy(entry,{readRequest:request,review:mismatch})).reason,"no_explicit_foreign_city");
+});
