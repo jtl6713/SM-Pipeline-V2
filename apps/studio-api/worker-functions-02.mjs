@@ -6438,8 +6438,18 @@ export async function item4RequestAiSlideThemes(env, requestRecord, parent, need
     .sort((a, b) => Number(a.order || 0) - Number(b.order || 0))
     .map((asset) => item4AssetCaptionForAiContext(asset, title))
     .filter(Boolean);
-  const marketRaw = parent ? f(parent, "Market_Name") : "";
-  const market = (Array.isArray(marketRaw) ? String(marketRaw[0] || "") : String(marketRaw || "")).trim() || "Chicago";
+  // Resolve the selected profile itself. A missing lookup must never silently
+  // turn an LA, NYC or Miami request into a Chicago creative package.
+  const parentProfile = studioFirstLinkedId(f(parent, "Content_Profile"));
+  const requestProfile = studioFirstLinkedId(f(requestRecord, "Content_Profile"));
+  if (parentProfile && requestProfile && parentProfile !== requestProfile) {
+    throw new Error("Creative market unavailable: parent and request profiles differ");
+  }
+  const profileId = parentProfile || requestProfile;
+  const profile = profileId ? await airtableFetch(env, "tblNYg2QB0BmmVACy", profileId) : null;
+  const marketRaw = profile ? f(profile, "Market_Name") : (!parent?.id ? f(parent, "Market_Name") : "");
+  const market = (Array.isArray(marketRaw) ? String(marketRaw[0] || "") : String(marketRaw || "")).trim();
+  if (!market) throw new Error("Creative market unavailable: selected profile market is required");
   const sai1Body = {
     source: "studio-ai-slide-themer",
     production_request_record_id: requestRecord.id,
@@ -6571,7 +6581,7 @@ export function item4PreProductionAiRatio(record) {
 }
 /*__STUDIO_WORKER_END:item4PreProductionAiRatio__*/
 
-export async function item4PreProductionAiContext(env, record) {
+export async function item4PreProductionAiContext(env, record, profile) {
   const requested = String(f(record, "Requested_Title") || "").trim();
   let title = requested;
   let market = "";
@@ -6588,7 +6598,9 @@ export async function item4PreProductionAiContext(env, record) {
     }
   }
   if (!title) title = String(f(record, "Production_Request_ID") || "Social media image set").trim();
-  return { title, market: market || "Chicago" };
+  const profileMarket = String(f(profile, "Market_Name") || "").trim();
+  if (!profileMarket) throw new Error("Creative market unavailable: selected profile market is required");
+  return { title, market: profileMarket };
 }
 /*__STUDIO_WORKER_END:item4PreProductionAiContext__*/
 
@@ -6723,7 +6735,7 @@ export async function generateItem4PreProductionAiMaster(request, env, url, auth
     });
   }
 
-  const context = await item4PreProductionAiContext(env, record);
+  const context = await item4PreProductionAiContext(env, record, productionProfile);
   const requestedAssetBase = String(body?.asset_name_base || "").trim();
   const normalizedAssetBase = normalizeLibraryBatchBase(requestedAssetBase || context.title || "Studio AI");
   if (!normalizedAssetBase.ok) throw new HttpError(400, normalizedAssetBase.error);
@@ -6955,8 +6967,9 @@ export async function item4SeedAiCarouselSlides(env, parentId, requestRecord, ne
   try {
     themes = await item4RequestAiSlideThemes(env, requestRecord, parentRecord, missing);
   } catch (error) {
-    console.warn("Studio AI slide themer failed", parentId, error);
+    throw new Error(`Studio AI slide themer failed: ${error.message || error}`);
   }
+  if (!themes || themes.slides.length < missing) throw new Error("Studio AI slide themes incomplete; no substitute images created");
   const title = item4StudioThemeTitle(requestRecord, parentRecord)
     || String(f(requestRecord, "Production_Request_ID") || "Chicago").trim();
   const caption = String(f(requestRecord, "Requested_Caption") || "").trim();
@@ -6967,11 +6980,7 @@ export async function item4SeedAiCarouselSlides(env, parentId, requestRecord, ne
   for (let i = 0; i < missing; i += 1) {
     const n = afterLive.length + created.length + 1;
     const theme = themes?.slides?.[i] || null;
-    const prompt = theme?.imagePrompt || [
-      `Photorealistic Chicago travel photograph for ChicagoShining, complementary to "${title}".`,
-      caption ? `Context: ${caption.slice(0, 400)}` : "",
-      "No logos, no watermarks, no burned-in text.",
-    ].filter(Boolean).join(" ");
+    const prompt = theme.imagePrompt;
     const fields = {
       "Slide Name": theme?.caption || `Studio AI ${n}`,
       "Slide Number": n,
