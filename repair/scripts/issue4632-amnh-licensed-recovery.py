@@ -39,6 +39,11 @@ def spec_identity(s):
     return label,file,page,source,size,str(identity),"rec"+identity.hex[:14]
 FENCES=("production_approved_at","published_at","scheduled_post_date","studio_scheduled_at","youtube_scheduled_publish_at","platform_post_url","platform_publish_response","platform_publish_response_text","publish_hold_reason","publish_hold_source","test_run_id","publish_asset_url","remotion_job_id","final_file_url","studio_preview_url","remotion_props")
 BAG_FENCES=("Studio_Render_Review_Hold_Active","Factory_Review_Handoff_Safety_Hold_At","SM_Factory_Supabase_Approval_Receipt","Platform_Post_ID","Platform_Media_ID","YouTube_Video_ID","Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Attempt_Count","Studio_R4_Render_Claim_4403","Studio_Selected_Photo_Render_Claim","Studio_Scoped_Mix_4324","Timing_Status","Timing_Timeline_JSON")
+def job_checkpoint(j):
+    reason="voiceover_claim_or_attempt_reconciliation_required";heal=j.get("heal") or {}
+    if j.get("job_id")!=JOB or j.get("lease_token") or j.get("selected_photo_identity"):return False
+    if j.get("step")=="blocked":return j.get("error")==reason or (j.get("error") is None and heal.get("last_block_error")==reason)
+    return j.get("step")=="escalated" and j.get("error")==reason and heal.get("last_block_error")==reason and heal.get("resume_count")==heal.get("max_resumes")==5 and bool(heal.get("escalated_at"))
 def validate(o,t):
     num,oid,rid,dest,platform,typ=t;b=o.get("error_messages") or {};s=o.get("selected_assets") or {};clips=o.get("render_clip_list") or [];p=s.get("render_prep") or {}
     need((o.get("output_number"),o.get("id"),o.get("airtable_record_id"),o.get("platform"),o.get("studio_output_type"),o.get("content_item_id"),o.get("content_profile_id"),o.get("aspect_ratio"))==(num,oid,rid,platform,typ,P,PROFILE,"9:16"),"target_identity")
@@ -67,6 +72,8 @@ def build(o,sources):
     b[MARK]={"original_row_sha256":digest(o),"original_selection":o["selected_assets"],"original_clips":o["render_clip_list"],"original_directives":o["error_messages"]["Studio_Output_Directives_JSON"],"original_clip_count":o["error_messages"].get("Requested_Video_Clip_Count_Exact"),"owner_authorized_free_photos":True,"owner_authorized_existing_soundtrack":True,"sources":sources,"narration":{"story_claim":STORY_FP,"script_sha256":sha(TEXT.encode()),"normalized_sha256":VOICE_SHA,"voice_id":VOICE,"no_new_synthesis":True},"music":{"asset":MUSIC,"drive":MUSIC_DRIVE,"sha256":MUSIC_SHA},"recorded_at":now(),"publishing_authorized":False}
     return dict(selected_assets=s,render_clip_list=c,selected_clip_count=5,error_messages=b)
 def fixture():
+    j={"job_id":JOB,"step":"escalated","error":"voiceover_claim_or_attempt_reconciliation_required","heal":{"last_block_error":"voiceover_claim_or_attempt_reconciliation_required","resume_count":5,"max_resumes":5,"escalated_at":"now"}}
+    assert job_checkpoint(j) and not job_checkpoint({**j,"step":"render"}) and not job_checkpoint({**j,"job_id":"other"}) and not job_checkpoint({**j,"lease_token":"owned"}) and not job_checkpoint({**j,"heal":{}})
     assert len({spec_identity(x)[5] for x in SPECS})==4 and len({x[0] for x in TARGETS})==3
     base=dict(id="original",url="https://example.invalid/img.jpg",durationFrames=900,startFrame=0,overlay={"text":"AMNH Rain Plan"})
     o={"selected_assets":{"selected_clips":[copy.deepcopy(base)],"render_prep":{}},"render_clip_list":[base],"error_messages":{"Studio_Output_Directives_JSON":'{"background_music_mode":"No"}'}}
@@ -134,7 +141,7 @@ def main():
         need(len(data)==int(meta["size"]) and hashlib.md5(data).hexdigest()==meta["md5Checksum"] and (expected is None or sha(data)==expected),"drive_byte_readback");return data,meta
     def family():
         p=one("content_items",id=P);r=one("production_requests",id=R);j=r.get("production_job") or {};e=p.get("extras") or {}
-        need(p.get("airtable_record_id")==PK and p.get("production_request_id")==R and p.get("content_profile_id")==PROFILE and r.get("airtable_record_id")==RK and r.get("promoted_content_item_id")==P and r.get("request_status")=="Promoted" and j.get("job_id")==JOB and j.get("step")=="blocked" and (j.get("error")=="voiceover_claim_or_attempt_reconciliation_required" or (j.get("error") is None and (j.get("heal") or {}).get("last_block_error")=="voiceover_claim_or_attempt_reconciliation_required")) and e.get("Voiceover_Script")==TEXT and e.get("Voice_ID")==VOICE and e.get("Include_Voiceover")=="Yes" and not e.get("Voiceover_URL"),"parent_or_request_identity")
+        need(p.get("airtable_record_id")==PK and p.get("production_request_id")==R and p.get("content_profile_id")==PROFILE and r.get("airtable_record_id")==RK and r.get("promoted_content_item_id")==P and r.get("request_status")=="Promoted" and job_checkpoint(j) and e.get("Voiceover_Script")==TEXT and e.get("Voice_ID")==VOICE and e.get("Include_Voiceover")=="Yes" and not e.get("Voiceover_URL"),"parent_or_request_identity")
         l=rows("production_request_outputs",production_request_id=R);o=rows("platform_outputs",content_item_id=P)
         need(len(l)==len(o)==6 and {x["output_number"] for x in o}=={13007,13106,13107,13108,13109,13110} and all(x.get("enabled") is True and x.get("content_item_id")==P for x in l) and {x["platform_output_id"] for x in l}=={x["id"] for x in o},"family_identity")
         sib=sorted((x for x in o if x["output_number"] in (13007,13109,13110)),key=lambda x:x["output_number"])
