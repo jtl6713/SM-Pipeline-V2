@@ -1,3 +1,4 @@
+import {automaticNarratedCandidate} from './automatic-narrated-idea-readiness.mjs';
 import { qualifyNativePhotoSelection } from "./idea-photo-source-readiness.mjs";
 import { ideaAutoListenContentType, ideaManagePhotoPauseActive, parseIdeaNotedMediaIds } from "./idea-photo-wait.mjs";
 import { candidateMediaEligible, candidateRequiresNewMedia } from "./idea-candidate-media.mjs";
@@ -51,6 +52,14 @@ export function automaticSelectedIdeaAdmission(fields = {}, now = Date.now()) {
     }
   }
   return {...route, ids};
+}
+
+// Discovery validates only the proposed candidate projections. The native
+// and narrated owners retain separate qualification and admission contracts.
+export function validateExistingCandidateAssignment(fields,now=Date.now()){
+  return fields.Production_Content_Type==='Vertical Short Video'
+    ? Boolean(automaticNarratedCandidate(fields,now))
+    : Boolean(automaticSelectedIdeaAdmission(fields,now));
 }
 
 export function readyProductionIdeaPlan(idea, requestRecord, {f,canonicalProductionPlatforms,PR_PLATFORMS,linkedRecordIds,AUTONOMOUS_STANDARD_PLATFORMS}) {
