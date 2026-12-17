@@ -10,12 +10,12 @@ export function productionPressureConfig(env={}){
     // Budget for it before admitting, not after the queue has grown.
     admissionReserve:6};
 }
-export function evaluateProductionPressure(rows,profileId,config){
+export function evaluateProductionPressure(rows,profileId,config,candidateReserve=config.admissionReserve??6){
   if(!Array.isArray(rows)||!profileId||rows.some(r=>!r?.content_profile_id))
     return {known:false,reason:"production_inventory_unavailable",defer:config.mode==="enforce"};
   const global=rows.length;
   const profile=rows.filter(r=>r.content_profile_id===profileId).length;
-  const reserve=config.admissionReserve??6;
+  const reserve=Number.isSafeInteger(candidateReserve)&&candidateReserve>0?candidateReserve:config.admissionReserve??6;
   const reason=global+reserve>config.globalLimit?"global_production_pressure":
     profile+reserve>config.profileLimit?"profile_production_pressure":null;
   return {known:true,global,profile,admissionReserve:reserve,projectedGlobal:global+reserve,projectedProfile:profile+reserve,reason,defer:config.mode==="enforce"&&Boolean(reason)};
@@ -30,6 +30,8 @@ export function ordinaryDraftPressureCandidate({scheduled,status,mode,source,not
 // destination before replacing the conservative per-family reservation.
 // Disabled rows are not commitments. Missing, ambiguous, partial or already
 // linked plans retain at least the original full-family reserve.
+const destinationKey=r=>typeof r?.platform==="string"&&r.platform.trim()&&typeof r?.output_type==="string"&&r.output_type.trim()
+  ?JSON.stringify([r.platform,r.output_type]):null;
 function committedReservation(row,reserve){
   const plans=row?.output_plan?.items;
   const rows=row?.production_request_outputs;
@@ -40,13 +42,32 @@ function committedReservation(row,reserve){
     rows.some(r=>!r?.id||typeof r.enabled!=="boolean"||!r.platform||!r.output_type)||
     new Set(rows.map(r=>r.id)).size!==rows.length||
     enabled.some(r=>r.platform_output_id!==null))return {count:fallback,verified:false};
-  const key=r=>typeof r?.platform==="string"&&r.platform.trim()&&typeof r?.output_type==="string"&&r.output_type.trim()
-    ?JSON.stringify([r.platform,r.output_type]):null;
-  const expected=plans.map(key),actual=enabled.map(key);
+  const expected=plans.map(destinationKey),actual=enabled.map(destinationKey);
   if(expected.some(k=>!k)||actual.some(k=>!k)||expected.length!==actual.length||
     new Set(expected).size!==expected.length||new Set(actual).size!==actual.length||
     !expected.every(k=>actual.includes(k)))return {count:fallback,verified:false};
   return {count:actual.length,verified:true};
+}
+// Only an existing untouched, automatic, asset/variant-ready Draft/Ready
+// with a full typed plan and the caller's already validated destination
+// snapshot may replace the speculative six-output reservation. Unknown or
+// mismatched proof never reduces capacity; existing I3/I4 and governor remain.
+export function exactReadyDraftReservation(row,profileId,draft,config){
+  const fallback={count:config.admissionReserve,verified:false};
+  if(!row||row.airtable_record_id!==draft?.recordId||!row.id||
+    !["Draft","Ready"].includes(row.request_status)||row.production_notes!=="origin=autonomous"||
+    row.promoted_content_item_id!==null||
+    (row.production_job!==null&&(!row.production_job||typeof row.production_job!=="object"||Array.isArray(row.production_job)||Object.keys(row.production_job).length))||
+    row.master_asset_status!=="Ready"||row.variant_status!=="Ready"||
+    row.idea_candidates?.content_profile_id!==profileId||row.idea_candidates?.production_mode!=="automatic"||
+    row.idea_candidates?.production_source!=="idea"||!["Generated","Approved"].includes(row.idea_candidates?.status))return fallback;
+  const r=committedReservation(row,config.admissionReserve);
+  if(!r.verified)return r;
+  const current=row.output_plan.items.map(destinationKey).sort();
+  const validated=Array.isArray(draft.expectedPlan)?draft.expectedPlan.map(destinationKey).sort():[];
+  if(validated.some(k=>!k)||JSON.stringify(validated)!==JSON.stringify(current))
+    return {count:Math.max(config.admissionReserve,r.count),verified:false};
+  return r;
 }
 // A private observation of the exact same pending rows used by the existing
 // intake pressure decision. No new query, no proof of physical materialization,
@@ -75,12 +96,13 @@ export function evaluateCommittedPressure(pressure,pending,config,profileId=null
   // This is still a soft intake gate, not a producer or promotion permission.
   const effectiveGlobal=pressure.global+committedBudget;
   const effectiveProfile=pressure.profile+committedProfileBudget;
-  const reason=pressure.reason||(effectiveGlobal+config.admissionReserve>config.globalLimit?"committed_production_pressure":
-    effectiveProfile+config.admissionReserve>config.profileLimit?"committed_profile_production_pressure":null);
+  const candidateReserve=pressure.admissionReserve??config.admissionReserve;
+  const reason=pressure.reason||(effectiveGlobal+candidateReserve>config.globalLimit?"committed_production_pressure":
+    effectiveProfile+candidateReserve>config.profileLimit?"committed_profile_production_pressure":null);
   return {...pressure,unlinkedSubmittedFamilies:pending.length,committedBudget,committedProfileBudget,
     verifiedCommittedFamilies:reservations.filter(r=>r.verified).length,effectiveGlobal,effectiveProfile,reason,defer:config.mode==="enforce"&&Boolean(reason)};
 }
-export async function readProductionPressure(env,profileRecordId,read,{observePending}={}){
+export async function readProductionPressure(env,profileRecordId,read,{observePending,readyDraft}={}){
   const config=productionPressureConfig(env);
   if(config.mode==="off")return {mode:config.mode,known:false,defer:false,reason:null};
   try{
@@ -95,7 +117,15 @@ export async function readProductionPressure(env,profileRecordId,read,{observePe
       +"&test_run_id=is.null&do_not_publish=is.false&published_at=is.null&platform_post_url=is.null"
       +"&and=(or(review_status.is.null,review_status.in.(Review%20Sent,Pending,Pending%20Review)),or(output_status.eq.In%20Production,and(output_status.eq.Ready%20for%20Review,or(output_caption.is.null,output_caption.eq.))))"
       +"&limit="+(config.globalLimit+1));
-    const pressure=evaluateProductionPressure(rows,profiles[0].id,config);
+    let reservation={count:config.admissionReserve,verified:false};
+    if(readyDraft){
+      if(!/^rec[A-Za-z0-9]{14}$/.test(String(readyDraft.recordId||"")))throw Error("draft identity unavailable");
+      const draftRows=await read("production_requests?airtable_record_id=eq."+encodeURIComponent(readyDraft.recordId)
+        +"&select=id,airtable_record_id,request_status,production_notes,production_job,promoted_content_item_id,master_asset_status,variant_status,output_plan_status,output_plan,idea_candidates(content_profile_id,production_mode,production_source,status),production_request_outputs(id,platform,output_type,enabled,platform_output_id)&limit=2");
+      if(!Array.isArray(draftRows)||draftRows.length!==1)throw Error("draft inventory unavailable");
+      reservation=exactReadyDraftReservation(draftRows[0],profiles[0].id,readyDraft,config);
+    }
+    const pressure=evaluateProductionPressure(rows,profiles[0].id,config,reservation.count);
     if(!pressure.known)return {mode:config.mode,...pressure};
     const pending=await read("production_requests?select=id,output_plan_status,output_plan,idea_candidates(content_profile_id),production_request_outputs(id,platform,output_type,enabled,platform_output_id)&request_status=eq.Submitted"
       +"&promoted_content_item_id=is.null&production_notes=eq.origin%3Dautonomous"
@@ -104,7 +134,7 @@ export async function readProductionPressure(env,profileRecordId,read,{observePe
       +"&limit="+(config.globalLimit+1));
     const decision=evaluateCommittedPressure(pressure,pending,config,profiles[0].id);
     if(decision.known&&typeof observePending==='function')try{const receipt=committedPressureObservation(pending,config);if(receipt)observePending(receipt);}catch{/* observation cannot alter pressure */}
-    return {mode:config.mode,...decision};
+    return {mode:config.mode,...decision,...(readyDraft?{readyDraftReservationVerified:reservation.verified}: {})};
   }catch{
     return {mode:config.mode,known:false,reason:"production_inventory_unavailable",defer:config.mode==="enforce"};
   }
