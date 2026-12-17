@@ -208,10 +208,25 @@ export function autonomousLibraryOrigin(notes) {
 export function autonomousPhotoWaitOrigin(notes) {
   return String(notes || "").trim() === "origin=autonomous";
 }
+const VIDEO_DESTINATIONS = ["Instagram::Reel","Instagram::Story","Facebook::Reel","Facebook::Story","YouTube::Short","TikTok::Video Draft"];
+const CAROUSEL_DESTINATIONS = ["Instagram::Carousel","Facebook::Multi-Image Post","TikTok::Multi-Photo"];
+
+// Only an ordinary automatic photo-wait Carousel may use the native-photo
+// family. The complete accepted plan is still required; never infer a plan
+// from a partially created output.
+function isPhotoWaitCarousel(request) {
+  return autonomousPhotoWaitOrigin(request?.production_notes) && request?.publish_status?.Master_Content_Type === "Carousel";
+}
+function expectedRecoveryDestinations(request) {
+  return isPhotoWaitCarousel(request) ? CAROUSEL_DESTINATIONS : VIDEO_DESTINATIONS;
+}
+
 export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) {
   const bag=request?.publish_status||{}, fields=idea?.payload||{}, job=request?.production_job;
   const plan=request?.output_plan, assets=request?.master_assets;
   const photoWait=autonomousPhotoWaitOrigin(request?.production_notes);
+  const carousel=isPhotoWaitCarousel(request);
+  const expected=expectedRecoveryDestinations(request);
   if (!validId(request?.airtable_record_id)||windowsOutageRetiredRequest(request.airtable_record_id)
     || request.request_status!=="Submitted" || bag.Active!==true || bag.Test_Run_ID
     || bag.Approved_At || bag.Production_Approved_At
@@ -228,7 +243,7 @@ export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) 
     || (fields.Studio_Production_Source && fields.Studio_Production_Source!=="idea")
     || fields.Studio_Hold_At || fields.Test_Run_ID
     || !(photoWait ? fields.Studio_Photo_Wait_Status==="Ready" : ["","Not Needed"].includes(String(fields.Studio_Photo_Wait_Status||"")))
-    || fields.Production_Content_Type!=="Vertical Short Video" || fields.Production_Include_Voiceover!=="Yes"
+    || fields.Production_Content_Type!==(carousel ? "Carousel" : "Vertical Short Video") || fields.Production_Include_Voiceover!=="Yes"
     || !parent?.id || !validId(parent.airtable_record_id) || parent.production_request_id!==request.id
     || !idea.content_profile_id || parent.content_profile_id!==idea.content_profile_id || parent.content_status==="Archived"
     || (request.promoted_content_item_id && request.promoted_content_item_id!==parent.id)
@@ -240,35 +255,42 @@ export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) 
     || new Set(assets.map(a=>a.media_asset_record_id)).size!==assets.length
     || plan?.production_request_record_id!==request.airtable_record_id || plan.source_asset_count!==assets.length
     || !["single-photo","multiple-photos"].includes(plan.photo_count_kind)
-    || !Array.isArray(plan.items)||plan.items.length!==6) return false;
+    || !Array.isArray(plan.items)||plan.items.length!==expected.length) return false;
   if (photoWait) {
     // Photo-wait recovery is only for the already accepted, exact video
     // configuration and ordered Drive-backed assets. Never reinterpret a
     // Carousel or a conflicting/new selection as a video.
     const matched=fields.Studio_Matched_Media_Assets;
     const config=String(fields.Production_Config_Notes||"");
+    const configMatches = carousel
+      ? config.startsWith("Approved via I2/I3 carousel configuration form. Content type=Carousel;") &&
+        config.includes("platforms=Instagram,Facebook,TikTok;")
+      : bag.Master_Content_Type==="Vertical Short Video" &&
+        config.startsWith("Approved via I2/I3 video configuration form. Content type=Vertical Short Video;") &&
+        config.includes("platforms=Instagram,Facebook,TikTok,YouTube;");
     if (request.promoted_content_item_id!==parent.id ||
-        bag.Master_Content_Type!=="Vertical Short Video" || bag.Voiceover_Mode!=="Yes" ||
-        !config.startsWith("Approved via I2/I3 video configuration form. Content type=Vertical Short Video;") ||
-        !config.includes("platforms=Instagram,Facebook,TikTok,YouTube;") ||
+        bag.Voiceover_Mode!=="Yes" || !configMatches ||
         !config.includes("include_voiceover=Yes;") ||
         !Array.isArray(matched) || matched.length!==assets.length ||
         matched.some((id,n)=>!validId(id)||id!==assets[n].media_asset_record_id) ||
         assets.some((a,n)=>a.source!=="idea_photo_wait"||a.authoritative_storage!=="google_drive"||a.order!==n+1)) return false;
   }
   const keys=plan.items.map(p=>p.platform+"::"+p.output_type);
-  return keys.length===new Set(keys).size && ["Instagram::Reel","Instagram::Story","Facebook::Reel","Facebook::Story","YouTube::Short","TikTok::Video Draft"].every(k=>keys.includes(k));
+  return keys.length===new Set(keys).size && expected.every(k=>keys.includes(k));
 }
 
 // Existing PO identity comes only from an exact reverse destination receipt.
 // Link-only repair leaves the entire output row, including holds, untouched.
 export function planAutonomousLibraryFanout({request,parent,plans,outputs}) {
   const deny=()=>({ok:false,links:[],missing:[]});
-  if(!Array.isArray(plans)||plans.length!==6||!Array.isArray(outputs)||outputs.length>6) return deny();
+  const permitted=expectedRecoveryDestinations(request);
+  if(!Array.isArray(request?.output_plan?.items)||request.output_plan.items.length!==permitted.length ||
+     !Array.isArray(plans)||plans.length!==permitted.length||!Array.isArray(outputs)||outputs.length>permitted.length) return deny();
   const key=p=>p.platform+"::"+p.output_type;
   const expected=new Set(request.output_plan.items.map(key));
+  if(expected.size!==permitted.length||permitted.some(k=>!expected.has(k)))return deny();
   const planByRecord=new Map(plans.map(p=>[p.airtable_record_id,p]));
-  if(planByRecord.size!==6||new Set(plans.map(key)).size!==6 || plans.some(p=>!p.id||!validId(p.airtable_record_id)||p.enabled!==true||p.production_request_id!==request.id||!expected.has(key(p))||(p.content_item_id&&p.content_item_id!==parent.id)))return deny();
+  if(planByRecord.size!==permitted.length||new Set(plans.map(key)).size!==permitted.length || plans.some(p=>!p.id||!validId(p.airtable_record_id)||p.enabled!==true||p.production_request_id!==request.id||!expected.has(key(p))||(p.content_item_id&&p.content_item_id!==parent.id)))return deny();
   const photoWait=autonomousPhotoWaitOrigin(request.production_notes);
   const seen=new Set(), outputIds=new Set(), links=[];
   for(const o of outputs){
