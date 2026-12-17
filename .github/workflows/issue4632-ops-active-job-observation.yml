@@ -44,6 +44,14 @@ jobs:
               'drain':'drain', 'dirty_checkout':'dirty', 'error':'error', 'timeout':'timed out',
               'version_verified':'verified runner version', 'deployment_completed':'controlled deployment completed and verified'
           }.items()}
+          import re
+          tail=[]
+          for line in log.splitlines()[-20:]:
+              line=re.sub(r'https?://\\S+','[url]',line)
+              line=re.sub(r'(?i)(token|secret|password|authorization)\\s*[:=]\\s*\\S+',r'\\1=[redacted]',line)
+              line=re.sub(r'[a-z0-9_+/=-]{28,}','[id]',line)
+              if line.strip():tail.append(line[-200:])
+          report['sanitized_tail']=tail[-10:]
           report['write_actions']=0
           print('OPS_ACTIVE_OBSERVATION='+json.dumps(report,separators=(',',':')))
           PY
