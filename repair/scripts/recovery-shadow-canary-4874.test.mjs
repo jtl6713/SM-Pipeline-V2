@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {verifyIdeasActiveHealth,verifyActiveIdeasOwnership,verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
+import {verifyProductionCanaryBindings,verifyProductionDeniedHealth,verifyIdeasActiveHealth,verifyActiveIdeasOwnership,verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 import {PRIORITY_TRIAGE} from '../../apps/studio-api/recovery-shadow-priority-contract.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
@@ -161,6 +161,7 @@ test('Ideas denied canary requires exactly one action flag, a fixed private bind
  b.push({name:'RECOVERY_IDEAS_INTERVENTION',type:'plain_text',text:'true'},{name:'STUDIO_RECOVERY_ACTIONS',type:'service',service:'chicagoshining-studio-api',entrypoint:'RecoveryPriorityIntervention'});
  const crons=[{cron:'*/5 * * * *'}];
  assert.doesNotThrow(()=>verifyIdeasCanaryBindings(b,crons,subdomain));
+ const dual=[...b,{name:'RECOVERY_PRODUCTION_INTERVENTION',type:'plain_text',text:'true'}];assert.doesNotThrow(()=>verifyProductionCanaryBindings(dual,crons,subdomain));assert.throws(()=>verifyProductionCanaryBindings(b,crons,subdomain));assert.throws(()=>verifyProductionCanaryBindings([...dual,{name:'RECOVERY_FAILED_INTERVENTION',type:'plain_text',text:'true'}],crons,subdomain));
  for(const mutate of [x=>x.push({name:'RECOVERY_PRODUCTION_INTERVENTION',type:'plain_text',text:'true'}),x=>delete x.at(-1).entrypoint,x=>x.at(-2).text='false',x=>x.push({name:'SUPABASE_SERVICE_ROLE_KEY',type:'secret_text'})]){
   const bad=structuredClone(b);mutate(bad);assert.throws(()=>verifyIdeasCanaryBindings(bad,crons,subdomain));
  }
@@ -171,6 +172,9 @@ test('Ideas denied canary cannot confuse target configuration or stale/accepted 
  assert.equal(verifyIdeasDeniedHealth(value,now-3000,now,now-3000),value);
  const active=structuredClone(value);Object.assign(active.agents.find(a=>a.agent==='asset_ready_ideas').intervention,{status:'returned',owner:'agent',epoch:2});
  assert.equal(verifyIdeasActiveHealth(active,now-3000,now,now-3000),active);assert.throws(()=>verifyIdeasActiveHealth(value,now-3000,now,now-3000));
+ const dual=structuredClone(active);Object.assign(dual.agents.find(a=>a.agent==='stuck_production'),{mutationsEnabled:true,intervention:{status:'not_owner',owner:'legacy',epoch:1,startedAt:now-800,finishedAt:now-700}});assert.equal(verifyProductionDeniedHealth(dual,now-3000,now,now-3000),dual);
+ const badDual=structuredClone(dual);badDual.agents.find(a=>a.agent==='stuck_production').intervention.status='returned';assert.throws(()=>verifyProductionDeniedHealth(badDual,now-3000,now,now-3000));
+ const noIdeas=structuredClone(dual);noIdeas.agents.find(a=>a.agent==='asset_ready_ideas').intervention.status='not_owner';assert.throws(()=>verifyProductionDeniedHealth(noIdeas,now-3000,now,now-3000));
  for(const mutate of [r=>r.status='returned',r=>r.owner='agent',r=>r.epoch=2,r=>r.startedAt=now-10000]){
   const bad=structuredClone(value);mutate(bad.agents.find(a=>a.agent==='asset_ready_ideas').intervention);assert.throws(()=>verifyIdeasDeniedHealth(bad,now-3000,now,now-3000));
  }
