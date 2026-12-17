@@ -61,7 +61,7 @@ jobs:
           $p = Join-Path (Get-Location) "Services\pipeline-runner\service\.env"
           $settings = @{}
           Get-Content $p | ForEach-Object {
-            if ($_ -match '^\\s*(SUPABASE_URL|SUPABASE_SERVICE_ROLE_KEY)\\s*=(.*)$') { $settings[$Matches[1]] = $Matches[2].Trim().Trim('"', "'") }
+            if ($_ -match '^\s*(SUPABASE_URL|SUPABASE_SERVICE_ROLE_KEY)\s*=(.*)$') { $settings[$Matches[1]] = $Matches[2].Trim().Trim('"', "'") }
           }
           if (-not $settings['SUPABASE_URL'] -or -not $settings['SUPABASE_SERVICE_ROLE_KEY']) { throw 'runner_canonical_credentials_missing' }
           $env:SUPABASE_URL = $settings['SUPABASE_URL']
