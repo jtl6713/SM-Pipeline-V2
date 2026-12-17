@@ -1,3 +1,4 @@
+import {distinctHighPhotoCount} from './existing-library-auto-selection.mjs';
 import { ordinaryPhotoReadyDraft, photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
 import { stagedMetaGallery4522, metaGalleryStageFields4522, completedMetaGallery4522, producerOwnsMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
@@ -923,7 +924,8 @@ export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false
   };
   rankPage(records);
   // Keep DB load bounded. A truncated candidate scan is not proof of shortage.
-  if (packed?.has_more && ranked.length < minimum && packed.offset) {
+  const qualifiedCount=()=>candidateOnly?distinctHighPhotoCount(ranked):ranked.length;
+  if (packed?.has_more && qualifiedCount() < minimum && packed.offset) {
     const nextOffset = packed.offset;
     packed = await loadPage(nextOffset);
     if (!Array.isArray(packed?.records)) throw new Error("Invalid photo candidate continuation");
@@ -931,7 +933,7 @@ export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false
     rankPage(packed.records);
   }
   const incomplete = readSource === "supabase" ? Boolean(packed?.has_more) : records.length >= scanLimit;
-  if (incomplete && ranked.length < minimum) {
+  if (incomplete && qualifiedCount() < minimum) {
     throw new HttpError(503, "Idea photo candidate search incomplete after bounded scan; retry required, not an inventory shortage");
   }
   ranked.scan_diagnostics = { read_source: readSource, candidate_count: seen.size,
