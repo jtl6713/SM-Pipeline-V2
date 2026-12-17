@@ -72,7 +72,8 @@ jobs:
       TARGET_WORKER: chicagoshining-studio-api
       # Require an independently confirmed Supabase production project.
       STUDIO_PRODUCTION_SUPABASE_PROJECT_REF: ${{ vars.STUDIO_PRODUCTION_SUPABASE_PROJECT_REF }}
-      VERIFY_BRIDGE: chicagoshining-studio-deploy-verify
+      # Isolate temporary bridge routing/token and cleanup between release attempts.
+      VERIFY_BRIDGE: chicagoshining-studio-deploy-verify-${{ github.run_id }}-${{ github.run_attempt }}
       WRANGLER_VERSION: 4.123.0
       ACTIVATE_SCHEDULE_LANE: ${{ inputs.activate_schedule_lane || '' }}
       ACTIVATE_SCHEDULE_CONFIRMATION: ${{ inputs.activate_schedule_confirmation || '' }}
@@ -1229,7 +1230,10 @@ jobs:
           node --check /tmp/verify-worker.js
           API_ROOT="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
           AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
-          curl -sS -X DELETE "$API_ROOT/workers/scripts/$VERIFY_BRIDGE" -H "$AUTH" >/dev/null || true
+          # The run/attempt-scoped name must never delete or reuse another release bridge.
+          if ! [[ "$VERIFY_BRIDGE" =~ ^chicagoshining-studio-deploy-verify-[0-9]+-[0-9]+$ ]] || [[ ${#VERIFY_BRIDGE} -gt 63 ]]; then
+            echo "invalid attempt-scoped verification bridge name" >&2; exit 1
+          fi
           code=$(curl -sS -o /tmp/verify-upload.json -w '%{http_code}' -X PUT "$API_ROOT/workers/scripts/$VERIFY_BRIDGE/content" -H "$AUTH" \
             -F 'metadata=@/tmp/verify-metadata.json;type=application/json' \
             -F 'worker.js=@/tmp/verify-worker.js;type=application/javascript+module;filename=worker.js')
@@ -1541,9 +1545,9 @@ jobs:
           SUBDOMAIN=$(jq -er '.result.subdomain' /tmp/account-subdomain.json)
           TOKEN=$(cat /tmp/verify-token.txt)
           URL="https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN/scripted-short-revise-probe?mode=multi"
-          curl -fsS --retry 8 --retry-all-errors --retry-delay 2 --max-time 60 "$URL" -o /tmp/scripted-short-multi-probe.json
-          jq -e '.status==200 and .ok==true and .scene_count==5 and .revision_count==2
-            and .remaining_voiceovers==["Scene 1","Scene 3","Scene 5","Scene 6","Scene 7"]' /tmp/scripted-short-multi-probe.json >/dev/null
+          export SCRIPTED_MULTI_PROBE_URL="$URL"
+          node --test repair/scripts/verify-studio-scripted-multi-probe.test.mjs
+          node repair/scripts/verify-studio-scripted-multi-probe.mjs
           echo "scripted_short_multi_scene_live_no_write_canary=PASS remaining=1,3,5,6,7"
 
       # Retired record-specific Michigan Avenue playback/Needs Eyes assumptions.
