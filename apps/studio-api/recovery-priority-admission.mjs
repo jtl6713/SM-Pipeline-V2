@@ -1,0 +1,102 @@
+// #4874: private control-plane ownership for two existing recovery admissions.
+// R2 conditional writes fence invocations. Supabase domain state and existing
+// per-Idea revision CAS / Runner native family claim remain authoritative.
+// No expiry takeover: an ambiguous invocation requires reconciliation.
+export const PRIORITY_LANES=Object.freeze(['asset_ready_ideas','stuck_production']);
+export const PRIORITY_OWNERS=Object.freeze({
+ asset_ready_ideas:Object.freeze({epoch:1,owner:'legacy'}),
+ stuck_production:Object.freeze({epoch:1,owner:'legacy'}),
+});
+const PREFIX='studio/state/recovery-4874/priority-admission-v1/';
+const key=lane=>PREFIX+lane+'.json';
+const owners=['legacy','agent'];
+const validPolicy=p=>Number.isSafeInteger(p?.epoch)&&p.epoch>=1&&owners.includes(p.owner);
+const validState=s=>s?.schema===1&&validPolicy(s)&&Number.isSafeInteger(s.lastSlot)&&s.lastSlot>=-1
+ &&(s.inFlight===null||(typeof s.inFlight?.token==='string'&&s.inFlight.token.length>0
+ &&s.inFlight.owner===s.owner&&s.inFlight.epoch===s.epoch&&s.inFlight.slot===s.lastSlot&&Number.isSafeInteger(s.inFlight.startedAt)))
+ &&(s.lastReceipt===null||(Number.isSafeInteger(s.lastReceipt?.slot)&&s.lastReceipt.slot<=s.lastSlot
+ &&Number.isSafeInteger(s.lastReceipt.at)&&['returned','blocked_before_execution'].includes(s.lastReceipt.outcome)));
+async function read(bucket,lane){
+ const object=await bucket.get(key(lane));
+ if(!object)return {state:null,etag:null};
+ const state=await object.json();
+ if(!object.etag||!validState(state))throw Error('priority_ownership_state_invalid');
+ return {state,etag:object.etag};
+}
+async function write(bucket,lane,state,etag){
+ return Boolean(await bucket.put(key(lane),JSON.stringify(state),{
+  onlyIf:etag?{etagMatches:etag}:{etagDoesNotMatch:'*'},
+  httpMetadata:{contentType:'application/json',cacheControl:'private,no-store'}
+ }));
+}
+const status=(s,extra={})=>({status:s,...extra});
+const minute=t=>Math.floor(t/60000);
+const fresh=(scheduledAt,now)=>Number.isSafeInteger(scheduledAt)&&scheduledAt>0&&scheduledAt<=now&&now-scheduledAt<60000;
+export async function readPriorityOwnership(bucket,lane){
+ if(!PRIORITY_LANES.includes(lane)||!bucket?.get)return null;
+ try{
+  const {state}=await read(bucket,lane);
+  return state?{owner:state.owner,epoch:state.epoch,inFlight:state.inFlight!==null,startedAt:state.inFlight?.startedAt??null,
+   lastSlot:state.lastSlot,lastReceipt:state.lastReceipt,desired:PRIORITY_OWNERS[lane]}:null;
+ }catch{return null;}
+}
+export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute,{
+ policy=PRIORITY_OWNERS[lane],now=Date.now,uuid=()=>crypto.randomUUID(),healthy=()=>true
+}={}){
+ if(!PRIORITY_LANES.includes(lane)||!owners.includes(actor)||!validPolicy(policy)||!bucket?.get||!bucket?.put
+ ||typeof execute!=='function'||!fresh(scheduledAt,now())||!healthy())return status('unavailable');
+ const slot=minute(scheduledAt);
+ let claim;
+ try{
+  let {state,etag}=await read(bucket,lane);
+  // Only legacy may establish the initial control record. Never recreate a
+  // missing record after ownership activation or an uncertain cutover.
+  if(!state){
+   if(actor!=='legacy'||policy.epoch!==1||policy.owner!=='legacy')return status('ownership_uninitialized');
+   state={schema:1,epoch:1,owner:'legacy',lastSlot:-1,inFlight:null,lastReceipt:null};
+  }else{
+   if(policy.epoch<state.epoch)return status('stale_release');
+   if(policy.epoch===state.epoch&&policy.owner!==state.owner)return status('policy_conflict');
+   if(policy.epoch>state.epoch){
+    if(policy.epoch!==state.epoch+1||policy.owner===state.owner)return status('transition_invalid');
+    if(state.inFlight)return status('draining',{owner:state.owner,epoch:state.epoch});
+    const next={...state,epoch:policy.epoch,owner:policy.owner};
+    if(!await write(bucket,lane,next,etag))return status('contended');
+    // Do not begin an operation in the same invocation that transferred
+    // ownership. A later natural invocation must reread the committed epoch.
+    return status('ownership_transferred',{owner:next.owner,epoch:next.epoch});
+   }
+  }
+  if(state.owner!==actor)return status('not_owner',{owner:state.owner,epoch:state.epoch});
+  if(state.inFlight)return status('unsettled',{owner:state.owner,epoch:state.epoch});
+  if(slot<=state.lastSlot)return status('duplicate_or_stale_slot');
+  const token=uuid();
+  if(typeof token!=='string'||!token)return status('unavailable');
+  claim={...state,lastSlot:slot,inFlight:{token,owner:actor,epoch:state.epoch,slot,startedAt:now()}};
+  if(!await write(bucket,lane,claim,etag))return status('contended');
+  const confirmed=await read(bucket,lane);
+  if(confirmed.state?.inFlight?.token!==token||confirmed.state.epoch!==claim.epoch||confirmed.state.owner!==actor)
+   return status('claim_unverified');
+ }catch{return status('claim_unavailable');}
+ let outcome='blocked_before_execution',result=null;
+ try{
+  if(healthy()&&fresh(scheduledAt,now())){
+   // Only the existing operation-specific adapter performs domain mutations.
+   // A returned invocation isn't a Factory arrival or recovery success.
+   result=await execute();
+   outcome='returned';
+  }
+ }catch{
+  // An unknown callback outcome MUST NOT release the admission owner or
+  // allow replay. Readback/operator reconciliation precedes any resumption.
+  return status('execution_unconfirmed',{owner:actor,epoch:claim.epoch});
+ }
+ try{
+  const current=await read(bucket,lane);
+  if(current.state?.inFlight?.token!==claim.inFlight.token||current.state.owner!==actor||current.state.epoch!==claim.epoch)
+   return status('settlement_unconfirmed');
+  const settled={...current.state,inFlight:null,lastReceipt:{slot,at:now(),outcome}};
+  if(!await write(bucket,lane,settled,current.etag))return status('settlement_unconfirmed');
+  return status(outcome,{owner:actor,epoch:claim.epoch,result});
+ }catch{return status('settlement_unconfirmed');}
+}
