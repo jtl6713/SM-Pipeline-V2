@@ -70,8 +70,8 @@ test('legacy retains committed epoch until a fresh new-owner request initiates c
  assert.equal((await run(b,IDEAS,'agent',at+120000,()=>assert.fail('transfer must not execute'),next)).status,'ownership_transferred');
  assert.equal((await run(b,IDEAS,'legacy',at+180000,()=>ran++,next)).status,'not_owner');assert.equal(ran,1);
 });
-test('cutover policy grants ONLY Ideas epoch 2; native lease outcome is not recovery proof',async()=>{
- assert.deepEqual(PRIORITY_OWNERS,{asset_ready_ideas:{epoch:2,owner:'agent'},stuck_production:{epoch:1,owner:'legacy'}});
+test('staged policy desires both agent epochs, while native lease outcome is not recovery proof',async()=>{
+ assert.deepEqual(PRIORITY_OWNERS,{asset_ready_ideas:{epoch:2,owner:'agent'},stuck_production:{epoch:2,owner:'agent'}});
  const b=bucket();await run(b,IDEAS,'legacy',at,()=>({examined:7,queued:1,errors:0}));
  assert.equal((await run(b,IDEAS,'agent',at+60000,()=>assert.fail('transition cannot execute'),PRIORITY_OWNERS[IDEAS])).status,'ownership_transferred');
  assert.equal((await run(b,IDEAS,'agent',at+120000,()=>({status:'busy'}),PRIORITY_OWNERS[IDEAS])).status,'returned');
@@ -144,4 +144,15 @@ test('dedicated Ideas retries only a proven busy native claim inside the same fr
  clock=at+10000;calls=0;
  await assert.rejects(()=>runIdeasNativeBusyRetry(at,async()=>{calls++;throw Error('ambiguous native operation');},opts),/ambiguous native operation/);
  assert.equal(calls,1);
+});
+
+test('legacy Production remains committed under staged epoch2 policy until an authorized new-owner invocation; cutover never executes work',async()=>{
+ const b=bucket(),policy=PRIORITY_OWNERS[PROD];let calls=0;
+ await run(b,PROD,'legacy',at,()=>{calls++;return {status:'adapter_returned'};});
+ assert.equal((await run(b,PROD,'legacy',at+60000,()=>{calls++;return {status:'adapter_returned'};},policy)).status,'returned');
+ assert.equal((await readPriorityOwnership(b,PROD)).owner,'legacy');assert.equal(calls,2);
+ assert.equal((await run(b,PROD,'agent',at+300000,()=>assert.fail('transfer cannot execute'),policy)).status,'ownership_transferred');
+ assert.equal((await run(b,PROD,'legacy',at+360000,()=>assert.fail('old owner cannot execute'),policy)).status,'not_owner');
+ assert.equal((await run(b,PROD,'agent',at+600000,()=>{calls++;return {status:'adapter_evaluated',scanned:0,examined:0,attempted:0,confirmedPromoted:0,deferred:0,scopeWithheld:0,healthDeferred:false};},policy)).status,'returned');
+ assert.equal(calls,3);assert.equal((await readPriorityOwnership(b,PROD)).lastReceipt.native.status,'adapter_evaluated');
 });
