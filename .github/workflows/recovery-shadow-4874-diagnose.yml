@@ -47,6 +47,15 @@ jobs:
         run: |
           export RECOVERY_SHADOW_EXPECTED_VERSION="$(jq -er '.expected_version' deploy/recovery-source-diagnosis-4874.json)"
           node repair/scripts/recovery-shadow-canary-4874.mjs inspect-existing-shadow
+      - name: Read bounded natural Home warmer receipts only when enabled by reviewed marker
+        if: always()
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if jq -e '.include_warm_status==true' deploy/recovery-source-diagnosis-4874.json >/dev/null; then
+            node repair/scripts/recovery-shadow-canary-4874.mjs warm-diagnosis
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

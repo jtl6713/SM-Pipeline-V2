@@ -28,7 +28,7 @@ jobs:
           node --check apps/studio-api/recovery-runtime-entrypoint.mjs
           node --check apps/studio-api/home-dashboard-cache.mjs
           node --check apps/studio-recovery-worker/worker.mjs
-          node --test apps/studio-recovery-worker/shadow.test.mjs apps/studio-api/home-dashboard-v2.test.mjs apps/studio-api/home-dashboard-refresh-policy.test.mjs apps/studio-api/recovery-shadow-idea-triage.test.mjs
+          node --test apps/studio-recovery-worker/shadow.test.mjs apps/studio-api/home-dashboard-v2.test.mjs apps/studio-api/home-dashboard-refresh-policy.test.mjs apps/studio-api/recovery-shadow-idea-triage.test.mjs apps/studio-api/recovery-shadow-warm-receipt.test.mjs
       - name: Assert runtime-only private source wrapper preserves existing exports
         run: |
           grep -Fx "export { default } from './worker.js';" apps/studio-api/recovery-runtime-entrypoint.mjs

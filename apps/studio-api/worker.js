@@ -14,6 +14,7 @@ import { readSupabaseContentProfile as recoveryReadProfile4615, resolveSupabaseP
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
 import { refreshDashboardCache, readDashboardHead } from "./home-dashboard-cache.mjs";
+import { recordDashboardWarmReceipt, warmOutcome } from "./recovery-shadow-warm-receipt.mjs";
 import { recordPastDueHealth, recordGalleryHealth, readPublicationHealth, postHomePastDueDeskIncident } from "./publication-health-3096.mjs";
 import { listSupabaseContentProfiles as dashboardActiveProfiles } from "./supabase-pipeline-reads.mjs";
 import { mapStudioContentProfile as mapDashboardProfile } from "./worker-functions-01.mjs";
@@ -4962,33 +4963,44 @@ export default {
     }
     // #3289: read-only, bounded dashboard snapshot preparation. Existing
     // minute trigger only; no new cron, no production or provider admission.
-    if (collectorCron === "* * * * *" && collectorMinute % 5 === 1
-        && !windowsOutageState().active && studioWriteSource(env) === "supabase"
-        && studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen()) {
+    if (collectorCron === "* * * * *" && collectorMinute % 5 === 1) {
       ctx.waitUntil((async () => {
-        const rows = await dashboardActiveProfiles(env, {activeOnly:true,limit:100});
-        if (!Array.isArray(rows) || !rows.length || rows.length > 20) return;
-        const profiles = rows.map(p => {
-          const m=mapDashboardProfile(p);
-          return {id:m.id,name:m.city_label||m.name,theme:m.theme,timezone:m.timezone};
-        });
-        // #4874: the preceding scan may complete up to a minute after its slot.
-        // Scheduled-only headroom prevents skipping the next five-minute warm.
-        // Same cadence, shared CAS lease, outage/circuit protection, no force.
-        await refreshDashboardCache(env, profiles, {scheduledWarm:true});
-        const head=await readDashboardHead(env.STUDIO_MEDIA,profiles);
-        const health=await recordPastDueHealth(env.STUDIO_MEDIA,head,{
-          alarm: async (event) => {
-            console.error("HOME_PAST_DUE_ALARM_4038", JSON.stringify(event));
-            const desk = await postHomePastDueDeskIncident(env, event);
-            console.info("HOME_PAST_DUE_DESK_4038", JSON.stringify(desk));
-          },
-        });
-        console.info("HOME_PAST_DUE_HEALTH_4038",JSON.stringify(health));
-        // #4038 acceptance: durable Chicago-calendar zero streak toward N=7.
-        const streak=await recordPastDueZeroStreak(env.STUDIO_MEDIA,head);
-        console.info("HOME_PAST_DUE_ZERO_STREAK_4038",JSON.stringify(streak));
-      })().catch(error => console.warn("home dashboard cache warm deferred",String(error?.message||error).slice(0,160))));
+        const startedAt=Date.now();let outcome="warm_exception",profileCount=null,headObservedAt=null;
+        try {
+          if(windowsOutageState().active){outcome="outage_fenced";return;}
+          if(studioWriteSource(env)!=="supabase"||!studioSupabaseConfigured(env)){outcome="canonical_unavailable";return;}
+          if(recoverySupabaseCircuitOpen()){outcome="circuit_open";return;}
+          const rows = await dashboardActiveProfiles(env, {activeOnly:true,limit:100});
+          if (!Array.isArray(rows) || !rows.length || rows.length > 20){outcome="scope_unavailable";return;}
+          const profiles = rows.map(p => {
+            const m=mapDashboardProfile(p);
+            return {id:m.id,name:m.city_label||m.name,theme:m.theme,timezone:m.timezone};
+          });
+          profileCount=profiles.length;
+          // Same existing cadence, shared CAS lease, outage/circuit protection,
+          // scheduled-only freshness headroom and no force/new scan path.
+          const result=await refreshDashboardCache(env, profiles, {scheduledWarm:true});
+          outcome=warmOutcome(result);
+          const head=await readDashboardHead(env.STUDIO_MEDIA,profiles);
+          headObservedAt=Number.isFinite(head?.observedAt)?head.observedAt:null;
+          const health=await recordPastDueHealth(env.STUDIO_MEDIA,head,{
+            alarm: async (event) => {
+              console.error("HOME_PAST_DUE_ALARM_4038", JSON.stringify(event));
+              const desk = await postHomePastDueDeskIncident(env, event);
+              console.info("HOME_PAST_DUE_DESK_4038", JSON.stringify(desk));
+            },
+          });
+          console.info("HOME_PAST_DUE_HEALTH_4038",JSON.stringify(health));
+          const streak=await recordPastDueZeroStreak(env.STUDIO_MEDIA,head);
+          console.info("HOME_PAST_DUE_ZERO_STREAK_4038",JSON.stringify(streak));
+        } catch(error) {
+          console.warn("home dashboard cache warm deferred",String(error?.message||error).slice(0,160));
+        } finally {
+          // Telemetry failure cannot replace source results or start work.
+          try{await recordDashboardWarmReceipt(env.STUDIO_MEDIA,{scheduledAt,startedAt,outcome,profileCount,headObservedAt});}
+          catch{console.warn("HOME_WARM_RECEIPT_4874 unavailable");}
+        }
+      })());
     }
     // #3334: candidate-only listening has its own bounded scheduler owner.
     // Do not wait for legacy matching, asset transfer, or archive cooldown.

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle} from './recovery-shadow-canary-4874.mjs';
+import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
 const vars=['RECOVERY_SHADOW_ENABLED','RECOVERY_PAST_DUE_MODE','RECOVERY_FAILED_MODE','RECOVERY_IDEAS_MODE','RECOVERY_PRODUCTION_MODE'];
@@ -92,4 +92,16 @@ test('post-release verifier counts consecutive distinct fresh natural generation
  assert.deepEqual(recordNaturalFreshCycle(seq,health(t+300000, null,'degraded'),minimum,minimum,t+300010),[]);
  assert.equal(recordNaturalFreshCycle(seq,health(t+600000,t+590000),minimum,minimum,t+600010).length,1);
  assert.equal(recordNaturalFreshCycle([],health(t,t-1001),minimum,minimum,t+10).length,0);
+});
+
+test('warm status only recognizes exact bounded natural-slot receipts; missing is not a refresh',()=>{
+ const at=Date.parse('2026-12-17T13:01:00Z'),now=at+4000,slot=Math.floor(at/300000);
+ const receipt={schema:1,slot,scheduledAt:at,startedAt:at+1000,completedAt:at+3000,outcome:'fresh',profileCount:4,headObservedAt:at-1000};
+ const v={schema:1,source:'existing_home_warmer',asOf:now,slots:[{slot:slot-3,receipt:null},{slot:slot-2,receipt:null},{slot:slot-1,receipt:null},{slot,receipt}]};
+ assert.deepEqual(verifyWarmStatus(v,now),v);
+ assert.throws(()=>verifyWarmStatus({...v,slots:[...v.slots.slice(0,3),{slot,receipt:{...receipt,outcome:'raw SQL or exception'}}]},now));
+ assert.throws(()=>verifyWarmStatus(v,now+61000));
+ const bridge=buildBridgeSource('a'.repeat(64),'warm');
+ assert.match(bridge,/env\.SCOPED\.readWarmStatus\(\)/);
+ assert.doesNotMatch(bridge,/env\.SCOPED\.readInventory\(\)|env\.SCOPED\.readHealth\(\)/);
 });

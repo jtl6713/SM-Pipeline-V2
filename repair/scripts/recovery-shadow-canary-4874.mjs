@@ -4,6 +4,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
+import {validWarmReceipt} from '../../apps/studio-api/recovery-shadow-warm-receipt.mjs';
 import {validateInventory,AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 
 const API_WORKER='chicagoshining-studio-api';
@@ -14,6 +15,17 @@ export function verifySourceSnapshot(value,now=Date.now()) {
  const s=validateInventory(value,now);
  if([...s.profiles].sort().join(',')!==PROFILE_IDS.join(','))throw Error('source_profile_scope_mismatch');
  return {schema:1,generation:s.generation,observedAt:s.observedAt,profiles:s.profiles,buckets:s.buckets};
+}
+export function verifyWarmStatus(v,now=Date.now()){
+ if(v?.schema!==1||v.source!=='existing_home_warmer'||!Number.isSafeInteger(v.asOf)||v.asOf>now||now-v.asOf>60000||!Array.isArray(v.slots)||v.slots.length!==4)throw Error('warm_status_invalid');
+ const last=Math.floor(v.asOf/300000);
+ const slots=v.slots.map((s,i)=>{
+  const slot=last-3+i;if(s?.slot!==slot||!(s.receipt===null||validWarmReceipt(s.receipt,slot,v.asOf)))throw Error('warm_receipt_invalid');
+  if(s.receipt===null)return {slot,receipt:null};
+  const {schema,scheduledAt,startedAt,completedAt,outcome,profileCount,headObservedAt}=s.receipt;
+  return {slot,receipt:{schema,slot,scheduledAt,startedAt,completedAt,outcome,profileCount,headObservedAt}};
+ });
+ return {schema:1,source:v.source,asOf:v.asOf,slots};
 }
 export function verifyDormantHealth(value) {
  if(value?.schema!==1||value.mutationsEnabled!==false||!Array.isArray(value.agents)||value.agents.length!==4||
@@ -73,7 +85,7 @@ export function verifyActivationWindow(activationAt,expectedVersion,mode,now=Dat
 // Only stable, known application error classifications may leave the private RPC.
 // Never relay stack traces or the original arbitrary exception message.
 export const SAFE_SOURCE_ERRORS=Object.freeze([
- 'recovery_canonical_source_unavailable','recovery_profile_scope_unverified',
+ 'recovery_canonical_source_unavailable','recovery_profile_scope_unverified','recovery_warm_status_unavailable',
  'recovery_home_snapshot_unavailable','recovery_home_snapshot_stale','recovery_home_index_unavailable','recovery_snapshot_unavailable_or_stale',
  'recovery_index_scope_mismatch','recovery_snapshot_over_budget','recovery_record_identity_mismatch',
  'recovery_past_due_home_parity_mismatch','recovery_incomplete_metric_past_due',
@@ -98,12 +110,12 @@ export function inspectShadowHealth(value,now=Date.now()) {
  });
 }
 export function buildBridgeSource(token,mode) {
- if(!/^[a-f0-9]{64}$/.test(token)||!['source','health'].includes(mode))throw Error('bridge_scope_invalid');
- const method=mode==='source'?'readInventory':'readHealth';
- return `export default {async fetch(request,env){const u=new URL(request.url);if(request.method!=='GET'||u.pathname!=='/probe'||u.search||request.headers.get('Authorization')!=='Bearer ${token}')return new Response('Not found',{status:404});try{return Response.json(await env.SCOPED.${method}(),{headers:{'Cache-Control':'no-store'}});}catch(e){const known=${JSON.stringify(mode==='source'?SAFE_SOURCE_ERRORS:[])};const message=String(e?.message||'');const code=known.find(x=>message===x)||'scoped_rpc_unavailable';return Response.json({error:code},{status:503,headers:{'Cache-Control':'no-store'}});}}};`;
+ if(!/^[a-f0-9]{64}$/.test(token)||!['source','health','warm'].includes(mode))throw Error('bridge_scope_invalid');
+ const method=mode==='source'?'readInventory':mode==='warm'?'readWarmStatus':'readHealth';
+ return `export default {async fetch(request,env){const u=new URL(request.url);if(request.method!=='GET'||u.pathname!=='/probe'||u.search||request.headers.get('Authorization')!=='Bearer ${token}')return new Response('Not found',{status:404});try{return Response.json(await env.SCOPED.${method}(),{headers:{'Cache-Control':'no-store'}});}catch(e){const known=${JSON.stringify(mode==='source'||mode==='warm'?SAFE_SOURCE_ERRORS:[])};const message=String(e?.message||'');const code=known.find(x=>message===x)||'scoped_rpc_unavailable';return Response.json({error:code},{status:503,headers:{'Cache-Control':'no-store'}});}}};`;
 }
 async function main(mode) {
- if(!['preflight','source-readback','verify-dormant','verify-shadow','verify-existing-shadow','inspect-existing-shadow'].includes(mode))throw Error('unknown_mode');
+ if(!['preflight','source-readback','verify-dormant','verify-shadow','verify-existing-shadow','inspect-existing-shadow','warm-diagnosis'].includes(mode))throw Error('unknown_mode');
  const account=process.env.CLOUDFLARE_ACCOUNT_ID,apiToken=process.env.CLOUDFLARE_API_TOKEN;
  if(!/^[a-f0-9]{32}$/i.test(account||'')||!apiToken||process.env.GITHUB_REF!=='refs/heads/main'||!/^\d{1,18}$/.test(process.env.GITHUB_RUN_ID||''))throw Error('protected_context_required');
  const api='https://api.cloudflare.com/client/v4/accounts/'+account;
@@ -120,7 +132,8 @@ async function main(mode) {
   if(!Array.isArray(v)||v.length!==1||v[0].percentage!==100||!v[0].version_id)throw Error('active_version_ambiguous');
   return v[0].version_id;
  }
- const sourceMode=mode==='preflight'||mode==='source-readback';
+ const warmMode=mode==='warm-diagnosis';
+ const sourceMode=mode==='preflight'||mode==='source-readback'||warmMode;
  const diagnosticMode=mode==='inspect-existing-shadow';
  const shadowMode=mode==='verify-shadow'||mode==='verify-existing-shadow'||diagnosticMode;
  const target=sourceMode?API_WORKER:RECOVERY_WORKER;
@@ -139,7 +152,7 @@ async function main(mode) {
    (shadowMode?verifyShadowBindings:verifyDormantBindings)(settings?.resources?.bindings,schedules?.schedules,subdomain);
   }
   const entrypoint=sourceMode?'RecoveryShadowSource':'RecoveryShadowHealth';
-  const source=buildBridgeSource(token,sourceMode?'source':'health');
+  const source=buildBridgeSource(token,warmMode?'warm':sourceMode?'source':'health');
   const form=new FormData();
   form.append('metadata',new Blob([JSON.stringify({main_module:'worker.js',compatibility_date:'2026-08-02',bindings:[{type:'service',name:'SCOPED',service:target,entrypoint}]})],{type:'application/json'}),'metadata.json');
   form.append('worker.js',new Blob([source],{type:'application/javascript+module'}),'worker.js');
@@ -193,16 +206,16 @@ async function main(mode) {
     if(!response.ok)throw Error('shadow_health_http_'+response.status);
     v=await response.json();
    }
-  }else report.evidence=sourceMode?verifySourceSnapshot(v):verifyDormantHealth(v);
+  }else report.evidence=warmMode?verifyWarmStatus(v):sourceMode?verifySourceSnapshot(v):verifyDormantHealth(v);
   if(await version(target)!==before)throw Error('target_version_changed_during_probe');
   if(report.sourceVersion&&await version(API_WORKER)!==report.sourceVersion)throw Error('source_version_changed_during_probe');
-  report.status=diagnosticMode?'diagnostic_only':'verified';
+  report.status=diagnosticMode||warmMode?'diagnostic_only':'verified';
  }catch(error){report.error=String(error?.message||'probe_failed').replace(/[^a-zA-Z0-9_]/g,'_').slice(0,80);process.exitCode=1;}
  finally {
   if(created)try{await cf('/workers/scripts/'+bridge,{method:'DELETE'});report.temporaryBridgeDeleted=true;}catch{report.status='unavailable';report.error='temporary_bridge_cleanup_failed';process.exitCode=1;}
   report.completedAt=new Date().toISOString();
   await fs.writeFile('recovery-shadow-4874-'+mode+'.json',JSON.stringify(report,null,2),{mode:0o600});
-  console.log(JSON.stringify({mode,status:report.status,error:report.error??null,targetVersion:report.targetVersion??null,sourceVersion:report.sourceVersion??null,verifiedCycles:report.verifiedCycles??null,temporaryBridgeDeleted:report.temporaryBridgeDeleted,counts:report.evidence?.buckets?Object.fromEntries(Object.entries(report.evidence.buckets).map(([k,v])=>[k,v.rawCount])):report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.rawCount])):null,heartbeats:report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.lastHeartbeatAt])):null,lastHealth:report.status==='unavailable'||diagnosticMode?report.lastHealth??null:undefined}));
+  console.log(JSON.stringify({mode,status:report.status,error:report.error??null,targetVersion:report.targetVersion??null,sourceVersion:report.sourceVersion??null,verifiedCycles:report.verifiedCycles??null,warmStatus:warmMode?report.evidence??null:undefined,temporaryBridgeDeleted:report.temporaryBridgeDeleted,counts:report.evidence?.buckets?Object.fromEntries(Object.entries(report.evidence.buckets).map(([k,v])=>[k,v.rawCount])):report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.rawCount])):null,heartbeats:report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.lastHeartbeatAt])):null,lastHealth:report.status==='unavailable'||diagnosticMode?report.lastHealth??null:undefined}));
  }
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)await main(process.argv[2]);
