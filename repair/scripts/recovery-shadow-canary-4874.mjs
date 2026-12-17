@@ -57,7 +57,7 @@ export function verifyActivationWindow(activationAt,expectedVersion,mode,now=Dat
 // Never relay stack traces or the original arbitrary exception message.
 export const SAFE_SOURCE_ERRORS=Object.freeze([
  'recovery_canonical_source_unavailable','recovery_profile_scope_unverified',
- 'recovery_home_snapshot_unavailable','recovery_snapshot_unavailable_or_stale',
+ 'recovery_home_snapshot_unavailable','recovery_home_snapshot_stale','recovery_home_index_unavailable','recovery_snapshot_unavailable_or_stale',
  'recovery_index_scope_mismatch','recovery_snapshot_over_budget','recovery_record_identity_mismatch',
  'recovery_past_due_home_parity_mismatch','recovery_incomplete_metric_past_due',
  'recovery_incomplete_metric_failed','recovery_incomplete_metric_asset_ready_ideas',
