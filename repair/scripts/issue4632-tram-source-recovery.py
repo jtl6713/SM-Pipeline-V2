@@ -157,7 +157,7 @@ def main():
         result=rows(table,**filters);need(len(result)==1,"canonical_identity");return result[0]
     def health():
         h=req("GET","http://127.0.0.1:3350/health");w=req("GET","http://127.0.0.1:3350/admin/workload",rh)
-        need(h.get("ok") is True and h.get("studio_write_source")=="supabase" and h.get("studio_phase6_write_source")=="supabase"
+        need(h.get("ok") is True and h.get("version")=="2026-12-16-fb2-invalid-media-fence-975a" and h.get("studio_write_source")=="supabase" and h.get("studio_phase6_write_source")=="supabase"
              and h.get("supabase_pipeline_writes") is True and h.get("recovery_read_only") is False and h.get("airtable_activity",{}).get("any_activity") is False
              and w.get("ok") is True and w.get("enabled") is True and w.get("database_circuit_phase")=="closed" and w.get("admission_paused") is False
              and w.get("smv1_maintenance_active") is False and w.get("coordination_store_id")==g.coordination_store_id() and trial_enabled(),"health_or_governor")
@@ -189,7 +189,7 @@ def main():
         return {"url":url,"sha256":hash_}
     health()
     with g.exact_preparation_slot(wait_seconds=120) as owned:
-        owned();p,r,fam=checkpoint();before={}
+        owned();p,r,fam=checkpoint();before={};armed={}
         for n,(_,_,_,dest,_) in TARGETS.items():
             o=one("platform_outputs",output_number=n);link=next(x for x in fam if x["airtable_record_id"]==dest)
             validate(n,o,link,rows("studio_render_claims_4403",output_id=o["id"]),p,r);before[n]=(o,link)
@@ -237,20 +237,31 @@ def main():
             need(all(a.get(k)==v for k,v in delta.items()) and mutable(a) and not rows("studio_render_claims_4403",output_id=o["id"])
                  and json.loads(a["render_clip_list_text"])==a["render_clip_list"] and json.loads(a["selected_assets_text"])==a["selected_assets"]
                  and {k:v for k,v in a.items() if k not in (*delta,"updated_at","render_clip_list_text","selected_assets_text")}=={k:v for k,v in o.items() if k not in (*delta,"updated_at","render_clip_list_text","selected_assets_text")},"source_revision_readback")
+            armed[n]=a
             print("TRAM_4632="+json.dumps({"output":n,"status":"source_verified","frames":900,"distinct_sources":8,"paid_synthesis":False}),flush=True)
-        # Ordinary admission uses the same governor. Do not re-arm a provider
-        # claim or retry a rejected/ambiguous source revision.
-        for n,(o,_) in before.items():
-            owned();health();fresh=one("platform_outputs",id=o["id"])
-            need(mutable(fresh) and fresh["render_status"]=="Ready for Render" and fresh["render_total_frames"]==900 and fresh["error_messages"].get(MARK)
-                 and not rows("studio_render_claims_4403",output_id=o["id"]),"admission_fence")
-            try:result=process_one(output_record_id=o["airtable_record_id"])
-            except g.AdmissionDeferred:result={"reason":"workload_admission_deferred"}
-            c=rows("studio_render_claims_4403",output_id=o["id"]);need(len(c)<=1,"unexpected_claim")
-            if not c:
-                need(result.get("reason") in ("waiting_for_remotion_slot","render_capacity_deferred","workload_admission_deferred") and one("platform_outputs",id=o["id"])==fresh,"admission_unconfirmed_no_retry")
-            print("TRAM_4632="+json.dumps({"output":n,"status":"render_owned" if c else "pending_admission"}),flush=True)
+    # Release preparation capacity before rendering. Admit each independently
+    # in order; only retry a proved nonmutating capacity deferral, never an
+    # uncertain/accepted provider launch. The first delivery frees the slot.
     for n,(o,_) in before.items():
+        for attempt in range(3):
+            try:
+                with g.exact_preparation_slot(wait_seconds=45) as owned:
+                    owned();health();fresh=one("platform_outputs",id=o["id"]);claims=rows("studio_render_claims_4403",output_id=o["id"])
+                    need(len(claims)<=1,"unexpected_claim")
+                    if claims:break
+                    need(fresh==armed[n] and mutable(fresh) and fresh["render_status"]=="Ready for Render" and fresh["render_total_frames"]==900,"admission_fence")
+                    result=process_one(output_record_id=o["airtable_record_id"])
+                    claims=rows("studio_render_claims_4403",output_id=o["id"]);need(len(claims)<=1,"unexpected_claim")
+                    if claims:break
+                    need(result.get("reason") in ("waiting_for_remotion_slot","render_capacity_deferred","workload_admission_deferred") and one("platform_outputs",id=o["id"])==fresh,"admission_unconfirmed_no_retry")
+            except g.AdmissionDeferred:
+                claims=rows("studio_render_claims_4403",output_id=o["id"]);need(len(claims)<=1,"unexpected_claim")
+                if claims:break
+                need(one("platform_outputs",id=o["id"])==armed[n],"admission_drift")
+            time.sleep(8)
+        claims=rows("studio_render_claims_4403",output_id=o["id"]);need(len(claims)<=1,"unexpected_claim")
+        print("TRAM_4632="+json.dumps({"output":n,"status":"render_owned" if claims else "pending_admission"}),flush=True)
+        if not claims:continue
         end=time.monotonic()+240
         while time.monotonic()<end:
             a=one("platform_outputs",id=o["id"]);claims=rows("studio_render_claims_4403",output_id=o["id"]);need(len(claims)<=1,"claim_identity")
