@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: studio-recovery-worker-protected-release
+  group: ${{ github.event_name == 'push' && 'studio-recovery-worker-protected-release' || format('recovery-4874-pr-{0}-{1}', github.workflow, github.ref) }}
   cancel-in-progress: false
 jobs:
   preflight:
@@ -42,7 +42,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: preflight
     runs-on: ubuntu-latest
-    timeout-minutes: 16
+    timeout-minutes: 28
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v4

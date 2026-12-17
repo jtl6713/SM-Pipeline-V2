@@ -46,13 +46,20 @@ export function verifyShadowHealth(value,activationAt,now=Date.now()) {
  }
  return value;
 }
+export function verifyActivationWindow(activationAt,expectedVersion,mode,now=Date.now()) {
+ const followup=mode==='verify-existing-shadow';
+ if(!['verify-shadow','verify-existing-shadow'].includes(mode)||!Number.isSafeInteger(activationAt)||activationAt>now||
+    now-activationAt>(followup?86400000:900000)||
+    (followup&&!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(expectedVersion||'')))
+   throw Error('activation_time_or_version_invalid');
+}
 export function buildBridgeSource(token,mode) {
  if(!/^[a-f0-9]{64}$/.test(token)||!['source','health'].includes(mode))throw Error('bridge_scope_invalid');
  const method=mode==='source'?'readInventory':'readHealth';
  return `export default {async fetch(request,env){const u=new URL(request.url);if(request.method!=='GET'||u.pathname!=='/probe'||u.search||request.headers.get('Authorization')!=='Bearer ${token}')return new Response('Not found',{status:404});try{return Response.json(await env.SCOPED.${method}(),{headers:{'Cache-Control':'no-store'}});}catch{return Response.json({error:'scoped_probe_unavailable'},{status:503,headers:{'Cache-Control':'no-store'}});}}};`;
 }
 async function main(mode) {
- if(!['preflight','source-readback','verify-dormant','verify-shadow'].includes(mode))throw Error('unknown_mode');
+ if(!['preflight','source-readback','verify-dormant','verify-shadow','verify-existing-shadow'].includes(mode))throw Error('unknown_mode');
  const account=process.env.CLOUDFLARE_ACCOUNT_ID,apiToken=process.env.CLOUDFLARE_API_TOKEN;
  if(!/^[a-f0-9]{32}$/i.test(account||'')||!apiToken||process.env.GITHUB_REF!=='refs/heads/main'||!/^\d{1,18}$/.test(process.env.GITHUB_RUN_ID||''))throw Error('protected_context_required');
  const api='https://api.cloudflare.com/client/v4/accounts/'+account;
@@ -70,6 +77,7 @@ async function main(mode) {
   return v[0].version_id;
  }
  const sourceMode=mode==='preflight'||mode==='source-readback';
+ const shadowMode=mode==='verify-shadow'||mode==='verify-existing-shadow';
  const target=sourceMode?API_WORKER:RECOVERY_WORKER;
  const bridge='studio-recovery-4874-probe-'+process.env.GITHUB_RUN_ID+'-'+mode;
  const token=crypto.randomBytes(32).toString('hex');
@@ -79,10 +87,11 @@ async function main(mode) {
   if(await cf('/workers/scripts/'+bridge+'/settings',{},true)!==null)throw Error('temporary_bridge_already_exists');
   if(mode==='preflight'&&await cf('/workers/scripts/'+RECOVERY_WORKER+'/settings',{},true)!==null)throw Error('existing_recovery_worker_requires_reconciliation');
   const before=await version(target);report.targetVersion=before;
+  if(mode==='verify-existing-shadow' && before!==process.env.RECOVERY_SHADOW_EXPECTED_VERSION)throw Error('existing_shadow_version_mismatch');
   if(!sourceMode) {
    const [settings,schedules,subdomain]=await Promise.all([
     cf('/workers/scripts/'+target+'/versions/'+before),cf('/workers/scripts/'+target+'/schedules'),cf('/workers/scripts/'+target+'/subdomain')]);
-   (mode==='verify-shadow'?verifyShadowBindings:verifyDormantBindings)(settings?.resources?.bindings,schedules?.schedules,subdomain);
+   (shadowMode?verifyShadowBindings:verifyDormantBindings)(settings?.resources?.bindings,schedules?.schedules,subdomain);
   }
   const entrypoint=sourceMode?'RecoveryShadowSource':'RecoveryShadowHealth';
   const source=buildBridgeSource(token,sourceMode?'source':'health');
@@ -108,11 +117,15 @@ async function main(mode) {
   if(denied.status!==404)throw Error('temporary_bridge_auth_boundary_failed');
   // Verification may wait for a NATURAL Worker cron observation. Do not
   // manually trigger recovery or force a new Home database scan.
-  if(mode==='verify-shadow'){
+  if(shadowMode){
    const activationAt=Number(process.env.RECOVERY_SHADOW_ACTIVATION_AT);
-   if(!Number.isSafeInteger(activationAt)||activationAt> Date.now()||Date.now()-activationAt>900000)throw Error('activation_time_invalid');
-   for(let i=0;i<32;i++){
-    try{report.evidence=verifyShadowHealth(v,activationAt);break;}catch{if(i===31)throw Error('scheduled_shadow_observation_unverified');}
+   verifyActivationWindow(activationAt,process.env.RECOVERY_SHADOW_EXPECTED_VERSION,mode);
+   // Cloudflare cron propagation can take 15 minutes, plus the next tick.
+   // A follow-up verifies an already-installed exact version, without redeploy.
+   const polls=mode==='verify-shadow'?84:32;
+   for(let i=0;i<polls;i++){
+    report.lastHealth=Array.isArray(v?.agents)?v.agents.map(a=>({agent:a.agent,mode:a.mode,status:a.status,heartbeatAt:a.lastHeartbeatAt,observedAt:a.observedAt,rawCount:a.rawCount})):null;
+    try{report.evidence=verifyShadowHealth(v,activationAt);break;}catch{if(i===polls-1)throw Error('scheduled_shadow_observation_unverified');}
     await new Promise(r=>setTimeout(r,15000));
     const response=await fetch(url,{method:'GET',headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(15000)});
     if(!response.ok)throw Error('shadow_health_http_'+response.status);
@@ -126,7 +139,7 @@ async function main(mode) {
   if(created)try{await cf('/workers/scripts/'+bridge,{method:'DELETE'});report.temporaryBridgeDeleted=true;}catch{report.status='unavailable';report.error='temporary_bridge_cleanup_failed';process.exitCode=1;}
   report.completedAt=new Date().toISOString();
   await fs.writeFile('recovery-shadow-4874-'+mode+'.json',JSON.stringify(report,null,2),{mode:0o600});
-  console.log(JSON.stringify({mode,status:report.status,error:report.error??null,targetVersion:report.targetVersion??null,temporaryBridgeDeleted:report.temporaryBridgeDeleted,counts:report.evidence?.buckets?Object.fromEntries(Object.entries(report.evidence.buckets).map(([k,v])=>[k,v.rawCount])):report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.rawCount])):null,heartbeats:report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.lastHeartbeatAt])):null}));
+  console.log(JSON.stringify({mode,status:report.status,error:report.error??null,targetVersion:report.targetVersion??null,temporaryBridgeDeleted:report.temporaryBridgeDeleted,counts:report.evidence?.buckets?Object.fromEntries(Object.entries(report.evidence.buckets).map(([k,v])=>[k,v.rawCount])):report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.rawCount])):null,heartbeats:report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.lastHeartbeatAt])):null,lastHealth:report.status==='unavailable'?report.lastHealth??null:undefined}));
  }
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)await main(process.argv[2]);
