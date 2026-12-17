@@ -64,3 +64,42 @@ test('cancelled restored request clears only its pointer and unlocks upload', as
   assert.equal(context.azUploadProgress,null);assert.equal(classes.has('is-busy'),false);
   assert.deepEqual(removed,['progress:chicago']);assert.match(message,/cancelled/);
 });
+
+test('missing saved request unlocks a new upload but retains its unverified pointer',async()=>{
+ const classes=new Set(['is-busy']);let message='',stopped=0,removed=0;
+ const tracking={requestId:'rec2Gnk1EiGSfrcQY',profile:'chicago',intakeActive:false};
+ const nodes={azFinishedDrop:{hidden:false,classList:{remove:x=>classes.delete(x)}}};
+ const context=vm.createContext({azUploadProgress:tracking,selectedProfileId:'chicago',azStatusPollGeneration:1,
+  item4Uploading:false,ezStarting:false,azStartingTransport:false,document:{hidden:false,querySelector:()=>true},$:id=>nodes[id],
+  api:async()=>{throw Object.assign(new Error('not found'),{status:404});},stopAzFinishedProgressPolling(){stopped++;},
+  localStorage:{removeItem(){removed++;}},setAzFinishedProgress(){},setAzFinishedMessage:m=>message=m});
+ const poll=js.slice(js.indexOf('  async function pollAzFinishedProgress('),js.indexOf('  function startAzFinishedProgressPolling('));
+ vm.runInContext(poll,context);await context.pollAzFinishedProgress(1);
+ assert.equal(classes.has('is-busy'),false);assert.equal(context.azUploadProgress,tracking);assert.equal(removed,0);assert.equal(stopped,1);
+ assert.match(message,/different video/);assert.match(message,/check Pipeline/i);
+});
+
+test('temporary errors retain busy state and retry the same request',async()=>{
+ const classes=new Set(['is-busy']);let retries=0,message='';
+ const tracking={requestId:'rec2Gnk1EiGSfrcQY',profile:'chicago',intakeActive:false};
+ const context=vm.createContext({azUploadProgress:tracking,selectedProfileId:'chicago',azStatusPollGeneration:1,
+  document:{hidden:false,querySelector:()=>true},$:()=>({hidden:false,classList:{remove:x=>classes.delete(x)}}),
+  api:async()=>{throw Object.assign(new Error('unavailable'),{status:503});},window:{setTimeout(){retries++;}},
+  setAzFinishedProgress(){},setAzFinishedMessage:m=>message=m});
+ const poll=js.slice(js.indexOf('  async function pollAzFinishedProgress('),js.indexOf('  function startAzFinishedProgressPolling('));
+ vm.runInContext(poll,context);await context.pollAzFinishedProgress(1);
+ assert.equal(classes.has('is-busy'),true);assert.equal(retries,1);assert.match(message,/do not upload a duplicate/i);
+});
+
+test('404 never unlocks an active intake',async()=>{
+ const classes=new Set(['is-busy']);let retries=0;
+ const tracking={requestId:'rec2Gnk1EiGSfrcQY',profile:'chicago',intakeActive:true};
+ const context=vm.createContext({azUploadProgress:tracking,selectedProfileId:'chicago',azStatusPollGeneration:1,
+  item4Uploading:true,ezStarting:false,azStartingTransport:false,document:{hidden:false,querySelector:()=>true},
+  $:()=>({hidden:false,classList:{remove:x=>classes.delete(x)}}),
+  api:async()=>{throw Object.assign(new Error('not found'),{status:404});},window:{setTimeout(){retries++;}},
+  setAzFinishedProgress(){},setAzFinishedMessage(){}});
+ const poll=js.slice(js.indexOf('  async function pollAzFinishedProgress('),js.indexOf('  function startAzFinishedProgressPolling('));
+ vm.runInContext(poll,context);await context.pollAzFinishedProgress(1);
+ assert.equal(classes.has('is-busy'),true);assert.equal(retries,1);
+});
