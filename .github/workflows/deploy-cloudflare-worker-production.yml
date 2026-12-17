@@ -1133,7 +1133,7 @@ jobs:
                 : overview ? "/api/profiles/overview" + (generation ? "?min_generation=" + encodeURIComponent(generation) : "")
                 : pilsenPreview ? "/api/outputs/recaQyj12CzOHjIQp/creative"
                 : factoryDesk ? "/api/factory/desk"
-                : failedOutputCensus ? "/api/factory/approval-batches?scope=all&quality_only=1"
+                : failedOutputCensus ? "/api/factory/approval-batches?scope=all&quality_only=1&failed_output_census_only=1"
                 : globalCanary ? "/api/factory/approval-batches?scope=all&status_only=1"
                 : chicagoCanary ? "/api/factory/approval-batches?profile=recT2rbKX3MF7cVFU"
                 : factoryStatus ? "/api/factory/approval-batches?profile=recF7UAn0LkMZZrWZ" : "/api/session";
@@ -1821,6 +1821,8 @@ jobs:
           for i in 1 2 3 4 5; do
             CENSUS_CODE=$(curl -sS --max-time 70 -o /tmp/failed-output-census.json -w '%{http_code}' "$FAILED_OUTPUT_URL" || true)
             if [[ "$CENSUS_CODE" == "200" ]] && jq -e '.ok==true and .scope=="all" and .quality_only==true
+              and .failed_output_census_only==true and .history_checked==false
+              and .batch_monitor_status=="not_requested" and .production_to_factory.status=="not_requested"
               and .output_failures.status=="ok"
               and (.output_failures.count|type)=="number"
               and (.output_failures.items|type)=="array"
@@ -1834,6 +1836,8 @@ jobs:
             sleep 3
           done
           jq -e '.ok==true and .scope=="all" and .quality_only==true
+              and .failed_output_census_only==true and .history_checked==false
+              and .batch_monitor_status=="not_requested" and .production_to_factory.status=="not_requested"
             and .output_failures.status=="ok"
             and (.output_failures.count|type)=="number"
             and (.output_failures.items|type)=="array"
@@ -1848,6 +1852,9 @@ jobs:
               request_ok: .ok,
               scope: .scope,
               quality_only: .quality_only,
+              failed_output_census_only: .failed_output_census_only,
+              history_checked: .history_checked,
+              handoff_status: .production_to_factory.status,
               batch_monitor_status: .batch_monitor_status,
               quality_status: .quality_status,
               output_failures_status: .output_failures.status,
