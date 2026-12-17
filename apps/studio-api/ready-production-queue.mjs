@@ -478,6 +478,19 @@ export function overduePhotoReadyClaim(job, nowMs = Date.now()) {
     Date.parse(job.created_at||"")<=nowMs-30*60*1000;
 }
 
+// Within an existing priority lane, order by how long the current attempt
+// has actually been eligible, not how old the original Idea is. A deferral
+// moves its next eligible deadline forward; repeatedly retrying an older
+// blocked Idea must not monopolize the one per-profile planning slot.
+// Never change deadlines or ownership; the due filter/claim remain binding.
+function readyProductionDueSince(job) {
+  const deadline=Math.max(Number(job?.next_attempt_ms||0),Number(job?.lease_expires_ms||0));
+  if (Number.isFinite(deadline)&&deadline>0) return deadline;
+  const stamp=job?.attempts>0 ? (job.updated_at||job.created_at) : (job.created_at||job.updated_at);
+  const time=Date.parse(stamp||"");
+  return Number.isFinite(time)?time:Number.POSITIVE_INFINITY;
+}
+
 export function readyProductionSelectJobs(jobs, {
   nowMs = Date.now(),
   maxConcurrency = READY_PRODUCTION_MAX_CONCURRENCY,
@@ -502,9 +515,10 @@ export function readyProductionSelectJobs(jobs, {
   // Planning and rendering are separate lanes. Reserve one slot for a due
   // render/QA monitor, but never let oldest awaiting_review jobs consume both
   // global slots and block new photo-ready planning indefinitely.
+  const oldestDue=(left,right)=>readyProductionDueSince(left)-readyProductionDueSince(right);
   const planning = available.filter((job) => job.status !== "awaiting_review")
-    .sort((left, right) => rank(right)-rank(left));
-  const monitoring = available.filter((job) => job.status === "awaiting_review");
+    .sort((left, right) => rank(right)-rank(left)||oldestDue(left,right));
+  const monitoring = available.filter((job) => job.status === "awaiting_review").sort(oldestDue);
   const take = (candidates, quota) => {
     let taken = 0;
     for (const job of candidates) {

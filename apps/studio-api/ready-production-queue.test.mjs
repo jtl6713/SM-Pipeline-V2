@@ -788,3 +788,29 @@ test("canonical GET outage retries promptly without touching unknown writes, act
  const preserved=await readyProductionEnqueue(bucket,{ideaId,profileId,canonicalIdeaDiscovery:true});
  assert.equal(preserved.job.next_attempt_ms,failed.next_attempt_ms);
 });
+
+test("#3334 oldest due attempt wins within priority lane instead of repeatedly selecting older deferred Ideas",()=>{
+  const now=Date.parse("2026-12-17T01:18:00Z");
+  const older={idea_id:"older-idea",profile_id:"chicago",status:"retry_wait",stage:"production_backpressure",
+    created_at:"2026-12-10T00:00:00Z",updated_at:"2026-12-17T01:15:59Z",attempts:208,
+    next_attempt_ms:Date.parse("2026-12-17T01:16:59Z"),lease_expires_ms:0};
+  const tiffany={idea_id:"tiffany",profile_id:"chicago",status:"retry_wait",stage:"production_backpressure",
+    created_at:"2026-12-14T06:31:00Z",updated_at:"2026-12-17T00:21:18Z",attempts:189,
+    next_attempt_ms:Date.parse("2026-12-17T00:22:18Z"),lease_expires_ms:0};
+  const monitor={idea_id:"monitor",profile_id:"miami",status:"awaiting_review",
+    created_at:"2026-12-10T00:00:00Z",next_attempt_ms:now-300000};
+  const newerMonitor={...monitor,idea_id:"recent-monitor",profile_id:"miami",next_attempt_ms:now-1000};
+  const backoff={...tiffany,idea_id:"future",profile_id:"nyc",next_attempt_ms:now+1};
+  const live={...tiffany,idea_id:"live",profile_id:"nyc",status:"running",lease_expires_ms:now+1};
+  const jobs=[older,tiffany,newerMonitor,monitor,backoff,live],priorityIdeaIds=[older.idea_id,tiffany.idea_id,backoff.idea_id,live.idea_id];
+  const choose=(a=jobs)=>readyProductionSelectJobs(a,{nowMs:now,priorityIdeaIds}).map(x=>x.idea_id);
+  assert.deepEqual(choose(),["tiffany","monitor"]);
+  const deferred={...tiffany,next_attempt_ms:now+60000};
+  assert.deepEqual(choose([older,deferred,newerMonitor,monitor,backoff,live]),["older-idea","monitor"]);
+  // A still-active lease or future backoff cannot jump the queue.
+  assert.equal(choose().includes("future"),false);
+  assert.equal(choose().includes("live"),false);
+  // Ranking only, no mutation of the exact due snapshots.
+  assert.equal(tiffany.next_attempt_ms,Date.parse("2026-12-17T00:22:18Z"));
+  assert.equal(older.attempts,208);
+});
