@@ -434,7 +434,7 @@ test("4604 immediate and MAE release independent ready destinations without repl
  const start=source.indexOf("export async function azAutoApproveIfReady(");
  const end=source.indexOf("/*__STUDIO_WORKER_END:azAutoApproveIfReady__*/",start);
  const {finishedPublishPreflight,finishedPublishMode}=await import("./az-finished-video.mjs");
- const {finishedVideoStageReceipt}=await import("./az-finished-staging.mjs");
+ const {finishedVideoStageReceipt,finishedVideoTikTokDraftDelivered}=await import("./az-finished-staging.mjs");
  const master="https://media.chicagoshining.com/studio/previews/finished-video/recRequest/original.mp4";
  for(const mode of ["immediate","mae"]){
    const req={id:"rec12345678901234",fields:{Request_Status:"Promoted",Production_Notes:"origin=az-finished-video; az-publish-mode="+mode+(mode==="mae"?"; az-mae-authorized=1":"")}};
@@ -460,7 +460,7 @@ test("4604 immediate and MAE release independent ready destinations without repl
      studioOutputTypeLabel:r=>r.fields.Studio_Output_Type,item4AssetManifest:()=>[{url:master}],item4LooksLikeVideoAsset:()=>true,
      item4FinishedMasterPlayUrl:a=>a.url,item4NormalizeFinishedPlayUrl:u=>u,item4FinishedPlayUrlEquivalent:(a,b)=>a===b,
      item4UrlIsPublicPublishCdn:u=>u===master,item4PlatformOutputHasPublishedIdentity:r=>Boolean(r.fields.Platform_Post_URL),
-     finishedPublishPreflight,finishedVideoStageReceipt,azOutputQueueBlockers:r=>r.fields.Output_Caption?[]:["caption"],
+     finishedPublishPreflight,finishedVideoStageReceipt,finishedVideoTikTokDraftDelivered,azOutputQueueBlockers:r=>r.fields.Output_Caption?[]:["caption"],
      studioOutputReadyForPublishApproval:r=>r.fields.Output_Status==="Ready for Review",item4ProductionProfileRecord:async()=>({id:"recProfile"}),
      enqueueStudioProductionJob:async(_e,id)=>resumes.push(id),finishedReservationRecoveryError:()=>false,
      approveOutputRecordForPublishing:async(_e,row,note,_stamp,payload,opts)=>{
