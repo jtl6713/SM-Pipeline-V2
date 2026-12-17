@@ -1133,7 +1133,7 @@ jobs:
                 : overview ? "/api/profiles/overview" + (generation ? "?min_generation=" + encodeURIComponent(generation) : "")
                 : pilsenPreview ? "/api/outputs/recaQyj12CzOHjIQp/creative"
                 : factoryDesk ? "/api/factory/desk"
-                : failedOutputCensus ? "/api/factory/approval-batches?scope=all&quality_only=1"
+                : failedOutputCensus ? "/api/factory/approval-batches?scope=all&quality_only=1&failed_output_census_only=1"
                 : globalCanary ? "/api/factory/approval-batches?scope=all&status_only=1"
                 : chicagoCanary ? "/api/factory/approval-batches?profile=recT2rbKX3MF7cVFU"
                 : factoryStatus ? "/api/factory/approval-batches?profile=recF7UAn0LkMZZrWZ" : "/api/session";
@@ -1675,12 +1675,15 @@ jobs:
             fi
             if [[ "$STATUS" == "failed" ]]; then
               ERROR=$(jq -r '.refresh.error // ""' /tmp/overview-refresh-status.json)
+              # A public stale-operation receipt is safe to retry through the existing
+              # conditional singleton claim. Never clear state or accept the old snapshot.
+              STALE_EXPIRED=$(jq -r '(.refresh.stale_operation == true) and (.refresh.status == "failed") and (.refresh.component_status.outputs == "refreshing") and (.refresh.component_status.ideas == "refreshing")' /tmp/overview-refresh-status.json)
               # The 26s label says Airtable cooling even when the build is waiting on a
               # saturated Supabase pool. The new Worker is already live here, so give
               # the pool time to drain and try the canary again before rolling it back.
-              if [[ "$ERROR" == *"overview-force-build budget"* || "$ERROR" == *"overview-force-resolve budget"* || "$ERROR" == *"cooling down"* ]] && (( BUDGET_RETRIES < 3 )); then
+              if [[ "$ERROR" == *"overview-force-build budget"* || "$ERROR" == *"overview-force-resolve budget"* || "$ERROR" == *"cooling down"* || ( "$STALE_EXPIRED" == "true" && "$ERROR" == "Refresh operation expired before completion; the previous complete snapshot is still in use." ) ]] && (( BUDGET_RETRIES < 3 )); then
                 BUDGET_RETRIES=$((BUDGET_RETRIES + 1))
-                echo "Overview force refresh hit Airtable/Supabase budget (retry $BUDGET_RETRIES/3)" >&2
+                echo "Overview force refresh hit bounded read budget or confirmed stale singleton (retry $BUDGET_RETRIES/3)" >&2
                 jq -c '.refresh | {status,error,component_status,duration_ms}' /tmp/overview-refresh-status.json >&2 || true
                 sleep 12
                 CODE=$(curl -sS --max-time 60 -o /tmp/overview-refresh-start.json -w '%{http_code}' -X POST "$BASE/overview-refresh" || true)
@@ -1821,6 +1824,8 @@ jobs:
           for i in 1 2 3 4 5; do
             CENSUS_CODE=$(curl -sS --max-time 70 -o /tmp/failed-output-census.json -w '%{http_code}' "$FAILED_OUTPUT_URL" || true)
             if [[ "$CENSUS_CODE" == "200" ]] && jq -e '.ok==true and .scope=="all" and .quality_only==true
+              and .failed_output_census_only==true and .history_checked==false
+              and .batch_monitor_status=="not_requested" and .production_to_factory.status=="not_requested"
               and .output_failures.status=="ok"
               and (.output_failures.count|type)=="number"
               and (.output_failures.items|type)=="array"
@@ -1834,6 +1839,8 @@ jobs:
             sleep 3
           done
           jq -e '.ok==true and .scope=="all" and .quality_only==true
+              and .failed_output_census_only==true and .history_checked==false
+              and .batch_monitor_status=="not_requested" and .production_to_factory.status=="not_requested"
             and .output_failures.status=="ok"
             and (.output_failures.count|type)=="number"
             and (.output_failures.items|type)=="array"
@@ -1848,6 +1855,9 @@ jobs:
               request_ok: .ok,
               scope: .scope,
               quality_only: .quality_only,
+              failed_output_census_only: .failed_output_census_only,
+              history_checked: .history_checked,
+              handoff_status: .production_to_factory.status,
               batch_monitor_status: .batch_monitor_status,
               quality_status: .quality_status,
               output_failures_status: .output_failures.status,
