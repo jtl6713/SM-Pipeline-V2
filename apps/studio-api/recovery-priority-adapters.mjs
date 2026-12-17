@@ -1,5 +1,6 @@
 // #4874: two fixed existing recovery adapters. Legacy and dedicated callers
 // must cross the same durable admission boundary; no new producer or provider.
+import {exactProductionAgentProfiles,PRODUCTION_AGENT_PROFILE_IDS} from './recovery-priority-production-contract.mjs';
 import {runPriorityAdmission,readPriorityOwnership} from './recovery-priority-admission.mjs';
 import {runNormalCapacityMaintenance} from './normal-capacity-maintenance.mjs';
 import {reconcileAutomaticNarratedIdeas} from './automatic-narrated-idea-readiness.mjs';
@@ -54,12 +55,25 @@ export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legac
 export async function runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor='legacy',guarded=true,limit=4}={}){
  env=effective(env);
  const healthy=()=>canonicalHealthy(env)&&(actor!=='agent'||(guarded&&windowsOutageGuardedScheduler()&&agentTick(scheduledAt)));
+ const verifyAgentAuthorization=async()=>{
+  if(!healthy()||!await exactAgentScope(env))return false;
+  const auth=await resolveStudioCronAuthorization(env);
+  if(!auth?.authorized||!auth.permissions?.ideas_promote||!auth.permissions?.production_configure)return false;
+  const authorized=await resolveAuthorizedContentProfiles(env,auth);
+  return Array.isArray(authorized)&&exactProductionAgentProfiles(authorized.map(p=>p.id))&&healthy();
+ };
+ // Scope/authorization must be proven before the dedicated caller may even
+ // initiate durable ownership transfer. Recheck before native evaluation.
+ if(actor==='agent')try{if(!await verifyAgentAuthorization())return {status:'unavailable'};}
+ catch{return {status:'unavailable'};}
  return runPriorityAdmission(env.STUDIO_MEDIA,'stuck_production',actor,scheduledAt,async()=>{
-  if(actor==='agent'&&(!await exactAgentScope(env)||!healthy()))return {status:'scope_or_health_unverified'};
-  // The existing exact Submitted adapter owns reciprocal identity, current
-  // accepted selections, native family claim, hold/QA and idempotent fanout.
-  // Its return is not an independent Factory receipt.
-  await studioHealPromotedMissingFanout(env,{limit:actor==='agent'?4:limit,ctx,guardedSelectedPhotoOnly:guarded});
+  if(actor==='agent'){
+   if(!await verifyAgentAuthorization())return {status:'scope_or_health_unverified'};
+   return studioHealPromotedMissingFanout(env,{limit:4,ctx,guardedSelectedPhotoOnly:true,
+    agentRecoveryProfiles:PRODUCTION_AGENT_PROFILE_IDS,agentRecoveryHealthy:healthy});
+  }
+  // Existing legacy call behavior and the ordinary producer remain unchanged.
+  await studioHealPromotedMissingFanout(env,{limit,ctx,guardedSelectedPhotoOnly:guarded});
   return {status:'adapter_returned'};
  },{healthy});
 }
