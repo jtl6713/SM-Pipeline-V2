@@ -526,7 +526,7 @@ def persist_masters(client: AirtableClient, request_id: str, assets: list[dict[s
     )
 
 
-def apply_caption(client: AirtableClient, parent: dict[str, Any], outputs: list[dict[str, Any]], themes: dict[str, Any], *, market: str = "", preserve_parent: bool = False) -> None:
+def apply_caption(client: AirtableClient, parent: dict[str, Any], outputs: list[dict[str, Any]], themes: dict[str, Any], *, market: str = "", preserve_parent: bool = False, seed_request: dict[str, Any] | None = None) -> None:
     generated_caption = str(themes.get("post_caption") or "").strip()
     generated_hashtags = str(themes.get("hashtags") or "").strip()
     parent_caption = field_str(parent, "Caption") or generated_caption
@@ -548,12 +548,13 @@ def apply_caption(client: AirtableClient, parent: dict[str, Any], outputs: list[
     if parent_patch and not preserve_parent:
         client.update_record(CONTENT_ITEMS_TABLE, parent["id"], parent_patch, typecast=True)
 
+    from studio_produce.wabash_native_recovery import seed as wabash_seed
     for output in outputs:
         if market and (not _finished_metadata_writable(output)
                        or field_str(output, "Production_Approved_At")
                        or field_str(output, "Remotion_Job_ID")
                        or field_str(output, "Final_File_URL")
-                       or field_str(output, "Studio_Preview_URL")
+                       or (field_str(output, "Studio_Preview_URL") and not (seed_request and wabash_seed(seed_request, output)))
                        or field_str(output, "Studio_Story_Voiceover_Receipt_JSON")
                        or field_str(output, "Studio_Selected_Photo_Render_Claim")
                        or field_str(output, "Studio_Scheduled_At")
@@ -1337,6 +1338,7 @@ def _prepare_pending_ai_review_copy(client: AirtableClient, ctx: dict[str, Any],
         return
 
     from studio_produce.shared_render import reservation_only_render_candidate
+    from studio_produce.wabash_native_recovery import seed as wabash_seed
 
     def eligible(row):
         # An unapproved future MAE seed can already carry a legacy schedule
@@ -1347,7 +1349,7 @@ def _prepare_pending_ai_review_copy(client: AirtableClient, ctx: dict[str, Any],
         if (field_str(row, "Scheduled_Post_Date")
                 or field_str(row, "YouTube_Scheduled_Publish_At")
                 or field_str(row, "Publish_Status") == "Ready to Publish"):
-            if not reservation_only_render_candidate(row):
+            if not reservation_only_render_candidate(row) and not wabash_seed(request, row):
                 return False
         return (
             field_str(row, "Studio_Effective_Caption_Mode").lower() == "ai decides"
@@ -1357,11 +1359,12 @@ def _prepare_pending_ai_review_copy(client: AirtableClient, ctx: dict[str, Any],
             and not any(field_str(row, name) for name in (
                 "Studio_Effective_Requested_Caption", "Production_Approved_At",
                 "Remotion_Job_ID", "Remotion_Status_URL", "Final_File_URL",
-                "Studio_Preview_URL", "Studio_Story_Voiceover_Receipt_JSON",
+                "Studio_Story_Voiceover_Receipt_JSON",
                 "Studio_Selected_Photo_Render_Claim", "Studio_Scheduled_At",
                 "Studio_Render_Review_Hold_Active", "Factory_Review_Handoff_Safety_Hold_At",
                 "SM_Factory_Held_Review_Receipt",
             ))
+            and (not field_str(row, "Studio_Preview_URL") or wabash_seed(request, row))
             and field(row, "Auto_Publish_Enabled") is not True
             and not field_str(row, "Publish_Hold_Reason")
             and field_str(row, "Render_Status") not in {"Rendering", "Rendered", "Failed", "Blocked"}
@@ -1402,7 +1405,7 @@ def _prepare_pending_ai_review_copy(client: AirtableClient, ctx: dict[str, Any],
     pending = [row for row in pending if eligible(row)]
     if not pending:
         return
-    apply_caption(client, parent, pending, themes, market=market)
+    apply_caption(client, parent, pending, themes, market=market, seed_request=request)
     ctx["parent"] = client.get_record(CONTENT_ITEMS_TABLE, parent["id"])
     if not field_str(ctx["parent"], "Caption").strip():
         raise StepWait("Waiting for persisted parent post caption")
@@ -1434,6 +1437,7 @@ def _prepare_ordinary_stamp_narration(client: AirtableClient, ctx: dict[str, Any
         return
     # Preserve a previously authored script; P2 reuses it. Fail closed if
     # any destination already owns narration/render or has left production.
+    from studio_produce.wabash_native_recovery import seed as wabash_seed
     if not outputs or any(
         field_str(row, "Output_Status") != "In Production"
         or field_str(row, "Review_Status") == "Approved"
@@ -1443,10 +1447,11 @@ def _prepare_ordinary_stamp_narration(client: AirtableClient, ctx: dict[str, Any
             "Production_Approved_At", "Published_At", "Platform_Post_URL",
             "Platform_Post_ID", "Platform_Media_ID", "Publish_Started_At",
             "Remotion_Job_ID", "Remotion_Status_URL", "Final_File_URL",
-            "Studio_Preview_URL", "Studio_Story_Voiceover_Receipt_JSON",
+            "Studio_Story_Voiceover_Receipt_JSON",
             "Studio_Selected_Photo_Render_Claim", "Voiceover_URL",
             "Studio_Render_Review_Hold_Active", "Factory_Review_Handoff_Safety_Hold_At",
             "SM_Factory_Held_Review_Receipt"))
+        or (field_str(row, "Studio_Preview_URL") and not wabash_seed(request, row))
         for row in outputs
     ):
         raise StepWait("Waiting for existing narration or render ownership reconciliation")

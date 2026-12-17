@@ -211,12 +211,16 @@ def reconcile_idle_parked_family(request_id: str) -> str:
     outputs = load_outputs(client, request_id, parent) if parent else []
     from studio_produce import prepared_parked_recovery as prepared
     prepared_scope = prepared.scoped_job(request,job)
-    if not outputs or not all(row.get("id") for row in outputs) or (job.get("step") == "stamp" and len(outputs) != 6 and not prepared_scope):
+    from studio_produce import wabash_native_recovery as wabash
+    wabash_scope = wabash.scoped_job(request,job)
+    if not outputs or not all(row.get("id") for row in outputs) or (job.get("step") == "stamp" and len(outputs) != 6 and not prepared_scope and not wabash_scope):
         return "family_incomplete"
     outputs = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in outputs]
     stamp = job["step"] == "stamp"
     if prepared_scope:
         candidate = bool(prepared.prove_family(client,request,job,parent,outputs,admission=True))
+    elif wabash_scope and stamp:
+        candidate = wabash.candidate(client,request,job,parent,outputs)
     elif stamp:
         candidate = ordinary_committed_stamp_candidate(client, request, job, parent, outputs)
     else:
@@ -232,7 +236,7 @@ def reconcile_idle_parked_family(request_id: str) -> str:
         return "request_changed"
     # Recheck render authority, including original paid-recovery ownership,
     # after the potentially slow first preflight. A stale view must not rearm.
-    if not stamp or prepared_scope:
+    if not stamp or prepared_scope or wabash_scope:
         fresh_parent = load_parent(client, latest)
         fresh_outputs = load_outputs(client, request_id, fresh_parent) if fresh_parent else []
         if (not fresh_parent or fresh_parent != parent
@@ -243,7 +247,8 @@ def reconcile_idle_parked_family(request_id: str) -> str:
         fresh_outputs = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in fresh_outputs]
         if ({row["id"]: row for row in fresh_outputs} != {row["id"]: row for row in outputs}
                 or not (prepared.prove_family(client,latest,job,fresh_parent,fresh_outputs,admission=True)
-                        if prepared_scope else corrected_story_job_candidate(latest, job, fresh_parent, fresh_outputs, client))):
+                        if prepared_scope else wabash.candidate(client,latest,job,fresh_parent,fresh_outputs)
+                        if wabash_scope else corrected_story_job_candidate(latest, job, fresh_parent, fresh_outputs, client))):
             return "family_changed"
         final_request = load_request(client, request_id)
         if (final_request.get("id") != request_id or read_job(final_request) != job
@@ -334,7 +339,16 @@ def start_job(
                                 "recovery":"corrected_story_rearmed","job":job,
                                 "production_request_record_id":request_id}
             if job.get("step") == "stamp":
-                from studio_produce import prepared_parked_recovery as prepared
+                from studio_produce import prepared_parked_recovery as prepared, wabash_native_recovery as wabash
+                if wabash.scoped_job(request,job):
+                    reason = reconcile_idle_parked_family(request_id)
+                    if reason == "rearmed":
+                        governor.ensure_dispatcher(_run_governed,reconcile_idle_parked_family)
+                        return {"accepted":True,"already_running":False,"queued":True,
+                                "recovery":"committed_stamp_rearmed","job":job,
+                                "production_request_record_id":request_id}
+                    return {"accepted":False,"already_running":False,"queued":False,
+                            "reason":reason,"job":job,"production_request_record_id":request_id}
                 if prepared.scoped_job(request,job):
                     reason = reconcile_idle_parked_family(request_id)
                     if reason == "rearmed":
