@@ -58,16 +58,21 @@ jobs:
           set -euo pipefail
           cat >/tmp/one-4928-video.ps1 <<'PS1'
           $ErrorActionPreference = "Stop"
-          $health = Invoke-RestMethod -Uri "http://127.0.0.1:3350/health" -TimeoutSec 15
-          if ($health.ok -ne $true -or $health.service -ne "pipeline-runner" -or $health.studio_write_source -ne "supabase") { throw "runner_source_not_verified" }
-          $root = 'D:\Content Creation\ChicagoShining Pipeline'
-          $log = Join-Path $root 'Deployment Logs\Local Services\hidden-pipeline-runner.err.log'
-          $lines = @()
-          if (Test-Path -LiteralPath $log -PathType Leaf) { $lines = @(Get-Content -LiteralPath $log -Tail 5000 | Where-Object { $_ -match 'recPbpZzTYtticWQR' }) }
-          $accepted = @($lines | Where-Object { $_ -match 'studio-produce-resume accepted=True' }).Count
-          $rejected = @($lines | Where-Object { $_ -match 'studio-produce-resume accepted=False' }).Count
-          $errors = @($lines | Where-Object { $_ -match '(?i)error|exception|failed' }).Count
-          Write-Output ("EXACT_4928_RUNNER_DIAGNOSTIC lines=" + $lines.Count + " accepted=" + $accepted + " rejected=" + $rejected + " errors=" + $errors)
+          $health=Invoke-RestMethod -Uri 'http://127.0.0.1:3350/health' -TimeoutSec 15
+          if($health.ok -ne $true -or $health.studio_write_source -ne 'supabase'){throw 'health_unverified'}
+          $p=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env'
+          $settings=@{}
+          Get-Content $p | ForEach-Object { if($_ -match '^\s*(SUPABASE_URL|SUPABASE_SERVICE_ROLE_KEY)\s*=(.*)$'){ $settings[$Matches[1]]=$Matches[2].Trim().Trim('"',"'") } }
+          if(-not $settings['SUPABASE_URL'] -or -not $settings['SUPABASE_SERVICE_ROLE_KEY']){throw 'credentials_unavailable'}
+          $base=$settings['SUPABASE_URL'].TrimEnd('/');$key=$settings['SUPABASE_SERVICE_ROLE_KEY']
+          $headers=@{apikey=$key;Authorization="Bearer $key"}
+          $rows=@(Invoke-RestMethod -Uri "$base/rest/v1/production_requests?airtable_record_id=eq.recPbpZzTYtticWQR&select=id,request_status,production_job,promoted_content_item_id,production_notes,master_assets&limit=2" -Headers $headers -TimeoutSec 20)
+          if($rows.Count -ne 1){throw 'request_count'}
+          $r=$rows[0]
+          $parents=@(Invoke-RestMethod -Uri "$base/rest/v1/content_items?id=eq.089265cc-58c7-4e6d-b9a5-c1b8ed3c4de0&select=production_request_id,airtable_record_id&limit=2" -Headers $headers -TimeoutSec 20)
+          $outs=@(Invoke-RestMethod -Uri "$base/rest/v1/platform_outputs?content_item_id=eq.089265cc-58c7-4e6d-b9a5-c1b8ed3c4de0&select=id&limit=2" -Headers $headers -TimeoutSec 20)
+          $checks=@{ request=($r.id -eq 'e52557ec-b33c-4630-99f9-6edf2b4ec1dd'); submitted=($r.request_status -eq 'Submitted'); parent=($r.promoted_content_item_id -eq '089265cc-58c7-4e6d-b9a5-c1b8ed3c4de0'); job=($r.production_job.job_id -eq 'spj-75ea64866d88'); blocked=($r.production_job.step -eq 'blocked'); original=($r.master_assets[0].id -eq '44507bcec6d747de8d' -and $r.master_assets[0].upload_status -eq 'complete'); immediate=($r.production_notes -match 'az-publish-mode=immediate'); parent_count=$parents.Count; output_count=$outs.Count; reciprocal=($parents.Count -eq 1 -and $parents[0].production_request_id -eq $r.id) }
+          Write-Output ('EXACT_4928_RUNNER_DIAGNOSTIC '+($checks|ConvertTo-Json -Compress))
           PS1
           pwsh -NoProfile -NonInteractive -Command '$tokens = $null; $errors = $null; [System.Management.Automation.Language.Parser]::ParseFile("/tmp/one-4928-video.ps1", [ref]$tokens, [ref]$errors) | Out-Null; if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }'
           python - <<'PY'
