@@ -544,6 +544,10 @@ def _complete_variant_upload(
         watermark_bytes = brand_watermark_bytes(client)
         watermark_sha256 = hashlib.sha256(watermark_bytes).hexdigest()
         rendered = watermark_photo_bytes(rendered, watermark_bytes, output_format="jpeg")
+    # Native 4:5 galleries require a production-size JPEG. Do not persist a
+    # target-dimension receipt for an undersized or wrong-aspect response.
+    if ratio == "4:5" and not _gallery_variant_geometry_valid(rendered):
+        raise RuntimeError("Platform 4:5 variant geometry invalid before upload")
     # Capture real byte identities before upload; this does not call providers.
     asset_fields = dict(fields, _artifact_receipt={
         "source_sha256": source_sha256,
@@ -601,6 +605,24 @@ def _complete_variant_upload(
     }
 
 
+def _gallery_variant_geometry_valid(data: bytes) -> bool:
+    """Check actual JPEG geometry against native gallery's existing floor."""
+    from item4.constants import RATIO_SPECS
+
+    spec = RATIO_SPECS["4:5"]
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            w, h = image.size
+            if (image.format != "JPEG" or image.getexif().get(274, 1) != 1
+                    or w < spec["width"] or h < spec["height"]
+                    or w * spec["height"] != h * spec["width"]):
+                return False
+            image.verify()
+            return True
+    except (OSError, ValueError):
+        return False
+
+
 def _reuse_matching_frame(source: bytes, ratio: str, gravity: str) -> bytes | None:
     """Bypass remote cropping for an exact, production-sized JPEG frame.
 
@@ -625,10 +647,14 @@ def _reuse_matching_frame(source: bytes, ratio: str, gravity: str) -> bytes | No
                 return None
     except (OSError, ValueError):
         return None
+    # The HD shortcut was intentionally for video. Native 4:5 review
+    # requires at least 1080x1350; a 720x900 original is not a finished crop.
+    if str(ratio).strip() == "4:5" and not _gallery_variant_geometry_valid(source):
+        return None
     return source
 
 
-def _find_persistent_variant(client: AirtableClient, row: dict) -> dict | None:
+def _find_persistent_variant(client: AirtableClient, row: dict, drive: GoogleDriveClient | None = None) -> dict | None:
     """Reuse a completed variant from an earlier batch only with strict provenance.
 
     The canonical transfer queue is persistent; do not add a second mutable cache.
@@ -679,6 +705,15 @@ def _find_persistent_variant(client: AirtableClient, row: dict) -> dict | None:
                 continue
             if _production_profile(client, other)[0] != profile:
                 continue
+            # Old Ready receipts recorded requested dimensions, not decoded
+            # geometry. Only a positively read, valid 4:5 artifact is reusable.
+            # An unavailable read is not a cache miss; the outer guard defers.
+            if ratio == "4:5":
+                if drive is None:
+                    raise RuntimeError("4:5 cached variant byte authority unavailable")
+                data, _ = drive.download_file(str(other["Drive_File_ID"]))
+                if not _gallery_variant_geometry_valid(data):
+                    continue
             return candidate
     except Exception as exc:
         # A failed canonical lookup is not a verified cache miss. Creating a
@@ -758,7 +793,7 @@ def _process_variant_pending(
         }
 
     journal = restart_recovery.receipt(record_id) if governor.enabled() else None
-    cached = None if journal and journal.get("drive_id") else _find_persistent_variant(client, row)
+    cached = None if journal and journal.get("drive_id") else _find_persistent_variant(client, row, drive)
     if cached:
         return _apply_cached_variant(client, row, cached)
     if not governor.enabled():
@@ -847,7 +882,7 @@ def process_variant_group(
     still_pending = []
     for row in pending_rows:
         journal = restart_recovery.receipt(row["id"]) if governor.enabled() else None
-        cached = None if journal and journal.get("drive_id") else _find_persistent_variant(client, row)
+        cached = None if journal and journal.get("drive_id") else _find_persistent_variant(client, row, drive)
         if cached:
             # A Ready write can commit even if the response is lost. Never
             # fall through to rendering/upload after a cache binding attempt.
