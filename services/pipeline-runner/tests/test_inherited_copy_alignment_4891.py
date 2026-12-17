@@ -102,3 +102,20 @@ def test_its1_stage_requires_explicit_market_instead_of_defaulting_to_chicago():
     result=its1.run(SimpleNamespace(extra={"title":"Broadway"}))
     assert result.status == "error"
     assert "explicit content-profile market" in result.message
+
+
+def test_camelcase_city_hashtag_is_reviewed_but_not_assumed_wrong():
+    parent = {"fields": {"Caption": "Historic theaters", "Hashtags": "#ChicagoTheatre"}}
+    seen = []
+    result = check(parent=parent, reviewer=lambda p: seen.append(p) or {
+        "verdict":"confirmed_mismatch", "field":"hashtags", "excerpt":"#ChicagoTheatre",
+        "reason":"Chicago theater hashtag conflicts with LA subject"})
+    assert seen and result["status"] == "confirmed_mismatch"
+    assert check(parent=parent, reviewer=lambda p:{"verdict":"uncertain"})["status"] == "clear_or_uncertain"
+
+
+def test_unrelated_long_word_is_not_treated_as_city_hashtag():
+    from studio_produce.inherited_copy_alignment import _contains
+    assert not _contains("#Chicagoan", "chicago")
+    assert _contains("#ChicagoTheatre", "chicago")
+    assert _contains("#LosAngelesHistory", "los angeles")

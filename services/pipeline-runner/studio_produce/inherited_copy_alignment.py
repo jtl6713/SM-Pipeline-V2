@@ -20,8 +20,13 @@ CITY_NAMES = {
 
 
 def _contains(text: str, city: str) -> bool:
-    return any(re.search(r"(?<![a-z])" + re.escape(name) + r"(?![a-z])", text, re.I)
-               for name in CITY_NAMES[city])
+    if any(re.search(r"(?<![a-z])" + re.escape(name) + r"(?![a-z])", text, re.I)
+           for name in CITY_NAMES[city]):
+        return True
+    # A city can be the first word of a CamelCase hashtag, e.g.
+    # #ChicagoTheatre. Only route it to contextual review; it is not proof.
+    return any(re.search(r"(?<![a-zA-Z0-9_#])#(?i:" + re.escape(name.replace(" ", ""))
+                         + r")(?=[A-Z0-9_])", text) for name in CITY_NAMES[city])
 
 
 def assess_inherited_copy(*, market: str, title: str, parent: dict[str, Any],
