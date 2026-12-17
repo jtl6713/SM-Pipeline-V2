@@ -1580,7 +1580,7 @@ export default {
           // Previous release: 0.10.1284-hialeah-photo-picker-3334
           // Previous release: 0.10.1285-existing-photo-selection
           // Previous release: 0.10.1286-failed-reel-hold-unblock-975a
-          version: "0.10.1296-recovery-shadow-source-4874",
+          version: "0.10.1297-recovery-home-freshness-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -4972,7 +4972,10 @@ export default {
           const m=mapDashboardProfile(p);
           return {id:m.id,name:m.city_label||m.name,theme:m.theme,timezone:m.timezone};
         });
-        await refreshDashboardCache(env, profiles);
+        // #4874: the preceding scan may complete up to a minute after its slot.
+        // Scheduled-only headroom prevents skipping the next five-minute warm.
+        // Same cadence, shared CAS lease, outage/circuit protection, no force.
+        await refreshDashboardCache(env, profiles, {scheduledWarm:true});
         const head=await readDashboardHead(env.STUDIO_MEDIA,profiles);
         const health=await recordPastDueHealth(env.STUDIO_MEDIA,head,{
           alarm: async (event) => {

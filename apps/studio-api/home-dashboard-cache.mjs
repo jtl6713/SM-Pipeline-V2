@@ -1,10 +1,11 @@
-import {projectRecoveryShadowInventory} from './recovery-shadow-inventory.mjs';
+import {projectRecoveryShadowInventory,SHADOW_MAX_AGE_MS} from './recovery-shadow-inventory.mjs';
+import {dashboardRefreshNeeded,DASHBOARD_UI_FRESH_MS} from './home-dashboard-refresh-policy.mjs';
 // #3289: durable private dashboard cache. No operational record writes.
 import {buildDashboardSnapshot} from './home-dashboard-v2-projection.mjs';
 import {homeApprovedCalendarCounts} from './home-approved-calendar-counts.mjs';
 import {readDashboardSource} from './home-dashboard-source.mjs';
 import {maeNormalizeTimeZone,maeTimeZoneFromTheme,maeZonedDateTimeParts,maeCivilKey,maeAddCivilDays} from './mae-schedule.mjs';
-export const FRESH_MS=5*60*1000;
+export const FRESH_MS=DASHBOARD_UI_FRESH_MS;
 export const MAX_AGE_MS=24*60*60*1000;
 const PREFIX='studio/state/home-dashboard-v3/';
 const meta={httpMetadata:{contentType:'application/json',cacheControl:'private, no-store'}};
@@ -105,11 +106,11 @@ export async function dashboardCachedRecords(bucket,profiles,generation,metric,o
 }
 // One global cross-isolate CAS lease throttles scans, even for differing
 // authorization scopes. Lease expires rather than risking deletion of a newer lease.
-export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSource=readDashboardSource,force=false}={}){
+export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSource=readDashboardSource,force=false,scheduledWarm=false}={}){
  const bucket=env.STUDIO_MEDIA;if(!bucket?.get||!bucket?.put)return {skipped:'cache_binding_unavailable'};
  const {scope,key}=await dashboardScope(profiles),now=clock();
  const head=await readDashboardHead(bucket,profiles,now);
- if(head&&!force&&now-head.observedAt<FRESH_MS)return {skipped:'fresh'};
+ if(!dashboardRefreshNeeded(head,now,{force,scheduledWarm}))return {skipped:'fresh'};
  const leaseKey=PREFIX+'refresh-lease.json',lease=await readJson(bucket,leaseKey);
  if(lease&&(!lease.etag||!Number.isFinite(lease.data?.expiresAt)))throw Error('Invalid dashboard cache lease');
  if(lease?.data.expiresAt>now)return {skipped:'refresh_busy'};
@@ -134,6 +135,8 @@ export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSou
 export async function readRecoveryShadowInventory(bucket, profiles, now=Date.now()) {
  const head=await readDashboardHead(bucket,profiles,now);
  if(!head)throw Error('recovery_home_snapshot_unavailable');
+ if(now-head.observedAt>=SHADOW_MAX_AGE_MS)throw Error('recovery_home_snapshot_stale');
  const index=await loadIndex(bucket,profiles,head.base,now);
+ if(!index)throw Error('recovery_home_index_unavailable');
  return projectRecoveryShadowInventory(head,index,profiles.map(p=>p.id),now);
 }

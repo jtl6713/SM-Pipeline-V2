@@ -6,6 +6,7 @@ on:
       - 'apps/studio-api/recovery-shadow-*.mjs'
       - 'apps/studio-api/recovery-runtime-entrypoint.mjs'
       - 'apps/studio-api/home-dashboard-cache.mjs'
+      - 'apps/studio-api/home-dashboard-refresh-policy*.mjs'
       - 'apps/studio-api/worker.js'
       - '.github/workflows/deploy-cloudflare-worker-production.yml'
       - '.github/workflows/recovery-shadow-4874-ci.yml'
@@ -26,7 +27,7 @@ jobs:
           node --check apps/studio-api/recovery-runtime-entrypoint.mjs
           node --check apps/studio-api/home-dashboard-cache.mjs
           node --check apps/studio-recovery-worker/worker.mjs
-          node --test apps/studio-recovery-worker/shadow.test.mjs apps/studio-api/home-dashboard-v2.test.mjs
+          node --test apps/studio-recovery-worker/shadow.test.mjs apps/studio-api/home-dashboard-v2.test.mjs apps/studio-api/home-dashboard-refresh-policy.test.mjs
       - name: Assert runtime-only private source wrapper preserves existing exports
         run: |
           grep -Fx "export { default } from './worker.js';" apps/studio-api/recovery-runtime-entrypoint.mjs

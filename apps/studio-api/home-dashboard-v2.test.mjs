@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildDashboardSnapshot,dashboardPage,factoryDashboardEvidence} from './home-dashboard-v2-projection.mjs';
-import {refreshDashboardCache,makeDashboardIndex,projectDashboardIndex,MAX_AGE_MS} from './home-dashboard-cache.mjs';
+import {refreshDashboardCache,makeDashboardIndex,projectDashboardIndex,readRecoveryShadowInventory,MAX_AGE_MS} from './home-dashboard-cache.mjs';
 import {dashboardV2Request} from './home-dashboard-v2-http.mjs';
 import {strictDashboardScan,dashboardOutputMode,dashboardRequestEvidence} from './home-dashboard-source.mjs';
 const id=n=>'rec'+String(n).padStart(14,'0');
@@ -236,4 +236,34 @@ test('request progress is scoped to the exact typed owner chain and strips raw j
  const invalid=structuredClone(row);Object.assign(invalid.content_items.production_requests,{job_step:'private arbitrary detail',job_percent:'999',job_updated_at:'not a date'});assert.equal(dashboardRequestEvidence(invalid).step,null);assert.equal(dashboardRequestEvidence(invalid).percent,null);assert.equal(dashboardRequestEvidence(invalid).jobUpdatedAt,null);
  const snap=buildDashboardSnapshot({...fixture,outputs:[output(205,{production_mode:'automatic',output_status:'In Production',production_request_evidence:e})]},profiles,{now,generation:'g'});
  assert.deepEqual(dashboardPage(snap,'production.total').records[0].productionRequestEvidence,e);
+});
+
+test('scheduled-only cache headroom prevents an alternating skipped five-minute warm after a late completion',async()=>{
+ const env={STUDIO_MEDIA:bucketFixture()};let at=now,scans=0;
+ const readSource=async()=>{scans++;at+=35000;return fixture;};
+ const opts={clock:()=>at,readSource};
+ assert.equal((await refreshDashboardCache(env,profiles,opts)).ok,true);
+ assert.equal(scans,1);
+ // Next cron slot starts five minutes from prior start, not prior completion.
+ at=now+300000;
+ assert.deepEqual(await refreshDashboardCache(env,profiles,opts),{skipped:'fresh'});
+ assert.equal(scans,1);
+ const next=await refreshDashboardCache(env,profiles,{...opts,scheduledWarm:true});
+ assert.equal(next.ok,true);assert.equal(scans,2);
+ // No second scan even if the same warm is delivered again.
+ assert.deepEqual(await refreshDashboardCache(env,profiles,{...opts,scheduledWarm:true}),{skipped:'fresh'});
+ assert.equal(scans,2);
+ // A genuinely recent UI/workflow refresh still suppresses a scheduled scan.
+ at=next.observedAt+239999;
+ assert.deepEqual(await refreshDashboardCache(env,profiles,{...opts,scheduledWarm:true}),{skipped:'fresh'});
+ assert.equal(scans,2);
+});
+test('recovery cache rejects an expired valid head distinctly before loading its index',async()=>{
+ const env={STUDIO_MEDIA:bucketFixture()};
+ const four=[...profiles,{id:id(92),name:'NY',theme:'nyc'},{id:id(93),name:'LA',theme:'la'}];
+ await refreshDashboardCache(env,four,{clock:()=>now,readSource:async()=>fixture});
+ await assert.rejects(readRecoveryShadowInventory(env.STUDIO_MEDIA,four,now+600000),/recovery_home_snapshot_stale/);
+ // Index loss cannot be a zero or be silently conflated with a stale head.
+ for(const key of env.STUDIO_MEDIA.values.keys())if(key.includes('/index/'))env.STUDIO_MEDIA.values.delete(key);
+ await assert.rejects(readRecoveryShadowInventory(env.STUDIO_MEDIA,four,now+1),/recovery_home_index_unavailable/);
 });
