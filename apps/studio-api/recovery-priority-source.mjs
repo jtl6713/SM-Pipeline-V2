@@ -6,5 +6,5 @@ import {runRecoveryPriorityIdeas,runRecoveryPriorityProduction,readRecoveryPrior
 export class RecoveryPriorityIntervention extends WorkerEntrypoint {
  async readOwnership(){return readRecoveryPriorityOwnership(this.env);}
  async runIdeas(scheduledAt){return runRecoveryPriorityIdeas(this.env,this.ctx,scheduledAt,{actor:'agent'});}
- async runProduction(scheduledAt){return runRecoveryPriorityProduction(this.env,this.ctx,scheduledAt,{actor:'agent',guarded:true,limit:4});}
+ async runProduction(scheduledAt,transferProtocol=null){return runRecoveryPriorityProduction(this.env,this.ctx,scheduledAt,{actor:'agent',guarded:true,limit:4,transferProtocol});}
 }
