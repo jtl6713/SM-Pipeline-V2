@@ -5,11 +5,11 @@
   "actions_enabled": false,
   "inspect_ideas": true,
   "expected_version": "210eba29-ac3d-476f-bea8-49e3c219cfba",
-  "prior_run": 50097679824,
-  "source_release_run": 50096867411,
+  "prior_run": 50099672386,
+  "source_release_run": 50099327987,
   "include_warm_status": true,
   "priority_ownership": {
-    "expected_source_version": "ad68b62f-0edd-4642-982e-96d8fb5ee251",
+    "expected_source_version": "29db1553-1736-422a-8949-53f642e22b7a",
     "min_observed_at": 1797523769000
   }
 }
