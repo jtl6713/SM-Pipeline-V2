@@ -1,0 +1,66 @@
+name: Recovery Worker 4874 Protected Native Priority Receipt Readback
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/recovery-priority-native-readback-4874.yml'
+      - 'repair/scripts/recovery-priority-native-readback-4874.py'
+      - 'deploy/recovery-priority-native-readback-4874.json'
+  push:
+    branches: [main]
+    paths: ['deploy/recovery-priority-native-readback-4874.json']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ github.event_name == 'push' && 'studio-recovery-worker-protected-release' || format('recovery-4874-pr-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          set -euo pipefail
+          python3 repair/scripts/recovery-priority-native-readback-4874.py --self-test
+          jq -e '.schema==1 and .operation=="verify_native_priority_receipts_only" and (.phase=="ideas_active" or .phase=="both_active") and (.required_cycles==1 or .required_cycles==2) and (.expected_source_version|test("^[0-9a-f-]{36}$")) and (.expected_worker_version|test("^[0-9a-f-]{36}$")) and (.source_release_run|test("^[0-9]+$")) and (.source_release_sha|test("^[0-9a-f]{40}$")) and (.source_artifact_id|test("^[0-9]+$")) and (.source_artifact_digest|test("^sha256:[0-9a-f]{64}$")) and (.previous_idea_slot|type=="number" and .>=0 and floor==.) and ((.source_min_observed_at|fromdateiso8601)>0)' deploy/recovery-priority-native-readback-4874.json
+  readback:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v6
+      - name: Independently verify exact successful protected source release artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          m=deploy/recovery-priority-native-readback-4874.json
+          sr="$(jq -er .source_release_run "$m")"
+          aid="$(jq -er .source_artifact_id "$m")"
+          sha="$(jq -er .source_release_sha "$m")"
+          digest="$(jq -er .source_artifact_digest "$m")"
+          mkdir -p /tmp/native-priority-4874
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$sr" > /tmp/native-priority-4874/run.json
+          jq -e --arg sha "$sha" '.event=="push" and .head_branch=="main" and .conclusion=="success" and .path==".github/workflows/deploy-cloudflare-worker-production.yml" and .head_sha==$sha' /tmp/native-priority-4874/run.json
+          attempt="$(jq -er .run_attempt /tmp/native-priority-4874/run.json)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$sr/attempts/$attempt" > /tmp/native-priority-4874/attempt.json
+          jq -e '.conclusion=="success"' /tmp/native-priority-4874/attempt.json
+          started="$(jq -er .run_started_at /tmp/native-priority-4874/attempt.json)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid" > /tmp/native-priority-4874/artifact.json
+          jq -e --arg run "$sr" --arg sha "$sha" --arg started "$started" --arg digest "$digest" '(.workflow_run.id|tostring)==$run and .workflow_run.head_sha==$sha and .name==("studio-api-production-deploy-"+$run) and .created_at >= $started and .digest==$digest and .expired==false' /tmp/native-priority-4874/artifact.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid/zip" > /tmp/native-priority-4874/source.zip
+          printf '%s  %s\n' "${digest#sha256:}" /tmp/native-priority-4874/source.zip | sha256sum -c -
+          unzip -p /tmp/native-priority-4874/source.zip postdeploy-contract-sanitized.json > /tmp/native-priority-4874/contract.json
+          jq -e --arg v "$(jq -er .expected_source_version "$m")" '.version_id==$v and .core_ok==true' /tmp/native-priority-4874/contract.json
+      - name: Verify distinct natural source-native receipts using fixed protected read-only R2 keys
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python3 repair/scripts/recovery-priority-native-readback-4874.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recovery-priority-native-readback-4874
+          path: recovery-priority-native-readback-4874.json
+          if-no-files-found: warn
