@@ -23,7 +23,7 @@ jobs:
           node-version: 24
       - run: |
           node --test apps/studio-recovery-worker/shadow.test.mjs repair/scripts/recovery-shadow-canary-4874.test.mjs
-          jq -e '.schema==1 and .operation=="verify_existing_shadow_only" and .target=="studio-recovery-worker" and .actions_enabled==false and (.expected_version|test("^[0-9a-f-]{36}$")) and (.activation_at|type=="number")' deploy/recovery-shadow-readback-4874.json
+          jq -e '.schema==1 and .operation=="verify_existing_shadow_only" and .target=="studio-recovery-worker" and .actions_enabled==false and (.expected_version|test("^[0-9a-f-]{36}$")) and (.activation_at|type=="number") and ((.verify_cycles // 1) == 1 or ((.verify_cycles // 1) == 2 and .min_observed_at>=.activation_at))' deploy/recovery-shadow-readback-4874.json
   readback:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: preflight
