@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: studio-recovery-worker-protected-release
+  group: ${{ github.event_name == 'push' && 'studio-recovery-worker-protected-release' || format('recovery-4874-pr-{0}-{1}', github.workflow, github.ref) }}
   cancel-in-progress: false
 jobs:
   preflight:
