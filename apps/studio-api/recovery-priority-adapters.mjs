@@ -1,7 +1,7 @@
 // #4874: two fixed existing recovery adapters. Legacy and dedicated callers
 // must cross the same durable admission boundary; no new producer or provider.
 import {exactProductionAgentProfiles,PRODUCTION_AGENT_PROFILE_IDS} from './recovery-priority-production-contract.mjs';
-import {runPriorityAdmission,readPriorityOwnership} from './recovery-priority-admission.mjs';
+import {runPriorityAdmission,readPriorityOwnership,runIdeasNativeBusyRetry} from './recovery-priority-admission.mjs';
 import {runNormalCapacityMaintenance} from './normal-capacity-maintenance.mjs';
 import {reconcileAutomaticNarratedIdeas} from './automatic-narrated-idea-readiness.mjs';
 import {recordIdeaQualificationObservations} from './recovery-shadow-idea-qualification.mjs';
@@ -46,10 +46,13 @@ export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legac
  };
  return runPriorityAdmission(env.STUDIO_MEDIA,'asset_ready_ideas',actor,scheduledAt,async()=>{
   if(actor==='legacy')return invoke(); // existing outer candidate-media-watch lease owns this caller
-  if(!await exactAgentScope(env)||!healthy())return {status:'scope_or_health_unverified'};
   // Preserve the exact existing native watch lease instead of racing
-  // original-photo assignment. Busy is absence of admission, not failure.
-  return runNormalCapacityMaintenance(env.STUDIO_MEDIA,'candidate-media-watch',invoke,{healthy});
+  // original-photo assignment. Only proven busy arbitration may be rechecked
+  // inside the same priority slot, without replaying any native callback.
+  return runIdeasNativeBusyRetry(scheduledAt,async()=>{
+   if(!await exactAgentScope(env)||!healthy())return {status:'scope_or_health_unverified'};
+   return runNormalCapacityMaintenance(env.STUDIO_MEDIA,'candidate-media-watch',invoke,{healthy});
+  },{healthy});
  },{healthy});
 }
 export async function runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor='legacy',guarded=true,limit=4}={}){
