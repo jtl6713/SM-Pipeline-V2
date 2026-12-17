@@ -831,6 +831,12 @@ export function pastDueFbPhotoSavedSetIncomplete(row, nowMs = Date.now()) {
   const ids = parseFbPhotoIdsJson(bag.FB_Photo_IDs_JSON || bag.FB_Photo_IDs);
   const err = String(bag.Publish_Error_Message || row.publish_error_message || "");
   const diagnostic = /^FB2 expected (\d+) ready Facebook photo IDs; found (\d+)\.?$/i.exec(err.trim());
+  // Saved object count does not establish remote readiness. #9777 had eight
+  // distinct saved IDs while FB2's live preflight still found only seven ready.
+  // A persisted mismatch must be resolved by the existing native repair path,
+  // which owns readiness evidence and clearing the error. Never infer that
+  // the mismatch is fixed solely from a matching saved-ID count.
+  if (diagnostic && Number(diagnostic[1]) !== Number(diagnostic[2])) return true;
   // No saved objects and no exact FB2 diagnostic: preserve ordinary FB0 intake.
   if (!ids.length && !diagnostic) return false;
   const counts = [row.selected_clip_count, row.image_count, bag.Selected_Clip_Count, diagnostic?.[1]]
