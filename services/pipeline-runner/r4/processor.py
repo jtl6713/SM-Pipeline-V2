@@ -187,6 +187,7 @@ def render_snapshot_identity(output: dict[str, Any]) -> tuple[str, ...]:
         "Music_URL",
         "Voiceover_URL",
         "Studio_Story_Voiceover_Receipt_JSON",
+        "Studio_Little_Tokyo_Narration_Revision_4632",
         "Voiceover_Render_Volume",
         "Music_Volume",
         "Music_Ducked_Volume",
