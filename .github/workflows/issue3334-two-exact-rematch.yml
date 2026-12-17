@@ -82,7 +82,17 @@ jobs:
             sleep 5
           done
           test "$ready" = true
-          curl -fsS --max-time 20 -H "X-3334-Acceptance-Token: $TOKEN" "$URL/diagnostics" -o /tmp/3334-evidence-before.json
+          # The temporary workers.dev route can return a transient 404 even
+          # immediately after its first Ready receipt. Retry GET ONLY; the
+          # exact matcher POST below is never replayed.
+          observed=false
+          for attempt in $(seq 1 12); do
+            code=$(curl -sS --max-time 20 -H "X-3334-Acceptance-Token: $TOKEN" "$URL/diagnostics" -o /tmp/3334-evidence-before.json -w '%{http_code}' || true)
+            if [[ "$code" == 200 ]] && jq -e '.jobs|length==2' /tmp/3334-evidence-before.json >/dev/null 2>&1; then observed=true; break; fi
+            echo "read_only_diagnostic_attempt=$attempt http=$code"
+            sleep 5
+          done
+          test "$observed" = true
           jq -c . /tmp/3334-evidence-before.json
           failed=0
           for candidate in 2663; do
