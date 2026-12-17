@@ -11987,6 +11987,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
         ideaId: idea.id,
         profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
         selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
+        canonicalIdeaDiscovery:studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),
         createdAt: f(idea, "Create_Date") || idea.createdTime || null,
       });
       // A verified newer match should not sit on the obsolete error's
@@ -12265,7 +12266,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
         status: "retry_wait",
         stage: "retry",
         last_error: failure.message,
-        ...(!failure.transient ? { retry_delay_ms: 30 * 60 * 1000 } : {}),
+        ...(failure.retryDelayMs ? {retry_delay_ms:failure.retryDelayMs} : !failure.transient ? { retry_delay_ms: 30 * 60 * 1000 } : {}),
       });
       return { idea_id: lease.job.idea_id, status: job?.status || "retry_wait", error: failure.message };
     } finally {

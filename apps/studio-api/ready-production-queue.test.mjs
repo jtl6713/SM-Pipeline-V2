@@ -17,6 +17,7 @@ import {
   overduePhotoReadyClaim,
   readyProductionClaimDue,
   readyProductionRecoverPhotoReadyRematch,
+  readyProductionFailure,
 } from "./ready-production-queue.mjs";
 
 class FakeR2 {
@@ -762,4 +763,28 @@ test("corrected photo match wakes only its superseded catalog error without losi
  const owned=await readyProductionClaim(bucket,ideaId,"next-owner",now+1);
  assert.ok(owned);assert.equal((await readyProductionRecoverPhotoReadyRematch(bucket,prior,proof,now+2)).revived,false);
  assert.equal((await readyProductionRead(bucket,ideaId)).owner,"next-owner");
+});
+
+test("canonical GET outage retries promptly without touching unknown writes, active leases or lifetime attempts",async()=>{
+ const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001",requestId="recReadyReq0000001";
+ const msg="Canonical Supabase read unavailable; no legacy archive fallback.",write="Canonical Supabase write uncommitted; no legacy archive fallback.";
+ const now=Date.now(),before=now-3*60000;
+ assert.deepEqual(readyProductionFailure({status:503,message:msg}),{message:msg,transient:true,retryDelayMs:120000});
+ assert.equal(readyProductionFailure({status:503,message:write}).retryDelayMs,undefined);
+ await readyProductionEnqueue(bucket,{ideaId,profileId});
+ const lease=await readyProductionClaim(bucket,ideaId,"owner",before-1000);
+ const prior=await readyProductionFinishClaim(bucket,lease,{status:"retry_wait",stage:"retry",last_error:msg,attempts:206,production_request_id:requestId,retry_delay_ms:30*60000},before);
+ const nondiscovery=await readyProductionEnqueue(bucket,{ideaId,profileId});
+ assert.equal(nondiscovery.job.next_attempt_ms,prior.next_attempt_ms);
+ const recovered=await readyProductionEnqueue(bucket,{ideaId,profileId,canonicalIdeaDiscovery:true});
+ assert.equal(recovered.revived,true);assert.equal(recovered.job.next_attempt_ms,before+120000);
+ assert.equal(recovered.job.attempts,206);assert.equal(recovered.job.last_error,msg);
+ assert.equal(recovered.job.updated_at,prior.updated_at);assert.equal(recovered.job.production_request_id,requestId);
+ const next=await readyProductionClaim(bucket,ideaId,"next-owner",now);
+ assert.ok(next);
+ const observed=await readyProductionEnqueue(bucket,{ideaId,profileId,canonicalIdeaDiscovery:true});
+ assert.equal(observed.job.owner,"next-owner");assert.equal(observed.job.status,"running");
+ const failed=await readyProductionFinishClaim(bucket,next,{status:"retry_wait",last_error:write,retry_delay_ms:30*60000},now);
+ const preserved=await readyProductionEnqueue(bucket,{ideaId,profileId,canonicalIdeaDiscovery:true});
+ assert.equal(preserved.job.next_attempt_ms,failed.next_attempt_ms);
 });
