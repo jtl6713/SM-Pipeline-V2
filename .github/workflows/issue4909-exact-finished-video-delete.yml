@@ -92,7 +92,7 @@ jobs:
           done
           echo exact_preflight=UNCONFIRMED
           exit 1
-      - name: Read-only verification of the three named objects
+      - name: Delete the two verified old objects after a read-only readiness check
         shell: bash
         run: |
           set -euo pipefail
@@ -123,11 +123,16 @@ jobs:
           ];
           export default {
             async fetch(req, env) {
-              if (req.method !== "POST" || req.headers.get("x-qa-token") !== env.TOKEN)
+              if (!["GET","POST"].includes(req.method) || req.headers.get("x-qa-token") !== env.TOKEN)
                 return new Response("Not found", {status:404});
               try {
                 const before = await Promise.all(keys.map(k => env.STUDIO_MEDIA.head(k)));
-                return Response.json({ok:true,request:"rec2Gnk1EiGSfrcQY",objects:before.map((o,i)=>({key:keys[i],exists:!!o,size:o?.size??null}))});
+                if (req.method === "GET") return Response.json({ok:true,request:"rec2Gnk1EiGSfrcQY",objects:before.map((o,i)=>({exists:!!o,size:o?.size??null}))});
+                if (!before[0] || before[0].size !== 44255186 || before[1] || !before[2] || before[2].size !== 29740)
+                  return Response.json({ok:false,error:"verified_object_state_changed"},{status:409});
+                await env.STUDIO_MEDIA.delete(keys);
+                const after = await Promise.all(keys.map(k => env.STUDIO_MEDIA.head(k)));
+                return Response.json({ok:after.every(x=>x===null),request:"rec2Gnk1EiGSfrcQY",removed:2,remaining:after.filter(Boolean).length});
               } catch (e) {
                 return Response.json({ok:false,error:String(e?.message||e)},{status:409});
               }
@@ -158,13 +163,15 @@ jobs:
           SUB=$(jq -er '.result.subdomain' /tmp/account.json)
           status=000
           for attempt in $(seq 1 8); do
-            status=$(curl -sS --max-time 20 -o /tmp/purge.json -w '%{http_code}' \
-              -X POST -H "x-qa-token: $TOKEN" "https://$NAME.$SUB.workers.dev/" || true)
+            status=$(curl -sS --max-time 20 -o /tmp/probe4909.json -w '%{http_code}' -H "x-qa-token: $TOKEN" "https://$NAME.$SUB.workers.dev/" || true)
             [ "$status" = 200 ] && break
             sleep 3
           done
-          echo "r2_probe_http_status=$status"
+          test "$status" = 200
+          jq -e '.ok==true and .request=="rec2Gnk1EiGSfrcQY" and .objects[0].exists==true and .objects[0].size==44255186 and .objects[1].exists==false and .objects[2].exists==true and .objects[2].size==29740' /tmp/probe4909.json >/dev/null
+          status=$(curl -sS --max-time 60 -o /tmp/purge.json -w '%{http_code}' -X POST -H "x-qa-token: $TOKEN" "https://$NAME.$SUB.workers.dev/")
+          echo "r2_delete_http_status=$status"
           test "$status" = 200
           jq -c . /tmp/purge.json
-          jq -e '.ok == true and .request == "rec2Gnk1EiGSfrcQY" and (.objects|length)==3' /tmp/purge.json >/dev/null
-          echo "ISSUE_4909_READ_ONLY_OBJECT_PROBE_COMPLETE"
+          jq -e '.ok==true and .request=="rec2Gnk1EiGSfrcQY" and .removed==2 and .remaining==0' /tmp/purge.json >/dev/null
+          echo "ISSUE_4909_EXACT_OBJECT_DELETE_COMPLETE"
