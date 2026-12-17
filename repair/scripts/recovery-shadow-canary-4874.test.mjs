@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth} from './recovery-shadow-canary-4874.mjs';
+import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
 const vars=['RECOVERY_SHADOW_ENABLED','RECOVERY_PAST_DUE_MODE','RECOVERY_FAILED_MODE','RECOVERY_IDEAS_MODE','RECOVERY_PRODUCTION_MODE'];
@@ -122,4 +122,21 @@ test('priority source refresh rejects old prefilter generations and missing tria
  assert.throws(()=>verifyPrioritySourceSnapshot(snapshot,now,now+1));
  delete buckets.asset_ready_ideas.rows[0].triage;
  assert.throws(()=>verifyPrioritySourceSnapshot(snapshot,now,now));
+});
+
+test('post-activation health probe tolerates only bounded 404 transport interruption with pinned identity',async()=>{
+ let attempts=0,checks=0,waits=0,retries=0;
+ const result=await readShadowHealthWithRoutingRetry({
+  request:async()=>++attempts===1?new Response('routing temporarily unavailable',{status:404}):Response.json({schema:1,mutationsEnabled:false}),
+  verifyPinned:async()=>{checks++;return true;},wait:async ms=>{assert.equal(ms,3000);waits++;},onRetry:()=>retries++});
+ assert.deepEqual(result,{schema:1,mutationsEnabled:false});assert.deepEqual([attempts,checks,waits,retries],[2,1,1,1]);
+});
+test('no retry for invalid pinned bridge, other status or malformed successful response; 404 exhaustion fails',async()=>{
+ for(const [status,pinned,wanted,n] of [[404,false,'shadow_probe_route_or_version_changed',1],[503,true,'shadow_health_http_503',1],[403,true,'shadow_health_http_403',1],[404,true,'shadow_health_http_404',3]]){
+  let attempts=0;
+  await assert.rejects(readShadowHealthWithRoutingRetry({request:async()=>{attempts++;return new Response('failure',{status});},verifyPinned:async()=>pinned,wait:async()=>{}}),new RegExp(wanted));
+  assert.equal(attempts,n);
+ }
+ let attempts=0;
+ await assert.rejects(readShadowHealthWithRoutingRetry({request:async()=>{attempts++;return new Response('invalid json');},verifyPinned:async()=>true,wait:async()=>{}}));assert.equal(attempts,1);
 });
