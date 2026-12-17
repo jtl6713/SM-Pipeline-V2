@@ -54,7 +54,7 @@ BEGIN
  OR c.state IS DISTINCT FROM 'attached' OR c.job_id IS DISTINCT FROM job OR c.terminal_proof IS NOT NULL OR c.artifact_reservation IS NOT NULL OR c.qa_receipt IS NOT NULL
  OR o.remotion_job_id IS DISTINCT FROM job OR o.remotion_props IS DISTINCT FROM c.payload OR bag->'Studio_R4_Render_Claim_4403'->>'claim_id' IS DISTINCT FROM cid::text OR bag->'Studio_R4_Render_Claim_4403'->>'state' IS DISTINCT FROM 'attached'
  OR bag->>'Remotion_Status_URL' IS DISTINCT FROM c.status_url OR bag->>'Render_Server_URL' IS DISTINCT FROM c.render_url
- OR cur->'bag' IS DISTINCT FROM old->'bag' OR (cur->'typed'-ARRAY['selected_assets','render_clip_list','render_clip_list_text']) IS DISTINCT FROM (old->'typed'-ARRAY['selected_assets','render_clip_list','render_clip_list_text'])
+ OR cur->'bag' IS DISTINCT FROM old->'bag' OR ((cur->'typed')-ARRAY['selected_assets','render_clip_list','render_clip_list_text']) IS DISTINCT FROM ((old->'typed')-ARRAY['selected_assets','render_clip_list','render_clip_list_text'])
  THEN RAISE EXCEPTION 'griffith_claim_or_lifecycle_fenced'; END IF;
  FOREACH k IN ARRAY ARRAY['Studio_Render_Review_Hold_ID','Studio_Review_Hold_ID','Studio_Render_Review_Hold_Owner','Studio_Review_Hold_Owner','SM_Factory_Supabase_Approval_Receipt','Final_File_ID','Studio_Preview_R2_Key','Platform_Post_ID','Platform_Media_ID','Publish_Started_At','Last_Publish_Attempt_At','Studio_Publish_Dispatch_At','Publish_Locked_At','YouTube_Video_ID','YouTube_Upload_ID','Studio_4632_Original_Source_Restored'] LOOP
  IF coalesce(bag->>k,'')<>'' THEN RAISE EXCEPTION 'griffith_provider_or_hold'; END IF;
