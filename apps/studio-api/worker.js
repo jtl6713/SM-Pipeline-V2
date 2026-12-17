@@ -1583,7 +1583,7 @@ export default {
           // Previous release: 0.10.1284-hialeah-photo-picker-3334
           // Previous release: 0.10.1285-existing-photo-selection
           // Previous release: 0.10.1286-failed-reel-hold-unblock-975a
-          version: "0.10.1306-ideas-intervention-4874",
+          version: "0.10.1307-title-alignment-4891",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
