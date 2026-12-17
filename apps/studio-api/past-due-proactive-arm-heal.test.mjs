@@ -32,6 +32,7 @@ import {
   pastDueIgReelStaleLockCandidate,
   pastDueFbPhotoStaleLockCandidate,
   pastDueFbPhotoIdsReadyCandidate,
+  pastDueFbPhotoSavedSetIncomplete,
   parseFbPhotoIdsJson,
   pastDueIgStoryStillOnlyHoldCandidate,
   pastDueIgStoryStillOnly,
@@ -907,6 +908,8 @@ test("FB_Photo_IDs_JSON on Ready for Assets advances to Photo Media Ready for FB
     fb_publish_status: "Ready for Assets",
     auto_publish_enabled: true,
     image_output_selected: true,
+    selected_clip_count: 4,
+    image_count: 4,
     error_messages: {
       FB_Photo_IDs_JSON: '["122136090741476558","122136090801476558","122136090849476558","122136090897476558"]',
       FB_Photo_Count: 4,
@@ -933,6 +936,7 @@ test("Invalid parameter / already-posted never arm Photo Media Ready", () => {
     publish_status: "Ready to Publish",
     fb_publish_status: "Ready for Assets",
     auto_publish_enabled: true,
+    selected_clip_count: 4,
     error_messages: { FB_Photo_IDs_JSON: nycIds, FB_Photo_Count: 4 },
   });
   assert.equal(pastDueFbPhotoIdsReadyCandidate(nycOk, NOW), true);
@@ -1150,4 +1154,41 @@ test("a publish hold is not re-armed for an IG Story create", () => {
   assert.equal(pastDueProactiveArmPatch(r, NOW).key, "PAST_DUE_SAFETY_HOLD_MANUAL");
   const parked = pastDueProactiveArmPatch({ ...r, auto_publish_enabled: false }, NOW);
   assert.equal(parked, null);
+});
+
+test("FB2 partial saved IDs never rearm #9777 or fall through to another proactive arm", () => {
+  const ids = Array.from({length: 8}, (_, i) => String(123456780 + i));
+  const failed = row({
+    platform: "Facebook", platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post", publish_status: "Failed",
+    fb_publish_status: "Retry Pending", auto_publish_enabled: true,
+    selected_clip_count: 8, image_count: 8,
+    error_messages: {
+      FB_Photo_IDs_JSON: JSON.stringify(ids.slice(0, 7)),
+      FB_Photo_Count: 7, Selected_Clip_Count: 8,
+      Publish_Error_Stage: "FB2_PUBLISH",
+      Publish_Error_Message: "FB2 expected 8 ready Facebook photo IDs; found 7.",
+    },
+  });
+  const prior = structuredClone(failed);
+  assert.equal(pastDueFbPhotoSavedSetIncomplete(failed, NOW), true);
+  assert.equal(pastDueFbPhotoIdsReadyCandidate(failed, NOW), false);
+  assert.equal(pastDueProactiveArmPatch(failed, NOW), null);
+  assert.equal(pastDueProactiveArmPatch({...failed, publish_status: "Ready to Schedule"}, NOW), null);
+  assert.deepEqual(failed, prior);
+  const complete = {...failed, error_messages: {...failed.error_messages, FB_Photo_IDs_JSON: JSON.stringify(ids)}};
+  assert.equal(pastDueFbPhotoSavedSetIncomplete(complete, NOW), false);
+  assert.equal(pastDueFbPhotoIdsReadyCandidate(complete, NOW), true);
+  assert.equal(pastDueProactiveArmPatch(complete, NOW).key, "PAST_DUE_FB_PHOTO_IDS_READY");
+  const duplicate = {...complete, error_messages: {...complete.error_messages, FB_Photo_IDs_JSON: JSON.stringify([...ids.slice(0, 7), ids[0]])}};
+  assert.equal(pastDueProactiveArmPatch(duplicate, NOW), null);
+  // No typed/selected expectation: FB_Photo_Count alone is a mutable receipt.
+  const unknown = {...complete, selected_clip_count: null, image_count: null,
+    error_messages: {FB_Photo_IDs_JSON: JSON.stringify(ids), FB_Photo_Count: 8}};
+  assert.equal(pastDueProactiveArmPatch(unknown, NOW), null);
+  // A saved post still belongs to the existing finalize path, not this guard.
+  const post = {...failed, publish_status: "Publishing", fb_publish_status: "Published Pending Finalize",
+    error_messages: {...failed.error_messages, Platform_Post_ID: "123456_234567"}};
+  assert.equal(pastDueFbPhotoSavedSetIncomplete(post, NOW), false);
+  assert.equal(pastDueProactiveArmPatch(post, NOW).key, "PAST_DUE_FB_PHOTO_PENDING_FINALIZE");
 });
