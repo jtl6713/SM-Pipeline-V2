@@ -48,7 +48,14 @@ export function photoReadyDraftEvidence(idea, request, masters, {ideaId, now = D
   // request's video defaults. Unsupported suggestions may be filtered; an
   // explicit unsupported target must be reconciled rather than silently lost.
   const explicit = list(idea.Production_Target_Platforms);
-  const platforms = autonomousItem4Platforms(explicit.length?explicit:list(idea.Suggested_Platforms),{fallback:!explicit.length});
+  const candidates=explicit.length?explicit:list(idea.Suggested_Platforms);
+  // Idea generation persists "YouTube Shorts" as a destination label. In
+  // a vertical video plan it denotes the supported YouTube Short output,
+  // not an unsupported fifth platform. Normalize before the canonical
+  // Item4 filter so a valid destination never disappears from this plan.
+  const canonical=candidates.map(value=>type==="Vertical Short Video" &&
+    /^youtube shorts$/i.test(text(value)) ? "YouTube" : value);
+  const platforms = autonomousItem4Platforms(canonical,{fallback:!explicit.length});
   if (!platforms.length || (explicit.length && platforms.length!==explicit.length))
     throw new Error("Photo-ready production destinations require configuration");
   return {ids,type,platforms,still:stillTypes.has(type)};
