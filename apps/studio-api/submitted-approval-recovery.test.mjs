@@ -470,3 +470,59 @@ test("ordinary photo-wait recovery proves exact accepted video and preserves adv
  const finalizer=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
  assert.match(finalizer,/options\.resumeExistingProducerOnly === true[\s\S]*?currentJob\?\.step!=="stamp"[\s\S]*?enqueueStudioProductionJob\(env, requestRecordId, \{resume:true\}\)/);
 });
+
+test("photo-wait carousel resumes its exact partially committed native-photo family", async()=>{
+ const rid="recYRODQWRRkZYjHG",iid="recrCk1TIg055cLtt",cid="recguvicBU92scw6L";
+ const assets=["recUpOTbrTY78qKeV","rec6qUDpKzQclxPfw"];
+ const destinations=[["Instagram","Carousel"],["Facebook","Multi-Image Post"],["TikTok","Multi-Photo"]];
+ const request={id:"request",airtable_record_id:rid,idea_candidate_id:"idea",promoted_content_item_id:"parent",request_status:"Submitted",
+  production_notes:"origin=autonomous",publish_status:{Active:true,Master_Content_Type:"Carousel",Voiceover_Mode:"Yes"},
+  production_job:{schema_version:"studio.production-job.1",step:"stamp",job_id:"spj",route:"uploaded:photo_sequence",detail:"Waiting for complete committed platform destination handoff"},
+  master_asset_status:"Ready",output_plan_status:"Ready",variant_status:"Ready",
+  master_assets:assets.map((media_asset_record_id,n)=>({media_kind:"photo",media_asset_record_id,google_drive_file_id:"drive"+n,source:"idea_photo_wait",authoritative_storage:"google_drive",order:n+1})),
+  output_plan:{production_request_record_id:rid,source_asset_count:2,photo_count_kind:"multiple-photos",items:destinations.map(([platform,output_type])=>({platform,output_type}))}};
+ const idea={id:"idea",airtable_record_id:iid,content_profile_id:"profile",status:"Promoted",production_mode:"automatic",production_source:"idea",
+  payload:{Production_Content_Type:"Carousel",Production_Include_Voiceover:"Yes",Studio_Photo_Wait_Status:"Ready",Studio_Matched_Media_Assets:assets,
+   Production_Config_Notes:"Approved via I2/I3 carousel configuration form. Content type=Carousel; platforms=Instagram,Facebook,TikTok; include_voiceover=Yes;",
+   Promoted_Content_Record_ID:cid,"Content Items":[cid],"Production Requests":[rid]}};
+ const parent={id:"parent",airtable_record_id:cid,production_request_id:request.id,content_profile_id:"profile",extras:{Source_Candidate:[iid]}};
+ const fixture={request,idea,parent};
+ assert.equal(guardedAutonomousLibraryRecoveryEligible(fixture),true);
+ for(const alter of [
+   x=>x.idea.production_mode="manual",x=>x.idea.payload.Studio_Hold_At="now",
+   x=>x.idea.payload.Studio_Photo_Wait_Status="Waiting",x=>x.idea.payload.Studio_Matched_Media_Assets.reverse(),
+   x=>x.request.master_assets[0].order=2,x=>x.request.master_assets[0].authoritative_storage="other",
+   x=>x.idea.payload.Production_Config_Notes="Approved via I2/I3 carousel configuration form. Content type=Carousel; platforms=Instagram; include_voiceover=Yes;",
+   x=>x.request.output_plan.items[0].output_type="Reel",x=>x.request.output_plan.items.pop(),
+   x=>x.parent.content_profile_id="other",x=>x.request.publish_status.Approved_At="now",
+   x=>x.request.promoted_content_item_id=null,x=>x.request.production_notes="origin=autonomous cited_trend=library",
+ ]) {const bad=structuredClone(fixture);alter(bad);assert.equal(guardedAutonomousLibraryRecoveryEligible(bad),false);}
+ const plans=destinations.map(([platform,output_type],n)=>({id:"plan"+n,airtable_record_id:"rec"+String(n).padStart(14,"0"),production_request_id:request.id,enabled:true,platform,output_type,updated_at:"now",content_item_id:n===0?parent.id:null,platform_output_id:n===0?"out0":null}));
+ const output={id:"out0",airtable_record_id:"rec0fm2C82wa0ELcG",content_item_id:parent.id,content_profile_id:"profile",platform:"Instagram",studio_output_type:"Carousel",output_status:"In Production",review_status:"Pending Review",auto_publish_enabled:false,error_messages:{Production_Request_Output:[plans[0].airtable_record_id]},production_request_output_text:JSON.stringify([plans[0].airtable_record_id])};
+ const data={request,parent,plans,outputs:[output]};
+ assert.deepEqual(planAutonomousLibraryFanout(data).missing.map(x=>x.id),["plan1","plan2"]);
+ for(const alter of [x=>x.plans[0].platform_output_id="other",x=>x.outputs[0].content_profile_id="other",x=>x.outputs[0].production_request_output_text="[]",x=>x.plans[2].enabled=false,x=>x.outputs.push({...x.outputs[0],id:"duplicate"}),x=>x.request.output_plan.items[2].output_type="Video Draft"]) {
+   const bad=structuredClone(data);alter(bad);assert.equal(planAutonomousLibraryFanout(bad).ok,false);
+ }
+ const missing={...request,promoted_content_item_id:null,updated_at:"revision"};
+ for(const defect of ["none","competing","reverse","changed","lost_lease"]){
+  let current=structuredClone(missing), writes=0;const rows=structuredClone([output]);
+  if(defect==="reverse")rows[0].production_request_output_text="[]";
+  const rest=async(path,opts)=>{
+   if(opts){writes++;assert.deepEqual(opts.body,{promoted_content_item_id:parent.id});current={...current,...opts.body};return [current];}
+   if(path.startsWith("production_requests?id=eq."))return [defect==="changed"?{...current,updated_at:"changed"}:current];
+   if(path.startsWith("idea_candidates?id=eq."))return [idea];
+   if(path.startsWith("content_items?id=eq."))return [parent];
+   if(path.startsWith("content_items?"))return [{id:parent.id}];
+   if(path.startsWith("production_requests?promoted_content_item_id="))return defect==="competing"?[{id:"other"}]:[];
+   if(path.startsWith("production_requests?idea_candidate_id="))return [{id:request.id}];
+   if(path.startsWith("production_request_outputs?platform_output_id=in."))return [{id:plans[0].id,platform_output_id:output.id}];
+   if(path.startsWith("production_request_outputs?"))return plans;
+   if(path.startsWith("platform_outputs?"))return rows;
+   throw Error("unexpected path "+path);
+  };
+  const run=()=>repairPhotoWaitRequestBacklink({request:missing,idea,parent,rest,assertOwned:()=>{if(defect==="lost_lease")throw Error("lease lost");}});
+  if(defect==="none"){const repaired=await run();assert.equal(repaired.promoted_content_item_id,parent.id);assert.equal(writes,1);assert.deepEqual(rows,[output]);}
+  else {await assert.rejects(run);assert.equal(writes,0);}
+ }
+});
