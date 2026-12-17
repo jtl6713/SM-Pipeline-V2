@@ -54,12 +54,21 @@ export async function readPriorityOwnership(bucket,lane){
 }
 // The native photo watcher otherwise starts on every minute, contending
 // with the dedicated Ideas request at its only natural five-minute window.
-// Reserve just that minute after verified ownership, preserving incident,
-// rollback, unguarded, uninitialized, and all other normal watch slots.
+// Reserve the existing five-minute slot plus a bounded 45-second lead-in.
+// #4972 observed a native lease acquired at :44:51 and released only
+// after :45:17. A late prior-minute invocation can otherwise cross the
+// reserved boundary despite its scheduled minute being ordinary.
+// Preserve early prior-minute capacity, incident, rollback, unguarded
+// and uninitialized behavior. This is not a lease expiry or takeover.
 // A failed read is never permission to override either durable lease.
+const IDEAS_WATCH_LEAD_MS=45000;
+function inIdeasWatchReservation(scheduledAt,now){
+ const interval=5*60000,offset=now%interval;
+ return minute(scheduledAt)%5===0||offset<60000||offset>=interval-IDEAS_WATCH_LEAD_MS;
+}
 export async function reserveIdeasAgentWatchSlot(bucket,{cron,scheduledAt,guarded,outageActive,routingEnabled,now=Date.now()}={}){
  if(cron!=='* * * * *'||guarded!==true||outageActive!==false||routingEnabled!==true||
-    !fresh(scheduledAt,now)||minute(scheduledAt)%5!==0)return false;
+    !fresh(scheduledAt,now)||!inIdeasWatchReservation(scheduledAt,now))return false;
  const row=await readPriorityOwnership(bucket,'asset_ready_ideas');
  return row?.owner==='agent'&&row.epoch===2&&row.desired?.owner==='agent'&&row.desired?.epoch===2;
 }
