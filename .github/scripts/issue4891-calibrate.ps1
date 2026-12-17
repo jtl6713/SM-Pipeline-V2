@@ -13,6 +13,9 @@ try {
   try {$payload=$reader.ReadToEnd() | ConvertFrom-Json} finally {$reader.Dispose();$gzip.Dispose();$inputStream.Dispose()}
   [IO.File]::WriteAllText((Join-Path $tmp 'issue4891_copy_alignment.py'),[string]$payload.module,[Text.UTF8Encoding]::new($false))
   [IO.File]::WriteAllText((Join-Path $tmp 'issue4891_calibrate.py'),[string]$payload.driver,[Text.UTF8Encoding]::new($false))
+  # The Ops process can export a nonnumeric PORT; Runner config expects an
+  # integer even though this isolated calibration starts no HTTP listener.
+  $env:PORT='3350'
   $env:PYTHONPATH=$root
   Set-Location -LiteralPath $root
   & $python (Join-Path $tmp 'issue4891_calibrate.py')
