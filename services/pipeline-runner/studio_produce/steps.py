@@ -919,6 +919,21 @@ def step_themes(client: AirtableClient, ctx: dict[str, Any]) -> str:
             return "audio"
         raise StepBlocked("Production Request has no promoted Content Item")
     assets = master_assets(request)
+    # Check inherited copy before it can be reused for captions or narration.
+    # This is a contextual confirmation, not authority to overwrite owner copy.
+    if any(field_str(parent, name) for name in ("Caption", "Hashtags", "Voiceover_Script")):
+        from studio_produce.inherited_copy_alignment import assess_inherited_copy, review_inherited_copy
+        try:
+            market = studio_market_for_request(client, request, parent)
+        except StepBlocked:
+            market = ""  # Unknown is advisory; existing profile checks remain in force.
+        result = assess_inherited_copy(
+            market=market, title=theme_title(request, parent), parent=parent, assets=assets,
+            reviewer=review_inherited_copy,
+        )
+        if result["status"] == "confirmed_mismatch":
+            raise StepBlocked("Creative location mismatch in inherited " + result["field"]
+                + "; reconcile the selected profile and copy before production. " + result["reason"])
     expected = expected_photo_count(request, assets)
     needed = max(0, expected - len(assets)) if route in {"ai", "mixed"} else 0
     parent = enforce_exact_voiceover_script(client, request, parent)

@@ -1,0 +1,69 @@
+from studio_produce.inherited_copy_alignment import assess_inherited_copy
+
+
+def record(caption="Broadway Then/Now in Chicago: Chicago theater", script="Chicago theater scene"):
+    return {"fields": {"Caption": caption, "Voiceover_Script": script,
+                       "Hashtags": "#Chicago #BroadwayInChicago"}}
+
+
+def check(parent=None, *, market="Los Angeles", assets=None, reviewer=None, title="Broadway Then/Now"):
+    return assess_inherited_copy(market=market, title=title, parent=parent or record(),
+        assets=assets if assets is not None else [{"location": "Downtown Los Angeles", "description": "LA Broadway theater"}],
+        reviewer=reviewer or (lambda p: {"verdict":"confirmed_mismatch", "field":"caption",
+                    "excerpt":"in Chicago", "reason":"LA profile and LA assets but copy is about Chicago"}))
+
+
+def test_11842_is_confirmed_only_with_exact_review_evidence():
+    assert check()["status"] == "confirmed_mismatch"
+    assert check(reviewer=lambda p:{"verdict":"confirmed_mismatch", "field":"caption",
+        "excerpt":"invented Chicago", "reason":"wrong"})["status"] == "uncertain"
+
+
+def test_city_comparison_and_unavailable_reviewer_are_nonblocking():
+    assert check(parent=record("Chicago vs Los Angeles architecture", ""),
+        reviewer=lambda p:{"verdict":"pass"})["status"] == "clear_or_uncertain"
+    def broken(_):
+        raise TimeoutError()
+    assert check(reviewer=broken)["reason"] == "review_unavailable"
+
+
+def test_insufficient_asset_evidence_never_blocks_or_calls_model():
+    def forbidden(_):
+        raise AssertionError("review must not run")
+    assert check(assets=[], reviewer=forbidden)["status"] == "clear_or_uncertain"
+    assert check(assets=[{"location":"Los Angeles and Chicago"}], reviewer=forbidden)["status"] == "clear_or_uncertain"
+    assert check(market="unknown",reviewer=forbidden)["status"] == "uncertain"
+
+
+def test_four_profile_fixture_and_explicit_title_comparison_reach_semantic_reviewer():
+    for target, foreign in [("Chicago","Miami"),("Miami","Chicago"),("New York","Chicago"),("Los Angeles","Chicago")]:
+        seen=[]
+        result=check(parent=record(f"Scenes in {foreign}",""), market=target,
+          title=f"{target} vs {foreign}", assets=[{"location":target}],
+          reviewer=lambda prompt: seen.append(prompt) or {"verdict":"uncertain"})
+        assert seen and result["status"] == "clear_or_uncertain"
+
+
+def test_producer_stops_before_voice_or_render_on_confirmed_mismatch(monkeypatch):
+    from studio_produce import steps, inherited_copy_alignment as alignment
+    parent = record()
+    ctx = {"request": {"fields": {}}, "parent": parent, "job": {"route": "uploaded:photo_sequence"}, "outputs": []}
+    monkeypatch.setattr(steps, "studio_market_for_request", lambda *args: "Los Angeles")
+    monkeypatch.setattr(steps, "master_assets", lambda *args: [{"location":"Los Angeles"}])
+    monkeypatch.setattr(alignment, "review_inherited_copy", lambda prompt: {
+        "verdict":"confirmed_mismatch", "field":"caption", "excerpt":"in Chicago", "reason":"Wrong city"})
+    try:
+        steps.step_themes(object(), ctx)
+    except steps.StepBlocked as exc:
+        assert "inherited caption" in str(exc)
+    else:
+        raise AssertionError("confirmed mismatch reached downstream production")
+
+
+def test_all_profiles_detect_confirmed_cross_city_copy():
+    for target, foreign in [("Chicago", "Miami"), ("Miami", "Chicago"),
+                            ("New York", "Miami"), ("Los Angeles", "Chicago")]:
+        parent = record(f"Explore {foreign} today", "")
+        verdict = lambda p: {"verdict": "confirmed_mismatch", "field": "caption",
+                             "excerpt": foreign, "reason": "Copy identifies an unrelated city"}
+        assert check(parent=parent, market=target, assets=[{"location": target}], reviewer=verdict)["status"] == "confirmed_mismatch"
