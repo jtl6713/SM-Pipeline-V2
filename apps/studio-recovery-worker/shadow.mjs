@@ -1,4 +1,5 @@
 import {PRIORITY_TRIAGE,validPriorityTriage,validFamilyInventory,validIdeaQualificationInventory} from '../studio-api/recovery-shadow-priority-contract.mjs';
+import {validPredueObservation,summarizePredueObservation} from '../studio-api/recovery-shadow-predue.mjs';
 // Observation only: neither this module nor its input has an execution adapter.
 export const AGENTS=Object.freeze(['past_due','failed','asset_ready_ideas','stuck_production']);
 const POLICY=Object.freeze({past_due:'RECOVERY_PAST_DUE_MODE',failed:'RECOVERY_FAILED_MODE',asset_ready_ideas:'RECOVERY_IDEAS_MODE',stuck_production:'RECOVERY_PRODUCTION_MODE'});
@@ -24,6 +25,7 @@ export function validateInventory(snapshot,now) {
   if(total>MAX_ROWS)throw Error('snapshot_budget_exceeded');
   if(snapshot.familyInventory!=null&&!validFamilyInventory(snapshot.familyInventory,snapshot.profiles,now))snapshot={...snapshot,familyInventory:null};
   if(snapshot.ideaQualifications!=null&&(!validIdeaQualificationInventory(snapshot.ideaQualifications,snapshot.profiles,now)||snapshot.ideaQualifications.rows.some(r=>!snapshot.buckets.asset_ready_ideas.rows.some(m=>m.id===r.ideaId&&m.profileId===r.profileId))))snapshot={...snapshot,ideaQualifications:null};
+  if(snapshot.predueObservation!=null&&!validPredueObservation(snapshot.predueObservation,snapshot.profiles,now))snapshot={...snapshot,predueObservation:null};
   return snapshot;
 }
 export function summarizeAgent(agent,snapshot,previous,now) {
@@ -49,12 +51,13 @@ export function summarizeAgent(agent,snapshot,previous,now) {
   const familySummary=families?{coverage:families.coverage,observedAt:families.observedAt,complete:families.complete,
     familyCount:families.rows.length,verifiedPlanCount:families.rows.filter(f=>f.verifiedPlan).length,
     reservedDestinations:families.rows.reduce((sum,f)=>sum+f.reservedDestinations,0)}:null;
+  const predue=agent==='past_due'?snapshot.predueObservation??null:null;
   return {agent,status:'shadow',heartbeatAt:now,nextExpectedAt:now+CADENCE,source:'supabase_home_cache',
     generation:snapshot.generation,observedAt:snapshot.observedAt,profiles:snapshot.profiles,coverage:current.coverage,
     rawCount:rows.length,unit:current.unit,byProfile,rows,
     // A raw membership is not proof of authorization or failure resolution.
     failedOverlap:agent==='failed'?0:rows.filter(row=>failureIds.has(key(row))).length,
-    triageByReason,qualificationSummary,qualificationRows:qualification?.rows??null,familySummary,families:families?.rows??null,actionableCount:null,mutationOwner:'legacy',mutationsEnabled:false,
+    triageByReason,predueSummary:summarizePredueObservation(predue,snapshot.buckets.failed.rows),predueRows:predue?.rows??null,qualificationSummary,qualificationRows:qualification?.rows??null,familySummary,families:families?.rows??null,actionableCount:null,mutationOwner:'legacy',mutationsEnabled:false,
     arrivalsObserved:compare?rows.filter(row=>!prevIds.has(key(row))).length:null,
     departuresObserved:compare?previous.rows.filter(row=>!currentIds.has(key(row))).length:null,
     verifiedRecoveries:null,prevented:null,incidentsTransferred:null};

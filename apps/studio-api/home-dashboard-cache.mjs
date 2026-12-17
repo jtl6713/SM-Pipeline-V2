@@ -1,3 +1,5 @@
+import {readPredueObservation} from './recovery-shadow-predue.mjs';
+import {PRE_DUE_KEY} from './predue-readiness.mjs';
 import {readIdeaQualificationObservations} from './recovery-shadow-idea-qualification.mjs';
 import {readCommittedFamilyObservation} from './recovery-shadow-family-observation.mjs';
 import {projectRecoveryShadowInventory,SHADOW_MAX_AGE_MS} from './recovery-shadow-inventory.mjs';
@@ -149,5 +151,6 @@ export async function readRecoveryShadowInventory(bucket, profiles, now=Date.now
  // Independent prior ordinary-gate observation: unavailable never implies zero.
  try{snapshot.familyInventory=await readCommittedFamilyObservation(bucket,scopedIds,index.recoveryProfileMap,now);}catch{snapshot.familyInventory=null;}
  try{snapshot.ideaQualifications=await readIdeaQualificationObservations(bucket,snapshot.buckets.asset_ready_ideas.rows,index.priorityIdeaRevisions,now);}catch{snapshot.ideaQualifications=null;}
+ try{snapshot.predueObservation=await readPredueObservation(bucket,PRE_DUE_KEY,scopedIds,index.recoveryProfileMap,now);}catch{snapshot.predueObservation=null;}
  return snapshot;
 }
