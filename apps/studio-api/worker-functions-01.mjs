@@ -16,7 +16,7 @@ import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligi
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
 import { supabaseRest, readSupabaseContentProfile, listSupabaseContentPlatformOutputs, studioSideTableRead as finishedVideoCanonicalRead } from "./supabase-pipeline-reads.mjs";
-import { stageFinishedVideoGroupMember, finishedVideoStageReceipt } from "./az-finished-staging.mjs";
+import { stageFinishedVideoGroupMember, finishedVideoStageReceipt, finishedVideoTikTokDraftDelivered } from "./az-finished-staging.mjs";
 import { finishedReservationRecoveryError, recoverFinishedVideoReservation } from "./az-finished-reservation-recovery.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { selectedPhotoProducerVersioned, selectedPhotoWatchdog, commitSelectedPhotoProducerCheckpoint } from "./selected-photo-producer-watchdog.mjs";
@@ -11842,7 +11842,7 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
     const provenance=immediate ? "Finished Video Publish Now authorization " + requestId : "Finished Video MAE authorization " + requestId;
     const owned = row => String(f(row,"Review_Notes") || "").includes(provenance)
       || (immediate && finishedVideoStageReceipt(f(row,"Review_Notes"),requestId));
-    const complete = row => verifiedPublished(row) || (!f(row,"Do_Not_Publish")
+    const complete = row => verifiedPublished(row) || (immediate && finishedVideoTikTokDraftDelivered(row,requestId)) || (!f(row,"Do_Not_Publish")
       && String(f(row,"Review_Status") || "")==="Approved"
       && String(f(row,"Output_Status") || "")==="Approved for Publishing"
       && f(row,"Auto_Publish_Enabled")===true && f(row,"Publish_Method")==="Automated"
