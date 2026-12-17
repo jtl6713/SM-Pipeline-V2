@@ -1,4 +1,4 @@
-import {existingLibraryNativeSelection} from './existing-library-auto-selection.mjs';
+import {existingLibraryNativeSelection,existingLibraryNarratedSelection} from './existing-library-auto-selection.mjs';
 import { studioSupabaseConfigured, studioWriteSource, studioPhase6WriteSource, supabaseRest, resolveSupabaseProfileId, airtableShapedIdeaFromSupabase, listSupabaseOpenProductionRequestsForIdea, listSupabaseAssetLibraryRecords } from "./supabase-pipeline-reads.mjs";
 import { ideaProductionModeSelect } from "./production-mode-capture.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
@@ -354,7 +354,8 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
       // ready-production path remains the sole producer. Never infer rights
       // or override the acquisition contract or explicit owner's selection.
       if(!Object.keys(mediaPatch).length&&!candidateRequiresNewMedia(fields)&&typeof authorizeExistingAssignment==='function'){
-        const chosen=existingLibraryNativeSelection(fields,matches,profileId,{rejectReason:existingLibraryRejectReason,now});
+        const selectionPolicy=fields.Production_Content_Type==='Vertical Short Video'?existingLibraryNarratedSelection:existingLibraryNativeSelection;
+        const chosen=selectionPolicy(fields,matches,profileId,{rejectReason:existingLibraryRejectReason,now});
         if(chosen&&healthy()&&typeof validateExistingAssignment==='function'){
           const proposed={...candidateMediaPatch(fields,chosen),Studio_Candidate_Auto_Assigned_Ids:chosen};
           if(validateExistingAssignment({...fields,...proposed})&&await authorizeExistingAssignment(profileId))mediaPatch=proposed;

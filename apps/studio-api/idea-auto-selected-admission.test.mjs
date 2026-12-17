@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { automaticIdeaRouteDefaults, automaticSelectedIdeaAdmission, qualifyAutomaticSelection, validateAutomaticSelection } from "./idea-auto-selected-admission.mjs";
+import { automaticIdeaRouteDefaults, automaticSelectedIdeaAdmission, validateExistingCandidateAssignment, qualifyAutomaticSelection, validateAutomaticSelection } from "./idea-auto-selected-admission.mjs";
 const ids=Array.from({length:9},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
 const broad={Candidate_Status:"Generated",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Studio_Photo_Wait_Status:"Not Needed",Studio_Candidate_Manual_Selection:true,Studio_Matched_Media_Assets:ids,Production_Config_Notes:"media_asset_ids="+ids.join(","),Suggested_Format:["Thread"],Suggested_Platforms:["Threads","X"],Asset_Sourcing_Mode:"existing",Asset_Readiness:"Needs new media"};
 test("Broad-style committed selection uses supported automatic format and destinations",()=>{
@@ -87,4 +87,12 @@ test("native dispatcher checks catalog source rights and duplicate original mast
  await assert.rejects(validateAutomaticSelection(env,idea,lease,{},admission,{...deps,
    airtableFetch:async()=>{throw Error("service unavailable")}
  }),/service unavailable/);
+});
+
+test("watcher validation accepts narrated projection without entering native admission",()=>{
+ const p={...broad,Production_Content_Type:"Vertical Short Video",Production_Include_Voiceover:"Yes",Production_Carousel_Slide_Count_Mode:"Target range",Production_Carousel_Slide_Count_Min:5,Production_Carousel_Slide_Count_Max:10,Studio_Candidate_Auto_Assigned_Ids:ids};
+ assert.equal(automaticSelectedIdeaAdmission(p),null);
+ assert.equal(validateExistingCandidateAssignment(p),true);
+ for(const patch of [{Production_Include_Voiceover:"No"},{Studio_Production_Mode:"manual"},{Studio_Hold_At:"held"},{Production_Carousel_Slide_Count_Max:11},{Studio_Matched_Media_Assets:ids.slice(1)},{Studio_Selected_VO_Pending:{status:"queued"}},{"Production Requests":["recOther"]}])assert.equal(validateExistingCandidateAssignment({...p,...patch}),false);
+ assert.equal(validateExistingCandidateAssignment(broad),true);
 });

@@ -1,4 +1,4 @@
-import {automaticSelectedIdeaAdmission as validateExistingCandidateAssignment} from './idea-auto-selected-admission.mjs';
+import {validateExistingCandidateAssignment} from './idea-auto-selected-admission.mjs';
 import { recoverCompletedCaptions } from "./completed-caption-recovery.mjs";
 import {correctiveRemixOptions,prepareCorrectiveRemix,acceptCorrectiveRemix,correctiveRemixReleaseEnabled} from "./factory-corrective-remix-2593.mjs";
 import {loadScopedMixOutput,scopedMixInput,acceptScopedMix,scopedMixReceipt,reconcileScopedMixes,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
