@@ -302,10 +302,19 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
   const profileUuid = exact ? await resolveProfile(env,initialProfileId) : null;
   if (exact && !profileUuid) throw fail(403,"Idea profile not available");
   const scope = exact ? "&airtable_record_id=eq."+encodeURIComponent(initialIdeaId)+"&content_profile_id=eq."+encodeURIComponent(profileUuid) : "";
-  const rows = await rest(env,"idea_candidates?payload->Studio_Candidate_Photo_Watch->>enabled=eq.true" + scope +
-    "&status=in.(Generated,Sent%20for%20Review,Tune%20Requested,On%20Hold)" +
-    "&select=" + candidateSelect(env) + (exact?"&limit=2":"&order=updated_at.asc&limit=100"));
-  if (!Array.isArray(rows)) throw fail(503,"Candidate listener inventory unavailable");
+  let rows;
+  try {
+    rows = await rest(env,"idea_candidates?payload->Studio_Candidate_Photo_Watch->>enabled=eq.true" + scope +
+      "&status=in.(Generated,Sent%20for%20Review,Tune%20Requested,On%20Hold)" +
+      "&select=" + candidateSelect(env) + (exact?"&limit=2":"&order=updated_at.asc&limit=100"));
+    if (!Array.isArray(rows)) throw fail(503,"Candidate listener inventory unavailable");
+  } catch(error) {
+    // A scheduled inventory read failed BEFORE any candidate mutation. Return
+    // explicit unavailability rather than retain a false 30-minute native
+    // lease. Exact interactive scans retain their existing error semantics.
+    if(exact)throw error;
+    return {status:"inventory_unavailable",scanned:0,errors:1};
+  }
   if (exact && (rows.length > 1 || rows.some(row=>row.airtable_record_id!==initialIdeaId || row.content_profile_id!==profileUuid))) throw fail(409,"Initial scan identity could not be verified");
   const maxRank = Math.min(exact?1:CANDIDATE_WATCH_MINUTE_RANK_LIMIT,Math.max(0,Number(limit)||0));
   if (!maxRank) return {scanned:0,errors:0};
@@ -329,7 +338,10 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
     const record=airtableShapedIdeaFromSupabase(row), fields=record.fields;
     if(!candidateMediaEligible(fields) || !candidatePhotoWatchEligible(fields) || !row.updated_at) continue;
     const profileId=arr(fields.Content_Profile)[0];
-    if (!profileId || await resolveProfile(env,profileId)!==row.content_profile_id) continue;
+    if (!profileId) continue;
+    try {if(await resolveProfile(env,profileId)!==row.content_profile_id)continue;}
+    catch(error){if(exact)throw error;errors++;continue;}
+    if(!healthy())break;
     // The production request FK is authoritative even if its reciprocal JSON
     // link has not yet been written. Never rank media for a producer's Idea.
     let requests;
