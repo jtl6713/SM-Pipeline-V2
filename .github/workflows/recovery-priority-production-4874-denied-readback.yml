@@ -76,6 +76,15 @@ jobs:
           export RECOVERY_SHADOW_MIN_OBSERVED_AT="$(date -u -d "$(jq -er '.source_min_observed_at' "$marker")" +%s%3N)"
           export RECOVERY_PRIORITY_MIN_SLOT="$(jq -er '.previous_idea_slot' "$marker")"
           node repair/scripts/recovery-shadow-canary-4874.mjs priority-production-denied
+          # Preserve the independent read-only source receipt on every attempt,
+          # including a busy native lease or a legitimately unavailable evaluation.
+          node repair/scripts/recovery-shadow-canary-4874.mjs priority-ownership-inspect
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';import assert from 'node:assert/strict';
+          const s=JSON.parse(fs.readFileSync('recovery-shadow-4874-priority-ownership-inspect.json'));
+          assert.equal(s.status,'diagnostic_only');assert.equal(s.temporaryBridgeDeleted,true);
+          for(const [lane,row] of Object.entries(s.evidence))console.log(JSON.stringify({lane,owner:row.owner,epoch:row.epoch,desired:row.desired,inFlight:row.inFlight,lastSlot:row.lastSlot,lastReceipt:row.lastReceipt}));
+          NODE
           node repair/scripts/recovery-shadow-canary-4874.mjs ideas-active-readback
           node --input-type=module <<'NODE'
           import fs from 'node:fs';import assert from 'node:assert/strict';
