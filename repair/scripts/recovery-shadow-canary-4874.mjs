@@ -238,6 +238,14 @@ export async function readShadowHealthWithRoutingRetry({request,verifyPinned,wai
  }
  throw Error('shadow_health_http_404');
 }
+// The Cloudflare Worker script name limit is 63 chars. Keep the established
+// cleanup prefix and shorten only the new long diagnostic mode.
+export function recoveryProbeName(runId,mode){
+ const suffix=mode==='priority-ownership-inspect'?'owner-inspect':mode;
+ const name='studio-recovery-4874-probe-'+runId+'-'+suffix;
+ if(!/^\d{1,18}$/.test(runId)||!/^[a-z0-9-]+$/.test(suffix)||name.length>63)throw Error('temporary_bridge_name_invalid');
+ return name;
+}
 async function main(mode) {
  if(!['preflight','source-readback','verify-dormant','verify-shadow','verify-existing-shadow','inspect-existing-shadow','warm-diagnosis','ownership-readback','priority-ideas-denied','ideas-active-readback','priority-ideas-active','priority-production-denied','priority-ownership-inspect','inspect-existing-ideas'].includes(mode))throw Error('unknown_mode');
  const account=process.env.CLOUDFLARE_ACCOUNT_ID,apiToken=process.env.CLOUDFLARE_API_TOKEN;
@@ -272,7 +280,7 @@ async function main(mode) {
  const diagnosticMode=mode==='inspect-existing-shadow'||ideasInspect;
  const shadowMode=mode==='verify-shadow'||mode==='verify-existing-shadow'||diagnosticMode||priorityTarget;
  const target=sourceMode?API_WORKER:RECOVERY_WORKER;
- const bridge='studio-recovery-4874-probe-'+process.env.GITHUB_RUN_ID+'-'+mode;
+ const bridge=recoveryProbeName(process.env.GITHUB_RUN_ID,mode);
  const token=crypto.randomBytes(32).toString('hex');
  const report={schema:1,mode,status:'unavailable',startedAt:new Date().toISOString(),providerWrites:0,outputWrites:0,temporaryBridgeDeleted:false};
  let created=false;
