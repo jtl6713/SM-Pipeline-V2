@@ -2,7 +2,7 @@
 // No production/provider writes, extra scan, force refresh or scheduler.
 const ROOT='studio/state/home-dashboard-v3/warm-health-4874/';
 const CADENCE=300000, RING=12, safeInt=n=>Number.isSafeInteger(n)&&n>0;
-export const WARM_OUTCOMES=Object.freeze(['refreshed','fresh','refresh_busy','refresh_contended','newer_head','head_contended','cache_binding_unavailable','scope_unavailable','outage_fenced','canonical_unavailable','circuit_open','warm_exception']);
+export const WARM_OUTCOMES=Object.freeze(['refreshed','fresh','refresh_busy','refresh_contended','newer_head','head_contended','cache_binding_unavailable','scope_unavailable','outage_fenced','canonical_unavailable','circuit_open','source_timeout','warm_exception']);
 const slotFor=t=>Math.floor(t/CADENCE);
 const keyFor=slot=>ROOT+(slot%RING)+'.json';
 const metadata={httpMetadata:{contentType:'application/json',cacheControl:'private,no-store'}};
