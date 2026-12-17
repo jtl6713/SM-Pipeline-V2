@@ -10,5 +10,6 @@
   "expected_source_version": "26946b34-8e95-473d-97d6-7b5309c824d0",
   "activation_at": 1797527605607,
   "previous_idea_slot": 29958790,
-  "source_min_observed_at": "2026-12-17T16:59:40Z"
+  "source_min_observed_at": "2026-12-17T16:59:40Z",
+  "readback_attempt": 2
 }
