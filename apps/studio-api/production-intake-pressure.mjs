@@ -26,15 +26,44 @@ export function ordinaryDraftPressureCandidate({scheduled,status,mode,source,not
   return scheduled===true&&["Draft","Ready"].includes(status)&&mode==="automatic"&&source==="idea"
     &&String(notes||"").trim()==="origin=autonomous"&&!promoted&&!producerStep&&!ownerAccepted;
 }
-export function evaluateCommittedPressure(pressure,pending,config){
+// A Ready plan and the canonical PRO rows must agree on every enabled
+// destination before replacing the conservative per-family reservation.
+// Disabled rows are not commitments. Missing, ambiguous, partial or already
+// linked plans retain at least the original full-family reserve.
+function committedReservation(row,reserve){
+  const plans=row?.output_plan?.items;
+  const rows=row?.production_request_outputs;
+  const enabled=Array.isArray(rows)?rows.filter(r=>r?.enabled===true):[];
+  const fallback=Math.max(reserve,Array.isArray(plans)?plans.length:0,enabled.length);
+  if(row?.output_plan_status!=="Ready"||!Array.isArray(plans)||!plans.length||
+    !Array.isArray(rows)||!rows.length||
+    rows.some(r=>!r?.id||typeof r.enabled!=="boolean"||!r.platform||!r.output_type)||
+    new Set(rows.map(r=>r.id)).size!==rows.length||
+    enabled.some(r=>r.platform_output_id!==null))return {count:fallback,verified:false};
+  const key=r=>typeof r?.platform==="string"&&r.platform.trim()&&typeof r?.output_type==="string"&&r.output_type.trim()
+    ?JSON.stringify([r.platform,r.output_type]):null;
+  const expected=plans.map(key),actual=enabled.map(key);
+  if(expected.some(k=>!k)||actual.some(k=>!k)||expected.length!==actual.length||
+    new Set(expected).size!==expected.length||new Set(actual).size!==actual.length||
+    !expected.every(k=>actual.includes(k)))return {count:fallback,verified:false};
+  return {count:actual.length,verified:true};
+}
+export function evaluateCommittedPressure(pressure,pending,config,profileId=null){
   if(!Array.isArray(pending)||pending.some(r=>!r?.id)||new Set(pending.map(r=>r.id)).size!==pending.length)
     return {...pressure,known:false,reason:"production_inventory_unavailable",defer:config.mode==="enforce"};
-  // Use a separate conservative family budget, not a claimed count of
-  // missing physical rows. max() avoids adding the same outputs twice.
-  const committedBudget=pending.length*config.admissionReserve;
-  const effectiveGlobal=Math.max(pressure.global,committedBudget);
-  const reason=pressure.reason||(effectiveGlobal+config.admissionReserve>config.globalLimit?"committed_production_pressure":null);
-  return {...pressure,unlinkedSubmittedFamilies:pending.length,committedBudget,effectiveGlobal,reason,defer:config.mode==="enforce"&&Boolean(reason)};
+  const reservations=pending.map(r=>({...committedReservation(r,config.admissionReserve),
+    profile:r.idea_candidates?.content_profile_id}));
+  const committedBudget=reservations.reduce((n,r)=>n+r.count,0);
+  const committedProfileBudget=reservations.reduce((n,r)=>n+(profileId&&r.profile===profileId?r.count:0),0);
+  // Add reservations to physical inventory conservatively; an orphaned
+  // physical output may overlap a pending family, but never underbudget it.
+  // This is still a soft intake gate, not a producer or promotion permission.
+  const effectiveGlobal=pressure.global+committedBudget;
+  const effectiveProfile=pressure.profile+committedProfileBudget;
+  const reason=pressure.reason||(effectiveGlobal+config.admissionReserve>config.globalLimit?"committed_production_pressure":
+    effectiveProfile+config.admissionReserve>config.profileLimit?"committed_profile_production_pressure":null);
+  return {...pressure,unlinkedSubmittedFamilies:pending.length,committedBudget,committedProfileBudget,
+    verifiedCommittedFamilies:reservations.filter(r=>r.verified).length,effectiveGlobal,effectiveProfile,reason,defer:config.mode==="enforce"&&Boolean(reason)};
 }
 export async function readProductionPressure(env,profileRecordId,read){
   const config=productionPressureConfig(env);
@@ -53,11 +82,14 @@ export async function readProductionPressure(env,profileRecordId,read){
       +"&limit="+(config.globalLimit+1));
     const pressure=evaluateProductionPressure(rows,profiles[0].id,config);
     if(!pressure.known)return {mode:config.mode,...pressure};
-    const pending=await read("production_requests?select=id&request_status=eq.Submitted"
+    const pending=await read("production_requests?select=id,output_plan_status,output_plan,idea_candidates(content_profile_id),production_request_outputs(id,platform,output_type,enabled,platform_output_id)&request_status=eq.Submitted"
       +"&promoted_content_item_id=is.null&production_notes=eq.origin%3Dautonomous"
-      +"&limit="+(Math.floor(config.globalLimit/config.admissionReserve)+1));
-    return {mode:config.mode,...evaluateCommittedPressure(pressure,pending,config)};
+      // An exactly bounded plan might reserve only one output. One extra
+      // family over the whole global limit is sufficient proof of pressure.
+      +"&limit="+(config.globalLimit+1));
+    return {mode:config.mode,...evaluateCommittedPressure(pressure,pending,config,profiles[0].id)};
   }catch{
     return {mode:config.mode,known:false,reason:"production_inventory_unavailable",defer:config.mode==="enforce"};
   }
 }
+
