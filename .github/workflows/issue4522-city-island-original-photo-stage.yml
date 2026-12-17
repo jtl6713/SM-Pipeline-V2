@@ -1,0 +1,160 @@
+name: Issue 4522 City Island original photo staging
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue4522-city-island-original-photo-stage.py'
+      - '.github/workflows/issue4522-city-island-original-photo-stage.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue4522-city-island-original-photo-stage.py'
+      - '.github/workflows/issue4522-city-island-original-photo-stage.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: issue4522-city-island-original-photo-stage
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          python -m py_compile repair/scripts/issue4522-city-island-original-photo-stage.py
+          python repair/scripts/issue4522-city-island-original-photo-stage.py --self-test
+          python - <<'PY'
+          from pathlib import Path
+          s=Path('repair/scripts/issue4522-city-island-original-photo-stage.py').read_text()
+          w=Path('.github/workflows/issue4522-city-island-original-photo-stage.yml').read_text()
+          body=w.split('\n  protected-original-photo-stage:\n',1)[1]
+          assert body.count('-X POST "$BASE/api/shell"')==1
+          assert 'session.post(' not in s and 'mode=ro' in s
+          assert 'UPDATE producer_jobs' not in s
+          assert 'load_outputs' in s and 'im.load()' in s
+          assert 'gallery._stage' in s and 'exact_preparation_slot' in s
+          assert '"PATCH"' not in s and '"POST"' not in s and '"DELETE"' not in s
+          assert 'snapshot()==before' in s and 'no generated cover' in s.lower()
+          PY
+
+  protected-original-photo-stage:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 31
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install independent image decoder
+        run: python -m pip install Pillow==11.3.0
+      - name: Prepare original eight Meta photos under guarded lease; preserve producer and holds
+        shell: bash
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          python - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          source=Path('repair/scripts/issue4522-city-island-original-photo-stage.py')
+          sha=os.environ['GITHUB_SHA']
+          assert re.fullmatch(r'[0-9a-f]{40}',sha)
+          expected=hashlib.sha256(source.read_bytes()).hexdigest()
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('issue4522-city-island-evidence-'+[guid]::NewGuid().ToString('N')+'.py');"
+            f"Invoke-WebRequest -Uri '{url}' -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};"
+            "try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          # Wait only on authenticated read-only status. Never retry a shell
+          # submission after an uncertain response; the original job and
+          # per-output attempt markers remain authoritative.
+          idle=false
+          deadline=$((SECONDS + 180))
+          while (( SECONDS < deadline )); do
+            curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$BASE/api/status" -o /tmp/ops-idle.json
+            jq -e '.ok==true and has("activeJobId") and (.activeJobId==null or ((.activeJobId|type)=="string" and (.activeJobId|length)>0))' /tmp/ops-idle.json >/dev/null
+            if jq -e '.activeJobId==null' /tmp/ops-idle.json >/dev/null; then idle=true; break; fi
+            echo "OPS_ADMISSION_WAIT: existing protected job active"
+            sleep 10
+          done
+          if [[ "$idle" != true ]]; then echo DIAGNOSTIC_DEFERRED_OPS_BUSY; exit 1; fi
+          job=''
+          for attempt in $(seq 1 1); do
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "audit_ops_http=$code"; exit 1; }
+            sleep 5
+          done
+          test -n "$job"
+          echo "audit_job_id=$job"
+          for attempt in $(seq 1 400); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          results=[]
+          for line in job.get('log','').splitlines():
+              if re.fullmatch(r'CITY_ISLAND_STAGED=\{.*\}',line):
+                  result=json.loads(line.split('=',1)[1])
+                  assert set(result)=={'request','job','meta','tiktok','database_writes','approval_actions','provider_writes'}
+                  assert result['request']=='recJ0BBYDZLaHt6G0' and result['job']=='spj-ab503b18e497'
+                  assert result['database_writes']==result['approval_actions']==result['provider_writes']==0
+                  assert len(result['meta'])==len(result['tiktok'])==8
+                  results.append(result);print(line)
+              elif re.fullmatch(r'CITY_ISLAND_STAGE_BLOCKED=[A-Za-z0-9_]+',line):print(line)
+          assert job['status']=='ok' and len(results)==1
+          Path('/tmp/staged.json').write_text(json.dumps(results[0]))
+          PY
+
+      - name: Independently decode exact staged bytes, without approving or releasing holds
+        run: |
+          python - <<'PY'
+          import hashlib,io,json,re,urllib.request,urllib.parse
+          from pathlib import Path
+          from PIL import Image
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+          opener=urllib.request.build_opener(NoRedirect())
+          evidence=json.loads(Path('/tmp/staged.json').read_text())
+          sources=['e8f77b9c00c8414081','ec80efc6234c439594','ce114157d13e496daa','3ce788bca777474fae','04e53f56ab2c4cd3a8','941fc65dcabb4d2c99','48e59366f37f48e49e','70efaebe4690496fbd']
+          for kind,size,prefix in [('meta',(1080,1350),'/studio/previews/watermarked/studio-gallery-2873/recAXUfUCbt9VWvhp/'),('tiktok',(1080,1920),'/studio/previews/lettered/rec9OpzooM8plOWAg/')]:
+              rows=evidence[kind]
+              assert [c['source_asset_id'] for c in rows]==sources
+              assert [c['order'] for c in rows]==list(range(1,9))
+              assert len({c['sha256'] for c in rows})==len({c['url'] for c in rows})==8
+              for c in rows:
+                  u=urllib.parse.urlsplit(c['url'])
+                  assert u.scheme=='https' and u.netloc=='media.chicagoshining.com' and u.path.startswith(prefix) and not u.query and not u.fragment and '..' not in u.path
+                  assert re.fullmatch('[0-9a-f]{64}',c['sha256'])
+                  if kind=='meta': assert u.path==prefix+c['sha256']+'.jpg'
+                  with opener.open(c['url'],timeout=30) as r:
+                      assert r.status==200
+                      data=r.read(20*1024*1024+1)
+                  assert 0<len(data)<=20*1024*1024 and hashlib.sha256(data).hexdigest()==c['sha256']
+                  with Image.open(io.BytesIO(data)) as im:
+                      im.load(); assert im.size==size and im.format in ('JPEG','PNG')
+              print('CITY_ISLAND_INDEPENDENT_BYTES='+json.dumps({'kind':kind,'images':8,'sha256_match':True,'geometry_match':True,'creative_approval':False,'factory_handoff':False}))
+          PY
