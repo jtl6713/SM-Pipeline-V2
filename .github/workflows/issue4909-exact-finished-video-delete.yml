@@ -156,8 +156,13 @@ jobs:
           curl -fsS "$ROOT/workers/subdomain" -H "$AUTH" -o /tmp/account.json
           echo "checking_account_subdomain_json"
           SUB=$(jq -er '.result.subdomain' /tmp/account.json)
-          status=$(curl -sS --max-time 60 -o /tmp/purge.json -w '%{http_code}' \
-            -X POST -H "x-qa-token: $TOKEN" "https://$NAME.$SUB.workers.dev/")
+          status=000
+          for attempt in $(seq 1 8); do
+            status=$(curl -sS --max-time 20 -o /tmp/purge.json -w '%{http_code}' \
+              -X POST -H "x-qa-token: $TOKEN" "https://$NAME.$SUB.workers.dev/" || true)
+            [ "$status" = 200 ] && break
+            sleep 3
+          done
           echo "r2_probe_http_status=$status"
           test "$status" = 200
           jq -c . /tmp/purge.json
