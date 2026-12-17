@@ -81,6 +81,17 @@ BEGIN
        OR o.scheduled_post_date IS NOT NULL OR o.studio_scheduled_at IS NOT NULL OR o.youtube_scheduled_publish_at IS NOT NULL
        OR coalesce(o.platform_post_url,'')<>'' OR coalesce(o.publish_hold_reason,'')<>''
        OR coalesce(o.publish_hold_source,'')<>'' OR coalesce(o.test_run_id,'')<>''
+       OR coalesce(o.platform_publish_response,'{}'::jsonb)<>'{}'::jsonb
+       OR coalesce(o.platform_publish_response_text,'') NOT IN ('','{}')
+       OR coalesce(o.error_messages->>'SM_Factory_Supabase_Approval_Receipt','')<>''
+       OR coalesce(o.error_messages->>'Studio_Render_Review_Hold_Active','')='true'
+       OR coalesce(o.error_messages->>'Studio_Publish_Dispatch_At','')<>''
+       OR coalesce(o.error_messages->>'Publish_Started_At','')<>''
+       OR coalesce(o.error_messages->>'Publish_Locked_At','')<>''
+       OR coalesce(o.error_messages->>'Platform_Post_ID','')<>''
+       OR coalesce(o.error_messages->>'Platform_Media_ID','')<>''
+       OR coalesce(o.error_messages->>'IG_Story_Container_ID','')<>''
+       OR coalesce(o.error_messages->>'IG_Story_Post_ID','')<>''
        OR o.output_caption IS DISTINCT FROM old_caption OR o.selected_clip_count IS DISTINCT FROM target.clips
        OR o.final_file_storage_status IS DISTINCT FROM 'Uploaded'
        OR coalesce(o.final_file_url,'') NOT LIKE 'https://drive.google.com/file/d/%'
