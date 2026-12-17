@@ -19,7 +19,8 @@ CREATE TABLE public.platform_outputs (
   do_not_publish boolean, auto_publish_enabled boolean, production_approved_at timestamptz,
   scheduled_post_date timestamptz, studio_scheduled_at timestamptz, youtube_scheduled_publish_at timestamptz,
   published_at timestamptz, platform_post_url text, publish_hold_reason text, publish_hold_source text,
-  test_run_id text, output_caption text, final_file_url text, studio_preview_url text, thumbnail_url text,
+  test_run_id text, platform_publish_response jsonb, platform_publish_response_text text,
+  output_caption text, final_file_url text, studio_preview_url text, thumbnail_url text,
   final_file_storage_status text, selected_clip_count integer, error_messages jsonb, updated_at timestamptz
 );
 \ir ../migrations/20261217_pinecrest_caption_4632.sql
@@ -66,11 +67,23 @@ BEGIN
  OR NOT has_function_privilege('service_role','public.studio_4632_pinecrest_caption_repair()','EXECUTE')
  OR has_table_privilege('service_role','public.studio_4632_pinecrest_caption_audit','UPDATE')
  THEN RAISE EXCEPTION 'caption repair privileges unsafe'; END IF;
+ UPDATE public.production_requests SET production_job=production_job||'{"step":"render"}';
+ r:=public.studio_4632_pinecrest_caption_repair();
+ IF r->>'result'<>'blocked' THEN RAISE EXCEPTION 'active producer accepted'; END IF;
+ UPDATE public.production_requests SET production_job=production_job||'{"step":"done"}';
+ UPDATE public.platform_outputs SET airtable_record_id='recOtherIdentity00' WHERE output_number=13224;
+ r:=public.studio_4632_pinecrest_caption_repair();
+ IF r->>'result'<>'blocked' THEN RAISE EXCEPTION 'different family identity accepted'; END IF;
+ UPDATE public.platform_outputs SET airtable_record_id='recJyehHEPGiJBE7Y' WHERE output_number=13224;
  UPDATE public.platform_outputs SET do_not_publish=true WHERE output_number=13227;
  r:=public.studio_4632_pinecrest_caption_repair();
  IF r->>'result'<>'blocked' OR EXISTS(SELECT 1 FROM public.studio_4632_pinecrest_caption_audit)
  THEN RAISE EXCEPTION 'held output accepted'; END IF;
  UPDATE public.platform_outputs SET do_not_publish=false WHERE output_number=13227;
+ UPDATE public.platform_outputs SET scheduled_post_date=now() WHERE output_number=13229;
+ r:=public.studio_4632_pinecrest_caption_repair();
+ IF r->>'result'<>'blocked' THEN RAISE EXCEPTION 'scheduled output accepted'; END IF;
+ UPDATE public.platform_outputs SET scheduled_post_date=NULL WHERE output_number=13229;
  UPDATE public.platform_outputs SET output_caption='Owner changed it' WHERE output_number=13228;
  r:=public.studio_4632_pinecrest_caption_repair();
  IF r->>'result'<>'blocked' THEN RAISE EXCEPTION 'different user caption accepted'; END IF;
@@ -79,6 +92,10 @@ BEGIN
  r:=public.studio_4632_pinecrest_caption_repair();
  IF r->>'result'<>'blocked' THEN RAISE EXCEPTION 'approved output accepted'; END IF;
  UPDATE public.platform_outputs SET production_approved_at=NULL WHERE output_number=13225;
+ UPDATE public.platform_outputs SET platform_publish_response='{"status":"unknown"}' WHERE output_number=13225;
+ r:=public.studio_4632_pinecrest_caption_repair();
+ IF r->>'result'<>'blocked' THEN RAISE EXCEPTION 'unreconciled provider attempt accepted'; END IF;
+ UPDATE public.platform_outputs SET platform_publish_response=NULL WHERE output_number=13225;
  UPDATE public.platform_outputs SET error_messages='{}' WHERE output_number=13226;
  r:=public.studio_4632_pinecrest_caption_repair();
  IF r->>'result'<>'blocked' THEN RAISE EXCEPTION 'missing media receipt accepted'; END IF;
