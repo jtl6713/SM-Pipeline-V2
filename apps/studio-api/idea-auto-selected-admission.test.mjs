@@ -49,22 +49,22 @@ test("native dispatcher checks catalog source rights and duplicate original mast
  const profileId="rec00000000000099";
  const selected=ids.slice(0,6), plan={}, lease={job:{idea_id:"rec00000000000098"}};
  const env={STUDIO_MEDIA:{},AIRTABLE_MEDIA_TABLE_ID:"media"};
- const idea={fields:{Content_Profile:[profileId]}};
+ const idea={id:lease.job.idea_id,revision:"2026-12-16T12:00:00.123456Z",fields:{Content_Profile:[profileId]}};
  const admission={content_type:"Photo Set",platforms:["Instagram","Facebook","TikTok"],ids:selected};
  const f=(r,k)=>r?.fields?.[k];
  const make=(id)=>({id,fields:{Content_Profile:[profileId],Media_Class:"Image",Asset_Role:"Raw Photo",
    Active:true,Do_Not_Use:false,Classification_Status:"Classified",Asset_Status:"Available",
    Rights_Status:"Owned","Google Drive File ID":"drive-"+id,"Asset Name":"Photo "+id}});
- let assets=selected.map(make), errors=[];
+ let assets=selected.map(make), errors=[],observed=[];
  const deps={firstLinkedRecordId:v=>v?.[0],f,airtableFetch:async(_e,table,id)=>table==="profile"?
    {id,fields:{Active:true,Autonomous_Produce_Enabled:true}}:assets.find(a=>a.id===id),
    STUDIO_IDEA_PROFILE_TABLE_ID:"profile",readyProductionFinishClaim:async(_b,_l,patch)=>{errors.push(patch);return patch},
-   ideaLibraryRejectReason:a=>a.fields.blocked?"Third-party overlay review required":null};
+   ideaLibraryRejectReason:a=>a.fields.blocked?"Third-party overlay review required":null,observeQualification:r=>{observed.push(r);throw Error("telemetry unavailable");}};
  const readOnly=await qualifyAutomaticSelection(env,idea,admission,deps);
  assert.deepEqual(readOnly,{status:"ready",profileId,libraryIds:selected,contentType:"Photo Set",platforms:admission.platforms});
  assert.deepEqual(plan,{});assert.equal(errors.length,0);
  assert.equal(await validateAutomaticSelection(env,idea,lease,plan,admission,deps),null);
- assert.deepEqual(plan,{libraryIds:selected,contentType:"Photo Set",platforms:admission.platforms});
+ assert.deepEqual(plan,{libraryIds:selected,contentType:"Photo Set",platforms:admission.platforms});assert.equal(observed.at(-1).outcome,'ready');assert.equal(observed.at(-1).revision,idea.revision);
  for(const [patch,reason] of [
    [{Rights_Status:"Unknown"},/usage rights/],
    [{Asset_Role:"Final Output"},/Raw Photo/],

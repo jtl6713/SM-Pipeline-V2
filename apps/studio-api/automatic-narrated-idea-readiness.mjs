@@ -115,7 +115,7 @@ export async function qualifyAutomaticNarratedSelection(env,row,idea,{
   return result("ready",{ideaId:idea.id,profileId,sourceRevision:row.updated_at,route,originalIds:ready.ids,chosen,required:ready.required});
 }
 
-export async function reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason,healthy=()=>true,now=Date.now,uuid=()=>crypto.randomUUID(),rest=supabaseRest,shape=airtableShapedIdeaFromSupabase,resolveProfile=resolveSupabaseProfileId,readProfile=readSupabaseContentProfile,openRequests=listSupabaseOpenProductionRequestsForIdea,readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),commit=commitCandidateMedia,limit=3}={}){
+export async function reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason,healthy=()=>true,now=Date.now,uuid=()=>crypto.randomUUID(),rest=supabaseRest,shape=airtableShapedIdeaFromSupabase,resolveProfile=resolveSupabaseProfileId,readProfile=readSupabaseContentProfile,openRequests=listSupabaseOpenProductionRequestsForIdea,readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),commit=commitCandidateMedia,limit=3,observeQualification}={}){
   if(!healthy()||!authorization?.authorized||!authorization.permissions?.ideas_promote||
       !authorization.permissions?.production_configure||!Array.isArray(authorizedProfiles)||
       typeof rejectReason!=="function")return {examined:0,queued:0,errors:0};
@@ -135,6 +135,7 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
       result.examined++;
       try{
         const qualification=await qualifyAutomaticNarratedSelection(env,row,idea,{authorizedProfiles,rejectReason,healthy,now,resolveProfile,readProfile,openRequests,readAsset});
+        if(typeof observeQualification==='function')try{observeQualification({ideaId:idea.id,profileId:idea.fields?.Content_Profile?.[0],revision:row.updated_at,observedAt:now(),outcome:qualification.status});}catch{/* cannot affect existing selection CAS */}
         if(qualification.status!=="ready")continue;
         const {profileId,route,chosen,originalIds:original}=qualification;
         const selected=await commit(env,{ideaId:idea.id,profileId,selected:chosen,expectedIds:original,expectedRevision:row.updated_at,

@@ -96,6 +96,7 @@ export async function qualifyAutomaticSelection(env,idea,selectedAdmission,{firs
 export async function validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,deps) {
     const {readyProductionFinishClaim}=deps;
     const qualification=await qualifyAutomaticSelection(env,idea,selectedAdmission,deps);
+    if(typeof deps.observeQualification==='function')try{deps.observeQualification({ideaId:idea.id,profileId:deps.firstLinkedRecordId(deps.f(idea,'Content_Profile')),revision:idea.revision,observedAt:Date.now(),outcome:qualification.status});}catch{/* cannot affect existing ready claim */}
     if(qualification.status==="profile_auto_produce_disabled")
       return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"blocked",stage:"profile_auto_produce_disabled",completed_reason:"profile_auto_produce_disabled"});
     if(qualification.status==="waiting_assets")

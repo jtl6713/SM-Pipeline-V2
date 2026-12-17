@@ -1,3 +1,4 @@
+import {readIdeaQualificationObservations} from './recovery-shadow-idea-qualification.mjs';
 import {readCommittedFamilyObservation} from './recovery-shadow-family-observation.mjs';
 import {projectRecoveryShadowInventory,SHADOW_MAX_AGE_MS} from './recovery-shadow-inventory.mjs';
 import {dashboardRefreshNeeded,DASHBOARD_UI_FRESH_MS} from './home-dashboard-refresh-policy.mjs';
@@ -66,10 +67,10 @@ export function makeDashboardIndex(source,profiles,observedAt,base){
  const {groups,...aggregate}=s;
  // Private observation metadata, never included in the public aggregate or
  // authenticated dashboard drilldown records. Restrict to exact Ideas metric.
- const priorityIdeas=Object.create(null);
- for(const id of members['ideas.total']||[])if(Object.hasOwn(source.priorityIdeas||{},id))priorityIdeas[id]=source.priorityIdeas[id];
+ const priorityIdeas=Object.create(null),priorityIdeaRevisions=Object.create(null);
+ for(const id of members['ideas.total']||[]){if(Object.hasOwn(source.priorityIdeas||{},id))priorityIdeas[id]=source.priorityIdeas[id];if(Object.hasOwn(source.priorityIdeaRevisions||{},id))priorityIdeaRevisions[id]=source.priorityIdeaRevisions[id];}
  const homePastDueCount=homeApprovedCalendarCounts(source.outputs,observedAt).past_due;
- return {schema:1,scope:scopeOf(profiles),base,observedAt,profiles,aggregate,records,members,homePastDueCount,priorityIdeas,recoveryProfileMap:source.recoveryProfileMap??null};
+ return {schema:1,scope:scopeOf(profiles),base,observedAt,profiles,aggregate,records,members,homePastDueCount,priorityIdeas,priorityIdeaRevisions,recoveryProfileMap:source.recoveryProfileMap??null};
 }
 export function projectDashboardIndex(index,f){
  if(!validFilters(f)||f.profileId&&!index.profiles.some(p=>p.id===f.profileId))throw Error('Invalid scoped filter');
@@ -147,5 +148,6 @@ export async function readRecoveryShadowInventory(bucket, profiles, now=Date.now
  const snapshot=projectRecoveryShadowInventory(head,index,scopedIds,now);
  // Independent prior ordinary-gate observation: unavailable never implies zero.
  try{snapshot.familyInventory=await readCommittedFamilyObservation(bucket,scopedIds,index.recoveryProfileMap,now);}catch{snapshot.familyInventory=null;}
+ try{snapshot.ideaQualifications=await readIdeaQualificationObservations(bucket,snapshot.buckets.asset_ready_ideas.rows,index.priorityIdeaRevisions,now);}catch{snapshot.ideaQualifications=null;}
  return snapshot;
 }

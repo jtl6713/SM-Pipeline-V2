@@ -1,4 +1,4 @@
-import {PRIORITY_TRIAGE,validPriorityTriage,validFamilyInventory} from '../studio-api/recovery-shadow-priority-contract.mjs';
+import {PRIORITY_TRIAGE,validPriorityTriage,validFamilyInventory,validIdeaQualificationInventory} from '../studio-api/recovery-shadow-priority-contract.mjs';
 // Observation only: neither this module nor its input has an execution adapter.
 export const AGENTS=Object.freeze(['past_due','failed','asset_ready_ideas','stuck_production']);
 const POLICY=Object.freeze({past_due:'RECOVERY_PAST_DUE_MODE',failed:'RECOVERY_FAILED_MODE',asset_ready_ideas:'RECOVERY_IDEAS_MODE',stuck_production:'RECOVERY_PRODUCTION_MODE'});
@@ -22,7 +22,8 @@ export function validateInventory(snapshot,now) {
     total+=bucket.rawCount;
   }
   if(total>MAX_ROWS)throw Error('snapshot_budget_exceeded');
-  if(snapshot.familyInventory!=null&&!validFamilyInventory(snapshot.familyInventory,snapshot.profiles,now))return {...snapshot,familyInventory:null};
+  if(snapshot.familyInventory!=null&&!validFamilyInventory(snapshot.familyInventory,snapshot.profiles,now))snapshot={...snapshot,familyInventory:null};
+  if(snapshot.ideaQualifications!=null&&(!validIdeaQualificationInventory(snapshot.ideaQualifications,snapshot.profiles,now)||snapshot.ideaQualifications.rows.some(r=>!snapshot.buckets.asset_ready_ideas.rows.some(m=>m.id===r.ideaId&&m.profileId===r.profileId))))snapshot={...snapshot,ideaQualifications:null};
   return snapshot;
 }
 export function summarizeAgent(agent,snapshot,previous,now) {
@@ -42,6 +43,8 @@ export function summarizeAgent(agent,snapshot,previous,now) {
         triageByReason[reason]++;
       }
     }
+  const qualification=agent==='asset_ready_ideas'?snapshot.ideaQualifications??null:null;
+  const qualificationSummary=qualification?{coverage:qualification.coverage,observedRoutes:qualification.observedRoutes,routeObservationCount:qualification.rows.length,matchedIdeaCount:new Set(qualification.rows.map(r=>r.ideaId)).size,catalogRouteQualifiedIdeas:new Set(qualification.rows.filter(r=>r.outcome==='catalog_route_qualified').map(r=>r.ideaId)).size,oldestMatchedAt:qualification.rows.length?Math.min(...qualification.rows.map(r=>r.observedAt)):null}:null;
   const families=agent==='stuck_production'?snapshot.familyInventory??null:null;
   const familySummary=families?{coverage:families.coverage,observedAt:families.observedAt,complete:families.complete,
     familyCount:families.rows.length,verifiedPlanCount:families.rows.filter(f=>f.verifiedPlan).length,
@@ -51,7 +54,7 @@ export function summarizeAgent(agent,snapshot,previous,now) {
     rawCount:rows.length,unit:current.unit,byProfile,rows,
     // A raw membership is not proof of authorization or failure resolution.
     failedOverlap:agent==='failed'?0:rows.filter(row=>failureIds.has(key(row))).length,
-    triageByReason,familySummary,families:families?.rows??null,actionableCount:null,mutationOwner:'legacy',mutationsEnabled:false,
+    triageByReason,qualificationSummary,qualificationRows:qualification?.rows??null,familySummary,families:families?.rows??null,actionableCount:null,mutationOwner:'legacy',mutationsEnabled:false,
     arrivalsObserved:compare?rows.filter(row=>!prevIds.has(key(row))).length:null,
     departuresObserved:compare?previous.rows.filter(row=>!currentIds.has(key(row))).length:null,
     verifiedRecoveries:null,prevented:null,incidentsTransferred:null};
