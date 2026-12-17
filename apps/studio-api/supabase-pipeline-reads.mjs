@@ -4619,7 +4619,7 @@ export async function listSupabaseExceptionObservationPage(env,observation,{limi
   return {records:shaped,offset:start+size<expected?String(start+size):null,...(coverage?{coverage}: {})};
 }
 /** One page of a Platform Output census. Offset is a raw row count. */
-export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 0, filterFormula = "" } = {}) {
+export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 0, filterFormula = "", homePastDueCandidatesOnly = false } = {}) {
   if (!studioSupabaseConfigured(env)) throw new Error("Supabase output census is not configured");
   const capped = Math.max(1, Math.min(100, Number(limit) || 100));
   const start = Math.max(0, Number(offset) || 0);
@@ -4631,6 +4631,9 @@ export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 
   // OR over typed/JSON fields caused 57014 statement timeouts (three HTTP
   // 500s on Nov 23, 2026). No unfiltered or cached fallback on DB errors.
   const failure = formula.includes("FIND(");
+  if (homePastDueCandidatesOnly && (!pastDue || failure)) {
+    throw new Error("Public receipt exclusion is scoped to the Home past-due candidate scan");
+  }
   // Output numbers are unique when present, but hundreds of legacy outputs
   // have no number. PostgREST offset paging without a unique tie-breaker
   // can reorder those rows between pages and trigger strict duplicate-ID
@@ -4657,6 +4660,14 @@ export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 
     path = `platform_outputs?test_run_id=is.null&do_not_publish=eq.false&review_status=eq.Approved`
       + `&scheduled_post_date=lt.${encodeURIComponent(iso)}&scheduled_post_date=not.is.null`
       + `&${orderLimit}`;
+  }
+  if (homePastDueCandidatesOnly) {
+    // These typed columns are copied unchanged to Published_At and
+    // Platform_Post_URL by airtableShapedOutputFromSupabase. Home excludes
+    // either truthy receipt before evaluating due dates. Keep NULL/empty URLs,
+    // all raw statuses, all other signals, and the final Home classifier.
+    // The broader failed/diagnostic and unfiltered scans are intentionally unchanged.
+    path += "&published_at=is.null&or=(platform_post_url.is.null,platform_post_url.eq.)";
   }
   const rows = await supabaseRest(env, path);
   const batch = Array.isArray(rows) ? rows : [];
