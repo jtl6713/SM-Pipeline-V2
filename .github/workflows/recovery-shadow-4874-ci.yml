@@ -7,6 +7,7 @@ on:
       - 'apps/studio-api/recovery-runtime-entrypoint.mjs'
       - 'apps/studio-api/home-dashboard-cache.mjs'
       - 'apps/studio-api/worker.js'
+      - '.github/workflows/deploy-cloudflare-worker-production.yml'
       - '.github/workflows/recovery-shadow-4874-ci.yml'
 permissions:
   contents: read
@@ -33,3 +34,16 @@ jobs:
           grep -Fx "export { RecoveryShadowSource } from './recovery-shadow-source.mjs';" apps/studio-api/recovery-runtime-entrypoint.mjs
           if grep -q 'recovery-shadow-source.mjs' apps/studio-api/worker.js; then exit 1; fi
           grep -Fx 'export class RecoveryShadowSource extends WorkerEntrypoint {' apps/studio-api/recovery-shadow-source.mjs
+      - name: Dry-run actual Cloudflare runtime wrapper (no deploy or secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -Fq "'main':'recovery-runtime-entrypoint.mjs'," .github/workflows/deploy-cloudflare-worker-production.yml
+          mkdir -p /tmp/recovery-wrapper-4874
+          cp apps/studio-api/worker.js apps/studio-api/*.mjs /tmp/recovery-wrapper-4874/
+          cd /tmp/recovery-wrapper-4874
+          cat > wrangler.jsonc <<'JSON'
+          {"name":"studio-recovery-source-dryrun","main":"recovery-runtime-entrypoint.mjs","compatibility_date":"2026-08-02","workers_dev":false,"triggers":{"crons":[]},"r2_buckets":[{"binding":"STUDIO_MEDIA","bucket_name":"dryrun-studio-media"},{"binding":"QA_RENDER_PREVIEWS","bucket_name":"dryrun-qa-previews"}],"durable_objects":{"bindings":[{"name":"STUDIO_PROFILE_SUMMARIES","class_name":"StudioProfileSummary"},{"name":"STUDIO_SCHEDULE_RESERVATIONS","class_name":"ScheduleReservationLane"}]},"migrations":[{"tag":"dryrun","new_sqlite_classes":["StudioProfileSummary","ScheduleReservationLane"]}]}
+          JSON
+          npm install --no-save wrangler@4.123.0
+          ./node_modules/.bin/wrangler deploy --config wrangler.jsonc --dry-run --outdir dryrun
