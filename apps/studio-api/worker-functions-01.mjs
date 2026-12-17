@@ -11919,6 +11919,7 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
         await approveOutputRecordForPublishing(env,row,provenance,new Date().toISOString(),
           immediate ? {scheduled_post_date: "immediate", publish_now: true} : {},
           {profile, recheckBestSlot:!immediate, requireFutureSchedule:!immediate, siblingRows:outputs,
+            finishedVideoImmediate:immediate,
             finishedDestinationGuard:async current=>await stillOwned(current)&&freshReady(current)});
       }
     } catch (error) {

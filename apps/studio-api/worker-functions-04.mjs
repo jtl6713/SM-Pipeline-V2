@@ -12,6 +12,7 @@ import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs"
 import { windowsOutageGuardedScheduler, windowsOutagePublishBlock, guardedTiktokEmailEligible } from "./windows-outage-control.mjs";
 import {ordinaryTikTokSchedule,FRESH_VIDEO_OUTPUT_TYPES} from "./staged-fresh-video-policy.mjs";
 import {PUBLISH_NOW_RECEIPT,publishNowReceipt,explicitPublishNowReceiptAligned,commitCanonicalPublishNowPatch} from "./publish-now-command.mjs";
+import {commitFinishedVideoImmediate} from "./finished-video-immediate-release.mjs";
 import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea } from "./production-mode-capture.mjs";
 import { storyFirstAutomaticHandoffEnabled, hasStoryHandoffApproval } from "./story-first-automatic-handoff.mjs";
@@ -3501,6 +3502,29 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
   }
   if (!studioOutputReadyForPublishApproval(current)) {
     throw new HttpError(409, "This output is not ready for publishing approval");
+  }
+  // An explicitly authorized completed-video immediate release is not a
+  // calendar reservation. Keep the shared output mutex and exact owner guard,
+  // then use a canonical revision CAS so unrelated MAE lanes cannot block it.
+  if (options.finishedVideoImmediate === true && payload.publish_now === true &&
+      payload.scheduled_post_date === "immediate" && typeof options.finishedDestinationGuard === "function" &&
+      /^Finished Video Publish Now authorization rec[A-Za-z0-9]{14}$/.test(String(note || ""))) {
+    if (studioWriteSource(env)!=="supabase" || !studioSupabaseConfigured(env))
+      throw new HttpError(503,"Canonical immediate release unavailable");
+    return commitFinishedVideoImmediate({
+      rest:(path,opts)=>supabaseRest(env,path,opts), id,
+      readCurrent:async outputId=>airtableFetch(env,env.AIRTABLE_OUTPUT_TABLE_ID,outputId),
+      guard:options.finishedDestinationGuard,
+      makeFields:async row=>{
+        const timeZone=options.timeZone || await studioScheduleTimeZoneForRecord(env,row,payload);
+        const schedule=studioPublishScheduleFields({scheduled_post_date:"immediate",timezone:timeZone},row,{timeZone,forceWrite:true});
+        return {Review_Status:"Approved",Output_Status:"Approved for Publishing",Publish_Method:"Automated",
+          Auto_Publish_Enabled:true,Review_Decision_At:stamp,Do_Not_Publish:false,
+          Review_Notes:[String(f(row,"Review_Notes")||"").trim(),note,`Studio Pipeline approved for publishing at ${stamp}.`].filter(Boolean).join("\n\n"),
+          ...studioPublishHandoffFields(row,{scheduledPostDate:schedule.Scheduled_Post_Date}),...schedule,
+          Publish_Asset_URL:f(row,"Publish_Asset_URL")};
+      },
+    });
   }
   const existingNotes = String(f(current, "Review_Notes") || "").trim();
   let record = current;
