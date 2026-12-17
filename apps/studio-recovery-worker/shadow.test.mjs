@@ -116,3 +116,14 @@ test('priority triage preserves raw membership, separates incomplete evidence an
  const old=snapshot();
  assert.equal(summarizeAgent('asset_ready_ideas',old,null,Date.now()).triageByReason.unobserved,1);
 });
+
+test('separate submitted family commitment receipt is never added to physical Home output count',()=>{
+ const t=Date.now(),s=snapshot(t);
+ s.familyInventory={coverage:'submitted_unpromoted_pressure_inventory',complete:true,observedAt:t,rows:[{requestId:'00000000-0000-4000-8000-000000000001',profileId:profiles[0],reservedDestinations:3,verifiedPlan:true}]};
+ const a=validateInventory(s,t);const state=summarizeAgent('stuck_production',a,null,t);
+ assert.equal(state.rawCount,1);assert.equal(state.familySummary.reservedDestinations,3);
+ assert.equal(state.familySummary.familyCount,1);assert.equal(state.actionableCount,null);
+ assert.equal(summarizeAgent('asset_ready_ideas',a,null,t).familySummary,null);
+ s.familyInventory.rows[0].profileId=rid(999);
+ assert.equal(validateInventory(s,t).familyInventory,null);
+});

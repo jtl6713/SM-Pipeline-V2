@@ -1,3 +1,4 @@
+import {readCommittedFamilyObservation} from './recovery-shadow-family-observation.mjs';
 import {projectRecoveryShadowInventory,SHADOW_MAX_AGE_MS} from './recovery-shadow-inventory.mjs';
 import {dashboardRefreshNeeded,DASHBOARD_UI_FRESH_MS} from './home-dashboard-refresh-policy.mjs';
 // #3289: durable private dashboard cache. No operational record writes.
@@ -68,7 +69,7 @@ export function makeDashboardIndex(source,profiles,observedAt,base){
  const priorityIdeas=Object.create(null);
  for(const id of members['ideas.total']||[])if(Object.hasOwn(source.priorityIdeas||{},id))priorityIdeas[id]=source.priorityIdeas[id];
  const homePastDueCount=homeApprovedCalendarCounts(source.outputs,observedAt).past_due;
- return {schema:1,scope:scopeOf(profiles),base,observedAt,profiles,aggregate,records,members,homePastDueCount,priorityIdeas};
+ return {schema:1,scope:scopeOf(profiles),base,observedAt,profiles,aggregate,records,members,homePastDueCount,priorityIdeas,recoveryProfileMap:source.recoveryProfileMap??null};
 }
 export function projectDashboardIndex(index,f){
  if(!validFilters(f)||f.profileId&&!index.profiles.some(p=>p.id===f.profileId))throw Error('Invalid scoped filter');
@@ -142,5 +143,9 @@ export async function readRecoveryShadowInventory(bucket, profiles, now=Date.now
  if(now-head.observedAt>=SHADOW_MAX_AGE_MS)throw Error('recovery_home_snapshot_stale');
  const index=await loadIndex(bucket,profiles,head.base,now);
  if(!index)throw Error('recovery_home_index_unavailable');
- return projectRecoveryShadowInventory(head,index,profiles.map(p=>p.id),now);
+ const scopedIds=profiles.map(p=>p.id);
+ const snapshot=projectRecoveryShadowInventory(head,index,scopedIds,now);
+ // Independent prior ordinary-gate observation: unavailable never implies zero.
+ try{snapshot.familyInventory=await readCommittedFamilyObservation(bucket,scopedIds,index.recoveryProfileMap,now);}catch{snapshot.familyInventory=null;}
+ return snapshot;
 }

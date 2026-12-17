@@ -48,6 +48,21 @@ function committedReservation(row,reserve){
     !expected.every(k=>actual.includes(k)))return {count:fallback,verified:false};
   return {count:actual.length,verified:true};
 }
+// A private observation of the exact same pending rows used by the existing
+// intake pressure decision. No new query, no proof of physical materialization,
+// no change to admission, and no false complete count if the bound was hit.
+export function committedPressureObservation(pending,config,observedAt=Date.now()){
+ const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+ const limit=config.globalLimit+1,cap=64;
+ if(!Number.isSafeInteger(observedAt)||!Array.isArray(pending)||pending.length>limit||
+    pending.some(r=>!uuid(r?.id)||!uuid(r.idea_candidates?.content_profile_id))||new Set(pending.map(r=>r.id)).size!==pending.length)return null;
+ const families=pending.slice(0,cap).map(row=>{
+   const r=committedReservation(row,config.admissionReserve);
+   return {requestId:row.id,profileUuid:row.idea_candidates.content_profile_id,reservedDestinations:r.count,verifiedPlan:r.verified};
+ });
+ if(families.some(f=>!Number.isSafeInteger(f.reservedDestinations)||f.reservedDestinations<1||f.reservedDestinations>500))return null;
+ return {schema:1,observedAt,complete:pending.length<limit&&pending.length<=cap,families};
+}
 export function evaluateCommittedPressure(pressure,pending,config,profileId=null){
   if(!Array.isArray(pending)||pending.some(r=>!r?.id)||new Set(pending.map(r=>r.id)).size!==pending.length)
     return {...pressure,known:false,reason:"production_inventory_unavailable",defer:config.mode==="enforce"};
@@ -65,7 +80,7 @@ export function evaluateCommittedPressure(pressure,pending,config,profileId=null
   return {...pressure,unlinkedSubmittedFamilies:pending.length,committedBudget,committedProfileBudget,
     verifiedCommittedFamilies:reservations.filter(r=>r.verified).length,effectiveGlobal,effectiveProfile,reason,defer:config.mode==="enforce"&&Boolean(reason)};
 }
-export async function readProductionPressure(env,profileRecordId,read){
+export async function readProductionPressure(env,profileRecordId,read,{observePending}={}){
   const config=productionPressureConfig(env);
   if(config.mode==="off")return {mode:config.mode,known:false,defer:false,reason:null};
   try{
@@ -87,7 +102,9 @@ export async function readProductionPressure(env,profileRecordId,read){
       // An exactly bounded plan might reserve only one output. One extra
       // family over the whole global limit is sufficient proof of pressure.
       +"&limit="+(config.globalLimit+1));
-    return {mode:config.mode,...evaluateCommittedPressure(pressure,pending,config,profiles[0].id)};
+    const decision=evaluateCommittedPressure(pressure,pending,config,profiles[0].id);
+    if(decision.known&&typeof observePending==='function')try{const receipt=committedPressureObservation(pending,config);if(receipt)observePending(receipt);}catch{/* observation cannot alter pressure */}
+    return {mode:config.mode,...decision};
   }catch{
     return {mode:config.mode,known:false,reason:"production_inventory_unavailable",defer:config.mode==="enforce"};
   }

@@ -19,3 +19,8 @@ export function productionPriorityTriage(row){
   default:return 'unobserved';
  }
 }
+
+export function validFamilyInventory(value,profiles,now){
+ const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+ return value?.coverage==='submitted_unpromoted_pressure_inventory'&&Number.isSafeInteger(value.observedAt)&&value.observedAt<=now&&now-value.observedAt<600000&&typeof value.complete==='boolean'&&Array.isArray(value.rows)&&value.rows.length<=64&&new Set(value.rows.map(r=>r.requestId)).size===value.rows.length&&value.rows.every(r=>uuid(r.requestId)&&profiles.includes(r.profileId)&&Number.isSafeInteger(r.reservedDestinations)&&r.reservedDestinations>0&&r.reservedDestinations<=500&&typeof r.verifiedPlan==='boolean');
+}

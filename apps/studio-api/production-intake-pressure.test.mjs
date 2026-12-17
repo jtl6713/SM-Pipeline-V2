@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {productionPressureConfig,evaluateProductionPressure,readProductionPressure,ordinaryDraftPressureCandidate,evaluateCommittedPressure} from "./production-intake-pressure.mjs";
+import {productionPressureConfig,evaluateProductionPressure,readProductionPressure,ordinaryDraftPressureCandidate,evaluateCommittedPressure,committedPressureObservation} from "./production-intake-pressure.mjs";
 const rows=(a,b=0)=>[...Array.from({length:a},()=>({content_profile_id:"p1"})),...Array.from({length:b},()=>({content_profile_id:"p2"}))];
 const enforce=productionPressureConfig({STUDIO_4632_BACKPRESSURE_MODE:"enforce"});
 test("pressure is configurable and enforces by default",()=>{
@@ -122,3 +122,16 @@ test("stale, partial, duplicate, unknown or already linked plans never reduce th
   assert.equal(evaluateCommittedPressure(pressure,[{...larger,output_plan_status:"Draft"}],enforce,"p1").committedBudget,7);
 });
 
+
+test("existing pressure receipt uses identical query paths and decision, no new scan or admission change",async()=>{
+ const uuid=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0'),primary=uuid(99);
+ const plan={id:uuid(1),idea_candidates:{content_profile_id:primary},output_plan_status:'Ready',output_plan:{items:[{platform:'YouTube',output_type:'Short'}]},production_request_outputs:[{id:uuid(2),platform:'YouTube',output_type:'Short',enabled:true,platform_output_id:null}]};
+ const calls=[];const read=async path=>{calls.push(path);return path.startsWith('content_profiles?')?[{id:primary}]:path.startsWith('production_requests?')?[plan]:[]};
+ const before=await readProductionPressure({},'recProfile',read);let observed;const first=calls.splice(0);
+ const after=await readProductionPressure({},'recProfile',read,{observePending:r=>{observed=r;}});
+ assert.deepEqual(before,after);assert.deepEqual(first,calls);assert.equal(calls.length,3);
+ assert.deepEqual(observed.families,[{requestId:uuid(1),profileUuid:primary,reservedDestinations:1,verifiedPlan:true}]);assert.equal(observed.complete,true);
+ assert.equal(committedPressureObservation(Array.from({length:21},(_,i)=>({...plan,id:uuid(i+100)})),enforce).complete,false);
+ assert.equal(committedPressureObservation([{...plan,id:'bad'}],enforce),null);
+ const afterThrow=await readProductionPressure({},'recProfile',read,{observePending:()=>{throw Error('telemetry unavailable');}});assert.deepEqual(afterThrow,before);
+});
