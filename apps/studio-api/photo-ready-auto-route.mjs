@@ -121,6 +121,37 @@ export function photoReadyRematchDecision(idea, request, masters, assets, profil
   return invalid.length ? {ids:route.ids, invalid, receipt} : null;
 }
 
+// Fast screen before any additional canonical read. A changed receipt
+// must be newer than the precise failure and remove the actual failing asset.
+export function photoReadyChangedMatchReceipt(idea,job) {
+  const failed=/^Photo-ready media needs correction: (rec[A-Za-z0-9]{14})$/.exec(job?.last_error||"")?.[1];
+  const receipt=parse(idea?.Studio_Photo_Match_JSON), ids=list(idea?.Studio_Matched_Media_Assets);
+  if (!failed || job.status!=="retry_wait" || job.owner || job.lease_expires_ms!==0 ||
+      job.selected_photo_revision!==undefined || !job.production_request_id ||
+      idea?.Studio_Photo_Wait_Status!=="Ready" || idea?.Studio_Candidate_Manual_Selection ||
+      receipt?.action!=="ready" || receipt.source || !ids.length || ids.includes(failed) ||
+      !same(list(receipt.selected).map(a=>a?.id),ids) ||
+      list(receipt.selected).some(a=>a?.confidence!=="high") ||
+      !(Date.parse(receipt.evaluated_at)>Date.parse(job.updated_at))) return null;
+  return {failed,receipt};
+}
+
+export function photoReadyRematchWakeProof(idea,request,masters,{ideaId,requestId,job,rows,producerJob}={}) {
+  const changed=photoReadyChangedMatchReceipt(idea,job);
+  if (!changed || requestId!==job.production_request_id || ideaId!==job.idea_id ||
+      !same(list(idea.Content_Profile),[job.profile_id]) ||
+      idea.Candidate_Status!=="Generated" || request?.Request_Status!=="Draft" ||
+      !producerJob || typeof producerJob!=="object" || Array.isArray(producerJob) || Object.keys(producerJob).length ||
+      !photoReadyUnmaterializedPlanRows(rows,requestId) ||
+      !(Date.parse(request.Updated_At)>Date.parse(job.updated_at))) return null;
+  let route;
+  try { route=photoReadyDraftEvidence(idea,request,masters,{ideaId}); } catch { return null; }
+  if (!route) return null;
+  return {idea_id:ideaId,request_id:requestId,profile_id:job.profile_id,
+    failed_asset:changed.failed,receipt_at:changed.receipt.evaluated_at,
+    request_updated_at:request.Updated_At};
+}
+
 export function verifyPhotoReadyCatalog(route,ideaFields,assets,profileId,rejectReason) {
   if (!route || !profileId || typeof rejectReason!=="function" || assets.length!==route.ids.length)
     throw new Error("Photo-ready catalog evidence unavailable");

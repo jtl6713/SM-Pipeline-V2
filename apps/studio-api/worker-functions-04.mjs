@@ -1,4 +1,4 @@
-import { ordinaryPhotoReadyDraft } from "./photo-ready-auto-route.mjs";
+import { ordinaryPhotoReadyDraft, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof } from "./photo-ready-auto-route.mjs";
 import { scopedAutonomousHandoffHealth } from "./autonomous-handoff-health-4632.mjs";
 import { readProductionPressure } from "./production-intake-pressure.mjs";
 import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
@@ -140,6 +140,7 @@ import {
   readyProductionOutputsAwaitingFinalApproval,
   readyProductionSelectJobs,
   overduePhotoReadyClaim,
+  readyProductionRecoverPhotoReadyRematch,
 } from "./ready-production-queue.mjs";
 import { factoryGlobalPolicy, factoryGlobalAcceptsOutput } from "./factory-batch-global-policy.mjs";
 import {
@@ -11979,14 +11980,39 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   const discovered = await discoverReadyProductionIdeas(env, { limit: options.discoveryLimit || 100 });
   stage = "enqueue";
   const enqueued = [];
+  let correctedMatchReads=0;
   for (const idea of discovered) {
     try {
-      const result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
+      let result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
         ideaId: idea.id,
         profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
         selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
         createdAt: f(idea, "Create_Date") || idea.createdTime || null,
       });
+      // A verified newer match should not sit on the obsolete error's
+      // remaining retry window. Bound extra canonical reads; never interfere
+      // with an active owner, unchanged failure, or ordinary retry.
+      if (correctedMatchReads<2 && result.job?.next_attempt_ms>Date.now() &&
+          photoReadyChangedMatchReceipt(idea.fields,result.job)) {
+        correctedMatchReads++;
+        try {
+          const owners=await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
+          if (Array.isArray(owners)&&owners.length===1&&owners[0].id===result.job.production_request_id) {
+            const current=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,owners[0].id);
+            const latestIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+            const rows=await outputRowsForProductionRequest(env,current.id,{includeInactive:true});
+            const proof=photoReadyRematchWakeProof(latestIdea.fields,current.fields,item4AssetManifest(current),{
+              ideaId:idea.id,requestId:current.id,job:result.job,rows,producerJob:parseStudioProductionJob(current),
+            });
+            if (proof) {
+              const wake=await readyProductionRecoverPhotoReadyRematch(env.STUDIO_MEDIA,result.job,proof);
+              if (wake.revived) result={...result,job:wake.job,revived:true};
+            }
+          }
+        } catch(error) {
+          console.warn("Photo-ready corrected match wake deferred",idea.id,String(error?.message||error).slice(0,150));
+        }
+      }
       enqueued.push({ idea_id: idea.id, created: result.created, revived: Boolean(result.revived), job: result.job });
     } catch (error) {
       // A conflicting selected-photo delivery must not stall other profiles.

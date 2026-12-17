@@ -16,6 +16,7 @@ import {
   readyProductionSelectJobs,
   overduePhotoReadyClaim,
   readyProductionClaimDue,
+  readyProductionRecoverPhotoReadyRematch,
 } from "./ready-production-queue.mjs";
 
 class FakeR2 {
@@ -741,4 +742,24 @@ test("#3334 exact R2 CAS reclaims stale ownership only after expiry and exposes 
   await readyProductionFinishClaim(bucket,old,{status:"completed",stage:"stale_finish"},now+6000);
   const current=await readyProductionRead(bucket,ideaId);
   assert.equal(current.owner,"new");assert.equal(current.status,"running");
+});
+
+test("corrected photo match wakes only its superseded catalog error without losing attempts or stealing ownership",async()=>{
+ const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001",requestId="recReadyReq0000001",failed="rec12345678901234";
+ const now=Date.parse("2026-12-17T00:04:30Z"),before=now-60000;
+ await readyProductionEnqueue(bucket,{ideaId,profileId,now:new Date(before-60000).toISOString()});
+ const lease=await readyProductionClaim(bucket,ideaId,"owner",before-5000);
+ const prior=await readyProductionFinishClaim(bucket,lease,{status:"retry_wait",stage:"retry",last_error:"Photo-ready media needs correction: "+failed,production_request_id:requestId,retry_delay_ms:30*60000},before);
+ const proof={idea_id:ideaId,request_id:requestId,profile_id:profileId,failed_asset:failed,receipt_at:new Date(now-2000).toISOString(),request_updated_at:new Date(now-1000).toISOString()};
+ for(const invalid of [{...proof,request_id:"other"},{...proof,receipt_at:prior.updated_at},{...proof,failed_asset:"another"},{...proof,request_updated_at:prior.updated_at}]){
+   assert.equal((await readyProductionRecoverPhotoReadyRematch(bucket,prior,invalid,now)).revived,false);
+ }
+ const recovered=await readyProductionRecoverPhotoReadyRematch(bucket,prior,proof,now);
+ assert.equal(recovered.revived,true);assert.equal(recovered.job.status,"queued");
+ assert.equal(recovered.job.attempts,prior.attempts); assert.equal(recovered.job.production_request_id,requestId);
+ assert.equal(recovered.job.next_attempt_ms,0); assert.equal(recovered.job.last_error,null);
+ assert.equal((await readyProductionRecoverPhotoReadyRematch(bucket,prior,proof,now)).revived,false);
+ const owned=await readyProductionClaim(bucket,ideaId,"next-owner",now+1);
+ assert.ok(owned);assert.equal((await readyProductionRecoverPhotoReadyRematch(bucket,prior,proof,now+2)).revived,false);
+ assert.equal((await readyProductionRead(bucket,ideaId)).owner,"next-owner");
 });
