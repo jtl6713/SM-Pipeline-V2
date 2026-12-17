@@ -836,7 +836,9 @@ export async function findDraftProductionRequestForIdea(env, ideaRecordId) {
 }
 /*__STUDIO_WORKER_END:findDraftProductionRequestForIdea__*/
 
-export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false,automaticDiscovery=false}={}) {
+export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false,automaticDiscovery=false,healthy=()=>true}={}) {
+  const requireHealthy=()=>{if(!healthy())throw new HttpError(503,"Candidate discovery yielded to the dedicated Ideas slot");};
+  requireHealthy();
   const ideaTokens = ideaLibraryTokens([
     f(idea, "Candidate_Title"),
     f(idea, "Idea_Summary"),
@@ -877,7 +879,9 @@ export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false
     || (studioWriteSource(env) === "supabase" && studioPhase6WriteSource(env) === "supabase")
   )) {
     try {
+      requireHealthy();
       packed = await loadPage(null);
+      requireHealthy();
       if (!Array.isArray(packed?.records)) throw new Error("Invalid photo candidate page");
       records = packed.records;
       pages = 1;
@@ -938,7 +942,9 @@ export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false
   const qualifiedCount=()=>candidateOnly?distinctHighPhotoCount(ranked):ranked.length;
   if (packed?.has_more && qualifiedCount() < minimum && packed.offset) {
     const nextOffset = packed.offset;
+    requireHealthy();
     packed = await loadPage(nextOffset);
+    requireHealthy();
     if (!Array.isArray(packed?.records)) throw new Error("Invalid photo candidate continuation");
     pages++;
     rankPage(packed.records);
@@ -950,6 +956,7 @@ export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false
   ranked.scan_diagnostics = { read_source: readSource, candidate_count: seen.size,
     rejected_eligibility: rejectedEligibility, rejected_relevance: rejectedRelevance,
     scan_pages: pages || 1, scan_complete: !incomplete, filter_keys: filterKeys };
+  requireHealthy();
   return ranked;
 }
 /*__STUDIO_WORKER_END:rankStillsForIdeaPhotoWait__*/
