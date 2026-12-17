@@ -38,6 +38,7 @@ for attempt in $(seq 1 120); do
   [[ "$state" == ok || "$state" == failed ]] && break
   sleep 3
 done
+jq -r '.job.log // ""' "$tmp/job.json" | tr -d '\r' | grep '^COPY4891_PROVIDER_ERROR=' | sort -u || true
 jq -r '.job.log // ""' "$tmp/job.json" | tr -d '\r' | grep '^COPY4891_CALIBRATION=' >"$tmp/result.txt" || true
 cat "$tmp/result.txt"
 python3 - "$tmp/job.json" "$tmp/result.txt" "$job" <<'PY'
