@@ -570,7 +570,7 @@ jobs:
           Path('/tmp/reservation-lifecycle-change.txt').write_text('true' if lifecycle_change else 'false')
           cfg={
             'name':os.environ['TARGET_WORKER'],
-            'main':'worker.js',
+            'main':'recovery-runtime-entrypoint.mjs',
             'compatibility_date':'2026-08-02',
             'workers_dev':False,
             'keep_vars':False,
