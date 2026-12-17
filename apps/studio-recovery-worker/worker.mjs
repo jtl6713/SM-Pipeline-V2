@@ -16,6 +16,7 @@ export class RecoveryShadowState {
           saved?.heartbeatAt&&now-saved.heartbeatAt<600000?saved.status:'degraded',
           lastHeartbeatAt:saved?.heartbeatAt??null,rawCount:saved?.rawCount??null,
           observedAt:saved?.observedAt??null,coverage:saved?.coverage??null,byProfile:saved?.byProfile??null,
+          triageByReason:saved?.status==='shadow'&&saved.heartbeatAt&&now-saved.heartbeatAt<600000?(saved?.triageByReason??null):null,
           actionableCount:null,mutationsEnabled:false};
       })});
     }

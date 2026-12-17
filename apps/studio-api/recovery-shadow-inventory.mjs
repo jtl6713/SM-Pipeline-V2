@@ -1,3 +1,4 @@
+import {productionPriorityTriage,validPriorityTriage} from './recovery-shadow-priority-contract.mjs';
 // #4874: consume the existing pinned Home index; do not reclassify lifecycle rows.
 export const RECOVERY_METRICS = Object.freeze({
   past_due: {metric:'attention.past_due', entity:'output', coverage:'home_exception_membership'},
@@ -34,7 +35,9 @@ export function projectRecoveryShadowInventory(head,index,profileIds,now=Date.no
       const row=index.records?.[id];
       if(!row || row.id!==id || row.entity!==spec.entity || !profileIds.includes(row.profileId))
         throw Error('recovery_record_identity_mismatch');
-      return {id,profileId:row.profileId,entity:spec.entity};
+      const value=agent==='asset_ready_ideas'?index.priorityIdeas?.[id]:agent==='stuck_production'?productionPriorityTriage(row):null;
+      const triage=validPriorityTriage(agent,value)?value:undefined;
+      return {id,profileId:row.profileId,entity:spec.entity,...(triage?{triage}:{})};
     });
     buckets[agent]={coverage:spec.coverage,unit:spec.entity,rawCount:rows.length,rows};
   }

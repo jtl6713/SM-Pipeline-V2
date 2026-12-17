@@ -96,3 +96,23 @@ test('public request is unavailable and default release cannot schedule anything
  assert.equal(config.r2_buckets,undefined);assert.equal(config.vars.SUPABASE_SERVICE_ROLE_KEY,undefined);
  let calls=0;await worker.scheduled({cron:'*/5 * * * *'},{...config.vars,RECOVERY_SHADOW_STATE:{get:()=>calls++}},{waitUntil:()=>{}});assert.equal(calls,0);
 });
+
+test('priority triage preserves raw membership, separates incomplete evidence and Failed precedence',()=>{
+ const {head,index}=example();const iid=rid(22),oid=rid(23);
+ index.priorityIdeas={[iid]:'native_selection_candidate'};
+ index.records[oid].mode='automatic';index.records[oid].productionDiagnostic={state:'submitted',owner:'system'};
+ const s=projectRecoveryShadowInventory(head,index,profiles);
+ assert.equal(validateInventory(s,Date.now()),s);
+ const ideas=summarizeAgent('asset_ready_ideas',s,null,Date.now());
+ const prod=summarizeAgent('stuck_production',s,null,Date.now());
+ assert.equal(ideas.triageByReason.native_selection_candidate,1);
+ assert.equal(prod.triageByReason.renderer_job_recorded,1);
+ assert.equal(ideas.actionableCount,null);assert.equal(prod.actionableCount,null);
+ assert.equal(ideas.rawCount,1);assert.equal(prod.rawCount,1);
+ s.buckets.stuck_production.rows=s.buckets.failed.rows;
+ assert.equal(summarizeAgent('stuck_production',s,null,Date.now()).triageByReason.failed_precedence,1);
+ s.buckets.asset_ready_ideas.rows[0].triage='asset_ready_confirmed';
+ assert.throws(()=>validateInventory(s,Date.now()));
+ const old=snapshot();
+ assert.equal(summarizeAgent('asset_ready_ideas',old,null,Date.now()).triageByReason.unobserved,1);
+});

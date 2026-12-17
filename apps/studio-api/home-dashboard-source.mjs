@@ -1,6 +1,7 @@
 // #3289: strict read-only Supabase source. No legacy fallback, writes or job triggers.
 import {supabaseRest,airtableShapedOutputFromSupabase,airtableShapedIdeaFromSupabase,stripDeletedDuplicateOutputRecords,readHomeFactoryReviewInventory,projectHomeFactoryReviewInventory} from './supabase-pipeline-reads.mjs';
 import {mapOutput,mapIdea} from './worker-functions-01.mjs';
+import {ideaPriorityTriage} from './recovery-shadow-idea-triage.mjs';
 import {productionRouting} from './production-mode-policy.mjs';
 import {readDashboardAnalytics,dashboardPublicationEvidence} from './home-dashboard-analytics.mjs';
 import {productionModeCaptureEnabled,ideaProductionModeSelect} from './production-mode-capture.mjs';
@@ -61,7 +62,7 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
  const get=path=>read(path,{signal,headers:{Prefer:'count=none'}});
  const profiles=await get('content_profiles?airtable_record_id=in.('+authorizedIds.join(',')+')&select=id,airtable_record_id&limit='+authorizedIds.length);
  if(!Array.isArray(profiles)||profiles.length!==authorizedIds.length||new Set(profiles.map(p=>p.id)).size!==profiles.length||new Set(profiles.map(p=>p.airtable_record_id)).size!==profiles.length||profiles.some(p=>!uuid(p.id)||!authorizedIds.includes(p.airtable_record_id)))throw new Error('Incomplete authorized profile resolution');
- const outputRows=[],ideas=[],modeById=new Map(),updateById=new Map(),requestEvidenceById=new Map();
+ const outputRows=[],ideas=[],priorityIdeas=Object.create(null),modeById=new Map(),updateById=new Map(),requestEvidenceById=new Map();
  const selectedOutputFields=productionModeCaptureEnabled(env)?outputSelect.replace('content_items(airtable_record_id,content_number,content_title)','content_item_id,'+ownerSelect):outputSelect;
  // Sequential profiles and two concurrent queries avoid unbounded DB fan-out.
  for(const p of profiles){
@@ -78,7 +79,9 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
    outputRows.push(projectHomeFactoryReviewInventory(airtableShapedOutputFromSupabase({...row,content_profile_airtable_id:p.airtable_record_id,content_item_airtable_id:row.content_items?.airtable_record_id||null,content_number:row.content_items?.content_number??null,content_title:row.content_items?.content_title||null}),reviewInventory));
   }
   for(const row of idea){
-   const mapped=mapIdea(airtableShapedIdeaFromSupabase({...row,content_profile_airtable_id:p.airtable_record_id}));
+   const shaped=airtableShapedIdeaFromSupabase({...row,content_profile_airtable_id:p.airtable_record_id});
+   const mapped=mapIdea(shaped);
+   priorityIdeas[mapped.id]=ideaPriorityTriage(shaped.fields);
    ideas.push({...mapped,profileId:p.airtable_record_id});
   }
  }
@@ -97,5 +100,5 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
  };
  const analytics=await readDashboardAnalytics(env,{read:get,profiles,scan:strictDashboardScan,outputFields:selectedOutputFields,mapRows:mapHistory}).catch(()=>null);
  if(analytics?.publication)analytics.publication=analytics.publication.map(row=>({...row,publicationEvidence:dashboardPublicationEvidence({...row,output_status:row.recorded_output_status,publish_status:row.recorded_publish_status},analytics.from,analytics.to)}));
- return {source:'supabase',outputs,ideas,analytics};
+ return {source:'supabase',outputs,ideas,analytics,priorityIdeas};
 }

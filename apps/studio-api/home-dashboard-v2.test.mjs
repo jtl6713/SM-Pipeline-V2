@@ -267,3 +267,13 @@ test('recovery cache rejects an expired valid head distinctly before loading its
  for(const key of env.STUDIO_MEDIA.values.keys())if(key.includes('/index/'))env.STUDIO_MEDIA.values.delete(key);
  await assert.rejects(readRecoveryShadowInventory(env.STUDIO_MEDIA,four,now+1),/recovery_home_index_unavailable/);
 });
+
+test('private recovery Idea prefilter metadata is limited to existing Home members, never public aggregate or rows',()=>{
+ const source={...fixture,priorityIdeas:{[id(1)]:'native_selection_candidate',[id(4)]:'narrated_selection_candidate'}};
+ const index=makeDashboardIndex(source,profiles,now,'1764417600000-00000000-0000-4000-8000-000000000001');
+ assert.equal(index.priorityIdeas[id(1)],'native_selection_candidate');
+ assert.equal(Object.hasOwn(index.priorityIdeas,id(4)),false);
+ assert.equal(Object.hasOwn(index.records[id(1)],'priorityIdeas'),false);
+ assert.equal(Object.hasOwn(index.records[id(1)],'triage'),false);
+ assert.equal(Object.hasOwn(projectDashboardIndex(index,{profileId:'',platform:'',outputType:'',mode:'',days:7}),'priorityIdeas'),false);
+});
