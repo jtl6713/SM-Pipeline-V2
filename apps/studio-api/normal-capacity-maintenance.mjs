@@ -28,18 +28,22 @@ export async function runNormalCapacityMaintenance(bucket,lane,execute,{now=Date
   const value={owner:token,expires_ms:at+LEASE_MS};
   const claimed=await bucket.put(key,JSON.stringify(value),{onlyIf:old?{etagMatches:old.etag}:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
   if(!claimed)return {status:"busy"};
-  let completed=false;
+  let completed=false,callbackStarted=false;
   try{
     const check=await bucket.get(key);
     if(!check||JSON.stringify(JSON.parse(await check.text()))!==JSON.stringify(value)||!healthy())return {status:"unavailable"};
     const started=now();
+    callbackStarted=true;
     const result=await execute();
     completed=true;
     return {status:"returned",duration_ms:Math.max(0,now()-started),result};
   }finally{
     // On ambiguous exceptions keep the lease until expiry. Never immediately
     // replay work whose downstream request/runner receipt might have committed.
-    if(completed){
+    // Candidate-media-watch can lose its scheduling window after the CAS
+    // but BEFORE executing anything. Only this proven unstarted case may
+    // release its own exact token; a started ambiguous callback still holds.
+    if(completed||(lane==="candidate-media-watch"&&!callbackStarted)){
       const check=await bucket.get(key);
       if(check&&JSON.parse(await check.text())?.owner===token)
         await bucket.put(key,JSON.stringify({owner:null,expires_ms:0}),{onlyIf:{etagMatches:check.etag},httpMetadata:{contentType:"application/json"}});
