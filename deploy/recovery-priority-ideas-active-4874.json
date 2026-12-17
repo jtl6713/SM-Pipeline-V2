@@ -5,8 +5,8 @@
   "ideas_owner_epoch": 2,
   "production_owner_epoch": 1,
   "expected_worker_version": "210eba29-ac3d-476f-bea8-49e3c219cfba",
-  "expected_source_version": "ad68b62f-0edd-4642-982e-96d8fb5ee251",
-  "source_release_run": "50096867411",
-  "source_min_observed_at": "2026-12-17T16:09:29Z",
-  "previous_idea_slot": -1
+  "expected_source_version": "26946b34-8e95-473d-97d6-7b5309c824d0",
+  "source_release_run": "50107758395",
+  "source_min_observed_at": "2026-12-17T16:59:40Z",
+  "previous_idea_slot": 29958745
 }
