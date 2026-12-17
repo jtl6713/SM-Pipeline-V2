@@ -58,6 +58,21 @@ jobs:
             if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
           done
           test -n "$selected"
+          for prior in 5030140b-883d-4063-a172-e144e2b67fe9 b061d857-6b59-4d1a-af80-8f6cebc2097c; do
+            curl -sS --max-time 15 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$prior" -o /tmp/prior-status.json || continue
+            python - <<'PY'
+          import json,re
+          from pathlib import Path
+          obj=json.loads(Path("/tmp/prior-status.json").read_text());job=obj.get("job") or {};log=job.get("log") or ""; error=str(job.get("error") or "")
+          print("previous_job_state="+str(job.get("status"))+"; log_chars="+str(len(log))+"; keys="+",".join(sorted(job.keys())))
+          print("previous_timeout_evidence="+str(bool(re.search(r"(?i)timed out|timeout|deadline|time limit",str(log)+" "+error))))
+          for line in str(log).splitlines():
+              match=re.search(r"PINECREST_4632=(\{.*\})",line)
+              if match:
+                  try: event=json.loads(match[1]);print("previous_event="+str(event.get("status"))+"; reason="+str(event.get("reason","")))
+                  except ValueError: pass
+          PY
+          done
           python - <<'PY'
           import hashlib,json,os,re
           from pathlib import Path
@@ -96,9 +111,12 @@ jobs:
           import json,re
           from pathlib import Path
           job=json.loads(Path('/tmp/status.json').read_text())['job']
-          lines=job.get('log','').splitlines()
+          log=job.get('log','') or ''; lines=str(log).splitlines()
           for line in lines:
-              if re.fullmatch(r'PINECREST_4632=\{.*\}',line):
-                  print(line)
+              match=re.search(r'PINECREST_4632=(\{.*\})',line)
+              if match:
+                  try: print('PINECREST_4632='+json.dumps(json.loads(match[1]),separators=(',',':')))
+                  except ValueError: pass
+          print('protected_job_state='+str(job.get('status'))+'; log_chars='+str(len(log))+'; timeout_detected='+str(bool(re.search(r'timed out|timeout|deadline|time limit',str(log)+' '+str(job.get('error') or ''),re.I))))
           assert job['status']=='ok', 'protected_recovery_not_complete_no_blind_retry'
           PY
