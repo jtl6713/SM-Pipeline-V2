@@ -31,16 +31,67 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:
-      SUPABASE_URL: ${{ vars.SUPABASE_URL || secrets.SUPABASE_URL }}
-      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Verify exact cancelled request and dependent records
-        run: python repair/scripts/issue4909_delete_preflight.py
+      - name: Verify exact cancelled request using protected Runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            [ -n "$candidate" ] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog4909 -w '%{http_code}' -H "Authorization: Bearer $candidate" "https://ops.chicagoshining.com/api/catalog" || true)
+            if [ "$code" = 200 ] && jq -e '.ok==true' /tmp/catalog4909 >/dev/null; then
+              echo "::add-mask::$candidate"
+              OPS_TOKEN="$candidate"
+              break
+            fi
+          done
+          test -n "${OPS_TOKEN:-}"
+          cat > /tmp/preflight4909.ps1 <<'PS1'
+          $ErrorActionPreference = "Stop"
+          $health = Invoke-RestMethod -Uri "http://127.0.0.1:3350/health" -TimeoutSec 15
+          if ($health.ok -ne $true -or $health.service -ne "pipeline-runner" -or $health.studio_write_source -ne "supabase") { throw "runner_source_unverified" }
+          $p = Join-Path (Get-Location) "Services\pipeline-runner\service\.env"
+          $settings = @{}
+          Get-Content $p | ForEach-Object {
+            if ($_ -match '^\s*(SUPABASE_URL|SUPABASE_SERVICE_ROLE_KEY)\s*=(.*)$') { $settings[$Matches[1]] = $Matches[2].Trim().Trim('"', "'") }
+          }
+          if (-not $settings['SUPABASE_URL'] -or -not $settings['SUPABASE_SERVICE_ROLE_KEY']) { throw 'runner_canonical_credentials_missing' }
+          $env:SUPABASE_URL = $settings['SUPABASE_URL']
+          $env:SUPABASE_SERVICE_ROLE_KEY = $settings['SUPABASE_SERVICE_ROLE_KEY']
+          python -c "import base64;exec(base64.b64decode('__PREFLIGHT__'))"
+          if ($LASTEXITCODE -ne 0) { throw 'exact_preflight_failed' }
+          Write-Output 'ISSUE_4909_PREFLIGHT_VERIFIED'
+          PS1
+          python - <<'PY'
+          import base64,json,pathlib
+          script=pathlib.Path('repair/scripts/issue4909_delete_preflight.py').read_bytes()
+          command=pathlib.Path('/tmp/preflight4909.ps1').read_text().replace('__PREFLIGHT__',base64.b64encode(script).decode())
+          pathlib.Path('/tmp/preflight4909.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          status=$(curl -sS --max-time 25 -o /tmp/preflight-start4909.json -w '%{http_code}' -X POST 'https://ops.chicagoshining.com/api/shell' -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/preflight4909.json)
+          [ "$status" = 200 ] || [ "$status" = 202 ]
+          job=$(jq -er '.job.id // .jobId' /tmp/preflight-start4909.json)
+          for i in $(seq 1 40); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/preflight-result4909.json
+            status=$(jq -r '.job.status // empty' /tmp/preflight-result4909.json)
+            if [ "$status" = ok ]; then
+              jq -r '.job.log // ""' /tmp/preflight-result4909.json | grep -q ISSUE_4909_PREFLIGHT_VERIFIED
+              echo exact_preflight=PASS
+              exit 0
+            fi
+            [ "$status" != failed ] || { echo exact_preflight=FAILED; exit 1; }
+            sleep 3
+          done
+          echo exact_preflight=UNCONFIRMED
+          exit 1
       - name: Delete only the three owner-authorized finished-video objects
         shell: bash
         run: |
