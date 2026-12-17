@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {verifyBothActiveEvidence,verifyBothActiveOwnership,verifyProductionActiveHealth,RECOVERY_PROBE_SUFFIXES,recoveryProbeName,inspectPriorityOwnership,inspectIdeasRequestHealth,verifyProductionCanaryBindings,verifyProductionDeniedHealth,verifyIdeasActiveHealth,verifyActiveIdeasOwnership,verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
+import {readInitialScopedBridge,verifyBothActiveEvidence,verifyBothActiveOwnership,verifyProductionActiveHealth,RECOVERY_PROBE_SUFFIXES,recoveryProbeName,inspectPriorityOwnership,inspectIdeasRequestHealth,verifyProductionCanaryBindings,verifyProductionDeniedHealth,verifyIdeasActiveHealth,verifyActiveIdeasOwnership,verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 import {PRIORITY_TRIAGE} from '../../apps/studio-api/recovery-shadow-priority-contract.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
@@ -226,4 +226,16 @@ test('both active lanes require two scoped native receipts, no failed scan, stal
  for(const mutate of [x=>x.sourceVersion='wrong',x=>x.temporaryBridgeDeleted=false,x=>x.evidence.agents[0].intervention.finishedAt=now-120001,x=>x.evidence.agents[1].intervention.startedAt=(slot-1)*60000]){
   const bad=structuredClone(target);mutate(bad);assert.throws(()=>verifyBothActiveEvidence(bad,source));
  }
+});
+
+test('initial private bridge tolerates delayed routing only while exact pin remains true',async()=>{
+ let calls=0,pins=0,delays=[],retries=0;
+ const result=await readInitialScopedBridge({request:async()=>{calls++;return calls<=8?new Response(calls%2?'error code: 1042':'Not found',{status:calls%2?530:404}):Response.json({ok:true});},verifyPinned:async()=>{pins++;return true;},wait:async d=>delays.push(d),onRetry:()=>retries++});
+ assert.deepEqual(result,{ok:true});assert.equal(calls,9);assert.equal(pins,8);assert.equal(retries,8);assert.deepEqual(delays,Array(8).fill(5000));
+ for(const [response,pin,pattern] of [[Response.json({error:'scope_mismatch'},{status:503}),true,/shadow_source_http_503|scoped_probe/],[Response.json({error:'scope_mismatch'},{status:404}),true,/shadow_source_http_404|scoped_probe/],[new Response('Not found',{status:404}),false,/shadow_probe_route_or_version_changed/],[new Response('bad JSON',{status:200}),true,/scoped_probe_non_json/]]){
+  let requests=0;await assert.rejects(()=>readInitialScopedBridge({request:async()=>{requests++;return response;},verifyPinned:async()=>pin,wait:async()=>assert.fail('must not retry')}),pattern);assert.equal(requests,1);
+ }
+ let attempts=0;
+ await assert.rejects(()=>readInitialScopedBridge({request:async()=>{attempts++;return new Response('Not found',{status:404});},verifyPinned:async()=>true,wait:async()=>{}}),/bridge_routing_unavailable/);
+ assert.equal(attempts,12);
 });

@@ -272,6 +272,24 @@ export function buildBridgeSource(token,mode) {
 // Health transport can briefly return 404 after a previously successful
 // private bridge read. Retry only that read, and only while the exact bridge
 // and pinned Workers still exist. Never recreate it or relax evidence gates.
+// Newly installed private bridges can take longer to propagate than a
+// subsequent established route. Retry only Cloudflare transport evidence,
+// under the same exact bridge/version pins. No new bridge, action or source scan.
+export async function readInitialScopedBridge({request,verifyPinned,wait=ms=>new Promise(r=>setTimeout(r,ms)),onRetry=()=>{}}){
+ for(let attempt=0;attempt<12;attempt++){
+  const response=await request(),body=await response.text();
+  if(!response.ok&&(body.includes('error code: 1042')||(response.status===404&&!body.trim().startsWith('{')))){
+   if(attempt===11)throw Error('bridge_routing_unavailable');
+   if(!await verifyPinned())throw Error('shadow_probe_route_or_version_changed');
+   onRetry();await wait(5000);continue;
+  }
+  if(!response.ok)throw Error(scopedProbeError(response.status,body));
+  let result;try{result=JSON.parse(body);}catch{throw Error('scoped_probe_non_json');}
+  if(!result)throw Error('scoped_probe_non_json');
+  return result;
+ }
+ throw Error('bridge_routing_unavailable');
+}
 export async function readShadowHealthWithRoutingRetry({request,verifyPinned,wait=ms=>new Promise(r=>setTimeout(r,ms)),onRetry=()=>{}}){
  for(let attempt=0;attempt<3;attempt++){
   const response=await request();
@@ -362,16 +380,17 @@ async function main(mode) {
   const {subdomain}=await cf('/workers/subdomain');
   if(!/^[a-z0-9-]+$/.test(subdomain||''))throw Error('bridge_subdomain_invalid');
   const url='https://'+bridge+'.'+subdomain+'.workers.dev/probe';
+  const verifyPinned=async()=>{
+   const settings=await cf('/workers/scripts/'+bridge+'/settings',{},true);
+   if(!settings)return false;
+   const sub=await cf('/workers/scripts/'+bridge+'/subdomain',{},true);
+   return sub?.enabled===true&&await version(target)===before&&(!report.sourceVersion||await version(API_WORKER)===report.sourceVersion);
+  };
   // Only retry routing propagation, never a source assessment failure.
-  let v;
-  for(let i=0;i<8;i++){
-   const response=await fetch(url,{method:'GET',headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(30000)});
-   const body=await response.text();
-   if(body.includes('error code: 1042')||(response.status===404&&!body.trim().startsWith('{'))){await new Promise(r=>setTimeout(r,3000));continue;}
-   if(!response.ok)throw Error(scopedProbeError(response.status,body));
-   try{v=JSON.parse(body);}catch{throw Error('scoped_probe_non_json');}break;
-  }
-  if(!v)throw Error('bridge_routing_unavailable');
+  let v=await readInitialScopedBridge({
+   request:()=>fetch(url,{method:'GET',headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(15000)}),
+   verifyPinned,onRetry:()=>{report.routingRetries=(report.routingRetries||0)+1;},
+  });
   const denied=await fetch(url,{method:'GET',redirect:'error',signal:AbortSignal.timeout(15000)});
   if(denied.status!==404)throw Error('temporary_bridge_auth_boundary_failed');
   // Verification may wait for a NATURAL Worker cron observation. Do not
@@ -405,12 +424,7 @@ async function main(mode) {
     await new Promise(r=>setTimeout(r,15000));
     v=await readShadowHealthWithRoutingRetry({
      request:()=>fetch(url,{method:'GET',headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(15000)}),
-     verifyPinned:async()=>{
-      const settings=await cf('/workers/scripts/'+bridge+'/settings',{},true);
-      if(!settings)return false;
-      const sub=await cf('/workers/scripts/'+bridge+'/subdomain',{},true);
-      return sub?.enabled===true&&await version(target)===before&&(!report.sourceVersion||await version(API_WORKER)===report.sourceVersion);
-     },
+     verifyPinned,
      onRetry:()=>{report.routingRetries=(report.routingRetries||0)+1;},
     });
    }
