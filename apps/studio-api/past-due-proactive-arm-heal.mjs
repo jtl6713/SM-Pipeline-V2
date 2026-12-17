@@ -57,7 +57,7 @@
  * 23) fb_photo_publishing_no_post — FB Photo Publishing (or FB status Publishing)
  *     with no Platform_Post_ID → Ready for Assets so FB0 can create.
  *     A photo that already has a post id stays on FB3.
- * 26) fb_photo_ids_ready — FB Photo past due with FB_Photo_IDs_JSON (≥2 ids) and
+ * 26) fb_photo_ids_ready — FB Photo past due with FB_Photo_IDs_JSON (complete distinct set) and
  *     no Platform_Post_ID, still on Ready for Assets / Ready for Photo Media →
  *     Photo Media Ready so FB2 publishes existing Meta photo objects (Miami 11043).
  *     Do not rewind to FB0 (that clears the id JSON).
@@ -816,6 +816,29 @@ export function parseFbPhotoIdsJson(value) {
 }
 
 /**
+ * A nonempty saved FB photo ID set is not proof of complete approved media.
+ * The canonical selected/image count (or the exact FB2 count diagnostic) must
+ * agree with distinct saved IDs. FB_Photo_Count is a mutable receipt written
+ * by this very arm, so it cannot establish expected approved cardinality.
+ * No post/media receipt is removed, and the existing provider/QA lane owns
+ * reconciliation of the incomplete set.
+ */
+export function pastDueFbPhotoSavedSetIncomplete(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs) || row.platform !== "Facebook"
+    || !/Photo Set|Multi-Image/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""}`)) return false;
+  const bag = bagOf(row);
+  if (String(bag.Platform_Post_ID || bag.Platform_Media_ID || "").trim()) return false;
+  const ids = parseFbPhotoIdsJson(bag.FB_Photo_IDs_JSON || bag.FB_Photo_IDs);
+  const err = String(bag.Publish_Error_Message || row.publish_error_message || "");
+  const diagnostic = /^FB2 expected (\d+) ready Facebook photo IDs; found (\d+)\.?$/i.exec(err.trim());
+  // No saved objects and no exact FB2 diagnostic: preserve ordinary FB0 intake.
+  if (!ids.length && !diagnostic) return false;
+  const counts = [row.selected_clip_count, row.image_count, bag.Selected_Clip_Count, diagnostic?.[1]]
+    .map(Number).filter(n => Number.isSafeInteger(n) && n >= 2);
+  return !counts.length || new Set(ids).size !== ids.length || counts.some(n => n !== ids.length);
+}
+
+/**
  * FB Photo already has Graph photo objects (FB1 done) but the parent was
  * rewound to Ready for Assets / Ready for Photo Media. FB0 would clear the
  * id JSON. Arm Photo Media Ready so FB2 publishes (Miami 11043).
@@ -838,7 +861,7 @@ export function pastDueFbPhotoIdsReadyCandidate(row, nowMs = Date.now()) {
   if (/^FB2_INVALID_MEDIA$|^FB2_ALREADY_POSTED$/i.test(stage)
     || /invalid parameter|already posted/i.test(err)) return false;
   const ids = parseFbPhotoIdsJson(bag.FB_Photo_IDs_JSON || bag.FB_Photo_IDs);
-  if (ids.length < 2) return false;
+  if (ids.length < 2 || pastDueFbPhotoSavedSetIncomplete(row, nowMs)) return false;
   const fb = String(row.fb_publish_status || bag.FB_Publish_Status || "").trim();
   if (/^Photo Media Ready$/i.test(fb)) return false;
   if (/^Published Pending Finalize$/i.test(fb)) return false;
@@ -1015,6 +1038,9 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
       key: "PAST_DUE_SAFETY_HOLD_MANUAL",
     };
   }
+  // A partial FB2 saved set must remain visible for guarded repair, rather
+  // than being repeatedly moved from Failed to Past Due by any generic arm.
+  if (pastDueFbPhotoSavedSetIncomplete(row, nowMs)) return null;
   if (pastDueIgStoryPublishedUnverifiedRestoreCandidate(row, nowMs)) {
     const message = String(bag.IG_Story_Error_Message || bag.Publish_Error_Message || "").trim()
       || ("IG Story container reports PUBLISHED. Public Story ID is not confirmed. "
@@ -1989,7 +2015,8 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     "do_not_publish", "test_run_id", "published_at", "platform_post_url",
     "scheduled_post_date", "studio_scheduled_at", "publish_hold_reason",
     "publish_asset_url", "final_file_url", "studio_preview_url",
-    "selected_assets", "render_clip_list", "error_messages", "ig_carousel_status",
+    "selected_assets", "render_clip_list", "selected_clip_count", "image_count",
+    "error_messages", "ig_carousel_status",
     "ig_carousel_next_retry_at", "ig_carousel_children_ready_count",
     "publish_next_retry_at", "tiktok_draft_type",
     "tiktok_draft_status", "fb_publish_status", "image_output_selected",
