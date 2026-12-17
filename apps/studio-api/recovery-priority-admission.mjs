@@ -64,13 +64,30 @@ export async function readPriorityOwnership(bucket,lane){
 const IDEAS_WATCH_LEAD_MS=45000;
 function inIdeasWatchReservation(scheduledAt,now){
  const interval=5*60000,offset=now%interval;
- return minute(scheduledAt)%5===0||offset<60000||offset>=interval-IDEAS_WATCH_LEAD_MS;
+ return (fresh(scheduledAt,now)&&minute(scheduledAt)%5===0)||offset<60000||offset>=interval-IDEAS_WATCH_LEAD_MS;
 }
 export async function reserveIdeasAgentWatchSlot(bucket,{cron,scheduledAt,guarded,outageActive,routingEnabled,now=Date.now()}={}){
  if(cron!=='* * * * *'||guarded!==true||outageActive!==false||routingEnabled!==true||
-    !fresh(scheduledAt,now)||!inIdeasWatchReservation(scheduledAt,now))return false;
+    !Number.isSafeInteger(scheduledAt)||scheduledAt<=0||!Number.isSafeInteger(now)||scheduledAt>now||
+    !inIdeasWatchReservation(scheduledAt,now))return false;
  const row=await readPriorityOwnership(bucket,'asset_ready_ideas');
  return row?.owner==='agent'&&row.epoch===2&&row.desired?.owner==='agent'&&row.desired?.epoch===2;
+}
+// A busy native arbitration result proves no callback was started. The
+// dedicated Ideas invocation may recheck only that pre-execution result,
+// inside the already-claimed priority slot and its original freshness window.
+// Never retry a returned, unavailable, unconfirmed or thrown native action.
+export async function runIdeasNativeBusyRetry(scheduledAt,acquire,{
+ now=Date.now,healthy=()=>true,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+}={}){
+ let last={status:'unavailable'};
+ for(let attempt=0;attempt<3;attempt++){
+  if(!healthy()||!fresh(scheduledAt,now()))return last;
+  last=await acquire();
+  if(last?.status!=='busy'||attempt===2||now()+5000>=scheduledAt+60000)return last;
+  await wait(5000);
+ }
+ return last;
 }
 export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute,{
  policy=PRIORITY_OWNERS[lane],now=Date.now,uuid=()=>crypto.randomUUID(),healthy=()=>true
