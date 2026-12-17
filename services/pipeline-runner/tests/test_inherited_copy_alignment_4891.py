@@ -79,3 +79,18 @@ def test_sai1_stage_does_not_default_missing_market_to_chicago(monkeypatch):
     monkeypatch.setattr(sai1, "run_named_stage", fake_stage)
     sai1.run(SimpleNamespace(extra={"title":"Broadway"}))
     assert captured["market"] == ""
+
+
+def test_factory_stage_reports_exact_output_copy_without_writes(monkeypatch):
+    from stages import sai1
+    from studio_produce import inherited_copy_alignment as alignment
+    from types import SimpleNamespace
+    monkeypatch.setattr(alignment, "review_inherited_copy", lambda prompt: {
+        "verdict":"confirmed_mismatch", "field":"caption", "excerpt":"Chicago", "reason":"Wrong city"})
+    request=SimpleNamespace(extra={"source":"studio-factory-copy-alignment", "market":"Los Angeles",
+        "title":"Broadway Then/Now", "caption":"Broadway in Chicago", "assets":[{"location":"Los Angeles"}]})
+    result=sai1.run(request)
+    assert result.status == "ok"
+    assert result.details["copy_alignment"]["status"] == "confirmed_mismatch"
+    request.extra["assets"]=[{"location":"Los Angeles"}]*26
+    assert sai1.run(request).status == "error"

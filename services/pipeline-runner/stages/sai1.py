@@ -7,6 +7,17 @@ from config import StageRequest, StageResult
 
 
 def run(request: StageRequest) -> StageResult:
+    if request.extra.get("source") == "studio-factory-copy-alignment":
+        from studio_produce.inherited_copy_alignment import assess_inherited_copy, review_inherited_copy
+        market = str(request.extra.get("market") or "").strip()
+        title = str(request.extra.get("title") or "").strip()
+        caption = str(request.extra.get("caption") or "")
+        assets = request.extra.get("assets")
+        if not market or not isinstance(assets, list) or len(assets) > 25 or len(caption) > 5000:
+            return StageResult(stage="sai1", status="error", message="copy alignment input invalid")
+        result = assess_inherited_copy(market=market, title=title,
+            parent={"fields": {"Caption": caption}}, assets=assets, reviewer=review_inherited_copy)
+        return StageResult(stage="sai1", status="ok", message="copy alignment evaluated", details={"copy_alignment": result})
     needed = request.extra.get("needed")
     total = request.extra.get("total")
     try:
