@@ -28,7 +28,7 @@ from item4.settings import pipeline_settings
 from item4.sources import download_via_media_bridge, is_studio_master_key
 from integrations.google_drive import GoogleDriveClient
 from studio_produce.ops_alert import send_produce_escalation
-from studio_produce.processor import resume_job, start_job
+from studio_produce.processor import resume_job, start_job, start_service_dispatcher
 from studio_produce import workload_governor
 from studio_compress.processor import start_job as start_studio_compress
 from ttd.client import TikTokDraftClient, load_tiktok_settings
@@ -1676,6 +1676,7 @@ def run_studio_produce_ops_alert():
 
 def main() -> None:
     logging.basicConfig(level=settings.get("log_level", "info").upper())
+    start_service_dispatcher()  # only this long-lived Runner owns the producer consumer
     from item4.restart_recovery import start_consumer as start_smv1_recovery_consumer
     start_smv1_recovery_consumer()
     start_i1_consumer()  # disabled by default; startup fails if the configured spool is not durable
