@@ -238,16 +238,25 @@ export async function readShadowHealthWithRoutingRetry({request,verifyPinned,wai
  }
  throw Error('shadow_health_http_404');
 }
-// The Cloudflare Worker script name limit is 63 chars. Keep the established
-// cleanup prefix and shorten only the new long diagnostic mode.
-export function recoveryProbeName(runId,mode){
- const suffix=mode==='priority-ownership-inspect'?'owner-inspect':mode;
- const name='studio-recovery-4874-probe-'+runId+'-'+suffix;
- if(!/^\d{1,18}$/.test(runId)||!/^[a-z0-9-]+$/.test(suffix)||name.length>63)throw Error('temporary_bridge_name_invalid');
+// Every supported protected probe has a distinct bounded alias. Keep the
+// established cleanup prefix; isolate run attempts as well as modes. With an
+// 18-digit run id and 4-digit attempt, a suffix of at most 12 fits 63 chars.
+export const RECOVERY_PROBE_SUFFIXES=Object.freeze({
+ 'preflight':'preflight','source-readback':'source-read','verify-dormant':'dormant',
+ 'verify-shadow':'shadow','verify-existing-shadow':'old-shadow','inspect-existing-shadow':'peek-shadow',
+ 'warm-diagnosis':'warm-diag','ownership-readback':'owner-read','priority-ideas-denied':'ideas-denied',
+ 'ideas-active-readback':'ideas-own-ok','priority-ideas-active':'ideas-active','priority-production-denied':'prod-denied',
+ 'priority-ownership-inspect':'owner-peek','inspect-existing-ideas':'peek-ideas',
+});
+export function recoveryProbeName(runId,mode,attempt='1'){
+ if(!/^\d{1,18}$/.test(runId)||!/^\d{1,4}$/.test(attempt)||!Object.hasOwn(RECOVERY_PROBE_SUFFIXES,mode))throw Error('temporary_bridge_name_invalid');
+ const suffix=RECOVERY_PROBE_SUFFIXES[mode];
+ const name='studio-recovery-4874-probe-'+runId+'-'+attempt+'-'+suffix;
+ if(!/^[a-z0-9-]{1,12}$/.test(suffix)||name.length>63)throw Error('temporary_bridge_name_invalid');
  return name;
 }
 async function main(mode) {
- if(!['preflight','source-readback','verify-dormant','verify-shadow','verify-existing-shadow','inspect-existing-shadow','warm-diagnosis','ownership-readback','priority-ideas-denied','ideas-active-readback','priority-ideas-active','priority-production-denied','priority-ownership-inspect','inspect-existing-ideas'].includes(mode))throw Error('unknown_mode');
+ if(!Object.hasOwn(RECOVERY_PROBE_SUFFIXES,mode))throw Error('unknown_mode');
  const account=process.env.CLOUDFLARE_ACCOUNT_ID,apiToken=process.env.CLOUDFLARE_API_TOKEN;
  if(!/^[a-f0-9]{32}$/i.test(account||'')||!apiToken||process.env.GITHUB_REF!=='refs/heads/main'||!/^\d{1,18}$/.test(process.env.GITHUB_RUN_ID||''))throw Error('protected_context_required');
  const api='https://api.cloudflare.com/client/v4/accounts/'+account;
@@ -280,7 +289,7 @@ async function main(mode) {
  const diagnosticMode=mode==='inspect-existing-shadow'||ideasInspect;
  const shadowMode=mode==='verify-shadow'||mode==='verify-existing-shadow'||diagnosticMode||priorityTarget;
  const target=sourceMode?API_WORKER:RECOVERY_WORKER;
- const bridge=recoveryProbeName(process.env.GITHUB_RUN_ID,mode);
+ const bridge=recoveryProbeName(process.env.GITHUB_RUN_ID,mode,process.env.GITHUB_RUN_ATTEMPT||'1');
  const token=crypto.randomBytes(32).toString('hex');
  const report={schema:1,mode,status:'unavailable',startedAt:new Date().toISOString(),providerWrites:0,outputWrites:0,temporaryBridgeDeleted:false};
  let created=false;
@@ -324,7 +333,7 @@ async function main(mode) {
    report.diagnosticOnly=true;
  }else if(shadowMode){
    const activationAt=Number(process.env.RECOVERY_SHADOW_ACTIVATION_AT);
-   verifyActivationWindow(activationAt,process.env.RECOVERY_SHADOW_EXPECTED_VERSION,ideasActiveTarget?'verify-existing-shadow':priorityTarget?'verify-shadow':mode);
+   verifyActivationWindow(activationAt,process.env.RECOVERY_SHADOW_EXPECTED_VERSION,(ideasActiveTarget||productionDenied)?'verify-existing-shadow':priorityTarget?'verify-shadow':mode);
    // Cloudflare cron propagation can take 15 minutes, plus the next tick.
    // A follow-up verifies an already-installed exact version, without redeploy.
    const requestedCycles=Number(process.env.RECOVERY_SHADOW_VERIFY_CYCLES||1);
