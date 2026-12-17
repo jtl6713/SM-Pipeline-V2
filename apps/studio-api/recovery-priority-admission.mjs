@@ -73,6 +73,22 @@ export async function reserveIdeasAgentWatchSlot(bucket,{cron,scheduledAt,guarde
  const row=await readPriorityOwnership(bucket,'asset_ready_ideas');
  return row?.owner==='agent'&&row.epoch===2&&row.desired?.owner==='agent'&&row.desired?.epoch===2;
 }
+// Once a verified dedicated owner exists, an ordinary watch can start in
+// an unreserved slot but can never start another scan/read/write after the
+// next lead-in boundary. The caller rechecks this fixed deadline at every
+// existing healthy boundary; it never interrupts a claimed write or clears
+// another lease. Earlier watches do not become eligible again after crossing
+// the boundary. Preserve all non-agent/incident/unknown-owner paths.
+export async function openIdeasAgentWatchWindow(bucket,{cron,scheduledAt,guarded,outageActive,routingEnabled,now=Date.now()}={}){
+ const ordinary={reserved:false,deadlineAt:null};
+ if(cron!=='* * * * *'||guarded!==true||outageActive!==false||routingEnabled!==true||
+    !Number.isSafeInteger(scheduledAt)||scheduledAt<=0||!Number.isSafeInteger(now)||scheduledAt>now)return ordinary;
+ const row=await readPriorityOwnership(bucket,'asset_ready_ideas');
+ if(row?.owner!=='agent'||row.epoch!==2||row.desired?.owner!=='agent'||row.desired?.epoch!==2)return ordinary;
+ if(inIdeasWatchReservation(scheduledAt,now))return {reserved:true,deadlineAt:now};
+ const interval=5*60000;
+ return {reserved:false,deadlineAt:Math.floor(now/interval)*interval+interval-IDEAS_WATCH_LEAD_MS};
+}
 // A busy native arbitration result proves no callback was started. The
 // dedicated Ideas invocation may recheck only that pre-execution result,
 // inside the already-claimed priority slot and its original freshness window.
