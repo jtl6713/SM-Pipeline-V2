@@ -94,3 +94,11 @@ def test_factory_stage_reports_exact_output_copy_without_writes(monkeypatch):
     assert result.details["copy_alignment"]["status"] == "confirmed_mismatch"
     request.extra["assets"]=[{"location":"Los Angeles"}]*26
     assert sai1.run(request).status == "error"
+
+
+def test_its1_stage_requires_explicit_market_instead_of_defaulting_to_chicago():
+    from stages import its1
+    from types import SimpleNamespace
+    result=its1.run(SimpleNamespace(extra={"title":"Broadway"}))
+    assert result.status == "error"
+    assert "explicit content-profile market" in result.message
