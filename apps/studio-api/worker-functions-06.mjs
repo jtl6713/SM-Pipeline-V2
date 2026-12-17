@@ -1588,7 +1588,9 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
       producerStep:parseStudioProductionJob(current)?.step,
       ownerAccepted:Boolean(acceptedEz||hasSelectedVoMarker(f(current,"Production_Notes"))||ownerPhotoPrepareEvidence(idea,current,f,item4ParseJson)),
     })){
-      const pressure=await readProductionPressure(env,firstLinkedRecordId(f(idea,"Content_Profile")),path=>supabaseRest(env,path));
+      const pressure=await readProductionPressure(env,firstLinkedRecordId(f(idea,"Content_Profile")),path=>supabaseRest(env,path),{
+        readyDraft:{recordId:requestId,expectedPlan:item4ParseJson(f(current,"Studio_Output_Plan_JSON"),null)?.items},
+      });
       console.info("4632 pre-promotion draft pressure",JSON.stringify({request_id:requestId,...pressure}));
       if(pressure.defer)return {waiting:true,waiting_reason:"production_backpressure",
         production_request_id:requestId,idea_id:idea.id};
