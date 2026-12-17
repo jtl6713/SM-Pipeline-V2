@@ -4,6 +4,7 @@ on:
     paths:
       - 'apps/studio-recovery-worker/**'
       - 'apps/studio-api/recovery-shadow-*.mjs'
+      - 'apps/studio-api/recovery-runtime-entrypoint.mjs'
       - 'apps/studio-api/home-dashboard-cache.mjs'
       - 'apps/studio-api/worker.js'
       - '.github/workflows/recovery-shadow-4874-ci.yml'
@@ -21,10 +22,14 @@ jobs:
         run: |
           node --check apps/studio-api/worker.js
           node --check apps/studio-api/recovery-shadow-source.mjs
+          node --check apps/studio-api/recovery-runtime-entrypoint.mjs
           node --check apps/studio-api/home-dashboard-cache.mjs
           node --check apps/studio-recovery-worker/worker.mjs
           node --test apps/studio-recovery-worker/shadow.test.mjs apps/studio-api/home-dashboard-v2.test.mjs
-      - name: Assert private source is exported without new Studio API cron
+      - name: Assert runtime-only private source wrapper preserves existing exports
         run: |
-          grep -Fx 'export { RecoveryShadowSource } from "./recovery-shadow-source.mjs";' apps/studio-api/worker.js
+          grep -Fx "export { default } from './worker.js';" apps/studio-api/recovery-runtime-entrypoint.mjs
+          grep -Fx "export * from './worker.js';" apps/studio-api/recovery-runtime-entrypoint.mjs
+          grep -Fx "export { RecoveryShadowSource } from './recovery-shadow-source.mjs';" apps/studio-api/recovery-runtime-entrypoint.mjs
+          if grep -q 'recovery-shadow-source.mjs' apps/studio-api/worker.js; then exit 1; fi
           grep -Fx 'export class RecoveryShadowSource extends WorkerEntrypoint {' apps/studio-api/recovery-shadow-source.mjs
