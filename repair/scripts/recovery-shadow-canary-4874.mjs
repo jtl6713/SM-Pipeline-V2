@@ -130,6 +130,20 @@ export function buildBridgeSource(token,mode) {
  const method=mode==='source'?'readInventory':mode==='warm'?'readWarmStatus':'readHealth';
  return `export default {async fetch(request,env){const u=new URL(request.url);if(request.method!=='GET'||u.pathname!=='/probe'||u.search||request.headers.get('Authorization')!=='Bearer ${token}')return new Response('Not found',{status:404});try{return Response.json(await env.SCOPED.${method}(),{headers:{'Cache-Control':'no-store'}});}catch(e){const known=${JSON.stringify(mode==='source'||mode==='warm'?SAFE_SOURCE_ERRORS:[])};const message=String(e?.message||'');const code=known.find(x=>message===x)||'scoped_rpc_unavailable';return Response.json({error:code},{status:503,headers:{'Cache-Control':'no-store'}});}}};`;
 }
+// Health transport can briefly return 404 after a previously successful
+// private bridge read. Retry only that read, and only while the exact bridge
+// and pinned Workers still exist. Never recreate it or relax evidence gates.
+export async function readShadowHealthWithRoutingRetry({request,verifyPinned,wait=ms=>new Promise(r=>setTimeout(r,ms)),onRetry=()=>{}}){
+ for(let attempt=0;attempt<3;attempt++){
+  const response=await request();
+  if(response.ok)return response.json();
+  if(response.status!==404||attempt===2)throw Error('shadow_health_http_'+response.status);
+  if(!await verifyPinned())throw Error('shadow_probe_route_or_version_changed');
+  onRetry();
+  await wait(3000);
+ }
+ throw Error('shadow_health_http_404');
+}
 async function main(mode) {
  if(!['preflight','source-readback','verify-dormant','verify-shadow','verify-existing-shadow','inspect-existing-shadow','warm-diagnosis'].includes(mode))throw Error('unknown_mode');
  const account=process.env.CLOUDFLARE_ACCOUNT_ID,apiToken=process.env.CLOUDFLARE_API_TOKEN;
@@ -221,9 +235,16 @@ async function main(mode) {
       try{report.evidence=verifyShadowHealth(v,activationAt,Date.now(),minObservedAt);if(requirePriority)verifyPriorityTriageHealth(report.evidence);break;}catch{if(i===polls-1)throw Error('scheduled_shadow_observation_unverified');}
     }
     await new Promise(r=>setTimeout(r,15000));
-    const response=await fetch(url,{method:'GET',headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(15000)});
-    if(!response.ok)throw Error('shadow_health_http_'+response.status);
-    v=await response.json();
+    v=await readShadowHealthWithRoutingRetry({
+     request:()=>fetch(url,{method:'GET',headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(15000)}),
+     verifyPinned:async()=>{
+      const settings=await cf('/workers/scripts/'+bridge+'/settings',{},true);
+      if(!settings)return false;
+      const sub=await cf('/workers/scripts/'+bridge+'/subdomain',{},true);
+      return sub?.enabled===true&&await version(target)===before&&(!report.sourceVersion||await version(API_WORKER)===report.sourceVersion);
+     },
+     onRetry:()=>{report.routingRetries=(report.routingRetries||0)+1;},
+    });
    }
   }else report.evidence=warmMode?verifyWarmStatus(v):sourceMode?(requirePriority?verifyPrioritySourceSnapshot(v,Date.now(),Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT||0)):verifySourceSnapshot(v)):verifyDormantHealth(v);
   if(await version(target)!==before)throw Error('target_version_changed_during_probe');
@@ -234,7 +255,7 @@ async function main(mode) {
   if(created)try{await cf('/workers/scripts/'+bridge,{method:'DELETE'});report.temporaryBridgeDeleted=true;}catch{report.status='unavailable';report.error='temporary_bridge_cleanup_failed';process.exitCode=1;}
   report.completedAt=new Date().toISOString();
   await fs.writeFile('recovery-shadow-4874-'+mode+'.json',JSON.stringify(report,null,2),{mode:0o600});
-  console.log(JSON.stringify({mode,status:report.status,error:report.error??null,targetVersion:report.targetVersion??null,sourceVersion:report.sourceVersion??null,verifiedCycles:report.verifiedCycles??null,warmStatus:warmMode?report.evidence??null:undefined,priorityTriage:requirePriority&&report.evidence?.agents?Object.fromEntries(report.evidence.agents.filter(a=>Object.hasOwn(PRIORITY_TRIAGE,a.agent)).map(a=>[a.agent,a.triageByReason])):undefined,temporaryBridgeDeleted:report.temporaryBridgeDeleted,counts:report.evidence?.buckets?Object.fromEntries(Object.entries(report.evidence.buckets).map(([k,v])=>[k,v.rawCount])):report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.rawCount])):null,heartbeats:report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.lastHeartbeatAt])):null,lastHealth:report.status==='unavailable'||diagnosticMode?report.lastHealth??null:undefined}));
+  console.log(JSON.stringify({mode,status:report.status,error:report.error??null,targetVersion:report.targetVersion??null,sourceVersion:report.sourceVersion??null,verifiedCycles:report.verifiedCycles??null,warmStatus:warmMode?report.evidence??null:undefined,priorityTriage:requirePriority&&report.evidence?.agents?Object.fromEntries(report.evidence.agents.filter(a=>Object.hasOwn(PRIORITY_TRIAGE,a.agent)).map(a=>[a.agent,a.triageByReason])):undefined,temporaryBridgeDeleted:report.temporaryBridgeDeleted,routingRetries:report.routingRetries??0,counts:report.evidence?.buckets?Object.fromEntries(Object.entries(report.evidence.buckets).map(([k,v])=>[k,v.rawCount])):report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.rawCount])):null,heartbeats:report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.lastHeartbeatAt])):null,lastHealth:report.status==='unavailable'||diagnosticMode?report.lastHealth??null:undefined}));
  }
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)await main(process.argv[2]);
