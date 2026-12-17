@@ -1,4 +1,7 @@
-"""Read-only observation of the two already-attached Gantry renderer jobs."""
+"""Read-only observation of the two already-attached Gantry renderer jobs.
+
+Do not treat an absent or running renderer as proof that its owner has died.
+"""
 import json,os,sqlite3,time
 from pathlib import Path
 
