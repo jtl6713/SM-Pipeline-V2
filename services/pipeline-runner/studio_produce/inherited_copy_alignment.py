@@ -48,7 +48,8 @@ def assess_inherited_copy(*, market: str, title: str, parent: dict[str, Any],
     asset_text = " ".join(a["location"] for a in asset_context)
     other_assets = [name for name in CITY_NAMES if name != city and _contains(asset_text, name)]
     foreign = [name for name in CITY_NAMES if name != city and any(_contains(v, name) for v in copy.values())]
-    if not foreign or not _contains(asset_text, city) or other_assets:
+    if (not foreign or len(asset_context) != len(assets) or not asset_context
+            or any(not _contains(a["location"], city) for a in asset_context) or other_assets):
         return {"status": "clear_or_uncertain", "reason": "insufficient_contradictory_evidence"}
     # An explicitly framed cross-city comparison is legitimate editorial intent.
     if (re.search(r"\b(?:vs\.?|versus|compared? (?:with|to)|comparison|between)\b", str(title or ""), re.I)

@@ -119,3 +119,16 @@ def test_unrelated_long_word_is_not_treated_as_city_hashtag():
     assert not _contains("#Chicagoan", "chicago")
     assert _contains("#ChicagoTheatre", "chicago")
     assert _contains("#LosAngelesHistory", "los angeles")
+
+
+def test_one_local_asset_cannot_certify_other_missing_locations():
+    def forbidden(_):
+        raise AssertionError("review must not run with incomplete asset geography")
+    result = check(assets=[{"location":"Los Angeles"}, {"location":""}], reviewer=forbidden)
+    assert result["status"] == "clear_or_uncertain"
+    assert result["reason"] == "insufficient_contradictory_evidence"
+
+
+def test_all_selected_assets_must_have_local_location():
+    result = check(assets=[{"location":"Downtown Los Angeles"}, {"location":"Los Angeles"}])
+    assert result["status"] == "confirmed_mismatch"
