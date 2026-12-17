@@ -13017,19 +13017,47 @@ export async function bindFinishedVideoPromotionOwner(env, requestId, ideaRecord
   const [ideas,parents] = await Promise.all([
     selectedVoRest(env,"idea_candidates?id=eq."+eq(request.idea_candidate_id)
       +"&select=id,airtable_record_id,status,content_profile_id,payload&limit=2"),
-    selectedVoRest(env,"content_items?production_request_id=eq."+eq(request.id)
-      +"&select=id,airtable_record_id,production_request_id,content_profile_id,content_status,extras&limit=2"),
+    selectedVoRest(env,"content_items?airtable_record_id=eq."+eq(parentRecordId)
+      +"&select=id,airtable_record_id,production_request_id,content_profile_id,content_status,extras,updated_at&limit=2"),
   ]);
   const idea=one(ideas), parent=one(parents);
+  const parentLinks=parent?.extras?.Production_Request;
+  const hasParentLinks=parentLinks != null && (!Array.isArray(parentLinks) || parentLinks.length>0);
   if (!idea || !parent || idea.airtable_record_id!==ideaRecordId ||
       idea.status!=="Promoted" || idea.payload?.Studio_Hold_At ||
       idea.payload?.Promoted_Content_Record_ID!==parentRecordId ||
       JSON.stringify(idea.payload?.["Production Requests"])!==JSON.stringify([requestId]) ||
-      parent.airtable_record_id!==parentRecordId || parent.production_request_id!==request.id ||
+      parent.airtable_record_id!==parentRecordId || (parent.production_request_id && parent.production_request_id!==request.id) ||
       !parent.content_profile_id || parent.content_profile_id!==idea.content_profile_id ||
       parent.content_status==="Archived" || parent.extras?.Do_Not_Produce===true ||
-      JSON.stringify(parent.extras?.Production_Request)!==JSON.stringify([requestId]))
+      (hasParentLinks && JSON.stringify(parentLinks)!==JSON.stringify([requestId])))
     throw new HttpError(409,"Finished-video reciprocal parent identity could not be verified");
+  // Promotion may create the content before its backlink is stamped. Establish
+  // that missing backlink only for this Idea's unique request and source parent.
+  // Compare the complete old content projection so concurrent changes fail closed.
+  if (!parent.production_request_id || !hasParentLinks) {
+    if (!parent.updated_at || !parent.extras || Array.isArray(parent.extras) ||
+        JSON.stringify(parent.extras.Source_Candidate)!==JSON.stringify([ideaRecordId]))
+      throw new HttpError(409,"Finished-video source parent identity could not be verified");
+    const owners=await selectedVoRest(env,"production_requests?idea_candidate_id=eq."+eq(idea.id)+"&select=id&limit=2");
+    if (!Array.isArray(owners) || owners.length!==1 || owners[0].id!==request.id)
+      throw new HttpError(409,"Finished-video idea has competing request owners");
+    const updated=one(await selectedVoRest(env,"content_items?id=eq."+eq(parent.id)
+      +"&updated_at=eq."+eq(parent.updated_at)
+      +(parent.production_request_id?"&production_request_id=eq."+eq(request.id):"&production_request_id=is.null")
+      +"&extras=eq."+eq(JSON.stringify(parent.extras))
+      +"&select=id,airtable_record_id,production_request_id,content_profile_id,content_status,extras,updated_at",{
+      method:"PATCH",headers:{Prefer:"return=representation"},body:{production_request_id:request.id,
+        extras:{...parent.extras,Production_Request:[requestId]},updated_at:new Date().toISOString()},
+    }));
+    if (updated?.id!==parent.id || updated.production_request_id!==request.id ||
+        JSON.stringify(updated.extras?.Production_Request)!==JSON.stringify([requestId]))
+      throw new HttpError(409,"Finished-video content owner changed; retry canonical readback");
+    const fresh=one(await selectedVoRest(env,requestQuery));
+    if (fresh?.id!==request.id || fresh.request_status!=="Submitted" || fresh.updated_at!==request.updated_at ||
+        JSON.stringify(fresh.publish_status)!==JSON.stringify(request.publish_status))
+      throw new HttpError(409,"Finished-video request changed during content binding");
+  }
   const bag=request.publish_status;
   if (!bag || typeof bag!=="object" || Array.isArray(bag) || !request.updated_at ||
       (request.promoted_content_item_id && request.promoted_content_item_id!==parent.id) ||

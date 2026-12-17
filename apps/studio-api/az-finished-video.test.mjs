@@ -805,3 +805,28 @@ test("4604 Pipeline omits cancelled empty duplicates but retains cancelled paren
   assert.equal(result.has_more,true);
   assert.equal(result.next_offset,3);
 });
+
+test('4928 repairs missing reciprocal parent only with exact unique idea ownership',async()=>{
+ const source=fs.readFileSync(path.join(here,'worker-functions-02.mjs'),'utf8');
+ const start=source.indexOf('export async function bindFinishedVideoPromotionOwner('),end=source.indexOf('/*__STUDIO_WORKER_END:bindFinishedVideoPromotionOwner__*/',start);
+ const rid='recPbpZzTYtticWQR',iid='recwWaAmWs6yuwfJY',cid='recLO3bjqKdsYPs2G';
+ const setup=()=>{
+  let req={id:'req',airtable_record_id:rid,idea_candidate_id:'idea',request_status:'Submitted',production_notes:'origin=az-finished-video; az-publish-mode=immediate',publish_status:{Active:true},promoted_content_item_id:null,updated_at:'2026-01-01T00:00:00Z'};
+  const idea={id:'idea',airtable_record_id:iid,status:'Promoted',content_profile_id:'chi',payload:{Promoted_Content_Record_ID:cid,'Production Requests':[rid]}};
+  let parent={id:'parent',airtable_record_id:cid,production_request_id:null,content_profile_id:'chi',content_status:'Idea Approved',updated_at:'2026-01-01T00:00:00Z',extras:{Source_Candidate:[iid],Other:'keep'}};
+  let competing=false,failCAS=false,writes=[];
+  const ctx={isAzFinishedVideoOrigin,finishedPublishMode:()=> 'immediate',HttpError:class extends Error{constructor(status,message){super(message);this.status=status;}},
+   selectedVoRest:async(_env,p,opts)=>{
+    if(p.startsWith('idea_candidates?'))return [idea];
+    if(p.startsWith('content_items?')){if(opts?.method==='PATCH'){writes.push('content');assert.match(p,/production_request_id=is.null/);assert.match(p,/extras=eq\./);if(failCAS)return [];parent={...parent,...opts.body};}return [parent];}
+    if(p.startsWith('production_requests?idea_candidate_id='))return competing?[{id:'req'},{id:'other'}]:[{id:'req'}];
+    if(opts?.method==='PATCH'){writes.push('request');req={...req,...opts.body};}return [req];
+   }};
+  vm.runInNewContext(source.slice(start,end).replace(/^export /,''),ctx);
+  return {run:()=>ctx.bindFinishedVideoPromotionOwner({},rid,iid,cid),get:()=>({req,parent,writes}),compete:()=>{competing=true},conflict:()=>{failCAS=true},wrong:()=>{parent.extras.Source_Candidate=['other']}};
+ };
+ let x=setup();await x.run();assert.deepEqual(x.get().writes,['content','request']);assert.equal(x.get().parent.production_request_id,'req');assert.equal(x.get().parent.extras.Other,'keep');assert.equal(x.get().req.promoted_content_item_id,'parent');
+ x=setup();x.compete();await assert.rejects(x.run(),/competing/);assert.deepEqual(x.get().writes,[]);
+ x=setup();x.wrong();await assert.rejects(x.run(),/source parent identity/);assert.deepEqual(x.get().writes,[]);
+ x=setup();x.conflict();await assert.rejects(x.run(),/content owner changed/);assert.deepEqual(x.get().writes,['content']);assert.equal(x.get().req.promoted_content_item_id,null);
+});
