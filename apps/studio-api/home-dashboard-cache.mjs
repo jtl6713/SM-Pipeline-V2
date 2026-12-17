@@ -3,7 +3,7 @@ import {PRE_DUE_KEY} from './predue-readiness.mjs';
 import {readIdeaQualificationObservations} from './recovery-shadow-idea-qualification.mjs';
 import {readCommittedFamilyObservation} from './recovery-shadow-family-observation.mjs';
 import {projectRecoveryShadowInventory,SHADOW_MAX_AGE_MS} from './recovery-shadow-inventory.mjs';
-import {dashboardRefreshNeeded,DASHBOARD_UI_FRESH_MS} from './home-dashboard-refresh-policy.mjs';
+import {dashboardRefreshNeeded,DASHBOARD_UI_FRESH_MS,readScheduledDashboardSource} from './home-dashboard-refresh-policy.mjs';
 // #3289: durable private dashboard cache. No operational record writes.
 import {buildDashboardSnapshot} from './home-dashboard-v2-projection.mjs';
 import {homeApprovedCalendarCounts} from './home-approved-calendar-counts.mjs';
@@ -125,7 +125,10 @@ export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSou
  const owner=crypto.randomUUID();
  const acquired=await bucket.put(leaseKey,JSON.stringify({owner,expiresAt:now+60000}),{...meta,onlyIf:lease?{etagMatches:lease.etag}:{etagDoesNotMatch:'*'}});
  if(!acquired)return {skipped:'refresh_contended'};
- const source=await readSource(env,profiles.map(p=>p.id));
+ const ids=profiles.map(p=>p.id);
+ const readResult=scheduledWarm===true?await readScheduledDashboardSource(readSource,env,ids):{source:await readSource(env,ids)};
+ if(readResult.skipped)return readResult; // preserve the last good generation
+ const source=readResult.source;
  const observedAt=clock(),base=String(observedAt)+'-'+crypto.randomUUID();
  const index=makeDashboardIndex(source,profiles,observedAt,base);
  const aggregate=projectDashboardIndex(index,defaultFilters);
