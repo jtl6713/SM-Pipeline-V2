@@ -49,3 +49,18 @@ test('4296 MAE progress requires a real booked date and keeps old approval disti
   assert.equal(ctx.azDestinationStatus({studio_state:'Scheduled'},'mae'),'Awaiting verified schedule');
   assert.equal(ctx.azDestinationStatus({studio_state:'Scheduled',scheduled_post_date:'2027-01-01T16:00:00Z'},'mae'),'Scheduled');
 });
+
+test('cancelled restored request clears only its pointer and unlocks upload', async()=>{
+  const classes=new Set(['is-busy']); const removed=[]; let message='';
+  const nodes={azFinishedDrop:{hidden:false,classList:{remove:x=>classes.delete(x)}},azFinishedDestinations:{replaceChildren(){}}};
+  const tracking={requestId:'rec2Gnk1EiGSfrcQY',profile:'chicago',intakeActive:false};
+  const context=vm.createContext({azUploadProgress:tracking,selectedProfileId:'chicago',azStatusPollGeneration:1,
+    document:{hidden:false,querySelector:()=>true},$:id=>nodes[id],
+    api:async path=>path.includes('/outputs')?{production_request:{id:tracking.requestId,request_status:'Cancelled',production_notes:'origin=az-finished-video'},records:[]}:{assets:[]},
+    stopAzFinishedProgressPolling(){},azProgressStorageKey:p=>'progress:'+p,localStorage:{removeItem:k=>removed.push(k)},
+    setAzFinishedProgress(){},setAzFinishedMessage:m=>message=m});
+  const poll=js.slice(js.indexOf('  async function pollAzFinishedProgress('),js.indexOf('  function startAzFinishedProgressPolling('));
+  vm.runInContext(poll,context); await context.pollAzFinishedProgress(1);
+  assert.equal(context.azUploadProgress,null);assert.equal(classes.has('is-busy'),false);
+  assert.deepEqual(removed,['progress:chicago']);assert.match(message,/cancelled/);
+});
