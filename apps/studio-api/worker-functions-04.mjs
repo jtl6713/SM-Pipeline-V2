@@ -14387,9 +14387,21 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
       if (factoryProfile && !/^rec[A-Za-z0-9]+$/.test(factoryProfile)) {
         throw new HttpError(400, "Invalid Factory profile filter");
       }
+      // The protected deploy checks the failure census, not Factory batch history.
+      // An exact read-only opt-in must not perform any R2 history walk or handoff scan.
+      const censusOnly = url.searchParams.get("failed_output_census_only") === "1";
+      if (censusOnly && factoryProfile) throw new HttpError(400, "Failed-output census requires all profiles");
       let report;
       try {
-        report = await studioReadCoalesce(
+        if (censusOnly) {
+          report = {
+            ok: true, scope: "all", quality_only: true, failed_output_census_only: true,
+            quality_status: "not_requested", batch_monitor_status: "not_requested",
+            history_checked: false, monitored_at: new Date().toISOString(),
+            job_id: null, batches: [], quality_signals: [],
+            totals: { batches: null, pending: null, failed: null, findings: null },
+          };
+        } else report = await studioReadCoalesce(
           `factory-batch-quality-active:${factoryProfile || "all"}`, 12000,
           async () => {
             const history = await factoryBatchListGlobal(env.STUDIO_MEDIA, {
@@ -14458,9 +14470,11 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
       }
       // Independent, bounded production-to-Factory handoff scan; no third
       // Factory/R2 history walker, producer resume or provider operation.
-      let productionToFactory = {status:"unavailable",signature:FACTORY_HANDOFF_SIGNATURE,
-        error:"Canonical production-to-Factory scan unavailable; findings unknown"};
-      if (studioWriteSource(env)==="supabase" && studioSupabaseConfigured(env)) {
+      let productionToFactory = censusOnly
+        ? {status:"not_requested",signature:FACTORY_HANDOFF_SIGNATURE}
+        : {status:"unavailable",signature:FACTORY_HANDOFF_SIGNATURE,
+          error:"Canonical production-to-Factory scan unavailable; findings unknown"};
+      if (!censusOnly && studioWriteSource(env)==="supabase" && studioSupabaseConfigured(env)) {
         try {
           productionToFactory=await studioReadCoalesce(
             "quality-factory-handoff-2846",60_000,
