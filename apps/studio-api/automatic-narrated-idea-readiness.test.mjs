@@ -69,12 +69,13 @@ test("existing canonical CAS creates one intent with full source receipt; repeat
     return [structuredClone(row)];
   };
   const openRequests=async()=>existing,resolveProfile=async()=>profileUuid;
+  const observed=[];
   const run=()=>reconcileAutomaticNarratedIdeas(env,{authorization:actor,authorizedProfiles:[{id:profile}],rejectReason:reject,now:()=>instant,uuid:()=>intent,
-    rest,resolveProfile,readProfile:async()=>({id:profile,fields:profileFields}),openRequests,readAsset:async(_e,id)=>asset(id,profile),
+    rest,resolveProfile,readProfile:async()=>({id:profile,fields:profileFields}),openRequests,readAsset:async(_e,id)=>asset(id,profile),observeQualification:r=>{observed.push(r);throw Error('injected telemetry failure');},
     commit:(_e,args)=>commitCandidateMedia(env,args,{rest,resolveProfile,openRequests})});
-  existing=[{id:rec(99)}];assert.equal((await run()).queued,0);assert.equal(writes,0);existing=[];
+  existing=[{id:rec(99)}];assert.equal((await run()).queued,0);assert.equal(writes,0);assert.equal(observed.at(-1).outcome,'existing_request');existing=[];
   conflict=true;assert.equal((await run()).queued,0);assert.equal(writes,0);assert.deepEqual(row,original);conflict=false;
-  assert.equal((await run()).queued,1);assert.equal(writes,1);
+  assert.equal((await run()).queued,1);assert.equal(writes,1);assert.deepEqual(observed.at(-1),{ideaId:ideas,profileId:profile,revision,observedAt:instant,outcome:'ready'});
   assert.equal(row.payload.Studio_Selected_VO_Pending.id,intent);
   assert.deepEqual(row.payload.Studio_Selected_VO_Pending.selected_ids,ids.slice(0,10));
   assert.deepEqual(row.payload.Studio_Automatic_Selected_VO_Source.collected_ids,ids);

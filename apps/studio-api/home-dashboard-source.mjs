@@ -36,7 +36,7 @@ export function dashboardRequestEvidence(row){
   variantStatus:recordedReadiness.has(r.variant_status)?r.variant_status:null,
   step,percent,jobUpdatedAt:Number.isFinite(at)?new Date(at).toISOString():null};
 }
-const ideaSelect='airtable_record_id,content_profile_id,candidate_title,status,payload,created_at';
+const ideaSelect='airtable_record_id,content_profile_id,candidate_title,status,payload,created_at,updated_at';
 export async function strictDashboardScan(read,path,{profileUuid,limit=4000,pageSize=250}={}){
  if(!uuid(profileUuid)||!Number.isInteger(limit)||limit<1||!Number.isInteger(pageSize)||pageSize<1||pageSize>1000)throw new Error('Invalid dashboard scan scope');
  const records=[],seen=new Set();
@@ -62,7 +62,7 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
  const get=path=>read(path,{signal,headers:{Prefer:'count=none'}});
  const profiles=await get('content_profiles?airtable_record_id=in.('+authorizedIds.join(',')+')&select=id,airtable_record_id&limit='+authorizedIds.length);
  if(!Array.isArray(profiles)||profiles.length!==authorizedIds.length||new Set(profiles.map(p=>p.id)).size!==profiles.length||new Set(profiles.map(p=>p.airtable_record_id)).size!==profiles.length||profiles.some(p=>!uuid(p.id)||!authorizedIds.includes(p.airtable_record_id)))throw new Error('Incomplete authorized profile resolution');
- const outputRows=[],ideas=[],priorityIdeas=Object.create(null),modeById=new Map(),updateById=new Map(),requestEvidenceById=new Map();
+ const outputRows=[],ideas=[],priorityIdeas=Object.create(null),priorityIdeaRevisions=Object.create(null),modeById=new Map(),updateById=new Map(),requestEvidenceById=new Map();
  const selectedOutputFields=productionModeCaptureEnabled(env)?outputSelect.replace('content_items(airtable_record_id,content_number,content_title)','content_item_id,'+ownerSelect):outputSelect;
  // Sequential profiles and two concurrent queries avoid unbounded DB fan-out.
  for(const p of profiles){
@@ -82,6 +82,7 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
    const shaped=airtableShapedIdeaFromSupabase({...row,content_profile_airtable_id:p.airtable_record_id});
    const mapped=mapIdea(shaped);
    priorityIdeas[mapped.id]=ideaPriorityTriage(shaped.fields);
+   if(typeof row.updated_at==='string')priorityIdeaRevisions[mapped.id]=row.updated_at;
    ideas.push({...mapped,profileId:p.airtable_record_id});
   }
  }
@@ -100,5 +101,5 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
  };
  const analytics=await readDashboardAnalytics(env,{read:get,profiles,scan:strictDashboardScan,outputFields:selectedOutputFields,mapRows:mapHistory}).catch(()=>null);
  if(analytics?.publication)analytics.publication=analytics.publication.map(row=>({...row,publicationEvidence:dashboardPublicationEvidence({...row,output_status:row.recorded_output_status,publish_status:row.recorded_publish_status},analytics.from,analytics.to)}));
- return {source:'supabase',outputs,ideas,analytics,priorityIdeas,recoveryProfileMap:profiles.map(p=>({id:p.airtable_record_id,uuid:p.id}))};
+ return {source:'supabase',outputs,ideas,analytics,priorityIdeas,priorityIdeaRevisions,recoveryProfileMap:profiles.map(p=>({id:p.airtable_record_id,uuid:p.id}))};
 }

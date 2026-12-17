@@ -15,6 +15,7 @@ import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase a
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
 import { refreshDashboardCache, readDashboardHead } from "./home-dashboard-cache.mjs";
 import { recordDashboardWarmReceipt, warmOutcome } from "./recovery-shadow-warm-receipt.mjs";
+import { recordIdeaQualificationObservations } from "./recovery-shadow-idea-qualification.mjs";
 import { recordPastDueHealth, recordGalleryHealth, readPublicationHealth, postHomePastDueDeskIncident } from "./publication-health-3096.mjs";
 import { listSupabaseContentProfiles as dashboardActiveProfiles } from "./supabase-pipeline-reads.mjs";
 import { mapStudioContentProfile as mapDashboardProfile } from "./worker-functions-01.mjs";
@@ -5031,8 +5032,10 @@ export default {
           try {
             const authorization=await resolveStudioCronAuthorization(env);
             const authorizedProfiles=await resolveAuthorizedContentProfiles(env,authorization);
+            const observations=[];
             const readiness=await reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,
-              rejectReason:adminMediaRejectReason,healthy:candidateWatchHealthy});
+              rejectReason:adminMediaRejectReason,healthy:candidateWatchHealthy,observeQualification:r=>{if(observations.length<64)observations.push(r);}});
+            if(observations.length)try{ctx.waitUntil(recordIdeaQualificationObservations(env.STUDIO_MEDIA,"narrated",observations).catch(()=>console.warn("RECOVERY_IDEA_QUALIFICATION_4874 unavailable")));}catch{/* observation cannot affect readiness */}
             return {...result,automatic_readiness:readiness};
           } catch(error) {
             console.warn("AUTOMATIC_NARRATED_READINESS_4615 deferred",String(error?.message||error).slice(0,120));

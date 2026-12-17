@@ -127,3 +127,12 @@ test('separate submitted family commitment receipt is never added to physical Ho
  s.familyInventory.rows[0].profileId=rid(999);
  assert.equal(validateInventory(s,t).familyInventory,null);
 });
+
+test('existing Ideas catalog qualification evidence remains partial, revision-scoped, deduplicated at idea level',()=>{
+ const t=Date.now(),s=snapshot(t),ideaId=rid(22),revision=new Date(t-1000).toISOString();
+ s.ideaQualifications={coverage:'observed_existing_route_qualification_partial',observedRoutes:['native','narrated'],rows:[{ideaId,profileId:profiles[2],revision,observedAt:t,route:'native',outcome:'catalog_route_qualified'},{ideaId,profileId:profiles[2],revision,observedAt:t,route:'narrated',outcome:'catalog_route_qualified'}]};
+ const state=summarizeAgent('asset_ready_ideas',validateInventory(s,t),null,t);
+ assert.equal(state.rawCount,1);assert.equal(state.qualificationSummary.routeObservationCount,2);assert.equal(state.qualificationSummary.matchedIdeaCount,1);assert.equal(state.qualificationSummary.catalogRouteQualifiedIdeas,1);assert.equal(state.actionableCount,null);
+ s.ideaQualifications.rows[0].profileId=rid(999);
+ assert.equal(validateInventory(s,t).ideaQualifications,null);
+});
