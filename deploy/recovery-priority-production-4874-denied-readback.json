@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "operation": "verify_existing_production_denial_only",
+  "target": "studio-recovery-worker",
+  "ideas_owner_epoch": 2,
+  "production_owner_epoch": 1,
+  "prior_target_release_run": "50110723280",
+  "source_release_run": "50107758395",
+  "expected_worker_version": "acfffe0d-6444-4273-8a1f-6c9f84032b9a",
+  "expected_source_version": "26946b34-8e95-473d-97d6-7b5309c824d0",
+  "activation_at": 1797527605607,
+  "previous_idea_slot": 29958790,
+  "source_min_observed_at": "2026-12-17T16:59:40Z"
+}
