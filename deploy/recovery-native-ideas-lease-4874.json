@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "operation": "observe_native_ideas_lease_only",
+  "expected_worker_version": "acfffe0d-6444-4273-8a1f-6c9f84032b9a",
+  "expected_source_version": "f941b56d-22e8-4bb3-ad25-c5a50c41625c"
+}
