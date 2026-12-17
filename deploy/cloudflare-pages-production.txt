@@ -1114,3 +1114,5 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 2026-12-14 CT — #3334 UI 0.6.1202-hialeah-photo-picker-3334 release of merged #4698. Require exact same-commit protected Worker verification before Pages. Explain blocked media and checked versus saved photo counts, retain scoped Ideas handoff physical-asset and exact byte verification. No candidate selections, approval, or publishing changes.
 
 2026-12-15 CT — #4702 UI 0.6.1203-existing-photo-selection: deploy merged operator-selected existing photo support. Require verified same-commit protected Worker before Pages; retain automatic freshness and source eligibility, no approval or publication changes.
+
+2026-12-17 CT — #4909 UI 0.6.1206-missing-video-recovery-4909: an unavailable saved request no longer blocks a separate upload after a 404; preserve the saved pointer and warn against re-uploading the same video. Active transfers and temporary errors remain protected.

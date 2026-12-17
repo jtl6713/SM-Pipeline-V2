@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1205-finished-video-recovery-4909";
+  const BUILD_ID = "item4-0.6.1206-missing-video-recovery-4909";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -6232,8 +6232,18 @@
       else setAzFinishedMessage(note);
       if (tracking.verified && !tracking.intakeActive && !item4Uploading && !ezStarting && !azStartingTransport) $("azFinishedDrop")?.classList.remove("is-busy");
       if (stage === "published") return;
-    } catch {
+    } catch (error) {
       if (!current()) return;
+      // A deleted or inaccessible saved request must not strand the uploader.
+      // Keep its pointer (a 404 alone cannot prove deletion) and never release
+      // a live intake. The user can start different work without reuploading it.
+      if (error?.status === 404 && !tracking.intakeActive && !item4Uploading && !ezStarting && !azStartingTransport) {
+        stopAzFinishedProgressPolling();
+        $("azFinishedDrop")?.classList.remove("is-busy");
+        setAzFinishedProgress("reconnecting");
+        setAzFinishedMessage("The previous request could not be found. You can upload a different video; check Pipeline before uploading the same file again.");
+        return;
+      }
       setAzFinishedProgress("reconnecting");
       setAzFinishedMessage("Status temporarily unavailable. Rechecking the same saved request; do not upload a duplicate.");
     }
