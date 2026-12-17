@@ -9,3 +9,13 @@ export function dashboardRefreshNeeded(head,now,{force=false,scheduledWarm=false
  const freshMs=scheduledWarm===true?DASHBOARD_SCHEDULED_WARM_FRESH_MS:DASHBOARD_UI_FRESH_MS;
  return !Number.isFinite(head.observedAt)||!Number.isFinite(now)||head.observedAt>now||now-head.observedAt>=freshMs;
 }
+
+// Scheduled background-only source read budget. UI remains on its existing
+// 18-second default; the single existing 60-second CAS lease still fences
+// every projection and commit. No query fanout or retries are added.
+export const DASHBOARD_SCHEDULED_WARM_SOURCE_TIMEOUT_MS=35000;
+export async function readScheduledDashboardSource(readSource,env,ids,{makeSignal=ms=>AbortSignal.timeout(ms)}={}){
+ const signal=makeSignal(DASHBOARD_SCHEDULED_WARM_SOURCE_TIMEOUT_MS);
+ try{return {source:await readSource(env,ids,{signal})};}
+ catch(error){if(signal.aborted)return {skipped:'source_timeout'};throw error;}
+}
