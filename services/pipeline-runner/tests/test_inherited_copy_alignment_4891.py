@@ -67,3 +67,15 @@ def test_all_profiles_detect_confirmed_cross_city_copy():
         verdict = lambda p: {"verdict": "confirmed_mismatch", "field": "caption",
                              "excerpt": foreign, "reason": "Copy identifies an unrelated city"}
         assert check(parent=parent, market=target, assets=[{"location": target}], reviewer=verdict)["status"] == "confirmed_mismatch"
+
+
+def test_sai1_stage_does_not_default_missing_market_to_chicago(monkeypatch):
+    from stages import sai1
+    from types import SimpleNamespace
+    captured = {}
+    def fake_stage(*args, **kwargs):
+        captured.update(kwargs["kwargs"])
+        return captured
+    monkeypatch.setattr(sai1, "run_named_stage", fake_stage)
+    sai1.run(SimpleNamespace(extra={"title":"Broadway"}))
+    assert captured["market"] == ""
