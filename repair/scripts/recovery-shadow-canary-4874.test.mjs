@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
+import {verifyIdeasActiveHealth,verifyActiveIdeasOwnership,verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 import {PRIORITY_TRIAGE} from '../../apps/studio-api/recovery-shadow-priority-contract.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
@@ -169,8 +169,21 @@ test('Ideas denied canary cannot confuse target configuration or stale/accepted 
  const now=Date.now(),byProfile=Object.fromEntries(profiles.map(id=>[id,0]));
  const value={schema:1,mutationsEnabled:true,agents:AGENTS.map((agent,i)=>({agent,mode:'shadow',status:'shadow',mutationsEnabled:agent==='asset_ready_ideas',lastHeartbeatAt:now-1000,observedAt:now-2000,rawCount:0,actionableCount:null,byProfile,coverage:['home_exception_membership','home_exception_membership','unpromoted_inventory_only','active_inventory_only'][i],triageByReason:Object.fromEntries((PRIORITY_TRIAGE[agent]||[]).map(k=>[k,0])),intervention:agent==='asset_ready_ideas'?{status:'not_owner',owner:'legacy',epoch:1,startedAt:now-900,finishedAt:now-800}:null}))};
  assert.equal(verifyIdeasDeniedHealth(value,now-3000,now,now-3000),value);
+ const active=structuredClone(value);Object.assign(active.agents.find(a=>a.agent==='asset_ready_ideas').intervention,{status:'returned',owner:'agent',epoch:2});
+ assert.equal(verifyIdeasActiveHealth(active,now-3000,now,now-3000),active);assert.throws(()=>verifyIdeasActiveHealth(value,now-3000,now,now-3000));
  for(const mutate of [r=>r.status='returned',r=>r.owner='agent',r=>r.epoch=2,r=>r.startedAt=now-10000]){
   const bad=structuredClone(value);mutate(bad.agents.find(a=>a.agent==='asset_ready_ideas').intervention);assert.throws(()=>verifyIdeasDeniedHealth(bad,now-3000,now,now-3000));
  }
  const bad=structuredClone(value);bad.agents.find(a=>a.agent==='stuck_production').mutationsEnabled=true;assert.throws(()=>verifyIdeasDeniedHealth(bad,now-3000,now,now-3000));
+});
+
+test('active Ideas readback needs new source-owned epoch2 actual native evaluation, not busy or stale receipt',()=>{
+ const now=Date.now(),slot=Math.floor((now-120000)/60000);
+ const mk=(owner,epoch,native)=>({owner,epoch,desired:{owner,epoch},inFlight:false,startedAt:null,lastSlot:slot,lastReceipt:{slot,at:now-120000,owner,epoch,outcome:'returned',native}});
+ const value={asset_ready_ideas:mk('agent',2,{status:'returned',examined:2,queued:1,errors:0}),stuck_production:mk('legacy',1,{status:'adapter_returned'})};
+ assert.equal(verifyActiveIdeasOwnership(value,now,now-180000,slot-1),value);
+ for(const mutate of [r=>r.lastReceipt.native={status:'busy'},r=>r.lastReceipt.owner='legacy',r=>r.lastReceipt.epoch=1,r=>r.inFlight=true,r=>r.lastReceipt.native.queued=3]){
+  const bad=structuredClone(value);mutate(bad.asset_ready_ideas);assert.throws(()=>verifyActiveIdeasOwnership(bad,now,now-180000,slot-1));
+ }
+ assert.throws(()=>verifyActiveIdeasOwnership(value,now,now-180000,slot));
 });
