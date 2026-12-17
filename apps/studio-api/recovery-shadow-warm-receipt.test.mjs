@@ -23,4 +23,5 @@ test('invalid clocks, unsupported outcomes and non-warmer events never create re
  assert.equal(b.data.size,0);
  assert.equal(warmOutcome({ok:true}),'refreshed');assert.equal(warmOutcome({skipped:'refresh_busy'}),'refresh_busy');
  assert.equal(warmOutcome({skipped:'unknown message'}),'warm_exception');
+ assert.equal(warmOutcome({skipped:'source_timeout'}),'source_timeout');
 });
