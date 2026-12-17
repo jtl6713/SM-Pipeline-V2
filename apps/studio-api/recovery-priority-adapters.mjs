@@ -51,6 +51,9 @@ export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legac
   // inside the same priority slot, without replaying any native callback.
   return runIdeasNativeBusyRetry(scheduledAt,async()=>{
    if(!await exactAgentScope(env)||!healthy())return {status:'scope_or_health_unverified'};
+   // Scope validation is asynchronous; recheck the original slot before the native lease attempt.
+   const now=Date.now();
+   if(now<scheduledAt||now-scheduledAt>=60000)return {status:'unavailable'};
    return runNormalCapacityMaintenance(env.STUDIO_MEDIA,'candidate-media-watch',invoke,{healthy});
   },{healthy});
  },{healthy});
