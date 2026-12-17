@@ -1,0 +1,88 @@
+name: Issue 4928 finished video lease observation
+on:
+  pull_request:
+    paths: ['.github/workflows/issue4928-lease-readback.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue4928-lease-readback.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - name: Read finished video lease without changing it
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json,os,urllib.request,urllib.error,pathlib,secrets,subprocess,tempfile,time
+          api='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']
+          token=os.environ['CLOUDFLARE_API_TOKEN']
+          def request(method,path,data=None):
+              req=urllib.request.Request(api+path,data=data,method=method,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+              try:
+                  with urllib.request.urlopen(req,timeout=35) as res: return res.status,json.loads(res.read(1048576))
+              except urllib.error.HTTPError as e: return e.code,{}
+          def result(path):
+              status,data=request('GET',path)
+              assert status==200 and data.get('success') is True,'cloudflare_read_unavailable'
+              return data['result']
+          worker='/workers/scripts/chicagoshining-studio-api'
+          deployment=result(worker+'/deployments')['deployments'][0]
+          version=max(deployment['versions'],key=lambda x:x['percentage'])['version_id']
+          bindings=result(worker+'/versions/'+version)['resources']['bindings']
+          buckets=[x['bucket_name'] for x in bindings if x['type']=='r2_bucket' and x['name']=='STUDIO_MEDIA']
+          assert len(buckets)==1
+          helper='issue4928-lease-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']
+          path='/workers/scripts/'+helper
+          assert request('GET',path+'/settings')[0]==404,'helper_identity_not_available'
+          route='/'+secrets.token_urlsafe(48)
+          source="""const ROUTE=__ROUTE__;
+          export default {async fetch(req,env){
+            if(req.method!=='GET'||new URL(req.url).pathname!==ROUTE)return new Response('Not found',{status:404});
+            const object=await env.STUDIO_MEDIA.get('studio/state/normal-capacity-maintenance-v1/finished-video.json');
+            if(!object)return Response.json({read_only:true,present:false});
+            try {
+              const lease=await object.json();
+              return Response.json({read_only:true,present:true,live:!!lease.owner&&Number(lease.expires_ms)>Date.now(),has_owner:!!lease.owner,expires_ms:lease.expires_ms,observed_ms:Date.now()});
+            } catch { return Response.json({read_only:true,present:true,malformed:true}); }
+          }};
+          """.replace('__ROUTE__',json.dumps(route))
+          metadata={'main_module':'worker.mjs','compatibility_date':'2026-10-01','bindings':[{'type':'r2_bucket','name':'STUDIO_MEDIA','bucket_name':buckets[0]}]}
+          owned=False
+          try:
+              with tempfile.TemporaryDirectory() as d:
+                  p=pathlib.Path(d)
+                  (p/'worker.mjs').write_text(source)
+                  (p/'metadata.json').write_text(json.dumps(metadata))
+                  subprocess.run(['node','--check',str(p/'worker.mjs')],check=True,capture_output=True)
+                  resp=subprocess.run(['curl','-fsS','--max-time','45','-X','PUT',api+path+'/content','-H','Authorization: Bearer '+token,'-F','metadata=@'+str(p/'metadata.json')+';type=application/json','-F','worker.mjs=@'+str(p/'worker.mjs')+';type=application/javascript+module;filename=worker.mjs'],check=True,capture_output=True)
+                  assert json.loads(resp.stdout).get('success') is True
+                  owned=True
+              status,data=request('POST',path+'/subdomain',b'{"enabled":true,"previews_enabled":false}')
+              assert status==200 and data.get('success') is True
+              domain=result('/workers/subdomain')['subdomain']
+              assert domain.replace('-','').isalnum()
+              value=None
+              with tempfile.TemporaryDirectory() as d:
+                  dest=pathlib.Path(d)/'out'
+                  for _ in range(18):
+                      proc=subprocess.run(['curl','-sS','--max-time','20','-o',str(dest),'-w','%{http_code}','https://'+helper+'.'+domain+'.workers.dev'+route],capture_output=True,text=True)
+                      if proc.returncode==0 and proc.stdout.strip()=='200':
+                          value=json.loads(dest.read_text())
+                          if value.get('read_only') is True: break
+                      time.sleep(5)
+              assert value and value.get('read_only') is True,'lease_read_unavailable'
+              print('FINISHED_VIDEO_LEASE='+json.dumps(value,separators=(',',':')),flush=True)
+          finally:
+              if owned:
+                  status,data=request('DELETE',path)
+                  assert status==200 and data.get('success') is True
+                  assert request('GET',path+'/settings')[0]==404,'helper_cleanup_unverified'
+                  print('helper_deleted=true')
+          PY
