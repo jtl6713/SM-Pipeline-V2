@@ -4,6 +4,8 @@ import {projectRecoveryShadowInventory,RECOVERY_METRICS} from '../studio-api/rec
 import {AGENTS,agentModes,validateInventory,summarizeAgent,slotFor} from './shadow.mjs';
 import worker,{RecoveryShadowState} from './worker.mjs';
 import fs from 'node:fs';
+import {invokePriorityIntervention} from './recovery-priority-target.mjs';
+import {PRODUCTION_TRANSFER_PROTOCOL} from '../studio-api/recovery-priority-production-contract.mjs';
 
 const rid=n=>'rec'+String(n).padStart(14,'0');
 const profiles=[1,2,3,4].map(rid);
@@ -167,4 +169,17 @@ test('priority action is never requested if observations are unavailable or flag
   const state=new RecoveryShadowState({storage:storageMock()},env);await state.fetch(tick(Date.now()));
  }
  assert.equal(calls,0);
+});
+
+test('Production transfer protocol is absent from existing canary; only exact separately configured target sends fixed protocol',async()=>{
+ const scheduled=Date.now(),calls=[];
+ const env={...shadowEnv,RECOVERY_IDEAS_INTERVENTION:'true',RECOVERY_PRODUCTION_INTERVENTION:'true',STUDIO_RECOVERY_ACTIONS:{
+  runIdeas:async(...a)=>{calls.push(['ideas',...a]);return {status:'returned'};},
+  runProduction:async(...a)=>{calls.push(['production',...a]);return {status:'not_owner',owner:'legacy',epoch:1};}
+ }};
+ for(const value of [undefined,'true','wrong',PRODUCTION_TRANSFER_PROTOCOL]){
+  await invokePriorityIntervention({...env,RECOVERY_PRODUCTION_TRANSFER_PROTOCOL:value},'stuck_production',scheduled);
+ }
+ await invokePriorityIntervention({...env,RECOVERY_PRODUCTION_TRANSFER_PROTOCOL:PRODUCTION_TRANSFER_PROTOCOL},'asset_ready_ideas',scheduled);
+ assert.deepEqual(calls,[['production',scheduled],['production',scheduled],['production',scheduled],['production',scheduled,PRODUCTION_TRANSFER_PROTOCOL],['ideas',scheduled]]);
 });
