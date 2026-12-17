@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource} from './recovery-shadow-canary-4874.mjs';
+import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
 const vars=['RECOVERY_SHADOW_ENABLED','RECOVERY_PAST_DUE_MODE','RECOVERY_FAILED_MODE','RECOVERY_IDEAS_MODE','RECOVERY_PRODUCTION_MODE'];
@@ -62,4 +62,21 @@ test('follow-up verifies an exact previously deployed version beyond the initial
  assert.throws(()=>verifyActivationWindow(now-20*60000,'wrong','verify-existing-shadow',now));
  assert.throws(()=>verifyActivationWindow(now-86400001,version,'verify-existing-shadow',now));
  assert.throws(()=>verifyActivationWindow(now+1,version,'verify-existing-shadow',now));
+});
+
+test('diagnostic bridge only returns exact safe error codes, never raw exception details',async()=>{
+ const token='a'.repeat(64),source=buildBridgeSource(token,'source');
+ const {default:bridge}=await import('data:text/javascript,'+encodeURIComponent(source));
+ const request=new Request('https://bridge/probe',{headers:{Authorization:'Bearer '+token}});
+ for(const [message,expected] of [['recovery_snapshot_unavailable_or_stale','recovery_snapshot_unavailable_or_stale'],['secret data and recovery_snapshot_unavailable_or_stale','scoped_rpc_unavailable']]){
+   const r=await bridge.fetch(request,{SCOPED:{readInventory:async()=>{throw Error(message);}}});
+   assert.equal(r.status,503);assert.equal(scopedProbeError(r.status,await r.text()),expected);
+ }
+ assert.equal(scopedProbeError(503,JSON.stringify({error:'untrusted message'})),'scoped_probe_http_503');
+});
+test('diagnostic-only health reports null distinctly and cannot certify unauthorized action',()=>{
+ const now=Date.now(),v={schema:1,mutationsEnabled:false,agents:AGENTS.map(agent=>({agent,mode:'shadow',status:'degraded',mutationsEnabled:false,actionableCount:null,lastHeartbeatAt:now,observedAt:null,rawCount:null}))};
+ assert.equal(inspectShadowHealth(v,now)[0].rawCount,null);
+ assert.throws(()=>verifyShadowHealth(v,now-1,now));
+ v.agents[0].mode='action';assert.throws(()=>inspectShadowHealth(v,now));
 });

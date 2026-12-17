@@ -1,0 +1,55 @@
+name: Recovery Worker 4874 Protected Source Diagnosis
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/recovery-shadow-canary-4874*'
+      - 'deploy/recovery-source-diagnosis-4874.json'
+      - '.github/workflows/recovery-shadow-4874-diagnose.yml'
+  push:
+    branches: [main]
+    paths: ['deploy/recovery-source-diagnosis-4874.json']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'push' && 'studio-recovery-worker-protected-release' || format('recovery-4874-pr-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          node --test apps/studio-recovery-worker/shadow.test.mjs repair/scripts/recovery-shadow-canary-4874.test.mjs
+          jq -e '.schema==1 and .operation=="diagnose_existing_shadow_source_only" and .target=="studio-recovery-worker" and .actions_enabled==false and (.expected_version|test("^[0-9a-f-]{36}$"))' deploy/recovery-source-diagnosis-4874.json
+  diagnose:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Read current named source once without forcing refresh
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node repair/scripts/recovery-shadow-canary-4874.mjs source-readback
+      - name: Independently inspect naturally scheduled current agent records; no forced tick
+        if: always()
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          export RECOVERY_SHADOW_EXPECTED_VERSION="$(jq -er '.expected_version' deploy/recovery-source-diagnosis-4874.json)"
+          node repair/scripts/recovery-shadow-canary-4874.mjs inspect-existing-shadow
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recovery-shadow-4874-source-diagnosis
+          path: recovery-shadow-4874-*.json
+          if-no-files-found: error
