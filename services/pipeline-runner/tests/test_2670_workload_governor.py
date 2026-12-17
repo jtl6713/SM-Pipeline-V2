@@ -1293,6 +1293,46 @@ def test_4632_automatic_parked_preflight_never_enqueues_or_forces_resume(isolate
     client.update_record.assert_not_called()
 
 
+def test_4632_wabash_parked_stamp_requires_two_matching_proofs_and_one_shot(isolated_governor, monkeypatch):
+    from unittest.mock import Mock
+    from studio_produce import processor, wabash_native_recovery as wabash
+    import supabase_pipeline
+
+    g = isolated_governor
+    g.enqueue(wabash.REQUEST)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=? WHERE request_id=?", (g.MAX_CONSECUTIVE_YIELDS, wabash.REQUEST))
+    request = {"id": wabash.REQUEST, "fields": {"Production_Notes": "origin=autonomous"}}
+    job = {"step": "stamp", "job_id": wabash.JOB}
+    parent = {"id": wabash.PARENT}
+    rows = [{"id": oid, "fields": {}} for oid in wabash.OUTPUTS]
+    client = Mock()
+    client.get_record.side_effect = lambda table, oid: next(row for row in rows if row["id"] == oid)
+    monkeypatch.setattr(processor, "AirtableClient", lambda: client)
+    monkeypatch.setattr(supabase_pipeline, "studio_write_source", lambda *_: "supabase")
+    monkeypatch.setattr(processor, "load_request", lambda *_: request)
+    monkeypatch.setattr(processor, "read_job", lambda *_: job)
+    monkeypatch.setattr(processor, "job_is_stale", lambda *_: True)
+    monkeypatch.setattr(processor, "needs_selected_photo_acceptance", lambda *_: False)
+    monkeypatch.setattr(processor, "load_parent", lambda *_: parent)
+    monkeypatch.setattr(processor, "load_outputs", lambda *_: rows)
+    proof = Mock(side_effect=[True, False])
+    monkeypatch.setattr(wabash, "candidate", proof)
+    launch = Mock(side_effect=AssertionError("no competing admission"))
+    monkeypatch.setattr(processor, "_launch", launch)
+    assert processor.reconcile_idle_parked_family(wabash.REQUEST) == "family_changed"
+    assert g.producer_queue_state(wabash.REQUEST) == "paused"
+    proof.side_effect = None
+    proof.return_value = True
+    assert processor.reconcile_idle_parked_family(wabash.REQUEST) == "rearmed"
+    assert g.producer_queue_state(wabash.REQUEST) == "queued"
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=? WHERE request_id=?", (g.MAX_CONSECUTIVE_YIELDS, wabash.REQUEST))
+    assert processor.reconcile_idle_parked_family(wabash.REQUEST) == "story_recovery_budget_exhausted"
+    launch.assert_not_called()
+    client.update_record.assert_not_called()
+
+
 def test_4632_idle_render_scan_reuses_corrected_story_guard_and_one_shot_budget(isolated_governor, monkeypatch):
     from unittest.mock import Mock
     from studio_produce import processor, parked_stamp_recovery
