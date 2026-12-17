@@ -213,7 +213,7 @@ def reconcile_idle_parked_family(request_id: str) -> str:
     prepared_scope = prepared.scoped_job(request,job)
     from studio_produce import wabash_native_recovery as wabash
     wabash_scope = wabash.scoped_job(request,job)
-    if not outputs or not all(row.get("id") for row in outputs) or (job.get("step") == "stamp" and len(outputs) != 6 and not prepared_scope and not wabash_scope):
+    if not outputs or not all(row.get("id") for row in outputs):
         return "family_incomplete"
     outputs = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in outputs]
     stamp = job["step"] == "stamp"
@@ -236,24 +236,24 @@ def reconcile_idle_parked_family(request_id: str) -> str:
         return "request_changed"
     # Recheck render authority, including original paid-recovery ownership,
     # after the potentially slow first preflight. A stale view must not rearm.
-    if not stamp or prepared_scope or wabash_scope:
-        fresh_parent = load_parent(client, latest)
-        fresh_outputs = load_outputs(client, request_id, fresh_parent) if fresh_parent else []
-        if (not fresh_parent or fresh_parent != parent
-                or not all(row.get("id") for row in fresh_outputs)
-                or {row["id"] for row in fresh_outputs} != {row["id"] for row in outputs}
-                or len(fresh_outputs) != len(outputs)):
-            return "family_changed"
-        fresh_outputs = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in fresh_outputs]
-        if ({row["id"]: row for row in fresh_outputs} != {row["id"]: row for row in outputs}
-                or not (prepared.prove_family(client,latest,job,fresh_parent,fresh_outputs,admission=True)
-                        if prepared_scope else wabash.candidate(client,latest,job,fresh_parent,fresh_outputs)
-                        if wabash_scope else corrected_story_job_candidate(latest, job, fresh_parent, fresh_outputs, client))):
-            return "family_changed"
-        final_request = load_request(client, request_id)
-        if (final_request.get("id") != request_id or read_job(final_request) != job
-                or final_request.get("fields") != latest.get("fields")):
-            return "request_changed"
+    fresh_parent = load_parent(client, latest)
+    fresh_outputs = load_outputs(client, request_id, fresh_parent) if fresh_parent else []
+    if (not fresh_parent or fresh_parent != parent
+            or not all(row.get("id") for row in fresh_outputs)
+            or {row["id"] for row in fresh_outputs} != {row["id"] for row in outputs}
+            or len(fresh_outputs) != len(outputs)):
+        return "family_changed"
+    fresh_outputs = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in fresh_outputs]
+    if ({row["id"]: row for row in fresh_outputs} != {row["id"]: row for row in outputs}
+            or not (prepared.prove_family(client,latest,job,fresh_parent,fresh_outputs,admission=True)
+                    if prepared_scope else wabash.candidate(client,latest,job,fresh_parent,fresh_outputs)
+                    if wabash_scope else ordinary_committed_stamp_candidate(client,latest,job,fresh_parent,fresh_outputs)
+                    if stamp else corrected_story_job_candidate(latest, job, fresh_parent, fresh_outputs, client))):
+        return "family_changed"
+    final_request = load_request(client, request_id)
+    if (final_request.get("id") != request_id or read_job(final_request) != job
+            or final_request.get("fields") != latest.get("fields")):
+        return "request_changed"
     if prepared_scope and not stamp:
         from studio_produce import queued_gallery_recovery as gallery
         if gallery.scoped_job(request,job):
@@ -359,19 +359,20 @@ def start_job(
                     return {"accepted":False,"already_running":False,"queued":False,
                             "reason":reason,"job":job,"production_request_record_id":request_id}
                 from studio_produce.parked_stamp_recovery import (
-                    SCOPE, committed_stamp_candidate, ordinary_committed_stamp_candidate,
+                    SCOPE, committed_stamp_candidate,
                 )
-                from studio_produce.constants import PLATFORM_OUTPUTS_TABLE
                 parent = load_parent(client,request)
                 outputs = load_outputs(client,request_id,parent) if parent else []
                 if request_id in SCOPE:
                     candidate = committed_stamp_candidate(client,request,job,parent,outputs)
                 else:
-                    # Compatibility lists omit ownership fields. Use complete
-                    # records before accepting a newly corrected family.
-                    outputs = [client.get_record(PLATFORM_OUTPUTS_TABLE,row["id"])
-                               for row in outputs if row.get("id")]
-                    candidate = ordinary_committed_stamp_candidate(client,request,job,parent,outputs)
+                    reason = reconcile_idle_parked_family(request_id)
+                    if reason == "rearmed":
+                        _ensure_service_dispatcher()
+                        return {"accepted":True,"already_running":False,"queued":True,
+                                "recovery":"committed_stamp_rearmed","job":job,
+                                "production_request_record_id":request_id}
+                    candidate = False
                 if candidate:
                     reason = governor.rearm_parked_story_job(
                         request_id,job["job_id"],committed_stamp=True)

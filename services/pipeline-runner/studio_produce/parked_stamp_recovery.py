@@ -256,10 +256,13 @@ def exact_reserved_stamp_seed(request, job, parent, row):
 
 
 def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=read_committed_fanout, rest=None, admission=True, ordinary_scope=None):
+    from studio_produce.wabash_native_recovery import seed as native_seed, ordinary_plan_matches
+    variable = ordinary_scope is not None and ordinary_plan_matches(request,outputs)
+    count = len(ordinary_scope[2]) if variable else 6
     if (not scope_matches(request,job,parent,scope=ordinary_scope)
             or (admission and (job.get("detail") != WAIT_DETAIL or not job_is_stale(job)))
-            or len(outputs) != 6
-            or len({o.get("id") for o in outputs}) != 6
+            or len(outputs) != count
+            or len({o.get("id") for o in outputs}) != count
             or any(field_str(request,k) != "Ready" for k in
                 ("Studio_Master_Asset_Status","Studio_Variant_Status","Studio_Output_Plan_Status"))):
         return False
@@ -307,6 +310,7 @@ def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=r
                     or producer_claim_route(o)):
                 return False
             status = field_str(o,"Render_Status")
+            native = variable and native_seed(request,o)
             if status == "Rendered":
                 if (field_str(o,"Output_Status") != "Ready for Review"
                         or not all(field_str(o,k) for k in ("Remotion_Job_ID","Final_File_URL","Studio_Preview_URL"))):
@@ -314,7 +318,7 @@ def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=r
                 continue
             if (field_str(o,"Output_Status") != "In Production"
                     or (status not in {"","Blocked"} and not (ordinary_scope is not None
-                        and untouched_ready_story_seed(request,o)))
+                        and (untouched_ready_story_seed(request,o) or native)))
                     or (status == "Blocked" and (
                         (ventanita and (field_str(o,"Studio_Output_Type") != ("Video Draft" if number == 11895 else "Reel")
                                        or field_str(o,"Remotion_Error_Message")
@@ -322,8 +326,9 @@ def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=r
                         or (not ventanita and (field_str(o,"Studio_Output_Type") != "Story"
                             or field_str(o,"Remotion_Error_Message") != STORY_MISSING_SENTENCE))))
                     or any(field_str(o,k) for k in ("Remotion_Job_ID","Remotion_Status_URL",
-                        "Final_File_URL","Final_File_ID","Studio_Preview_URL","Publish_Asset_URL",
+                        "Final_File_URL","Final_File_ID","Publish_Asset_URL",
                         RECEIPT,"Studio_Selected_Photo_Render_Claim"))
+                    or (field_str(o,"Studio_Preview_URL") and not native)
                     or (field_str(o,"Scheduled_Post_Date") and not (ordinary_scope is not None
                         and exact_reserved_stamp_seed(request,job,parent,o)))
                     or claim_marker(o) is not None):
@@ -337,7 +342,13 @@ def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=r
             from supabase_pipeline import _rest
             rest = lambda path: _rest(client._settings,path,"GET")
         claims = rest(LEDGER+"?output_id=in.("+",".join(pending)+")&select=claim_id&limit=1")
-        return isinstance(claims,list) and not claims
+        if not isinstance(claims,list) or claims:
+            return False
+        if variable:
+            stories = rest("studio_story_narration_claims?content_record_id=eq."+parent["id"]+"&select=claim_token&limit=1")
+            if not isinstance(stories,list) or stories:
+                return False
+        return True
     except (TypeError,ValueError,KeyError,RuntimeError):
         return False
 
@@ -350,13 +361,17 @@ def ordinary_committed_stamp_candidate(client, request, job, parent, outputs, *,
     output mutation occurs here. The governor independently enforces an
     exhausted yield budget, no active lease and a one-shot logical-job receipt.
     """
+    from studio_produce.wabash_native_recovery import seed as native_seed, ordinary_plan_matches
+    variable = ordinary_plan_matches(request,outputs)
     if (not parent or request.get("id") in SCOPE
             or field_str(request,"Production_Notes").strip() != "origin=autonomous"
             or field_str(request,"Script_Mode").lower() != "ai decides"
             or field_str(request,"Voiceover_Mode").lower() != "yes"
             or field_str(parent,"Voiceover_URL")
+            or (variable and (field_str(parent,"Voiceover_Normalization_Details")
+                              or field(parent,"Do_Not_Produce") is True or field(request,"Do_Not_Produce") is True))
             or job.get("detail") != WAIT_DETAIL
-            or not job.get("job_id") or len(outputs) != 6
+            or not job.get("job_id") or (len(outputs) != 6 and not variable)
             or not job_is_stale(job)):
         return False
     try:
@@ -366,14 +381,15 @@ def ordinary_committed_stamp_candidate(client, request, job, parent, outputs, *,
             number=int(field_str(row,"Output_ID"))
             if (number in numbers or field_str(row,"Output_Status") != "In Production"
                     or (field_str(row,"Render_Status") not in {"","Blocked"}
-                        and not untouched_ready_story_seed(request,row))
+                        and not untouched_ready_story_seed(request,row)
+                        and not (variable and native_seed(request,row)))
                     or field_str(row,"Voiceover_URL")
                     or field(row,"Do_Not_Publish") not in (True,False)):
                 return False
             numbers.add(number)
             if field(row,"Do_Not_Publish") is True:
                 held.add(number)
-        if len(held)==len(numbers):
+        if len(held)==len(numbers) or (variable and len(outputs) != 6 and held):
             return False
         scope=(job["job_id"],parent["id"],numbers,held)
         return committed_stamp_candidate(client,request,job,parent,outputs,
