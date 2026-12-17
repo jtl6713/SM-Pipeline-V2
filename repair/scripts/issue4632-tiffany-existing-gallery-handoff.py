@@ -54,7 +54,15 @@ def main():
     from airtable.client import AirtableClient
     from supabase_pipeline import _rest,studio_write_source
     from studio_produce.constants import PLATFORM_OUTPUTS_TABLE
-    need(PIPELINE_RUNNER_CODE_VERSION in VERSIONS and g.enabled() and not g.recovery_read_only_active(),"local_version")
+    new_version="2026-12-17-service-owned-dispatch-4632"
+    if PIPELINE_RUNNER_CODE_VERSION==new_version:
+        # Deployment status alone is insufficient; verify exact reviewed local modules.
+        expected={"config.py":"1c0c5a37d8b2dd3d0e5e36252bc225066661bb02","studio_produce/native_gallery.py":"3bece59a226555dd2ecbaaba56a8c6ad53f25d17","studio_produce/workload_governor.py":"e25504531d284721f076e12dc2c625ff7c4d4875","supabase_pipeline.py":"20277c2f0d74b0131ccdaad3bd259e27cd13c529","render/fields.py":"6b8d39737a2c674066a951cc727dd581f0d31ffe","airtable/client.py":"a1b256b9fb808ee0b12a9a99a9e2d28c0c48d6dc","studio_produce/constants.py":"f9660d5d1618de486c1978cb96d35d718aa8fcf0"}
+        for path,sha in expected.items():
+            raw=(RUNNER/path).read_bytes()
+            need(any(hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()==sha for data in (raw,raw.replace(b"\r\n",b"\n"))),"local_source_drift")
+    need(PIPELINE_RUNNER_CODE_VERSION in VERSIONS|{new_version},"local_version")
+    need(g.enabled() and not g.recovery_read_only_active(),"local_governor_or_read_only")
     client=AirtableClient();cfg=client._settings;need(studio_write_source(cfg)=="supabase","canonical_authority")
     rh={"X-Pipeline-Secret":os.environ["PIPELINE_RUNNER_SHARED_SECRET"]}
     def read(path):return _rest(cfg,path,"GET")
