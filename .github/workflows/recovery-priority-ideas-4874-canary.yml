@@ -1,0 +1,100 @@
+name: Recovery Worker 4874 Protected Ideas Denied Canary
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/recovery-priority-ideas-4874-canary.yml'
+      - 'deploy/recovery-priority-ideas-4874-canary.json'
+      - 'repair/scripts/recovery-shadow-canary-4874*'
+      - 'apps/studio-recovery-worker/wrangler.priority-ideas.jsonc'
+  push:
+    branches: [main]
+    paths: ['deploy/recovery-priority-ideas-4874-canary.json']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'push' && 'studio-recovery-worker-protected-release' || format('recovery-4874-pr-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Guardrails and exact Ideas-only action binding
+        run: |
+          node --test apps/studio-recovery-worker/shadow.test.mjs repair/scripts/recovery-shadow-canary-4874.test.mjs
+          if test -f deploy/recovery-priority-ideas-4874-canary.json; then
+            jq -e '.schema==1 and .operation=="ideas_denied_canary_only" and .target=="studio-recovery-worker" and .actions_enabled==false and .ideas_request_enabled==true and .production_request_enabled==false and .crons==["*/5 * * * *"] and (.expected_worker_version|test("^[0-9a-f-]{36}$")) and (.expected_source_version|test("^[0-9a-f-]{36}$")) and (.source_release_run|test("^[0-9]+$")) and ((.source_min_observed_at|fromdateiso8601)>0)' deploy/recovery-priority-ideas-4874-canary.json
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then exit 1; fi
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';import fs from 'node:fs';
+          const base=JSON.parse(fs.readFileSync('apps/studio-recovery-worker/wrangler.shadow.jsonc'));
+          const shadow=JSON.parse(fs.readFileSync('apps/studio-recovery-worker/wrangler.priority-ideas.jsonc'));
+          assert.deepEqual(shadow,{...base,vars:{...base.vars,RECOVERY_IDEAS_INTERVENTION:'true'},services:[...base.services,{binding:'STUDIO_RECOVERY_ACTIONS',service:'chicagoshining-studio-api',entrypoint:'RecoveryPriorityIntervention'}]});
+          NODE
+      - name: Pinned Wrangler dry-run
+        run: |
+          mkdir -p /tmp/recovery-worker-shadow-refresh-4874
+          cd /tmp/recovery-worker-shadow-refresh-4874
+          npm install --no-save wrangler@4.123.0
+          ./node_modules/.bin/wrangler deploy --config "$GITHUB_WORKSPACE/apps/studio-recovery-worker/wrangler.priority-ideas.jsonc" --dry-run --outdir dryrun
+  denied_canary:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Existing target exact version, private status and fresh priority source
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          marker=deploy/recovery-priority-ideas-4874-canary.json
+          export RECOVERY_SHADOW_EXPECTED_VERSION="$(jq -er '.expected_worker_version' "$marker")"
+          export RECOVERY_SHADOW_EXPECTED_SOURCE_VERSION="$(jq -er '.expected_source_version' "$marker")"
+          node repair/scripts/recovery-shadow-canary-4874.mjs inspect-existing-shadow
+          export RECOVERY_SHADOW_REQUIRE_PRIORITY_TRIAGE=true
+          export RECOVERY_SHADOW_MIN_OBSERVED_AT="$(date -u -d "$(jq -er '.source_min_observed_at' "$marker")" +%s%3N)"
+          node repair/scripts/recovery-shadow-canary-4874.mjs source-readback
+          cp recovery-shadow-4874-source-readback.json recovery-shadow-4874-source-before-refresh.json
+          node repair/scripts/recovery-shadow-canary-4874.mjs ownership-readback
+          cp recovery-shadow-4874-ownership-readback.json recovery-shadow-4874-ownership-before-canary.json
+      - name: Install fixed Ideas-only request binding; source ownership remains legacy
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/recovery-worker-shadow-refresh-live-4874
+          cd /tmp/recovery-worker-shadow-refresh-live-4874
+          npm install --no-save wrangler@4.123.0
+          echo "RECOVERY_SHADOW_ACTIVATION_AT=$(date +%s%3N)" >> "$GITHUB_ENV"
+          ./node_modules/.bin/wrangler deploy --config "$GITHUB_WORKSPACE/apps/studio-recovery-worker/wrangler.priority-ideas.jsonc" | tee "$GITHUB_WORKSPACE/recovery-shadow-4874-refresh-wrangler.txt"
+      - name: Confirm natural Ideas request denied by legacy epoch 1; no Production request
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          marker=deploy/recovery-priority-ideas-4874-canary.json
+          export RECOVERY_SHADOW_REQUIRE_PRIORITY_TRIAGE=true
+          export RECOVERY_SHADOW_EXPECTED_SOURCE_VERSION="$(jq -er '.expected_source_version' "$marker")"
+          export RECOVERY_SHADOW_MIN_OBSERVED_AT="$(date -u -d "$(jq -er '.source_min_observed_at' "$marker")" +%s%3N)"
+          deployed="$(sed -n 's/.*Current Version ID: \([0-9a-f-]*\).*/\1/p' recovery-shadow-4874-refresh-wrangler.txt | tail -1)"
+          test -n "$deployed"
+          export RECOVERY_SHADOW_EXPECTED_VERSION="$deployed"
+          node repair/scripts/recovery-shadow-canary-4874.mjs priority-ideas-denied
+          jq -e --arg id "$deployed" --arg prior "$(jq -er '.expected_worker_version' "$marker")" '.targetVersion==$id and .targetVersion!=$prior and .status=="verified" and .temporaryBridgeDeleted==true' recovery-shadow-4874-priority-ideas-denied.json
+          node repair/scripts/recovery-shadow-canary-4874.mjs ownership-readback
+          node repair/scripts/recovery-shadow-canary-4874.mjs source-readback
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recovery-priority-ideas-4874-denied-canary-receipts
+          path: recovery-shadow-4874-*
+          if-no-files-found: warn
