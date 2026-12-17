@@ -264,3 +264,66 @@ def test_exact_precaptioned_adler_story_is_eligible_without_mutation(family, sto
         row["fields"]=saved
     row["id"]="recOther"
     assert not candidate(family)
+
+
+def planned_family(family, keys, native=False):
+    request,job,parent,rows=family
+    rows[:] = rows[:len(keys)]
+    request["fields"].update({
+        "Master_Content_Type":"Carousel" if native else "Vertical Short Video",
+        "Studio_Master_Assets_JSON":[{"id":"master1"},{"id":"master2"}],
+        "Studio_Output_Plan_JSON":{"schema_version":"item4.output-plan.1",
+            "production_request_record_id":request["id"],"items":[
+                {"platform":p,"output_type":k,"aspect_ratio":r} for p,k,r in keys]}})
+    for idx,(row,(platform,kind,ratio)) in enumerate(zip(rows,keys)):
+        f=row["fields"]
+        f.pop("Publish_Hold_Reason",None); f.pop("Publish_Hold_Source",None)
+        clips=[{"source_asset_id":"master"+str(n),"media_asset_record_id":"rec"+str(n).zfill(14),
+                "google_drive_file_id":"drive"+str(n).zfill(16),"order":n,
+                "url":"https://media.chicagoshining.com/studio/previews/clip"+str(n)}
+               for n in (1,2)]
+        dest="recDestination"+str(idx)
+        f.update({"Do_Not_Publish":False,"Platform":platform,"Studio_Output_Type":kind,
+            "Review_Status":"Pending Review","Render_Status":"Native Photo Route" if native else "",
+            "Production_Request_Output":[dest],"Selected_Clip_Count":2,
+            "Selected_Assets_JSON":{"authority":"studio_owner_uploaded_exact_source",
+                "production_request_record_id":request["id"],"production_request_output_record_id":dest,
+                "platform":platform,"output_type":kind,"aspect_ratio":ratio,
+                "selection_status":"Selected","validation_status":"Valid","selected_clips":clips},
+            "Render_Clip_List_JSON":deepcopy(clips)})
+    return family
+
+
+def test_committed_subset_rearms_only_original_plan(family):
+    planned_family(family,[("YouTube","Short","9:16"),("Facebook","Reel","9:16")])
+    assert candidate(family)
+    assert not candidate(family,parity=Mock(return_value=False))
+    for drift in ("missing","duplicate","wrong_destination","wrong_plan","hold","existing_claim"):
+        bad=deepcopy(family)
+        if drift=="missing": bad[3].pop()
+        elif drift=="duplicate": bad[3][1]=deepcopy(bad[3][0])
+        elif drift=="wrong_destination": bad[3][0]["fields"]["Production_Request_Output"]=["other"]
+        elif drift=="wrong_plan": bad[0]["fields"]["Studio_Output_Plan_JSON"]["items"][0]["platform"]="TikTok"
+        elif drift=="hold": bad[3][0]["fields"]["Do_Not_Publish"]=True
+        elif drift=="existing_claim": bad[3][0]["fields"]["Remotion_Job_ID"]="job"
+        assert not candidate(bad),drift
+    assert not candidate(family,rest=Mock(side_effect=[[],[{"claim_token":"old"}]]))
+
+
+def test_committed_native_original_preview_and_source_order(family):
+    from studio_produce import wabash_native_recovery as native
+    planned_family(family,[("Instagram","Carousel","4:5"),("Facebook","Multi-Image Post","4:5"),
+                           ("TikTok","Multi-Photo","9:16")],native=True)
+    last=family[3][-1]["fields"]
+    last["Studio_Preview_URL"]=last["Selected_Assets_JSON"]["selected_clips"][0]["url"]
+    assert native.seed(family[0],family[3][-1])
+    assert candidate(family)
+    for drift in ("preview","order","hold","approval","manifest","existing_job"):
+        bad=deepcopy(family); fields=bad[3][-1]["fields"]
+        if drift=="preview": fields["Studio_Preview_URL"]="https://example.invalid/other"
+        elif drift=="order": fields["Selected_Assets_JSON"]["selected_clips"].reverse()
+        elif drift=="hold": fields["Publish_Hold_Reason"]="owner"
+        elif drift=="approval": fields["Production_Approved_At"]="now"
+        elif drift=="manifest": fields["Render_Clip_List_JSON"]=[]
+        elif drift=="existing_job": fields["Remotion_Job_ID"]="existing"
+        assert not candidate(bad),drift
