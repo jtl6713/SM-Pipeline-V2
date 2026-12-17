@@ -1,0 +1,115 @@
+name: Recovery Worker 4874 Protected Production Denied Canary
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/recovery-priority-production-4874-canary.yml'
+      - 'deploy/recovery-priority-production-4874-canary.json'
+      - 'repair/scripts/recovery-shadow-canary-4874*'
+      - 'apps/studio-recovery-worker/wrangler.priority-ideas-production.jsonc'
+  push:
+    branches: [main]
+    paths: ['deploy/recovery-priority-production-4874-canary.json']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'push' && 'studio-recovery-worker-protected-release' || format('recovery-4874-pr-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Guardrails and exact additional Production request flag
+        run: |
+          node --test apps/studio-recovery-worker/shadow.test.mjs repair/scripts/recovery-shadow-canary-4874.test.mjs
+          if test -f deploy/recovery-priority-production-4874-canary.json; then
+            jq -e '.schema==1 and .operation=="production_denied_canary_only" and .target=="studio-recovery-worker" and .ideas_owner_epoch==2 and .production_owner_epoch==1 and .ideas_request_enabled==true and .production_request_enabled==true and (.verified_ideas_slots|length==2 and all(.[]; type=="number" and .>=0 and floor==. and .%5==0) and (.[1]-.[0])>=5) and (.verified_ideas_runs|length==2 and all(.[]; test("^[0-9]+$")) and .[0]!=.[1]) and .crons==["*/5 * * * *"] and (.expected_worker_version|test("^[0-9a-f-]{36}$")) and (.expected_source_version|test("^[0-9a-f-]{36}$")) and (.source_release_run|test("^[0-9]+$")) and ((.source_min_observed_at|fromdateiso8601)>0)' deploy/recovery-priority-production-4874-canary.json
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then exit 1; fi
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';import fs from 'node:fs';
+          const base=JSON.parse(fs.readFileSync('apps/studio-recovery-worker/wrangler.priority-ideas.jsonc'));
+          const shadow=JSON.parse(fs.readFileSync('apps/studio-recovery-worker/wrangler.priority-ideas-production.jsonc'));
+          assert.deepEqual(shadow,{...base,vars:{...base.vars,RECOVERY_PRODUCTION_INTERVENTION:'true'}});
+          NODE
+      - name: Pinned Wrangler dry-run
+        run: |
+          mkdir -p /tmp/recovery-worker-shadow-refresh-4874
+          cd /tmp/recovery-worker-shadow-refresh-4874
+          npm install --no-save wrangler@4.123.0
+          ./node_modules/.bin/wrangler deploy --config "$GITHUB_WORKSPACE/apps/studio-recovery-worker/wrangler.priority-ideas-production.jsonc" --dry-run --outdir dryrun
+  denied_canary:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Existing active Ideas target and two-cycle evidence, current source with Production legacy
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          marker=deploy/recovery-priority-production-4874-canary.json
+          export RECOVERY_SHADOW_EXPECTED_VERSION="$(jq -er '.expected_worker_version' "$marker")"
+          export RECOVERY_SHADOW_EXPECTED_SOURCE_VERSION="$(jq -er '.expected_source_version' "$marker")"
+          export RECOVERY_SHADOW_REQUIRE_PRIORITY_TRIAGE=true
+          export RECOVERY_SHADOW_MIN_OBSERVED_AT="$(date -u -d "$(jq -er '.source_min_observed_at' "$marker")" +%s%3N)"
+          node repair/scripts/recovery-shadow-canary-4874.mjs source-readback
+          cp recovery-shadow-4874-source-readback.json recovery-shadow-4874-source-before-refresh.json
+          export RECOVERY_SHADOW_ACTIVATION_AT="$RECOVERY_SHADOW_MIN_OBSERVED_AT"
+          export RECOVERY_PRIORITY_MIN_SLOT="$(jq -er '.verified_ideas_slots[0]' "$marker")"
+          node repair/scripts/recovery-shadow-canary-4874.mjs priority-ideas-active
+          node repair/scripts/recovery-shadow-canary-4874.mjs ideas-active-readback
+          jq -e --argjson verified "$(jq -er '.verified_ideas_slots[1]' "$marker")" '.evidence.asset_ready_ideas.lastReceipt.slot>=$verified and .evidence.asset_ready_ideas.lastReceipt.native.errors==0' recovery-shadow-4874-ideas-active-readback.json
+          cp recovery-shadow-4874-ideas-active-readback.json recovery-shadow-4874-ownership-before-canary.json
+      - name: Add only Production request flag; Production source ownership remains legacy
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/recovery-worker-shadow-refresh-live-4874
+          cd /tmp/recovery-worker-shadow-refresh-live-4874
+          npm install --no-save wrangler@4.123.0
+          echo "RECOVERY_SHADOW_ACTIVATION_AT=$(date +%s%3N)" >> "$GITHUB_ENV"
+          ./node_modules/.bin/wrangler deploy --config "$GITHUB_WORKSPACE/apps/studio-recovery-worker/wrangler.priority-ideas-production.jsonc" | tee "$GITHUB_WORKSPACE/recovery-shadow-4874-refresh-wrangler.txt"
+      - name: Confirm natural Production request denied by legacy epoch 1 and active Ideas remains healthy
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          marker=deploy/recovery-priority-production-4874-canary.json
+          export RECOVERY_SHADOW_REQUIRE_PRIORITY_TRIAGE=true
+          export RECOVERY_SHADOW_EXPECTED_SOURCE_VERSION="$(jq -er '.expected_source_version' "$marker")"
+          export RECOVERY_SHADOW_MIN_OBSERVED_AT="$(date -u -d "$(jq -er '.source_min_observed_at' "$marker")" +%s%3N)"
+          deployed="$(sed -n 's/.*Current Version ID: \([0-9a-f-]*\).*/\1/p' recovery-shadow-4874-refresh-wrangler.txt | tail -1)"
+          test -n "$deployed"
+          export RECOVERY_SHADOW_EXPECTED_VERSION="$deployed"
+          node repair/scripts/recovery-shadow-canary-4874.mjs priority-production-denied
+          jq -e --arg id "$deployed" --arg prior "$(jq -er '.expected_worker_version' "$marker")" '.targetVersion==$id and .targetVersion!=$prior and .status=="verified" and .temporaryBridgeDeleted==true' recovery-shadow-4874-priority-production-denied.json
+          export RECOVERY_PRIORITY_MIN_SLOT="$(jq -er '.verified_ideas_slots[1]' "$marker")"
+          node repair/scripts/recovery-shadow-canary-4874.mjs ideas-active-readback
+          jq -e '.evidence.asset_ready_ideas.lastReceipt.native.errors==0' recovery-shadow-4874-ideas-active-readback.json
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';import assert from 'node:assert/strict';
+          const target=JSON.parse(fs.readFileSync('recovery-shadow-4874-priority-production-denied.json'));
+          const source=JSON.parse(fs.readFileSync('recovery-shadow-4874-ideas-active-readback.json'));
+          const a=target.evidence.agents.find(r=>r.agent==='asset_ready_ideas').intervention;
+          const receipt=source.evidence.asset_ready_ideas.lastReceipt;
+          assert.equal(target.sourceVersion,source.targetVersion);
+          assert.equal(Math.floor(a.startedAt/60000),receipt.slot);
+          assert.ok(receipt.at>=a.startedAt&&receipt.at<=a.finishedAt);
+          NODE
+          node repair/scripts/recovery-shadow-canary-4874.mjs source-readback
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recovery-priority-production-4874-denied-canary-receipts
+          path: recovery-shadow-4874-*
+          if-no-files-found: warn
