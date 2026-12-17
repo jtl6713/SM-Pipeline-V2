@@ -116,7 +116,7 @@ def main():
         x=rows(table,**filters);need(len(x)==1,"canonical_identity");return x[0]
     def health():
         h=req("GET",LOCAL+"/health");w=req("GET",LOCAL+"/admin/workload",rh)
-        need(h.get("ok") is True and h.get("version")=="2026-12-16-fb2-invalid-media-fence-975a" and h.get("studio_write_source")==h.get("studio_phase6_write_source")=="supabase"
+        need(h.get("ok") is True and h.get("version")=="2026-12-16-wabash-native-stamp-4632" and h.get("studio_write_source")==h.get("studio_phase6_write_source")=="supabase"
              and h.get("supabase_pipeline_writes") is True and h.get("recovery_read_only") is False and h.get("airtable_activity",{}).get("any_activity") is False
              and w.get("ok") is True and w.get("enabled") is True and w.get("database_circuit_phase")=="closed" and w.get("admission_paused") is False
              and w.get("smv1_maintenance_active") is False and w.get("coordination_store_id")==g.coordination_store_id(),"health_or_governor")
