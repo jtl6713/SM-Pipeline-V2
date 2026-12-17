@@ -1,0 +1,37 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,buildBridgeSource} from './recovery-shadow-canary-4874.mjs';
+import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
+const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
+const vars=['RECOVERY_SHADOW_ENABLED','RECOVERY_PAST_DUE_MODE','RECOVERY_FAILED_MODE','RECOVERY_IDEAS_MODE','RECOVERY_PRODUCTION_MODE'];
+const bindings=()=>[...vars.map((name,i)=>({type:'plain_text',name,text:i?'paused':'false'})),{type:'service',name:'STUDIO_RECOVERY_SOURCE',service:'chicagoshining-studio-api',entrypoint:'RecoveryShadowSource'},{type:'durable_object_namespace',name:'RECOVERY_SHADOW_STATE'}];
+const subdomain={enabled:false,previews_enabled:false};
+test('dormant verification rejects any cron, public path, action flag or broad service binding',()=>{
+ assert.doesNotThrow(()=>verifyDormantBindings(bindings(),[],subdomain));
+ for(const bad of [b=>b[0].text='true',b=>delete b[5].entrypoint,b=>b.push({type:'secret_text',name:'SUPABASE_SERVICE_ROLE_KEY'}),b=>b[6].type='r2_bucket']){
+  const b=bindings();bad(b);assert.throws(()=>verifyDormantBindings(b,[],subdomain));
+ }
+ assert.throws(()=>verifyDormantBindings(bindings(),[{cron:'*/5 * * * *'}],subdomain));
+ assert.throws(()=>verifyDormantBindings(bindings(),[],{...subdomain,enabled:true}));
+});
+test('all four private health states must be paused with mutation disabled',()=>{
+ const health={schema:1,mutationsEnabled:false,agents:AGENTS.map(agent=>({agent,mode:'paused',status:'paused',mutationsEnabled:false}))};
+ assert.equal(verifyDormantHealth(health),health);
+ assert.throws(()=>verifyDormantHealth({...health,agents:health.agents.slice(0,3)}));
+ health.agents[0].mode='shadow';assert.throws(()=>verifyDormantHealth(health));
+});
+test('complete pinned snapshot must contain EXACT approved scope, not any four profiles',()=>{
+ const now=Date.now(),buckets=Object.fromEntries(AGENTS.map((agent,i)=>[agent,{coverage:['home_exception_membership','home_exception_membership','unpromoted_inventory_only','active_inventory_only'][i],unit:i===2?'idea':'output',rawCount:0,rows:[]}]));
+ const snapshot={schema:1,source:'supabase_home_cache',generation:now+'-00000000-0000-4000-8000-000000000001',observedAt:now,profiles,buckets};
+ assert.equal(verifySourceSnapshot(snapshot,now).buckets.failed.rawCount,0);
+ assert.throws(()=>verifySourceSnapshot({...snapshot,profiles:[...profiles.slice(0,3),'rec00000000000000']},now));
+ assert.throws(()=>verifySourceSnapshot({...snapshot,observedAt:now-600000},now));
+});
+test('ephemeral bridge routes only credentialed exact GET with no caller input to the approved method',async()=>{
+ const token='a'.repeat(64);const source=buildBridgeSource(token,'source');const {default:bridge}=await import('data:text/javascript,'+encodeURIComponent(source));let calls=0;
+ const env={SCOPED:{readInventory:async()=>{calls++;return {ok:true};}}};
+ for(const [url,init] of [['https://bridge/probe',{}],['https://bridge/other',{headers:{Authorization:'Bearer '+token}}],['https://bridge/probe?query=anything',{headers:{Authorization:'Bearer '+token}}],['https://bridge/probe',{method:'POST',headers:{Authorization:'Bearer '+token}}]])assert.equal((await bridge.fetch(new Request(url,init),env)).status,404);
+ assert.equal(calls,0);
+ assert.deepEqual(await (await bridge.fetch(new Request('https://bridge/probe',{headers:{Authorization:'Bearer '+token}}),env)).json(),{ok:true});assert.equal(calls,1);
+ assert.throws(()=>buildBridgeSource('not-a-token','source'));assert.throws(()=>buildBridgeSource(token,'mutate'));
+});
