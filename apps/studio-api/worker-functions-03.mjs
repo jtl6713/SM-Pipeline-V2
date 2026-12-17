@@ -55,6 +55,7 @@ import { withPhase5SyncLease } from "./supabase-sync-lease.mjs";
 import { homeApprovedExceptionKind, homeIsUnpublishedFailure, homeOutputInProduction, homeOwnerManualActionReason } from "./profile-summary-classification.mjs";
 import { productionDiagnosticsSummary } from "./production-output-diagnostics.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
+import {exactProductionAgentProfiles,scopedProductionPair} from "./recovery-priority-production-contract.mjs";
 import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, autonomousLibraryOrigin, autonomousPhotoWaitOrigin, guardedAutonomousLibraryRecoveryEligible, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent, repairPhotoWaitRequestBacklink } from "./submitted-approval-recovery.mjs";
 import {
   studioReadSource,
@@ -10573,7 +10574,10 @@ export function cadenceScheduleSync(ctx, env, options = {}) {
 }
 /*__STUDIO_WORKER_END:cadenceScheduleSync__*/
 
-export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = null, guardedSelectedPhotoOnly = false } = {}) {
+export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = null, guardedSelectedPhotoOnly = false, agentRecoveryProfiles = null, agentRecoveryHealthy = () => true } = {}) {
+  const agentEvaluation=agentRecoveryProfiles!==null?{status:'adapter_evaluated',scanned:0,examined:0,attempted:0,confirmedPromoted:0,deferred:0,scopeWithheld:0,healthDeferred:false}:null;
+  if(agentEvaluation&&(!guardedSelectedPhotoOnly||!exactProductionAgentProfiles(agentRecoveryProfiles)||!agentRecoveryHealthy()))return {status:'scope_or_health_unverified'};
+  let scanVerified=true;
   // Detect ALL stale Submitted approvals, including those whose
   // Promoted_Content_Item backlink was never written. An I4 Idea/Content
   // relationship, not that fallible request backlink, supplies the proof.
@@ -10613,17 +10617,21 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
       return rows.map(airtableShapedProductionRequestFromSupabase);
     })
   ).catch((error) => {
+    scanVerified=false;
     console.warn("Studio submitted approval recovery scan unavailable", error);
     return [];
   });
+  if(agentEvaluation){if(!scanVerified)return {status:'scan_unavailable'};agentEvaluation.scanned=pending.length;}
   let attemptedSubmitted = false;
   for (const pendingRequest of orderSubmittedRecoveryRequests(pending, f)) {
     if (attemptedSubmitted) break; // one verified fanout attempt per cron tick
+    if(agentEvaluation){if(!agentRecoveryHealthy()){agentEvaluation.healthDeferred=true;break;}agentEvaluation.examined++;}
     const photoWaitRecovery = guardedSelectedPhotoOnly && autonomousPhotoWaitOrigin(f(pendingRequest,"Production_Notes"));
     const libraryRecovery = guardedSelectedPhotoOnly && (autonomousLibraryOrigin(f(pendingRequest,"Production_Notes")) || photoWaitRecovery);
     if (guardedSelectedPhotoOnly && (windowsOutageRetiredRequest(pendingRequest.id)
       || (!libraryRecovery && !selectedPhotoReviewFanout(f(pendingRequest,"Production_Notes"),f(pendingRequest,"Request_Status"))))) continue;
     let leaseIdeaId = null, leaseToken = null, leaseHeartbeat = null, recoveryProbe = false;
+    let scopedProfile=null, scopeVerified=!agentEvaluation;
     const age = submittedApprovalAge(f(pendingRequest, "Submitted_At"));
     // Missing Submitted_At is common in Supabase-origin autonomous requests.
     // Do not silently discard them: the separate two-way I4 ownership proof
@@ -10644,6 +10652,12 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         continue;
       }
       const parent = await airtableFetch(env, env.AIRTABLE_CONTENT_TABLE_ID, candidateParentId);
+      if(agentEvaluation){
+        scopedProfile=scopedProductionPair(agentRecoveryProfiles,f(idea,'Content_Profile'),f(parent,'Content_Profile'));
+        if(!scopedProfile){agentEvaluation.scopeWithheld++;continue;}
+        scopeVerified=true;
+        if(!agentRecoveryHealthy()){agentEvaluation.healthDeferred=true;break;}
+      }
       const ownership = {
         requestId: pendingRequest.id,
         requestStatus: String(f(pendingRequest, "Request_Status") || ""),
@@ -10698,6 +10712,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
       }
       // Re-read immediately before any mutation to ensure a concurrent
       // finalizer did not complete or change the parent in the meantime.
+      if(agentEvaluation)scopeVerified=false;
       const latest = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, pendingRequest.id);
       if (String(f(latest, "Request_Status") || "") !== "Submitted") continue;
       // Re-read both ends of the I4 relationship as well. A concurrent
@@ -10706,6 +10721,11 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id),
         airtableFetch(env, env.AIRTABLE_CONTENT_TABLE_ID, parent.id),
       ]);
+      if(agentEvaluation){
+        if(scopedProductionPair(agentRecoveryProfiles,f(currentIdea,'Content_Profile'),f(currentParent,'Content_Profile'))!==scopedProfile){agentEvaluation.scopeWithheld++;continue;}
+        scopeVerified=true;
+        if(!agentRecoveryHealthy()){agentEvaluation.healthDeferred=true;break;}
+      }
       const currentOwnership = {
         requestId: latest.id,
         requestStatus: String(f(latest, "Request_Status") || ""),
@@ -10843,6 +10863,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         if (linked.length !== 1 || linked[0] !== latestProof.parentId)
           throw new Error("Promoted_Content_Item repair failed readback; no fanout performed");
       }
+      if(agentEvaluation&&!agentRecoveryHealthy()){agentEvaluation.healthDeferred=true;break;}
       if (guardedSelectedPhotoOnly) leaseHeartbeat.assertOwned();
       const finalized = libraryRecovery
         ? await finalizeProductionRequestPromotion(env, latest.id, currentIdea, ctx,
@@ -10850,6 +10871,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
               resumeExistingProducerOnly:photoWaitRecovery})
         : await finalizeProductionRequestPromotion(env, latest.id, currentIdea, ctx);
       if (String(f(finalized?.requestRecord, "Request_Status") || "") === "Promoted") {
+        if(agentEvaluation)agentEvaluation.confirmedPromoted++;
         // Only a confirmed Promoted readback clears the recovery error.
         await airtableFetch(env, PRODUCTION_REQUEST_TABLE, latest.id, {
           method: "PATCH",
@@ -10872,6 +10894,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         });
       }
     } catch (error) {
+      if(agentEvaluation){agentEvaluation.deferred++;if(!scopeVerified)continue;}
       console.warn("Studio submitted approval recovery deferred", pendingRequest.id, error);
       // Persist why automatic recovery failed. Never alter status/owner
       // and never rerun I3; the next tick can fairly try another request.
@@ -10891,7 +10914,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
     }
   }
   // Guarded scheduling never enters the broad historical Promoted repair lane.
-  if (guardedSelectedPhotoOnly) return [];
+  if (guardedSelectedPhotoOnly) {if(agentEvaluation){agentEvaluation.attempted=attemptedSubmitted?1:0;return agentEvaluation;}return [];}
 
   const requests = await listRecords(env, PRODUCTION_REQUEST_TABLE, {
     limit,
