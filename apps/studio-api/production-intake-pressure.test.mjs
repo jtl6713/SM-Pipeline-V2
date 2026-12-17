@@ -66,7 +66,59 @@ test("unlinked submitted census uses bounded canonical reads and reopens after d
   assert.equal((await readProductionPressure({},"recProfile",read)).reason,"committed_production_pressure");
   assert.match(paths[2],/request_status=eq.Submitted/);
   assert.match(paths[2],/promoted_content_item_id=is.null/);
-  assert.match(paths[2],/limit=4/);
+  assert.match(paths[2],/limit=21/);
+  assert.match(paths[2],/production_request_outputs\(id,platform,output_type,enabled,platform_output_id\)/);
   pending=[];
   assert.equal((await readProductionPressure({},"recProfile",read)).defer,false);
 });
+
+const destination=(platform,output_type)=>({platform,output_type});
+const igCarousel=destination("Instagram","Carousel"),fbGallery=destination("Facebook","Multi-Image Post");
+const igReel=destination("Instagram","Reel"),igStory=destination("Instagram","Story");
+const ttVideo=destination("TikTok","Video Draft"),ytShort=destination("YouTube","Short");
+const ttPhoto=destination("TikTok","Multi-Photo");
+function committed(id,profile,items){
+  return {id,output_plan_status:"Ready",output_plan:{items},idea_candidates:{content_profile_id:profile},
+    production_request_outputs:[...items.map((d,i)=>({...d,id:id+i,enabled:true,platform_output_id:null})),
+      {...destination("Facebook","Story"),id:id+"off",enabled:false,platform_output_id:null}]};
+}
+test("three exact committed Ready families reserve their nine real destinations, not eighteen",()=>{
+  const pending=[committed("buckingham","p1",[igCarousel,fbGallery]),
+    committed("runyon","p2",[igReel,igStory,ttVideo,ytShort]),
+    committed("coney","p3",[igCarousel,fbGallery,ttPhoto])];
+  const pressure=evaluateProductionPressure(rows(0,1),"p1",enforce);
+  const result=evaluateCommittedPressure(pressure,pending,enforce,"p1");
+  assert.equal(result.verifiedCommittedFamilies,3);
+  assert.equal(result.committedBudget,9);
+  assert.equal(result.committedProfileBudget,2);
+  assert.equal(result.effectiveGlobal,10);
+  assert.equal(result.effectiveProfile,2);
+  assert.equal(result.defer,false);
+  const more=[...pending,committed("another","p1",[igCarousel,fbGallery,ttPhoto])];
+  assert.equal(evaluateCommittedPressure(pressure,more,enforce,"p1").reason,"committed_profile_production_pressure");
+  assert.equal(evaluateCommittedPressure(evaluateProductionPressure(rows(0,6),"p1",enforce),pending,enforce,"p1").reason,"committed_production_pressure");
+});
+test("stale, partial, duplicate, unknown or already linked plans never reduce the reserve",()=>{
+  const pressure=evaluateProductionPressure(rows(0),"p1",enforce);
+  const good=committed("a","p1",[igCarousel,fbGallery]);
+  const variants=[
+    {...good,output_plan_status:"Draft"},
+    {...good,output_plan:null},
+    {...good,production_request_outputs:null},
+    {...good,production_request_outputs:good.production_request_outputs.slice(0,1)},
+    {...good,output_plan:{items:[igCarousel,igCarousel]}},
+    {...good,production_request_outputs:[...good.production_request_outputs,good.production_request_outputs[0]]},
+    {...good,production_request_outputs:good.production_request_outputs.map(x=>({...x,platform_output_id:"linked"}))},
+    {...good,production_request_outputs:good.production_request_outputs.map(x=>({...x,enabled:"true"}))},
+    {...good,output_plan:{items:[igCarousel,ttPhoto]}},
+  ];
+  for(const row of variants){
+    const r=evaluateCommittedPressure(pressure,[row],enforce,"p1");
+    assert.equal(r.verifiedCommittedFamilies,0);
+    assert.equal(r.committedBudget,6);
+  }
+  const larger=committed("big","p2",[igCarousel,fbGallery,igReel,igStory,ttVideo,ytShort,ttPhoto]);
+  assert.equal(evaluateCommittedPressure(pressure,[larger],enforce,"p1").committedBudget,7);
+  assert.equal(evaluateCommittedPressure(pressure,[{...larger,output_plan_status:"Draft"}],enforce,"p1").committedBudget,7);
+});
+
