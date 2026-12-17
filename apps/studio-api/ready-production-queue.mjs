@@ -17,6 +17,18 @@ export const READY_PRODUCTION_RETRY_MAX_MS = 30 * 60 * 1000;
 
 const ID = /^rec[A-Za-z0-9]+$/;
 const ACTIVE = new Set(["queued", "retry_wait", "running", "awaiting_review"]);
+// This exact failure is a fail-closed canonical GET, not an unconfirmed write.
+// Lifetime attempts can be hundreds after a previously repaired defect. Do not
+// turn a single recovered read outage into another half-hour idle period.
+const CANONICAL_READ_UNAVAILABLE="Canonical Supabase read unavailable; no legacy archive fallback.";
+const CANONICAL_READ_RETRY_MS=2*60*1000;
+function boundedCanonicalReadRetry(value) {
+  const failedAt=Date.parse(value?.updated_at||"");
+  if (value?.status!=="retry_wait" || value.last_error!==CANONICAL_READ_UNAVAILABLE ||
+      value.owner || value.lease_expires_ms!==0 || !Number.isFinite(failedAt) ||
+      !Number.isFinite(value.next_attempt_ms) || value.next_attempt_ms<=failedAt+CANONICAL_READ_RETRY_MS) return null;
+  return failedAt+CANONICAL_READ_RETRY_MS;
+}
 
 function assertBucket(bucket) {
   if (!bucket?.get || !bucket?.put || !bucket?.list) {
@@ -139,6 +151,21 @@ export async function readyProductionEnqueue(bucket, options) {
     if (!selectedPhotoJobMatches(adopted,options.selectedPhotoIdentity,job.profile_id))
       throw Error("Selected-photo delivery binding requires reconciliation");
     return {job:adopted,created:false,revived:true};
+  }
+  // Reconcile the exact old read-only failure's excessive retry delay during
+  // ordinary eligible discovery. Preserve its failure evidence and attempts;
+  // the real shared admission/circuit and all canonical checks still apply.
+  if (options.canonicalIdeaDiscovery===true && boundedCanonicalReadRetry(prior.value)!==null) {
+    const recovered=await cas(bucket,key,value=>{
+      const deadline=boundedCanonicalReadRetry(value);
+      if (deadline===null || (value.selected_photo_revision!==undefined&&!selectedPhotoJobMatches(value,options.selectedPhotoIdentity,job.profile_id)) ||
+          value.updated_at!==prior.value.updated_at || value.attempts!==prior.value.attempts ||
+          value.production_request_id!==prior.value.production_request_id ||
+          value.profile_id!==prior.value.profile_id || value.next_attempt_ms!==prior.value.next_attempt_ms ||
+          value.profile_id!==job.profile_id) return null;
+      return {...value,next_attempt_ms:deadline};
+    });
+    return {job:recovered,created:false,revived:recovered.next_attempt_ms<prior.value.next_attempt_ms};
   }
   // Incident #907: the split Worker briefly omitted PR_PLATFORMS, giving every
   // planned claim a 30-minute permanent-error backoff. Once the deployment
@@ -556,7 +583,7 @@ export function readyProductionFailure(error) {
   const transient = [408, 409, 425, 429].includes(status)
     || status >= 500
     || /timeout|rate limit|temporar|cooldown|prepar|render|queue|network|fetch|variant|awaiting/i.test(message);
-  return { message, transient };
+  return { message, transient, ...(message===CANONICAL_READ_UNAVAILABLE?{retryDelayMs:CANONICAL_READ_RETRY_MS}:{}) };
 }
 
 export async function readyProductionFinishClaim(bucket, lease, outcome = {}, nowMs = Date.now()) {
