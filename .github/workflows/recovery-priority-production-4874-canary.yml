@@ -11,6 +11,7 @@ on:
     paths: ['deploy/recovery-priority-production-4874-canary.json']
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: ${{ github.event_name == 'push' && 'studio-recovery-worker-protected-release' || format('recovery-4874-pr-{0}-{1}', github.workflow, github.ref) }}
   cancel-in-progress: false
@@ -50,6 +51,41 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Independently verify two prior protected active Ideas runs and exact source/target artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          marker=deploy/recovery-priority-production-4874-canary.json
+          for i in 0 1; do
+            run="$(jq -er ".verified_ideas_runs[$i]" "$marker")"
+            dir="/tmp/ideas-evaluation-$i"
+            mkdir -p "$dir"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$dir/run.json"
+            jq -e '.event=="push" and .head_branch=="main" and .conclusion=="success" and .path==".github/workflows/recovery-priority-ideas-4874-readback.yml"' "$dir/run.json"
+            gh run download "$run" -n recovery-priority-active-ideas-4874 -D "$dir"
+          done
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';import assert from 'node:assert/strict';
+          const marker=JSON.parse(fs.readFileSync('deploy/recovery-priority-production-4874-canary.json'));
+          for(let i=0;i<2;i++){
+            const p='/tmp/ideas-evaluation-'+i+'/';
+            const h=JSON.parse(fs.readFileSync(p+'recovery-shadow-4874-priority-ideas-active.json'));
+            const s=JSON.parse(fs.readFileSync(p+'recovery-shadow-4874-ideas-active-readback.json'));
+            assert.equal(h.status,'verified');assert.equal(s.status,'verified');
+            assert.equal(h.temporaryBridgeDeleted,true);assert.equal(s.temporaryBridgeDeleted,true);
+            assert.equal(h.targetVersion,marker.expected_worker_version);
+            assert.equal(h.sourceVersion,marker.expected_source_version);assert.equal(s.targetVersion,marker.expected_source_version);
+            const a=h.evidence.agents.find(x=>x.agent==='asset_ready_ideas').intervention;
+            const row=s.evidence.asset_ready_ideas,r=row.lastReceipt;
+            assert.equal(a.status,'returned');assert.equal(a.owner,'agent');assert.equal(a.epoch,2);
+            assert.equal(row.owner,'agent');assert.equal(row.epoch,2);assert.equal(row.inFlight,false);
+            assert.equal(r.owner,'agent');assert.equal(r.epoch,2);assert.equal(r.native.status,'returned');assert.equal(r.native.errors,0);
+            assert.equal(r.slot,marker.verified_ideas_slots[i]);assert.equal(Math.floor(a.startedAt/60000),r.slot);
+            assert.ok(r.at>=a.startedAt&&r.at<=a.finishedAt);
+            assert.equal(s.evidence.stuck_production.owner,'legacy');assert.equal(s.evidence.stuck_production.epoch,1);
+          }
+          NODE
       - name: Existing active Ideas target and two-cycle evidence, current source with Production legacy
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
