@@ -1,9 +1,10 @@
 {
   "name": "studio-recovery-worker",
-  "main": "worker.mjs",
+  "main": "runtime-entrypoint.mjs",
   "compatibility_date": "2026-08-02",
   "workers_dev": false,
   "preview_urls": false,
+  "observability": {"enabled": true, "head_sampling_rate": 1},
   "triggers": { "crons": [] },
   "vars": {
     "RECOVERY_SHADOW_ENABLED": "false",
