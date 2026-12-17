@@ -81,35 +81,60 @@ jobs:
             "try{& python $gate $tmp;if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp,$gate -Force -ErrorAction SilentlyContinue}")
           Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
           PY
-          deadline=$((SECONDS + 180))
-          idle=false
-          while (( SECONDS < deadline )); do
-            curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$BASE/api/status" -o /tmp/ops-idle.json
-            jq -e '.ok==true and has("activeJobId")' /tmp/ops-idle.json >/dev/null
-            if jq -e '.activeJobId==null' /tmp/ops-idle.json >/dev/null; then idle=true; break; fi
-            sleep 10
-          done
-          test "$idle" == true
-          code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
-          [[ "$code" == 202 ]] || { echo "audit_ops_http=$code"; exit 1; }
-          job=$(jq -er '.job.id' /tmp/start.json)
-          echo "audit_job_id=$job"
-          for attempt in $(seq 1 600); do
-            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
-            state=$(jq -r '.job.status' /tmp/status.json)
-            [[ "$state" == ok || "$state" == failed ]] && break
-            sleep 4
-          done
-          python - <<'PY'
+          # Recheck only when the previous host window explicitly attests that
+          # it never entered the recovery script. Any admitted/ambiguous/failed
+          # host execution is terminal: the paid scene fence is never retried.
+          stop=$((SECONDS + 900))
+          for window in $(seq 1 20); do
+            (( SECONDS < stop )) || break
+            idle_deadline=$((SECONDS + 60))
+            idle=false
+            while (( SECONDS < idle_deadline )); do
+              curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$BASE/api/status" -o /tmp/ops-idle.json
+              jq -e '.ok==true and has("activeJobId")' /tmp/ops-idle.json >/dev/null
+              if jq -e '.activeJobId==null' /tmp/ops-idle.json >/dev/null; then idle=true; break; fi
+              sleep 5
+            done
+            if [[ "$idle" != true ]]; then echo "protected_ops_busy_window=$window"; continue; fi
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
+            [[ "$code" == 202 ]] || { echo "audit_ops_http=$code"; exit 1; }
+            job=$(jq -er '.job.id' /tmp/start.json)
+            echo "audit_job_id=$job; window=$window"
+            for attempt in $(seq 1 75); do
+              curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+              state=$(jq -r '.job.status' /tmp/status.json)
+              [[ "$state" == ok || "$state" == failed ]] && break
+              sleep 4
+            done
+            python - <<'PY'
           import json,re
           from pathlib import Path
           job=json.loads(Path('/tmp/status.json').read_text())['job']
-          lines=job.get('log','').splitlines()
-          for line in lines:
-              if re.fullmatch(r'(?:PINECREST_4632|PINECREST_PREPARATION_STATUS)=\{.*\}',line) or line=="PINECREST_PREPARATION_READY":
-                  print(line)
-              else:
-                  for match in re.finditer(r'(?:PINECREST_4632|PINECREST_PREPARATION_STATUS)=\{[^\r\n]*\}',line):
-                      print(match.group(0))
-          assert job['status']=='ok', 'protected_recovery_not_complete_no_blind_retry'
+          log=job.get('log','') or ''
+          ready=False; not_ready=False; entered=False; observations=0
+          for line in log.splitlines():
+              for m in re.finditer(r'(?:PINECREST_4632|PINECREST_PREPARATION_STATUS)=\{[^\r\n]*\}',line):
+                  try:
+                      prefix,value=m.group(0).split('=',1);event=json.loads(value)
+                  except ValueError:
+                      continue
+                  if prefix=='PINECREST_4632':entered=True
+                  else:observations+=1
+                  print(prefix+'='+json.dumps(event,separators=(',',':')))
+              # Match markers with a word boundary, including host line prefixes.
+              if re.search(r'\bPINECREST_PREPARATION_READY\b',line):ready=True
+              if re.search(r'\bPINECREST_PREPARATION_NOT_READY\b',line):not_ready=True
+          assert job['status']=='ok', 'protected_host_failed_no_replay'
+          if ready or entered:
+              assert ready and entered and not not_ready, 'ambiguous_admission_no_replay'
+              outcome='entered'
+          else:
+              assert not_ready and observations>=7, 'missing_nonadmission_proof_no_replay'
+              outcome='not_admitted'
+          Path('/tmp/outcome').write_text(outcome)
+          print('bounded_window_outcome='+outcome)
           PY
+            if [[ "$(cat /tmp/outcome)" == entered ]]; then exit 0; fi
+            sleep 2
+          done
+          echo "preparation_window_exhausted_without_paid_call"
