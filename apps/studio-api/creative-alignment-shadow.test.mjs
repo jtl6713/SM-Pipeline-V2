@@ -80,3 +80,28 @@ test("actual selected asset identity must be exact and review budget cannot sile
   assert.throws(()=>buildCreativeAlignmentContext({...base,assets:[]}),/inventory/);
   assert.throws(()=>buildCreativeAlignmentContext({...base,assets:Array.from({length:101},(_,i)=>({id:String(i)}))}),/budget/);
 });
+
+test("LA Broadway inherited Chicago caption and narration are independently reviewable in shadow",()=>{
+  const context=buildCreativeAlignmentContext({...base,
+    profile:{id:"la",city:"Los Angeles",scope:"Los Angeles"},title:"Broadway Then/Now",
+    caption:"Broadway Then/Now in Chicago",hashtags:"#Chicago #BroadwayInChicago",
+    narration:"See the Chicago theater scene",assets:[{id:"la-theatre",classification:{city:"Los Angeles",subject:"Broadway Theater District"}}]});
+  const finding=field=>({field,verdict:"material_contradiction",material_to_story:true,
+    excerpt:context[field],required_relationship:"LA Broadway district story for LA profile",
+    reason:"Copy describes Chicago although the intended district and actual assets are in LA"});
+  const result=assessCreativeAlignmentShadow(context,{findings:[support("la-theatre")],
+    copy_findings:[finding("caption"),finding("hashtags"),finding("narration")]});
+  assertShadow(result,"repair");
+  assert.deepEqual(result.findings.map(x=>x.field),["caption","hashtags","narration"]);
+});
+
+test("copy comparisons and unsupported quotations do not trigger repair",()=>{
+  const context=buildCreativeAlignmentContext({...base,caption:"Chicago and Miami architecture compared",assets:[fountain]});
+  const pass=assessCreativeAlignmentShadow(context,{findings:[support("fountain")],copy_findings:[{
+    field:"caption",verdict:"plausible_comparison",excerpt:"Chicago and Miami"}]});
+  assertShadow(pass,"pass");
+  const warning=assessCreativeAlignmentShadow(context,{findings:[support("fountain")],copy_findings:[{
+    field:"caption",verdict:"material_contradiction",material_to_story:true,excerpt:"invented text",
+    reason:"wrong city",required_relationship:"Chicago"}]});
+  assertShadow(warning,"warn_pass_through");
+});
