@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {productionPressureConfig,evaluateProductionPressure,readProductionPressure,ordinaryDraftPressureCandidate,evaluateCommittedPressure,committedPressureObservation} from "./production-intake-pressure.mjs";
+import {productionPressureConfig,evaluateProductionPressure,readProductionPressure,ordinaryDraftPressureCandidate,evaluateCommittedPressure,committedPressureObservation,exactReadyDraftReservation} from "./production-intake-pressure.mjs";
 const rows=(a,b=0)=>[...Array.from({length:a},()=>({content_profile_id:"p1"})),...Array.from({length:b},()=>({content_profile_id:"p2"}))];
 const enforce=productionPressureConfig({STUDIO_4632_BACKPRESSURE_MODE:"enforce"});
 test("pressure is configurable and enforces by default",()=>{
@@ -134,4 +134,45 @@ test("existing pressure receipt uses identical query paths and decision, no new 
  assert.equal(committedPressureObservation(Array.from({length:21},(_,i)=>({...plan,id:uuid(i+100)})),enforce).complete,false);
  assert.equal(committedPressureObservation([{...plan,id:'bad'}],enforce),null);
  const afterThrow=await readProductionPressure({},'recProfile',read,{observePending:()=>{throw Error('telemetry unavailable');}});assert.deepEqual(afterThrow,before);
+});
+
+test("exact existing ready drafts use actual destinations, preserving global/profile caps and submitted reservations",async()=>{
+  const ref="rec00000000000001";
+  const plan=[igReel,igStory,ttVideo,ytShort];
+  const draft={...committed("draft","p1",plan),airtable_record_id:ref,request_status:"Draft",production_notes:"origin=autonomous",
+    production_job:{},promoted_content_item_id:null,master_asset_status:"Ready",variant_status:"Ready",
+    idea_candidates:{content_profile_id:"p1",production_mode:"automatic",production_source:"idea",status:"Generated"}};
+  const expected={recordId:ref,expectedPlan:plan};
+  const pending=[committed("submitted","p2",[igReel,igStory,ttVideo,ytShort])];
+  let inventory=rows(2,10),returned=draft;const paths=[];
+  const read=async path=>{paths.push(path);return path.startsWith("content_profiles?")?[{id:"p1"}]:
+    path.includes("airtable_record_id=eq."+ref)?[returned]:path.startsWith("production_requests?")?pending:inventory;};
+  // Actual live shape: 12 unfinished + 4 committed + 4 exact draft = 20.
+  // Speculative six-output reserve would unnecessarily defer it at 22.
+  const normal=await readProductionPressure({},"recProfile",read);
+  assert.equal(normal.defer,true);assert.equal(normal.admissionReserve,6);
+  const exact=await readProductionPressure({},"recProfile",read,{readyDraft:expected});
+  assert.equal(exact.readyDraftReservationVerified,true);assert.equal(exact.admissionReserve,4);
+  assert.equal(exact.effectiveGlobal,16);assert.equal(exact.defer,false);
+  assert.ok(paths.some(p=>p.includes("airtable_record_id=eq."+ref)&&p.endsWith("&limit=2")));
+  // Same hard cap: one more physical output defers.
+  inventory=rows(2,11);
+  assert.equal((await readProductionPressure({},"recProfile",read,{readyDraft:expected})).defer,true);
+  inventory=rows(7,5);
+  assert.equal((await readProductionPressure({},"recProfile",read,{readyDraft:expected})).reason,"profile_production_pressure");
+  inventory=rows(2,10);
+  for(const patch of [{request_status:"Submitted"},{promoted_content_item_id:"linked"},{production_job:{step:"stamp"}},
+    {master_asset_status:"Waiting"},{variant_status:"Waiting"},{production_notes:"origin=prepare-to-review"},
+    {idea_candidates:{...draft.idea_candidates,production_mode:"manual"}},{idea_candidates:{...draft.idea_candidates,content_profile_id:"p2"}},
+    {idea_candidates:{...draft.idea_candidates,status:"On Hold"}},{output_plan_status:"Draft"},{production_request_outputs:[]},
+    {production_request_outputs:draft.production_request_outputs.map(x=>({...x,platform_output_id:"linked"}))}]){
+      returned={...draft,...patch};const result=await readProductionPressure({},"recProfile",read,{readyDraft:expected});
+      assert.equal(result.readyDraftReservationVerified,false);assert.equal(result.defer,true);
+  }
+  returned=draft;
+  assert.equal((await readProductionPressure({},"recProfile",read,{readyDraft:{...expected,expectedPlan:[igReel]}})).defer,true);
+  const big={...draft,...committed("big","p1",[igCarousel,fbGallery,igReel,igStory,ttVideo,ytShort,ttPhoto]),idea_candidates:draft.idea_candidates};
+  assert.deepEqual(exactReadyDraftReservation(big,"p1",{...expected,expectedPlan:big.output_plan.items},enforce),{count:7,verified:true});
+  const missing=await readProductionPressure({},"recProfile",async p=>p.startsWith("content_profiles?")?[{id:"p1"}]:[],{readyDraft:expected});
+  assert.equal(missing.known,false);assert.equal(missing.defer,true);
 });
