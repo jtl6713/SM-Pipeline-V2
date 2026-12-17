@@ -1,0 +1,71 @@
+name: Issue 4632 verify actual Runner deployment source (read only)
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/scripts/issue4632-actual-runner-receipt.py','.github/workflows/issue4632-actual-runner-receipt.yml']
+  push:
+    branches: [main]
+    paths: ['.github/scripts/issue4632-actual-runner-receipt.py','.github/workflows/issue4632-actual-runner-receipt.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python .github/scripts/issue4632-actual-runner-receipt.py --self-test
+  readback:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 50
+          persist-credentials: false
+      - name: Verify existing terminal receipt, unchanged tested Runner tree, live version and auth fences
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE='https://ops.chicagoshining.com'
+          EXPECTED='f9664a8a956bde135c45d215fca2745f47cad1fd'
+          JOB='98c3d7e5-1b25-48b1-9523-9c5ebc996861'
+          TOKEN=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then TOKEN="$candidate"; break; fi
+          done
+          test -n "$TOKEN"
+          curl -fsS --max-time 20 -H "Authorization: Bearer $TOKEN" "$BASE/api/jobs/$JOB" -o /tmp/receipt.json
+          OBSERVED=$(python .github/scripts/issue4632-actual-runner-receipt.py /tmp/receipt.json)
+          [[ "$OBSERVED" =~ ^[0-9a-f]{40}$ ]]
+          echo "ops_actual_deployed_commit=$OBSERVED"
+          git cat-file -e "$OBSERVED^{commit}"
+          git merge-base --is-ancestor "$EXPECTED" "$OBSERVED"
+          test "$(git rev-parse "$EXPECTED:services/pipeline-runner")" = "$(git rev-parse "$OBSERVED:services/pipeline-runner")"
+          git diff --quiet "$EXPECTED" "$OBSERVED" -- deploy/local-services
+          echo "tested_runner_tree_equivalence=PASS"
+          VERSION='2026-12-17-service-owned-dispatch-4632'
+          curl -fsS --max-time 20 'https://pipeline.chicagoshining.com/health' -o /tmp/health.json
+          jq -e --arg expected "$VERSION" '.ok==true and .version==$expected and .studio_write_source=="supabase" and .studio_phase6_write_source=="supabase" and .studio_runner_output_read_source=="supabase" and .studio_runner_content_read_source=="supabase" and .supabase_pipeline_writes==true and .recovery_read_only==false and .airtable_activity.any_activity==false' /tmp/health.json >/dev/null
+          echo "live_runner_version=$VERSION canonical_authority=PASS"
+          check_auth() {
+            local endpoint="$1" error="$2" code
+            code=$(curl -sS --max-time 15 -o /tmp/auth.json -w '%{http_code}' "https://pipeline.chicagoshining.com$endpoint")
+            test "$code" = 401
+            jq -e --arg err "$error" '.ok==false and .error==$err' /tmp/auth.json >/dev/null
+          }
+          check_auth '/jobs/rendering-review/attempt-media/rec0uVrVeiUM6shp9/rrattempt_probe1234' 'review_media_auth_required'
+          check_auth '/jobs/factory/private-preview-source/recaV78on0RSfqb31' 'factory_preview_auth_required'
+          check_auth '/jobs/assets/private-preview-source/recLCL4QBOuOEJ1s4' 'asset_preview_auth_required'
+          echo "private_media_auth_fences=PASS"
+          echo "RUNNER_4632_READ_ONLY_ACCEPTANCE=PASS"
