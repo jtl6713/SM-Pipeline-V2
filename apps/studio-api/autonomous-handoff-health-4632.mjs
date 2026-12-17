@@ -12,6 +12,34 @@ const unique=xs=>[...new Set(xs)];
 const one=(rows,key,id)=>{const matches=rows.filter(x=>x[key]===id);return matches.length===1?matches[0]:null;};
 const requiredArray=x=>{if(!Array.isArray(x))throw Error("handoff source unavailable");return x;};
 
+// Shared exact family evidence, which may be reused by the dedicated
+// Production agent. A pending/unlinked family is not automatically stalled;
+// claims, progress, governor/outage and QA are independent required evidence.
+export function autonomousFamilyDestinationEvidence(request,dest){
+  const unknown=(state="plan_unverified")=>({state,expectedCount:null,linkedCount:null});
+  if(!request||!Array.isArray(dest))return unknown();
+  const pair=x=>String(x?.platform||"")+"::"+String(x?.output_type||"");
+  const planned=Array.isArray(request.output_plan?.items)?request.output_plan.items.filter(x=>x.enabled!==false).map(pair):[];
+  const destPairs=dest.map(pair);
+  if(!planned.length||planned.length>12||unique(planned).length!==planned.length||
+     planned.some(x=>x.startsWith("::")||x.endsWith("::")))return unknown();
+  if(planned.length!==dest.length||unique(destPairs).length!==dest.length||!destPairs.every(x=>planned.includes(x)))
+    return {state:"destination_plan_mismatch",expectedCount:planned.length,linkedCount:null};
+  if(request.request_status!=="Promoted"||!uuid(request.promoted_content_item_id))
+    return {state:"promotion_unverified",expectedCount:planned.length,linkedCount:null};
+  const linked=dest.filter(d=>uuid(d.platform_output_id)&&d.content_item_id===request.promoted_content_item_id);
+  if(unique(linked.map(d=>d.platform_output_id)).length!==linked.length)
+    return {state:"duplicate_output_identity",expectedCount:planned.length,linkedCount:null};
+  if(linked.length!==planned.length)
+    return {state:"destination_links_incomplete",expectedCount:planned.length,linkedCount:linked.length};
+  return {state:"linked",expectedCount:planned.length,linkedCount:linked.length,outputIds:linked.map(d=>d.platform_output_id)};
+}
+export function autonomousFamilyMaterialized(request,dest,profileUuid,outputs){
+  const evidence=autonomousFamilyDestinationEvidence(request,dest);
+  if(evidence.state!=="linked"||!uuid(profileUuid)||!Array.isArray(outputs)||outputs.length!==evidence.expectedCount)return false;
+  return dest.every(d=>{const o=one(outputs,"id",d.platform_output_id);return o&&o.content_item_id===request.promoted_content_item_id&&o.content_profile_id===profileUuid&&o.platform===d.platform&&o.studio_output_type===d.output_type;});
+}
+
 async function scopedLastRunHandoffHealth(run,profileId,read){
   const slot=String(run?.slot||"").slice(0,40);
   const result=(state,extra={})=>({state,slot,scope:"last_saved_run",...extra});
@@ -40,13 +68,10 @@ async function scopedLastRunHandoffHealth(run,profileId,read){
         // Only a complete, exact physical destination readback resolves the
         // handoff warning. Downstream QA/Factory still has its own gates.
         const dest=requiredArray(await read("production_request_outputs?production_request_id=eq."+encodeURIComponent(request.id)+"&enabled=eq.true&select=id,platform,output_type,content_item_id,platform_output_id&limit=13"));
-        const plan=request.output_plan;
-        const pair=x=>String(x?.platform||"")+"::"+String(x?.output_type||"");
-        const planned=Array.isArray(plan?.items)?plan.items.filter(x=>x.enabled!==false).map(pair):[];
-        const destPairs=dest.map(pair);
-        if(planned.length===dest.length&&unique(planned).length===dest.length&&unique(destPairs).length===dest.length&&destPairs.every(x=>planned.includes(x))&&dest.length&&dest.length<=12&&dest.every(d=>uuid(d.platform_output_id)&&d.content_item_id===request.promoted_content_item_id)&&unique(dest.map(d=>d.platform_output_id)).length===dest.length){
-          const outputs=requiredArray(await read("platform_outputs?id=in.("+inList(dest.map(d=>d.platform_output_id))+")&select=id,content_item_id,content_profile_id,platform,studio_output_type&limit=13"));
-          if(outputs.length===dest.length&&dest.every(d=>{const o=one(outputs,"id",d.platform_output_id);return o&&o.content_item_id===request.promoted_content_item_id&&o.content_profile_id===profileUuid&&o.platform===d.platform&&o.studio_output_type===d.output_type;})){recovered++;continue;}
+        const evidence=autonomousFamilyDestinationEvidence(request,dest);
+        if(evidence.state==="linked"){
+          const outputs=requiredArray(await read("platform_outputs?id=in.("+inList(evidence.outputIds)+")&select=id,content_item_id,content_profile_id,platform,studio_output_type&limit=13"));
+          if(autonomousFamilyMaterialized(request,dest,profileUuid,outputs)){recovered++;continue;}
         }
       }
       unresolved++;

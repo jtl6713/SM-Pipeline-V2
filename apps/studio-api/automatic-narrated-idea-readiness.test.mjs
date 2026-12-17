@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {automaticNarratedCandidate,automaticNarratedRoute,automaticNarratedAsset,automaticNarratedSubset,reconcileAutomaticNarratedIdeas} from "./automatic-narrated-idea-readiness.mjs";
+import {automaticNarratedCandidate,automaticNarratedRoute,automaticNarratedAsset,automaticNarratedSubset,qualifyAutomaticNarratedSelection,reconcileAutomaticNarratedIdeas} from "./automatic-narrated-idea-readiness.mjs";
 import {commitCandidateMedia,candidateMediaIds} from "./idea-candidate-media.mjs";
 const rec=n=>"rec"+String(n).padStart(14,"0");
 const ideas=rec(100), ids=Array.from({length:11},(_,i)=>rec(i+1)), instant=Date.parse("2026-12-13T00:00:00Z");
@@ -81,4 +81,27 @@ test("existing canonical CAS creates one intent with full source receipt; repeat
   assert.deepEqual(row.payload.Studio_Automatic_Selected_VO_Source.excluded_ids,ids.slice(10));
   assert.equal(row.status,"Generated");assert.equal(row.production_mode,null);
   assert.equal((await run()).queued,0);assert.equal(writes,1);
+});
+
+test("read-only automatic narrated qualification shares catalog/route checks and cannot duplicate an existing request",async()=>{
+ const profile=rec(200),profileUuid="fixture-profile";
+ const row={airtable_record_id:ideas,content_profile_id:profileUuid,updated_at:revision};
+ const idea={id:ideas,fields:fields(profile)};
+ let assetReads=0,requests=[],available=true;
+ const deps={authorizedProfiles:[{id:profile}],rejectReason:reject,now:()=>instant,
+   resolveProfile:async()=>profileUuid,readProfile:async()=>({id:profile,fields:profileFields}),
+   openRequests:async()=>requests,readAsset:async(_e,id)=>{assetReads++;return asset(id,profile);},healthy:()=>available};
+ const before=structuredClone(idea);
+ const plan=await qualifyAutomaticNarratedSelection(env,row,idea,deps);
+ assert.equal(plan.status,"ready");assert.equal(plan.sourceRevision,revision);
+ assert.deepEqual(plan.chosen,ids.slice(0,10));assert.deepEqual(idea,before);
+ requests=[{id:rec(99)}];assetReads=0;
+ assert.equal((await qualifyAutomaticNarratedSelection(env,row,idea,deps)).status,"existing_request");
+ assert.equal(assetReads,0);
+ requests=null;assert.equal((await qualifyAutomaticNarratedSelection(env,row,idea,deps)).status,"request_scope_unavailable");assert.equal(assetReads,0);
+ requests=[];
+ assert.equal((await qualifyAutomaticNarratedSelection(env,{...row,airtable_record_id:rec(999)},idea,deps)).status,"identity_unverified");
+ assert.equal((await qualifyAutomaticNarratedSelection(env,row,{...idea,fields:{...idea.fields,Studio_Hold_At:revision}},deps)).status,"not_eligible");
+ assert.equal((await qualifyAutomaticNarratedSelection(env,row,idea,{...deps,readAsset:async(_e,id)=>asset(id,profile,{Location:"Wrong place"})})).status,"insufficient_qualified_assets");
+ available=false;assert.equal((await qualifyAutomaticNarratedSelection(env,row,idea,deps)).status,"unavailable");
 });

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { automaticIdeaRouteDefaults, automaticSelectedIdeaAdmission, validateAutomaticSelection } from "./idea-auto-selected-admission.mjs";
+import { automaticIdeaRouteDefaults, automaticSelectedIdeaAdmission, qualifyAutomaticSelection, validateAutomaticSelection } from "./idea-auto-selected-admission.mjs";
 const ids=Array.from({length:9},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
 const broad={Candidate_Status:"Generated",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Studio_Photo_Wait_Status:"Not Needed",Studio_Candidate_Manual_Selection:true,Studio_Matched_Media_Assets:ids,Production_Config_Notes:"media_asset_ids="+ids.join(","),Suggested_Format:["Thread"],Suggested_Platforms:["Threads","X"],Asset_Sourcing_Mode:"existing",Asset_Readiness:"Needs new media"};
 test("Broad-style committed selection uses supported automatic format and destinations",()=>{
@@ -60,6 +60,9 @@ test("native dispatcher checks catalog source rights and duplicate original mast
    {id,fields:{Active:true,Autonomous_Produce_Enabled:true}}:assets.find(a=>a.id===id),
    STUDIO_IDEA_PROFILE_TABLE_ID:"profile",readyProductionFinishClaim:async(_b,_l,patch)=>{errors.push(patch);return patch},
    ideaLibraryRejectReason:a=>a.fields.blocked?"Third-party overlay review required":null};
+ const readOnly=await qualifyAutomaticSelection(env,idea,admission,deps);
+ assert.deepEqual(readOnly,{status:"ready",profileId,libraryIds:selected,contentType:"Photo Set",platforms:admission.platforms});
+ assert.deepEqual(plan,{});assert.equal(errors.length,0);
  assert.equal(await validateAutomaticSelection(env,idea,lease,plan,admission,deps),null);
  assert.deepEqual(plan,{libraryIds:selected,contentType:"Photo Set",platforms:admission.platforms});
  for(const [patch,reason] of [

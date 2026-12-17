@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {scopedAutonomousHandoffHealth as health} from "./autonomous-handoff-health-4632.mjs";
+import {scopedAutonomousHandoffHealth as health,autonomousFamilyDestinationEvidence,autonomousFamilyMaterialized} from "./autonomous-handoff-health-4632.mjs";
 const u=n=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");
 const rec=n=>"rec"+String(n).padStart(14,"0");
 const profile=rec(1), other=rec(2), idea=rec(3), request=rec(4);
@@ -92,4 +92,18 @@ test("already-unresolved last run does not perform a second fallback scan or dou
     return base(path);
   });
   assert.equal(r.state,"unresolved");assert.equal(r.unresolved,1);
+});
+
+test("shared Production evidence distinguishes unpromoted, zero/partial links, duplicate or wrong plan from materialization",()=>{
+ const original={id:u(4),promoted_content_item_id:u(5),request_status:"Promoted",output_plan:{items:[{platform:"Facebook",output_type:"Reel"},{platform:"YouTube",output_type:"Short"}]}};
+ const second={id:u(8),platform:"YouTube",output_type:"Short",content_item_id:u(5),platform_output_id:u(9)};
+ const outputs=[{id:u(7),content_item_id:u(5),content_profile_id:u(1),platform:"Facebook",studio_output_type:"Reel"},{id:u(9),content_item_id:u(5),content_profile_id:u(1),platform:"YouTube",studio_output_type:"Short"}];
+ const dest=[destination,second];
+ assert.equal(autonomousFamilyDestinationEvidence({...original,request_status:"Submitted",promoted_content_item_id:null},dest).state,"promotion_unverified");
+ assert.equal(autonomousFamilyDestinationEvidence(original,[]).state,"destination_plan_mismatch");
+ assert.deepEqual(autonomousFamilyDestinationEvidence(original,[{...destination,platform_output_id:null},second]),{state:"destination_links_incomplete",expectedCount:2,linkedCount:1});
+ assert.equal(autonomousFamilyDestinationEvidence(original,[destination,{...second,platform_output_id:destination.platform_output_id}]).state,"duplicate_output_identity");
+ assert.equal(autonomousFamilyMaterialized(original,dest,u(1),outputs),true);
+ assert.equal(autonomousFamilyMaterialized(original,dest,u(2),outputs),false);
+ assert.equal(autonomousFamilyMaterialized(original,dest,u(1),outputs.slice(0,1)),false);
 });
