@@ -598,7 +598,7 @@ test("#3334 original native Feed Post with two missing reciprocal links reattach
 });
 
 
-test("#4874 accepted photo-wait destinations are exact per Idea, not all-platform defaults",()=>{
+test("#4874 accepted photo-wait destinations are exact per Idea, not all-platform defaults",async()=>{
  const rid="rec00000000000001",iid="rec00000000000002",cid="rec00000000000003";
  const assets=["rec00000000000004","rec00000000000005"];
  const families=[
@@ -639,5 +639,45 @@ test("#4874 accepted photo-wait destinations are exact per Idea, not all-platfor
   assert.equal(planAutonomousLibraryFanout(data).missing.length,dest.length);
   const disabled=structuredClone(data);disabled.plans[0].enabled=false;assert.equal(planAutonomousLibraryFanout(disabled).ok,false);
   const alien=structuredClone(data);alien.plans[0].platform="TikTok";alien.plans[0].output_type="Unknown";assert.equal(planAutonomousLibraryFanout(alien).ok,false);
+  // Both missing reciprocal FKs must be restored on the same original I4
+  // parent, and only after the unchanged owner/plan/lease checks pass.
+  for(const defect of ["none","competing_backlink","existing_output","lease_lost"]){
+   let req={...structuredClone(request),promoted_content_item_id:null,updated_at:"r1"};
+   let par={...structuredClone(parent),production_request_id:null,updated_at:"p1"};
+   const writes=[];
+   const rest=async(path,opts)=>{
+    if(opts){
+     writes.push({path,body:opts.body});
+     if(path.startsWith("content_items?id=")){
+      assert.match(path,/production_request_id=is.null/);
+      par={...par,...opts.body};return [par];
+     }
+     assert.match(path,/promoted_content_item_id=is.null/);
+     assert.deepEqual(opts.body,{promoted_content_item_id:par.id});
+     req={...req,...opts.body};return [req];
+    }
+    if(path.startsWith("production_requests?id=eq."))return [req];
+    if(path.startsWith("idea_candidates?id=eq."))return [idea];
+    if(path.startsWith("content_items?airtable_record_id=")||path.startsWith("content_items?id=eq."))return [par];
+    if(path.startsWith("content_items?production_request_id="))return par.production_request_id?[{id:par.id}]:[];
+    if(path.startsWith("content_items?extras->Source_Candidate="))return [{id:par.id}];
+    if(path.startsWith("production_requests?promoted_content_item_id="))return defect==="competing_backlink"?[{id:"other"}]:[];
+    if(path.startsWith("production_requests?idea_candidate_id="))return [{id:req.id}];
+    if(path.startsWith("production_request_outputs?"))return plans;
+    if(path.startsWith("platform_outputs?"))return defect==="existing_output"?[{id:"other"}]:[];
+    throw Error("unexpected path "+path);
+   };
+   const assertOwned=()=>{if(defect==="lease_lost")throw Error("lease lost")};
+   const attach=()=>linkAutonomousLibraryOrphanParent({request:req,idea,parentId:cid,rest,assertOwned});
+   if(defect==="none"){
+    const attached=await attach();
+    assert.equal(attached.production_request_id,req.id);
+    assert.equal(req.promoted_content_item_id,null);
+    const rebound=await repairPhotoWaitRequestBacklink({request:req,idea,parent:attached,rest,assertOwned});
+    assert.equal(rebound.promoted_content_item_id,par.id);
+    assert.equal(writes.length,2);
+    assert.equal(guardedAutonomousLibraryRecoveryEligible({request:rebound,idea,parent:par}),true);
+   }else{await assert.rejects(attach);assert.equal(writes.length,0);}
+  }
  }
 });
