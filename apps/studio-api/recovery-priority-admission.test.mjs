@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {reserveIdeasAgentWatchSlot,runPriorityAdmission,readPriorityOwnership,PRIORITY_OWNERS,nativePriorityReceipt} from './recovery-priority-admission.mjs';
+import {reserveIdeasAgentWatchSlot,runIdeasNativeBusyRetry,runPriorityAdmission,readPriorityOwnership,PRIORITY_OWNERS,nativePriorityReceipt} from './recovery-priority-admission.mjs';
 const IDEAS='asset_ready_ideas',PROD='stuck_production',at=Date.parse('2026-12-17T15:00:00Z');
 const bucket=()=>{const data=new Map();let revision=0;return {
  get:async key=>{const v=data.get(key);return v?{etag:v.etag,json:async()=>JSON.parse(v.body)}:null;},
@@ -107,10 +107,41 @@ test('reserve healthy five-minute watch slot and bounded lead-in only after exac
  assert.equal(await reserveIdeasAgentWatchSlot({...b,get:async()=>{throw Error('unavailable');}},late),false);
  // Delayed minute events with a still-fresh timestamp must respect real time.
  assert.equal(await reserveIdeasAgentWatchSlot(b,{...opts,scheduledAt:opts.scheduledAt-2000,now:opts.now+1000}),true);
+ // A late previous-minute event can be stale but still try to launch native
+ // scanning during the real reservation. Only the real-time window applies.
+ assert.equal(await reserveIdeasAgentWatchSlot(b,{...opts,scheduledAt:prior,now:opts.now+1000}),true);
+ assert.equal(await reserveIdeasAgentWatchSlot(b,{...opts,scheduledAt:prior,now:opts.now+60000}),false);
  assert.deepEqual(await readPriorityOwnership(b,IDEAS),before);
  for(const bad of [{cron:'*/5 * * * *'},{guarded:false},{outageActive:true},{routingEnabled:false},{now:opts.now+60000},{now:opts.now-1}])assert.equal(await reserveIdeasAgentWatchSlot(b,{...opts,...bad}),false);
  assert.equal(await reserveIdeasAgentWatchSlot({...b,get:async()=>{throw Error('unavailable');}},opts),false);
  await run(b,IDEAS,'legacy',at+120000,()=>assert.fail('transfer cannot execute'),{epoch:3,owner:'legacy'});
  assert.equal(await reserveIdeasAgentWatchSlot(b,opts),false);
  assert.equal(await reserveIdeasAgentWatchSlot(b,late),false);
+});
+
+test('dedicated Ideas retries only a proven busy native claim inside the same fresh slot',async()=>{
+ let clock=at+36000,calls=0,waits=0;
+ const opts={now:()=>clock,wait:async ms=>{assert.equal(ms,5000);clock+=ms;waits++;}};
+ const result=await runIdeasNativeBusyRetry(at,async()=>{calls++;return calls===1?{status:'busy'}:{status:'returned',result:{examined:2,queued:0,errors:0}};},opts);
+ assert.deepEqual(result,{status:'returned',result:{examined:2,queued:0,errors:0}});
+ assert.equal(calls,2);assert.equal(waits,1);
+ for(const status of ['returned','unavailable','scope_or_health_unverified','unconfirmed']){
+  clock=at+36000;calls=0;waits=0;
+  assert.deepEqual(await runIdeasNativeBusyRetry(at,async()=>{calls++;return {status};},opts),{status});
+  assert.equal(calls,1);assert.equal(waits,0);
+ }
+ clock=at+36000;calls=0;waits=0;
+ assert.deepEqual(await runIdeasNativeBusyRetry(at,async()=>{calls++;return {status:'busy'};},opts),{status:'busy'});
+ assert.equal(calls,3);assert.equal(waits,2);
+ clock=at+56000;calls=0;waits=0;
+ assert.deepEqual(await runIdeasNativeBusyRetry(at,async()=>{calls++;return {status:'busy'};},opts),{status:'busy'});
+ assert.equal(calls,1);assert.equal(waits,0);
+ clock=at+60000;
+ assert.deepEqual(await runIdeasNativeBusyRetry(at,async()=>assert.fail('stale slot cannot execute'),opts),{status:'unavailable'});
+ clock=at+10000;calls=0;waits=0;let healthy=true;
+ assert.deepEqual(await runIdeasNativeBusyRetry(at,async()=>{calls++;healthy=false;return {status:'busy'};},{...opts,healthy:()=>healthy}),{status:'busy'});
+ assert.equal(calls,1);
+ clock=at+10000;calls=0;
+ await assert.rejects(()=>runIdeasNativeBusyRetry(at,async()=>{calls++;throw Error('ambiguous native operation');},opts),/ambiguous native operation/);
+ assert.equal(calls,1);
 });
