@@ -3,9 +3,11 @@
   "operation": "verify_existing_shadow_only",
   "target": "studio-recovery-worker",
   "actions_enabled": false,
-  "expected_version": "96675949-0974-4f7a-b4a2-f012af58b699",
-  "activation_at": 1797511626000,
-  "min_observed_at": 1797511626000,
+  "expected_version": "5d3eace0-2e87-44fd-aa55-165bd8994b1a",
+  "expected_source_version": "caa91041-78d2-4a26-a4d8-d17405565270",
+  "activation_at": 1797514255216,
+  "min_observed_at": 1797513885000,
   "verify_cycles": 2,
-  "prior_run": 50056160485
+  "require_priority_triage": true,
+  "prior_run": 50064320430
 }
