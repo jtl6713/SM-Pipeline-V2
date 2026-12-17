@@ -25,6 +25,7 @@ test('concurrent old/new calls share one epoch and claim; transfer drains, then 
  release();assert.equal((await p).status,'returned');
  const changes=await Promise.all([run(b,IDEAS,'agent',at+60000,()=>count++,agent),run(b,IDEAS,'legacy',at+60000,()=>count++,agent)]);
  assert.equal(changes.filter(x=>x.status==='ownership_transferred').length,1);assert.equal(count,1);
+ assert.equal((await run(b,IDEAS,'agent',at+60000,()=>count++,agent)).status,'duplicate_or_stale_slot');
  assert.equal((await run(b,IDEAS,'legacy',at+120000,()=>count++)).status,'stale_release');
  assert.equal((await run(b,IDEAS,'agent',at+120000,()=>count++,agent)).status,'returned');assert.equal(count,2);
  assert.equal((await run(b,IDEAS,'legacy',at+180000,()=>count++,rollback)).status,'ownership_transferred');
