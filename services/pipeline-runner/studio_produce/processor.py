@@ -320,7 +320,7 @@ def start_job(
                 if gallery.scoped_job(request,job) or brickell.scoped_job(request,job) or governors.scoped_job(request,job) or prepared.claremont_scoped(request,job):
                     reason=reconcile_idle_parked_family(request_id)
                     if reason=="rearmed":
-                        governor.ensure_dispatcher(_run_governed,reconcile_idle_parked_family)
+                        _ensure_service_dispatcher()
                         return {"accepted":True,"already_running":False,"queued":True,
                                 "recovery":("gallery_cover_reconciliation_rearmed" if gallery.scoped_job(request,job) else "prepared_family_rearmed"),"job":job,
                                 "production_request_record_id":request_id}
@@ -334,7 +334,7 @@ def start_job(
                 if corrected_story_job_candidate(request,job,parent,outputs,client):
                     reason = governor.rearm_parked_story_job(request_id,job["job_id"])
                     if reason == "rearmed":
-                        governor.ensure_dispatcher(_run_governed, reconcile_idle_parked_family)
+                        _ensure_service_dispatcher()
                         return {"accepted":True,"already_running":False,"queued":True,
                                 "recovery":"corrected_story_rearmed","job":job,
                                 "production_request_record_id":request_id}
@@ -343,7 +343,7 @@ def start_job(
                 if wabash.scoped_job(request,job):
                     reason = reconcile_idle_parked_family(request_id)
                     if reason == "rearmed":
-                        governor.ensure_dispatcher(_run_governed,reconcile_idle_parked_family)
+                        _ensure_service_dispatcher()
                         return {"accepted":True,"already_running":False,"queued":True,
                                 "recovery":"committed_stamp_rearmed","job":job,
                                 "production_request_record_id":request_id}
@@ -352,7 +352,7 @@ def start_job(
                 if prepared.scoped_job(request,job):
                     reason = reconcile_idle_parked_family(request_id)
                     if reason == "rearmed":
-                        governor.ensure_dispatcher(_run_governed,reconcile_idle_parked_family)
+                        _ensure_service_dispatcher()
                         return {"accepted":True,"already_running":False,"queued":True,
                                 "recovery":"prepared_family_rearmed","job":job,
                                 "production_request_record_id":request_id}
@@ -376,7 +376,7 @@ def start_job(
                     reason = governor.rearm_parked_story_job(
                         request_id,job["job_id"],committed_stamp=True)
                     if reason == "rearmed":
-                        governor.ensure_dispatcher(_run_governed, reconcile_idle_parked_family)
+                        _ensure_service_dispatcher()
                         return {"accepted":True,"already_running":False,"queued":True,
                                 "recovery":"committed_stamp_rearmed","job":job,
                                 "production_request_record_id":request_id}
@@ -483,7 +483,7 @@ def resume_job(production_request_record_id: str) -> dict[str, Any]:
 def _launch(request_id: str, *, resume: bool = False) -> bool:
     if governor.enabled():
         created = governor.enqueue(request_id, resume=resume)
-        governor.ensure_dispatcher(_run_governed, reconcile_idle_parked_family)
+        _ensure_service_dispatcher()
         return created
     with _LOCK:
         if request_id in _RUNNING:
@@ -777,10 +777,28 @@ def _run(
             return "completed_progressed" if advanced else None
     return "yielded_progressed" if advanced else "yielded"
 
-# Restore queued work when the Windows runner restarts (no provider publishing).
-# Misconfigured durable storage must not take read-only Studio endpoints offline.
-if governor.enabled():
-    try:
+# Only the long-lived HTTP Runner may own the background consumer. Importing
+# producer helpers in a protected, temporary recovery process must never start
+# a dispatcher: such a process can claim another job and exit mid-lease.
+_service_dispatch_owner = False
+
+
+def _ensure_service_dispatcher() -> None:
+    if _service_dispatch_owner:
         governor.ensure_dispatcher(_run_governed, reconcile_idle_parked_family)
-    except Exception:
-        logger.exception("governed producer admission disabled: durable store unavailable")
+
+
+def start_service_dispatcher() -> None:
+    """Called only at the actual Runner service entry point (app.main).
+
+    An ordinary helper may enqueue durable work but must not consume it.
+    Keep recovery-read-only and storage checks in the same governor.
+    """
+    global _service_dispatch_owner
+    _service_dispatch_owner = True
+    if governor.enabled():
+        try:
+            _ensure_service_dispatcher()
+        except Exception:
+            logger.exception("governed producer admission disabled: durable store unavailable")
+

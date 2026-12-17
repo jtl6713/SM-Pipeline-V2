@@ -1450,3 +1450,41 @@ def test_4632_parked_scan_can_inspect_during_fifo_backoff(isolated_governor):
         db.execute("UPDATE producer_jobs SET available_at=0 WHERE request_id=?", (delayed,))
     assert g.next_parked_reconciliation_candidate() is None
     assert g.claim_next()[0] == delayed
+
+
+def test_recovery_helper_cannot_start_background_dispatcher(isolated_governor):
+    """A short-lived recovery process may enqueue, but never claim."""
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+    script = """
+from studio_produce import workload_governor as g
+calls = []
+g.ensure_dispatcher = lambda *args: calls.append(args)
+from studio_produce import processor as p
+assert calls == [], 'import started dispatcher'
+assert p._launch('recOnlyQueued', resume=True)
+assert g.producer_queue_state('recOnlyQueued') == 'queued'
+assert calls == [], 'temporary helper started dispatcher'
+p.start_service_dispatcher()
+assert len(calls) == 1 and calls[0][0] is p._run_governed
+assert p._launch('recServiceQueued')
+assert len(calls) == 2 and calls[1][0] is p._run_governed
+assert g.producer_queue_state('recServiceQueued') == 'queued'
+"""
+    child = subprocess.run([sys.executable, "-c", script],
+                           cwd=Path(__file__).resolve().parents[1],
+                           env=os.environ.copy(), capture_output=True,
+                           text=True, timeout=30)
+    assert child.returncode == 0, child.stderr + child.stdout
+
+
+def test_explicit_service_entrypoint_owns_background_dispatcher():
+    import ast
+    from pathlib import Path
+    tree = ast.parse((Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8"))
+    main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+    calls = [node for node in ast.walk(main) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id == "start_service_dispatcher"]
+    assert len(calls) == 1
