@@ -44,8 +44,12 @@ function assertQueue(t,pack,now){
   const heartbeat=Date.parse(pack.heartbeat?.updated_at||"");
   check(Number.isFinite(heartbeat)&&heartbeat<=now+5000&&now-heartbeat<=300000,"queue_heartbeat_stale");
   const j=pack.jobs[0];check(!j.read_error,"queue_read_failed");
-  if(j.found===false)return;
-  check(j.found===true&&["queued","retry_wait"].includes(j.status)&&Number(j.lease_expires_ms||0)<=now&&(!j.production_request_id||j.production_request_id===t.request),"live_or_terminal_queue_owner");
+  // #4802 reclaimed the expired lease, then the old plan projection gate
+  // deferred this exact request with the catalog mismatch. Match only within
+  // its confirmed owner-free backoff window; normal cron cannot race it.
+  check(j.found===true&&j.status==="retry_wait"&&j.lease_expires_ms===0&&j.production_request_id===t.request,"live_or_terminal_queue_owner");
+  check(j.last_error==="Photo-ready media needs correction: "+t.old[0]&&
+    Number.isFinite(j.next_attempt_ms)&&j.next_attempt_ms>=now+6*60*1000,"exact_owner_free_retry_window_unverified");
   check(!["human_revision","selected_vo_acceptance_unverified","manual_production"].includes(j.stage),"human_review_fence");
 }
 export async function runExactRematch(t,get,post,now=Date.now,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))){

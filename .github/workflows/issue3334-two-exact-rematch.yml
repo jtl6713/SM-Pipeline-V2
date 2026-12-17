@@ -66,7 +66,7 @@ jobs:
           jq -e '.success==true and .result.enabled==true' /tmp/3334-enable.json >/dev/null
           curl -fsS "$BASE/workers/subdomain" -H "$AUTH" -o /tmp/3334-subdomain.json
           jq -er '.result.subdomain' /tmp/3334-subdomain.json >/tmp/3334-subdomain
-      - name: Run exact authorized matcher once for Pilsen following read-only ownership wait
+      - name: Run exact authorized matcher once for Pilsen during verified owner-free catalog-mismatch backoff
         shell: bash
         run: |
           set -euo pipefail
