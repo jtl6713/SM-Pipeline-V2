@@ -71,6 +71,7 @@ def fixture():
     else:raise AssertionError("silent accepted")
     print("PINECREST_RECEIPTED_FIXTURE_PASS")
 def main():
+    emit("protected_recovery_entered")
     import requests
     from dotenv import load_dotenv
     need((RUNNER/".env").is_file(),"runner_env_missing")
@@ -115,7 +116,7 @@ def main():
         x=rows(table,**filters);need(len(x)==1,"canonical_identity");return x[0]
     def health():
         h=req("GET",LOCAL+"/health");w=req("GET",LOCAL+"/admin/workload",rh)
-        need(h.get("ok") is True and h.get("version")=="2026-12-16-wabash-native-stamp-4632" and h.get("studio_write_source")==h.get("studio_phase6_write_source")=="supabase"
+        need(h.get("ok") is True and h.get("version")=="2026-12-16-fb2-invalid-media-fence-975a" and h.get("studio_write_source")==h.get("studio_phase6_write_source")=="supabase"
              and h.get("supabase_pipeline_writes") is True and h.get("recovery_read_only") is False and h.get("airtable_activity",{}).get("any_activity") is False
              and w.get("ok") is True and w.get("enabled") is True and w.get("database_circuit_phase")=="closed" and w.get("admission_paused") is False
              and w.get("smv1_maintenance_active") is False and w.get("coordination_store_id")==g.coordination_store_id(),"health_or_governor")
@@ -148,9 +149,10 @@ def main():
         t=timed_script_from_request(r);validate_timeline(t)
         need(story_text(" ".join(TEXTS))==TEXTS[0],"story_opening_mismatch")
         return p,r,t
-    health()
-    with g.exact_preparation_slot(wait_seconds=180) as owned:
-        owned();health();c=checkpoint();p,r,t=no_new_source()
+    health();emit("preparation_admission_wait")
+    with g.exact_preparation_slot(wait_seconds=25) as owned:
+        emit("preparation_slot_acquired")
+        owned();health();c=checkpoint();p,r,t=no_new_source();emit("exact_parent_checkpoint_verified")
         ledger=sorted(rows("studio_4632_pinecrest_scene_recovery"),key=lambda x:x["scene"])
         need(len(ledger)==8 and [x["scene"] for x in ledger]==list(range(1,9)) and all(x["state"]=="received" for x in ledger) and not rows("studio_4632_pinecrest_recovery_audit"),"complete_receipt_ledger_required_no_replay")
         replacement_rows=rows("studio_4632_pinecrest_scene8_replacement")
@@ -172,7 +174,7 @@ def main():
             b,_=drive.download_file(id,timeout=60);need(len(b)==int(m["size"]) and hashlib.md5(b).hexdigest()==m["md5Checksum"],"drive_media_readback")
             return b
         with g.resource_slot("transfer",key="4632-pinecrest-original-photos",limit=1,wait_seconds=10):
-            for m,v in zip(original_assets,variants,strict=True):
+            for photo_index,(m,v) in enumerate(zip(original_assets,variants,strict=True),1):
                 owned();var=v["variants"]["9:16"]
                 for asset,id in ((m,m["media_asset_record_id"]),(var,var["media_asset_record_id"])):
                     row=one("media_assets",airtable_record_id=id);meta=row.get("metadata") or {}
@@ -182,6 +184,7 @@ def main():
                     need(im.size==(1080,1920),"variant_size");master=ImageOps.exif_transpose(src).convert("RGB");small=im.convert("RGB").resize((54,96),Image.Resampling.LANCZOS)
                     score=min(sum(ImageStat.Stat(ImageChops.difference(ImageOps.fit(master,(54,96),method=Image.Resampling.LANCZOS,centering=(a,b)),small)).mean)/3 for a in (0,.25,.5,.75,1) for b in (0,.25,.5,.75,1))
                     need(score<=14,"variant_not_exact_owned_photo")
+                emit("source_photo_verified",scene=photo_index)
         emit("eight_sources_verified")
         with content_tts_lock(PARENT):
             data={};receipts={};history_readback=[];original_receipts=[x["receipt"] for x in ledger];rejected=None;new_paid=0
@@ -292,7 +295,7 @@ def main():
     # Original producer job, not an independent renderer or new request.
     result=resume_job(REQUEST);need(result.get("accepted") is True,"producer_resume_not_accepted")
     emit("original_producer_resumed")
-    stop=time.monotonic()+480
+    stop=time.monotonic()+20
     while time.monotonic()<stop:
         outs=rows("platform_outputs",content_item_id=PID)
         need({o["output_number"]:o["airtable_record_id"] for o in outs}==FAMILY,"family_changed")
@@ -302,7 +305,7 @@ def main():
         if len(done)==6:emit("delivered",outputs=sorted(done));return
         r=one("production_requests",id=REQ);job=r["production_job"]
         if job.get("step") in ("blocked","escalated"):emit("producer_blocked",step=job["step"],delivered=sorted(done));return
-        time.sleep(15)
+        time.sleep(5)
     emit("ordinary_production_pending")
 if __name__=="__main__":
     if "--self-test" in sys.argv:fixture()
