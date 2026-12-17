@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,buildBridgeSource} from './recovery-shadow-canary-4874.mjs';
+import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
 const vars=['RECOVERY_SHADOW_ENABLED','RECOVERY_PAST_DUE_MODE','RECOVERY_FAILED_MODE','RECOVERY_IDEAS_MODE','RECOVERY_PRODUCTION_MODE'];
@@ -53,4 +53,13 @@ test('shadow health requires a naturally scheduled fresh observation after activ
  assert.throws(()=>verifyShadowHealth(fake,now-10,now));
  const unavailable=structuredClone(health);unavailable.agents[1].rawCount=null;
  assert.throws(()=>verifyShadowHealth(unavailable,now-10,now));
+});
+
+test('follow-up verifies an exact previously deployed version beyond the initial propagation interval',()=>{
+ const now=Date.now(),version='96675949-0974-4f7a-b4a2-f012af58b699';
+ assert.doesNotThrow(()=>verifyActivationWindow(now-20*60000,version,'verify-existing-shadow',now));
+ assert.throws(()=>verifyActivationWindow(now-20*60000,version,'verify-shadow',now));
+ assert.throws(()=>verifyActivationWindow(now-20*60000,'wrong','verify-existing-shadow',now));
+ assert.throws(()=>verifyActivationWindow(now-86400001,version,'verify-existing-shadow',now));
+ assert.throws(()=>verifyActivationWindow(now+1,version,'verify-existing-shadow',now));
 });
