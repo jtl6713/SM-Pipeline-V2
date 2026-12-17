@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,buildBridgeSource} from './recovery-shadow-canary-4874.mjs';
+import {verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,buildBridgeSource} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
 const vars=['RECOVERY_SHADOW_ENABLED','RECOVERY_PAST_DUE_MODE','RECOVERY_FAILED_MODE','RECOVERY_IDEAS_MODE','RECOVERY_PRODUCTION_MODE'];
@@ -34,4 +34,23 @@ test('ephemeral bridge routes only credentialed exact GET with no caller input t
  assert.equal(calls,0);
  assert.deepEqual(await (await bridge.fetch(new Request('https://bridge/probe',{headers:{Authorization:'Bearer '+token}}),env)).json(),{ok:true});assert.equal(calls,1);
  assert.throws(()=>buildBridgeSource('not-a-token','source'));assert.throws(()=>buildBridgeSource(token,'mutate'));
+});
+test('shadow activation allows exactly one read-only cadence and no action flags',()=>{
+ const active=bindings().map(b=>b.type==='plain_text'?{...b,text:b.name==='RECOVERY_SHADOW_ENABLED'?'true':'shadow'}:b);
+ assert.doesNotThrow(()=>verifyShadowBindings(active,[{cron:'*/5 * * * *'}],subdomain));
+ assert.throws(()=>verifyShadowBindings(active,[],subdomain));
+ assert.throws(()=>verifyShadowBindings(active,[{cron:'* * * * *'}],subdomain));
+ active[1].text='action';assert.throws(()=>verifyShadowBindings(active,[{cron:'*/5 * * * *'}],subdomain));
+});
+test('shadow health requires a naturally scheduled fresh observation after activation for all four agents',()=>{
+ const now=Date.now();const byProfile=Object.fromEntries(profiles.map(id=>[id,0]));
+ const health={schema:1,mutationsEnabled:false,agents:AGENTS.map((agent,i)=>({agent,mode:'shadow',status:'shadow',mutationsEnabled:false,lastHeartbeatAt:now,observedAt:now,rawCount:0,actionableCount:null,byProfile,coverage:['home_exception_membership','home_exception_membership','unpromoted_inventory_only','active_inventory_only'][i]}))};
+ assert.equal(verifyShadowHealth(health,now-10,now),health);
+ assert.throws(()=>verifyShadowHealth(health,now+1,now));
+ const stale=structuredClone(health);stale.agents[0].lastHeartbeatAt=now-10000;
+ assert.throws(()=>verifyShadowHealth(stale,now-10,now));
+ const fake=structuredClone(health);fake.agents[2].actionableCount=0;
+ assert.throws(()=>verifyShadowHealth(fake,now-10,now));
+ const unavailable=structuredClone(health);unavailable.agents[1].rawCount=null;
+ assert.throws(()=>verifyShadowHealth(unavailable,now-10,now));
 });
