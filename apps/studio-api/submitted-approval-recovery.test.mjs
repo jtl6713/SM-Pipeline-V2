@@ -465,7 +465,7 @@ test("ordinary photo-wait recovery proves exact accepted video and preserves adv
  }
  const worker=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
  assert.match(worker,/production_notes=eq\."\+encodeURIComponent\("origin=autonomous"\)/);
- assert.match(worker,/libraryRecovery && \(!photoWaitRecovery \|\| isPhotoWaitFeedPost\(nativeRequest\)\) && latestProof\.repairParentOwner/);
+ assert.match(worker,/libraryRecovery && latestProof\.repairParentOwner/);
  assert.match(worker,/resumeExistingProducerOnly:photoWaitRecovery/);
  const finalizer=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
  assert.match(finalizer,/options\.resumeExistingProducerOnly === true[\s\S]*?currentJob\?\.step!=="stamp"[\s\S]*?enqueueStudioProductionJob\(env, requestRecordId, \{resume:true\}\)/);
@@ -594,5 +594,50 @@ test("#3334 original native Feed Post with two missing reciprocal links reattach
    assert.equal(recovered.promoted_content_item_id,par.id);assert.equal(writes.length,2);
    assert.equal(guardedAutonomousLibraryRecoveryEligible({request:recovered,idea,parent:par}),true);
   }else{await assert.rejects(attach);assert.equal(writes.length,defect==="changed_parent"?1:0);assert.equal(req.promoted_content_item_id,null);}
+ }
+});
+
+
+test("#4874 accepted photo-wait destinations are exact per Idea, not all-platform defaults",()=>{
+ const rid="rec00000000000001",iid="rec00000000000002",cid="rec00000000000003";
+ const assets=["rec00000000000004","rec00000000000005"];
+ const families=[
+   {type:"Photo Set",prefix:"I2 production config button.",platforms:["Instagram","Facebook"],targets:["Instagram","Facebook"],dest:[["Instagram","Carousel","4:5"],["Facebook","Multi-Image Post","4:5"]]},
+   {type:"Carousel",prefix:"I2/I3 carousel configuration form.",platforms:["Instagram","Facebook"],targets:["Instagram","Facebook"],dest:[["Instagram","Carousel","4:5"],["Facebook","Multi-Image Post","4:5"]]},
+   {type:"Vertical Short Video",prefix:"I2/I3 video configuration form.",platforms:["YouTube","Facebook"],targets:["YouTube","Facebook","Facebook"],dest:[["YouTube","Short","9:16"],["Facebook","Reel","9:16"],["Facebook","Story","9:16"]]},
+   {type:"Vertical Short Video",prefix:"I2/I3 video configuration form.",platforms:["Instagram","TikTok","YouTube"],targets:["Instagram","TikTok","YouTube","Instagram"],dest:[["Instagram","Reel","9:16"],["TikTok","Video Draft","9:16"],["YouTube","Short","9:16"],["Instagram","Story","9:16"]]}
+ ];
+ for(const {type,prefix,platforms,targets,dest} of families){
+  const request={id:"request",airtable_record_id:rid,idea_candidate_id:"idea",promoted_content_item_id:"parent",request_status:"Submitted",
+    production_notes:"origin=autonomous",publish_status:{Active:true,Master_Content_Type:type,Voiceover_Mode:"Yes",Target_Platforms:targets},
+    production_job:{schema_version:"studio.production-job.1",step:"stamp",job_id:"spj",route:"uploaded:photo_sequence",detail:"Waiting for complete committed platform destination handoff"},
+    master_asset_status:"Ready",output_plan_status:"Ready",variant_status:"Ready",
+    master_assets:assets.map((media_asset_record_id,n)=>({media_kind:"photo",media_asset_record_id,google_drive_file_id:"drive"+n,source:"idea_photo_wait",authoritative_storage:"google_drive",order:n+1})),
+    variant_manifest:{plan_complete:true,plan_ready_count:4,plan_target_count:4,assets:assets.map((media_asset_record_id,n)=>({media_asset_record_id,variants:{"4:5":{preview_status:"Ready",google_drive_file_id:"variant"+n}}}))},
+    output_plan:{production_request_record_id:rid,source_asset_count:assets.length,photo_count_kind:"multiple-photos",items:dest.map(([platform,output_type,aspect_ratio])=>({platform,output_type,aspect_ratio}))}};
+  const idea={id:"idea",airtable_record_id:iid,content_profile_id:"profile",status:"Promoted",production_mode:"automatic",production_source:"idea",
+    payload:{Production_Content_Type:type,Production_Include_Voiceover:"Yes",Production_Target_Platforms:platforms,Studio_Photo_Wait_Status:"Ready",Studio_Matched_Media_Assets:assets,
+     Production_Config_Notes:"Approved via "+prefix+" Content type="+type+"; platforms="+platforms.join(",")+"; include_voiceover=Yes;",
+     Promoted_Content_Record_ID:cid,"Content Items":[cid],"Production Requests":[rid]}};
+  const parent={id:"parent",airtable_record_id:cid,production_request_id:"request",content_profile_id:"profile",extras:{Source_Candidate:[iid]}};
+  const fixture={request,idea,parent};
+  assert.equal(guardedAutonomousLibraryRecoveryEligible(fixture),true,type);
+  for(const alter of [
+   x=>x.idea.payload.Production_Target_Platforms=["TikTok"],
+   x=>delete x.idea.payload.Production_Target_Platforms,
+   x=>x.idea.payload.Production_Config_Notes=x.idea.payload.Production_Config_Notes.replace(/platforms=[^;]+/,"platforms=TikTok"),
+   x=>x.request.publish_status.Target_Platforms=["Unrecognized"],
+   x=>delete x.request.publish_status.Target_Platforms,
+   x=>x.request.output_plan.items.pop(),
+   x=>x.request.output_plan.items.push({...x.request.output_plan.items[0]}),
+   x=>x.request.output_plan.items[0].output_type="Unknown",
+   x=>x.idea.payload.Studio_Hold_At="now",x=>x.parent.extras.Do_Not_Produce=true,
+   x=>x.idea.payload.Studio_Matched_Media_Assets.reverse(),x=>x.request.publish_status.Approved_At="now",
+  ]){const bad=structuredClone(fixture);alter(bad);assert.equal(guardedAutonomousLibraryRecoveryEligible(bad),false,type);}
+  const plans=dest.map(([platform,output_type],n)=>({id:"plan"+n,airtable_record_id:"rec"+String(n).padStart(14,"0"),production_request_id:request.id,enabled:true,platform,output_type,updated_at:"now",content_item_id:null,platform_output_id:null}));
+  const data={request,parent,plans,outputs:[]};
+  assert.equal(planAutonomousLibraryFanout(data).missing.length,dest.length);
+  const disabled=structuredClone(data);disabled.plans[0].enabled=false;assert.equal(planAutonomousLibraryFanout(disabled).ok,false);
+  const alien=structuredClone(data);alien.plans[0].platform="TikTok";alien.plans[0].output_type="Unknown";assert.equal(planAutonomousLibraryFanout(alien).ok,false);
  }
 });
