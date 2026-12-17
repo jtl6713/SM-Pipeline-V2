@@ -183,6 +183,24 @@ export function verifyLegacyPriorityOwnership(value,now=Date.now(),minObservedAt
  }
  return value;
 }
+export function inspectPriorityOwnership(value){
+ const lanes=['asset_ready_ideas','stuck_production'];
+ if(!value||Object.keys(value).sort().join(',')!==lanes.sort().join(','))throw Error('priority_ownership_scope_mismatch');
+ for(const lane of lanes){
+  const row=value[lane];
+  if(!row||!['legacy','agent'].includes(row.owner)||!Number.isSafeInteger(row.epoch)||row.epoch<1||
+     !['legacy','agent'].includes(row.desired?.owner)||!Number.isSafeInteger(row.desired?.epoch)||
+     typeof row.inFlight!=='boolean'||!Number.isSafeInteger(row.lastSlot))throw Error('priority_ownership_inspection_unavailable');
+ }
+ return value;
+}
+export function inspectIdeasRequestHealth(value,now=Date.now()){
+ const ideas=value?.agents?.find(a=>a.agent==='asset_ready_ideas');
+ if(value?.mutationsEnabled!==true||ideas?.mutationsEnabled!==true||
+    value.agents.some(a=>a.agent!=='asset_ready_ideas'&&(a.mutationsEnabled!==false||a.intervention!=null)))throw Error('ideas_inspection_scope_mismatch');
+ const readOnly={...value,mutationsEnabled:false,agents:value.agents.map(a=>({...a,mutationsEnabled:false}))};
+ return {agents:inspectShadowHealth(readOnly,now),ideasReceipt:ideas.intervention??null};
+}
 export function verifyActiveIdeasOwnership(value,now=Date.now(),minObservedAt=0,minSlot=-1){
  const ideas=value?.asset_ready_ideas,production=value?.stuck_production;
  const lanes=['asset_ready_ideas','stuck_production'];
@@ -221,7 +239,7 @@ export async function readShadowHealthWithRoutingRetry({request,verifyPinned,wai
  throw Error('shadow_health_http_404');
 }
 async function main(mode) {
- if(!['preflight','source-readback','verify-dormant','verify-shadow','verify-existing-shadow','inspect-existing-shadow','warm-diagnosis','ownership-readback','priority-ideas-denied','ideas-active-readback','priority-ideas-active','priority-production-denied'].includes(mode))throw Error('unknown_mode');
+ if(!['preflight','source-readback','verify-dormant','verify-shadow','verify-existing-shadow','inspect-existing-shadow','warm-diagnosis','ownership-readback','priority-ideas-denied','ideas-active-readback','priority-ideas-active','priority-production-denied','priority-ownership-inspect','inspect-existing-ideas'].includes(mode))throw Error('unknown_mode');
  const account=process.env.CLOUDFLARE_ACCOUNT_ID,apiToken=process.env.CLOUDFLARE_API_TOKEN;
  if(!/^[a-f0-9]{32}$/i.test(account||'')||!apiToken||process.env.GITHUB_REF!=='refs/heads/main'||!/^\d{1,18}$/.test(process.env.GITHUB_RUN_ID||''))throw Error('protected_context_required');
  const api='https://api.cloudflare.com/client/v4/accounts/'+account;
@@ -240,7 +258,8 @@ async function main(mode) {
  }
  const warmMode=mode==='warm-diagnosis';
  const activeIdeas=mode==='ideas-active-readback';
- const ownershipMode=mode==='ownership-readback'||activeIdeas;
+ const ownershipInspect=mode==='priority-ownership-inspect';
+ const ownershipMode=mode==='ownership-readback'||activeIdeas||ownershipInspect;
  const ideasDenied=mode==='priority-ideas-denied';
  const ideasActiveTarget=mode==='priority-ideas-active';
  const productionDenied=mode==='priority-production-denied';
@@ -248,8 +267,9 @@ async function main(mode) {
  const requirePriority=process.env.RECOVERY_SHADOW_REQUIRE_PRIORITY_TRIAGE==='true';
  const expectedSource=process.env.RECOVERY_SHADOW_EXPECTED_SOURCE_VERSION||null;
  const sourceMode=mode==='preflight'||mode==='source-readback'||warmMode||ownershipMode;
- if(ownershipMode&&(!expectedSource||!Number.isSafeInteger(Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT))||Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT)<=0))throw Error('priority_ownership_pin_required');
- const diagnosticMode=mode==='inspect-existing-shadow';
+ if(ownershipMode&&(!expectedSource||(!ownershipInspect&&(!Number.isSafeInteger(Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT))||Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT)<=0))))throw Error('priority_ownership_pin_required');
+ const ideasInspect=mode==='inspect-existing-ideas';
+ const diagnosticMode=mode==='inspect-existing-shadow'||ideasInspect;
  const shadowMode=mode==='verify-shadow'||mode==='verify-existing-shadow'||diagnosticMode||priorityTarget;
  const target=sourceMode?API_WORKER:RECOVERY_WORKER;
  const bridge='studio-recovery-4874-probe-'+process.env.GITHUB_RUN_ID+'-'+mode;
@@ -265,7 +285,7 @@ async function main(mode) {
   if(!sourceMode) {
    const [settings,schedules,subdomain]=await Promise.all([
     cf('/workers/scripts/'+target+'/versions/'+before),cf('/workers/scripts/'+target+'/schedules'),cf('/workers/scripts/'+target+'/subdomain')]);
-   (productionDenied?verifyProductionCanaryBindings:priorityTarget?verifyIdeasCanaryBindings:shadowMode?verifyShadowBindings:verifyDormantBindings)(settings?.resources?.bindings,schedules?.schedules,subdomain);
+   (productionDenied?verifyProductionCanaryBindings:priorityTarget||ideasInspect?verifyIdeasCanaryBindings:shadowMode?verifyShadowBindings:verifyDormantBindings)(settings?.resources?.bindings,schedules?.schedules,subdomain);
   }
   const entrypoint=ownershipMode?'RecoveryPriorityIntervention':sourceMode?'RecoveryShadowSource':'RecoveryShadowHealth';
   const source=buildBridgeSource(token,ownershipMode?'ownership':warmMode?'warm':sourceMode?'source':'health');
@@ -292,7 +312,7 @@ async function main(mode) {
   // Verification may wait for a NATURAL Worker cron observation. Do not
   // manually trigger recovery or force a new Home database scan.
   if(diagnosticMode){
-   report.lastHealth=inspectShadowHealth(v);
+   report.lastHealth=ideasInspect?inspectIdeasRequestHealth(v):inspectShadowHealth(v);
    report.diagnosticOnly=true;
  }else if(shadowMode){
    const activationAt=Number(process.env.RECOVERY_SHADOW_ACTIVATION_AT);
@@ -329,10 +349,10 @@ async function main(mode) {
      onRetry:()=>{report.routingRetries=(report.routingRetries||0)+1;},
     });
    }
-  }else report.evidence=ownershipMode?(activeIdeas?verifyActiveIdeasOwnership(v,Date.now(),Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT),Number(process.env.RECOVERY_PRIORITY_MIN_SLOT||-1)):verifyLegacyPriorityOwnership(v,Date.now(),Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT))):warmMode?verifyWarmStatus(v):sourceMode?(requirePriority?verifyPrioritySourceSnapshot(v,Date.now(),Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT||0)):verifySourceSnapshot(v)):verifyDormantHealth(v);
+  }else report.evidence=ownershipMode?(ownershipInspect?inspectPriorityOwnership(v):activeIdeas?verifyActiveIdeasOwnership(v,Date.now(),Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT),Number(process.env.RECOVERY_PRIORITY_MIN_SLOT||-1)):verifyLegacyPriorityOwnership(v,Date.now(),Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT))):warmMode?verifyWarmStatus(v):sourceMode?(requirePriority?verifyPrioritySourceSnapshot(v,Date.now(),Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT||0)):verifySourceSnapshot(v)):verifyDormantHealth(v);
   if(await version(target)!==before)throw Error('target_version_changed_during_probe');
   if(report.sourceVersion&&await version(API_WORKER)!==report.sourceVersion)throw Error('source_version_changed_during_probe');
-  report.status=diagnosticMode||warmMode?'diagnostic_only':'verified';
+  report.status=diagnosticMode||warmMode||ownershipInspect?'diagnostic_only':'verified';
  }catch(error){report.error=String(error?.message||'probe_failed').replace(/[^a-zA-Z0-9_]/g,'_').slice(0,80);process.exitCode=1;}
  finally {
   if(created)try{await cf('/workers/scripts/'+bridge,{method:'DELETE'});report.temporaryBridgeDeleted=true;}catch{report.status='unavailable';report.error='temporary_bridge_cleanup_failed';process.exitCode=1;}
