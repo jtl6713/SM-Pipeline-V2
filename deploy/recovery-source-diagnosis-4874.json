@@ -4,5 +4,7 @@
   "target": "studio-recovery-worker",
   "actions_enabled": false,
   "expected_version": "96675949-0974-4f7a-b4a2-f012af58b699",
-  "prior_run": 50013861752
+  "prior_run": 50057888892,
+  "source_release_run": 50062878694,
+  "include_warm_status": true
 }
