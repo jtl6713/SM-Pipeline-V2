@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readInitialScopedBridge,verifyBothActiveEvidence,verifyBothActiveOwnership,verifyProductionActiveHealth,RECOVERY_PROBE_SUFFIXES,recoveryProbeName,inspectPriorityOwnership,inspectIdeasRequestHealth,verifyProductionCanaryBindings,verifyProductionDeniedHealth,verifyIdeasActiveHealth,verifyActiveIdeasOwnership,verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
+import {verifyProductionActiveBindings,readInitialScopedBridge,verifyBothActiveEvidence,verifyBothActiveOwnership,verifyProductionActiveHealth,RECOVERY_PROBE_SUFFIXES,recoveryProbeName,inspectPriorityOwnership,inspectIdeasRequestHealth,verifyProductionCanaryBindings,verifyProductionDeniedHealth,verifyIdeasActiveHealth,verifyActiveIdeasOwnership,verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 import {PRIORITY_TRIAGE} from '../../apps/studio-api/recovery-shadow-priority-contract.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
@@ -238,4 +238,16 @@ test('initial private bridge tolerates delayed routing only while exact pin rema
  let attempts=0;
  await assert.rejects(()=>readInitialScopedBridge({request:async()=>{attempts++;return new Response('Not found',{status:404});},verifyPinned:async()=>true,wait:async()=>{}}),/bridge_routing_unavailable/);
  assert.equal(attempts,12);
+});
+
+test('separately activated Production target must expose exactly the fixed transfer protocol, no extra binding',()=>{
+ const b=[...bindings(),{name:'RECOVERY_IDEAS_INTERVENTION',type:'plain_text',text:'true'},{name:'RECOVERY_PRODUCTION_INTERVENTION',type:'plain_text',text:'true'},{name:'STUDIO_RECOVERY_ACTIONS',type:'service',service:'chicagoshining-studio-api',entrypoint:'RecoveryPriorityIntervention'}];
+ for(const v of b.filter(x=>x.type==='plain_text').slice(0,5))v.text=v.name==='RECOVERY_SHADOW_ENABLED'?'true':'shadow';
+ const cron=[{cron:'*/5 * * * *'}];
+ assert.doesNotThrow(()=>verifyProductionCanaryBindings(b,cron,subdomain));
+ assert.throws(()=>verifyProductionActiveBindings(b,cron,subdomain));
+ const protocol={name:'RECOVERY_PRODUCTION_TRANSFER_PROTOCOL',type:'plain_text',text:'production-agent-epoch2-v1'};
+ assert.doesNotThrow(()=>verifyProductionActiveBindings([...b,protocol],cron,subdomain));
+ assert.throws(()=>verifyProductionCanaryBindings([...b,protocol],cron,subdomain));
+ for(const bad of [[{...protocol,text:'true'}],[protocol,protocol],[protocol,{name:'unexpected',type:'plain_text',text:'true'}]])assert.throws(()=>verifyProductionActiveBindings([...b,...bad],cron,subdomain));
 });
