@@ -1,7 +1,13 @@
 /** Exact-output creative check. Unknown evidence is advisory; no mutations. */
 const CITIES={"chicago":["chicago"],"los angeles":["los angeles"],"miami":["miami"],"new york city":["new york city","new york","nyc"]};
 const norm=x=>String(x||"").trim().toLowerCase();
-const has=(text,city)=>CITIES[city].some(name=>new RegExp("(^|[^a-z])"+name.replace(/ /g,"\\s+")+"([^a-z]|$)","i").test(String(text||"")));
+const has=(text,city)=>CITIES[city].some(name=>{
+  const value=String(text||"");
+  if(new RegExp("(^|[^a-z])"+name.replace(/ /g,"\\s+")+"([^a-z]|$)","i").test(value)) return true;
+  // CamelCase city hashtags are candidates for contextual review, not proof.
+  const compact=name.replace(/ /g,"").replace(/[a-z]/g,c=>"["+c+c.toUpperCase()+"]");
+  return new RegExp("(^|[^a-zA-Z0-9_#])#"+compact+"(?=[A-Z0-9_])").test(value);
+});
 const clipIds=x=>[x?.source_asset_id,x?.media_asset_record_id,x?.mediaAssetRecordId].filter(Boolean).map(String);
 const masterIds=x=>[x?.id,x?.media_asset_record_id,x?.mediaAssetRecordId].filter(Boolean).map(String);
 
