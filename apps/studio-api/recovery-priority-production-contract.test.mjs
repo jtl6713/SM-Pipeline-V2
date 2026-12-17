@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {PRODUCTION_AGENT_PROFILE_IDS,exactProductionAgentProfiles,scopedProductionPair,sanitizeProductionAgentEvaluation} from './recovery-priority-production-contract.mjs';
+import {PRODUCTION_TRANSFER_PROTOCOL,productionTransferProtocolAllowed,unarmedProductionDenial,PRODUCTION_AGENT_PROFILE_IDS,exactProductionAgentProfiles,scopedProductionPair,sanitizeProductionAgentEvaluation} from './recovery-priority-production-contract.mjs';
 const ids=[...PRODUCTION_AGENT_PROFILE_IDS];
 const base={status:'adapter_evaluated',scanned:2,examined:1,attempted:1,confirmedPromoted:1,deferred:0,scopeWithheld:0,healthDeferred:false};
 test('agent profile authorization is exactly the four active authorizations, and pair must agree',()=>{
@@ -36,4 +36,15 @@ test('gate distinguishes agent scan unavailability and exact receipts from a leg
  assert.deepEqual(nativePriorityReceipt('stuck_production','agent',{status:'adapter_returned'}),{status:'unverified'});
  assert.deepEqual(nativePriorityReceipt('stuck_production','agent',{status:'scan_unavailable'}),{status:'scan_unavailable'});
  assert.deepEqual(nativePriorityReceipt('stuck_production','agent',base),base);
+});
+
+test('deployed source remains unarmed by prior Production-request flag and rejects all caller protocol alternatives',()=>{
+ assert.equal(productionTransferProtocolAllowed(PRODUCTION_TRANSFER_PROTOCOL),true);
+ for(const p of [null,undefined,true,'true','epoch2',{protocol:PRODUCTION_TRANSFER_PROTOCOL},PRODUCTION_TRANSFER_PROTOCOL+'x'])assert.equal(productionTransferProtocolAllowed(p),false);
+ assert.deepEqual(unarmedProductionDenial({owner:'legacy',epoch:1}),{status:'not_owner',owner:'legacy',epoch:1});
+ for(const s of [null,{owner:'agent',epoch:2},{owner:'legacy',epoch:3}])assert.deepEqual(unarmedProductionDenial(s),{status:'unavailable'});
+ const a=fs.readFileSync(new URL('./recovery-priority-adapters.mjs',import.meta.url),'utf8').split('export async function runRecoveryPriorityProduction')[1];
+ assert.ok(a.indexOf("if(actor==='agent'&&!productionTransferProtocolAllowed(transferProtocol))")>=0);
+ assert.ok(a.indexOf("if(actor==='agent'&&!productionTransferProtocolAllowed(transferProtocol))")<a.indexOf("runPriorityAdmission(env.STUDIO_MEDIA,'stuck_production'"));
+ assert.match(fs.readFileSync(new URL('./recovery-priority-source.mjs',import.meta.url),'utf8'),/runProduction\(scheduledAt,transferProtocol=null\).*actor:'agent',guarded:true,limit:4,transferProtocol/);
 });
