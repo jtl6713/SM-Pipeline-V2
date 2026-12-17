@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {existingLibraryNativeSelection,distinctHighPhotoCount} from './existing-library-auto-selection.mjs';
+import {existingLibraryNativeSelection,existingLibraryNarratedSelection,distinctHighPhotoCount} from './existing-library-auto-selection.mjs';
 const id=n=>'rec'+String(n).padStart(14,'0'),profile=id(99);
 const fields={Candidate_Status:'Generated',Studio_Production_Mode:'automatic',Studio_Production_Source:'idea',Asset_Sourcing_Mode:'existing',Studio_Photo_Wait_Status:'Waiting',Studio_Candidate_Photo_Watch:{enabled:true},Production_Content_Type:'Carousel',Production_Carousel_Image_Mode:'Manual Upload',Production_Carousel_Slide_Count_Mode:'Target range',Production_Carousel_Slide_Count_Min:2,Production_Carousel_Slide_Count_Max:3};
 const match=(n,extra={},opts={})=>({id:id(n),confidence:'high',score:100-n,record:{id:id(n),fields:{Content_Profile:[profile],Media_Class:'Image',Asset_Role:'Raw Photo',Asset_Status:'Available',Active:true,Classification_Status:'Classified',Raw_Source_Eligibility:'Eligible',Rights_Status:'Owned','Google Drive File ID':'drive'+n,...extra}},...opts});
@@ -15,4 +15,15 @@ test('manual mode, owner hold/selection, disabled watch, explicit rejected ID, u
  const m=[match(1),match(2)];
  for(const patch of [{Studio_Production_Mode:'manual'},{Studio_Hold_At:'held'},{Studio_Candidate_Photo_Watch:{enabled:false}},{Studio_Candidate_Manual_Selection:true},{Studio_Matched_Media_Assets:[id(1)]},{Production_Content_Type:'Vertical Short Video'},{Asset_Sourcing_Mode:'explore'},{Production_Carousel_Image_Mode:'Make AI Generated'},{Production_Config_Notes:'ez-photo-wait=off'},{Production_Carousel_Slide_Count_Min:4}])assert.equal(choose({...fields,...patch},m),null);
  assert.equal(existingLibraryNativeSelection(fields,m,profile),null);
+});
+
+test('automatic Vertical Short Video selects exact-locality existing originals under the existing narrated count contract',()=>{
+ const route={...fields,Production_Content_Type:'Vertical Short Video',Primary_Location:'Maggie Daley Park',Production_Carousel_Slide_Count_Min:2,Production_Carousel_Slide_Count_Max:3};
+ const m=[match(1,{Location:'Millennium Park'}),match(2,{Location:'Maggie Daley Park'}),match(3,{Location:'Maggie Daley Park','Google Drive File ID':'drive2'}),match(4,{Location:'Maggie Daley Park',Rights_Status:'Unknown'}),match(5,{Location:'Maggie Daley Park'},{confidence:'medium'}),match(6,{Location:'maggie daley park'}),match(7,{Location:'Maggie Daley Park'})];
+ const n=(f,rows=m)=>existingLibraryNarratedSelection(f,rows,profile,{rejectReason:()=>null});
+ assert.equal(choose(route,m),null); // old native route remains distinct
+ assert.deepEqual(n(route),[id(2),id(6),id(7)]);
+ assert.deepEqual(n({...route,Production_Include_Voiceover:'Yes'}),[id(2),id(6),id(7)]);
+ assert.equal(n(route,m.slice(0,5)),null);
+ for(const patch of [{Production_Include_Voiceover:'No'},{Production_Content_Type:'Photo Set'},{Primary_Location:''},{Studio_Production_Mode:'manual'},{Studio_Hold_At:'held'},{Studio_Candidate_Manual_Selection:true},{Studio_Matched_Media_Assets:[id(9)]},{Asset_Sourcing_Mode:'explore'},{Production_Carousel_Image_Mode:'Make AI Generated'},{Production_Carousel_Slide_Count_Min:1},{Production_Carousel_Slide_Count_Max:11},{'Production Requests':[id(9)]},{Studio_Selected_VO_Pending:{status:'queued'}}])assert.equal(n({...route,...patch}),null,JSON.stringify(patch));
 });
