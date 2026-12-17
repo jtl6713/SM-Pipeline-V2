@@ -33,18 +33,35 @@ function verifyRuntimeBindings(bindings,crons,subdomain,shadow) {
  if(service.length!==1||state.length!==1||bindings.length!==EXPECTED_VARS.length+2)throw Error('dormant_runtime_binding_mismatch');
  for(const name of EXPECTED_VARS)if(bindings.filter(b=>b.name===name&&b.type==='plain_text'&&b.text===(name==='RECOVERY_SHADOW_ENABLED'?(shadow?'true':'false'):(shadow?'shadow':'paused'))).length!==1)throw Error('runtime_flags_mismatch');
 }
-export function verifyShadowHealth(value,activationAt,now=Date.now()) {
- if(!Number.isSafeInteger(activationAt)||activationAt>now||value?.schema!==1||value.mutationsEnabled!==false||!Array.isArray(value.agents)||value.agents.length!==4)throw Error('shadow_health_mismatch');
+export function verifyShadowHealth(value,activationAt,now=Date.now(),minObservedAt=0) {
+ if(!Number.isSafeInteger(activationAt)||activationAt>now||!Number.isSafeInteger(minObservedAt)||minObservedAt<0||minObservedAt>now||value?.schema!==1||value.mutationsEnabled!==false||!Array.isArray(value.agents)||value.agents.length!==4)throw Error('shadow_health_mismatch');
  for(const [i,agent] of AGENTS.entries()) {
   const matching=value.agents.filter(a=>a.agent===agent);const a=matching[0];
   if(matching.length!==1||a.mode!=='shadow'||a.status!=='shadow'||a.mutationsEnabled!==false||a.actionableCount!==null||
      !Number.isSafeInteger(a.lastHeartbeatAt)||a.lastHeartbeatAt<activationAt||a.lastHeartbeatAt>now||now-a.lastHeartbeatAt>=600000||
-     !Number.isSafeInteger(a.observedAt)||a.observedAt>now||now-a.observedAt>=600000||!Number.isSafeInteger(a.rawCount)||a.rawCount<0||
+     !Number.isSafeInteger(a.observedAt)||a.observedAt<minObservedAt||a.observedAt>now||now-a.observedAt>=600000||!Number.isSafeInteger(a.rawCount)||a.rawCount<0||
      a.coverage!==['home_exception_membership','home_exception_membership','unpromoted_inventory_only','active_inventory_only'][i]||
      Object.keys(a.byProfile||{}).sort().join(',')!==PROFILE_IDS.join(',')||Object.values(a.byProfile).some(n=>!Number.isSafeInteger(n)||n<0)||
      Object.values(a.byProfile).reduce((s,n)=>s+n,0)!==a.rawCount)throw Error('shadow_agent_observation_not_verified');
  }
  return value;
+}
+// Count distinct natural observations, not repeated health probes. All four
+// must have seen the same fresh generation and heartbeat. An intervening
+// degraded tick or reused generation restarts the sequence.
+export function recordNaturalFreshCycle(history,value,activationAt,minObservedAt,now=Date.now()){
+ const old=history.at(-1);
+ let h;
+ try{h=verifyShadowHealth(value,activationAt,now,minObservedAt);}catch{
+   const latest=Math.max(0,...(Array.isArray(value?.agents)?value.agents.map(a=>Number.isSafeInteger(a.lastHeartbeatAt)?a.lastHeartbeatAt:0):[]));
+   return old&&latest>old.heartbeatAt?[]:history;
+ }
+ const heartbeatAt=h.agents[0].lastHeartbeatAt,observedAt=h.agents[0].observedAt;
+ if(h.agents.some(a=>a.lastHeartbeatAt!==heartbeatAt||a.observedAt!==observedAt))return [];
+ if(old&&heartbeatAt<=old.heartbeatAt)return history;
+ const current={heartbeatAt,observedAt,counts:Object.fromEntries(h.agents.map(a=>[a.agent,a.rawCount]))};
+ if(!old||observedAt<=old.observedAt||heartbeatAt-old.heartbeatAt<180000||heartbeatAt-old.heartbeatAt>420000)return [current];
+ return [...history,current];
 }
 export function verifyActivationWindow(activationAt,expectedVersion,mode,now=Date.now()) {
  const followup=mode==='verify-existing-shadow';
@@ -153,10 +170,24 @@ async function main(mode) {
    verifyActivationWindow(activationAt,process.env.RECOVERY_SHADOW_EXPECTED_VERSION,mode);
    // Cloudflare cron propagation can take 15 minutes, plus the next tick.
    // A follow-up verifies an already-installed exact version, without redeploy.
-   const polls=mode==='verify-shadow'?84:32;
+   const requestedCycles=Number(process.env.RECOVERY_SHADOW_VERIFY_CYCLES||1);
+   const minObservedAt=Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT||0);
+   if(!Number.isSafeInteger(requestedCycles)||requestedCycles<1||requestedCycles>2||
+      !Number.isSafeInteger(minObservedAt)||minObservedAt<0||minObservedAt>Date.now()||
+      requestedCycles===2&&(mode!=='verify-existing-shadow'||minObservedAt<activationAt))throw Error('cycle_verification_config_invalid');
+   if(requestedCycles===2)report.sourceVersion=await version(API_WORKER);
+   const polls=mode==='verify-shadow'?84:requestedCycles===2?52:32;
+   let history=[];
    for(let i=0;i<polls;i++){
     report.lastHealth=Array.isArray(v?.agents)?v.agents.map(a=>({agent:a.agent,mode:a.mode,status:a.status,heartbeatAt:a.lastHeartbeatAt,observedAt:a.observedAt,rawCount:a.rawCount})):null;
-    try{report.evidence=verifyShadowHealth(v,activationAt);break;}catch{if(i===polls-1)throw Error('scheduled_shadow_observation_unverified');}
+    if(requestedCycles===2){
+      history=recordNaturalFreshCycle(history,v,activationAt,minObservedAt);
+      report.verifiedCycles=history;
+      if(history.length===requestedCycles){report.evidence=verifyShadowHealth(v,activationAt,Date.now(),minObservedAt);break;}
+      if(i===polls-1)throw Error('consecutive_fresh_cycles_unverified');
+    }else{
+      try{report.evidence=verifyShadowHealth(v,activationAt,Date.now(),minObservedAt);break;}catch{if(i===polls-1)throw Error('scheduled_shadow_observation_unverified');}
+    }
     await new Promise(r=>setTimeout(r,15000));
     const response=await fetch(url,{method:'GET',headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(15000)});
     if(!response.ok)throw Error('shadow_health_http_'+response.status);
@@ -164,13 +195,14 @@ async function main(mode) {
    }
   }else report.evidence=sourceMode?verifySourceSnapshot(v):verifyDormantHealth(v);
   if(await version(target)!==before)throw Error('target_version_changed_during_probe');
+  if(report.sourceVersion&&await version(API_WORKER)!==report.sourceVersion)throw Error('source_version_changed_during_probe');
   report.status=diagnosticMode?'diagnostic_only':'verified';
  }catch(error){report.error=String(error?.message||'probe_failed').replace(/[^a-zA-Z0-9_]/g,'_').slice(0,80);process.exitCode=1;}
  finally {
   if(created)try{await cf('/workers/scripts/'+bridge,{method:'DELETE'});report.temporaryBridgeDeleted=true;}catch{report.status='unavailable';report.error='temporary_bridge_cleanup_failed';process.exitCode=1;}
   report.completedAt=new Date().toISOString();
   await fs.writeFile('recovery-shadow-4874-'+mode+'.json',JSON.stringify(report,null,2),{mode:0o600});
-  console.log(JSON.stringify({mode,status:report.status,error:report.error??null,targetVersion:report.targetVersion??null,temporaryBridgeDeleted:report.temporaryBridgeDeleted,counts:report.evidence?.buckets?Object.fromEntries(Object.entries(report.evidence.buckets).map(([k,v])=>[k,v.rawCount])):report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.rawCount])):null,heartbeats:report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.lastHeartbeatAt])):null,lastHealth:report.status==='unavailable'||diagnosticMode?report.lastHealth??null:undefined}));
+  console.log(JSON.stringify({mode,status:report.status,error:report.error??null,targetVersion:report.targetVersion??null,sourceVersion:report.sourceVersion??null,verifiedCycles:report.verifiedCycles??null,temporaryBridgeDeleted:report.temporaryBridgeDeleted,counts:report.evidence?.buckets?Object.fromEntries(Object.entries(report.evidence.buckets).map(([k,v])=>[k,v.rawCount])):report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.rawCount])):null,heartbeats:report.evidence?.agents?Object.fromEntries(report.evidence.agents.map(a=>[a.agent,a.lastHeartbeatAt])):null,lastHealth:report.status==='unavailable'||diagnosticMode?report.lastHealth??null:undefined}));
  }
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)await main(process.argv[2]);
