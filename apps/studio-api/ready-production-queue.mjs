@@ -308,6 +308,37 @@ export async function retireUnownedReadyDiscovery(bucket,{ideaId,profileId,snaps
   return {retired:job?.status==="blocked"&&job.completed_reason==="selected_photo_intake_owns_idea"&&job.profile_id===profileId&&!job.production_request_id&&!job.selected_photo_revision,job};
 }
 
+// A new successful canonical photo match can supersede only the old
+// catalog-mismatch retry for the same Idea/request. Normal claim, governor,
+// profile, rights, and promotion checks run unchanged on its next attempt.
+export async function readyProductionRecoverPhotoReadyRematch(bucket,snapshot,proof,nowMs=Date.now()) {
+  assertBucket(bucket);
+  const valid=(v)=>Boolean(v && proof && v.schema===READY_PRODUCTION_SCHEMA &&
+    v.idea_id===proof.idea_id && v.profile_id===proof.profile_id &&
+    v.production_request_id===proof.request_id && v.status==="retry_wait" &&
+    !v.owner && v.lease_expires_ms===0 && v.selected_photo_revision===undefined &&
+    v.last_error==="Photo-ready media needs correction: "+proof.failed_asset &&
+    /^rec[A-Za-z0-9]{14}$/.test(proof.failed_asset||"") &&
+    Number.isFinite(v.next_attempt_ms) && v.next_attempt_ms>nowMs &&
+    Number.isFinite(Date.parse(v.updated_at)) &&
+    Number.isFinite(Date.parse(proof.receipt_at)) && Number.isFinite(Date.parse(proof.request_updated_at)) &&
+    Date.parse(proof.receipt_at)>Date.parse(v.updated_at) &&
+    Date.parse(proof.request_updated_at)>Date.parse(v.updated_at) &&
+    Date.parse(proof.receipt_at)<=nowMs+5000 && Date.parse(proof.request_updated_at)<=nowMs+5000);
+  if(!valid(snapshot))return {revived:false,job:snapshot};
+  const key=readyProductionJobKey(snapshot.idea_id);
+  let applied=false;
+  const job=await cas(bucket,key,v=>{
+    applied=false;
+    if(!valid(v)||v.updated_at!==snapshot.updated_at||v.attempts!==snapshot.attempts||
+        v.last_error!==snapshot.last_error||v.next_attempt_ms!==snapshot.next_attempt_ms) return null;
+    applied=true;
+    return {...v,status:"queued",stage:"verified_photo_rematch_retry",next_attempt_ms:0,
+      updated_at:new Date(nowMs).toISOString(),last_error:null};
+  });
+  return {revived:applied&&job?.stage==="verified_photo_rematch_retry",job};
+}
+
 export async function readyProductionRead(bucket, ideaId) {
   assertBucket(bucket);
   return (await read(bucket, readyProductionJobKey(ideaId)))?.value || null;

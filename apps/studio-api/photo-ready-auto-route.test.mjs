@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
+import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof } from "./photo-ready-auto-route.mjs";
 
 const id="recIdea00000000001", profile="recProf00000000001";
 const ids=["recMedia0000000001","recMedia0000000002"];
@@ -86,4 +86,26 @@ test("canonical Supabase PRO projection permits only untouched request-owned des
   assert.equal(photoReadyUnmaterializedPlanRows(null,requestId),false);
   assert.equal(photoReadyUnmaterializedPlanRows([row,row],requestId),false);
   assert.equal(photoReadyUnmaterializedPlanRows([row],""),false);
+});
+
+test("changed ready receipt is proof only for exact untouched request and absent failed asset",()=>{
+ const requestId="recReq000000000001", failed="rec12345678901234";
+ const old="2026-12-16T23:53:27.956Z",fresh="2026-12-17T00:04:26.204Z";
+ const a={...idea,Content_Profile:[profile],Studio_Photo_Match_JSON:JSON.stringify({
+   action:"ready",evaluated_at:fresh,selected:ids.map(id=>({id,confidence:"high"}))
+ })};
+ const req={...request,Updated_At:fresh};
+ const job={idea_id:id,profile_id:profile,status:"retry_wait",lease_expires_ms:0,owner:null,
+    production_request_id:requestId,last_error:"Photo-ready media needs correction: "+failed,updated_at:old};
+ const opts={ideaId:id,requestId,job,rows:[],producerJob:{}};
+ const check=(i=a,r=req,o=opts)=>photoReadyRematchWakeProof(i,r,masters,o);
+ assert.ok(photoReadyChangedMatchReceipt(a,job));
+ assert.equal(check().failed_asset,failed);
+ assert.equal(check(a,{...req,Updated_At:old}),null);
+ assert.equal(check({...a,Studio_Photo_Match_JSON:JSON.stringify({action:"ready",evaluated_at:old,selected:ids.map(id=>({id,confidence:"high"}))})}),null);
+ assert.equal(check(a,req,{...opts,job:{...job,last_error:"Photo-ready media needs correction: "+ids[0]}}),null);
+ assert.equal(check(a,req,{...opts,job:{...job,owner:"some-owner"}}),null);
+ assert.equal(check(a,req,{...opts,requestId:"other"}),null);
+ assert.equal(check({...a,Studio_Hold_At:"held"}),null);
+ assert.equal(check(a,req,{...opts,producerJob:{step:"render"}}),null);
 });
