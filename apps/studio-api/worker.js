@@ -1,3 +1,4 @@
+import {automaticSelectedIdeaAdmission as validateExistingCandidateAssignment} from './idea-auto-selected-admission.mjs';
 import { recoverCompletedCaptions } from "./completed-caption-recovery.mjs";
 import {correctiveRemixOptions,prepareCorrectiveRemix,acceptCorrectiveRemix,correctiveRemixReleaseEnabled} from "./factory-corrective-remix-2593.mjs";
 import {loadScopedMixOutput,scopedMixInput,acceptScopedMix,scopedMixReceipt,reconcileScopedMixes,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
@@ -5026,6 +5027,13 @@ export default {
       if (env.STUDIO_MEDIA && candidateWatchHealthy()) ctx.waitUntil(
         runNormalCapacityMaintenance(env.STUDIO_MEDIA,"candidate-media-watch",()=>scanCandidateMediaWatches(env,{
           rank:idea=>rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true}),
+          existingLibraryRejectReason:adminMediaRejectReason,
+          validateExistingAssignment:validateExistingCandidateAssignment,
+          authorizeExistingAssignment:async profileId=>{
+            if(!candidateWatchHealthy()||env.STUDIO_PRODUCTION_MODE_ROUTING!=="true")return false;
+            const profile=await recoveryReadProfile4615(env,profileId);
+            return profile?.id===profileId&&profile.fields?.Active===true&&profile.fields.Autonomous_Produce_Enabled===true;
+          },
           limit:collectorCron==="* * * * *"?CANDIDATE_WATCH_MINUTE_RANK_LIMIT:1,minuteCadence:collectorCron==="* * * * *",healthy:candidateWatchHealthy,
         }).then(async result=>{
           if(collectorCron!=="* * * * *" || !candidateWatchHealthy() || env.STUDIO_PRODUCTION_MODE_ROUTING!=="true")return result;

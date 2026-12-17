@@ -1,3 +1,4 @@
+import {existingLibraryNativeSelection} from './existing-library-auto-selection.mjs';
 import { studioSupabaseConfigured, studioWriteSource, studioPhase6WriteSource, supabaseRest, resolveSupabaseProfileId, airtableShapedIdeaFromSupabase, listSupabaseOpenProductionRequestsForIdea, listSupabaseAssetLibraryRecords } from "./supabase-pipeline-reads.mjs";
 import { ideaProductionModeSelect } from "./production-mode-capture.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
@@ -291,7 +292,7 @@ export function candidateAutoAssignmentPatch(fields, matches, profileId) {
 /** Bounded candidate listener. New-photo acquisition briefs can collect
  * eligible assets; ordinary/held candidates retain suggestions. No drafts,
  * jobs or production admission. A changed/stopped watch wins by row CAS. */
-export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now(),initialIdeaId=null,initialProfileId=null,minuteCadence=false,healthy=()=>true}={},deps={}) {
+export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now(),initialIdeaId=null,initialProfileId=null,minuteCadence=false,healthy=()=>true,existingLibraryRejectReason,authorizeExistingAssignment,validateExistingAssignment}={},deps={}) {
   if (!candidateStorageAvailable(env) || !healthy()) return {scanned:0};
   const rest = deps.rest || supabaseRest;
   const resolveProfile = deps.resolveProfile || resolveSupabaseProfileId;
@@ -349,6 +350,16 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
         candidateAssetIsNew(fields,m.record) && candidateWatchLocationMatches(fields,m.record)).map(m=>m.id).filter(id=>ID.test(id)))].slice(0,20);
       if(matchIds.length) status="matches";
       mediaPatch=candidateAutoAssignmentPatch(fields,matches,profileId);
+      // The existing candidate watcher owns selection; the normal governed
+      // ready-production path remains the sole producer. Never infer rights
+      // or override the acquisition contract or explicit owner's selection.
+      if(!Object.keys(mediaPatch).length&&!candidateRequiresNewMedia(fields)&&typeof authorizeExistingAssignment==='function'){
+        const chosen=existingLibraryNativeSelection(fields,matches,profileId,{rejectReason:existingLibraryRejectReason,now});
+        if(chosen&&healthy()&&typeof validateExistingAssignment==='function'){
+          const proposed={...candidateMediaPatch(fields,chosen),Studio_Candidate_Auto_Assigned_Ids:chosen};
+          if(validateExistingAssignment({...fields,...proposed})&&await authorizeExistingAssignment(profileId))mediaPatch=proposed;
+        }
+      }
     } catch {status="error";errors++;}
     try {
       if (!healthy()) break;
