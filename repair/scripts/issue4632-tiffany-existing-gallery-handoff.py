@@ -29,6 +29,8 @@ def fixture():
     for k,v in (("Approved For Final",True),("Google Drive File ID","other"),("Content Item",["other"]),("Final Image URL","other")):
         assert not slide_ok({**s,"fields":{**f,k:v}},c)
     assert fp([c])!=fp([{**c,"url":"other"}])
+    # A sibling approval is evidence only: target slide approval remains forbidden.
+    assert not slide_ok({**s,"fields":{**f,"Shared_Asset_Approved":True}},c)
     print("TIFFANY_4632_FIXTURE_PASS")
 def main():
     from dotenv import load_dotenv
@@ -68,7 +70,7 @@ def main():
         need(job["job_id"]==JOB and job["step"]=="blocked" and job.get("error")=="Supabase mutation not confirmed for tblrlPeboBthkplH0","job_checkpoint")
         b=o.get("error_messages") or {};sel=o.get("selected_assets") or {};sbase=sib.get("selected_assets") or {};marker=sbase.get(KEY) or {};prepared=sbase.get("selected_clips") or []
         need(o["output_status"]=="In Production" and o["render_status"]=="Native Photo Route" and o["review_status"]=="Pending Review" and o["publish_status"]=="Ready to Publish" and o["publish_retry_eligible"] is True and o["do_not_publish"] is False and o["auto_publish_enabled"] is False and not any(o.get(k) for k in FENCES) and not any(b.get(k) for k in BAG_FENCES) and not o.get("studio_preview_url") and not sel.get(KEY),"lifecycle_fence")
-        need(sib["content_item_id"]==PID and sib["output_number"]==13242 and sib["platform"]=="Instagram" and sib["output_status"]=="Ready for Review" and sib["render_status"]=="Native Photo Route" and sib["output_title"]==o["output_title"] and sib["output_caption"]==o["output_caption"] and marker==sib["error_messages"][KEY] and marker.get("complete") is True and marker.get("human_approval_required") is True and marker.get("provider_writes")==0 and marker.get("request_id")==R and marker.get("slide_count")==5 and marker.get("package_sha256")==PACKAGE and marker.get("skipped_exact_duplicate_sources")==[],"sibling_receipt")
+        need(sib["content_item_id"]==PID and sib["output_number"]==13242 and sib["platform"]=="Instagram" and (sib["output_status"],sib["review_status"]) in {("Ready for Review","Review Sent"),("Approved for Publishing","Approved")} and sib["render_status"]=="Native Photo Route" and sib["output_title"]==o["output_title"] and sib["output_caption"]==o["output_caption"] and marker==sib["error_messages"][KEY] and marker.get("complete") is True and marker.get("human_approval_required") is True and marker.get("provider_writes")==0 and marker.get("request_id")==R and marker.get("slide_count")==5 and marker.get("package_sha256")==PACKAGE and marker.get("skipped_exact_duplicate_sources")==[],"sibling_receipt")
         clips=sel.get("selected_clips") or []
         need(sel.get("authority")==sbase.get("authority")==gal.AUTHORITY and sel.get("production_request_record_id")==R and sbase.get("production_request_record_id")==R and len(clips)==4 and len(prepared)==5 and fp(prepared)==PACKAGE and sib["render_clip_list"]==prepared,"exact_source_receipt")
         need(prepared[0]["is_cover"] is True and prepared[0]["google_drive_file_id"]==p["extras"]["Thumbnail_Google_Drive_File_ID"] and o["thumbnail_url"]==p["thumbnail_url"],"cover_identity")
