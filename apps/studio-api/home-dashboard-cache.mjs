@@ -63,8 +63,12 @@ export function makeDashboardIndex(source,profiles,observedAt,base){
   members[metric]=rows.map(r=>{records[r.id]=r;return r.id;});
  }
  const {groups,...aggregate}=s;
+ // Private observation metadata, never included in the public aggregate or
+ // authenticated dashboard drilldown records. Restrict to exact Ideas metric.
+ const priorityIdeas=Object.create(null);
+ for(const id of members['ideas.total']||[])if(Object.hasOwn(source.priorityIdeas||{},id))priorityIdeas[id]=source.priorityIdeas[id];
  const homePastDueCount=homeApprovedCalendarCounts(source.outputs,observedAt).past_due;
- return {schema:1,scope:scopeOf(profiles),base,observedAt,profiles,aggregate,records,members,homePastDueCount};
+ return {schema:1,scope:scopeOf(profiles),base,observedAt,profiles,aggregate,records,members,homePastDueCount,priorityIdeas};
 }
 export function projectDashboardIndex(index,f){
  if(!validFilters(f)||f.profileId&&!index.profiles.some(p=>p.id===f.profileId))throw Error('Invalid scoped filter');
