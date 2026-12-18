@@ -47,6 +47,8 @@ export function factoryBatchFailureRouted(item) {
 /** One explicitly requested retry of a terminal failed row; no broad replay. */
 export function factoryBatchRetryEligible(item) {
   return item?.status === "failed" && !factoryBatchFailureRouted(item) &&
+    !factoryBatchFailure(new Error(item.error || "")).supabaseOutage &&
+    !item.supabase_outage_recovered && !item.supabase_outage_wait &&
     Number(item.manual_retry_count || 0) + Number(item.auto_retry_count || 0) < 1;
 }
 /** A superseded_duplicate item is a terminal batch-ledger bookkeeping state.
@@ -499,8 +501,9 @@ export function factoryBatchFailure(error) {
   const transient = waitApprovalLock || waitRender || [408, 429].includes(code) || code >= 500
     || /timeout|rate limit|temporarily unavailable|network error/i.test(message);
   // Narrow signatures: do not turn arbitrary validation/authorization errors into retries.
-  const supabaseOutage = /^(?:Supabase circuit open\b|Supabase Content Profiles unavailable; Factory did not access Airtable\b)/i.test(message);
-  return { message, transient, supabaseOutage, waitRender, waitApprovalLock, retryAtMs: waitApprovalLock ? Number(error.retry_at_ms) : null };
+  const supabaseRequestTimeout = /^Supabase request timed out$/i.test(message);
+  const supabaseOutage = supabaseRequestTimeout || /^(?:Supabase circuit open\b|Supabase Content Profiles unavailable; Factory did not access Airtable\b)/i.test(message);
+  return { message, transient, supabaseOutage, supabaseRequestTimeout, waitRender, waitApprovalLock, retryAtMs: waitApprovalLock ? Number(error.retry_at_ms) : null };
 }
 export async function factoryBatchDrain(bucket, options) {
   assertBucket(bucket);
@@ -747,8 +750,12 @@ export async function factoryBatchRetrySupabaseOutageOnce(bucket, {
   if (!ID.test(String(recordId || "")) || !Number.isSafeInteger(Number(outputId)) ||
       Number(outputId) <= 0 || typeof verifyOriginalIntent !== "function") return null;
   const snapshot = await factoryBatchRead(bucket, profileId, requestId);
-  const eligible = item => item?.status === "failed" && !factoryBatchFailureRouted(item) &&
-    !item.supabase_outage_recovered && factoryBatchFailure(new Error(item.error || "")).supabaseOutage;
+  const eligible = item => {
+    const failure = factoryBatchFailure(new Error(item?.error || ""));
+    return item?.status === "failed" && !factoryBatchFailureRouted(item) && failure.supabaseOutage &&
+      (!item.supabase_outage_recovered ||
+        (failure.supabaseRequestTimeout && !item.supabase_outage_timeout_reclassified));
+  };
   if (!["completed", "failed"].includes(snapshot?.status) ||
       factoryBatchCounts(snapshot).pending_count) return snapshot;
   const exact = snapshot.items.filter(i => i.id === recordId && Number(i.output_id) === Number(outputId));
@@ -764,6 +771,7 @@ export async function factoryBatchRetrySupabaseOutageOnce(bucket, {
     return {...job, status:"queued", updated_at:at, items:job.items.map(i=>i.id===recordId ? {
       ...i, status:"pending", error:null, attempts:0, next_attempt_ms:0,
       supabase_outage_recovered:true, supabase_outage_wait:true, supabase_outage_checks:0,
+      supabase_outage_timeout_reclassified: i.supabase_outage_recovered === true || i.supabase_outage_timeout_reclassified === true,
       processing_stage:"queued", completed_at:null,
       failure_history:[...(i.failure_history||[]),{at,error:i.error}].slice(-10),
       timeline:[...(i.timeline||[]),{state:"pending",at,attempt:i.total_attempts||0,
@@ -1128,4 +1136,26 @@ export async function factoryBatchReconcile(bucket, profileId, requestId) {
     if (job.status === expected || (job.status === "queued" && counts.pending_count)) return null;
     return { ...job, status: expected, updated_at: new Date().toISOString() };
   });
+}
+
+
+// Reorder only already-discovered R2 ledgers; no additional database scans.
+// Reserve up to three of the existing four terminal probes for recent outages,
+// leaving capacity for other terminal recovery. Rotate each lane independently.
+export function factoryBatchTerminalRecoveryCandidates(jobs, nowMs = Date.now()) {
+  const eligible=(jobs||[]).filter(c=>["completed","failed"].includes(c?.job?.status) &&
+    (c.job.items||[]).some(i=>i.status==="failed"&&!factoryBatchFailureRouted(i)));
+  const recent=c=> {
+    const age=nowMs-Date.parse(c.job.created_at||"");
+    return age>=0&&age<=48*3600000&&(c.job.items||[]).some(i=>i.status==="failed"&&
+      !factoryBatchFailureRouted(i)&&factoryBatchFailure(new Error(i.error||"")).supabaseOutage);
+  };
+  const rotate=list=>{
+    const sorted=[...list].sort((a,b)=>String(a.requestId).localeCompare(String(b.requestId)));
+    if(!sorted.length)return sorted;
+    const offset=Math.floor(nowMs/60000)%sorted.length;
+    return [...sorted.slice(offset),...sorted.slice(0,offset)];
+  };
+  const outage=rotate(eligible.filter(recent)), ordinary=rotate(eligible.filter(c=>!recent(c)));
+  return [...outage.slice(0,3),...ordinary,...outage.slice(3)].slice(0,4);
 }
