@@ -9291,6 +9291,7 @@ export async function listSupabaseProductionRequestsByFormula(env, formula, { li
 
 async function readSettingRows(env, source, filter, limit) {
   const parts = [`payload->>source=eq.${source}`, `select=airtable_record_id,payload`, `limit=${limit}`];
+  if (filter.id) parts.push(`airtable_record_id=eq.${encodeURIComponent(filter.id)}`);
   if (filter.name) parts.push(`payload->>Setting_Name=eq.${encodeURIComponent(filter.name)}`);
   if (filter.prefix) parts.push(`payload->>Setting_Name=like.${encodeURIComponent(filter.prefix)}*`);
   if (Array.isArray(filter.names) && filter.names.length) {
@@ -10924,7 +10925,9 @@ export async function studioSideTableRead(env, tableId, pathOrParams) {
     }
     if (kind === "pipeline_settings" || kind === "engagement_settings") {
       const source = kind === "engagement_settings" ? "engagement" : "pipeline";
-      const rows = await readSettingRows(env, source, { name: "", active: false, prefix: "" }, 1000);
+      // An exact settings record read must not transfer the entire catalog,
+      // including unrelated settings/credential payloads. Preserve source scope.
+      const rows = await readSettingRows(env, source, { id, name: "", active: false, prefix: "" }, 1);
       return rows.find((row) => row.id === id) || null;
     }
     if (kind === "make_admin_queue") {
