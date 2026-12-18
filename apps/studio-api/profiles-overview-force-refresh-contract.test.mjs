@@ -191,3 +191,13 @@ test("preclaim canonical source failures expose a bounded reason without leaking
   for(const code of ["source_circuit_open","source_timeout","authorized_scope_empty","source_scope_incomplete","source_http_unavailable","source_resolution_failed"])assert.ok(route.includes(code));
   assert.doesNotMatch(route,/refresh:\{[^}]*error:message/);
 });
+
+test("canonical warm and cold Home refreshes acquire the same durable ownership before scanning",()=>{
+  const background=functions04.slice(functions04.indexOf("export async function refreshStudioProfilesOverviewSnapshot"),functions04.indexOf("/*__STUDIO_WORKER_END:refreshStudioProfilesOverviewSnapshot__*/"));
+  assert.match(background,/if \(supabase\) \{[\s\S]*const claim = await claimProfilesOverviewRefresh[\s\S]*origin:"background"[\s\S]*if \(!claim.claimed\) return snapshot\?\.rows[\s\S]*runStudioProfilesOverviewForceRefresh/);
+  const cold=functions04.slice(functions04.indexOf("export async function profilesOverview("),functions04.indexOf("/*__STUDIO_WORKER_END:profilesOverview__*/"));
+  assert.match(cold,/if \(snapshotOnly\) return respondProfilesOverviewSoft/);
+  assert.match(cold,/if \(supabase\) \{[\s\S]*const pending = scheduleStudioProfilesOverviewRefresh/);
+  const force=functions04.slice(functions04.indexOf("export async function runStudioProfilesOverviewForceRefresh"),functions04.indexOf("/*__STUDIO_WORKER_END:runStudioProfilesOverviewForceRefresh__*/"));
+  assert.match(force,/cache.inflight && studioHomeReadSource\(env\) !== "supabase"/);
+});
