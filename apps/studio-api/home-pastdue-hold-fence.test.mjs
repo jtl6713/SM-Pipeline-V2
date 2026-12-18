@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   homeOverdueDueAt,
   homeApprovedExceptionKind,
+  homeApprovedUpcomingAt,
 } from "./profile-summary-classification.mjs";
 
 const NOW = Date.parse("2026-12-17T23:00:00.000Z");
@@ -26,6 +27,9 @@ test("publish_hold_reason leaves Home Past Due even when auto_publish stays on",
   });
   assert.equal(homeOverdueDueAt(held), 0);
   assert.equal(homeApprovedExceptionKind(held, NOW), "");
+  // V6 calendar Past Due is driven by approved_future_at stamps.
+  assert.equal(homeApprovedUpcomingAt(held), 0);
+  assert.ok(homeApprovedUpcomingAt(tip()) > 0);
   assert.ok(homeOverdueDueAt(tip()) > 0);
   assert.equal(homeApprovedExceptionKind(tip(), NOW), "approved_past_due");
 });
