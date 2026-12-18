@@ -46,6 +46,7 @@ import {
   syncAirtableOutputRowToSupabase,
   readSupabaseMaeOutput,
   listSupabaseDeskHealOutputs,
+  listSupabaseRecoveryScopeIds,
   listSupabaseDeskHealPage,
   mapAirtableCarouselSlideToSupabase,
   airtableShapedCarouselSlide,
@@ -7173,4 +7174,63 @@ test("#2670 exact settings reads preserve source fence and never download unrela
     assert.equal(noteSupabaseCircuitFailure(new Error("Supabase GET production_requests failed 402: quota")),true);
     assert.equal(supabaseCircuitOpen(),true);
   } finally {resetSupabaseCircuitForTests();}
+});
+
+test("render preparation and queue discovery exclude bulky historical receipts without weakening exact heal reads", async () => {
+  const calls=[];
+  const old=globalThis.fetch;
+  const env={SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"secret"};
+  globalThis.fetch=async url=>{
+    calls.push(new URL(url));
+    return {ok:true,async text(){return JSON.stringify([{
+      airtable_record_id:"rec12345678901234",render_status:"Ready for Render",
+      output_status:"In Production",output_number:41,platform:"Instagram",
+      content_items:{airtable_record_id:"rec11111111111111"},
+      content_profiles:{airtable_record_id:"rec22222222222222"},
+      error_messages:{Composition_ID:"short",Studio_R4_Render_Claim_4403:{state:"pending"},Studio_Scoped_Mix_4324:{id:"owner"}},
+      render_heal_fields:{Timing_Status:"Ready"},render_clip_list:["clip"],render_total_frames:60
+    }]);}};
+  };
+  try {
+    const queue=await listSupabaseDeskHealOutputs(env,{kind:"render_queue",limit:21,admissionOnly:true,queueDiscoveryOnly:true});
+    const projection=calls.at(-1).searchParams.get("select");
+    assert.match(projection,/error_messages:studio_home_overview_error_messages/);
+    assert.doesNotMatch(projection,/render_heal_fields|render_clip_list|render_total_frames/);
+    assert.equal(queue[0].fields.Composition_ID,"short");
+    assert.equal(queue[0].fields.Studio_R4_Render_Claim_4403.state,"pending");
+    assert.equal(queue[0].fields.Studio_Scoped_Mix_4324.id,"owner");
+    assert.deepEqual(queue[0].fields.Content_Item,["rec11111111111111"]);
+    for(const kind of ["render_queue","inprod_blank_render"]){
+      const rows=await listSupabaseDeskHealOutputs(env,{kind,limit:21});
+      const select=calls.at(-1).searchParams.get("select");
+      assert.match(select,/error_messages:studio_home_overview_error_messages/);
+      assert.match(select,/render_heal_fields,render_clip_list,output_filename,render_total_frames/);
+      assert.equal(rows[0].fields.Timing_Status,"Ready");
+    }
+    await listSupabaseDeskHealOutputs(env,{kind:"render_failed",limit:2});
+    assert.match(calls.at(-1).searchParams.get("select"),/,error_messages,/);
+  } finally {globalThis.fetch=old;}
+});
+
+test("recovering agent reads live active IDs only and refuses incomplete or expanded scope", async () => {
+  const old=globalThis.fetch;
+  const env={SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"secret"};
+  let records=[1,2,3,4].map(i=>({airtable_record_id:"rec"+String(i).padStart(14,"0")}));
+  let calls=0;
+  globalThis.fetch=async url=>{
+    calls++;
+    const q=new URL(url).searchParams;
+    assert.equal(q.get("select"),"airtable_record_id");
+    assert.equal(q.get("active"),"eq.true");
+    assert.equal(q.get("limit"),"5");
+    return {ok:true,async text(){return JSON.stringify(records);}};
+  };
+  try {
+    assert.deepEqual(await listSupabaseRecoveryScopeIds(env,{strict:true}),records.map(r=>({id:r.airtable_record_id})));
+    records.push({airtable_record_id:"rec55555555555555"});
+    assert.equal(await listSupabaseRecoveryScopeIds(env),null);
+    records.pop(); records[3]=records[0];
+    await assert.rejects(listSupabaseRecoveryScopeIds(env,{strict:true}),/scope incomplete/);
+    assert.equal(calls,3);
+  } finally {globalThis.fetch=old;}
 });

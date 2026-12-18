@@ -1338,7 +1338,7 @@ export async function writeOpsQueueControls(env, controls, actor = null) {
 export async function studioLoadRenderQueueCandidates(env, { limit = 80, fields = null, controls = null, admissionOnly = false } = {}) {
   const fieldList = Array.isArray(fields) ? fields.filter(Boolean) : [];
   const rows = (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env))
-    ? await listSupabaseDeskHealOutputs(env, { kind: "render_queue", limit, sortDirection: "asc", admissionOnly }).catch(() => [])
+    ? await listSupabaseDeskHealOutputs(env, { kind: "render_queue", limit, sortDirection: "asc", admissionOnly, queueDiscoveryOnly: true }).catch(() => [])
     : await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
       limit,
       sortField: "Output_ID",

@@ -7,7 +7,7 @@ import {reconcileAutomaticNarratedIdeas} from './automatic-narrated-idea-readine
 import {recordIdeaQualificationObservations} from './recovery-shadow-idea-qualification.mjs';
 import {resolveStudioCronAuthorization,resolveAuthorizedContentProfiles,ideaLibraryRejectReason} from './worker-functions-01.mjs';
 import {studioHealPromotedMissingFanout} from './worker-functions-03.mjs';
-import {studioWriteSource,studioPhase6WriteSource,studioSupabaseConfigured,supabaseCircuitOpen,listSupabaseContentProfiles} from './supabase-pipeline-reads.mjs';
+import {studioWriteSource,studioPhase6WriteSource,studioSupabaseConfigured,supabaseCircuitOpen,listSupabaseRecoveryScopeIds} from './supabase-pipeline-reads.mjs';
 import {windowsOutageState,windowsOutageProductionPaused,windowsOutageGuardedScheduler} from './windows-outage-control.mjs';
 import {productionModeReleaseEnv} from './production-mode-capture.mjs';
 import {concurrentRenderReleaseEnv} from './render-refill.mjs';
@@ -17,7 +17,7 @@ const canonicalHealthy=env=>!windowsOutageState().active&&!windowsOutageProducti
  &&studioSupabaseConfigured(env)&&!supabaseCircuitOpen();
 const agentTick=t=>Number.isSafeInteger(t)&&Math.floor(t/60000)%5===0;
 const exactAgentScope=async env=>{
- const profiles=await listSupabaseContentProfiles(env,{activeOnly:true,limit:5});
+ const profiles=await listSupabaseRecoveryScopeIds(env,{});
  return Array.isArray(profiles)&&profiles.length===4&&profiles.map(p=>p.id).sort().join(',')===PROFILES;
 };
 const effective=env=>concurrentRenderReleaseEnv(productionModeReleaseEnv(env));
