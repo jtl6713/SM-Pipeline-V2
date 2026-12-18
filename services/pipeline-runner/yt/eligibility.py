@@ -122,8 +122,21 @@ def ytp1_eligibility_reason(
 def stranded_yt1_upload_poll(record: dict[str, Any]) -> bool:
     """Only poll an existing upload; do not grant new-upload authority."""
     fields = record.get("fields", {})
+    now = datetime.now(timezone.utc)
+    def elapsed(key: str, *, required: bool = False, delay: int = 0) -> bool:
+        raw = field_str(record, key)
+        if not raw:
+            return not required
+        try:
+            when = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return when.tzinfo is not None and when + timedelta(seconds=delay) <= now
+        except (TypeError, ValueError):
+            return False
     return (
-        _ci(field_str(record, "YouTube_Stage")) == _ci(STAGE_YT1)
+        elapsed("Scheduled_Post_Date", required=True)
+        and elapsed("Publish_Next_Retry_At")
+        and elapsed("YouTube_Last_Checked_At", delay=120)
+        and _ci(field_str(record, "YouTube_Stage")) == _ci(STAGE_YT1)
         and _ci(field_str(record, "Platform")) == "youtube"
         and _ci(field_str(record, "Review_Status")) == "approved"
         and _ci(field_str(record, "Output_Status")) == "approved for publishing"
