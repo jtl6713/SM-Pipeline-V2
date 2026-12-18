@@ -617,7 +617,9 @@ def _gallery_variant_geometry_valid(data: bytes) -> bool:
                     or w < spec["width"] or h < spec["height"]
                     or w * spec["height"] != h * spec["width"]):
                 return False
-            image.verify()
+            # JPEG verify() can accept truncated compressed pixel data.
+            # Require a full decode before treating these bytes as usable.
+            image.load()
             return True
     except (OSError, ValueError):
         return False

@@ -302,3 +302,28 @@ def test_4874_gallery_completion_typed_lineage_is_same_claim_cas(monkeypatch,cas
         assert kw["prefer"]=="return=representation"
     else:
         assert writes==[]
+
+
+@pytest.mark.parametrize("case,expected", [("valid", True), ("truncated", False), ("small", False), ("png", False), ("rotated", False)])
+def test_4874_gallery_geometry_requires_full_pixel_decode(case, expected):
+    import io
+    from PIL import Image
+    from item4.processor import _gallery_variant_geometry_valid
+
+    size = (720, 900) if case == "small" else (1080, 1350)
+    out = io.BytesIO()
+    im = Image.new("RGB", size, "red")
+    if case == "rotated":
+        exif = im.getexif()
+        exif[274] = 6
+        im.save(out, format="JPEG", exif=exif)
+    else:
+        im.save(out, format="PNG" if case == "png" else "JPEG")
+    data = out.getvalue()
+    if case == "truncated":
+        data = data[:-500]
+        # Header and verify() alone accept this broken JPEG.
+        with Image.open(io.BytesIO(data)) as partial:
+            assert partial.size == (1080, 1350)
+            partial.verify()
+    assert _gallery_variant_geometry_valid(data) is expected
