@@ -1087,6 +1087,20 @@ jobs:
                   return Response.json({ok:tick&&firstChecked&&secondChecked,tick,firstChecked,secondChecked},{headers:{"Cache-Control":"no-store"}});
                 } catch { return Response.json({ok:false,error:"receipt_read_failed"},{status:503,headers:{"Cache-Control":"no-store"}}); }
               }
+              // #3289 fixed-key read-only evidence of the NATURAL Quality lease,
+              // not the separate synchronous deployment census. No body content returned.
+              if (url.pathname === "/$TOKEN/home-scheduled-qa-proof" && request.method === "GET") {
+                try{
+                  const obj=await env.STUDIO_MEDIA.get("studio/state/qa-home-inventory-scheduled-v1.json");
+                  if(!obj||obj.size>16384)return Response.json({ok:false,status:"unavailable"});
+                  const r=await obj.json();
+                  return Response.json({ok:r.signature==="QA-HOME-PROFILE-ZERO"&&r.origin==="natural_quality_schedule",
+                    origin:r.origin,scheduled_at:r.scheduled_at,checked_at:r.checked_at,
+                    snapshot_generation:r.snapshot_generation,snapshot_at:r.snapshot_at,
+                    checked_profiles:r.checked_profiles,status:r.status,finding_count:Array.isArray(r.findings)?r.findings.length:null},
+                    {headers:{"Cache-Control":"no-store"}});
+                }catch{return Response.json({ok:false,status:"unavailable"},{status:503});}
+              }
               const scriptedFeedbackProbe = url.pathname === "/$TOKEN/scripted-short-revise-probe";
               const scriptedMulti = scriptedFeedbackProbe && url.searchParams.get("mode") === "multi";
               const qaNativeRun = url.pathname === "/$TOKEN/qa-native-run" && request.method === "POST";
@@ -1130,7 +1144,7 @@ jobs:
                 : overviewStatus ? "/api/profiles/overview/refresh-status"
                 : summaryReconcile ? "/api/profiles/overview/summary/reconcile"
                 : summary ? "/api/profiles/overview/summary"
-                : overview ? "/api/profiles/overview" + (generation ? "?min_generation=" + encodeURIComponent(generation) : "")
+                : overview ? "/api/profiles/overview" + (generation ? "?min_generation=" + encodeURIComponent(generation) : "?snapshot_only=1")
                 : pilsenPreview ? "/api/outputs/recaQyj12CzOHjIQp/creative"
                 : factoryDesk ? "/api/factory/desk"
                 : failedOutputCensus ? "/api/factory/approval-batches?scope=all&quality_only=1&failed_output_census_only=1"
@@ -2145,6 +2159,22 @@ jobs:
           PAYLOAD=$(jq -nc --arg state "$STATE" --arg context "production/quality-agent-10857" --arg description "$DESCRIPTION" '{state:$state,context:$context,description:$description}')
           curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/json' \
             "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -d "$PAYLOAD" >/dev/null
+
+      - name: Observe natural scheduled Home Quality evidence (read only)
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          SUBDOMAIN=$(jq -er '.result.subdomain' /tmp/account-subdomain-overview.json)
+          TOKEN=$(cat /tmp/verify-token.txt)
+          URL="https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN/home-scheduled-qa-proof"
+          # Do not force a Quality tick or hold deployment for a full schedule interval.
+          CODE=$(curl -sS --max-time 20 -o /tmp/home-scheduled-qa-proof.json -w '%{http_code}' "$URL" || true)
+          if [[ "$CODE" == "200" ]] && jq -e '.ok==true and .origin=="natural_quality_schedule"' /tmp/home-scheduled-qa-proof.json >/dev/null; then
+            jq -c '{verification:"home_scheduled_qa_receipt",origin,scheduled_at,checked_at,snapshot_generation,snapshot_at,checked_profiles,status,finding_count}' /tmp/home-scheduled-qa-proof.json
+          else
+            echo "home_scheduled_qa_receipt=PENDING (no natural receipt available)"
+          fi
 
       - name: Delete functional verification bridge
         if: always()
