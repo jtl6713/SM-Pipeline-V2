@@ -1,3 +1,5 @@
+2026-12-18 CT — #3334 deploy merged #5064 (851d6fe) and retry #5061 after verified rollback of 50307001585: existing guarded selected-photo owner repairs missing I4 reciprocal identity only under normal shared lease and exact selected receipt/plan proof; Find Images conditional match/stale watch correction included. No I3 replay, duplicate producer, source or plan change, publication or hold bypass. All 23 applicable exact-head hosted checks passed for #5064.
+
 2026-12-18 CT — #3334 deploy merged #5061 (02c5da9): Find Images surfaces same-profile exact contextual raw candidates for location confirmation only, suppresses stale/production-owned watch suggestions; no auto-selection, production/publishing or owner changes. All 20 exact-head hosted checks passed.
 
 2026-12-18 CT — #3334 deploy #5057 (b0dd83c): existing governed Ready Production owner resumes exact empty machine-created selected native-photo drafts in place. Fresh canonical topology, catalog, and same-claim lease check precede attachment; no duplicate request, producer, publishing, hold removal or narration changes. All 26 exact-head hosted checks passed.
