@@ -49,12 +49,32 @@ export function projectRecoveryShadowInventory(head,index,profileIds,now=Date.no
  * an observation. Check it before spending the existing canonical scope read.
  * The snapshot remains private until live canonical profile scope is verified.
  * No cache-only authorization or fallback; never refresh, retry, or widen. */
-export async function readScopeVerifiedRecoveryInventory(profileIds,{readInventory,readProfiles,circuitOpen=()=>false,now=Date.now}){
+// The complete private observation (including independent family, qualification
+// and pre-due receipts) is the change signal. Never treat matching Home head
+// alone as proof of unchanged downstream state. A digest is only a no-data
+// sentinel; it cannot authorize a read or mutation.
+async function recoverySnapshotFingerprint(snapshot) {
+  const encoded=JSON.stringify(snapshot);
+  if(encoded.length>1024*1024)return null; // no extra large allocation
+  const bytes=new TextEncoder().encode(encoded);
+  const digest=await crypto.subtle.digest('SHA-256',bytes);
+  return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+}
+
+export async function readScopeVerifiedRecoveryInventory(profileIds,{readInventory,readProfiles,circuitOpen=()=>false,now=Date.now,previousFingerprint=undefined}){
   const profiles=profileIds.map(id=>({id}));
   const snapshot=await readInventory(profiles);
   if(!snapshot||!Number.isFinite(snapshot.observedAt)||snapshot.observedAt>now()||now()-snapshot.observedAt>=SHADOW_MAX_AGE_MS)
     throw Error('recovery_home_snapshot_stale');
   if(circuitOpen())throw Error('recovery_scope_circuit_open');
+  let fingerprint=null;
+  if(previousFingerprint===null||/^[a-f0-9]{64}$/.test(previousFingerprint??'')){
+    try{fingerprint=await recoverySnapshotFingerprint(snapshot);}catch{/* full verification remains the safe default */}
+    if(fingerprint&&fingerprint===previousFingerprint){
+      if(snapshot.observedAt>now()||now()-snapshot.observedAt>=SHADOW_MAX_AGE_MS)throw Error('recovery_home_snapshot_stale');
+      return {unchanged:true,fingerprint};
+    }
+  }
   let rows;
   try{rows=await readProfiles();}catch{throw Error('recovery_live_scope_unavailable');}
   if(!Array.isArray(rows))throw Error('recovery_live_scope_unavailable');
@@ -63,7 +83,7 @@ export async function readScopeVerifiedRecoveryInventory(profileIds,{readInvento
   // The live scope read can take time; never hand off an expired generation.
   if(snapshot.observedAt>now()||now()-snapshot.observedAt>=SHADOW_MAX_AGE_MS)
     throw Error('recovery_home_snapshot_stale');
-  return snapshot;
+  return fingerprint?{...snapshot,sourceFingerprint:fingerprint}:snapshot;
 }
 export function recoveryInventoryFailureReason(error){
  const reason=error?.message;
