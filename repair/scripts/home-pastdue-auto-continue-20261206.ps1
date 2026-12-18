@@ -39,7 +39,10 @@ foreach($row in $cars){
    $bag0.IG_Carousel_Error_Message='';$bag0.Publish_Error_Message='';$bag0.Publish_Error_Stage='';$bag0.Studio_Publish_Dispatch_Note='pd:ap0c';$bag0.Publish_Attempt_Count=0
    PatchJson $id @{ig_carousel_status='Ready for Asset Prep';publish_status='Ready to Publish';auto_publish_enabled=$true;publish_retry_eligible=$true;do_not_publish=$false;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag0}
    [void]$out.Add(@{n=$n;action='rearm'});[void]$out.Add((Pulse 'ap0c' $id));sleep 4
-  }else{[void]$out.Add((Pulse 'ap0c' $id));sleep 4;[void]$out.Add((Pulse 'ap1c' $id));sleep 4}
+  }else{
+   if(-not [string]$bag0.Publish_Method){$bag0.Publish_Method='Automated';PatchJson $id @{publish_method='Automated';auto_publish_enabled=$true;error_messages=$bag0}}
+   [void]$out.Add((Pulse 'ap0c' $id));sleep 4;[void]$out.Add((Pulse 'ap1c' $id));sleep 4
+  }
   $st=[string](Car $id).ig_carousel_status
   if($st -match 'Children Processing|Creating Children'){[void]$out.Add(@{n=$n;p2=(Pulse 'ap2c' $id)});sleep 8;$st=[string](Car $id).ig_carousel_status}
   if($st -eq 'Children Ready'){[void]$out.Add(@{n=$n;p3=(Pulse 'ap3c' $id)});sleep 3;$st=[string](Car $id).ig_carousel_status}
