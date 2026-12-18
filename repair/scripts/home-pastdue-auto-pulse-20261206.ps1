@@ -45,7 +45,6 @@ foreach($row in $rows){
  $id=[string]$row.airtable_record_id;$n=[int]$row.output_number;$type=[string]$row.platform_output_type
  if(-not $id){continue}
  $bag=Bag $row;$ytid=[string]$bag.YouTube_Video_ID
- # Never undo Worker safety/asset holds or TikTok inbox handoffs (Past Due surge).
  $hold=[string]$row.publish_hold_reason;$stage=[string]$bag.Publish_Error_Stage
  $arm=if($bag.Studio_Past_Due_Proactive_Arm_Heal_v1){[string]$bag.Studio_Past_Due_Proactive_Arm_Heal_v1.arm}else{''}
  if($hold -or $stage -match '^(ASSET_DURATION|TIKTOK_9X16_REQUIRED|FB_STORY_NO_MEDIA)$' -or $arm -match 'safety_hold|still_only|asset_hold' -or ($type -eq 'TikTok Video' -and [string]$row.tiktok_draft_status -match 'Draft Delivered' -and [string]$bag.TikTok_Draft_Publish_ID)){[void]$out.Add(@{n=$n;skip='hold'});continue}
@@ -62,15 +61,23 @@ foreach($row in $rows){
    Arm $id ('home-pd-auto:'+$type) @{FB_Slideshow_Status='Video Ready';FB_Slideshow_Public_URL=$asset}
    [void]$out.Add(@{n=$n;pulse=(Pulse 'fbs3' $id)})
   }elseif($type -eq 'Instagram Reel'){
+   Arm $id ('home-pd-auto:'+$type) $null;[void]$out.Add(@{n=$n;pulse=(Pulse 'ap1_ig' $id)})
+  }elseif($type -eq 'Instagram Story'){
+   Arm $id ('home-pd-auto:'+$type) $null;$cid=[string]$bag.IG_Story_Container_ID
+   if($cid){[void]$out.Add(@{n=$n;pulse=(Pulse 'ap1_igs_poll' $id)})}else{[void]$out.Add(@{n=$n;pulse=(Pulse 'ap1_igs' $id)})}
+  }elseif($type -eq 'YouTube Short'){
+   Arm $id ('home-pd-auto:'+$type) $null;[void]$out.Add(@{n=$n;pulse=(Pulse 'yt0' $id)})
+  }elseif($type -eq 'TikTok Video'){
    Arm $id ('home-pd-auto:'+$type) $null
-   [void]$out.Add(@{n=$n;pulse=(Pulse 'ap1_ig' $id)})
-  }else{
-   Arm $id ('home-pd-auto:'+$type) $null
-   if($type -eq 'Instagram Story'){$cid=[string]$bag.IG_Story_Container_ID; if($cid){[void]$out.Add(@{n=$n;pulse=(Pulse 'ap1_igs_poll' $id)})} else {[void]$out.Add(@{n=$n;pulse=(Pulse 'ap1_igs' $id)})} }
-   elseif($type -eq 'YouTube Short'){[void]$out.Add(@{n=$n;pulse=(Pulse 'yt0' $id)})}
-   elseif($type -eq 'TikTok Video'){[void]$out.Add(@{n=$n;pulse=(Pulse 'ttd0' $id)})}
-   elseif($type -eq 'Facebook Photo Set'){Arm $id ('home-pd-auto:'+$type) @{Image_Output_Selected=$true;FB_Publish_Status='Ready for Assets'}; [void]$out.Add(@{n=$n;pulse=(Pulse 'fb0' $id)}) }
-   elseif($type -eq 'Instagram Carousel'){[void]$out.Add(@{n=$n;p0=(Pulse 'ap0c' $id)});Start-Sleep 5;[void]$out.Add(@{n=$n;p1=(Pulse 'ap1c' $id)})}
+   $draft=[string]$row.tiktok_draft_status;$inbox=[string]$bag.TikTok_Draft_Publish_ID
+   $st=if($draft -match 'Processing' -and $inbox){'ttd2'}elseif($draft -match 'Ready for Delivery|Initializing'){'ttd1'}else{'ttd0'}
+   [void]$out.Add(@{n=$n;pulse=(Pulse $st $id)})
+  }elseif($type -eq 'Facebook Photo Set'){
+   $pids=[string]$bag.FB_Photo_IDs_JSON;if(-not $pids){$pids=[string]$bag.FB_Photo_IDs}
+   if($pids -match '\d{10,}'){Arm $id ('home-pd-auto:fb2') @{Image_Output_Selected=$true;FB_Publish_Status='Photo Media Ready';FB_Photo_IDs_JSON=$pids};[void]$out.Add(@{n=$n;pulse=(Pulse 'fb2' $id)})}
+   else{Arm $id ('home-pd-auto:fb0') @{Image_Output_Selected=$true;FB_Publish_Status='Ready for Assets'};[void]$out.Add(@{n=$n;pulse=(Pulse 'fb0' $id)})}
+  }elseif($type -eq 'Instagram Carousel'){
+   Arm $id ('home-pd-auto:'+$type) $null;[void]$out.Add(@{n=$n;p0=(Pulse 'ap0c' $id)});Start-Sleep 5;[void]$out.Add(@{n=$n;p1=(Pulse 'ap1c' $id)})
   }
  }catch{[void]$out.Add(@{n=$n;err=[string]$_.Exception.Message})}
  Start-Sleep 2
