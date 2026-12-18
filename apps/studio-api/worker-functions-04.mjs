@@ -1280,6 +1280,7 @@ async function studioListTiktokReconcileOutputs(env, kind, airtableList, ordinar
       limit: airtableList.limit,
       sortDirection: airtableList.sortDirection,
       requireAutoPublish: kind === "ttd2_processing" ? true : undefined,
+      publishMonitorDiscoveryOnly: kind === "ttd2_processing",
       ordinaryOnly,
     });
   }
@@ -1373,6 +1374,7 @@ export async function studioReconcileTiktokDrafts(env, options = {}) {
         studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) return [];
     const candidates = await listSupabaseDeskHealOutputs(env, {
       kind: "ttd3_email", limit: Math.max(1, Math.min(4, Number(options.limit || 2))), sortDirection: "asc",ordinaryOnly:options.ordinaryOnly===true,
+      publishMonitorDiscoveryOnly: true,
     });
     const outcomes = [];
     for (const candidate of candidates) {
