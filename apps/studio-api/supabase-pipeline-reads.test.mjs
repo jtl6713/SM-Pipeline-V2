@@ -224,6 +224,9 @@ test("listSupabaseFactoryDeskPack strips superseded twins before lane filters", 
   const slice = source.slice(start, end);
   assert.match(slice, /stripDeletedDuplicateOutputRecords\(rawShapedOutputs\)/);
   assert.match(slice, /purgeOrphanDuplicateOutputNumbers/);
+  assert.match(slice, /MANAGEMENT_OUTPUT_SELECT/);
+  assert.match(source, /error_messages:studio_management_scan_error_messages/);
+  assert.doesNotMatch(slice, /select=\$\{OUTPUT_SELECT\}/);
 });
 
 
@@ -7061,7 +7064,8 @@ test("Home past-due candidate scan pushes down exact typed public receipts witho
     assert.equal(paths[1].get("published_at"),"is.null");
     assert.equal(paths[1].get("or"),"(platform_post_url.is.null,platform_post_url.eq.)");
     assert.equal(paths[1].get("and"),paths[0].get("and"),"retain original authoritative due/formula constraints");
-    assert.match(paths[0].get("select"),/,error_messages,/);
+    assert.match(paths[0].get("select"),/error_messages:studio_home_overview_error_messages/);
+    assert.doesNotMatch(paths[0].get("select"),/(?:^|,)error_messages(?:,|$)/);
     assert.match(paths[1].get("select"),/error_messages:studio_home_overview_error_messages/);
     assert.equal(exact.records.length,4);
     assert.deepEqual(homeIds(exact.records),homeIds(broad.records));
@@ -7072,7 +7076,8 @@ test("Home past-due candidate scan pushes down exact typed public receipts witho
     assert.match(paths.at(-1).get("select"),/error_messages:studio_home_overview_error_messages/);
     assert.equal(paths.at(-1).get("published_at"),null);
     await listSupabaseOutputCensusPage(env,{filterFormula:"{Test_Run_ID}=BLANK()"});
-    assert.match(paths.at(-1).get("select"),/,error_messages,/);
+    assert.match(paths.at(-1).get("select"),/error_messages:studio_home_overview_error_messages/);
+    assert.doesNotMatch(paths.at(-1).get("select"),/(?:^|,)error_messages(?:,|$)/);
     assert.equal(paths.at(-1).get("published_at"),null);
     await assert.rejects(listSupabaseOutputCensusPage(env,{filterFormula:QA_HOME_FAILED_CANDIDATE_FORMULA,homePastDueCandidatesOnly:true}),/scoped to the Home past-due/);
   }finally{globalThis.fetch=originalFetch;}
@@ -7211,7 +7216,8 @@ test("render preparation and queue discovery exclude bulky historical receipts w
       assert.equal(rows[0].fields.Timing_Status,"Ready");
     }
     await listSupabaseDeskHealOutputs(env,{kind:"render_failed",limit:2});
-    assert.match(calls.at(-1).searchParams.get("select"),/,error_messages,/);
+    assert.match(calls.at(-1).searchParams.get("select"),/error_messages:studio_home_overview_error_messages/);
+    assert.doesNotMatch(calls.at(-1).searchParams.get("select"),/(?:^|,)error_messages(?:,|$)/);
   } finally {globalThis.fetch=old;}
 });
 

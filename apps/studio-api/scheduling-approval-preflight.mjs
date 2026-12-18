@@ -101,6 +101,8 @@ export function assessSchedulingPreflight(row, { allowVerifiedCompactNative = fa
   };
 }
 
+export const PREFLIGHT_SIGNATURE_MAX_CHARS = 4096;
+
 export function verifiedSchedulingPreflight(row) {
   const assess = assessSchedulingPreflight(row, { allowVerifiedCompactNative: true });
   const receipt = row?.error_messages?.[PREFLIGHT_KEY];
@@ -173,6 +175,10 @@ export async function sweepSchedulingApprovalPreflight(env, {
     const eligibility = assessSchedulingPreflight(row);
     if (!eligibility.ready) { report.skipped++; continue; }
     if (verifiedSchedulingPreflight(row)) { report.skipped++; continue; }
+    if (String(eligibility.signature || "").length > PREFLIGHT_SIGNATURE_MAX_CHARS) {
+      report.skipped++;
+      continue;
+    }
     report.eligible++;
     // Verify ownership at its authoritative linked Content Item. The output
     // UUIDs merely being present is not proof they refer to the same profile.
