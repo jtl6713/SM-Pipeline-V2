@@ -39,12 +39,16 @@ function Arm($id,$note,$extra){
 }
 $due=(Get-Date).ToUniversalTime().ToString('o')
 $types='Instagram%20Story,YouTube%20Short,TikTok%20Video,Instagram%20Carousel,Instagram%20Reel,Facebook%20Reel,Facebook%20Photo%20Set'
-$q='/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_post_url=is.null&output_status=eq.Approved%20for%20Publishing&review_status=eq.Approved&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=not.in.(Published,Failed)&platform_output_type=in.('+$types+')&order=scheduled_post_date.asc&limit=10&select=output_number,airtable_record_id,platform_output_type,publish_status,auto_publish_enabled,error_messages,publish_asset_url,final_file_url'
+$q='/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_post_url=is.null&output_status=eq.Approved%20for%20Publishing&review_status=eq.Approved&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=not.in.(Published,Failed)&platform_output_type=in.('+$types+')&order=scheduled_post_date.asc&limit=10&select=output_number,airtable_record_id,platform_output_type,publish_status,auto_publish_enabled,publish_hold_reason,tiktok_draft_status,error_messages,publish_asset_url,final_file_url'
 $rows=@(SupaGet $q);$out=New-Object System.Collections.Generic.List[object]
 foreach($row in $rows){
  $id=[string]$row.airtable_record_id;$n=[int]$row.output_number;$type=[string]$row.platform_output_type
  if(-not $id){continue}
  $bag=Bag $row;$ytid=[string]$bag.YouTube_Video_ID
+ # Never undo Worker safety/asset holds or TikTok inbox handoffs (Past Due surge).
+ $hold=[string]$row.publish_hold_reason;$stage=[string]$bag.Publish_Error_Stage
+ $arm=if($bag.Studio_Past_Due_Proactive_Arm_Heal_v1){[string]$bag.Studio_Past_Due_Proactive_Arm_Heal_v1.arm}else{''}
+ if($hold -or $stage -match '^(ASSET_DURATION|TIKTOK_9X16_REQUIRED|FB_STORY_NO_MEDIA)$' -or $arm -match 'safety_hold|still_only|asset_hold' -or ($type -eq 'TikTok Video' -and [string]$row.tiktok_draft_status -match 'Draft Delivered' -and [string]$bag.TikTok_Draft_Publish_ID)){[void]$out.Add(@{n=$n;skip='hold'});continue}
  if($type -eq 'YouTube Short' -and $ytid -match '^[A-Za-z0-9_-]{6,}$'){
   $bag.Platform_Post_ID=$ytid;$bag.Platform_Post_URL=('https://youtube.com/shorts/'+$ytid)
   $bag.Publish_Error_Stage='';$bag.Publish_Error_Message='';$bag.Studio_Publish_Dispatch_Note='home-pd-auto:yt-id-present'

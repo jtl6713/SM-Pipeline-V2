@@ -180,6 +180,9 @@ export function homeNonterminalPublishError(row) {
  */
 export function homeOverdueDueAt(row) {
   if (!row || row.do_not_publish || isTikTokEmailedManualHandoff(row)) return 0;
+  // Explicit creative/safety hold text is not a late auto-publish job. The
+  // home-pd-auto sweep used to re-enable auto_publish on these and inflate Past Due.
+  if (String(row.publish_hold_reason || "").trim()) return 0;
   if (youtubePublicUploadReceipt(row) || facebookGraphCooldown(row)
       || facebookStoryRemoteVerificationPending(row)
       || instagramStoryPublishedUnverified(row)) return 0;
@@ -261,6 +264,7 @@ export function homeApprovedUnpublished(row, _now = Date.now()) {
  */
 export function homeApprovedExceptionKind(row, now = Date.now()) {
   if (!row || !HOME_PLATFORMS.includes(row.platform) || !homeApprovedUnpublished(row)) return "";
+  if (String(row.publish_hold_reason || "").trim()) return "";
   if (isTikTokEmailedManualHandoff(row) || homeManualPublishHold(row) || homeNonterminalPublishError(row)) return "";
   const due = Date.parse(String(row.scheduled_post_date || ""));
   if (!Number.isFinite(due) || due <= 0) return "approved_missing_date";
