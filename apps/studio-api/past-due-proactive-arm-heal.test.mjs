@@ -40,9 +40,11 @@ import {
   pastDueTikTokCdnBlankDraftCandidate,
   pastDueTikTokInboxIdProcessingCandidate,
   pastDueProactiveArmPatch,
+  pastDueArmErrorMessageDelta,
   studioHealPastDueProactiveArm,
   PAST_DUE_PROACTIVE_ARM_RECEIPT,
 } from "./past-due-proactive-arm-heal.mjs";
+import { readFileSync } from "node:fs";
 
 const NOW = Date.parse("2026-12-08T02:00:00.000Z");
 const URL = "https://media.chicagoshining.com/studio/previews/rec0oZrahg6RoTtP3/jobs/job.mp4";
@@ -857,6 +859,84 @@ test("studio heal no-ops without Supabase", async () => {
   assert.deepEqual(await studioHealPastDueProactiveArm({}), {
     healed: [], dirtyIds: [], scanned: 0, matched: 0, failed: [],
   });
+});
+
+test("arm bag delta keeps unchanged receipts and records deleted retry keys", () => {
+  const delta = pastDueArmErrorMessageDelta(
+    {
+      Studio_Publish_Dispatch_Count: 1,
+      IG_Carousel_Next_Retry_At: "2026-12-18T22:00:00.000Z",
+      Historical_Receipt: { keep: true },
+    },
+    {
+      Studio_Publish_Dispatch_Count: 1,
+      Historical_Receipt: { keep: true },
+      Publish_Error_Stage: "FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING",
+    },
+  );
+  assert.deepEqual(delta.remove, ["IG_Carousel_Next_Retry_At"]);
+  assert.equal(delta.set.Publish_Error_Stage, "FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING");
+  assert.equal(delta.set.Historical_Receipt, undefined);
+  assert.equal(delta.set.Studio_Publish_Dispatch_Count, undefined);
+});
+
+test("arm scan uses lean receipts and merges changed keys instead of replacing the bag", async () => {
+  const source = readFileSync(new globalThis.URL("./past-due-proactive-arm-heal.mjs", import.meta.url), "utf8");
+  assert.match(source, /error_messages:studio_home_overview_error_messages/);
+  assert.match(source, /rpc\/studio_past_due_arm_write/);
+  assert.doesNotMatch(source, /method: "PATCH", body: patch\.body/);
+
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method || "GET", body: init.body || null });
+    if (String(url).includes("/platform_outputs?")) {
+      return new Response(JSON.stringify([{
+        airtable_record_id: "recVvL6fKZJmsKKlp",
+        output_number: 7133,
+        platform: "Facebook",
+        platform_output_type: "Facebook Story",
+        review_status: "Approved",
+        output_status: "Approved for Publishing",
+        publish_status: "Ready to Publish",
+        do_not_publish: false,
+        published_at: null,
+        platform_post_url: null,
+        scheduled_post_date: "2026-12-08T01:00:00.000Z",
+        studio_scheduled_at: "2026-12-08T01:00:00.000Z",
+        auto_publish_enabled: true,
+        publish_asset_url: URL,
+        studio_preview_url: URL,
+        error_messages: {
+          Studio_Publish_Dispatch_Count: 1,
+          Studio_Publish_Dispatch_At: "2026-10-20T02:24:29.807Z",
+        },
+      }]), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Response(null, { status: 204 });
+  };
+  try {
+    const result = await studioHealPastDueProactiveArm({
+      SUPABASE_URL: "https://example.supabase.co",
+      SUPABASE_SERVICE_ROLE_KEY: "test-key",
+    }, { nowMs: NOW, limit: 1 });
+    assert.equal(result.healed.length, 1);
+    assert.equal(result.healed[0].key, "PAST_DUE_FB_STORY_COUNTED_NO_MEDIA");
+    const scan = calls.find((call) => call.url.includes("/platform_outputs?"));
+    assert.ok(scan);
+    assert.match(scan.url, /error_messages%3Astudio_home_overview_error_messages|error_messages:studio_home_overview_error_messages/);
+    assert.equal(scan.url.includes("select=") && /(?:^|,)error_messages(?:,|$)/.test(decodeURIComponent(scan.url.split("select=")[1].split("&")[0])), false);
+    const write = calls.find((call) => call.url.includes("/rpc/studio_past_due_arm_write"));
+    assert.ok(write);
+    const body = JSON.parse(write.body);
+    assert.equal(body.p_record_id, "recVvL6fKZJmsKKlp");
+    assert.equal(body.p_columns.publish_status, "Failed");
+    assert.equal(body.p_columns.error_messages, undefined);
+    assert.equal(body.p_error_set.Publish_Error_Stage, "FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING");
+    assert.equal(body.p_error_set.Studio_Publish_Dispatch_Count, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("stale FB2 lock on a Ready for Assets photo is cleared for FB0", () => {
