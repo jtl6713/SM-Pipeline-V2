@@ -199,7 +199,7 @@ test('active Ideas readback needs new source-owned epoch2 actual native evaluati
 test('every supported recovery mode and maximum valid run/attempt has a unique bounded Cloudflare name',()=>{
  const run='999999999999999999',attempt='9999';
  const modes=Object.keys(RECOVERY_PROBE_SUFFIXES);
- assert.equal(modes.length,16);
+ assert.equal(modes.length,17);
  const names=modes.map(mode=>recoveryProbeName(run,mode,attempt));
  assert.equal(new Set(names).size,modes.length);
  for(const name of names){assert.ok(name.startsWith('studio-recovery-4874-probe-'));assert.ok(name.length<=63);}
