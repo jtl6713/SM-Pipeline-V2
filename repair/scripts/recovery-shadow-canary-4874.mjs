@@ -220,6 +220,18 @@ export function inspectIdeasRequestHealth(value,now=Date.now()){
  const readOnly={...value,mutationsEnabled:false,agents:value.agents.map(a=>({...a,mutationsEnabled:false}))};
  return {agents:inspectShadowHealth(readOnly,now),ideasReceipt:ideas.intervention??null};
 }
+// Diagnostic only: staged Production canary exposes both request flags, but
+// lacks the transfer protocol. Preserve degraded/stale evidence, never grant
+// an action or treat an observed request as successful native execution.
+export function inspectStagedProductionRequestHealth(value,now=Date.now()){
+ const ideas=value?.agents?.find(a=>a.agent==='asset_ready_ideas');
+ const production=value?.agents?.find(a=>a.agent==='stuck_production');
+ if(value?.schema!==1||value.mutationsEnabled!==true||ideas?.mutationsEnabled!==true||production?.mutationsEnabled!==true||
+    value.agents.some(a=>!['asset_ready_ideas','stuck_production'].includes(a.agent)&&(a.mutationsEnabled!==false||a.intervention!=null)))throw Error('staged_production_inspection_scope_mismatch');
+ const readOnly={...value,mutationsEnabled:false,agents:value.agents.map(a=>({...a,mutationsEnabled:false}))};
+ const summary=r=>r==null?null:{status:r.status,owner:r.owner,epoch:r.epoch,startedAt:r.startedAt,finishedAt:r.finishedAt};
+ return {agents:inspectShadowHealth(readOnly,now),ideasReceipt:summary(ideas.intervention),productionReceipt:summary(production.intervention)};
+}
 export function verifyActiveIdeasOwnership(value,now=Date.now(),minObservedAt=0,minSlot=-1){
  const ideas=value?.asset_ready_ideas,production=value?.stuck_production;
  const lanes=['asset_ready_ideas','stuck_production'];
@@ -316,7 +328,7 @@ export const RECOVERY_PROBE_SUFFIXES=Object.freeze({
  'warm-diagnosis':'warm-diag','ownership-readback':'owner-read','priority-ideas-denied':'ideas-denied',
  'ideas-active-readback':'ideas-own-ok','priority-ideas-active':'ideas-active','priority-production-denied':'prod-denied',
  'priority-production-active':'prod-active','both-active-readback':'both-own-ok',
- 'priority-ownership-inspect':'owner-peek','inspect-existing-ideas':'peek-ideas',
+ 'priority-ownership-inspect':'owner-peek','inspect-existing-ideas':'peek-ideas','inspect-staged-production':'peek-prod',
 });
 export function recoveryProbeName(runId,mode,attempt='1'){
  if(!/^\d{1,18}$/.test(runId)||!/^\d{1,4}$/.test(attempt)||!Object.hasOwn(RECOVERY_PROBE_SUFFIXES,mode))throw Error('temporary_bridge_name_invalid');
@@ -358,7 +370,9 @@ async function main(mode) {
  const sourceMode=mode==='preflight'||mode==='source-readback'||warmMode||ownershipMode;
  if(ownershipMode&&(!expectedSource||(!ownershipInspect&&(!Number.isSafeInteger(Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT))||Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT)<=0))))throw Error('priority_ownership_pin_required');
  const ideasInspect=mode==='inspect-existing-ideas';
- const diagnosticMode=mode==='inspect-existing-shadow'||ideasInspect;
+ const stagedInspect=mode==='inspect-staged-production';
+ const diagnosticMode=mode==='inspect-existing-shadow'||ideasInspect||stagedInspect;
+ if(stagedInspect&&!expectedSource)throw Error('priority_ownership_pin_required');
  const shadowMode=mode==='verify-shadow'||mode==='verify-existing-shadow'||diagnosticMode||priorityTarget;
  const target=sourceMode?API_WORKER:RECOVERY_WORKER;
  const bridge=recoveryProbeName(process.env.GITHUB_RUN_ID,mode,process.env.GITHUB_RUN_ATTEMPT||'1');
@@ -374,7 +388,7 @@ async function main(mode) {
   if(!sourceMode) {
    const [settings,schedules,subdomain]=await Promise.all([
     cf('/workers/scripts/'+target+'/versions/'+before),cf('/workers/scripts/'+target+'/schedules'),cf('/workers/scripts/'+target+'/subdomain')]);
-   (productionActive?verifyProductionActiveBindings:productionDenied?verifyProductionCanaryBindings:priorityTarget||ideasInspect?verifyIdeasCanaryBindings:shadowMode?verifyShadowBindings:verifyDormantBindings)(settings?.resources?.bindings,schedules?.schedules,subdomain);
+   (productionActive?verifyProductionActiveBindings:productionDenied||stagedInspect?verifyProductionCanaryBindings:priorityTarget||ideasInspect?verifyIdeasCanaryBindings:shadowMode?verifyShadowBindings:verifyDormantBindings)(settings?.resources?.bindings,schedules?.schedules,subdomain);
   }
   const entrypoint=ownershipMode?'RecoveryPriorityIntervention':sourceMode?'RecoveryShadowSource':'RecoveryShadowHealth';
   const source=buildBridgeSource(token,ownershipMode?'ownership':warmMode?'warm':sourceMode?'source':'health');
@@ -402,7 +416,7 @@ async function main(mode) {
   // Verification may wait for a NATURAL Worker cron observation. Do not
   // manually trigger recovery or force a new Home database scan.
   if(diagnosticMode){
-   report.lastHealth=ideasInspect?inspectIdeasRequestHealth(v):inspectShadowHealth(v);
+   report.lastHealth=stagedInspect?inspectStagedProductionRequestHealth(v):ideasInspect?inspectIdeasRequestHealth(v):inspectShadowHealth(v);
    report.diagnosticOnly=true;
  }else if(shadowMode){
    const activationAt=Number(process.env.RECOVERY_SHADOW_ACTIVATION_AT);
