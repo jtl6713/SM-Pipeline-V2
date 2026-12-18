@@ -1,3 +1,4 @@
+import {recordScheduledHomeInventoryAudit} from "./home-inventory-zero-parity.mjs";
 import {validateExistingCandidateAssignment} from './idea-auto-selected-admission.mjs';
 import { recoverCompletedCaptions } from "./completed-caption-recovery.mjs";
 import {correctiveRemixOptions,prepareCorrectiveRemix,acceptCorrectiveRemix,correctiveRemixReleaseEnabled} from "./factory-corrective-remix-2593.mjs";
@@ -5792,6 +5793,8 @@ export default {
             // read-only check never mutates publishing, approval or snapshots.
             const homeInventory=await runHomeInventoryQualityAudit(env);
             console.info("QA-HOME-PROFILE-ZERO scheduled",JSON.stringify(homeInventory));
+            await recordScheduledHomeInventoryAudit(env.STUDIO_MEDIA,homeInventory,scheduledAt)
+              .catch(()=>console.warn("QA-HOME-PROFILE-ZERO scheduled evidence unavailable"));
             // Existing one-shot exact parent/plan/ownership and held-output
             // recovery. Never make an approval or provider operation here.
             if(env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED==="true")return {status:"disabled"};
