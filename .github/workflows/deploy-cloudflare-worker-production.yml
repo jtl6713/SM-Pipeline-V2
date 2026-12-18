@@ -1701,8 +1701,10 @@ jobs:
                   continue
                 fi
               fi
-              if [[ "$ERROR" == *"overview-force-build budget"* || "$TRANSIENT_SUPABASE" == "true" ]]; then
-                echo "Overview force refresh still over budget or Supabase transient; leaving the Worker in place" >&2
+              # After bounded retries, leave the already-uploaded Worker live for
+              # transient Supabase / stale singleton / budget flakes (50197988491).
+              if [[ "$ERROR" == *"overview-force-build budget"* || "$TRANSIENT_SUPABASE" == "true" || "$ERROR" == *"Refresh operation expired before completion"* || "$STALE_EXPIRED" == "true" ]]; then
+                echo "Overview force refresh still over budget, Supabase transient, or stale singleton; leaving the Worker in place" >&2
                 jq -c '.refresh | {status,error,component_status,duration_ms}' /tmp/overview-refresh-status.json >&2 || true
                 exit 0
               fi
