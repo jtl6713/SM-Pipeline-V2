@@ -65,7 +65,7 @@ import { verifyExistingProviderReceipt } from "./exception-recovery-receipt.mjs"
 import { reconcileExceptionCensus } from "./exception-recovery-counts.mjs";
 import { buildFrozenCensusPartition, buildFrozenQaPartition } from "./exception-observation-partitions.mjs";
 import { QA_HOME_FAILED_CANDIDATE_FORMULA, qaHomePastDueCandidateFormula, classifyQualityAgentHomeBuckets } from "./quality-agent-home-parity.mjs";
-import { auditHomeInventoryZeros } from "./home-inventory-zero-parity.mjs";
+import { auditHomeInventoryZeros, inspectHomeInventorySnapshot } from "./home-inventory-zero-parity.mjs";
 import { compareHomeSnapshotToExceptionCensus } from "./exception-recovery-home-parity.mjs";
 import { readExceptionRecoveryCensusCache, persistExceptionRecoveryCensusCache } from "./exception-recovery-census-cache.mjs";
 import { FB3_ACTION, RECEIPT_REPAIR_ACTION, executeFb3AdminRecovery, executeApprovedReceiptRepair } from "./exception-recovery-actions.mjs";
@@ -5851,6 +5851,9 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
       }
     } catch (error) {
       console.warn("supabase profiles overview read failed", error);
+      // Retain the actual canonical failure in the durable refresh receipt.
+      // Keep the stable prefix used by the protected deploy canary.
+      throw new Error("Supabase Home output inventory unavailable; Airtable fallback disabled: "+String(error?.message||error).slice(0,180));
     }
   }
   if (studioHomeReadSource(env) === "supabase" && !usedSupabaseOutputs) {
@@ -6110,6 +6113,21 @@ export async function readStudioProfilesOverviewSnapshotFromR2(env) {
   return object.json();
 }
 /*__STUDIO_WORKER_END:readStudioProfilesOverviewSnapshotFromR2__*/
+
+// Protected scheduled Quality Agent uses the same read-only witness as the
+// Home guard, but examines the existing generation without a user request.
+export async function runHomeInventoryQualityAudit(env) {
+  if(studioHomeReadSource(env)!=="supabase"||!studioSupabaseConfigured(env))
+    return {signature:"QA-HOME-PROFILE-ZERO",status:"unavailable",reason:"canonical_source_unavailable",findings:[]};
+  try{
+    const snapshot=await readStudioProfilesOverviewSnapshotFromR2(env);
+    const signal=AbortSignal.timeout(3000);
+    return await inspectHomeInventorySnapshot(snapshot,path=>supabaseRest(env,path,{signal}));
+  }catch(error){
+    return {signature:"QA-HOME-PROFILE-ZERO",status:"unavailable",reason:String(error?.message||error).slice(0,160),findings:[]};
+  }
+}
+/*__STUDIO_WORKER_END:runHomeInventoryQualityAudit__*/
 
 export async function readStudioProfilesOverviewSnapshot(env, options = {}) {
   const cache = studioProfilesOverviewCache;

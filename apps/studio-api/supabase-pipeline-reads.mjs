@@ -5017,6 +5017,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
   const abortTimer = setTimeout(() => controller.abort(), 18000);
   const signal = controller.signal;
   const pageHeaders = { Prefer: "count=none" };
+  let stage = "profile resolution";
   try {
     const resolved = await Promise.all(ids.map(async (airtableId) => [
       airtableId,
@@ -5045,6 +5046,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
       "or=(output_status.is.null,and(output_status.neq.Published,output_status.neq.Cancelled))",
       "or=(publish_status.is.null,publish_status.neq.Published)",
     ].join("&");
+    stage = "output and Ideas scan";
     const outputPromise = observation ? Promise.all(ids.map(async(profileId)=>{
       const rows=[];let offset=0;
       do {
@@ -5086,6 +5088,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
       throw new Error("Profiles overview ideas exceeded complete-scan safety ceiling");
     }
 
+    stage = "Factory review inventory";
     const reviewInventory = observation ? new Map() : await readHomeFactoryReviewInventory(env, outputRows, {read:path=>supabaseRest(env,path,{signal,headers:pageHeaders})});
     const shapeOutput = (row) => {
       const flat = flattenOutputRow(row);
@@ -5136,7 +5139,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
       idea_count: ideasIncomplete ? 0 : (ideaRows || []).length,
     };
   } catch (error) {
-    if (signal.aborted || error?.name === "AbortError") throw new Error("supabase overview pack timed out after 18s");
+    if (signal.aborted || error?.name === "AbortError") throw new Error(`supabase overview pack timed out after 18s during ${stage}`);
     throw error;
   } finally {
     clearTimeout(abortTimer);
