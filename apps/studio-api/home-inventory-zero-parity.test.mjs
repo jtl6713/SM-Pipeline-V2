@@ -22,3 +22,25 @@ test("nonzero profiles incur no additional source probe",async()=>{
   const result=await auditHomeInventoryZeros([{...zero,approved_unpublished:1}],async()=>{throw Error("unexpected query")});
   assert.equal(result.status,"no_zero_witness");
 });
+
+import {listSupabaseOverviewPack,supabaseRestAll} from "./supabase-pipeline-reads.mjs";
+const env={SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"sb_secret_test"};
+test("overview refuses partial profile resolution before scanning outputs",async()=>{
+  const original=globalThis.fetch;
+  let outputReads=0;
+  globalThis.fetch=async url=>{
+    if(!String(url).includes("/content_profiles?"))outputReads++;
+    return {ok:true,async text(){return String(url).includes(zero.id)?"[]":JSON.stringify([{id:uuid}]);}};
+  };
+  try {
+    await assert.rejects(listSupabaseOverviewPack(env,{profileAirtableIds:["recT2rbKX3MF7cVFU",zero.id],includeIdeas:false}),/profile resolution incomplete/);
+    assert.equal(outputReads,0);
+  } finally {globalThis.fetch=original;}
+});
+test("strict overview pagination rejects malformed successful payloads",async()=>{
+  const original=globalThis.fetch;
+  globalThis.fetch=async()=>({ok:true,async text(){return "{}";}});
+  try {
+    await assert.rejects(supabaseRestAll(env,"platform_outputs?select=airtable_record_id",{requireArray:true}),/page is not an array/);
+  } finally {globalThis.fetch=original;}
+});
