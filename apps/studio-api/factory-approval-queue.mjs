@@ -78,7 +78,8 @@ export function factoryBatchItemProgress(item, { nowMs = Date.now(), claim = nul
     (phase === "completed" || phase === "failed" ? events.at(-1)?.at || null : null);
   const retryAt = Number(item?.next_attempt_ms || 0);
   const pendingReason = !item ? "missing_child_item" : status === "pending"
-    ? retryAt > nowMs ? "retry_backoff"
+    ? item?.supabase_outage_wait ? "supabase_outage_wait"
+      : retryAt > nowMs ? "retry_backoff"
       : claim?.state === "active" ? "profile_claim_active"
       : claim?.state === "expired" ? "profile_claim_expired"
       : claim?.state === "unclaimed" ? "eligible_unclaimed"
@@ -497,11 +498,13 @@ export function factoryBatchFailure(error) {
   const waitApprovalLock = error?.code === "OUTPUT_APPROVAL_LOCK_BUSY" && Number.isFinite(Number(error.retry_at_ms));
   const transient = waitApprovalLock || waitRender || [408, 429].includes(code) || code >= 500
     || /timeout|rate limit|temporarily unavailable|network error/i.test(message);
-  return { message, transient, waitRender, waitApprovalLock, retryAtMs: waitApprovalLock ? Number(error.retry_at_ms) : null };
+  // Narrow signatures: do not turn arbitrary validation/authorization errors into retries.
+  const supabaseOutage = /^(?:Supabase circuit open\b|Supabase Content Profiles unavailable; Factory did not access Airtable\b)/i.test(message);
+  return { message, transient, supabaseOutage, waitRender, waitApprovalLock, retryAtMs: waitApprovalLock ? Number(error.retry_at_ms) : null };
 }
 export async function factoryBatchDrain(bucket, options) {
   assertBucket(bucket);
-  const { profileId, requestId, approve, maxItems = 6, maxElapsedMs = Infinity, startDeadlineMs = Infinity } = options;
+  const { profileId, requestId, approve, maxItems = 6, maxElapsedMs = Infinity, startDeadlineMs = Infinity, supabaseOutageRecovery = false } = options;
   const now = options.now || (() => Date.now());
   const startedAt = now();
   if (startedAt >= startDeadlineMs) return { claimed: false, processed: 0, job: await factoryBatchRead(bucket, profileId, requestId) };
@@ -564,16 +567,24 @@ export async function factoryBatchDrain(bucket, options) {
         }
       };
       let outcome;
+      let outage = false;
       try {
         const result = await approve(item.id, job, checkpoint);
         outcome = {
           status: result?.already_approved || result?.already_published ? "already_satisfied" : "approved",
-          error: null, next_attempt_ms: 0,
+          error: null, next_attempt_ms: 0, supabase_outage_wait: false, supabase_outage_checks: 0,
         };
       } catch (error) {
         const failure = factoryBatchFailure(error);
         const attempts = job.items.find(x => x.id === item.id)?.attempts || 1;
-        outcome = {
+        outage = supabaseOutageRecovery && failure.supabaseOutage;
+        const checks = Number(job.items.find(x => x.id === item.id)?.supabase_outage_checks || 0) + 1;
+        outcome = outage ? {
+          status: "pending", error: failure.message, supabase_outage_wait: true,
+          supabase_outage_checks: checks, attempts: Math.max(0, attempts - 1),
+          next_attempt_ms: now() + Math.min(600000, 60000 * Math.pow(2, Math.min(4, checks - 1))),
+        } : {
+          supabase_outage_wait: false, supabase_outage_checks: 0,
           status: failure.waitApprovalLock || (failure.transient && !job.items.find(x => x.id === item.id)?.auto_retry_count
              && (failure.waitRender || attempts < 5)) ? "pending" : "failed",
           error: failure.message,
@@ -597,6 +608,9 @@ export async function factoryBatchDrain(bucket, options) {
             timeline: normalizeFactoryApprovalTimeline([...(row.timeline || []), ...events, {
               state: outcome.status, at: completedAt, attempt,
             }]),
+          } : outage && !done.has(row.status) ? {
+            ...row, status: "pending", processing_stage: "queued", completed_at: null,
+            supabase_outage_wait: true, next_attempt_ms: Math.max(Number(row.next_attempt_ms || 0), outcome.next_attempt_ms),
           } : row),
         };
         const counts = factoryBatchCounts(updated);
@@ -609,6 +623,9 @@ export async function factoryBatchDrain(bucket, options) {
       await cas(bucket, factoryBatchLockKey(profileId), value => value.owner === owner
         ? { ...value, expires_ms: now() + FACTORY_BATCH_LEASE_MS }
         : null);
+      // Stop processing siblings on the same failed dependency. Next cron probes
+      // via the existing canonical approval callback, not by replaying a batch.
+      if (outage) break;
     }
     return { claimed: true, processed, job };
   } finally {
@@ -714,6 +731,43 @@ export async function factoryBatchRetryOriginalIntentOnce(bucket, {
       failure_history:[...(i.failure_history||[]),{at,error:i.error}].slice(-10),
       timeline:[...(i.timeline||[]),{state:"pending",at,attempt:i.total_attempts||0,
         reason:"verified_original_authenticated_intent_retry"}].slice(-180),
+    }:i)};
+  });
+}
+
+/**
+ * Recover an exact terminal Supabase outage failure once after independent
+ * current canonical eligibility and original authenticated intent verification.
+ * The prior retry counters and error history are retained. No writer is called.
+ */
+export async function factoryBatchRetrySupabaseOutageOnce(bucket, {
+  profileId, requestId, recordId, outputId, verifyOriginalIntent,
+} = {}) {
+  assertBucket(bucket);
+  if (!ID.test(String(recordId || "")) || !Number.isSafeInteger(Number(outputId)) ||
+      Number(outputId) <= 0 || typeof verifyOriginalIntent !== "function") return null;
+  const snapshot = await factoryBatchRead(bucket, profileId, requestId);
+  const eligible = item => item?.status === "failed" && !factoryBatchFailureRouted(item) &&
+    !item.supabase_outage_recovered && factoryBatchFailure(new Error(item.error || "")).supabaseOutage;
+  if (!["completed", "failed"].includes(snapshot?.status) ||
+      factoryBatchCounts(snapshot).pending_count) return snapshot;
+  const exact = snapshot.items.filter(i => i.id === recordId && Number(i.output_id) === Number(outputId));
+  if (exact.length !== 1 || !eligible(exact[0]) ||
+      await verifyOriginalIntent(snapshot, exact[0]) !== true) return snapshot;
+  return cas(bucket, factoryBatchKey(profileId, requestId), job => {
+    if (!["completed", "failed"].includes(job.status) || factoryBatchCounts(job).pending_count ||
+        job.created_at !== snapshot.created_at || job.submitted_by !== snapshot.submitted_by ||
+        job.group_request_id !== snapshot.group_request_id) return null;
+    const found = job.items.filter(i => i.id === recordId && Number(i.output_id) === Number(outputId));
+    if (found.length !== 1 || !eligible(found[0]) || found[0].error !== exact[0].error) return null;
+    const at = new Date().toISOString();
+    return {...job, status:"queued", updated_at:at, items:job.items.map(i=>i.id===recordId ? {
+      ...i, status:"pending", error:null, attempts:0, next_attempt_ms:0,
+      supabase_outage_recovered:true, supabase_outage_wait:true, supabase_outage_checks:0,
+      processing_stage:"queued", completed_at:null,
+      failure_history:[...(i.failure_history||[]),{at,error:i.error}].slice(-10),
+      timeline:[...(i.timeline||[]),{state:"pending",at,attempt:i.total_attempts||0,
+        reason:"verified_supabase_outage_recovery"}].slice(-180),
     }:i)};
   });
 }
