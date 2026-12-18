@@ -49,7 +49,8 @@ foreach($row in $cars){
   $bag0=Bag $row;$err=[string]$bag0.IG_Carousel_Error_Message;$st0=[string]$row.ig_carousel_status
   if($err -match 'AMBIGUOUS-PARENT' -or ($st0 -eq 'Retry Pending' -and $err -match 'AP3C' -and $err -match 'HTTP 500' -and $row.publish_retry_eligible -eq $false)){[void]$out.Add(@{n=$n;skip='ap3c_ambiguous'});continue}
   if($clips.Count -lt 2){$rb=@();for($i=1;$i -le 10;$i++){$u=[string]$bag0.("Selected_Clip_${i}_URL");if(-not $u){$u=[string]$bag0.("Clip_${i}_URL")};if($u -match '^https://media\.chicagoshining\.com/'){$rb+=@{order=$i;url=$u;src=$u;aspect_ratio='4:5'}}};if($rb.Count -ge 2){$clips=$rb}}
-  if($clips.Count -ge 2 -and $err -match 'incomplete_slide_set|RETRY-FENCED|canonical_slides_missing|no C9 final slides'){
+  $auth=[string]$sa.authority;$lettered=($auth -eq 'home-pd-legacy-lettered-fallback' -or ([string]$bag0.Selected_Clip_1_URL -match '/lettered/'))
+  if($lettered -and $clips.Count -ge 2 -and $err -match 'incomplete_slide_set|RETRY-FENCED|canonical_slides_missing|no C9 final slides'){
    $i=1;foreach($c in $clips){$u=[string]$c.url;if(-not $u){$u=[string]$c.src};if($u){$bag0.("Selected_Clip_${i}_URL")=$u;$i++}}
    $bag0.IG_Carousel_Error_Message='';$bag0.Studio_Publish_Dispatch_Note='pd:c9-hold';$bag0.Publish_Method='Automated'
    $hold='QA-IG-AP1C: C9 slides missing for lettered CDN — Worker pulseAp0cSlides before publish'
