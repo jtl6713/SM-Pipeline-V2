@@ -23,7 +23,7 @@ test("stranded YT1 job discovery is approval-, hold-, identity- and due-fenced",
 test("new guarded continuation cannot initiate or clear an upload", () => {
   const src = fs.readFileSync(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
   const start = src.indexOf("// An accepted YTP1 upload can persist its job ID");
-  const end = src.indexOf("  const scans = [", start);
+  const end = src.indexOf("  // Already-published Shorts", start);
   assert.ok(start >= 0 && end > start);
   const lane = src.slice(start, end);
   assert.match(lane, /studioWriteSource\(env\) === "supabase"/);
