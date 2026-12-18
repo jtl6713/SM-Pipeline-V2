@@ -3147,6 +3147,10 @@ export function mapOutput(record, job = null, queueMeta = null, contentRecord = 
     publish_method: f(record, "Publish_Method"),
     auto_publish_enabled: Boolean(f(record, "Auto_Publish_Enabled")),
     do_not_publish: Boolean(f(record, "Do_Not_Publish")),
+    // Home Past Due / overdue_due_at index honors publish_hold_reason. Dropping
+    // it here made intentional holds reappear as Approved Past Due (~17 surge).
+    publish_hold_reason: f(record, "Publish_Hold_Reason") || null,
+    publish_hold_source: f(record, "Publish_Hold_Source") || null,
     final_file_url: f(record, "Final_File_URL"),
     final_file_id: f(record, "Final_File_ID"),
     publish_asset_url: f(record, "Publish_Asset_URL"),

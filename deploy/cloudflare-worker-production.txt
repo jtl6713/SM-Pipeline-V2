@@ -1,3 +1,5 @@
+2026-12-18 CT — Worker 0.10.1314-pastdue-hold-map-975a: mapOutput projects Publish_Hold_Reason into Home overdue_due_at so intentional holds leave Approved Past Due. Also stop blind AP3C continue recreate on QA-IG-AP3C-AMBIGUOUS-PARENT / Meta HTTP 500. Confirm live 0.10.1314; holds stay unpublished.
+
 2026-12-18 CT — Worker 0.10.1313-pastdue-refresh-leave-975a: leave Worker live when All Profiles force-refresh never reaches completed after retries (50204401598 rolled back while status stuck refreshing). Pulse Arm also writes top-level fb_publish_status/image_output_selected so fb2 eligibility sees Photo Media Ready. Confirm live 0.10.1313; holds stay unpublished.
 
 2026-12-18 CT — Worker 0.10.1312-pastdue-inventory-leave-975a: leave Worker live when All Profiles verify fails with Supabase Home output inventory unavailable / Airtable fallback disabled (50201244648). Also restore Past Due Speakeasy pulse (env fallback + ArrayList; List::new CLIXML-killed pulse with no HOME_PD_PULSE). Confirm live 0.10.1312; holds stay unpublished.
