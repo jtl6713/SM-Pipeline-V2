@@ -163,12 +163,29 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
   // allow replay. Readback/operator reconciliation precedes any resumption.
   return status('execution_unconfirmed',{owner:actor,epoch:claim.epoch});
  }
+ // The native callback has returned (or was never invoked). Retrying
+ // ONLY its immutable control-plane settlement cannot replay native work.
+ // A lost transport response may mean the CAS committed; read back the
+ // exact receipt before considering a second write. Never steal a claim,
+ // override a negative CAS, settle another invocation, or use age as proof.
+ let receipt;
  try{
-  const current=await read(bucket,lane);
-  if(current.state?.inFlight?.token!==claim.inFlight.token||current.state.owner!==actor||current.state.epoch!==claim.epoch)
-   return status('settlement_unconfirmed');
-  const settled={...current.state,inFlight:null,lastReceipt:{slot,at:now(),outcome,owner:actor,epoch:claim.epoch,native:outcome==='returned'?nativePriorityReceipt(lane,actor,result):{status:'not_executed'}}};
-  if(!await write(bucket,lane,settled,current.etag))return status('settlement_unconfirmed');
-  return status(outcome,{owner:actor,epoch:claim.epoch,result});
+  receipt={slot,at:now(),outcome,owner:actor,epoch:claim.epoch,native:outcome==='returned'?nativePriorityReceipt(lane,actor,result):{status:'not_executed'}};
  }catch{return status('settlement_unconfirmed');}
+ const completed=()=>status(outcome,{owner:actor,epoch:claim.epoch,result});
+ for(let attempt=0;attempt<2;attempt++){
+  try{
+   const current=await read(bucket,lane),s=current.state;
+   if(s?.owner!==actor||s.epoch!==claim.epoch||s.lastSlot!==slot)return status('settlement_unconfirmed');
+   if(s.inFlight===null){
+    // Only the exact immutable receipt from this invocation is evidence.
+    return JSON.stringify(s.lastReceipt)===JSON.stringify(receipt)?completed():status('settlement_unconfirmed');
+   }
+   if(s.inFlight.token!==claim.inFlight.token||s.inFlight.startedAt!==claim.inFlight.startedAt)
+    return status('settlement_unconfirmed');
+   if(!await write(bucket,lane,{...s,inFlight:null,lastReceipt:receipt},current.etag))return status('settlement_unconfirmed');
+   return completed();
+  }catch{/* bounded reread; the callback is never invoked here */}
+ }
+ return status('settlement_unconfirmed');
 }
