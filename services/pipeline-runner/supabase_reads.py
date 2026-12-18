@@ -428,7 +428,14 @@ def try_list_supabase_records(
             return None
     direction = "desc" if str(sort_direction or "").lower() == "desc" else "asc"
     limit = max(1, min(int(max_records or 10), 100))
-    select = _list_select(table_id)
+    # The exact-family preflight lists identities before fetching each full
+    # canonical receipt. Never transfer all JSON twice or drop the legacy
+    # Output_ID fallback on rows with a null typed number.
+    output_identity_only = table_id == PLATFORM_OUTPUTS_TABLE and fields == ["Output_ID"]
+    select = (
+        "airtable_record_id,output_number,compat_output_id:error_messages->Output_ID"
+        if output_identity_only else _list_select(table_id)
+    )
     if "->>" in order_column:
         order_clause = f"{order_column}.{direction}.nullslast"
     else:
@@ -450,7 +457,12 @@ def try_list_supabase_records(
     for row in payload:
         if not isinstance(row, dict):
             return None
-        shaped = _record_from_row(row, table_id)
+        if output_identity_only:
+            shaped = _shaped(row, {"Output_ID": "output_number"}, fields)
+            if shaped and "Output_ID" not in shaped["fields"] and row.get("compat_output_id") is not None:
+                shaped["fields"]["Output_ID"] = row["compat_output_id"]
+        else:
+            shaped = _record_from_row(row, table_id)
         # Unmarked rows are still valid when Supabase is the runner read
         # source. Skipping them forced Airtable fallback and hid Worker lean
         # stamps (TikTok_Draft_Publish_ID) after the archive freeze.
