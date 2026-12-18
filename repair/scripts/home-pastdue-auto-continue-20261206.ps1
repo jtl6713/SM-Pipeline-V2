@@ -71,3 +71,4 @@ foreach($row in $cars){
  }catch{[void]$out.Add(@{n=$n;err=[string]$_.Exception.Message})}
 }
 Emit @{ok=$true;count=$out.Count;results=@($out.ToArray())}
+# nudge-19
