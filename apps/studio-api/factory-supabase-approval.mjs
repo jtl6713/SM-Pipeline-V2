@@ -524,7 +524,7 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
     review: async context => {
       const base = String(env.PIPELINE_RUNNER_URL || "").trim().replace(/\/+$/, "");
       if (!base || !env.PIPELINE_RUNNER_SHARED_SECRET) throw Error("runner unavailable");
-      const response = await fetch(base + "/stages/sai1", {method:"POST",signal:AbortSignal.timeout(20000),
+      const response = await fetch(base + "/stages/sai1", {method:"POST",signal:AbortSignal.timeout(35000),
         headers:{"Content-Type":"application/json","X-Pipeline-Secret":String(env.PIPELINE_RUNNER_SHARED_SECRET)},
         body:JSON.stringify({source:"studio-factory-copy-alignment",...context})});
       if (!response.ok) throw Error("copy review unavailable");
