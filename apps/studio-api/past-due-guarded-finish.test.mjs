@@ -249,6 +249,9 @@ test("past-due inventory quotes spaced publish statuses", () => {
   assert.match(finish, /cleared stale start\/lock/);
   assert.match(finish, /studioClearDeadInstagramStoryContainers/);
   assert.match(finish, /studioAlignPastDueClocks/);
+  assert.match(finish, /error_messages:studio_home_overview_error_messages/);
+  assert.match(finish, /rpc\/studio_past_due_arm_write/);
+  assert.doesNotMatch(finish, /select=error_messages&limit=1/);
   assert.match(arm, /IG_Story_Status: "Ready"/);
   assert.doesNotMatch(finish, /"tiktok_draft_publish_id"/);
   assert.doesNotMatch(finish, /body\.publish_error_stage/);

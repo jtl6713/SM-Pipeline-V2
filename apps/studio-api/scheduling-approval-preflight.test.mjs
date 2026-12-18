@@ -185,6 +185,8 @@ test("#2618: Worker five-minute cron and Factory projection wire technical prefl
   assert.match(factory,/scheduling_approval_ready: schedulingTechnicalReady === true/);
   assert.match(factory,/Scheduling approval ready/);
   const scan=readFileSync(new URL("./scheduling-approval-preflight.mjs",import.meta.url),"utf8");
+  assert.match(scan,/PREFLIGHT_SIGNATURE_MAX_CHARS = 4096/);
+  assert.match(scan,/eligibility\.signature \|\| ""\)\.length > PREFLIGHT_SIGNATURE_MAX_CHARS/);
   assert.doesNotMatch(scan,/\b(?:auto_publish_enabled|scheduled_post_date|review_status|output_status|publish_status)\s*:\s*["'](?:Approved|Ready to Schedule|Scheduled|Published)/);
 });
 

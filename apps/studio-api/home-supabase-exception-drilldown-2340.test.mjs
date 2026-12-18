@@ -38,6 +38,8 @@ test("Complete-scanned exception candidates fail closed on incomplete pages", ()
   assert.match(fn, /const maxCandidates = 5000/);
   assert.match(fn, /if \(!complete\) throw new Error/);
   assert.match(fn, /duplicated identity/);
+  assert.match(fn, /HOME_LEAN_OUTPUT_SELECT/);
+  assert.doesNotMatch(fn, /select=" \+ OUTPUT_SELECT/);
   assert.doesNotMatch(fn, /airtableFetch|listRecords\(|fetch\(|method:\s*"POST"|method:\s*"PATCH"/);
 });
 

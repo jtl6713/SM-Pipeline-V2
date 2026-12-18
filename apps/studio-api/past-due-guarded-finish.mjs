@@ -14,6 +14,43 @@
 import { readSupabaseShapedOutput, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
 import { instagramStoryReplyAllowsContinuation } from "./instagram-story-reconcile-reply.mjs";
 
+// Discovery uses the deployed Home receipt projection. Writes merge only the
+// keys this finish changed, so a lean scan cannot erase stored receipts.
+const LEAN_ERROR_MESSAGES = "error_messages:studio_home_overview_error_messages";
+
+function leanBagDelta(before, after) {
+  const prior = before && typeof before === "object" && !Array.isArray(before) ? before : {};
+  const next = after && typeof after === "object" && !Array.isArray(after) ? after : {};
+  const set = {};
+  const remove = [];
+  for (const key of Object.keys(next)) {
+    if (!Object.prototype.hasOwnProperty.call(prior, key)
+        || JSON.stringify(prior[key]) !== JSON.stringify(next[key])) {
+      set[key] = next[key];
+    }
+  }
+  for (const key of Object.keys(prior)) {
+    if (!Object.prototype.hasOwnProperty.call(next, key)) remove.push(key);
+  }
+  return { set, remove };
+}
+
+async function writePastDueLeanPatch(env, recordId, beforeBag, body) {
+  const columns = { ...(body || {}) };
+  const nextBag = columns.error_messages;
+  delete columns.error_messages;
+  const delta = nextBag ? leanBagDelta(beforeBag, nextBag) : { set: {}, remove: [] };
+  await supabaseRest(env, "rpc/studio_past_due_arm_write", {
+    method: "POST",
+    body: {
+      p_record_id: recordId,
+      p_columns: columns,
+      p_error_set: delta.set,
+      p_error_remove: delta.remove,
+    },
+  });
+}
+
 const CDN = /^https:\/\/media\.chicagoshining\.com\//i;
 const CDN_STILL = /^https:\/\/media\.chicagoshining\.com\/.+\.(jpe?g|png|webp)(\?|$)/i;
 const RATE_LIMIT = /FACEBOOK_STORY_RATE_LIMIT_368|FBS3_RATE_LIMIT|FB_GRAPH_RATE_LIMIT|FACEBOOK_STORY_REMOTE_VERIFICATION/i;
@@ -162,16 +199,11 @@ async function clearDeadInstagramStoryContainer(env, row) {
   nextBag.IG_Story_Response_JSON = "";
   nextBag.Publish_Attempt_Count = 0;
   nextBag.Studio_Publish_Dispatch_Note = "past-due-arm: dead IG Story container cleared for a new create";
-  await supabaseRest(env,
-    "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
-    {
-      method: "PATCH",
-      body: {
-        publish_status: "Ready to Publish",
-        error_messages: nextBag,
-        updated_at: new Date().toISOString(),
-      },
-    });
+  await writePastDueLeanPatch(env, row.airtable_record_id, bag, {
+    publish_status: "Ready to Publish",
+    error_messages: nextBag,
+    updated_at: new Date().toISOString(),
+  });
 }
 
 /**
@@ -200,16 +232,11 @@ async function preparePastDueInstagramReelCreate(env, row) {
     Publish_Started_At: null,
     Studio_Publish_Dispatch_Note: "past-due-create:ig_reel_create:cleared stale start/lock",
   };
-  await supabaseRest(env,
-    "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
-    {
-      method: "PATCH",
-      body: {
-        publish_status: "Ready to Publish",
-        error_messages: nextBag,
-        updated_at: new Date().toISOString(),
-      },
-    });
+  await writePastDueLeanPatch(env, row.airtable_record_id, bag, {
+    publish_status: "Ready to Publish",
+    error_messages: nextBag,
+    updated_at: new Date().toISOString(),
+  });
   return true;
 }
 
@@ -229,17 +256,12 @@ async function preparePastDueInstagramStoryCreate(env, row) {
   nextBag.IG_Story_Response_JSON = "";
   nextBag.Publish_Attempt_Count = 0;
   nextBag.Studio_Publish_Dispatch_Note = "past-due-arm: IG Story Failed/empty create reset → Ready for AP1-IGS";
-  await supabaseRest(env,
-    "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
-    {
-      method: "PATCH",
-      body: {
-        publish_status: "Ready to Publish",
-        publish_next_retry_at: null,
-        error_messages: nextBag,
-        updated_at: new Date().toISOString(),
-      },
-    });
+  await writePastDueLeanPatch(env, row.airtable_record_id, bag, {
+    publish_status: "Ready to Publish",
+    publish_next_retry_at: null,
+    error_messages: nextBag,
+    updated_at: new Date().toISOString(),
+  });
   return true;
 }
 
@@ -295,7 +317,7 @@ export async function studioClearDeadInstagramStoryContainers(env, options = {})
     + "&platform=eq.Instagram&platform_output_type=eq.Instagram%20Story"
     + "&publish_status=in.(Publishing," + quotedFilterValue("Ready to Publish") + ")"
     + "&scheduled_post_date=lte." + due
-    + "&select=airtable_record_id,output_number,publish_status,error_messages"
+    + "&select=airtable_record_id,output_number,publish_status," + LEAN_ERROR_MESSAGES
     + "&order=scheduled_post_date.asc&limit=24");
   if (!Array.isArray(rows)) throw new Error("dead_ig_story_container_inventory_unavailable");
   const cleared = [];
@@ -404,7 +426,7 @@ export async function studioAlignPastDueClocks(env, options = {}) {
     + ",publish_status.eq." + quotedFilterValue("Ready to Schedule") + ")"
     + "&select=airtable_record_id,output_number,platform,platform_output_type,publish_status,review_status,output_status,"
     + "do_not_publish,published_at,platform_post_url,publish_hold_reason,auto_publish_enabled,"
-    + "scheduled_post_date,studio_scheduled_at,tiktok_draft_status,youtube_stage,error_messages"
+    + "scheduled_post_date,studio_scheduled_at,tiktok_draft_status,youtube_stage," + LEAN_ERROR_MESSAGES
     + "&order=publish_status.desc,studio_scheduled_at.asc.nullsfirst,scheduled_post_date.asc&limit=40");
   if (!Array.isArray(rows)) throw new Error("past_due_clock_align_inventory_unavailable");
   const patched = [];
@@ -414,9 +436,7 @@ export async function studioAlignPastDueClocks(env, options = {}) {
     const body = pastDueClockAlignPatch(row, nowMs);
     if (!body) continue;
     try {
-      await supabaseRest(env,
-        "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
-        { method: "PATCH", body });
+      await writePastDueLeanPatch(env, row.airtable_record_id, bagOf(row), body);
       patched.push({ id: row.airtable_record_id, output_number: row.output_number ?? null });
     } catch (error) {
       failed.push({
@@ -460,7 +480,7 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     "publish_next_retry_at", "publish_asset_url", "studio_preview_url",
     "tiktok_draft_status", "tiktok_draft_type",
     "image_output_selected", "image_count",
-    "error_messages",
+    LEAN_ERROR_MESSAGES,
   ].join(",");
   const tiktokRows = await supabaseRest(env,
     "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
@@ -546,23 +566,15 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
           ? `past-due-create:${lane}:skip:${String(result.skipped).slice(0, 80)}`
           : `past-due-create:${lane}:ok`);
       try {
-        const freshRows = await supabaseRest(env,
-          "platform_outputs?airtable_record_id=eq."
-            + encodeURIComponent(row.airtable_record_id)
-            + "&select=error_messages&limit=1");
-        const fresh = Array.isArray(freshRows) ? freshRows[0] : null;
-        await supabaseRest(env,
-          "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
-          {
-            method: "PATCH",
-            body: {
-              error_messages: {
-                ...bagOf(fresh || row),
-                Studio_Publish_Dispatch_Note: note,
-              },
-              updated_at: new Date().toISOString(),
-            },
-          });
+        await supabaseRest(env, "rpc/studio_past_due_arm_write", {
+          method: "POST",
+          body: {
+            p_record_id: row.airtable_record_id,
+            p_columns: { updated_at: new Date().toISOString() },
+            p_error_set: { Studio_Publish_Dispatch_Note: note },
+            p_error_remove: [],
+          },
+        });
       } catch {
         /* note is best-effort; create/poll state is authoritative */
       }

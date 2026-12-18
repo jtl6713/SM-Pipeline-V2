@@ -1760,6 +1760,19 @@ const OUTPUT_SELECT = [
   "content_profiles(airtable_record_id)",
 ].join(",");
 
+// Management scans classify and heal from operational receipt keys. The three
+// historical documents Home already strips can be tens of megabytes and are
+// not inputs to Past Due, Failure, or In Production recovery. Exact action
+// reads keep OUTPUT_SELECT. Factory review still needs a compact preflight.
+const HOME_LEAN_OUTPUT_SELECT = OUTPUT_SELECT.replace(
+  ",error_messages,",
+  ",error_messages:studio_home_overview_error_messages,",
+);
+const MANAGEMENT_OUTPUT_SELECT = OUTPUT_SELECT.replace(
+  ",error_messages,",
+  ",error_messages:studio_management_scan_error_messages,",
+);
+
 // Factory Quality Agent scans potentially thousands of rows. Avoid pulling
 // render/media fields and long text for each candidate page. Keep every status,
 // schedule, receipt, ID and JSON evidence field used by the canonical Home
@@ -1771,7 +1784,10 @@ export const QA_CENSUS_OUTPUT_SELECT = OUTPUT_SELECT.split(",").filter((field) =
     "image_output_selected", "fb_image_publish_mode",
     "studio_effective_voiceover_mode", "studio_effective_background_music_mode",
     "asset_set_revision", "tiktok_9x16_ready_count", "assets_ready_count",
-  ]).has(field)).join(",");
+  ]).has(field)).join(",").replace(
+    ",error_messages,",
+    ",error_messages:studio_home_overview_error_messages,",
+  );
 
 // Home omits hashtags and content-item joins (those blew the 26s overview
 // budget). Package-evidence scalars MUST stay: Awaiting Approval uses the same
@@ -1959,7 +1975,7 @@ export async function listSupabaseFocusedExceptionOutputs(env, {
   for (let offset = 0; offset < maxCandidates; offset += pageSize) {
     const page = await supabaseRest(env, "platform_outputs?content_profile_id=eq."
       + encodeURIComponent(profileId) + "&" + filter
-      + "&select=" + OUTPUT_SELECT
+      + "&select=" + HOME_LEAN_OUTPUT_SELECT
       + "&order=output_number.desc.nullslast,airtable_record_id.asc"
       + "&limit=" + pageSize + "&offset=" + offset);
     if (!Array.isArray(page)) throw new Error("Supabase Home exception page unavailable");
@@ -2012,7 +2028,7 @@ export async function listSupabaseManualActionOutputs(env, { profileAirtableId, 
     + "&do_not_publish=eq.false&test_run_id=is.null"
     + `&${openStatus}&${openPublish}&${blankPost}&${blankManualUrl}`
     + `&or=(${manualFlags})`
-    + `&select=${OUTPUT_SELECT}&order=output_number.desc.nullslast,id.asc&limit=${capped}`;
+    + `&select=${HOME_LEAN_OUTPUT_SELECT}&order=output_number.desc.nullslast,id.asc&limit=${capped}`;
   let rows = [];
   try {
     if (strict) {
@@ -2123,7 +2139,7 @@ export async function listSupabasePipelineContentPage(env, {
     // Fail closed on unusually large groups rather than silently truncate them.
     const rows = await supabaseRest(env,
       `platform_outputs?content_item_id=in.(${uuids.join(",")})&test_run_id=is.null`
-      + `&select=${OUTPUT_SELECT}&order=output_number.desc.nullslast,id.desc&limit=2001`);
+      + `&select=${HOME_LEAN_OUTPUT_SELECT}&order=output_number.desc.nullslast,id.desc&limit=2001`);
     if (rows.length > 2000) throw new Error("Pipeline content page exceeds output safety bound");
     outputs = rows.map(flattenOutputRow).map(airtableShapedOutputFromSupabase);
   }
@@ -2166,7 +2182,7 @@ export async function listSupabasePipelineHistoryPage(env, {
   const size = Math.max(1, Math.min(200, Math.floor(Number(limit) || 150)));
   // Database-maintained approval stamp is indexed and sorted before LIMIT/OFFSET.
   // Null stamps (historical requests lacking proof) are placed last.
-  const historySelect = OUTPUT_SELECT + ",production_approved_at";
+  const historySelect = HOME_LEAN_OUTPUT_SELECT + ",production_approved_at";
   const rows = await supabaseRest(env,
     `platform_outputs?content_profile_id=eq.${profileId}&test_run_id=is.null`
     + `&select=${historySelect}&order=production_approved_at.desc.nullslast,created_at.desc.nullslast,output_number.desc.nullslast,id.desc`
@@ -2203,7 +2219,7 @@ export async function listSupabasePipelineOutputs(env, { profileAirtableId, limi
 
   const newest = await supabaseRest(
     env,
-    `platform_outputs?${filter}&select=${OUTPUT_SELECT}&order=created_at.desc.nullslast&limit=${Math.max(1, Math.min(500, Number(limit) || 250))}`,
+    `platform_outputs?${filter}&select=${HOME_LEAN_OUTPUT_SELECT}&order=created_at.desc.nullslast&limit=${Math.max(1, Math.min(500, Number(limit) || 250))}`,
   );
 
   let open = [];
@@ -2214,7 +2230,7 @@ export async function listSupabasePipelineOutputs(env, { profileAirtableId, limi
     const openStatus = "or=(output_status.is.null,and(output_status.neq.Published,output_status.neq.Cancelled))";
     const openRaw = await supabaseRest(
       env,
-      `platform_outputs?content_profile_id=eq.${profileId}&do_not_publish=eq.false&${openStatus}&select=${OUTPUT_SELECT}&order=output_number.desc.nullslast&limit=1000`,
+      `platform_outputs?content_profile_id=eq.${profileId}&do_not_publish=eq.false&${openStatus}&select=${HOME_LEAN_OUTPUT_SELECT}&order=output_number.desc.nullslast&limit=1000`,
     ).catch(() => []);
     open = (openRaw || []).filter((row) => !String(row?.test_run_id || "").trim());
   }
@@ -2229,7 +2245,7 @@ export async function listSupabasePipelineOutputs(env, { profileAirtableId, limi
       `platform_outputs?content_profile_id=eq.${profileId}&do_not_publish=eq.true`
         + `&or=(platform.eq.Facebook,platform.eq.Instagram)`
         + `&error_messages->>SM_False_Changes_Requested_Recovery_2563=not.is.null`
-        + `&select=${OUTPUT_SELECT}&order=output_number.desc.nullslast`,
+        + `&select=${HOME_LEAN_OUTPUT_SELECT}&order=output_number.desc.nullslast`,
       { pageSize: 200, maxRows: 2000 },
     );
     if (recoveryRows.length >= 2000) {
@@ -2442,7 +2458,7 @@ export async function listSupabasePipelineGlobalSearch(env, {
   if (uuids.length) {
     const rows = await supabaseRest(env,
       `platform_outputs?content_item_id=in.(${uuids.join(",")})&test_run_id=is.null`
-      + `&select=${OUTPUT_SELECT}&order=output_number.desc.nullslast,id.desc&limit=2001`);
+      + `&select=${HOME_LEAN_OUTPUT_SELECT}&order=output_number.desc.nullslast,id.desc&limit=2001`);
     if ((rows || []).length > 2000) throw new Error("Pipeline search exceeds output safety bound");
     outputs = (rows || []).map(flattenOutputRow).map(airtableShapedOutputFromSupabase);
   }
@@ -2473,7 +2489,7 @@ export async function listSupabasePipelineTitleSearch(env, { profileAirtableId, 
   if (!profileId) return { records: [], profileMissing: true };
   const capped = Math.max(1, Math.min(200, Number(limit) || 200));
   const pattern = encodeURIComponent(like);
-  const select = `&select=${OUTPUT_SELECT}&order=output_number.desc.nullslast&limit=${capped}`;
+  const select = `&select=${HOME_LEAN_OUTPUT_SELECT}&order=output_number.desc.nullslast&limit=${capped}`;
   const scoped = `platform_outputs?content_profile_id=eq.${profileId}`;
   let rows;
   try {
@@ -4283,27 +4299,29 @@ export function deskHealOutputFilter(kind, options = {}) {
 // except the three historical approval/owner-copy documents already excluded by
 // the deployed Home projection. Full media/receipt reads still happen on exact
 // records before R4 admission and before any guarded status repair.
-const RENDER_QUEUE_RECEIPT_SELECT = OUTPUT_SELECT.replace(",error_messages,", ",error_messages:studio_home_overview_error_messages,");
+const RENDER_QUEUE_RECEIPT_SELECT = HOME_LEAN_OUTPUT_SELECT;
 
 function deskHealSelect(kind) {
-  if (kind === "approved_past_due_all") return `${OUTPUT_SELECT}`;
+  // Discovery only. Compatibility writes re-read the stored bag and merge
+  // changed keys, so a lean scan cannot erase historical receipts.
+  if (kind === "approved_past_due_all") return `${HOME_LEAN_OUTPUT_SELECT}`;
   if (kind === "render_vo" || kind === "render_unfetchable" || kind === "inventory_unfetchable") {
-    return `${OUTPUT_SELECT},render_clip_list,remotion_props`;
+    return `${HOME_LEAN_OUTPUT_SELECT},render_clip_list,remotion_props`;
   }
   if (kind === "render_queue" || kind === "inprod_blank_render") {
     return `${RENDER_QUEUE_RECEIPT_SELECT},render_heal_fields,render_clip_list,output_filename,render_total_frames`;
   }
   if (kind === "render_failed") {
-    return `${OUTPUT_SELECT},render_clip_list,output_filename,render_total_frames,final_file_storage_status`;
+    return `${HOME_LEAN_OUTPUT_SELECT},render_clip_list,output_filename,render_total_frames,final_file_storage_status`;
   }
-  if (kind === "render_stale_final") return `${OUTPUT_SELECT},final_file_storage_status`;
+  if (kind === "render_stale_final") return `${HOME_LEAN_OUTPUT_SELECT},final_file_storage_status`;
   // AP0C "no C9 final slides" materialization (NYC 10904/10906) needs the typed
   // selected_assets jsonb — bag Selected_Clip_N_URL often stops at 3 of 4 slides.
   if (kind === "instagram_ap0c_ready" || kind === "instagram_ap1c_ready"
       || kind === "facebook_fb0_ready") {
-    return `${OUTPUT_SELECT},selected_assets`;
+    return `${HOME_LEAN_OUTPUT_SELECT},selected_assets`;
   }
-  return OUTPUT_SELECT;
+  return HOME_LEAN_OUTPUT_SELECT;
 }
 
 function attachRenderHealFields(shaped, row) {
@@ -4598,9 +4616,12 @@ export async function listSupabaseContentPlatformOutputs(env, contentAirtableId,
   const uuid = Array.isArray(contents) ? contents[0]?.id : null;
   if (!uuid) throw new Error("Content Item could not be resolved in Supabase");
   const cap = Math.max(1, Math.min(100, Number(limit) || 100));
+  // Sibling inventory is a management scan. Compatibility writes re-read and
+  // merge the stored bag, so the lean receipt cannot erase historical keys.
+  // Keep the compact scheduling preflight; exact action reads stay full.
   const outputs = await supabaseRest(
     env,
-    `platform_outputs?content_item_id=eq.${encodeURIComponent(uuid)}&select=${OUTPUT_SELECT}`
+    `platform_outputs?content_item_id=eq.${encodeURIComponent(uuid)}&select=${MANAGEMENT_OUTPUT_SELECT}`
       + `&order=airtable_record_id.asc&limit=${cap + 1}`,
   );
   if (!Array.isArray(outputs)) throw new Error("Platform Output lookup returned no inventory");
@@ -4738,11 +4759,8 @@ export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 
     // The broader failed/diagnostic and unfiltered scans are intentionally unchanged.
     path += "&published_at=is.null&or=(platform_post_url.is.null,platform_post_url.eq.)";
   }
-  // Only filtered read-only QA Home lanes use the deployed lean receipt.
-  // Explicit full diagnostics and exact action preflights stay unchanged.
-  if (failure || homePastDueCandidatesOnly) {
-    path = path.replace(",error_messages,", ",error_messages:studio_home_overview_error_messages,");
-  }
+  // QA census pages already request the lean Home receipt. Exact action
+  // preflights stay on the full error_messages column.
   const rows = await supabaseRest(env, path);
   const batch = Array.isArray(rows) ? rows : [];
   let records = batch.filter((row) => row?.airtable_record_id).map(shapeDeskHealRecord);
@@ -4990,13 +5008,13 @@ export async function listSupabaseContentItems(env, { profileAirtableId, limit =
       env,
       `platform_outputs?content_profile_id=eq.${profileId}&do_not_publish=eq.false`
         + `&output_status=neq.Published&output_status=neq.Cancelled`
-        + `&select=${OUTPUT_SELECT}&order=output_number.desc.nullslast&limit=1000`,
+        + `&select=${HOME_LEAN_OUTPUT_SELECT}&order=output_number.desc.nullslast&limit=1000`,
     ).catch(() => []),
     supabaseRest(
       env,
       `platform_outputs?content_profile_id=eq.${profileId}&do_not_publish=eq.false`
         + `&output_status=in.(In%20Production,Ready%20for%20Render,Rendering,Rendered,Ready%20for%20Review,Preparing%20Assets,Queued,Blocked,Changes%20Requested,Review%20Held)`
-        + `&select=${OUTPUT_SELECT}&order=updated_at.desc.nullslast&limit=500`,
+        + `&select=${HOME_LEAN_OUTPUT_SELECT}&order=updated_at.desc.nullslast&limit=500`,
     ),
   ]);
   if (!Array.isArray(activeProductionOutputs) || activeProductionOutputs.length >= 500) {
@@ -5032,7 +5050,7 @@ export async function listSupabaseContentItems(env, { profileAirtableId, limit =
 
   const recentOutputs = await supabaseRest(
     env,
-    `platform_outputs?content_profile_id=eq.${profileId}&select=${OUTPUT_SELECT}`
+    `platform_outputs?content_profile_id=eq.${profileId}&select=${HOME_LEAN_OUTPUT_SELECT}`
       + `&order=output_number.desc.nullslast&limit=200`,
   ).catch(() => []);
 
@@ -5053,7 +5071,7 @@ export async function listSupabaseContentItems(env, { profileAirtableId, limit =
     const siblings = await supabaseRest(
       env,
       `platform_outputs?content_profile_id=eq.${profileId}&airtable_record_id=in.(${batch.map(encodeURIComponent).join(",")})`
-        + `&select=${OUTPUT_SELECT}&limit=${batch.length}`,
+        + `&select=${HOME_LEAN_OUTPUT_SELECT}&limit=${batch.length}`,
     );
     for (const row of siblings || []) {
       if (row?.airtable_record_id) outputById.set(row.airtable_record_id, flattenOutputRow(row));
@@ -5468,12 +5486,12 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
     supabaseRest(
       env,
       `platform_outputs?do_not_publish=eq.false&output_status=neq.Published&output_status=neq.Cancelled`
-        + `&select=${OUTPUT_SELECT}&order=output_number.desc.nullslast&limit=${outCap}`,
+        + `&select=${MANAGEMENT_OUTPUT_SELECT}&order=output_number.desc.nullslast&limit=${outCap}`,
     ).catch(() => []),
     supabaseRestAll(
       env,
       `platform_outputs?or=(output_status.eq.Ready%20for%20Review,review_status.eq.Review%20Sent)`
-        + `&select=${OUTPUT_SELECT}&order=output_number.desc.nullslast`,
+        + `&select=${MANAGEMENT_OUTPUT_SELECT}&order=output_number.desc.nullslast`,
       { pageSize: 500, maxRows: 10000 },
     ).then((rows) => {
       if (rows.length >= 10000) throw new Error("Factory review-ready output scan exceeded safety ceiling");
@@ -5484,7 +5502,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
       `platform_outputs?do_not_publish=eq.true&review_status=eq.Changes%20Requested`
         + `&output_status=eq.Changes%20Requested`
         + `&error_messages->>Studio_Overdue_Preflight_Repair_20261120=not.is.null`
-        + `&select=${OUTPUT_SELECT}&order=output_number.asc.nullslast`,
+        + `&select=${MANAGEMENT_OUTPUT_SELECT}&order=output_number.asc.nullslast`,
       { pageSize: 200, maxRows: 500 },
     ).catch((error) => {
       // Never fall back to Airtable if the optional recovery lane is
@@ -5498,7 +5516,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
       `platform_outputs?do_not_publish=eq.true&review_status=eq.Changes%20Requested`
         + `&output_status=eq.Changes%20Requested`
         + `&error_messages->>Studio_Overdue_UnsafeGallery_Hold_20261121=not.is.null`
-        + `&select=${OUTPUT_SELECT}&order=output_number.asc.nullslast`,
+        + `&select=${MANAGEMENT_OUTPUT_SELECT}&order=output_number.asc.nullslast`,
       { pageSize: 100, maxRows: 200 },
     ).catch((error) => {
       mediaReworkScanWarning = "New protected media repair source unavailable; do not treat missing cards as resolved";
@@ -5511,7 +5529,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
       env,
       `platform_outputs?do_not_publish=eq.true&or=(platform.eq.Facebook,platform.eq.Instagram)`
         + `&error_messages->>SM_False_Changes_Requested_Recovery_2563=not.is.null`
-        + `&select=${OUTPUT_SELECT}&order=output_number.desc.nullslast`,
+        + `&select=${MANAGEMENT_OUTPUT_SELECT}&order=output_number.desc.nullslast`,
       { pageSize: 200, maxRows: 2000 },
     ).then(rows => {
       if (rows.length >= 2000) throw Error("Meta recovery scan exceeded full-inventory bound");
@@ -5528,7 +5546,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
       env,
       `platform_outputs?do_not_publish=eq.true`
         + `&error_messages->>SM_2618_Creative_QA_Hold=not.is.null`
-        + `&select=${OUTPUT_SELECT}&order=output_number.desc.nullslast`,
+        + `&select=${MANAGEMENT_OUTPUT_SELECT}&order=output_number.desc.nullslast`,
       { pageSize: 50, maxRows: 250 },
     ).then(rows => {
       if (rows.length >= 250) throw Error("Issue #2618 creative QA hold inventory exceeded bound");
@@ -5546,7 +5564,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
     // sample or exclude an existing approved output solely because it is held.
     supabaseRest(env,
       "platform_outputs?airtable_record_id=in.("+FACTORY_2593_IDS.join(",")+")"
-      +"&select="+OUTPUT_SELECT+",publish_hold_source&limit=4"
+      +"&select="+MANAGEMENT_OUTPUT_SELECT+",publish_hold_source&limit=4"
     ).then(rows=>{
       if(!Array.isArray(rows)||rows.length>3||new Set(rows.map(r=>r.airtable_record_id)).size!==rows.length)
         throw Error("Exact corrective inspection inventory unavailable");
@@ -6075,7 +6093,7 @@ export async function listSupabaseOpsPublishOutputs(env, { lane, limit = 50 } = 
   }
   const rows = await supabaseRest(
     env,
-    `platform_outputs?select=${OUTPUT_SELECT}&${filter}`
+    `platform_outputs?select=${HOME_LEAN_OUTPUT_SELECT}&${filter}`
       + `&order=output_number.desc.nullslast&limit=${cap}`,
   ).catch(() => null);
   if (!Array.isArray(rows)) return null;
@@ -9699,7 +9717,7 @@ export async function listProfileSummaryRecords(env, tableId, options = {}) {
       env,
       `platform_outputs?content_profile_id=eq.${profileUuid}`
         + "&and=(or(output_status.is.null,output_status.neq.Published),or(publish_status.is.null,publish_status.neq.Published))"
-        + `&select=${OUTPUT_SELECT}&order=output_number.desc`,
+        + `&select=${HOME_LEAN_OUTPUT_SELECT}&order=output_number.desc`,
       { pageSize: 1000, maxRows: limit },
     );
     const inventory=await readHomeFactoryReviewInventory(env,rows);
@@ -9735,7 +9753,7 @@ export async function readProfileSummaryDirtyBatch(env, kind, ids) {
     )
     : await supabaseRest(
       env,
-      `platform_outputs?airtable_record_id=in.(${quoted})&select=${OUTPUT_SELECT}`,
+      `platform_outputs?airtable_record_id=in.(${quoted})&select=${HOME_LEAN_OUTPUT_SELECT}`,
     );
   const inventory=kind==="idea" ? new Map() : await readHomeFactoryReviewInventory(env,rows);
   const shaped = (Array.isArray(rows) ? rows : []).map((row) => (
@@ -10739,9 +10757,11 @@ async function readOutputContentListRows(env, kind, formula, limit, offset, view
     const outputOrder = options.sortField === "Published_At"
       ? `published_at.${options.sortDirection === "asc" ? "asc" : "desc"}.nullslast,output_number.desc`
       : "output_number.desc.nullslast";
+    // Formula lists are discovery scans for Pipeline, Failure, Past Due, and
+    // In Production recovery. Exact record reads keep the full receipt.
     const rows = await supabaseRest(
       env,
-      `platform_outputs?select=${OUTPUT_SELECT}`
+      `platform_outputs?select=${MANAGEMENT_OUTPUT_SELECT}`
         + `&order=${outputOrder}&limit=${limit}&offset=${offset}`
         + `&and=(${andClause})`,
     );
