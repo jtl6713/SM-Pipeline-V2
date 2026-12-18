@@ -842,10 +842,11 @@ test("overview pack pages open rows and keeps blank statuses", async () => {
     calls.push({ href, prefer: init?.headers?.Prefer || "", signal: init?.signal || null });
     const path = new URL(href).pathname;
     if (path.endsWith("/content_profiles")) {
-      const id = href.includes("recF7UAn0LkMZZrWZ")
-        ? "aa4b857d-e588-46aa-97ba-77cdd3c25dff"
-        : "3d0d5221-9e53-4513-972c-67b70963a97d";
-      return { ok: true, async text() { return JSON.stringify([{ id }]); } };
+      assert.match(href,/airtable_record_id=in\.\(recF7UAn0LkMZZrWZ,recpNlNn6U6eq0M9r\)/);
+      return { ok: true, async text() { return JSON.stringify([
+        {id:"aa4b857d-e588-46aa-97ba-77cdd3c25dff",airtable_record_id:"recF7UAn0LkMZZrWZ"},
+        {id:"65e9071a-d2fd-4898-88a4-111bf8a3bfb5",airtable_record_id:"recpNlNn6U6eq0M9r"},
+      ]); } };
     }
     if (path.endsWith("/platform_outputs")) {
       if (!href.includes("aa4b857d-e588-46aa-97ba-77cdd3c25dff")) {
@@ -891,7 +892,7 @@ test("overview pack pages open rows and keeps blank statuses", async () => {
       },
     );
     const profileCalls = calls.filter((call) => call.href.includes("/content_profiles"));
-    assert.equal(profileCalls.length, 2);
+    assert.equal(profileCalls.length, 1);
     for (const profileCall of profileCalls) {
       assert.equal(profileCall.prefer, "count=none");
       assert.ok(profileCall.signal);
@@ -940,7 +941,7 @@ test("overview pack ideas query excludes promoted status and blank promotion ids
     calls.push(href);
     const path = new URL(href).pathname;
     if (path.endsWith("/content_profiles")) {
-      return { ok: true, async text() { return JSON.stringify([{ id: "aa4b857d-e588-46aa-97ba-77cdd3c25dff" }]); } };
+      return { ok: true, async text() { return JSON.stringify([{ id: "aa4b857d-e588-46aa-97ba-77cdd3c25dff", airtable_record_id:"recF7UAn0LkMZZrWZ" }]); } };
     }
     if (path.endsWith("/platform_outputs")) {
       return {
@@ -1189,7 +1190,7 @@ test("worker wires supabase phase4 reads behind the same flag", async () => {
   assert.match(reads, /status\.neq\.Promoted/);
   assert.match(reads, /payload-%3E%3EPromoted_Content_Record_ID\.is\.null/);
   assert.match(reads, /supabase overview pack timed out after 18s/);
-  assert.match(reads, /const controller = new AbortController\(\);[\s\S]*resolveSupabaseProfileId\(env, airtableId, \{ signal/);
+  assert.match(reads, /const controller = new AbortController\(\);[\s\S]*const resolved = await supabaseRest\(env,[\s\S]*airtable_record_id=in\.[\s\S]*\{ signal, headers: pageHeaders \}/);
   assert.match(reads, /export async function resolveSupabaseProfileId\(env, airtableProfileId, options = \{\}\)/);
   assert.match(reads, /promoted:payload-%3E%3EPromoted_Content_Record_ID/);
   assert.match(reads, /"status"/);

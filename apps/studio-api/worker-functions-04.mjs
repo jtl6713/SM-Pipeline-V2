@@ -6734,10 +6734,17 @@ export async function startProfilesOverviewForceRefresh(request, env, authorizat
       });
       if (!resolvedProfiles.length) throw new Error("No authorized content profiles");
     } catch (error) {
-      console.warn("canonical Home profile resolution unavailable",String(error?.message||error).slice(0,200));
+      const message = String(error?.message || error || "");
+      const failureCode = /circuit open/i.test(message) ? "source_circuit_open"
+        : /timeout|timed out|aborted|PGRST003|57014/i.test(message) || error?.name === "TimeoutError" || error?.name === "AbortError" ? "source_timeout"
+        : /No authorized content profiles/i.test(message) ? "authorized_scope_empty"
+        : /incomplete|invalid data|inventory unavailable/i.test(message) ? "source_scope_incomplete"
+        : /failed (429|500|502|503|504|522):/i.test(message) ? "source_http_unavailable"
+        : "source_resolution_failed";
+      console.warn("canonical Home profile resolution unavailable", {failure_code:failureCode, detail:message.slice(0,200)});
       return respond(request, env, {
         ok:false,accepted:false,status:"unavailable",
-        refresh:{status:"failed",error:"Canonical Supabase Home profile resolution unavailable; previous inventory retained and no refresh claimed."},
+        refresh:{status:"failed",failure_stage:"canonical_profile_resolution",failure_code:failureCode,error:"Canonical Supabase Home profile resolution unavailable; previous inventory retained and no refresh claimed."},
       },503);
     }
   }

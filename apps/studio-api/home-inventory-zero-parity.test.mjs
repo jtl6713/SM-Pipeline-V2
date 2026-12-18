@@ -85,3 +85,48 @@ test("guarded scheduled Quality lease invokes Home witness without a dashboard r
   assert.match(adapter.slice(j,j+1000),/readStudioProfilesOverviewSnapshotFromR2/);
   assert.match(adapter.slice(j,j+1000),/AbortSignal.timeout\(3000\)/);
 });
+
+test("Home identity resolution uses one bounded query before independent scans",async()=>{
+  const original=globalThis.fetch;
+  const chi="recT2rbKX3MF7cVFU",chiUuid="3d0d5221-9e53-4513-972c-67b70963a97d";
+  const profileUrls=[],outputUrls=[];
+  globalThis.fetch=async url=>{
+    const value=String(url);
+    if(value.includes("/content_profiles?"))profileUrls.push(value);
+    if(value.includes("/platform_outputs?"))outputUrls.push(value);
+    const rows=value.includes("/content_profiles?")?[{id:uuid,airtable_record_id:zero.id},{id:chiUuid,airtable_record_id:chi}]:[];
+    return {ok:true,async text(){return JSON.stringify(rows);}};
+  };
+  try {
+    const result=await listSupabaseOverviewPack(env,{profileAirtableIds:[chi,zero.id],includeIdeas:false});
+    assert.equal(result.profilesMissing,false);
+    assert.equal(profileUrls.length,1);
+    assert.match(profileUrls[0],/airtable_record_id=in\.\(recT2rbKX3MF7cVFU,recgtK8Z7eNADNtVy\)/);
+    assert.match(profileUrls[0],/limit=3/);
+    assert.equal(outputUrls.length,2);
+    assert.ok(outputUrls.some(url=>url.includes(chiUuid)));
+    assert.ok(outputUrls.some(url=>url.includes(uuid)));
+  } finally {globalThis.fetch=original;}
+});
+test("batched Home identity lookup fails closed on duplicate or unexpected profiles",async()=>{
+  const original=globalThis.fetch;
+  const chi="recT2rbKX3MF7cVFU",chiUuid="3d0d5221-9e53-4513-972c-67b70963a97d";
+  try {
+    for(const rows of [
+      [{id:uuid,airtable_record_id:zero.id},{id:chiUuid,airtable_record_id:zero.id}],
+      [{id:uuid,airtable_record_id:zero.id},{id:uuid,airtable_record_id:chi}],
+      [{id:uuid,airtable_record_id:zero.id},{id:chiUuid,airtable_record_id:"unexpected"}],
+      [{id:uuid,airtable_record_id:zero.id}],
+      {},
+    ]){
+      let reads=0;
+      globalThis.fetch=async url=>{
+        reads++;
+        assert.match(String(url),/content_profiles/);
+        return {ok:true,async text(){return JSON.stringify(rows);}};
+      };
+      await assert.rejects(listSupabaseOverviewPack(env,{profileAirtableIds:[chi,zero.id],includeIdeas:false}),/profile resolution incomplete/);
+      assert.equal(reads,1);
+    }
+  } finally {globalThis.fetch=original;}
+});
