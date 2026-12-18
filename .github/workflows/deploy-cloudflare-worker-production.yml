@@ -1579,9 +1579,11 @@ jobs:
       # output must not block unrelated upload reliability releases.
 
       - name: Verify authoritative All Profiles force refresh through service binding
+        id: verify_home_overview_refresh
         shell: bash
         run: |
           set -euo pipefail
+          echo 'verified=false' >> "$GITHUB_OUTPUT"
           API_ROOT="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
           AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
           curl -fsS "$API_ROOT/workers/subdomain" -H "$AUTH" -o /tmp/account-subdomain-overview.json
@@ -1791,6 +1793,7 @@ jobs:
             and ([.records[] | .awaiting_final_by_platform
                 | (.Facebook|numbers),(.Instagram|numbers),(.TikTok|numbers),(.YouTube|numbers)] | length)>=16
           ' /tmp/overview-after.json >/dev/null
+          echo 'verified=true' >> "$GITHUB_OUTPUT"
           echo "overview_force_refresh_production=PASS generation=$GENERATION profiles=$(jq '.records|length' /tmp/overview-after.json) snapshot_at=$SNAPSHOT_AT"
 
       - name: Verify Factory batch rollout via read-only Worker status
@@ -2136,13 +2139,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEPLOY_JOB_STATUS: ${{ job.status }}
+          HOME_OVERVIEW_VERIFIED: ${{ steps.verify_home_overview_refresh.outputs.verified }}
         run: |
           set -euo pipefail
           STATE="failure"
+          HOME_STATE="failure"
+          HOME_DESCRIPTION="Home overview fresh generation unverified"
           DESCRIPTION="Studio API deploy failed or was rolled back"
           if [[ "$DEPLOY_JOB_STATUS" == "success" ]]; then
             STATE="success"
-            DESCRIPTION="Studio API deployed; Home overview force-refresh canary passed"
+            if [[ "$HOME_OVERVIEW_VERIFIED" == "true" ]]; then
+              DESCRIPTION="Studio API deployed; Home overview force-refresh canary passed"
+              HOME_STATE="success"
+              HOME_DESCRIPTION="Home overview fresh generation verified"
+            else
+              DESCRIPTION="Studio API deployed; DEGRADED: Home overview refresh unverified"
+            fi
           fi
           PAYLOAD=$(jq -nc --arg state "$STATE" --arg context "production/studio-api-worker" --arg description "$DESCRIPTION" \
             '{state:$state,context:$context,description:$description}')
@@ -2153,6 +2165,9 @@ jobs:
             "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
             -d "$PAYLOAD" >/tmp/github-deploy-status.json
           jq -e '.context=="production/studio-api-worker" and (.state=="success" or .state=="failure")' /tmp/github-deploy-status.json >/dev/null
+          HOME_PAYLOAD=$(jq -nc --arg state "$HOME_STATE" --arg context "production/studio-home-overview" --arg description "$HOME_DESCRIPTION" '{state:$state,context:$context,description:$description}')
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -d "$HOME_PAYLOAD" >/tmp/github-home-overview-status.json
+          jq -e --arg state "$HOME_STATE" '.context=="production/studio-home-overview" and .state==$state' /tmp/github-home-overview-status.json >/dev/null
 
       - name: Roll back to captured production version on any failure
         if: failure() && steps.capture.outcome == 'success'
