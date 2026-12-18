@@ -91,6 +91,8 @@ import {
   listSupabaseOversizedMedia,
   listSupabaseIdeaLane,
   listSupabaseAutonomousDraftRequests,
+  listSupabaseOpenProductionRequestsForIdea,
+  IDEA_CANDIDATES_TABLE_ID,
   readSupabasePipelineSetting,
   listSupabasePipelineSettingsByNames,
   CONTENT_PROFILES_TABLE_ID,
@@ -7080,4 +7082,52 @@ test("only the ordinary QA Home due scan opts into typed publication receipt exc
   assert.match(source,/scanOutstandingFailedOutputs\(pageOutputs,\s*\{ filterFormula: QA_HOME_FAILED_CANDIDATE_FORMULA, requireUnique: true \}\)/);
   assert.equal((source.match(/homePastDueCandidatesOnly: true/g)||[]).length,1);
   assert.match(source,/classifyQualityAgentHomeBuckets\(rows, overdueScan.records, mapOutput, scanAtMs\)/);
+});
+
+test("#2670 Idea reciprocal-link enrichment uses its canonical UUID and only request identities", async () => {
+  const env = {
+    STUDIO_WRITE_SOURCE:"supabase",STUDIO_PHASE6_WRITE_SOURCE:"supabase",
+    SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"sb_secret_test",
+  };
+  const idea="recIdea0000000001",rid1="recRequest0000001",rid2="recRequest0000002";
+  const uuid="00000000-0000-4000-8000-000000000001";
+  const urls=[];let bag={},unavailable=false,missingUuid=false;
+  const orig=globalThis.fetch;
+  try {
+    globalThis.fetch=async href=>{
+      const u=new URL(String(href));urls.push(u);
+      if(u.pathname.endsWith("/idea_candidates")){
+        return Response.json([{id:missingUuid?null:uuid,airtable_record_id:idea,payload:bag,status:"Generated"}]);
+      }
+      assert.ok(u.pathname.endsWith("/production_requests"));
+      assert.equal(u.searchParams.get("idea_candidate_id"),"eq."+uuid);
+      assert.equal(u.searchParams.get("request_status"),"in.(Draft,Ready,Submitted,Promoted)");
+      assert.equal(u.searchParams.get("order"),"created_at.desc.nullslast");
+      assert.equal(u.searchParams.get("limit"),"40");
+      if(unavailable)return Response.json({message:"unavailable"},{status:503});
+      return Response.json([{airtable_record_id:rid1},{airtable_record_id:rid2}]);
+    };
+    const row=await studioSideTableRead(env,IDEA_CANDIDATES_TABLE_ID,idea);
+    assert.deepEqual(row.fields["Production Requests"],[rid1,rid2]);
+    assert.equal(urls.length,2);
+    assert.ok(urls[0].searchParams.get("select").split(",").includes("id"));
+    assert.equal(urls[1].searchParams.get("select"),"airtable_record_id");
+    // Existing populated link is not overwritten or queried again.
+    urls.length=0;bag={"Production Requests":[rid2]};
+    assert.deepEqual((await studioSideTableRead(env,IDEA_CANDIDATES_TABLE_ID,idea)).fields["Production Requests"],[rid2]);
+    assert.equal(urls.length,1);
+    // No wider fallback on missing/unavailable canonical evidence.
+    bag={};urls.length=0;missingUuid=true;
+    assert.deepEqual((await studioSideTableRead(env,IDEA_CANDIDATES_TABLE_ID,idea)).fields["Production Requests"],[]);
+    assert.equal(urls.length,1);
+    urls.length=0;missingUuid=false;unavailable=true;
+    assert.deepEqual((await studioSideTableRead(env,IDEA_CANDIDATES_TABLE_ID,idea)).fields["Production Requests"],[]);
+    assert.equal(urls.length,2);
+    // Full explicit native execution reads retain the full request projection.
+    urls.length=0;unavailable=false;
+    await listSupabaseOpenProductionRequestsForIdea(env,idea);
+    assert.equal(urls.length,2);
+    const select=urls[1].searchParams.get("select").split(",");
+    for(const field of ["master_assets","output_plan","variant_manifest","production_job"])assert.ok(select.includes(field));
+  } finally {globalThis.fetch=orig;}
 });
