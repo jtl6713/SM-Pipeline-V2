@@ -835,7 +835,10 @@ def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str
     if table_id == PLATFORM_OUTPUTS_TABLE:
         select = f"*,{_CONTENT_ITEM_REQUEST_EMBED},content_profiles(airtable_record_id)"
     elif table_id == CONTENT_ITEMS_TABLE:
-        select = "*,content_profiles(airtable_record_id)"
+        # Content compatibility shaping consumes only these typed fields,
+        # extras and the profile link; unlike Output/Request, no raw snapshot
+        # is retained for a guarded transaction.
+        select = _list_select(table_id)
     else:
         select = "*"
     path = (

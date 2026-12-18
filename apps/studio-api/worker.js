@@ -1592,7 +1592,7 @@ export default {
           // Previous release: 0.10.1325-recovery-dashboard-holds-4874
           // Previous release: 0.10.1327-private-ready-release-4874
           // Previous release: 0.10.1328-pastdue-fb-reel-mae-975a
-          version: "0.10.1333-lean-publish-calendar-5098",
+          version: "0.10.1334-lean-tiktok-monitor-5098",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,

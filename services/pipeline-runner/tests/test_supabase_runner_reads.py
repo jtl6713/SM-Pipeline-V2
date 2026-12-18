@@ -874,3 +874,25 @@ def test_publish_discovery_only_transfers_dispatch_fields_and_promote_notes(monk
         "compat_output_notes:error_messages->Output_Notes"
     ]
     assert all(q["limit"] == ["2"] for q in seen)
+
+
+def test_content_exact_get_projects_only_compatibility_fields(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    seen = []
+    def fake_request(method, url, *, headers, json, timeout):
+        seen.append(parse_qs(urlsplit(url).query))
+        return Response([{
+            "airtable_record_id": "recContent", "content_number": 42,
+            "content_title": "Canonical", "extras": {"Hashtags": "#Chicago", "Content_Title": "stale"},
+            "content_profiles": {"airtable_record_id": "recProfile"},
+        }])
+    monkeypatch.setattr(requests, "request", fake_request)
+    row = _client().get_record(CONTENT_ITEMS_TABLE, "recContent")
+    assert row["fields"]["Content_Title"] == "Canonical"
+    assert row["fields"]["Hashtags"] == "#Chicago"
+    assert row["fields"]["Content_Profile"] == ["recProfile"]
+    assert len(seen) == 1
+    assert seen[0]["select"] == [
+        "airtable_record_id,content_number,content_title,content_status,primary_location,voiceover_status,thumbnail_url,extras,content_profiles(airtable_record_id)"
+    ]
+    assert seen[0]["limit"] == ["1"]
