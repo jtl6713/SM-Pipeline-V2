@@ -1075,6 +1075,39 @@ test("TikTok video with a CDN mp4 and a blank draft becomes Ready for Assets", (
   assert.equal(patch.body.error_messages.TikTok_Draft_Status, "Ready for Assets");
 });
 
+test("TikTok Preparing Assets with CDN and a stale TTD0 lock advances to Ready for Assets", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Ready to Publish",
+    tiktok_draft_status: "Preparing Assets",
+    auto_publish_enabled: true,
+    publish_asset_url: URL,
+    error_messages: {
+      Publish_Locked_By: "TTD0",
+      Publish_Locked_At: "2026-12-07T04:01:52.000Z",
+    },
+  });
+  assert.equal(pastDueTikTokCdnBlankDraftCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_CDN_BLANK_DRAFT");
+  assert.equal(patch.body.tiktok_draft_status, "Ready for Assets");
+  assert.equal(patch.body.error_messages.Publish_Locked_By, "");
+  assert.notEqual(patch.body.publish_status, "Published");
+  const fresh = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Ready to Publish",
+    tiktok_draft_status: "Preparing Assets",
+    publish_asset_url: URL,
+    error_messages: {
+      Publish_Locked_By: "TTD0",
+      Publish_Locked_At: new Date(NOW - 60 * 1000).toISOString(),
+    },
+  });
+  assert.equal(pastDueTikTokCdnBlankDraftCandidate(fresh, NOW), false);
+});
+
 test("TikTok Initializing with a stale TTD1 lock and no inbox id resumes at Ready for Delivery", () => {
   const r = row({
     platform: "TikTok",
