@@ -52,9 +52,10 @@ foreach($row in $cars){
   }
   if($clips.Count -ge 2 -and ($err -match 'no C9 final slides' -or ($st0 -eq 'Retry Pending' -and $err -match 'AP0C'))){
    $i=1;foreach($c in $clips){$u=[string]$c.url;if(-not $u){$u=[string]$c.src};if($u){$bag0.("Selected_Clip_${i}_URL")=$u;$bag0.("Clip_${i}_URL")=$u;$i++}}
-   $bag0.IG_Carousel_Error_Message='';$bag0.Publish_Error_Message='';$bag0.Publish_Error_Stage='';$bag0.Studio_Publish_Dispatch_Note='pd:ap0c';$bag0.Publish_Attempt_Count=0
-   PatchJson $id @{ig_carousel_status='Ready for Asset Prep';publish_status='Ready to Publish';auto_publish_enabled=$true;publish_retry_eligible=$true;do_not_publish=$false;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag0}
-   [void]$out.Add(@{n=$n;action='rearm'});[void]$out.Add((Pulse 'ap0c' $id));sleep 4
+   # Lettered CDN slides are Assets Ready; Speakeasy ap0c 422s looking for C9.
+   $bag0.IG_Carousel_Error_Message='';$bag0.Publish_Error_Message='';$bag0.Publish_Error_Stage='';$bag0.Studio_Publish_Dispatch_Note='pd:ap1c-lettered';$bag0.Publish_Attempt_Count=0
+   PatchJson $id @{ig_carousel_status='Assets Ready';publish_status='Ready to Publish';auto_publish_enabled=$true;publish_retry_eligible=$true;do_not_publish=$false;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag0}
+   [void]$out.Add(@{n=$n;action='lettered'});[void]$out.Add((Pulse 'ap1c' $id));sleep 4
   }else{
    if(-not [string]$bag0.Publish_Method){$bag0.Publish_Method='Automated';PatchJson $id @{publish_method='Automated';auto_publish_enabled=$true;error_messages=$bag0}}
    [void]$out.Add((Pulse 'ap0c' $id));sleep 4;[void]$out.Add((Pulse 'ap1c' $id));sleep 4
