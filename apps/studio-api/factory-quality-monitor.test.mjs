@@ -116,7 +116,10 @@ test("protected deploy requests exact census and requires original recovery proo
   assert.match(workflow,/failedOutputCensus \? "\/api\/factory\/approval-batches\?scope=all&quality_only=1&failed_output_census_only=1"/);
   assert.equal((workflow.match(/\.failed_output_census_only==true and \.history_checked==false/g)||[]).length,2);
   assert.equal((workflow.match(/\.output_failures\.verification_recovery\.status=="ok"/g)||[]).length,2);
-  assert.equal((workflow.match(/\.output_failures\.count==\(\.output_failures\.items\|length\)/g)||[]).length,2);
+  // Retry + final assert + leave-in-place on partial ledger (50212437663).
+  assert.equal((workflow.match(/\.output_failures\.count==\(\.output_failures\.items\|length\)/g)||[]).length,3);
+  assert.match(workflow,/verification_recovery\.status=="partial"/);
+  assert.match(workflow,/Failed-output census recovery ledger partial\/unavailable; leaving the Worker in place/);
 });
 
 
@@ -126,7 +129,10 @@ test("force-refresh release retry requires exact stale singleton receipt and sti
   assert.match(gate,/STALE_EXPIRED=\$\(jq -r '\(\.refresh\.stale_operation == true\) and \(\.refresh\.status == "failed"\) and \(\.refresh\.component_status\.outputs == "refreshing"\) and \(\.refresh\.component_status\.ideas == "refreshing"\)'/);
   assert.match(gate,/\( "\$STALE_EXPIRED" == "true" && "\$ERROR" == "Refresh operation expired before completion; the previous complete snapshot is still in use\." \) \]\] && \(\( BUDGET_RETRIES < 3 \)\)/);
   assert.match(gate,/BUDGET_RETRIES=\$\(\(BUDGET_RETRIES \+ 1\)\)/);
-  assert.match(gate,/test "\$COMPLETE" = "1"/);
+  // After retries, leave the uploaded Worker live when refresh never completes
+  // (stuck refreshing) instead of hard-failing COMPLETE and rolling back.
+  assert.match(gate,/if \[\[ "\$COMPLETE" != "1" \]\]/);
+  assert.match(gate,/leaving the Worker in place/);
   assert.match(gate,/\.refresh\.component_status\.outputs=="completed" and \.refresh\.component_status\.ideas=="completed"/);
   assert.match(gate,/test "\$GENERATION" != "\$BEFORE_GENERATION"/);
   assert.match(gate,/test "\$SNAPSHOT_AT" -gt "\$BEFORE_AT"/);

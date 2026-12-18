@@ -916,9 +916,11 @@ export function pastDueFbPhotoStaleLockCandidate(row, nowMs = Date.now()) {
 
 /**
  * TikTok Video past due with a CDN mp4 and no draft status, or stuck on
- * Initializing with no inbox id (12780, 8842). TTD0 admits Ready for Assets.
- * TTD1 admits Ready for Delivery. A lock older than 10 minutes is cleared; a
- * fresh lock is left to the pulse that holds it.
+ * Initializing / Preparing Assets with no inbox id (12780, 8842, 12994, 13120).
+ * TTD0 admits Ready for Assets. TTD1 admits Ready for Delivery. A lock older
+ * than 10 minutes is cleared; a fresh lock is left to the pulse that holds it.
+ * Preparing Assets used to be excluded, which stranded RTP tips with a live
+ * CDN while TTD0 held a stale lock.
  */
 export function pastDueTikTokCdnBlankDraftCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
@@ -932,7 +934,7 @@ export function pastDueTikTokCdnBlankDraftCandidate(row, nowMs = Date.now()) {
   // A Drive publish URL has its own arm that copies the CDN preview over it.
   if (/drive\.google\.com/i.test(publishedAsset)) return false;
   const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
-  if (draft && !/^Initializing$/i.test(draft)) return false;
+  if (draft && !/^(Initializing|Preparing Assets)$/i.test(draft)) return false;
   const lockedBy = String(bag.Publish_Locked_By || "").trim();
   const lockAt = Date.parse(String(bag.Publish_Locked_At || ""));
   if (lockedBy && Number.isFinite(lockAt) && lockAt > nowMs - 10 * 60 * 1000) return false;

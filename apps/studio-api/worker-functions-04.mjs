@@ -65,6 +65,7 @@ import { verifyExistingProviderReceipt } from "./exception-recovery-receipt.mjs"
 import { reconcileExceptionCensus } from "./exception-recovery-counts.mjs";
 import { buildFrozenCensusPartition, buildFrozenQaPartition } from "./exception-observation-partitions.mjs";
 import { QA_HOME_FAILED_CANDIDATE_FORMULA, qaHomePastDueCandidateFormula, classifyQualityAgentHomeBuckets } from "./quality-agent-home-parity.mjs";
+import { auditHomeInventoryZeros, inspectHomeInventorySnapshot } from "./home-inventory-zero-parity.mjs";
 import { compareHomeSnapshotToExceptionCensus } from "./exception-recovery-home-parity.mjs";
 import { readExceptionRecoveryCensusCache, persistExceptionRecoveryCensusCache } from "./exception-recovery-census-cache.mjs";
 import { FB3_ACTION, RECEIPT_REPAIR_ACTION, executeFb3AdminRecovery, executeApprovedReceiptRepair } from "./exception-recovery-actions.mjs";
@@ -1148,6 +1149,23 @@ export async function studioReconcileYoutubePublishes(env, options = {}) {
     results.push(...await studioRearmDueYoutubeManualPublishes(env, { limit }));
   } catch (error) {
     console.warn("youtube manual-publish rearm failed", error);
+  }
+  // An accepted YTP1 upload can persist its job ID before its stage
+  // advances to YT2. Never re-arm or re-upload these jobs; use only YTS1.
+  // The native runner independently revalidates the exact stranded state.
+  if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
+    try {
+      const stranded = await listSupabaseDeskHealOutputs(env, {
+        kind: "youtube_yt1_saved_job", limit: Math.min(2, limit), sortDirection: "asc",
+      });
+      for (const row of stranded) {
+        const poll = await studioPulseYtRecord(env, "yts1", "YTS1", row);
+        results.push({ id: row.id, stage: "yts1_saved_yt1_job", ok: poll?.ok !== false,
+          skipped: poll?.skipped || false, existing_upload_job_only: true });
+      }
+    } catch (error) {
+      console.warn("youtube saved YT1 upload poll unavailable", String(error?.message || error).slice(0, 150));
+    }
   }
   // Already-published Shorts used to stay at YT2 / processing Not Started and
   // fill this scan, so live unpublished uploads never reached YTS2.
@@ -5833,6 +5851,9 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
       }
     } catch (error) {
       console.warn("supabase profiles overview read failed", error);
+      // Retain the actual canonical failure in the durable refresh receipt.
+      // Keep the stable prefix used by the protected deploy canary.
+      throw new Error("Supabase Home output inventory unavailable; Airtable fallback disabled: "+String(error?.message||error).slice(0,180));
     }
   }
   if (studioHomeReadSource(env) === "supabase" && !usedSupabaseOutputs) {
@@ -5900,7 +5921,7 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
     studioProfilesOverviewCache.ideasSource = "supabase";
   }
 
-  return profileList.map((profile) => {
+  const overviewRows = profileList.map((profile) => {
     const profileOutputs = (outputRows || []).filter((row) => studioOverviewRowMatchesProfile(row, profile));
     // Skip produce-job hydration — overview only needs studio_state + schedule fields.
     const mappedOutputs = profileOutputs.map((row) => mappedById.get(row.id) || mapOutput(row, null));
@@ -5957,6 +5978,14 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
       read_source: readSource,
     };
   });
+  if (usedSupabaseOutputs && !options.observation) {
+    const audit = await auditHomeInventoryZeros(overviewRows, path=>supabaseRest(env,path,{signal:AbortSignal.timeout(3000)}));
+    if (audit.findings.length) {
+      console.warn("QA-HOME-PROFILE-ZERO: refusing suspect overview generation",audit.findings);
+      throw new Error("Supabase Home output inventory zero conflicts with approved output evidence");
+    }
+  }
+  return overviewRows;
 }
 /*__STUDIO_WORKER_END:buildStudioProfilesOverviewRows__*/
 
@@ -6085,6 +6114,21 @@ export async function readStudioProfilesOverviewSnapshotFromR2(env) {
 }
 /*__STUDIO_WORKER_END:readStudioProfilesOverviewSnapshotFromR2__*/
 
+// Protected scheduled Quality Agent uses the same read-only witness as the
+// Home guard, but examines the existing generation without a user request.
+export async function runHomeInventoryQualityAudit(env) {
+  if(studioHomeReadSource(env)!=="supabase"||!studioSupabaseConfigured(env))
+    return {signature:"QA-HOME-PROFILE-ZERO",status:"unavailable",reason:"canonical_source_unavailable",findings:[]};
+  try{
+    const snapshot=await readStudioProfilesOverviewSnapshotFromR2(env);
+    const signal=AbortSignal.timeout(3000);
+    return await inspectHomeInventorySnapshot(snapshot,path=>supabaseRest(env,path,{signal}));
+  }catch(error){
+    return {signature:"QA-HOME-PROFILE-ZERO",status:"unavailable",reason:String(error?.message||error).slice(0,160),findings:[]};
+  }
+}
+/*__STUDIO_WORKER_END:runHomeInventoryQualityAudit__*/
+
 export async function readStudioProfilesOverviewSnapshot(env, options = {}) {
   const cache = studioProfilesOverviewCache;
   const expectedGeneration = String(options.minGeneration || "");
@@ -6204,9 +6248,10 @@ export async function refreshStudioProfilesOverviewSnapshot(env, authorization, 
   // fallback still does, so a cooling base cannot start a full overview scan.
   if (!supabase && airtableCooldownWaitMs() > AIRTABLE_SLOT_FAIL_FAST_MS) return cache.rows || [];
   const run = (async () => {
+    const scopeOptions = supabase ? {canonicalHome:true,signal:AbortSignal.timeout(5000)} : {};
     const profiles = authorization
-      ? await resolveAuthorizedContentProfiles(env, authorization)
-      : (await listContentProfileRecords(env)).filter((record) => Boolean(f(record, "Active")));
+      ? await resolveAuthorizedContentProfiles(env, authorization,scopeOptions)
+      : (supabase ? await listSupabaseContentProfiles(env,{limit:100,strict:true,signal:scopeOptions.signal}) : await listContentProfileRecords(env)).filter((record) => Boolean(f(record, "Active")));
     if (!profiles?.length) return cache.rows || [];
     const observedAt = Date.now();
     const rows = await buildStudioProfilesOverviewRows(env, profiles, { forceIdeas, atMs: observedAt });
@@ -6544,16 +6589,17 @@ function profilesOverviewRefreshFailureComponents(error) {
   return { outputs: "failed", ideas: "failed" };
 }
 
-export async function runStudioProfilesOverviewForceRefresh(env, authorization, refreshState, {auditObservation=false}={}) {
+export async function runStudioProfilesOverviewForceRefresh(env, authorization, refreshState, {auditObservation=false,resolvedProfiles=null}={}) {
   const operationId = String(refreshState?.operation_id || "");
   const startedMs = Date.now();
-  await patchProfilesOverviewRefreshState(env, operationId, {
-    status: "refreshing",
-    started_at: new Date(startedMs).toISOString(),
-    error: "",
-    component_status: { outputs: "refreshing", ideas: "refreshing" },
-  });
   try {
+    const started = await patchProfilesOverviewRefreshState(env, operationId, {
+      status: "refreshing",
+      started_at: new Date(startedMs).toISOString(),
+      error: "",
+      component_status: { outputs: "refreshing", ideas: "refreshing" },
+    });
+    if (!started?.updated) throw new Error("Forced Home refresh startup ownership not verified");
     const cache = studioProfilesOverviewCache;
     if (cache.inflight) {
       try {
@@ -6562,7 +6608,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
         console.warn("profiles overview force refresh superseding slow background rebuild", error);
       }
     }
-    const profiles = await raceStudioOverviewBudget(
+    const profiles = resolvedProfiles || await raceStudioOverviewBudget(
       resolveAuthorizedContentProfiles(env, authorization),
       1500,
       "overview-force-resolve",
@@ -6678,6 +6724,30 @@ export async function startProfilesOverviewForceRefresh(request, env, authorizat
     });
   }
 
+  // Resolve and authorize canonical Home scope while the HTTP request is
+  // still live. A failed lookup must not leave a durable operation refreshing.
+  let resolvedProfiles = null;
+  if (studioHomeReadSource(env) === "supabase") {
+    try {
+      resolvedProfiles = await resolveAuthorizedContentProfiles(env, authorization, {
+        canonicalHome:true,signal:AbortSignal.timeout(5000),
+      });
+      if (!resolvedProfiles.length) throw new Error("No authorized content profiles");
+    } catch (error) {
+      const message = String(error?.message || error || "");
+      const failureCode = /circuit open/i.test(message) ? "source_circuit_open"
+        : /timeout|timed out|aborted|PGRST003|57014/i.test(message) || error?.name === "TimeoutError" || error?.name === "AbortError" ? "source_timeout"
+        : /No authorized content profiles/i.test(message) ? "authorized_scope_empty"
+        : /incomplete|invalid data|inventory unavailable/i.test(message) ? "source_scope_incomplete"
+        : /failed (429|500|502|503|504|522):/i.test(message) ? "source_http_unavailable"
+        : "source_resolution_failed";
+      console.warn("canonical Home profile resolution unavailable", {failure_code:failureCode, detail:message.slice(0,200)});
+      return respond(request, env, {
+        ok:false,accepted:false,status:"unavailable",
+        refresh:{status:"failed",failure_stage:"canonical_profile_resolution",failure_code:failureCode,error:"Canonical Supabase Home profile resolution unavailable; previous inventory retained and no refresh claimed."},
+      },503);
+    }
+  }
   const claim = await claimProfilesOverviewRefresh(env, {
     baselineSnapshotAt: Number(snapshot?.at || 0),
     baselineGeneration: String(snapshot?.generation || ""),
@@ -6692,7 +6762,7 @@ export async function startProfilesOverviewForceRefresh(request, env, authorizat
   }
 
   const auditObservation = new URL(request.url).searchParams.get("audit_observation")==="1";
-  const run = runStudioProfilesOverviewForceRefresh(env, authorization, claim.state,{auditObservation});
+  const run = runStudioProfilesOverviewForceRefresh(env, authorization, claim.state,{auditObservation,resolvedProfiles});
   if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null));
   else await run;
   return respond(request, env, {
@@ -7759,6 +7829,16 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false, observation 
     // QA diagnostic candidates are intentionally broad. Only mapped Home
     // predicates produce comparable Failed and Past Due category identities.
     const canonical = classifyQualityAgentHomeBuckets(rows, overdueScan.records, mapOutput, scanAtMs);
+    let homeInventoryParity = {status:"not_requested",findings:[]};
+    if (!observation && studioHomeReadSource(env)==="supabase") {
+      try {
+        const snapshot=await readStudioProfilesOverviewSnapshotFromR2(env);
+        homeInventoryParity=await auditHomeInventoryZeros(snapshot?.rows,path=>supabaseRest(env,path,{signal:AbortSignal.timeout(3000)}));
+        if(homeInventoryParity.findings.length) console.warn("QA-HOME-PROFILE-ZERO",homeInventoryParity.findings);
+      } catch(error) {
+        homeInventoryParity={status:"unavailable",findings:[],error:String(error?.message||error).slice(0,160)};
+      }
+    }
     const items = rows.map((record) => {
       const item = describeFailedOutput(record);
       return { ...item, profile_name: profileNames.get(item.profile_id) || item.profile_id };
@@ -7767,6 +7847,7 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false, observation 
       status: "ok", scanned_at: observation ? observation.observed_at : new Date().toISOString(),
       ...(observation?{observation_id:observation.id}:{}),
       count: rows.length, rows, items,
+      home_inventory_parity: homeInventoryParity,
       canonical_failed: { status: "ok", count: canonical.failed.length,
         items: canonical.failed.map((record) => {
           const item = describeFailedOutput(record, scanAtMs);
@@ -14458,6 +14539,7 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
         error: "Failed-output monitoring unavailable; count unknown." };
       let approvedPastDue = { status: "unavailable",
         error: "Past-due monitoring unavailable; count unknown." };
+      let homeInventoryParity={status:"unavailable",findings:[]};
       try {
         const snapshot = await loadStudioFailedOutputSnapshot(env, {
           fresh: url.searchParams.get("fresh_output_failures") === "1",
@@ -14466,6 +14548,7 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
           scanned_at: snapshot.scanned_at, items: snapshot.items,
           verification_recovery: snapshot.verification_recovery };
         approvedPastDue = snapshot.approved_past_due;
+        homeInventoryParity = snapshot.home_inventory_parity;
       } catch (error) {
         console.warn("Factory failed-output Quality Agent scan degraded",
           String(error?.code || error?.status || error?.name || "unknown"));
@@ -14492,7 +14575,7 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
       // Each source retains independent verification; unknown never means 0.
       return respond(request, env, {
         ...report, output_failures: outputFailures, approved_past_due: approvedPastDue,
-        production_to_factory: productionToFactory,
+        production_to_factory: productionToFactory, home_inventory_parity: homeInventoryParity,
       });
     }
     // Only the explicit view=completed request may load terminal batch history.

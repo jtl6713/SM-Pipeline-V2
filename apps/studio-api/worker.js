@@ -1004,6 +1004,7 @@ import {
   getOutputRoute,
   readStudioProfilesOverviewSnapshot,
   refreshStudioProfilesOverviewSnapshot,
+  runHomeInventoryQualityAudit,
   profilesOverview,
   startProfilesOverviewForceRefresh,
   getProfilesOverviewRefreshStatus,
@@ -1584,7 +1585,9 @@ export default {
           // Previous release: 0.10.1284-hialeah-photo-picker-3334
           // Previous release: 0.10.1285-existing-photo-selection
           // Previous release: 0.10.1286-failed-reel-hold-unblock-975a
-          version: "0.10.1309-hashtag-alignment-4891",
+          // Previous release: 0.10.1314-pastdue-hold-map-975a (verify 522 rolled back)
+          // Previous release: 0.10.1315-pastdue-hold-map-975a (census partial rolled back)
+          version: "0.10.1319-asset-location-4891",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5784,6 +5787,11 @@ export default {
       for(const lane of qualityLanes){
         ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,lane,async()=>{
           if(lane==="quality"){
+            // Read the durable Home generation and investigate any suspicious
+            // profile zero under the existing scheduled Quality lease. This
+            // read-only check never mutates publishing, approval or snapshots.
+            const homeInventory=await runHomeInventoryQualityAudit(env);
+            console.info("QA-HOME-PROFILE-ZERO scheduled",JSON.stringify(homeInventory));
             // Existing one-shot exact parent/plan/ownership and held-output
             // recovery. Never make an approval or provider operation here.
             if(env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED==="true")return {status:"disabled"};
@@ -10032,6 +10040,7 @@ const studioProfilesOverviewCache = {
 /*__STUDIO_WORKER_EXTRACT:respondProfilesOverviewSoft__*/
 /*__STUDIO_WORKER_EXTRACT:rememberProfilesOverviewSnapshot__*/
 /*__STUDIO_WORKER_EXTRACT:readStudioProfilesOverviewSnapshotFromR2__*/
+/*__STUDIO_WORKER_EXTRACT:runHomeInventoryQualityAudit__*/
 /*__STUDIO_WORKER_EXTRACT:readStudioProfilesOverviewSnapshot__*/
 /*__STUDIO_WORKER_EXTRACT:writeStudioProfilesOverviewSnapshot__*/
 /*__STUDIO_WORKER_EXTRACT:verifyStudioProfilesOverviewSnapshot__*/

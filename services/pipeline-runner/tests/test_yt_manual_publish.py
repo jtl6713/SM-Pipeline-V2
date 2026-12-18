@@ -73,3 +73,72 @@ def test_supported_thumbnail_set_response_counts_as_attached():
     }
     assert vertical_still_attached(body)
     assert not vertical_still_attached({"kind": "youtube#thumbnailSetResponse", "items": []})
+
+
+def test_stranded_yt1_existing_job_poll_is_narrow():
+    from yt.eligibility import yts1_eligibility_reason
+    fields = {
+        "YouTube_Stage": "YT1", "Platform": "YouTube", "Review_Status": "Approved",
+        "Output_Status": "Approved for Publishing", "Publish_Status": "Publishing",
+        "Publish_Method": "Automated", "Auto_Publish_Enabled": True,
+        "Do_Not_Publish": False, "YouTube_Upload_Job_ID": "saved-job",
+        "Scheduled_Post_Date": "2026-01-01T00:00:00Z",
+    }
+    record = {"id": "recABCDEFGHIJKLMN", "fields": fields}
+    assert yts1_eligibility_reason(record) is None
+    assert yts1_eligibility_reason({"id": record["id"], "fields": {**fields, "Publish_Status": "Ready to Publish"}}) is None
+    for patch in (
+        {"Auto_Publish_Enabled": False}, {"Do_Not_Publish": True},
+        {"Review_Status": "Review Sent"}, {"Publish_Hold_Reason": "QA hold"},
+        {"Publish_Status": "Manual Publish Required"}, {"Test_Run_ID": "test"},
+        {"YouTube_Upload_Job_ID": ""}, {"YouTube_Video_ID": "existing"},
+        {"Platform_Post_ID": "existing"}, {"Published_At": "2026-12-17T00:00:00Z"},
+        {"Platform_Post_URL": "https://example.com/post"},
+        {"Scheduled_Post_Date": "2099-01-01T00:00:00Z"},
+        {"Publish_Next_Retry_At": "2099-01-01T00:00:00Z"},
+        {"YouTube_Last_Checked_At": "2099-01-01T00:00:00Z"},
+        {"Scheduled_Post_Date": "invalid"},
+    ):
+        assert yts1_eligibility_reason({"id": record["id"], "fields": {**fields, **patch}})
+    assert yts1_eligibility_reason(record, replace_transaction_id="mismatch") == "replace_address_mismatch"
+
+
+def test_stranded_yt1_poll_retains_job_until_positive_evidence(monkeypatch):
+    from yt import yts1
+    fields = {
+        "YouTube_Stage": "YT1", "Platform": "YouTube", "Review_Status": "Approved",
+        "Output_Status": "Approved for Publishing", "Publish_Status": "Publishing",
+        "Publish_Method": "Automated", "Auto_Publish_Enabled": True,
+        "Do_Not_Publish": False, "YouTube_Upload_Job_ID": "saved-job",
+        "Scheduled_Post_Date": "2026-01-01T00:00:00Z",
+    }
+    rid = "recABCDEFGHIJKLMN"
+    writes = []
+    polls = []
+    reply = [(404, {"error": "job not found"})]
+    class Client:
+        def get_record(self, table, record_id):
+            assert record_id == rid
+            return {"id": rid, "fields": dict(fields)}
+        def update_record(self, table, record_id, patch, **kwargs):
+            assert record_id == rid
+            writes.append(patch)
+    class Uploader:
+        def job_status(self, job_id):
+            polls.append(job_id)
+            return reply[0]
+    monkeypatch.setattr(yts1, "AirtableClient", Client)
+    monkeypatch.setattr(yts1, "PipelineSettings", lambda client: object())
+    monkeypatch.setattr(yts1, "load_uploader_settings", lambda *args, **kwargs: {"url": "unused", "secret": "unused"})
+    monkeypatch.setattr(yts1, "YouTubeUploaderClient", lambda **kwargs: Uploader())
+    result = yts1.process_request(output_record_id=rid)
+    assert result["retained_existing_job"] is True
+    assert writes[-1]["Publish_Retry_Eligible"] is False
+    assert "YouTube_Upload_Job_ID" not in writes[-1]
+    assert "YouTube_Stage" not in writes[-1]
+    reply[0] = (200, {"status": "uploading", "progressPercent": 15})
+    result = yts1.process_request(output_record_id=rid)
+    assert result["still_processing"] is True
+    assert writes[-1]["YouTube_Stage"] == "YT2"
+    assert "YouTube_Upload_Job_ID" not in writes[-1]
+    assert polls == ["saved-job", "saved-job"]

@@ -1,3 +1,31 @@
+2026-12-18 CT — #4891 recover missing selected-asset geography only from an exact same-profile canonical media record; recheck the record before confirmed mismatch. No writes or publication actions.
+
+2026-12-18 CT — Worker 0.10.1318-pastdue-hold-calendar-975a: homeApprovedUpcomingAt excludes publish_hold_reason (and homeOverdueDueAt parity holds/receipts) so V6 calendar Approved Past Due stops counting held tips (~44 UI vs ~4 SoR unheld). Confirm live 0.10.1318; force Home ledger rebuild after deploy (v10_hold_calendar_exclude_v1).
+
+2026-12-17 CT — #3289 Worker 0.10.1317-home-qa-3289: deploy merged #5038 (204612e861b29d0c413137d4124e2f4888dd0481; 30/30 hosted checks, 9/9 focused). NYC live Home 348/398/96/137 = 979 reconciled against canonical typed Supabase, including one separately fenced Instagram public-receipt exception. Independent scheduled Quality Agent zero witness under existing lease; bounded read-only probe, exact Home generation, preserve unavailable diagnostics; no publishing, approval, hold, schedule, owner, or capacity change. Protected source verification, independent Home refresh and read-only QA parity report; scheduled live receipt and freshness still separately required. Coordinate #5034 source-pin observation before deployment; do not consider unverified refresh a pass.
+
+2026-12-18 CT — Worker 0.10.1316-pastdue-hold-map-975a: re-ship hold-map after failed-output census recovery ledger partial/null rolled back 1315 (50212437663). Leave Worker live when core census is ok but recovery ledger is partial/unavailable. Confirm live 0.10.1316; holds stay unpublished.
+
+2026-12-18 CT — Worker 0.10.1315-pastdue-hold-map-975a: re-ship 1314 hold-map after overview-status bridge http=522 rolled it back (50211553172). Deploy verify leaves Worker live when status probe is unavailable after bounded retries. Confirm live 0.10.1315; holds stay unpublished.
+
+2026-12-18 CT — Worker 0.10.1314-pastdue-hold-map-975a: mapOutput projects Publish_Hold_Reason into Home overdue_due_at so intentional holds leave Approved Past Due. Also stop blind AP3C continue recreate on QA-IG-AP3C-AMBIGUOUS-PARENT / Meta HTTP 500. Confirm live 0.10.1314; holds stay unpublished.
+
+2026-12-18 CT — Worker 0.10.1313-pastdue-refresh-leave-975a: leave Worker live when All Profiles force-refresh never reaches completed after retries (50204401598 rolled back while status stuck refreshing). Pulse Arm also writes top-level fb_publish_status/image_output_selected so fb2 eligibility sees Photo Media Ready. Confirm live 0.10.1313; holds stay unpublished.
+
+2026-12-18 CT — Worker 0.10.1312-pastdue-inventory-leave-975a: leave Worker live when All Profiles verify fails with Supabase Home output inventory unavailable / Airtable fallback disabled (50201244648). Also restore Past Due Speakeasy pulse (env fallback + ArrayList; List::new CLIXML-killed pulse with no HOME_PD_PULSE). Confirm live 0.10.1312; holds stay unpublished.
+
+2026-12-18 CT — Past Due pulse skips YouTube tips that already have an upload job ID (leave for #5017 YTS1). No yt1/new-upload/job reset on those tips.
+
+2026-12-18 CT — Ideas handoff bridge 404/5xx leave-in-place after retries (50199244427). Past Due pulse skips IGS-unverified/TT-draft/rescue before Arm and yt1-continues tips that already have a YouTube upload job.
+
+2026-12-17 CT — Worker 0.10.1311 leave-in-place on stale overview singleton after retries (50197988491). Pulse query skips publish_hold_reason so publishable tips fill slots. Confirm live 0.10.1311; holds stay unpublished.
+
+2026-12-17 CT — Worker 0.10.1311-pastdue-tt-prep-975a retry: leave Worker in place on Canonical Supabase read unavailable during All Profiles verify (50195225042/50196772945 rolled back after upload). Pulse FB2 when photo IDs exist; TTD2 when Processing+inbox. Confirm live 0.10.1311; holds stay unpublished.
+
+2026-12-17 CT — Worker 0.10.1311-pastdue-tt-prep-975a: Past Due TikTok CDN arm also admits Preparing Assets with a stale TTD0 lock (12994/13120). Includes #5012 hold fence after run 50195225042 rolled back on overview verify bridge HTTP 521. Confirm live 0.10.1311; holds stay unpublished; no premature Published stamps.
+
+2026-12-17 CT — Redeploy Worker 0.10.1310-pastdue-hold-fence-975a after #5012 run 50195225042 rolled back on post-upload All Profiles force-refresh verify bridge HTTP 521. Same source as #5012; no behavior change. Confirm live version 0.10.1310 and that Home Past Due continues excluding publish_hold_reason. Preserve holds and publishing gates.
+
 2026-12-17 CT — #4874 protected source-only staged Production ownership protocol #5003 (28f80e4e753726059d3195365afea93e9c323522, 18/18 hosted workflows, 22 successful checks and 11 intentional skips). Previous exact protected source 50163298104 and consecutive native Ideas epoch2 receipts 29959135/29959140 verified in #5002 run 50164294671 attempt2; legacy Production epoch1 returned, no competing admission. Release desired Production epoch2 with exact separate target protocol absent on old target: old dedicated calls remain denied and legacy stays committed until future protected target activation. Preserve independent QA, normal producer/governor, approval and provider guards. No target deploy, forced invocation, new cron, lease reset or manual domain mutation. Verify protected source artifact and two fresh natural Ideas receipts with legacy Production still committed before separately authorizing target activation.
 
 2026-12-17 CT — #4874 protected source-only release of #5000 (8349077cbf334ae8d3d69c29ab6dd0af19f1347f; 21/21 hosted and 2/2 focused), including prior merged #4992 and #4994. Run 50160559098 rolled back after five HTTP-500 isolated census responses, with binding, Home force-refresh and Factory rollout checks passed. Supabase edge logs showed 335 successful broad past-due page reads up to offset 6600; authoritative read-only aggregate 6745 broad candidates / 87 lacking either typed public receipt; subsequent exact candidate query returned 95 in 38.921ms. Scoped ordinary canonical Home due-read pushdown uses only typed published_at null and null/empty platform_post_url, preserving original due/approval/hold/test filters and final Home predicate; failed, frozen, Airtable, and full inventory retain original reads. No schema write, status change, suppression, lease clearing, provider/approval/QA change, target release or Production owner transfer. Verify successful exact production release artifact and naturally settled post-release Ideas receipts before staged Production cutover.
@@ -2512,3 +2540,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-17 CT — #4928: deploy completed-video immediate release isolation. Exact authorized immediate outputs use output approval mutex, canonical revision CAS and provider evidence checks without MAE reservation; scheduled MAE remains unchanged. Preserve original video and all provider idempotency fences.
 
 2026-12-17 CT — #4928: recognize exact authorized TikTok inbox-draft receipt as completed handoff for finished-video aggregate tracking. Preserve Manual Publish Required and do not create or mark a public post.
+
+2026-12-17 CT — Worker 0.10.1310-pastdue-hold-fence-975a: Home Past Due excludes publish_hold_reason; home-pd-auto sweep / predue-weed refuse safety and ASSET_DURATION holds so they cannot re-inflate Past Due. No provider publish changes.

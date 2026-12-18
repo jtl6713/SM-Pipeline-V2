@@ -124,3 +124,20 @@ test("production counts derive exclusively from drilldown members, not independe
  assert.deepEqual(totalsForSection(unavailable,"Production pipeline").values,["44","—","0","—"]);
  assert.doesNotMatch(unavailable,/data-overview-action="production"/);
 });
+
+test("cached all-zero NYC approved inventory is unknown, never a false zero or complete total",()=>{
+  const rows=[
+    overviewRow(0,"Chicago",{ideas:0,production:0,approval:0,manual:0,failed:0}),
+    overviewRow(1,"Los Angeles",{ideas:0,production:0,approval:0,manual:0,failed:0}),
+    overviewRow(2,"Miami",{ideas:0,production:0,approval:0,manual:0,failed:0}),
+    overviewRow(3,"New York",{ideas:0,production:0,approval:0,manual:0,failed:0}),
+  ];
+  for(const row of rows.slice(0,3))row.ready_by_platform.Facebook=1;
+  const markup=renderFromCachedRows(rows);
+  const section=markup.slice(markup.indexOf('aria-label="Scheduled content"'),markup.indexOf('</section>',markup.indexOf('aria-label="Scheduled content"')));
+  const nyc=section.match(/<tr[^>]*><th scope="row">New York<\/th>([\s\S]*?)<\/tr>/)?.[1];
+  assert.ok(nyc);
+  assert.equal((nyc.match(/—/g)||[]).length,5);
+  assert.deepEqual(totalsForSection(markup,"Scheduled content").values,["—","—","—","—","—"]);
+  assert.match(markup,/Inventory unverified for New York; — means unknown, not zero/);
+});

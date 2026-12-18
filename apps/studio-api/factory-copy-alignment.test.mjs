@@ -80,3 +80,17 @@ test("unrelated lowercase hashtag suffix does not trigger city review",async()=>
   const entry=base(); entry.row.output_title="Broadway"; entry.row.output_caption="Historic theaters"; entry.row.output_hashtags="#Chicagoan";
   assert.equal((await reviewFactoryOutputCopy(entry,{readRequest:request,review:mismatch})).reason,"no_explicit_foreign_city");
 });
+
+
+test("missing request location uses exact same-profile canonical media and rechecks it",async()=>{
+  const mediaId="recAAAAAAAAAAAAAA", profileId="recBBBBBBBBBBBBBB";
+  const entry=base(); entry.profileId=profileId; entry.row.selected_assets.selected_clips=[{source_asset_id:"source-1",media_asset_record_id:mediaId}];
+  const readRequest=async()=>({id:"request-1",origin:"idea",master_assets:[{id:"source-1",media_asset_record_id:mediaId,location:""}]});
+  let calls=0, seen;
+  const readAsset=async()=>{calls++;return {airtable_record_id:mediaId,updated_at:"2026-12-17T00:00:00Z",metadata:{location:"Los Angeles",content_profile_airtable_id:profileId}}};
+  const result=await reviewFactoryOutputCopy(entry,{readRequest,readAsset,review:async x=>{seen=x;return mismatch()}});
+  assert.equal(result.status,"confirmed_mismatch"); assert.equal(seen.assets[0].location,"Los Angeles"); assert.equal(calls,2);
+  assert.equal((await reviewFactoryOutputCopy(entry,{readRequest,readAsset:async()=>({airtable_record_id:mediaId,updated_at:"x",metadata:{location:"Los Angeles",content_profile_airtable_id:"different"}}),review:mismatch})).reason,"asset_location_unverified");
+  let count=0;
+  assert.equal((await reviewFactoryOutputCopy(entry,{readRequest,readAsset:async()=>({airtable_record_id:mediaId,updated_at:String(++count),metadata:{location:"Los Angeles",content_profile_airtable_id:profileId}}),review:mismatch})).reason,"asset_changed_during_review");
+});

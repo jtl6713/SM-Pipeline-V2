@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {verifyProductionActiveBindings,readInitialScopedBridge,verifyBothActiveEvidence,verifyBothActiveOwnership,verifyProductionActiveHealth,RECOVERY_PROBE_SUFFIXES,recoveryProbeName,inspectPriorityOwnership,inspectIdeasRequestHealth,verifyProductionCanaryBindings,verifyProductionDeniedHealth,verifyIdeasActiveHealth,verifyActiveIdeasOwnership,verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
+import {inspectStagedProductionRequestHealth,verifyProductionActiveBindings,readInitialScopedBridge,verifyBothActiveEvidence,verifyBothActiveOwnership,verifyProductionActiveHealth,RECOVERY_PROBE_SUFFIXES,recoveryProbeName,inspectPriorityOwnership,inspectIdeasRequestHealth,verifyProductionCanaryBindings,verifyProductionDeniedHealth,verifyIdeasActiveHealth,verifyActiveIdeasOwnership,verifyIdeasCanaryBindings,verifyIdeasDeniedHealth,verifyLegacyPriorityOwnership,verifySourceSnapshot,verifyDormantBindings,verifyDormantHealth,verifyShadowBindings,verifyShadowHealth,verifyActivationWindow,buildBridgeSource,scopedProbeError,inspectShadowHealth,recordNaturalFreshCycle,verifyWarmStatus,verifyPrioritySourceSnapshot,verifyPriorityTriageHealth,readShadowHealthWithRoutingRetry} from './recovery-shadow-canary-4874.mjs';
 import {AGENTS} from '../../apps/studio-recovery-worker/shadow.mjs';
 import {PRIORITY_TRIAGE} from '../../apps/studio-api/recovery-shadow-priority-contract.mjs';
 const profiles=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort();
@@ -199,7 +199,7 @@ test('active Ideas readback needs new source-owned epoch2 actual native evaluati
 test('every supported recovery mode and maximum valid run/attempt has a unique bounded Cloudflare name',()=>{
  const run='999999999999999999',attempt='9999';
  const modes=Object.keys(RECOVERY_PROBE_SUFFIXES);
- assert.equal(modes.length,16);
+ assert.equal(modes.length,17);
  const names=modes.map(mode=>recoveryProbeName(run,mode,attempt));
  assert.equal(new Set(names).size,modes.length);
  for(const name of names){assert.ok(name.startsWith('studio-recovery-4874-probe-'));assert.ok(name.length<=63);}
@@ -250,4 +250,26 @@ test('separately activated Production target must expose exactly the fixed trans
  assert.doesNotThrow(()=>verifyProductionActiveBindings([...b,protocol],cron,subdomain));
  assert.throws(()=>verifyProductionCanaryBindings([...b,protocol],cron,subdomain));
  for(const bad of [[{...protocol,text:'true'}],[protocol,protocol],[protocol,{name:'unexpected',type:'plain_text',text:'true'}]])assert.throws(()=>verifyProductionActiveBindings([...b,...bad],cron,subdomain));
+});
+
+test('staged Production diagnostic reports stale or degraded health without claiming acceptance',()=>{
+ const now=Date.now();
+ const h={schema:1,mutationsEnabled:true,agents:AGENTS.map(agent=>({agent,mode:'shadow',status:'degraded',lastHeartbeatAt:now-900000,observedAt:null,rawCount:null,actionableCount:null,mutationsEnabled:['asset_ready_ideas','stuck_production'].includes(agent),intervention:null}))};
+ const ideas=h.agents.find(a=>a.agent==='asset_ready_ideas'),production=h.agents.find(a=>a.agent==='stuck_production');
+ ideas.intervention={status:'returned',owner:'agent',epoch:2,startedAt:now-900000,finishedAt:now-899000,extra:'not part of report'};
+ production.intervention={status:'not_owner',owner:'legacy',epoch:1,startedAt:now-899000,finishedAt:now-898000};
+ const d=inspectStagedProductionRequestHealth(h,now);
+ assert.equal(d.agents.length,4);assert.equal(d.agents[0].status,'degraded');
+ assert.equal(d.productionReceipt.owner,'legacy');assert.equal(d.ideasReceipt.owner,'agent');
+ assert.equal(Object.hasOwn(d.ideasReceipt,'extra'),false);
+ const noProduction=structuredClone(h);noProduction.agents.find(a=>a.agent==='stuck_production').mutationsEnabled=false;
+ assert.throws(()=>inspectStagedProductionRequestHealth(noProduction,now));
+ const extra=structuredClone(h);extra.agents.find(a=>a.agent==='failed').mutationsEnabled=true;
+ assert.throws(()=>inspectStagedProductionRequestHealth(extra,now));
+ const falseFresh=structuredClone(h);falseFresh.agents[0].lastHeartbeatAt=now+1;
+ assert.throws(()=>inspectStagedProductionRequestHealth(falseFresh,now));
+ const missing=structuredClone(h);missing.agents.find(a=>a.agent==='asset_ready_ideas').intervention=null;
+ assert.equal(inspectStagedProductionRequestHealth(missing,now).ideasReceipt,null);
+ assert.throws(()=>inspectIdeasRequestHealth(h,now));
+ assert.equal(recoveryProbeName('50223508872','inspect-staged-production','1'),'studio-recovery-4874-probe-50223508872-1-peek-prod');
 });

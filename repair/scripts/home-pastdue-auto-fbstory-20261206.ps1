@@ -33,12 +33,14 @@ function SettingVal($name){
 }
 function Prefix($name){if($name -match 'Los Angeles|\bLA\b'){return 'LA_'};if($name -match 'Miami'){return 'MIAMI_'};if($name -match 'New York|\bNYC\b'){return 'NYC_'};return ''}
 $due=(Get-Date).ToUniversalTime().ToString('o')
-$q='/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&published_at=is.null&platform_post_url=is.null&output_status=eq.Approved%20for%20Publishing&review_status=eq.Approved&platform_output_type=eq.Facebook%20Story&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=in.(Ready%20to%20Schedule,Ready%20to%20Publish,Publishing)&order=scheduled_post_date.asc&limit=3&select=output_number,airtable_record_id,publish_asset_url,studio_preview_url,content_item_airtable_id,error_messages'
+$q='/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&published_at=is.null&platform_post_url=is.null&output_status=eq.Approved%20for%20Publishing&review_status=eq.Approved&platform_output_type=eq.Facebook%20Story&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=in.(Ready%20to%20Schedule,Ready%20to%20Publish,Publishing)&order=scheduled_post_date.asc&limit=3&select=output_number,airtable_record_id,publish_asset_url,studio_preview_url,content_item_airtable_id,publish_hold_reason,error_messages'
 $rows=@(SupaGet $q);$out=New-Object System.Collections.Generic.List[object]
 foreach($row in $rows){
  $id=[string]$row.airtable_record_id;$n=[int]$row.output_number;if(-not $id){continue}
+ if([string]$row.publish_hold_reason){[void]$out.Add(@{n=$n;skip='hold'});continue}
  $bag=Bag $row;$prev=[string]$bag.Platform_Media_ID
- if($prev){[void]$out.Add(@{n=$n;skip='has_media';media=$prev});continue}
+ # has_media: finish-only via home-pastdue-fbstory-finish-media (no duplicate Graph start)
+ if($prev -match '^\d{6,}$'){[void]$out.Add(@{n=$n;skip='has_media';media=$prev});continue}
  $preview=[string]$row.publish_asset_url;if(-not $preview){$preview=[string]$row.studio_preview_url};if(-not $preview){$preview=[string]$bag.Publish_Asset_URL}
  if($preview -notmatch '^https://media\.chicagoshining\.com/'){[void]$out.Add(@{n=$n;skip='no_cdn'});continue}
  $ci=[string]$row.content_item_airtable_id;$pname=''

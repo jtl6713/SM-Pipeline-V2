@@ -180,6 +180,9 @@ export function homeNonterminalPublishError(row) {
  */
 export function homeOverdueDueAt(row) {
   if (!row || row.do_not_publish || isTikTokEmailedManualHandoff(row)) return 0;
+  // Explicit creative/safety hold text is not a late auto-publish job. The
+  // home-pd-auto sweep used to re-enable auto_publish on these and inflate Past Due.
+  if (String(row.publish_hold_reason || "").trim()) return 0;
   if (youtubePublicUploadReceipt(row) || facebookGraphCooldown(row)
       || facebookStoryRemoteVerificationPending(row)
       || instagramStoryPublishedUnverified(row)) return 0;
@@ -210,10 +213,17 @@ export function homeOverdueDueAt(row) {
  * NOT used by the approved-but-unpublished Home parentheses.
  */
 export function homeApprovedUpcomingAt(row) {
-  // V6 indexed calendar dates must use the same manual-handoff rule as Home and QA.
-  // Otherwise the immutable date index keeps counting emailed drafts as overdue.
+  // V6 indexed calendar dates must use the same hold / receipt rules as
+  // Home Past Due (homeOverdueDueAt). Otherwise the immutable date index keeps
+  // counting held tips as Approved Past Due (~44 UI surge while SoR unheld ~4).
   if (!row || !HOME_PLATFORMS.includes(row.platform) || !homeApprovedUnpublished(row)
-      || isTikTokEmailedManualHandoff(row)) return 0;
+      || isTikTokEmailedManualHandoff(row)
+      || String(row.publish_hold_reason || "").trim()
+      || youtubePublicUploadReceipt(row) || facebookGraphCooldown(row)
+      || facebookStoryRemoteVerificationPending(row)
+      || instagramStoryPublishedUnverified(row)
+      || homeManualPublishHold(row)
+      || homeNonterminalPublishError(row)) return 0;
   const when = Date.parse(String(row.scheduled_post_date || ""));
   if (!Number.isFinite(when) || when <= 0) return 0;
   const state = String(row.studio_state || "").trim().toLowerCase();
@@ -261,6 +271,7 @@ export function homeApprovedUnpublished(row, _now = Date.now()) {
  */
 export function homeApprovedExceptionKind(row, now = Date.now()) {
   if (!row || !HOME_PLATFORMS.includes(row.platform) || !homeApprovedUnpublished(row)) return "";
+  if (String(row.publish_hold_reason || "").trim()) return "";
   if (isTikTokEmailedManualHandoff(row) || homeManualPublishHold(row) || homeNonterminalPublishError(row)) return "";
   const due = Date.parse(String(row.scheduled_post_date || ""));
   if (!Number.isFinite(due) || due <= 0) return "approved_missing_date";

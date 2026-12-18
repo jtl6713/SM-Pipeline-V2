@@ -583,7 +583,7 @@ export async function supabaseRest(env, pathAndQuery, { method = "GET", body = n
  * PostgREST/Supabase caps a single response (often 1000 rows) even when limit=10000.
  * Page with offset until exhausted or maxRows is reached.
  */
-export async function supabaseRestAll(env, pathAndQuery, { pageSize = 1000, maxRows = 10000, headers = {}, signal = null } = {}) {
+export async function supabaseRestAll(env, pathAndQuery, { pageSize = 1000, maxRows = 10000, headers = {}, signal = null, requireArray = false } = {}) {
   const size = Math.max(1, Math.min(1000, Number(pageSize) || 1000));
   const ceiling = Math.max(1, Math.min(50000, Number(maxRows) || 10000));
   const stripped = String(pathAndQuery || "")
@@ -597,6 +597,7 @@ export async function supabaseRestAll(env, pathAndQuery, { pageSize = 1000, maxR
   while (rows.length < ceiling) {
     const take = Math.min(size, ceiling - rows.length);
     const page = await supabaseRest(env, `${stripped}${joiner}limit=${take}&offset=${offset}`, { headers, signal });
+    if (requireArray && !Array.isArray(page)) throw new Error("Supabase overview output page is not an array");
     const batch = Array.isArray(page) ? page : [];
     rows.push(...batch);
     if (batch.length < take) break;
@@ -4147,6 +4148,17 @@ export function deskHealOutputFilter(kind, options = {}) {
   // column=op.value (not column.op.value) or the clause is ignored and the
   // scan returns unrelated rows — guarded YT1 never saw 2885 under 1143.
   // Past-due only so future YT1 prep rows cannot steal the guarded limit.
+  if (kind === "youtube_yt1_saved_job") {
+    const checkedBefore = encodeDeskFilterValue(new Date(Date.now() - 2 * 60_000).toISOString());
+    return `${quiet}&platform=eq.YouTube&youtube_stage=eq.YT1&auto_publish_enabled=eq.true`
+      + `&review_status=eq.Approved&output_status=eq.${encodeDeskFilterValue("Approved for Publishing")}`
+      + `&publish_method=eq.Automated&publish_status=in.(Publishing,Ready%20to%20Publish)&published_at=is.null&platform_post_url=is.null`
+      + `&publish_hold_reason=is.null&scheduled_post_date=lte.now()&${presentErrorMessage("YouTube_Upload_Job_ID")}`
+      + "&or=(error_messages->>YouTube_Video_ID.is.null,error_messages->>YouTube_Video_ID.eq.)"
+      + "&or=(error_messages->>Platform_Post_ID.is.null,error_messages->>Platform_Post_ID.eq.)"
+      + "&or=(publish_next_retry_at.is.null,publish_next_retry_at.lte.now())"
+      + `&or=(error_messages->>YouTube_Last_Checked_At.is.null,error_messages->>YouTube_Last_Checked_At.eq.,error_messages->>YouTube_Last_Checked_At.lt.${checkedBefore})`;
+  }
   if (kind === "youtube_ytp1") {
     const blankVideo = "or=(error_messages->>YouTube_Video_ID.is.null,error_messages->>YouTube_Video_ID.eq.)";
     const blankJob = "or=(error_messages->>YouTube_Upload_Job_ID.is.null,error_messages->>YouTube_Upload_Job_ID.eq.)";
@@ -4315,6 +4327,7 @@ export async function listSupabaseDeskHealOutputs(env, {
   // allowed newer content to jump ahead and left older approved outputs stuck.
   const order = kind === "fresh_publish_ready"
     || kind === "youtube_ytp1"
+    || kind === "youtube_yt1_saved_job"
     || kind === "facebook_fb0_ready"
     || kind === "instagram_ap0c_ready"
     || kind === "instagram_ap1c_ready"
@@ -5004,13 +5017,32 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
   const abortTimer = setTimeout(() => controller.abort(), 18000);
   const signal = controller.signal;
   const pageHeaders = { Prefer: "count=none" };
+  let stage = "profile resolution";
   try {
-    const resolved = await Promise.all(ids.map(async (airtableId) => [
-      airtableId,
-      await resolveSupabaseProfileId(env, airtableId, { signal, headers: pageHeaders }),
-    ]));
-    const profileUuidByAirtable = new Map(resolved.filter(([, uuid]) => uuid));
-    if (!profileUuidByAirtable.size) return { outputs: [], ideas: [], profilesMissing: true };
+    // Resolve the exact authorized scope in one canonical request. Four separate
+    // concurrent profile reads consume Worker connections and repeat the same lookup
+    // before any inventory can be scanned. Reject partial, duplicate or unexpected
+    // identities before constructing the output/Ideas filter.
+    const expected = new Set(ids);
+    if (expected.size !== ids.length || ids.length > 100) {
+      throw new Error("Supabase overview output profile resolution incomplete or ambiguous");
+    }
+    const resolved = await supabaseRest(env,
+      `content_profiles?airtable_record_id=in.(${ids.map(encodeURIComponent).join(",")})&select=id,airtable_record_id&limit=${ids.length + 1}`,
+      { signal, headers: pageHeaders },
+    );
+    const profileUuidByAirtable = new Map();
+    if (Array.isArray(resolved) && resolved.length === expected.size) {
+      for (const row of resolved) {
+        if (!expected.has(row?.airtable_record_id) || !row?.id || profileUuidByAirtable.has(row.airtable_record_id)) {
+          throw new Error("Supabase overview output profile resolution incomplete or ambiguous");
+        }
+        profileUuidByAirtable.set(row.airtable_record_id, row.id);
+      }
+    }
+    if (profileUuidByAirtable.size !== expected.size || new Set(profileUuidByAirtable.values()).size !== profileUuidByAirtable.size) {
+      throw new Error("Supabase overview output profile resolution incomplete or ambiguous");
+    }
 
     const airtableByUuid = new Map([...profileUuidByAirtable].map(([airtableId, uuid]) => [uuid, airtableId]));
     const uuids = [...profileUuidByAirtable.values()];
@@ -5030,6 +5062,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
       "or=(output_status.is.null,and(output_status.neq.Published,output_status.neq.Cancelled))",
       "or=(publish_status.is.null,publish_status.neq.Published)",
     ].join("&");
+    stage = "output and Ideas scan";
     const outputPromise = observation ? Promise.all(ids.map(async(profileId)=>{
       const rows=[];let offset=0;
       do {
@@ -5042,7 +5075,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
     })) : Promise.all(uuids.map((uuid) => supabaseRestAll(
       env,
       `platform_outputs?content_profile_id=eq.${uuid}&${openOutputFilter}&select=${OVERVIEW_OUTPUT_SELECT}&order=output_number.desc.nullslast,airtable_record_id.asc`,
-      { pageSize: 1000, maxRows: outCeiling, headers: pageHeaders, signal },
+      { pageSize: 1000, maxRows: outCeiling, headers: pageHeaders, signal, requireArray: true },
     )));
     const ideaPromise = includeIdeas
       ? new Promise((resolve) => {
@@ -5052,7 +5085,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
         supabaseRestAll(
           env,
           `idea_candidates?${profileFilter}&${OVERVIEW_OPEN_IDEA_FILTER}&select=${OVERVIEW_IDEA_SELECT}&order=created_at.desc.nullslast`,
-          { pageSize: 1000, maxRows: ideaCeiling, headers: pageHeaders, signal },
+          { pageSize: 1000, maxRows: ideaCeiling, headers: pageHeaders, signal, requireArray: true },
         ).then(
           (rows) => { clearTimeout(timer); resolve(rows); },
           () => { clearTimeout(timer); resolve(null); },
@@ -5071,6 +5104,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
       throw new Error("Profiles overview ideas exceeded complete-scan safety ceiling");
     }
 
+    stage = "Factory review inventory";
     const reviewInventory = observation ? new Map() : await readHomeFactoryReviewInventory(env, outputRows, {read:path=>supabaseRest(env,path,{signal,headers:pageHeaders})});
     const shapeOutput = (row) => {
       const flat = flattenOutputRow(row);
@@ -5121,7 +5155,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
       idea_count: ideasIncomplete ? 0 : (ideaRows || []).length,
     };
   } catch (error) {
-    if (signal.aborted || error?.name === "AbortError") throw new Error("supabase overview pack timed out after 18s");
+    if (signal.aborted || error?.name === "AbortError") throw new Error(`supabase overview pack timed out after 18s during ${stage}`);
     throw error;
   } finally {
     clearTimeout(abortTimer);
@@ -5891,7 +5925,7 @@ export function airtableShapedContentProfileFromSupabase(row) {
   return { id: row.airtable_record_id, fields };
 }
 
-export async function listSupabaseContentProfiles(env, { limit = 100, activeOnly = false } = {}) {
+export async function listSupabaseContentProfiles(env, { limit = 100, activeOnly = false, signal = null, strict = false } = {}) {
   if (!studioSupabaseConfigured(env)) return null;
   const cap = Math.max(1, Math.min(Number(limit) || 100, 100));
   const filter = activeOnly ? "&active=eq.true" : "";
@@ -5899,9 +5933,17 @@ export async function listSupabaseContentProfiles(env, { limit = 100, activeOnly
     env,
     `content_profiles?select=airtable_record_id,profile_name,brand_name,market_name,active,platform_setup`
       + `${filter}&order=profile_name.asc&limit=${cap}`,
-  ).catch(() => null);
-  if (!Array.isArray(rows)) return null;
-  return rows.map(airtableShapedContentProfileFromSupabase).filter((row) => row?.id);
+    {signal},
+  ).catch(error => { if(strict) throw error; return null; });
+  if (!Array.isArray(rows)) {
+    if(strict) throw new Error("Canonical Home profile read returned invalid data");
+    return null;
+  }
+  const shaped=rows.map(airtableShapedContentProfileFromSupabase).filter(row=>row?.id);
+  if(strict && (!shaped.length || shaped.length!==rows.length || rows.length>=cap || new Set(shaped.map(row=>row.id)).size!==shaped.length)) {
+    throw new Error("Canonical Home profile read incomplete");
+  }
+  return shaped;
 }
 
 export async function readSupabaseContentProfile(env, recordId) {
