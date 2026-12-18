@@ -112,11 +112,32 @@ test("ordinary selected existing video uses its saved exact/range counts, not mi
  const f={...fields(profile,chosen),Candidate_Title:"Watch The Bridges Rise",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Asset_Sourcing_Mode:"existing",Production_Content_Type:"Vertical Short Video",Production_Include_Voiceover:"Yes",Required_New_Image_Count:null,Production_Carousel_Slide_Count_Mode:"Target range",Production_Carousel_Slide_Count_Min:5,Production_Carousel_Slide_Count_Max:10};
  const ready=automaticNarratedCandidate(f,instant);
  assert.deepEqual(ready,{ids:chosen,required:5,maximum:10,acquisition:false});
- const qualified=chosen.map(id=>automaticNarratedAsset(f,asset(id,profile),profile,reject));
+ const qualified=chosen.map(id=>automaticNarratedAsset(f,asset(id,profile,{Asset_Role:"Raw Photo"}),profile,reject));
  assert.deepEqual(automaticNarratedSubset(chosen,qualified,ready.required,ready.maximum),chosen);
  const e=automaticNarratedCandidate({...f,Production_Carousel_Slide_Count_Mode:"Exact",Production_Carousel_Slide_Count:5},instant);
  assert.equal(e.maximum,5);assert.deepEqual(automaticNarratedSubset(chosen,qualified,e.required,e.maximum),chosen.slice(0,5));
  assert.ok(automaticNarratedCandidate({...f,Production_Include_Voiceover:null},instant));
  for(const bad of [{Production_Include_Voiceover:"Use Profile Default"},{Production_Include_Voiceover:"No"},{Studio_Candidate_Manual_Selection:false},{Production_Config_Notes:"media_asset_ids="+chosen.slice(1).join(",")},{Production_Carousel_Slide_Count_Min:11},{Studio_Hold_At:revision},{Studio_Production_Mode:"manual"}])
    assert.equal(automaticNarratedCandidate({...f,...bad},instant),null);
+});
+
+test("ordinary manually selected classified raw originals accept complete detailed locality but not misleading names, derived files or explicit ineligibility",()=>{
+ const profile=rec(200),f={...fields(profile,ids.slice(0,10)),Primary_Location:"Prospect Park",Candidate_Title:"Prospect Park Golden Hour",
+  Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Asset_Sourcing_Mode:"existing",
+  Production_Content_Type:"Vertical Short Video",Production_Include_Voiceover:"Yes",Required_New_Image_Count:null};
+ const good={Asset_Role:"Raw Photo",Location:"Prospect Park, Brooklyn, New York City",Raw_Source_Eligibility:null};
+ assert.ok(automaticNarratedAsset(f,asset(ids[0],profile,good),profile,reject));
+ for(const bad of [
+  {Location:"Battery Park, Manhattan, New York City","Asset Name":"Prospect Park"},
+  {Location:"Prospect Parkside, Brooklyn, New York City"},
+  {Location:"Prospect, Park, Brooklyn"},
+  {Asset_Role:"Final Output"},
+  {Asset_Role:undefined},
+  {Raw_Source_Eligibility:"Ineligible"},
+  {Do_Not_Use:true},{Rights_Status:"Unknown"},{blocked:true},{Content_Profile:[rec(999)]}])
+  assert.equal(automaticNarratedAsset(f,asset(ids[0],profile,{...good,...bad}),profile,reject),null);
+ // The legacy eligibility exception must not carry into automatic discovery
+ // or a new-acquisition brief.
+ assert.equal(automaticNarratedAsset({...f,Studio_Candidate_Auto_Assigned_Ids:[ids[0]]},asset(ids[0],profile,good),profile,reject),null);
+ assert.equal(automaticNarratedAsset({...f,Required_New_Image_Count:8,Asset_Sourcing_Mode:"explore"},asset(ids[0],profile,good),profile,reject),null);
 });
