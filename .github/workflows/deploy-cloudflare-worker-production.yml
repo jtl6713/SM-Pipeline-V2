@@ -1930,6 +1930,10 @@ jobs:
             exit 1
           }
           echo "qa_durable_recovery_ledger=PASS"
+          # #3289: record the bounded Home zero investigation separately.
+          # No output content, credentials or unverified claim of exact parity.
+          jq -c '{verification:"home_inventory_zero_investigation",status:(.home_inventory_parity.status // "unavailable"),finding_count:((.home_inventory_parity.findings // [])|length),profile_ids:[(.home_inventory_parity.findings // [])[] | .profile_id]}' /tmp/failed-output-census.json
+
           # One read-only preflight for a live, currently eligible Facebook failure.
           # This runs the same guarded MAE planning path without any Airtable PATCH,
           # reservation, or publication. Fail the deployment verification if broken.
