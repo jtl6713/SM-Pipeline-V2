@@ -1004,6 +1004,7 @@ import {
   getOutputRoute,
   readStudioProfilesOverviewSnapshot,
   refreshStudioProfilesOverviewSnapshot,
+  runHomeInventoryQualityAudit,
   profilesOverview,
   startProfilesOverviewForceRefresh,
   getProfilesOverviewRefreshStatus,
@@ -5786,6 +5787,11 @@ export default {
       for(const lane of qualityLanes){
         ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,lane,async()=>{
           if(lane==="quality"){
+            // Read the durable Home generation and investigate any suspicious
+            // profile zero under the existing scheduled Quality lease. This
+            // read-only check never mutates publishing, approval or snapshots.
+            const homeInventory=await runHomeInventoryQualityAudit(env);
+            console.info("QA-HOME-PROFILE-ZERO scheduled",JSON.stringify(homeInventory));
             // Existing one-shot exact parent/plan/ownership and held-output
             // recovery. Never make an approval or provider operation here.
             if(env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED==="true")return {status:"disabled"};

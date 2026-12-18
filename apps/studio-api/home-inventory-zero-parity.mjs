@@ -17,3 +17,27 @@ export async function auditHomeInventoryZeros(rows, read) {
   const findings=results.filter(Boolean);
   return {status:findings.length?"suspected_mismatch":"no_zero_witness",findings};
 }
+
+/** An autonomous receipt is not exact inventory parity: this is a bounded
+ * independent investigation of all-zero Home profiles. Never mutate Home. */
+export async function inspectHomeInventorySnapshot(snapshot, read, checkedAt=Date.now()) {
+  const receipt={signature:"QA-HOME-PROFILE-ZERO",checked_at:new Date(checkedAt).toISOString(),
+    snapshot_generation:String(snapshot?.generation||"")||null,
+    snapshot_at:Number(snapshot?.at||0)||null,checked_profiles:0,findings:[]};
+  const rows=snapshot?.rows;
+  if(snapshot?.complete!==true||snapshot?.schemaVersion!==6||snapshot?.readSource!=="supabase"||!receipt.snapshot_generation||!receipt.snapshot_at||
+      !Array.isArray(rows)||!rows.length||rows.length>20||
+      new Set(rows.map(row=>row?.id)).size!==rows.length||
+      rows.some(row=>!/^rec[A-Za-z0-9]{14}$/.test(String(row?.id||""))||
+          !Number.isSafeInteger(row.approved_unpublished)||row.approved_unpublished<0||
+          !["Facebook","Instagram","TikTok","YouTube"].every(p=>Number.isSafeInteger(row.ready_by_platform?.[p])&&row.ready_by_platform[p]>=0)||
+          Object.values(row.ready_by_platform).reduce((sum,count)=>sum+count,0)!==row.approved_unpublished)){
+    return {...receipt,status:"unavailable",reason:"complete_snapshot_not_verified"};
+  }
+  try{
+    const result=await auditHomeInventoryZeros(rows,read);
+    return {...receipt,checked_profiles:rows.length,...result};
+  }catch(error){
+    return {...receipt,status:"unavailable",reason:String(error?.message||error).slice(0,160)};
+  }
+}
