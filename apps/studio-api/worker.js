@@ -1592,7 +1592,7 @@ export default {
           // Previous release: 0.10.1325-recovery-dashboard-holds-4874
           // Previous release: 0.10.1327-private-ready-release-4874
           // Previous release: 0.10.1328-pastdue-fb-reel-mae-975a
-          version: "0.10.1329-pastdue-arm-lean-scan-975a",
+          version: "0.10.1330-egress-outlier-observation-2670",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
