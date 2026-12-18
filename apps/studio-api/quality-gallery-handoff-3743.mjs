@@ -74,7 +74,7 @@ export async function runQualityGalleryHandoff(env,{
   // No full-table sweep: one bounded independent census and a separate stale
   // prepared-revision query so unresolved legacy creative cannot starve repair.
   const [sample,candidates]=await Promise.all([
-    read("platform_outputs?"+TYPES+"&"+STATE+"&select=airtable_record_id,output_number,selected_clip_count,error_messages,review_status,output_status,render_status,publish_status,do_not_publish,auto_publish_enabled&order=updated_at.desc&limit="+n),
+    read("platform_outputs?"+TYPES+"&"+STATE+"&select=airtable_record_id,output_number,selected_clip_count,error_messages:studio_home_overview_error_messages,review_status,output_status,render_status,publish_status,do_not_publish,auto_publish_enabled&order=updated_at.desc&limit="+n),
     read("platform_outputs?"+TYPES+"&"+STATE+"&error_messages->"+KEY+"->>complete=eq.true&or=(review_status.is.null,review_status.eq.Pending,review_status.eq.Pending%20Review)&select="+FIELDS+"&order=updated_at.asc&limit="+n),
   ]);
   if(!Array.isArray(sample)||sample.length>n||!Array.isArray(candidates)||candidates.length>n)return result("unavailable","bounded_inventory_unavailable");

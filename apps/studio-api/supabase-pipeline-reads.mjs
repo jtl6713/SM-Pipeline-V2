@@ -765,6 +765,114 @@ export function mergePresentOutputBagFields(existing, fields = {}) {
   return merged;
 }
 
+function receiptObject(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+
+function receiptEqual(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/**
+ * Apply only the receipt keys a lean scan actually changed. Keys omitted from
+ * the scan, including the historical documents the Home projection drops, stay
+ * on the stored bag. An unchanged scanned key does not overwrite a concurrent
+ * stored value.
+ */
+export function mergeScannedReceiptWrite(stored, scanned, written) {
+  const merged = { ...receiptObject(stored) };
+  const before = receiptObject(scanned);
+  const after = receiptObject(written);
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const inBefore = Object.prototype.hasOwnProperty.call(before, key);
+    const inAfter = Object.prototype.hasOwnProperty.call(after, key);
+    if (inBefore && !inAfter) delete merged[key];
+    else if (inAfter && (!inBefore || !receiptEqual(before[key], after[key]))) merged[key] = after[key];
+  }
+  return merged;
+}
+
+/** Return the first scanned key the heal changed whose stored value no longer matches the scan. */
+export function scannedReceiptConflict(stored, scanned, written) {
+  const current = receiptObject(stored);
+  const before = receiptObject(scanned);
+  const after = receiptObject(written);
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const inBefore = Object.prototype.hasOwnProperty.call(before, key);
+    const inAfter = Object.prototype.hasOwnProperty.call(after, key);
+    const changed = inBefore !== inAfter || (inBefore && inAfter && !receiptEqual(before[key], after[key]));
+    if (!changed) continue;
+    const inStored = Object.prototype.hasOwnProperty.call(current, key);
+    if (inBefore !== inStored || (inBefore && !receiptEqual(before[key], current[key]))) return key;
+  }
+  return "";
+}
+
+function outputRecordIdFromPath(pathAndQuery) {
+  const match = String(pathAndQuery || "").match(/(?:^|[?&])airtable_record_id=eq\.([^&]+)/);
+  if (!match) return "";
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return "";
+  }
+}
+
+function receiptWriteDelta(scanned, written) {
+  const before = receiptObject(scanned);
+  const after = receiptObject(written);
+  const set = {};
+  const remove = [];
+  const expectedPresent = {};
+  const expectedAbsent = [];
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const inBefore = Object.prototype.hasOwnProperty.call(before, key);
+    const inAfter = Object.prototype.hasOwnProperty.call(after, key);
+    const changed = inBefore !== inAfter || (inBefore && inAfter && !receiptEqual(before[key], after[key]));
+    if (!changed) continue;
+    if (inBefore) expectedPresent[key] = before[key];
+    else expectedAbsent.push(key);
+    if (inAfter) set[key] = after[key];
+    else remove.push(key);
+  }
+  return { set, remove, expectedPresent, expectedAbsent };
+}
+
+/**
+ * Merge only the receipt keys a lean scan changed. updated_at is not advanced
+ * by every writer, so the write fences those scanned key values in SQL and
+ * returns the record id. A key conflict or zero-row write returns null.
+ */
+export async function patchOutputReceipts(env, pathAndQuery, options = {}) {
+  const body = options.body;
+  if (!body || !Object.prototype.hasOwnProperty.call(body, "error_messages")) {
+    return supabaseRest(env, pathAndQuery, options);
+  }
+  const recordId = outputRecordIdFromPath(pathAndQuery);
+  if (!/^rec[A-Za-z0-9]{14}$/.test(recordId)) {
+    throw new Error("lean receipt write requires an exact record id");
+  }
+  if (!options.scannedBag || typeof options.scannedBag !== "object" || Array.isArray(options.scannedBag)) {
+    throw new Error("lean receipt write requires the scanned receipt bag");
+  }
+  const delta = receiptWriteDelta(options.scannedBag, body.error_messages);
+  const columns = { ...body };
+  delete columns.error_messages;
+  const writtenId = await supabaseRest(env, "rpc/studio_lean_receipt_write", {
+    method: "POST",
+    body: {
+      p_record_id: recordId,
+      p_columns: columns,
+      p_error_set: delta.set,
+      p_error_remove: delta.remove,
+      p_expected_present: delta.expectedPresent,
+      p_expected_absent: delta.expectedAbsent,
+    },
+  });
+  if (writtenId !== recordId) return null;
+  return [{ airtable_record_id: writtenId }];
+}
+
 async function applyStoredProjection(env, table, rows, column) {
   const ids = [...new Set(rows.map((row) => row?.airtable_record_id).filter(Boolean))];
   if (!ids.length) return rows;
@@ -6821,7 +6929,7 @@ export async function backfillRunnerRecordProjections(env, deps = {}) {
   const openOutputs = await supabaseRest(
     env,
     `platform_outputs?do_not_publish=eq.false&output_status=neq.Published&output_status=neq.Cancelled`
-      + `&select=airtable_record_id,error_messages,content_item_id`
+      + `&select=airtable_record_id,error_messages:studio_home_overview_error_messages,content_item_id`
       + `&order=output_number.desc.nullslast&limit=${scanLimit}`,
   ).catch(() => []);
   const unmarkedOutputs = (openOutputs || [])

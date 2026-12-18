@@ -5,6 +5,7 @@
 export const SAVED_FINISH_HEARTBEAT = "studio/state/fbs3-saved-finish-cron-v1.json";
 const MARKER = "QA_FBS3_Saved_Finish_v1";
 const columns = "airtable_record_id,output_number,platform,platform_output_type,review_status,output_status,render_status,publish_status,publish_method,auto_publish_enabled,do_not_publish,test_run_id,published_at,platform_post_url,publish_hold_set_at,publish_hold_reason,publish_retry_eligible,publish_next_retry_at,scheduled_post_date,studio_scheduled_at,publish_asset_url,error_messages,updated_at";
+const listColumns = columns.replace(",error_messages,", ",error_messages:studio_home_overview_error_messages,");
 const base = "platform_outputs?platform=eq.Facebook&platform_output_type=eq.Facebook%20Reel&test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&render_status=eq.Rendered&publish_method=eq.Automated&published_at=is.null&publish_hold_set_at=is.null&error_messages->>FB_Slideshow_Meta_Video_ID=not.is.null";
 const millis = value => Date.parse(String(value || ""));
 const value = (row, key) => String(row?.error_messages?.[key] || "").trim();
@@ -58,7 +59,7 @@ export async function runSavedFacebookFinishCron({read,pulse,healthy,outageBlock
       "&publish_retry_eligible=eq."+(mode==="finish"?"true":"false")+
       "&publish_next_retry_at=lte."+encodeURIComponent(new Date(clock).toISOString())+
       "&scheduled_post_date=lte."+encodeURIComponent(new Date(clock).toISOString())+
-      "&select="+columns+"&order=publish_next_retry_at.asc,airtable_record_id.asc&limit=4";
+      "&select="+listColumns+"&order=publish_next_retry_at.asc,airtable_record_id.asc&limit=4";
     const rows=await read(query);
     if (!Array.isArray(rows)||rows.length>4) throw Error("saved_finish_census_unavailable");
     const candidate=rows.find(row=>savedFinishEligible(row,mode,clock,outageBlock));
