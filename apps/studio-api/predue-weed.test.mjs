@@ -423,3 +423,32 @@ test("#4874 linked carousel authority cannot fall back to URL-only reconstructio
   const gate = preDueWeedRepairable(e, item({reasons: ["missing_gallery_manifest"], platform: "Facebook"}), NOW);
   assert.deepEqual(gate.actions, ["rebuild_gallery_from_carousel_slides"]);
 });
+
+test("#4874 duplicate-original gallery never reaches the real weed PATCH boundary", async () => {
+  const ids = ["recSlide000000001", "recSlide000000002"];
+  const candidate = item({ reasons: ["missing_gallery_manifest"], platform: "Facebook" });
+  let patches = 0, reads = 0;
+  const out = await runPreDueWeedRepair({STUDIO_MEDIA: {get: async () => null, put: async () => true}}, {
+    readiness: {status: "structural_scan_only", items: [candidate]},
+    now: () => NOW, healthy: () => true, sourceOk: () => true,
+    loadDeskSent: async () => ({fingerprints: {}}), ticket: async () => ({ok: true}),
+    ticketBlocked: async () => ({ok: true}), lock: async (_id, fn) => fn(),
+    read: async () => entry({platform: "Facebook", type: "Facebook Photo Set",
+      row: {selected_clip_count: 2}, bag: {"Carousel Slides": ids, Selected_Clip_Count: "2"}}),
+    rest: async (path, options) => {
+      if (options?.method === "PATCH") { patches++; return []; }
+      if (path.startsWith("carousel_slides?")) {
+        reads++;
+        return ids.map((id, i) => ({airtable_record_id: id, current_order: i + 1,
+          fields: {"Platform Output": [OUTPUT], "Slide Number": i + 1,
+            Asset_4x5_File_URL: "https://drive.google.com/file/d/sameOriginal/view",
+            Asset_4x5_Public_URL: "https://cdn.example/lettered/" + i + ".jpg"}}));
+      }
+      return [];
+    },
+  });
+  assert.equal(reads, 1, "exercise live-shaped gallery resolution");
+  assert.equal(patches, 0);
+  assert.equal(out.provider_calls, 0);
+  assert.deepEqual(preDueWeedCommittedIds(out), []);
+});
