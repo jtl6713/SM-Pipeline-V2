@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   emptyHomeContribution, homeOutputContribution, homeIdeaContribution,
   combineHomeContributions, homeContributionDelta, homeOverdueDueAt, homeApprovedUpcomingAt, homeApprovedUnpublished,
-  homeAwaitingApprovalVisible,
+  homeAwaitingApprovalVisible, homeApprovedExceptionKind,
 } from "./profile-summary-classification.mjs";
 
 const CDN = "https://media.chicagoshining.com";
@@ -256,6 +256,22 @@ test("email-confirmed TikTok handoff is excluded from the V6 calendar AND missin
   assert.equal(homeOutputContribution({ ...row, tiktok_draft_email_sent_at: null }, at).overdue_unpublished, 1);
 });
 
+
+test("publish_hold_reason excludes Approved Past Due even after prior dispatch", () => {
+  const now = Date.parse("2026-12-18T02:40:00Z");
+  const held = {
+    ...base, platform: "Instagram", review_status: "Approved",
+    output_status: "Approved for Publishing", publish_status: "Ready to Publish",
+    studio_state: "Ready to Publish", scheduled_post_date: "2026-12-15T04:36:00Z",
+    auto_publish_enabled: false, studio_publish_dispatch_count: 3,
+    publish_hold_reason: "AP3C Meta HTTP 500 ambiguous parent — ticket only",
+  };
+  assert.equal(homeOverdueDueAt(held), 0);
+  assert.equal(homeApprovedExceptionKind(held, now), "");
+  assert.equal(homeOutputContribution(held, now).overdue_unpublished, 0);
+  assert.equal(homeOverdueDueAt({ ...held, publish_hold_reason: "" }) > 0, true);
+  assert.equal(homeApprovedExceptionKind({ ...held, publish_hold_reason: null }, now), "approved_past_due");
+});
 
 test("Owner manual action requires real handoff evidence and missing public URL", () => {
   const sent = { ...base, platform: "TikTok", studio_state: "Manual Action Required",
