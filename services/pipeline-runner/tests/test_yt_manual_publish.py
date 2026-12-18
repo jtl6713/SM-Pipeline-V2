@@ -82,6 +82,7 @@ def test_stranded_yt1_existing_job_poll_is_narrow():
         "Output_Status": "Approved for Publishing", "Publish_Status": "Publishing",
         "Publish_Method": "Automated", "Auto_Publish_Enabled": True,
         "Do_Not_Publish": False, "YouTube_Upload_Job_ID": "saved-job",
+        "Scheduled_Post_Date": "2026-01-01T00:00:00Z",
     }
     record = {"id": "recABCDEFGHIJKLMN", "fields": fields}
     assert yts1_eligibility_reason(record) is None
@@ -93,6 +94,10 @@ def test_stranded_yt1_existing_job_poll_is_narrow():
         {"YouTube_Upload_Job_ID": ""}, {"YouTube_Video_ID": "existing"},
         {"Platform_Post_ID": "existing"}, {"Published_At": "2026-12-17T00:00:00Z"},
         {"Platform_Post_URL": "https://example.com/post"},
+        {"Scheduled_Post_Date": "2099-01-01T00:00:00Z"},
+        {"Publish_Next_Retry_At": "2099-01-01T00:00:00Z"},
+        {"YouTube_Last_Checked_At": "2099-01-01T00:00:00Z"},
+        {"Scheduled_Post_Date": "invalid"},
     ):
         assert yts1_eligibility_reason({"id": record["id"], "fields": {**fields, **patch}})
     assert yts1_eligibility_reason(record, replace_transaction_id="mismatch") == "replace_address_mismatch"
@@ -105,6 +110,7 @@ def test_stranded_yt1_poll_retains_job_until_positive_evidence(monkeypatch):
         "Output_Status": "Approved for Publishing", "Publish_Status": "Publishing",
         "Publish_Method": "Automated", "Auto_Publish_Enabled": True,
         "Do_Not_Publish": False, "YouTube_Upload_Job_ID": "saved-job",
+        "Scheduled_Post_Date": "2026-01-01T00:00:00Z",
     }
     rid = "recABCDEFGHIJKLMN"
     writes = []
