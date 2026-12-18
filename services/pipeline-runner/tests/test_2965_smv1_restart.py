@@ -416,3 +416,61 @@ def test_4874_geometry_proof_is_bound_to_existing_drive_identity(monkeypatch):
         rr.finish_claim(Mock(), "recCrop", "tid", "stamp", {"Transfer_Status": "Ready"},
                         verified_existing_drive_id="original")
     rest.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["valid", "missing_marker", "ambiguous_marker", "wrong_raw",
+    "held_source", "unowned", "missing_master", "duplicate_master", "wrong_master_drive",
+    "wrong_master_media", "wrong_order", "changed_request", "changed_source_asset",
+    "generated_alias", "unavailable_request"])
+def test_4874_watermarked_alias_requires_exact_catalog_and_master_lineage(monkeypatch,case):
+    import supabase_pipeline
+    source="rec"+"s"*14
+    generated="rec"+"g"*14
+    request="rec"+"r"*14
+    suuid="85f7554e-7341-4cc0-a04a-4360bf79d01f"
+    guuid="20dd8cd5-e63e-4f66-ae53-b7117fcf2d5d"
+    prior={"source_media_asset_id":None,"generated_media_asset_id":None,
+        "payload":{"source_media_asset_id":source,"source_drive_file_id":"raw",
+        "source_asset_id":"asset","source_order":7,"production_request_record_id":request}}
+    payload={**prior["payload"],"generated_media_asset_id":generated,
+        "media_asset_record_id":generated,"drive_file_id":"derivative"}
+    catalog={"id":suuid,"airtable_record_id":source,"google_drive_file_id":"branded",
+        "active":True,"do_not_use":False,"asset_status":"Available",
+        "metadata":{"rights_status":"Owned","asset_description":
+        "Owned photo\n[watermarked:ChicagoShining - Chicago] Source master Drive ID: raw"}}
+    master={"id":"asset","order":7,"media_asset_record_id":source,
+        "google_drive_file_id":"branded","source_google_drive_file_id":"raw"}
+    masters=[master]
+    derived={"id":guuid,"airtable_record_id":generated,"google_drive_file_id":"derivative"}
+    if case=="missing_marker": catalog["metadata"]["asset_description"]="Source master Drive ID: raw"
+    if case=="ambiguous_marker": catalog["metadata"]["asset_description"]+="\nSource master Drive ID: other"
+    if case=="wrong_raw": catalog["metadata"]["asset_description"]="[watermarked:Chicago] Source master Drive ID: other"
+    if case=="held_source": catalog["do_not_use"]=True
+    if case=="unowned": catalog["metadata"]["rights_status"]="Unknown"
+    if case=="missing_master": masters=[]
+    if case=="duplicate_master": masters.append(dict(master))
+    if case=="wrong_master_drive": master["google_drive_file_id"]="wrong"
+    if case=="wrong_master_media": master["media_asset_record_id"]=generated
+    if case=="wrong_order": master["order"]=8
+    if case=="changed_request": payload["production_request_record_id"]="rec"+"x"*14
+    if case=="changed_source_asset": payload["source_asset_id"]="changed"
+    if case=="generated_alias":
+        derived={**catalog,"id":guuid,"airtable_record_id":generated}
+        payload["drive_file_id"]="raw"
+    reads=[]
+    def rest(settings,path,method,**kwargs):
+        assert method=="GET"
+        reads.append(path)
+        if path.startswith("media_assets?"):
+            return [catalog if source in path else derived]
+        assert path.startswith("production_requests?")
+        if case=="unavailable_request": raise RuntimeError("unavailable")
+        return [{"airtable_record_id":request,"master_assets":{"assets":masters}}]
+    monkeypatch.setattr(supabase_pipeline,"_rest",rest)
+    if case=="valid":
+        assert rr._ready_gallery_lineage({},prior,payload)=={
+            "source_media_asset_id":suuid,"generated_media_asset_id":guuid}
+        assert len(reads)==3
+    else:
+        with pytest.raises(g.AdmissionDeferred):
+            rr._ready_gallery_lineage({},prior,payload)

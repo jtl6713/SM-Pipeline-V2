@@ -109,6 +109,59 @@ def read_claim(client,record_id,transfer_id,claim_at):
     return rows[0]
 
 
+def _verified_watermarked_source_alias(settings, prior_payload, payload, row, compat, drive):
+    """A catalog's watermarked copy may deliberately reference its raw master.
+
+    Only accept the existing branding provenance AND the exact request's
+    master selection. Never use an alias for the generated derivative.
+    """
+    from supabase_pipeline import _rest
+    from urllib.parse import quote
+
+    metadata = row.get("metadata")
+    catalog_drive = row.get("google_drive_file_id")
+    if (not isinstance(metadata, dict) or row.get("active") is not True
+            or row.get("do_not_use") is not False or row.get("asset_status") != "Available"
+            or metadata.get("rights_status") != "Owned"
+            or not isinstance(catalog_drive, str) or not catalog_drive):
+        return False
+    description = metadata.get("asset_description")
+    if not isinstance(description, str):
+        return False
+    # Match the marker emitted by existing Studio watermarking, not an
+    # arbitrary description containing a Drive URL. Conflicting markers
+    # must not be accepted even if one of them matches.
+    raw = re.findall(r"Source master Drive ID:[ \t]*([A-Za-z0-9_-]+)", description, re.I)
+    marked = re.findall(r"\[watermarked:[^\]\r\n]+\][ \t]+Source master Drive ID:[ \t]*([A-Za-z0-9_-]+)", description, re.I)
+    if raw != [drive] or marked != [drive]:
+        return False
+    request = payload.get("production_request_record_id")
+    asset = payload.get("source_asset_id")
+    if (not isinstance(request, str) or not re.fullmatch(r"rec[A-Za-z0-9]{14}", request)
+            or not isinstance(asset, str) or not asset
+            or any(prior_payload.get(k) != payload.get(k) for k in
+                   ("production_request_record_id", "source_asset_id", "source_order"))):
+        return False
+    rows = _rest(settings,
+        f"production_requests?airtable_record_id=eq.{quote(request,safe='')}&select=airtable_record_id,master_assets&limit=2",
+        "GET")
+    if not isinstance(rows, list) or len(rows) != 1 or rows[0].get("airtable_record_id") != request:
+        return False
+    assets = rows[0].get("master_assets")
+    if isinstance(assets, dict):
+        assets = assets.get("assets")
+    if not isinstance(assets, list):
+        return False
+    matches = [a for a in assets if isinstance(a, dict) and a.get("id") == asset]
+    if len(matches) != 1:
+        return False
+    master = matches[0]
+    return (master.get("media_asset_record_id") == compat
+            and master.get("google_drive_file_id") == catalog_drive
+            and master.get("source_google_drive_file_id") == drive
+            and master.get("order") == payload.get("source_order"))
+
+
 def _ready_gallery_lineage(settings, prior, payload):
     """Resolve both exact compatibility IDs; never guess or overwrite a link.
 
@@ -139,12 +192,16 @@ def _ready_gallery_lineage(settings, prior, payload):
             raise unavailable()
         try:
             rows = _rest(settings,
-                f"media_assets?airtable_record_id=eq.{quote(compat,safe='')}&select=id,airtable_record_id,google_drive_file_id&limit=2",
+                f"media_assets?airtable_record_id=eq.{quote(compat,safe='')}&select=id,airtable_record_id,google_drive_file_id,active,do_not_use,asset_status,metadata&limit=2",
                 "GET")
             if not isinstance(rows, list) or len(rows) != 1:
                 raise unavailable()
             row = rows[0]
-            if row.get("airtable_record_id") != compat or row.get("google_drive_file_id") != drive:
+            if row.get("airtable_record_id") != compat:
+                raise unavailable()
+            if row.get("google_drive_file_id") != drive and not (
+                    key == "source_media_asset_id" and _verified_watermarked_source_alias(
+                        settings, prior["payload"], payload, row, compat, drive)):
                 raise unavailable()
             ident = str(UUID(row["id"]))
             if prior[key] is not None and prior[key] != ident:
