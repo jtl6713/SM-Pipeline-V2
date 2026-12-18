@@ -98,3 +98,34 @@ def test_ig_pub_orch_branches_match_make():
     assert '{Publish_Status}="Publishing"' in IGPUB_AP1_FORMULA
     assert '{IG_Story_Status}="Publishing"' in IGPUB_POLL_FORMULA
     assert "Ready to Publish because its schedule is due" in IGPUB_PROMOTE_NOTE
+
+
+def test_publish_tick_filters_before_lean_dispatch_and_preserves_promote_notes(monkeypatch):
+    from orch import processor
+    from airtable.constants import PLATFORM_OUTPUTS_TABLE
+
+    calls = []
+    updates = []
+    dispatched = []
+    class Client:
+        def list_records(self, table, **kwargs):
+            calls.append((table, kwargs))
+            return [{"id": "recOutput", "fields": {
+                "Output_ID": 42, "Output_Notes": "old notes",
+                "Test_Run_ID": "test", "Replace_Transaction_ID": "tx",
+                "Replace_Fingerprint": "fp",
+            }}]
+        def update_record(self, table, ident, fields, **kwargs):
+            updates.append((table, ident, fields))
+    monkeypatch.setattr(processor, "AirtableClient", Client)
+    monkeypatch.setattr(processor, "_process", lambda stage: lambda **kw: dispatched.append((stage, kw)) or {"processed": True})
+    result = processor.run_tick(branches=IGPUB_BRANCHES[:2], make_id=1, make_name="test", source="test")
+    assert result["dispatched_count"] == 2
+    assert calls[0][0] == PLATFORM_OUTPUTS_TABLE
+    assert calls[0][1] == dict(view=IGPUB_BRANCHES[0].view, formula=IGPUB_BRANCHES[0].formula,
+                               max_records=1, fields=["Output_ID", "Output_Notes"])
+    assert calls[1][1] == dict(view=IGPUB_BRANCHES[1].view, formula=IGPUB_BRANCHES[1].formula,
+                               max_records=1, fields=["Output_ID", "Test_Run_ID", "Replace_Transaction_ID", "Replace_Fingerprint"])
+    assert updates[0][2]["Output_Notes"] == "old notes\n\n" + IGPUB_PROMOTE_NOTE
+    assert dispatched == [("ap0", dict(output_record_id="recOutput", test_run_id="test", dry_run=False,
+                                      replace_transaction_id="tx", replace_fingerprint="fp"))]

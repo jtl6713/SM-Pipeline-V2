@@ -417,7 +417,15 @@ def try_list_supabase_records(
         CAROUSEL_SLIDES_TABLE, SOURCE_CANDIDATES_TABLE, CONTENT_PROFILES_TABLE, IDEA_BATCHES_TABLE,
     }:
         return None
-    if fields and columns and any(name not in columns for name in fields):
+    # Only these audited orchestrator shapes can bypass full receipt hydration.
+    # The selected stage still reads its own authoritative exact record.
+    output_dispatch_only = table_id == PLATFORM_OUTPUTS_TABLE and fields == [
+        "Output_ID", "Test_Run_ID", "Replace_Transaction_ID", "Replace_Fingerprint",
+    ]
+    output_promote_only = table_id == PLATFORM_OUTPUTS_TABLE and fields == ["Output_ID", "Output_Notes"]
+    if fields and columns and any(name not in columns for name in fields) and not (
+        output_dispatch_only or output_promote_only
+    ):
         return None
     order_column = "airtable_record_id"
     if sort_field:
@@ -434,8 +442,14 @@ def try_list_supabase_records(
     output_identity_only = table_id == PLATFORM_OUTPUTS_TABLE and fields == ["Output_ID"]
     select = (
         "airtable_record_id,output_number,compat_output_id:error_messages->Output_ID"
-        if output_identity_only else _list_select(table_id)
+        if output_identity_only or output_dispatch_only or output_promote_only else _list_select(table_id)
     )
+    if output_dispatch_only:
+        select += (",test_run_id,compat_test_run_id:error_messages->Test_Run_ID,"
+                   "compat_replace_transaction_id:error_messages->Replace_Transaction_ID,"
+                   "compat_replace_fingerprint:error_messages->Replace_Fingerprint")
+    elif output_promote_only:
+        select += ",compat_output_notes:error_messages->Output_Notes"
     if "->>" in order_column:
         order_clause = f"{order_column}.{direction}.nullslast"
     else:
@@ -457,10 +471,20 @@ def try_list_supabase_records(
     for row in payload:
         if not isinstance(row, dict):
             return None
-        if output_identity_only:
-            shaped = _shaped(row, {"Output_ID": "output_number"}, fields)
-            if shaped and "Output_ID" not in shaped["fields"] and row.get("compat_output_id") is not None:
-                shaped["fields"]["Output_ID"] = row["compat_output_id"]
+        if output_identity_only or output_dispatch_only or output_promote_only:
+            shaped = _shaped(row, {"Output_ID": "output_number", "Test_Run_ID": "test_run_id"}, fields)
+            aliases = {
+                "Output_ID": "compat_output_id",
+                "Test_Run_ID": "compat_test_run_id",
+                "Replace_Transaction_ID": "compat_replace_transaction_id",
+                "Replace_Fingerprint": "compat_replace_fingerprint",
+                "Output_Notes": "compat_output_notes",
+            }
+            if shaped:
+                for name in fields or []:
+                    value = row.get(aliases[name])
+                    if name not in shaped["fields"] and value is not None:
+                        shaped["fields"][name] = value
         else:
             shaped = _record_from_row(row, table_id)
         # Unmarked rows are still valid when Supabase is the runner read

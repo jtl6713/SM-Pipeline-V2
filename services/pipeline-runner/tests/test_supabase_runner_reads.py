@@ -836,3 +836,41 @@ def test_output_identity_only_list_projects_no_full_json_or_manifest(monkeypatch
     assert seen[0]["select"] == ["airtable_record_id,output_number,compat_output_id:error_messages->Output_ID"]
     assert seen[0]["limit"] == ["5"]
     assert seen[0]["order"] == ["output_number.desc"]
+
+
+def test_publish_discovery_only_transfers_dispatch_fields_and_promote_notes(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    seen = []
+    def fake_request(method, url, *, headers, json, timeout):
+        seen.append(parse_qs(urlsplit(url).query))
+        return Response([
+            {"airtable_record_id": "recTyped", "output_number": 7, "compat_output_id": 99,
+             "test_run_id": "typed-run", "compat_test_run_id": "stale-run",
+             "compat_replace_transaction_id": "tx", "compat_replace_fingerprint": "fp",
+             "compat_output_notes": "previous note"},
+            {"airtable_record_id": "recLegacy", "compat_output_id": 8,
+             "compat_test_run_id": "legacy-run"},
+        ])
+    monkeypatch.setattr(requests, "request", fake_request)
+    rows = _client().list_records(PLATFORM_OUTPUTS_TABLE,
+        fields=["Output_ID", "Test_Run_ID", "Replace_Transaction_ID", "Replace_Fingerprint"], max_records=2)
+    assert rows == [
+        {"id": "recTyped", "fields": {"Output_ID": 7, "Test_Run_ID": "typed-run",
+                                    "Replace_Transaction_ID": "tx", "Replace_Fingerprint": "fp"}},
+        {"id": "recLegacy", "fields": {"Output_ID": 8, "Test_Run_ID": "legacy-run"}},
+    ]
+    notes = _client().list_records(PLATFORM_OUTPUTS_TABLE, fields=["Output_ID", "Output_Notes"], max_records=2)
+    assert notes[0]["fields"] == {"Output_ID": 7, "Output_Notes": "previous note"}
+    assert notes[1]["fields"] == {"Output_ID": 8}
+    assert len(seen) == 2
+    assert seen[0]["select"] == [
+        "airtable_record_id,output_number,compat_output_id:error_messages->Output_ID,"
+        "test_run_id,compat_test_run_id:error_messages->Test_Run_ID,"
+        "compat_replace_transaction_id:error_messages->Replace_Transaction_ID,"
+        "compat_replace_fingerprint:error_messages->Replace_Fingerprint"
+    ]
+    assert seen[1]["select"] == [
+        "airtable_record_id,output_number,compat_output_id:error_messages->Output_ID,"
+        "compat_output_notes:error_messages->Output_Notes"
+    ]
+    assert all(q["limit"] == ["2"] for q in seen)

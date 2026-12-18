@@ -39,6 +39,7 @@ import {
   listSupabaseFactoryDeskPack,
   listSupabaseRevisionOpenProductionRequests,
   listSupabaseContentPlatformOutputs,
+  listSupabaseScheduleGrid,
   listSupabaseOverviewPack,
   validateExceptionObservation,
   listSupabaseExceptionObservationPage,
@@ -7237,4 +7238,37 @@ test("recovering agent reads live active IDs only and refuses incomplete or expa
     await assert.rejects(listSupabaseRecoveryScopeIds(env,{strict:true}),/scope incomplete/);
     assert.equal(calls,3);
   } finally {globalThis.fetch=old;}
+});
+
+
+test("legacy Schedule Grid transfers only the displayed scalar fields and parent title", async () => {
+  const oldFetch = globalThis.fetch;
+  const urls = [];
+  const row = {
+    airtable_record_id: "recABCDEFGHIJKLMN", output_number: 919191,
+    platform: "YouTube", output_title: "Output", scheduled_post_date: "2026-12-19T10:00:00Z",
+    publish_status: "Ready to Publish", output_status: "Ready for Review",
+    content_items: { airtable_record_id: "recABCDEFGHIJKLMO", content_number: 42, content_title: "Parent" },
+  };
+  globalThis.fetch = async (url) => {
+    urls.push(new URL(String(url)));
+    const rows = urls.length === 1 ? [{ id: "profile-uuid" }] : [row];
+    return { ok: true, async text() { return JSON.stringify(rows); } };
+  };
+  try {
+    const result = await listSupabaseScheduleGrid({
+      SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "test_secret",
+    }, { profileAirtableId: "recProfile", startIso: "2026-12-18T00:00:00Z", endIso: "2026-12-20T00:00:00Z" });
+    assert.equal(urls.length, 2);
+    assert.equal(urls[1].searchParams.get("select"),
+      "airtable_record_id,output_number,platform,output_title,scheduled_post_date,publish_status,output_status,content_items(airtable_record_id,content_number,content_title)");
+    assert.equal(urls[1].searchParams.get("limit"), "500");
+    assert.deepEqual(result, { profileMissing: false, records: [{
+      id: row.airtable_record_id, output_id: 919191, platform: "YouTube", output_title: "Output",
+      content_item_id: "recABCDEFGHIJKLMO", content_id: 42, content_title: "Parent",
+      scheduled_post_date: row.scheduled_post_date, publish_status: row.publish_status, output_status: row.output_status,
+    }] });
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
 });

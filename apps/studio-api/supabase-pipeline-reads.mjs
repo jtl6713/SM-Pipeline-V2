@@ -2548,7 +2548,7 @@ export async function listSupabaseScheduleGrid(env, { profileAirtableId, startIs
     `platform_outputs?content_profile_id=eq.${profileId}`
       + `&scheduled_post_date=gt.${encodeURIComponent(startIso)}`
       + `&scheduled_post_date=lt.${encodeURIComponent(endIso)}`
-      + `&select=${OUTPUT_SELECT}`
+      + `&select=airtable_record_id,output_number,platform,output_title,scheduled_post_date,publish_status,output_status,content_items(airtable_record_id,content_number,content_title)`
       + `&order=scheduled_post_date.asc&limit=500`,
   );
   const flat = (rows || []).map(flattenOutputRow);
