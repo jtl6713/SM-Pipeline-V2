@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {reviewFactoryOutputCopy} from "./factory-copy-alignment.mjs";
+import {reviewFactoryOutputCopy,factoryOutageCopyRequiresReview} from "./factory-copy-alignment.mjs";
 const source={id:"source-1",media_asset_record_id:"recAsset",location:"Downtown Los Angeles",description:"LA Broadway"};
 const base=()=>({profileMarket:"Los Angeles",productionRequestId:"request-1",row:{output_title:"Broadway Then/Now",
   output_caption:"Broadway in Chicago",selected_assets:{selected_clips:[{source_asset_id:"source-1"}]}}});
@@ -93,4 +93,24 @@ test("missing request location uses exact same-profile canonical media and reche
   assert.equal((await reviewFactoryOutputCopy(entry,{readRequest,readAsset:async()=>({airtable_record_id:mediaId,updated_at:"x",metadata:{location:"Los Angeles",content_profile_airtable_id:"different"}}),review:mismatch})).reason,"asset_location_unverified");
   let count=0;
   assert.equal((await reviewFactoryOutputCopy(entry,{readRequest,readAsset:async()=>({airtable_record_id:mediaId,updated_at:String(++count),metadata:{location:"Los Angeles",content_profile_airtable_id:profileId}}),review:mismatch})).reason,"asset_changed_during_review");
+});
+
+test("outage recovery requires fresh review for explicit foreign-city copy, including standalone hashtags",()=>{
+  const entry=base();
+  entry.row.output_title="K-Town Neon Night";
+  entry.row.output_caption="K-Town Neon Night in Chicago";
+  entry.row.output_hashtags="#Chicago #Koreatown #ChicagoNightlife";
+  assert.equal(factoryOutageCopyRequiresReview(entry),true);
+  entry.row.output_caption="K-Town Neon Night in Los Angeles";
+  assert.equal(factoryOutageCopyRequiresReview(entry),true);
+  entry.row.output_hashtags="#LosAngeles #Koreatown";
+  assert.equal(factoryOutageCopyRequiresReview(entry),false);
+  entry.row.output_title="Chicago vs Los Angeles";
+  assert.equal(factoryOutageCopyRequiresReview(entry),true);
+});
+test("outage recovery does not clear missing market or copy; NYC alias and local copy remain eligible",()=>{
+  assert.equal(factoryOutageCopyRequiresReview({row:{output_title:"Night"} }),true);
+  assert.equal(factoryOutageCopyRequiresReview({profileMarket:"Chicago",row:{}}),true);
+  assert.equal(factoryOutageCopyRequiresReview({profileMarket:"New York",row:{output_caption:"NYC at night",output_hashtags:"#NYC"}}),false);
+  assert.equal(factoryOutageCopyRequiresReview({profileMarket:"Miami",row:{output_title:"Ocean Drive"}}),false);
 });

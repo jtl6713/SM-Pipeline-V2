@@ -11,6 +11,16 @@ const has=(text,city)=>CITIES[city].some(name=>{
 const clipIds=x=>[x?.source_asset_id,x?.media_asset_record_id,x?.mediaAssetRecordId].filter(Boolean).map(String);
 const masterIds=x=>[x?.id,x?.media_asset_record_id,x?.mediaAssetRecordId].filter(Boolean).map(String);
 
+// Automatic outage recovery cannot infer consent to a possibly wrong-city
+// package. Explicit comparisons may be valid, but require fresh human review
+// rather than silently treating an unavailable/ambiguous reviewer as clearance.
+export function factoryOutageCopyRequiresReview(entry) {
+  const row=entry?.row||{}, market=norm(entry?.profileMarket)==="new york"?"new york city":norm(entry?.profileMarket);
+  const copy=[row.output_title,row.output_caption,row.output_hashtags].filter(Boolean).join("\n");
+  return !Object.hasOwn(CITIES,market) || !copy.trim() ||
+    Object.keys(CITIES).some(city=>city!==market&&has(copy,city));
+}
+
 export async function reviewFactoryOutputCopy(entry,{readRequest,readAsset,review}={}) {
   const row=entry?.row||{}, market=norm(entry?.profileMarket)==="new york"?"new york city":norm(entry?.profileMarket);
   const copy=[row.output_title,row.output_caption,row.output_hashtags].filter(Boolean).join("\n");

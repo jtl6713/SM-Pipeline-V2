@@ -1,4 +1,4 @@
-import { reviewFactoryOutputCopy } from "./factory-copy-alignment.mjs";
+import { reviewFactoryOutputCopy, factoryOutageCopyRequiresReview } from "./factory-copy-alignment.mjs";
 import { committedItem4FamilyIssue } from "./quality-committed-fanout-20261213.mjs";
 /**
  * Factory global approval authority. Supabase is the ONLY output/profile data
@@ -474,7 +474,7 @@ export function nativeGalleryInitialReadiness(row, proof) {
 export async function factorySupabaseApproveOutput(env, id, profileId, {
   requestId = "", policy = null, pilotRollout = null,
   approvedByUserRecordId = null, submittedAt = null, originalIntentRecovery = false,
-  supabaseOutageRecovery = false, creativeReview = null,
+  supabaseOutageRecovery = false, supabaseOutageWait = false, creativeReview = null,
   verifyImages = verifyReviewImages, reviewCopy = reviewFactoryOutputCopy, onStage = async () => {}, onTiming = async () => {},
 } = {}) {
   // These exact awaited checkpoints are observational only; the canonical
@@ -510,6 +510,8 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
   if (supabaseOutageRecovery && !originalIntentCoversSupabaseOutage({
     requestId, approvedByUserRecordId, submittedAt,
   }, entry.row)) throw Error("Supabase outage recovery: output changed since authenticated approval; fresh review required");
+  if ((supabaseOutageRecovery || supabaseOutageWait) && factoryOutageCopyRequiresReview(entry))
+    throw Error("Factory outage recovery: output copy may conflict with its profile; fresh review required");
   // Review this exact output before the existing updated_at compare-and-swap.
   // Unavailable/ambiguous evidence remains nonblocking; reviewed siblings and
   // previously approved outputs are never changed by this check.
