@@ -101,7 +101,16 @@ export function assessSchedulingPreflight(row, { allowVerifiedCompactNative = fa
   };
 }
 
-export const PREFLIGHT_SIGNATURE_MAX_CHARS = 4096;
+// Factory scans and the writer must use the same UTF-8 byte ceiling.
+// JavaScript string length counts UTF-16 units, so an emoji caption can pass
+// a character check and still be omitted by octet_length. 256 KiB covers a
+// full platform caption plus media URLs, and still drops multi-megabyte
+// historical signatures that cannot match the current fingerprint.
+export const PREFLIGHT_SIGNATURE_MAX_BYTES = 262144;
+
+export function preflightSignatureByteLength(signature) {
+  return new TextEncoder().encode(String(signature || "")).byteLength;
+}
 
 export function verifiedSchedulingPreflight(row) {
   const assess = assessSchedulingPreflight(row, { allowVerifiedCompactNative: true });
@@ -175,7 +184,7 @@ export async function sweepSchedulingApprovalPreflight(env, {
     const eligibility = assessSchedulingPreflight(row);
     if (!eligibility.ready) { report.skipped++; continue; }
     if (verifiedSchedulingPreflight(row)) { report.skipped++; continue; }
-    if (String(eligibility.signature || "").length > PREFLIGHT_SIGNATURE_MAX_CHARS) {
+    if (preflightSignatureByteLength(eligibility.signature) > PREFLIGHT_SIGNATURE_MAX_BYTES) {
       report.skipped++;
       continue;
     }

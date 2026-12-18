@@ -765,6 +765,69 @@ export function mergePresentOutputBagFields(existing, fields = {}) {
   return merged;
 }
 
+function receiptObject(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+
+function receiptEqual(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/**
+ * Apply only the receipt keys a lean scan actually changed. Keys omitted from
+ * the scan, including the historical documents the Home projection drops, stay
+ * on the stored bag. An unchanged scanned key does not overwrite a concurrent
+ * stored value.
+ */
+export function mergeScannedReceiptWrite(stored, scanned, written) {
+  const merged = { ...receiptObject(stored) };
+  const before = receiptObject(scanned);
+  const after = receiptObject(written);
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const inBefore = Object.prototype.hasOwnProperty.call(before, key);
+    const inAfter = Object.prototype.hasOwnProperty.call(after, key);
+    if (inBefore && !inAfter) delete merged[key];
+    else if (inAfter && (!inBefore || !receiptEqual(before[key], after[key]))) merged[key] = after[key];
+  }
+  return merged;
+}
+
+function outputRecordIdFromPath(pathAndQuery) {
+  const match = String(pathAndQuery || "").match(/(?:^|[?&])airtable_record_id=eq\.([^&]+)/);
+  if (!match) return "";
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return "";
+  }
+}
+
+/** PATCH a Platform Output after re-reading the stored bag and merging the scan delta. */
+export async function patchOutputReceipts(env, pathAndQuery, options = {}) {
+  const body = options.body;
+  if (!body || !Object.prototype.hasOwnProperty.call(body, "error_messages")) {
+    return supabaseRest(env, pathAndQuery, options);
+  }
+  const recordId = outputRecordIdFromPath(pathAndQuery);
+  if (!/^rec[A-Za-z0-9]{14}$/.test(recordId)) {
+    throw new Error("lean receipt write requires an exact record id");
+  }
+  const rows = await supabaseRest(
+    env,
+    "platform_outputs?airtable_record_id=eq." + encodeURIComponent(recordId) + "&select=error_messages&limit=1",
+  );
+  if (!Array.isArray(rows) || rows.length !== 1) {
+    throw new Error("lean receipt write missing stored bag");
+  }
+  return supabaseRest(env, pathAndQuery, {
+    ...options,
+    body: {
+      ...body,
+      error_messages: mergeScannedReceiptWrite(rows[0]?.error_messages, options.scannedBag, body.error_messages),
+    },
+  });
+}
+
 async function applyStoredProjection(env, table, rows, column) {
   const ids = [...new Set(rows.map((row) => row?.airtable_record_id).filter(Boolean))];
   if (!ids.length) return rows;
@@ -6821,7 +6884,7 @@ export async function backfillRunnerRecordProjections(env, deps = {}) {
   const openOutputs = await supabaseRest(
     env,
     `platform_outputs?do_not_publish=eq.false&output_status=neq.Published&output_status=neq.Cancelled`
-      + `&select=airtable_record_id,error_messages,content_item_id`
+      + `&select=airtable_record_id,error_messages:studio_home_overview_error_messages,content_item_id`
       + `&order=output_number.desc.nullslast&limit=${scanLimit}`,
   ).catch(() => []);
   const unmarkedOutputs = (openOutputs || [])

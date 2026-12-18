@@ -39,7 +39,9 @@ test("actual cron scans canonical exact rows, rechecks revisions and calls only 
   assert.deepEqual(calls,[["finish",id]]);
   assert.equal(result.results[1].status,"ok");
   assert.ok(queries[0].includes("FBS3_FINISH_VERIFY_ONLY"));
+  assert.ok(queries[0].includes("error_messages:studio_home_overview_error_messages"));
   assert.ok(queries[1].includes("publish_retry_eligible=eq.true"));
+  assert.ok(queries.some(path=>path.startsWith("platform_outputs?airtable_record_id")&&path.includes("select=")&&path.includes(",error_messages,")&&!path.includes("studio_home_overview_error_messages")));
   const changed=await runSavedFacebookFinishCron({healthy:()=>true,now:()=>now,outageBlock:deny,
     read:async path=>path.startsWith("platform_outputs?airtable_record_id")?[{...row,updated_at:"different"}]:
       path.includes("FBS3_FINISH_VERIFY_ONLY")?[]:[row],pulse:async()=>assert.fail("changed row must not pulse")});

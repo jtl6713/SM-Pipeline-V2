@@ -7,7 +7,7 @@
  *
  * Status-only / schedule-free. Never creates Meta objects. Never Approves.
  */
-import { supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
+import { patchOutputReceipts, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
 
 export const PARENT_READY_RESTORE_RECEIPT = "Studio_Carousel_Parent_Ready_Restore_v1";
 
@@ -99,7 +99,7 @@ export async function studioHealIgCarouselParentReadyRestore(env, options = {}) 
     "airtable_record_id", "output_number", "platform", "platform_output_type",
     "review_status", "output_status", "do_not_publish", "auto_publish_enabled",
     "test_run_id", "published_at", "platform_post_url", "scheduled_post_date",
-    "ig_carousel_status", "error_messages",
+    "ig_carousel_status", "error_messages:studio_home_overview_error_messages",
   ].join(",");
   // Values with spaces inside or=/and= must be double-quoted (PGRST100).
   const q = (value) => encodeURIComponent(`"${value}"`);
@@ -143,10 +143,10 @@ export async function studioHealIgCarouselParentReadyRestore(env, options = {}) 
   for (const row of rows) {
     const patch = carouselParentReadyRestorePatch(row, nowMs);
     if (!patch) continue;
-    await supabaseRest(env,
+    await patchOutputReceipts(env,
       "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id)
       + "&published_at=is.null",
-      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" } });
+      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" }, scannedBag: row.error_messages });
     healed.push({
       id: row.airtable_record_id,
       output_number: row.output_number ?? null,

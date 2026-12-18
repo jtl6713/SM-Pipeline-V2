@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import {
   PREFLIGHT_KEY, assessSchedulingPreflight, schedulingPreflightSignature,
   verifiedSchedulingPreflight, probeSchedulingMedia,
-  sweepSchedulingApprovalPreflight,
+  sweepSchedulingApprovalPreflight, preflightSignatureByteLength,
+  PREFLIGHT_SIGNATURE_MAX_BYTES,
 } from "./scheduling-approval-preflight.mjs";
 import { classifyFactoryLane, factoryCardFromRow } from "./factory-desk.mjs";
 
@@ -185,8 +186,9 @@ test("#2618: Worker five-minute cron and Factory projection wire technical prefl
   assert.match(factory,/scheduling_approval_ready: schedulingTechnicalReady === true/);
   assert.match(factory,/Scheduling approval ready/);
   const scan=readFileSync(new URL("./scheduling-approval-preflight.mjs",import.meta.url),"utf8");
-  assert.match(scan,/PREFLIGHT_SIGNATURE_MAX_CHARS = 4096/);
-  assert.match(scan,/eligibility\.signature \|\| ""\)\.length > PREFLIGHT_SIGNATURE_MAX_CHARS/);
+  assert.match(scan,/PREFLIGHT_SIGNATURE_MAX_BYTES = 262144/);
+  assert.match(scan,/preflightSignatureByteLength\(eligibility\.signature\) > PREFLIGHT_SIGNATURE_MAX_BYTES/);
+  assert.doesNotMatch(scan,/PREFLIGHT_SIGNATURE_MAX_CHARS/);
   assert.doesNotMatch(scan,/\b(?:auto_publish_enabled|scheduled_post_date|review_status|output_status|publish_status)\s*:\s*["'](?:Approved|Ready to Schedule|Scheduled|Published)/);
 });
 
@@ -262,4 +264,73 @@ test("#2618: provisional date stays unchanged after actual Supabase CAS PATCH an
   assert.equal(row.publish_status,null);
   assert.equal(row.auto_publish_enabled,null);
   assert.equal(verifiedSchedulingPreflight(row),true);
+});
+
+test("preflight signature ceiling uses UTF-8 bytes and keeps a valid emoji receipt", async (t) => {
+  const emojiCaption = "Chicago skyline " + "🌃".repeat(1100);
+  const row = output({ output_caption: emojiCaption });
+  const signature = schedulingPreflightSignature(row);
+  const bytes = preflightSignatureByteLength(signature);
+  assert.ok(signature.length <= 4096, "synthetic emoji signature stays within the old UTF-16 check");
+  assert.ok(bytes > 4096, "the same signature exceeds the old byte ceiling");
+  assert.ok(bytes <= PREFLIGHT_SIGNATURE_MAX_BYTES);
+  assert.equal(assessSchedulingPreflight(row).ready, true);
+
+  const before = globalThis.fetch;
+  t.after(() => { globalThis.fetch = before; });
+  let patches = 0;
+  globalThis.fetch = async (raw, init = {}) => {
+    const uri = new URL(raw);
+    assert.equal(uri.origin, BASE);
+    if ((init.method || "GET") === "GET" && uri.pathname.endsWith("/content_items")) {
+      return Response.json([{ id: row.content_item_id, airtable_record_id: "recContent1234567" }]);
+    }
+    if ((init.method || "GET") === "GET") return Response.json([row]);
+    patches += 1;
+    const body = JSON.parse(init.body);
+    Object.assign(row, body);
+    return Response.json([row]);
+  };
+  const result = await sweepSchedulingApprovalPreflight(
+    { SUPABASE_URL: BASE, SUPABASE_SERVICE_ROLE_KEY: "test" },
+    { limit: 1, fetchImpl: mediaFetch, clock: () => new Date("2026-12-18T22:00:00Z") },
+  );
+  assert.equal(result.verified, 1);
+  assert.equal(patches, 1);
+  assert.equal(verifiedSchedulingPreflight(row), true);
+  assert.equal(verifiedSchedulingPreflight({ ...row, output_caption: emojiCaption + " changed" }), false);
+  assert.equal(verifiedSchedulingPreflight({ ...row, thumbnail_url: CDN + "studio/previews/thumbnails/other.png" }), false);
+  assert.equal(verifiedSchedulingPreflight({ ...row, do_not_publish: true }), false);
+  assert.equal(verifiedSchedulingPreflight({ ...row, review_status: "Approved" }), false);
+
+  const migration = await import("node:fs").then((fs) => fs.readFileSync(new URL("./migrations/20261218_preflight_signature_byte_cap.sql", import.meta.url), "utf8"));
+  assert.match(migration, /octet_length\([\s\S]*<= 262144/);
+  assert.doesNotMatch(migration, /<= 4096/);
+  const arm = await import("node:fs").then((fs) => fs.readFileSync(new URL("./migrations/20261218_past_due_arm_lean_merge.sql", import.meta.url), "utf8"));
+  assert.match(arm, /COALESCE\(error_messages, '\{\}'::jsonb\)\s+- COALESCE\(p_error_remove/);
+  assert.match(arm, /\|\| COALESCE\(p_error_set, '\{\}'::jsonb\)/);
+});
+
+test("preflight writer skips a signature above the UTF-8 byte ceiling", async (t) => {
+  const row = output({ output_caption: "x".repeat(PREFLIGHT_SIGNATURE_MAX_BYTES) });
+  assert.ok(preflightSignatureByteLength(schedulingPreflightSignature(row)) > PREFLIGHT_SIGNATURE_MAX_BYTES);
+  const before = globalThis.fetch;
+  t.after(() => { globalThis.fetch = before; });
+  let patches = 0;
+  globalThis.fetch = async (raw, init = {}) => {
+    const uri = new URL(raw);
+    if ((init.method || "GET") === "GET" && uri.pathname.endsWith("/content_items")) {
+      return Response.json([{ id: row.content_item_id, airtable_record_id: "recContent1234567" }]);
+    }
+    if ((init.method || "GET") === "GET") return Response.json([row]);
+    patches += 1;
+    return Response.json([row]);
+  };
+  const result = await sweepSchedulingApprovalPreflight(
+    { SUPABASE_URL: BASE, SUPABASE_SERVICE_ROLE_KEY: "test" },
+    { limit: 1, fetchImpl: mediaFetch },
+  );
+  assert.equal(result.verified, 0);
+  assert.equal(result.skipped, 1);
+  assert.equal(patches, 0);
 });
