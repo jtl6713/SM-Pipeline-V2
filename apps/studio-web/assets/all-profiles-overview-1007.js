@@ -371,12 +371,22 @@
       }
     }
     const profiles = [...state.rows, total];
+    // A stale/incomplete generation cannot establish that an entire active
+    // profile is empty. Keep other cached counts, but never imply that the
+    // all-profile total is complete until the zero is verified by fresh data.
+    const inventoryUnverified = stale || cooling || Boolean(error) || state.manualRefreshing
+      || state.refreshTone === "error" || state.refreshTone === "warn";
+    const unknownInventory = inventoryUnverified
+      ? state.rows.filter(row => platformOrder.every(p => row.ready_by_platform?.[p] === 0))
+      : [];
+    const unknownIds = new Set(unknownInventory.map(row => row.id));
     const tableRows = {
       scheduled: profiles.map((r, i) => {
         const scheduledTotal = platformOrder.reduce((sum, p) => sum + (Number(r.ready_by_platform?.[p]) || 0), 0);
+        const unknown = unknownIds.has(r.id) || (i === state.rows.length && unknownIds.size > 0);
         return `<tr class="${i === state.rows.length ? "all-profiles-total" : ""}"><th scope="row">${esc(r.name)}</th>
-          ${platformOrder.map((p) => `<td data-label="${p}">${Number(r.ready_by_platform?.[p]) || 0}</td>`).join("")}
-          <td data-label="Total scheduled"><strong>${scheduledTotal}</strong></td></tr>`;
+          ${platformOrder.map((p) => `<td data-label="${p}">${unknown ? "—" : Number(r.ready_by_platform?.[p]) || 0}</td>`).join("")}
+          <td data-label="Total scheduled"><strong>${unknown ? "—" : scheduledTotal}</strong></td></tr>`;
       }).join(""),
       issues: profiles.map((r, i) => {
         const calendar = approvedCalendarCounts(r, now);
@@ -397,7 +407,7 @@
           <td data-label="Total pipeline items"><strong>${productionCount(r) === null ? "—" : r.ideas + productionCount(r) + r.approval}</strong></td></tr>`;
       }).join(""),
     };
-    const statusText = refreshStatusText({ stale, error, cooling });
+    const statusText = [refreshStatusText({ stale, error, cooling }), unknownInventory.length ? `Inventory unverified for ${unknownInventory.map(r=>r.name).join(", ")}; — means unknown, not zero. All-profile totals unavailable.` : ""].filter(Boolean).join(" · ");
     const publicationWarning=publicationHealthText();
     const refreshText = state.manualRefreshing ? "Refreshing…" : "Refresh";
     const disabled = state.manualRefreshing ? ' disabled aria-disabled="true"' : "";
