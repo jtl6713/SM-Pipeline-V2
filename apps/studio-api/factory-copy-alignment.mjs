@@ -11,7 +11,7 @@ const has=(text,city)=>CITIES[city].some(name=>{
 const clipIds=x=>[x?.source_asset_id,x?.media_asset_record_id,x?.mediaAssetRecordId].filter(Boolean).map(String);
 const masterIds=x=>[x?.id,x?.media_asset_record_id,x?.mediaAssetRecordId].filter(Boolean).map(String);
 
-export async function reviewFactoryOutputCopy(entry,{readRequest,review}={}) {
+export async function reviewFactoryOutputCopy(entry,{readRequest,readAsset,review}={}) {
   const row=entry?.row||{}, market=norm(entry?.profileMarket)==="new york"?"new york city":norm(entry?.profileMarket);
   const copy=[row.output_title,row.output_caption,row.output_hashtags].filter(Boolean).join("\n");
   if (!Object.hasOwn(CITIES,market)||!copy||!entry?.productionRequestId)
@@ -26,13 +26,23 @@ export async function reviewFactoryOutputCopy(entry,{readRequest,review}={}) {
     const clips=row.selected_assets?.selected_clips, masters=request.master_assets;
     if (!Array.isArray(clips)||!clips.length||clips.length>25||!Array.isArray(masters))
       return {status:"uncertain",reason:"selected_asset_metadata_unavailable"};
-    const actual=[];
+    const actual=[], recovered=[];
     for (const clip of clips) {
       const ids=clipIds(clip);
       const matches=ids.length?masters.filter(master=>masterIds(master).some(id=>ids.includes(id))):[];
       if(matches.length!==1) return {status:"uncertain",reason:"selected_asset_identity_unverified"};
       const asset=matches[0];
-      actual.push({location:String(asset.location||""),description:String(asset.description||""),topic:String(asset.topic||"")});
+      let location=String(asset.location||"");
+      if(!location.trim() && typeof readAsset==="function") {
+        const mediaId=String(asset.media_asset_record_id||asset.mediaAssetRecordId||"");
+        if(!/^rec[A-Za-z0-9]{14}$/.test(mediaId) || !entry.profileId) return {status:"uncertain",reason:"asset_location_unverified"};
+        const media=await readAsset(mediaId);
+        if(!media || !media.updated_at || media.airtable_record_id!==mediaId || media.metadata?.content_profile_airtable_id!==entry.profileId || !String(media.metadata?.location||"").trim())
+          return {status:"uncertain",reason:"asset_location_unverified"};
+        location=String(media.metadata.location);
+        recovered.push({id:mediaId,updated_at:media.updated_at,metadata:media.metadata});
+      }
+      actual.push({location,description:String(asset.description||""),topic:String(asset.topic||"")});
     }
     const result=await review({market:entry.profileMarket,title:row.output_title||"",caption:copy,assets:actual});
     if(result?.status==="confirmed_mismatch"&&result.field==="caption"&&typeof result.reason==="string"&&result.reason.trim()) {
@@ -42,6 +52,11 @@ export async function reviewFactoryOutputCopy(entry,{readRequest,review}={}) {
       if (!fresh || fresh.id!==request.id || JSON.stringify(fresh.master_assets)!==JSON.stringify(request.master_assets)
           || fresh.origin!==request.origin || fresh.production_notes!==request.production_notes)
         return {status:"uncertain",reason:"source_changed_during_review"};
+      for (const source of recovered) {
+        const current=await readAsset(source.id);
+        if(!current || current.updated_at!==source.updated_at || JSON.stringify(current.metadata)!==JSON.stringify(source.metadata))
+          return {status:"uncertain",reason:"asset_changed_during_review"};
+      }
       return {status:"confirmed_mismatch",reason:result.reason.slice(0,240)};
     }
     return {status:"clear_or_uncertain",reason:"no_confirmed_output_mismatch"};
