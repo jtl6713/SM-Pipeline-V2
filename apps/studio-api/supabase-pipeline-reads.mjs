@@ -1,3 +1,4 @@
+import {recordSupabaseEgressSample} from "./supabase-egress-sample.mjs";
 import {FACTORY_2593_IDS,factory2593InspectionSourceRow} from "./factory-creative-qa-2593.mjs";
 import {historicalTikTokCatchupIds} from "./historical-backlog-mae.mjs";
 import { newCandidatePhotoWatch } from "./candidate-photo-watch-default.mjs";
@@ -568,6 +569,7 @@ export async function supabaseRest(env, pathAndQuery, { method = "GET", body = n
   const text = await res.text();
   let parsed = null;
   try { parsed = text ? JSON.parse(text) : null; } catch { parsed = text; }
+  if (!base.includes("example.supabase.co")) recordSupabaseEgressSample(env,{url,method,response:res,text,parsed});
   if (!res.ok) {
     const detail = typeof parsed === "string" ? parsed.slice(0, 400) : JSON.stringify(parsed).slice(0, 400);
     const error = new Error(`Supabase ${method} ${url} failed ${res.status}: ${detail}`);

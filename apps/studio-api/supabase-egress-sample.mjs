@@ -1,0 +1,47 @@
+// #2670: sampled, best-effort client payload telemetry. No new DB/network
+// calls, no query values, raw URLs, credentials, bodies or personal data in logs.
+const ENDPOINTS=new Set(["platform_outputs","production_requests","content_items","content_profiles",
+ "idea_candidates","media_assets","engagement_settings","production_request_outputs",
+ "studio_media_transfer_queue","studio_media_transfer_targets","studio_users","studio_memberships",
+ "organizations","brands","idea_batches","quality_agent_recovery_events","rpc"]);
+const MAX_UTF8_SAMPLE_CHARS=1024*1024;
+const FRACTION=0.01,MAX_PER_ISOLATE_MINUTE=20;
+function projectionFingerprint(select){
+ if(select===null)return "implicit-all";
+ let hash=2166136261;
+ for(let i=0;i<Math.min(select.length,2048);i++){hash^=select.charCodeAt(i);hash=Math.imul(hash,16777619);}
+ return (select.includes("*")?"wildcard:":"projected:")+(hash>>>0).toString(16).padStart(8,"0");
+}
+export function buildSupabaseEgressSample({url,method,response,text,parsed}){
+ const u=new URL(url);
+ const route=u.pathname.match(/^\/rest\/v1\/([a-zA-Z0-9_]+)(?:\/|$)/)?.[1];
+ if(!route)return null;
+ const endpoint=ENDPOINTS.has(route)?route:"other";
+ const verb=["GET","POST","PATCH","DELETE","PUT","HEAD"].includes(method)?method:"other";
+ const value=response.headers?.get("content-length");
+ const headerBytes=typeof value==="string"&&/^\d{1,15}$/.test(value)?Number(value):null;
+ const n=u.searchParams.get("limit");
+ const limit=typeof n==="string"&&/^\d{1,6}$/.test(n)?Number(n):null;
+ const chars=text.length;
+ return {schema:1,runtime:"studio-worker",endpoint,method:verb,status:response.status,
+  projection:projectionFingerprint(u.searchParams.get("select")),limit,
+  rows:Array.isArray(parsed)?parsed.length:null,
+  decoded_utf8_bytes:chars<=MAX_UTF8_SAMPLE_CHARS?new TextEncoder().encode(text).byteLength:null,
+  decoded_utf16_units:chars,reported_content_length:headerBytes,
+  sample_fraction:FRACTION,per_isolate_minute_cap:MAX_PER_ISOLATE_MINUTE};
+}
+export function makeSupabaseEgressSampler({random=Math.random,now=Date.now,log=entry=>console.info("SUPABASE_EGRESS_SAMPLE_2670",JSON.stringify(entry))}={}){
+ let minute=-1,emitted=0;
+ return (env,input)=>{
+  try{
+   if(env?.STUDIO_SUPABASE_EGRESS_SAMPLE_ENABLED==="false"||random()>=FRACTION)return;
+   const slot=Math.floor(now()/60000);
+   if(slot!==minute){minute=slot;emitted=0;}
+   if(emitted>=MAX_PER_ISOLATE_MINUTE)return;
+   const entry=buildSupabaseEgressSample(input);
+   if(!entry)return;
+   emitted++;log(entry);
+  }catch{/* telemetry must never alter canonical result or failure behavior */}
+ };
+}
+export const recordSupabaseEgressSample=makeSupabaseEgressSampler();
