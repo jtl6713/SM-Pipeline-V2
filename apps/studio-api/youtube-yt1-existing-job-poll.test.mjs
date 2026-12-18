@@ -17,6 +17,7 @@ test("stranded YT1 job discovery is approval-, hold-, identity- and due-fenced",
     assert.ok(q.getAll("or").includes(`(error_messages->>${key}.is.null,error_messages->>${key}.eq.)`));
   }
   assert.ok(q.getAll("or").includes("(publish_next_retry_at.is.null,publish_next_retry_at.lte.now())"));
+  assert.ok(q.getAll("or").some(v => v.startsWith("(error_messages->>YouTube_Last_Checked_At.is.null,") && v.includes("YouTube_Last_Checked_At.lt.")));
 });
 
 test("new guarded continuation cannot initiate or clear an upload", () => {
