@@ -1,6 +1,6 @@
 import {qualifyAutomaticIdeaPhoto} from "./idea-photo-source-readiness.mjs";
 import {candidateMediaEligible,candidateMediaIds,candidateRequiresNewMedia,candidateAssetIsNew,candidateWatchLocationMatches,commitCandidateMedia} from "./idea-candidate-media.mjs";
-import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds,parseIdeaNotedMediaIds} from "./idea-photo-wait.mjs";
+import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds,parseIdeaNotedMediaIds,ideaLibraryHasToken} from "./idea-photo-wait.mjs";
 import {selectedVoCandidate,SELECTED_VO_MAX,SELECTED_VO_MIN} from "./selected-voiceover-intake.mjs";
 import {buildSelectedVoIntent,PENDING_SELECT} from "./selected-voiceover-pending.mjs";
 import {autonomousItem4Platforms} from "./autonomous-produce.mjs";
@@ -77,10 +77,20 @@ export function automaticNarratedAsset(fields,asset,profileId,rejectReason){
     !list(fields.Studio_Candidate_Auto_Assigned_Ids).includes(asset?.id);
   if(!asset?.id||productionPhotoWaitRejectedIds(fields.Production_Config_Notes).includes(asset.id)||
       (!ownerSelected && !candidateAssetIsNew(fields,asset)))return null;
-  // For acquisition briefs retain the exact existing locality contract.
-  if(candidateRequiresNewMedia(fields)?!candidateWatchLocationMatches(fields,asset):
-      (!locality(fields.Primary_Location)||locality(fields.Primary_Location)!==locality(a.Location)))return null;
-  const qualified=qualifyAutomaticIdeaPhoto(asset,profileId,{rejectReason,allowLowQuality:ownerSelected});
+  // The ordinary existing-library selection can contain fully qualified
+  // legacy catalog originals with detailed locality ("Prospect Park,
+  // Brooklyn, New York City"). Require the complete named place in the
+  // classified Location, not equality with the whole address or a filename.
+  // Do not let an adjacent venue, asset title, or generic token stand in for
+  // the requested place. Acquisition retains its stricter existing contract.
+  const acquisition=candidateRequiresNewMedia(fields);
+  const target=locality(fields.Primary_Location);
+  if(acquisition?!candidateWatchLocationMatches(fields,asset):
+      (!target||!String(a.Location||"").split(",").some(component=>ideaLibraryHasToken(locality(component),target))))return null;
+  const ordinaryOwnerOriginal=!acquisition&&ownerSelected&&fields.Asset_Sourcing_Mode==="existing"&&
+      fields.Studio_Production_Mode==="automatic"&&fields.Studio_Production_Source==="idea";
+  const qualified=qualifyAutomaticIdeaPhoto(asset,profileId,{rejectReason,allowLowQuality:ownerSelected,
+    requireRawRole:ordinaryOwnerOriginal,requireExplicitEligibility:!ordinaryOwnerOriginal});
   return qualified.ok?{id:qualified.id,drive:qualified.drive,preferred:qualified.preferred}:null;
 }
 
