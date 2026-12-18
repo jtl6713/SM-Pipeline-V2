@@ -119,6 +119,26 @@ def ytp1_eligibility_reason(
     return None
 
 
+def stranded_yt1_upload_poll(record: dict[str, Any]) -> bool:
+    """Only poll an existing upload; do not grant new-upload authority."""
+    fields = record.get("fields", {})
+    return (
+        _ci(field_str(record, "YouTube_Stage")) == _ci(STAGE_YT1)
+        and _ci(field_str(record, "Platform")) == "youtube"
+        and _ci(field_str(record, "Review_Status")) == "approved"
+        and _ci(field_str(record, "Output_Status")) == "approved for publishing"
+        and _ci(field_str(record, "Publish_Status")) in {"publishing", "ready to publish"}
+        and _ci(field_str(record, "Publish_Method")) == "automated"
+        and as_bool(fields.get("Auto_Publish_Enabled"), False)
+        and not as_bool(fields.get("Do_Not_Publish"), False)
+        and bool(field_str(record, "YouTube_Upload_Job_ID"))
+        and not any(field_str(record, key) for key in (
+            "Test_Run_ID", "Publish_Hold_Reason", "Published_At",
+            "Platform_Post_ID", "Platform_Post_URL", "YouTube_Video_ID",
+        ))
+    )
+
+
 def yts1_eligibility_reason(
     record: dict[str, Any],
     *,
@@ -127,8 +147,10 @@ def yts1_eligibility_reason(
 ) -> str | None:
     if not str(record.get("id") or "").strip():
         return "missing_record_id"
-    if _ci(field_str(record, "YouTube_Stage")) != _ci(STAGE_YT2):
-        return "youtube_stage_not_yt2"
+    stage = _ci(field_str(record, "YouTube_Stage"))
+    if stage != _ci(STAGE_YT2):
+        if stage != _ci(STAGE_YT1) or not stranded_yt1_upload_poll(record):
+            return "youtube_stage_not_yt2"
     if not field_str(record, "YouTube_Upload_Job_ID"):
         return "missing_upload_job_id"
     if field_str(record, "YouTube_Video_ID"):
