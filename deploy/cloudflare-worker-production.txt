@@ -1,3 +1,5 @@
+2026-12-17 CT — Worker 0.10.1311-pastdue-tt-prep-975a retry: leave Worker in place on Canonical Supabase read unavailable during All Profiles verify (50195225042/50196772945 rolled back after upload). Pulse FB2 when photo IDs exist; TTD2 when Processing+inbox. Confirm live 0.10.1311; holds stay unpublished.
+
 2026-12-17 CT — Worker 0.10.1311-pastdue-tt-prep-975a: Past Due TikTok CDN arm also admits Preparing Assets with a stale TTD0 lock (12994/13120). Includes #5012 hold fence after run 50195225042 rolled back on overview verify bridge HTTP 521. Confirm live 0.10.1311; holds stay unpublished; no premature Published stamps.
 
 2026-12-17 CT — Redeploy Worker 0.10.1310-pastdue-hold-fence-975a after #5012 run 50195225042 rolled back on post-upload All Profiles force-refresh verify bridge HTTP 521. Same source as #5012; no behavior change. Confirm live version 0.10.1310 and that Home Past Due continues excluding publish_hold_reason. Preserve holds and publishing gates.
