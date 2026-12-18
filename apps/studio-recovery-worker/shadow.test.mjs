@@ -215,3 +215,42 @@ test('source failure telemetry is restricted to fixed non-sensitive reasons',()=
  assert.equal(recoveryInventoryFailureReason(Error('credential=private')),'recovery_inventory_unavailable');
  assert.equal(recoveryInventoryFailureReason(null),'recovery_inventory_unavailable');
 });
+
+
+test('identical full observation suppresses canonical scope read; changed auxiliary receipt never does', async()=>{
+ const t=Date.now();let calls=0;let current=snapshot(t);
+ const opts={readInventory:async()=>current,readProfiles:async()=>{calls++;return profiles.map(id=>({id}));},now:()=>t};
+ const first=await readScopeVerifiedRecoveryInventory(profiles,{...opts,previousFingerprint:null});
+ assert.match(first.sourceFingerprint,/^[a-f0-9]{64}$/);assert.equal(calls,1);
+ assert.deepEqual(await readScopeVerifiedRecoveryInventory(profiles,{...opts,previousFingerprint:first.sourceFingerprint}),
+   {unchanged:true,fingerprint:first.sourceFingerprint});
+ assert.equal(calls,1);
+ current={...current,predueObservation:{observedAt:t}};
+ const second=await readScopeVerifiedRecoveryInventory(profiles,{...opts,previousFingerprint:first.sourceFingerprint});
+ assert.notEqual(second.sourceFingerprint,first.sourceFingerprint);assert.equal(calls,2);
+ await assert.rejects(readScopeVerifiedRecoveryInventory(profiles,{...opts,previousFingerprint:second.sourceFingerprint,circuitOpen:()=>true}),/circuit_open/);
+ assert.equal(calls,2);
+});
+
+test('unchanged observation preserves previous heartbeat and does not invoke interventions',async()=>{
+ const t=Date.now(),storage=storageMock(),fingerprint='a'.repeat(64),modeKey=AGENTS.join(',');
+ await storage.put('shadow:slot',{slot:Math.floor(t/300000)-1,state:'complete',fingerprint,modeKey,verifiedAt:t-1000});
+ const old={status:'shadow',heartbeatAt:t-1000,rawCount:2};
+ await storage.put('shadow:agent:past_due',old);
+ let calls=0;const state=new RecoveryShadowState({storage},{...shadowEnv,STUDIO_RECOVERY_SOURCE:{
+    readInventory:async opts=>{calls++;assert.equal(opts.previousFingerprint,fingerprint);return {unchanged:true,fingerprint};}
+ }});
+ assert.equal((await (await state.fetch(tick(t))).json()).status,'unchanged_no_new_observation');
+ assert.equal(calls,1);assert.deepEqual(await storage.get('shadow:agent:past_due'),old);
+});
+
+test('active intervention always requests full current scope verification even with matching fingerprint',async()=>{
+ const t=Date.now(),storage=storageMock(),fingerprint='a'.repeat(64);
+ await storage.put('shadow:slot',{slot:Math.floor(t/300000)-1,state:'complete',fingerprint,modeKey:AGENTS.join(','),verifiedAt:t-1000});
+ let called=0,actions=0;
+ const state=new RecoveryShadowState({storage},{...shadowEnv,RECOVERY_IDEAS_INTERVENTION:'true',
+   STUDIO_RECOVERY_SOURCE:{readInventory:async(...args)=>{assert.equal(args.length,0);called++;return snapshot(t);}},
+   STUDIO_RECOVERY_ACTIONS:{runIdeas:async()=>{actions++;return {status:'returned'};}}});
+ assert.equal((await (await state.fetch(tick(t))).json()).status,'observed');
+ assert.equal(called,1);assert.equal(actions,1);
+});
