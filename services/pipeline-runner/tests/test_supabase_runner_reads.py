@@ -812,3 +812,27 @@ def test_render_output_detects_canonical_revision_without_output_receipt(monkeyp
     with pytest.raises(SelectedPhotoJobConflict, match="receipt missing"):
         current_render_identity(client, output)
     assert len(seen) == 1
+
+
+def test_output_identity_only_list_projects_no_full_json_or_manifest(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    seen = []
+    def fake_request(method, url, *, headers, json, timeout):
+        seen.append(parse_qs(urlsplit(url).query))
+        return Response([
+            {"airtable_record_id": "recTyped", "output_number": 7, "compat_output_id": 99},
+            {"airtable_record_id": "recLegacy", "output_number": None, "compat_output_id": 8},
+            {"airtable_record_id": "recMissing", "output_number": None, "compat_output_id": None},
+        ])
+    monkeypatch.setattr(requests, "request", fake_request)
+    rows = _client().list_records(PLATFORM_OUTPUTS_TABLE, fields=["Output_ID"], max_records=5,
+                                  sort_field="Output_ID", sort_direction="desc")
+    assert rows == [
+        {"id": "recTyped", "fields": {"Output_ID": 7}},
+        {"id": "recLegacy", "fields": {"Output_ID": 8}},
+        {"id": "recMissing", "fields": {}},
+    ]
+    assert len(seen) == 1
+    assert seen[0]["select"] == ["airtable_record_id,output_number,compat_output_id:error_messages->Output_ID"]
+    assert seen[0]["limit"] == ["5"]
+    assert seen[0]["order"] == ["output_number.desc"]
