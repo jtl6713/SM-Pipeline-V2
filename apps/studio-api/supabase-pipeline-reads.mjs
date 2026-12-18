@@ -4353,6 +4353,7 @@ export async function listSupabaseDeskHealOutputs(env, {
   contentAirtableId = "",
   admissionOnly = false,
   queueDiscoveryOnly = false,
+  publishMonitorDiscoveryOnly = false,
 } = {}) {
   if (!studioSupabaseConfigured(env)) throw new Error("Supabase desk heal read is not configured");
   const capped = Math.max(1, Math.min(80, Number(limit) || 30));
@@ -4382,8 +4383,17 @@ export async function listSupabaseDeskHealOutputs(env, {
       : kind === "ttd2_processing"
         ? `order=error_messages->>TikTok_Draft_Last_Checked_At.${direction}.nullsfirst`
         : `order=output_number.${direction}.nullslast`;
-  const select = kind === "render_queue" && queueDiscoveryOnly
-    ? RENDER_QUEUE_RECEIPT_SELECT : deskHealSelect(kind);
+  // Only callers that independently reread under their existing action gate
+  // may request this shape. Keep the saved provider ID for changed-draft detection.
+  if (publishMonitorDiscoveryOnly && !["ttd2_processing", "ttd3_email"].includes(kind)) {
+    throw new Error("Unsupported publishing monitor discovery lane");
+  }
+  const select = publishMonitorDiscoveryOnly
+    ? (kind === "ttd2_processing"
+      ? "airtable_record_id,draft_publish_id:error_messages->TikTok_Draft_Publish_ID"
+      : "airtable_record_id")
+    : kind === "render_queue" && queueDiscoveryOnly
+      ? RENDER_QUEUE_RECEIPT_SELECT : deskHealSelect(kind);
   const filterOptions = { nowMs, requireAutoPublish, ordinaryOnly, cutoffIso, contentAirtableId, admissionOnly };
   if (kind === "render_unfetchable" || kind === "inventory_unfetchable") {
     const matches = [];
@@ -4413,7 +4423,10 @@ export async function listSupabaseDeskHealOutputs(env, {
   );
   return (Array.isArray(rows) ? rows : [])
     .filter((row) => row?.airtable_record_id)
-    .map(shapeDeskHealRecord);
+    .map(row => publishMonitorDiscoveryOnly
+      ? { id: row.airtable_record_id, fields: kind === "ttd2_processing" && row.draft_publish_id != null
+          ? { TikTok_Draft_Publish_ID: row.draft_publish_id } : {} }
+      : shapeDeskHealRecord(row));
 }
 
 export function deskRequestFilter(kind) {
@@ -4471,11 +4484,13 @@ export async function readSupabaseMaeOutput(env, airtableId) {
   if (!id) return null;
   const rows = await supabaseRest(
     env,
-    `platform_outputs?airtable_record_id=eq.${encodeURIComponent(id)}&select=airtable_record_id,platform,scheduled_post_date,youtube_scheduled_publish_at,studio_scheduled_at,publish_status,output_status,review_status,studio_output_type,format,do_not_publish,error_messages&limit=1`,
+    `platform_outputs?airtable_record_id=eq.${encodeURIComponent(id)}&select=airtable_record_id,platform,scheduled_post_date,youtube_scheduled_publish_at,studio_scheduled_at,publish_status,output_status,review_status,studio_output_type,format,do_not_publish,studio_notes:error_messages->Studio_Output_Notes,publish_error_stage:error_messages->Publish_Error_Stage&limit=1`,
   );
   const row = Array.isArray(rows) ? rows[0] : null;
   if (!row?.airtable_record_id) return null;
-  return maeScheduleFieldsFromSupabase(row, "");
+  return maeScheduleFieldsFromSupabase({ ...row, error_messages: {
+    Studio_Output_Notes: row.studio_notes, Publish_Error_Stage: row.publish_error_stage,
+  } }, "");
 }
 
 const HOME_FAILURE_STATUSES = [
