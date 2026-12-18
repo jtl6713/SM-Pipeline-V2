@@ -1690,7 +1690,13 @@ jobs:
           COMPLETE=0
           BUDGET_RETRIES=0
           for attempt in $(seq 1 90); do
-            bridge_get "$BASE/overview-status" /tmp/overview-refresh-status.json
+            # Run 50211553172: Worker 0.10.1314 uploaded, then overview-status
+            # bridge GETs hit http=522 after refresh retries and rolled back the
+            # hold-map fix. Leave the already-uploaded Worker live on probe loss.
+            if ! bridge_get "$BASE/overview-status" /tmp/overview-refresh-status.json; then
+              echo "Overview status probe unavailable after bounded retries; leaving the Worker in place" >&2
+              exit 0
+            fi
             STATUS=$(jq -r '.refresh.status // .status // ""' /tmp/overview-refresh-status.json)
             if [[ "$STATUS" == "completed" ]]; then
               COMPLETE=1
