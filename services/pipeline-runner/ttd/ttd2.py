@@ -112,8 +112,9 @@ def process_request(
     )
 
     settings = PipelineSettings(client)
-    delay = parse_int(settings.get("TIKTOK_DRAFT_POLL_DELAY_MINUTES"), DEFAULT_POLL_DELAY_MINUTES) or DEFAULT_POLL_DELAY_MINUTES
-    max_attempts = parse_int(settings.get("TIKTOK_DRAFT_MAX_POLL_ATTEMPTS"), DEFAULT_MAX_POLL_ATTEMPTS) or DEFAULT_MAX_POLL_ATTEMPTS
+    delay_setting, max_attempts_setting = settings.get_pair("TIKTOK_DRAFT_POLL_DELAY_MINUTES", "TIKTOK_DRAFT_MAX_POLL_ATTEMPTS")
+    delay = parse_int(delay_setting, DEFAULT_POLL_DELAY_MINUTES) or DEFAULT_POLL_DELAY_MINUTES
+    max_attempts = parse_int(max_attempts_setting, DEFAULT_MAX_POLL_ATTEMPTS) or DEFAULT_MAX_POLL_ATTEMPTS
     attempts = (parse_int(field(output, "TikTok_Draft_Poll_Attempt_Count"), 0) or 0) + 1
     timed_out = attempts >= max_attempts
     result["poll_attempt"] = attempts
