@@ -818,10 +818,30 @@ function outputRecordIdFromPath(pathAndQuery) {
   }
 }
 
+function receiptWriteDelta(scanned, written) {
+  const before = receiptObject(scanned);
+  const after = receiptObject(written);
+  const set = {};
+  const remove = [];
+  const expectedPresent = {};
+  const expectedAbsent = [];
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const inBefore = Object.prototype.hasOwnProperty.call(before, key);
+    const inAfter = Object.prototype.hasOwnProperty.call(after, key);
+    const changed = inBefore !== inAfter || (inBefore && inAfter && !receiptEqual(before[key], after[key]));
+    if (!changed) continue;
+    if (inBefore) expectedPresent[key] = before[key];
+    else expectedAbsent.push(key);
+    if (inAfter) set[key] = after[key];
+    else remove.push(key);
+  }
+  return { set, remove, expectedPresent, expectedAbsent };
+}
+
 /**
- * PATCH a Platform Output after one full-bag re-read. A scanned key that
- * changed after the lean read, or a compare-and-set miss on updated_at, is a
- * conflict: return null and do not report the row as healed.
+ * Merge only the receipt keys a lean scan changed. updated_at is not advanced
+ * by every writer, so the write fences those scanned key values in SQL and
+ * returns the record id. A key conflict or zero-row write returns null.
  */
 export async function patchOutputReceipts(env, pathAndQuery, options = {}) {
   const body = options.body;
@@ -832,31 +852,25 @@ export async function patchOutputReceipts(env, pathAndQuery, options = {}) {
   if (!/^rec[A-Za-z0-9]{14}$/.test(recordId)) {
     throw new Error("lean receipt write requires an exact record id");
   }
-  const rows = await supabaseRest(
-    env,
-    "platform_outputs?airtable_record_id=eq." + encodeURIComponent(recordId) + "&select=error_messages,updated_at&limit=1",
-  );
-  if (!Array.isArray(rows) || rows.length !== 1) {
-    throw new Error("lean receipt write missing stored bag");
+  if (!options.scannedBag || typeof options.scannedBag !== "object" || Array.isArray(options.scannedBag)) {
+    throw new Error("lean receipt write requires the scanned receipt bag");
   }
-  const updatedAt = String(rows[0]?.updated_at || "");
-  if (!updatedAt) return null;
-  const conflict = scannedReceiptConflict(rows[0]?.error_messages, options.scannedBag, body.error_messages);
-  if (conflict) return null;
-  const separator = String(pathAndQuery).includes("?") ? "&" : "?";
-  const casPath = /(?:^|[?&])updated_at=/.test(pathAndQuery)
-    ? pathAndQuery
-    : pathAndQuery + separator + "updated_at=eq." + encodeURIComponent(updatedAt);
-  const patched = await supabaseRest(env, casPath, {
-    ...options,
-    headers: { ...(options.headers || {}), Prefer: "return=representation" },
+  const delta = receiptWriteDelta(options.scannedBag, body.error_messages);
+  const columns = { ...body };
+  delete columns.error_messages;
+  const writtenId = await supabaseRest(env, "rpc/studio_lean_receipt_write", {
+    method: "POST",
     body: {
-      ...body,
-      error_messages: mergeScannedReceiptWrite(rows[0]?.error_messages, options.scannedBag, body.error_messages),
+      p_record_id: recordId,
+      p_columns: columns,
+      p_error_set: delta.set,
+      p_error_remove: delta.remove,
+      p_expected_present: delta.expectedPresent,
+      p_expected_absent: delta.expectedAbsent,
     },
   });
-  if (!Array.isArray(patched) || patched.length !== 1) return null;
-  return patched;
+  if (writtenId !== recordId) return null;
+  return [{ airtable_record_id: writtenId }];
 }
 
 async function applyStoredProjection(env, table, rows, column) {

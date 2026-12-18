@@ -80,8 +80,6 @@ export function carouselParentReadyRestorePatch(row, nowMs = Date.now()) {
       ig_carousel_status: "Parent Ready",
       do_not_publish: false,
       publish_retry_eligible: true,
-      publish_error_stage: null,
-      publish_error_message: null,
       error_messages: nextBag,
       updated_at: new Date(nowMs).toISOString(),
     },

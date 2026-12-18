@@ -36,26 +36,16 @@ test("lean receipt merge keeps historical keys and concurrent stored values", ()
   });
 });
 
-test("lean receipt write re-reads the stored bag once before a compare-and-set patch", async (t) => {
+test("lean receipt write merges changed keys and returns only the record id", async (t) => {
   const calls = [];
-  const stamp = "2026-12-18T22:00:00.000Z";
   const before = globalThis.fetch;
   t.after(() => { globalThis.fetch = before; });
   globalThis.fetch = async (raw, init = {}) => {
     const uri = new URL(raw);
     calls.push({ method: init.method || "GET", url: uri, body: init.body ? JSON.parse(init.body) : null, prefer: init.headers?.Prefer || "" });
-    if ((init.method || "GET") === "GET") {
-      assert.equal(uri.searchParams.get("select"), "error_messages,updated_at");
-      return Response.json([{
-        updated_at: stamp,
-        error_messages: {
-          Publish_Error_Stage: "old",
-          Studio_3466_Grand_Central_Rights_Responsibility_v1: { audit: true },
-        },
-      }]);
-    }
-    assert.equal(uri.searchParams.get("updated_at"), "eq." + stamp);
-    return Response.json([{ ok: true }]);
+    assert.equal(uri.pathname, "/rest/v1/rpc/studio_lean_receipt_write");
+    assert.equal(uri.searchParams.get("select"), null);
+    return Response.json(ID);
   };
   const patched = await patchOutputReceipts(
     { SUPABASE_URL: BASE, SUPABASE_SERVICE_ROLE_KEY: "test" },
@@ -63,19 +53,23 @@ test("lean receipt write re-reads the stored bag once before a compare-and-set p
     {
       method: "PATCH",
       scannedBag: { Publish_Error_Stage: "old" },
-      body: { error_messages: { Publish_Error_Stage: "", Heal: true }, updated_at: "now" },
+      body: { error_messages: { Publish_Error_Stage: "", Heal: true }, updated_at: "now", publish_status: "Ready to Publish" },
     },
   );
-  assert.equal(calls.filter((call) => call.method === "GET").length, 1);
-  assert.equal(calls.length, 2);
-  assert.equal(calls[1].method, "PATCH");
-  assert.match(calls[1].prefer, /return=representation/);
-  assert.deepEqual(patched, [{ ok: true }]);
-  assert.deepEqual(calls[1].body.error_messages, {
-    Publish_Error_Stage: "",
-    Studio_3466_Grand_Central_Rights_Responsibility_v1: { audit: true },
-    Heal: true,
-  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls.filter((call) => call.method === "GET").length, 0);
+  assert.doesNotMatch(calls[0].prefer, /return=representation/);
+  assert.deepEqual(patched, [{ airtable_record_id: ID }]);
+  assert.equal(Object.hasOwn(patched[0], "error_messages"), false);
+  assert.deepEqual(calls[0].body.p_error_set, { Publish_Error_Stage: "", Heal: true });
+  assert.deepEqual(calls[0].body.p_expected_present, { Publish_Error_Stage: "old" });
+  assert.deepEqual(calls[0].body.p_expected_absent, ["Heal"]);
+  assert.equal(calls[0].body.p_columns.publish_status, "Ready to Publish");
+  assert.equal(Object.hasOwn(calls[0].body.p_columns, "error_messages"), false);
+  const migration = readFileSync(new URL("./migrations/20261218_lean_receipt_write.sql", import.meta.url), "utf8");
+  assert.match(migration, /RETURNING stored\.airtable_record_id/);
+  assert.match(migration, /error_messages -> expected\.key IS DISTINCT FROM expected\.value/);
+  assert.doesNotMatch(migration, /SELECT \*/);
 });
 
 test("a changed scanned key conflicts instead of overwriting the newer stored value", async (t) => {
@@ -89,13 +83,8 @@ test("a changed scanned key conflicts instead of overwriting the newer stored va
   t.after(() => { globalThis.fetch = before; });
   globalThis.fetch = async (raw, init = {}) => {
     calls.push(init.method || "GET");
-    if ((init.method || "GET") === "GET") {
-      return Response.json([{
-        updated_at: "2026-12-18T22:00:00.000Z",
-        error_messages: { Publish_Error_Stage: "newer", Studio_3466_Owner_Creative_Copy_Repair_v1: { keep: true } },
-      }]);
-    }
-    throw new Error("conflict must not patch");
+    assert.match(String(raw), /rpc\/studio_lean_receipt_write/);
+    return Response.json(null);
   };
   const patched = await patchOutputReceipts(
     { SUPABASE_URL: BASE, SUPABASE_SERVICE_ROLE_KEY: "test" },
@@ -107,23 +96,19 @@ test("a changed scanned key conflicts instead of overwriting the newer stored va
     },
   );
   assert.equal(patched, null);
-  assert.deepEqual(calls, ["GET"]);
+  assert.deepEqual(calls, ["POST"]);
 });
 
-test("a compare-and-set miss between the fresh read and the patch is a conflict", async (t) => {
+test("a zero-row lean receipt write is a conflict", async (t) => {
   const calls = [];
   const before = globalThis.fetch;
   t.after(() => { globalThis.fetch = before; });
   globalThis.fetch = async (raw, init = {}) => {
-    const uri = new URL(raw);
-    calls.push({ method: init.method || "GET", updatedAt: uri.searchParams.get("updated_at") });
-    if ((init.method || "GET") === "GET") {
-      return Response.json([{
-        updated_at: "2026-12-18T22:00:00.000Z",
-        error_messages: { Publish_Error_Stage: "old" },
-      }]);
-    }
-    return Response.json([]);
+    calls.push(init.method || "GET");
+    assert.match(String(raw), /rpc\/studio_lean_receipt_write/);
+    const body = JSON.parse(init.body);
+    assert.deepEqual(body.p_expected_present, { Publish_Error_Stage: "old" });
+    return Response.json(null);
   };
   const patched = await patchOutputReceipts(
     { SUPABASE_URL: BASE, SUPABASE_SERVICE_ROLE_KEY: "test" },
@@ -135,8 +120,7 @@ test("a compare-and-set miss between the fresh read and the patch is a conflict"
     },
   );
   assert.equal(patched, null);
-  assert.equal(calls.filter((call) => call.method === "GET").length, 1);
-  assert.equal(calls[1].updatedAt, "eq.2026-12-18T22:00:00.000Z");
+  assert.deepEqual(calls, ["POST"]);
 });
 
 test("recovery scans use lean receipts and exact action reads stay full", () => {
