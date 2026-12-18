@@ -153,7 +153,7 @@ test("Read-only handoff GET checks canonical ownership and never commits or queu
   const start=source.indexOf("export async function approveStoryFirstAutomaticHandoff(");
   const read=source.slice(source.indexOf('if(request.method==="GET")',start),source.indexOf("let payload;try",start));
   assert.match(read,/loadAuthorizedIdea/);
-  assert.match(read,/listSupabaseOpenProductionRequestsForIdea/);
+  assert.match(read,/listSupabaseOpenProductionRequestIdsForIdea/);
   assert.match(read,/loadAuthorizedProductionRequest/);
   assert.match(read,/readyProductionRead/);
   assert.match(read,/publishing:false/);
@@ -169,7 +169,7 @@ test("Execute actual storyboard GET handler with canonical draft and queue: no u
   const accepted={...draft,fields:{...draft.fields,Production_Notes:approvedStoryHandoffNotes(notes),Production_Request_ID:"PR-2639",Studio_Master_Asset_Status:"Ready",Studio_Output_Plan_Status:"Needs Plan",Studio_Variant_Status:"None"}};
   const job={idea_id:idea.id,profile_id:story.profile_id,production_request_id:draft.id,status:"retry_wait",stage:"planning",attempts:2};
   class HttpError extends Error {constructor(status,message){super(message);this.status=status;}}
-  async function observe({requestRow=accepted,queue=job,requests=[{id:draft.id}]}={}){
+  async function observe({requestRow=accepted,queue=job,requests=[draft.id]}={}){
     const calls=[];
     // Supply only the actual GET dependencies. Missing module symbols and any
     // attempt to invoke a mutation fail at runtime, rather than passing a regex.
@@ -178,8 +178,8 @@ test("Execute actual storyboard GET handler with canonical draft and queue: no u
       ideaRecordIdFromPath:()=>idea.id,
       loadAuthorizedIdea:async()=>{calls.push("idea");return approvedIdea;},
       f:(row,key)=>row?.fields?.[key],
-      listSupabaseOpenProductionRequestsForIdea:async()=>{calls.push("requests");return requests;},
-      loadAuthorizedProductionRequest:async()=>{calls.push("request");return requestRow;},
+      listSupabaseOpenProductionRequestIdsForIdea:async()=>{calls.push("requests");return requests;},
+      loadAuthorizedProductionRequest:async(_env,id)=>{assert.equal(id,draft.id);calls.push("request");return requestRow;},
       firstLinkedRecordId:ids=>Array.isArray(ids)?ids[0]:null,
       readyProductionRead:async()=>{calls.push("queue");return queue;},
       hasStoryHandoffApproval,
@@ -201,7 +201,7 @@ test("Execute actual storyboard GET handler with canonical draft and queue: no u
     await assert.rejects(()=>observe({requestRow:{...accepted,fields:{...accepted.fields,Idea_Candidate:owners}}}),/owner mismatch/);
   }
   await assert.rejects(()=>observe({queue:{...job,production_request_id:id(99)}}),/queue identity/);
-  await assert.rejects(()=>observe({requests:[{id:draft.id},{id:id(99)}]}),/identity needs reconciliation/);
+  await assert.rejects(()=>observe({requests:[draft.id,id(99)]}),/identity needs reconciliation/);
 });
 
 function storyboardPartialFixture(){
