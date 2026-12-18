@@ -1,4 +1,4 @@
-# 2026-12-18d: re-sweep newly due YT 13288 (CDN Ready to Publish → yt0).
+# 2026-12-18f: pulse IG Reels 13271/2671 (CDN Ready) after 13288 Published.
 $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
 $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
 if(-not(Test-Path -LiteralPath $ef)){$ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env'}
