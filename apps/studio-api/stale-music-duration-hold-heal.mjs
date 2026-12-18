@@ -58,7 +58,8 @@ export async function studioHealStaleMusicDurationHold(env, options = {}) {
   const select = [
     "airtable_record_id", "output_number", "test_run_id", "published_at", "platform_post_url",
     "do_not_publish", "auto_publish_enabled", "review_status", "output_status",
-    "render_status", "final_file_url", "publish_hold_reason", "error_messages:studio_home_overview_error_messages",
+    "render_status", "final_file_url", "publish_hold_reason", "publish_hold_set_at",
+    "publish_status", "scheduled_post_date", "error_messages:studio_home_overview_error_messages",
   ].join(",");
   const rows = await supabaseRest(
     env,
@@ -78,7 +79,7 @@ export async function studioHealStaleMusicDurationHold(env, options = {}) {
       env,
       `platform_outputs?airtable_record_id=eq.${encodeURIComponent(row.airtable_record_id)}`
         + `&published_at=is.null&render_status=eq.Rendered`,
-      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" }, scannedBag: row.error_messages },
+      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" }, scannedBag: row.error_messages, scannedRow: row },
     ).catch(() => null);
     if (updated !== null) {
       healed.push({

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  leanReceiptExpectedTyped,
   mergeScannedReceiptWrite,
   patchOutputReceipts,
   scannedReceiptConflict,
@@ -9,6 +10,18 @@ import {
 
 const BASE = "https://example.supabase.co";
 const ID = "rec12345678901234";
+const SCANNED = {
+  airtable_record_id: ID,
+  published_at: null,
+  platform_post_url: null,
+  do_not_publish: false,
+  publish_hold_reason: null,
+  review_status: "Approved",
+  output_status: "Approved for Publishing",
+  publish_status: "Ready to Schedule",
+  auto_publish_enabled: true,
+  scheduled_post_date: "2026-12-18T22:30:00.000Z",
+};
 
 test("lean receipt merge keeps historical keys and concurrent stored values", () => {
   const stored = {
@@ -49,11 +62,12 @@ test("lean receipt write merges changed keys and returns only the record id", as
   };
   const patched = await patchOutputReceipts(
     { SUPABASE_URL: BASE, SUPABASE_SERVICE_ROLE_KEY: "test" },
-    "platform_outputs?airtable_record_id=eq." + ID,
+    "platform_outputs?airtable_record_id=eq." + ID + "&published_at=is.null",
     {
       method: "PATCH",
-      scannedBag: { Publish_Error_Stage: "old" },
-      body: { error_messages: { Publish_Error_Stage: "", Heal: true }, updated_at: "now", publish_status: "Ready to Publish" },
+      scannedBag: { Publish_Error_Stage: "old", FB_Slideshow_Status: "Ready to Render" },
+      scannedRow: SCANNED,
+      body: { error_messages: { Publish_Error_Stage: "", Heal: true, FB_Slideshow_Status: "Ready to Render" }, updated_at: "now", publish_status: "Ready to Publish" },
     },
   );
   assert.equal(calls.length, 1);
@@ -62,13 +76,23 @@ test("lean receipt write merges changed keys and returns only the record id", as
   assert.deepEqual(patched, [{ airtable_record_id: ID }]);
   assert.equal(Object.hasOwn(patched[0], "error_messages"), false);
   assert.deepEqual(calls[0].body.p_error_set, { Publish_Error_Stage: "", Heal: true });
-  assert.deepEqual(calls[0].body.p_expected_present, { Publish_Error_Stage: "old" });
+  assert.deepEqual(calls[0].body.p_expected_present, {
+    Publish_Error_Stage: "old",
+    FB_Slideshow_Status: "Ready to Render",
+  });
   assert.deepEqual(calls[0].body.p_expected_absent, ["Heal"]);
+  assert.equal(calls[0].body.p_expected_typed.publish_status, "Ready to Schedule");
+  assert.equal(calls[0].body.p_expected_typed.published_at, null);
+  assert.equal(calls[0].body.p_expected_typed.do_not_publish, false);
   assert.equal(calls[0].body.p_columns.publish_status, "Ready to Publish");
   assert.equal(Object.hasOwn(calls[0].body.p_columns, "error_messages"), false);
-  const migration = readFileSync(new URL("./migrations/20261218_lean_receipt_write.sql", import.meta.url), "utf8");
+  const migration = readFileSync(new URL("./migrations/20261218_lean_receipt_eligibility_fence.sql", import.meta.url), "utf8");
   assert.match(migration, /RETURNING stored\.airtable_record_id/);
-  assert.match(migration, /error_messages -> expected\.key IS DISTINCT FROM expected\.value/);
+  assert.match(migration, /studio_lean_receipt_typed_matches/);
+  assert.match(migration, /publish_hold_reason/);
+  assert.match(migration, /ig_carousel_status/);
+  assert.match(migration, /youtube_stage/);
+  assert.match(migration, /render_status/);
   assert.doesNotMatch(migration, /SELECT \*/);
 });
 
@@ -92,6 +116,7 @@ test("a changed scanned key conflicts instead of overwriting the newer stored va
     {
       method: "PATCH",
       scannedBag: { Publish_Error_Stage: "old" },
+      scannedRow: SCANNED,
       body: { error_messages: { Publish_Error_Stage: "" } },
     },
   );
@@ -108,6 +133,7 @@ test("a zero-row lean receipt write is a conflict", async (t) => {
     assert.match(String(raw), /rpc\/studio_lean_receipt_write/);
     const body = JSON.parse(init.body);
     assert.deepEqual(body.p_expected_present, { Publish_Error_Stage: "old" });
+    assert.equal(body.p_expected_typed.review_status, "Approved");
     return Response.json(null);
   };
   const patched = await patchOutputReceipts(
@@ -116,11 +142,52 @@ test("a zero-row lean receipt write is a conflict", async (t) => {
     {
       method: "PATCH",
       scannedBag: { Publish_Error_Stage: "old" },
+      scannedRow: SCANNED,
       body: { error_messages: { Publish_Error_Stage: "" } },
     },
   );
   assert.equal(patched, null);
   assert.deepEqual(calls, ["POST"]);
+});
+
+test("lean receipt writes fail closed before any database call", async (t) => {
+  const calls = [];
+  const before = globalThis.fetch;
+  t.after(() => { globalThis.fetch = before; });
+  globalThis.fetch = async () => {
+    calls.push("fetch");
+    return Response.json(ID);
+  };
+  await assert.rejects(
+    () => patchOutputReceipts(
+      { SUPABASE_URL: BASE, SUPABASE_SERVICE_ROLE_KEY: "test" },
+      "platform_outputs?airtable_record_id=eq." + ID + "&render_status=neq.Rendered",
+      { method: "PATCH", scannedBag: {}, scannedRow: { ...SCANNED, render_status: "Rendered" }, body: { error_messages: {} } },
+    ),
+    /rejected path filter render_status/,
+  );
+  await assert.rejects(
+    () => patchOutputReceipts(
+      { SUPABASE_URL: BASE, SUPABASE_SERVICE_ROLE_KEY: "test" },
+      "platform_outputs?airtable_record_id=eq." + ID,
+      { method: "PATCH", scannedBag: {}, scannedRow: { ...SCANNED, publish_hold_reason: undefined }, body: { error_messages: {} } },
+    ),
+    /missing expected publish_hold_reason/,
+  );
+  const missingHold = { ...SCANNED };
+  delete missingHold.publish_hold_reason;
+  assert.throws(
+    () => leanReceiptExpectedTyped("platform_outputs?airtable_record_id=eq." + ID, missingHold),
+    /missing expected publish_hold_reason/,
+  );
+  assert.throws(
+    () => leanReceiptExpectedTyped(
+      "platform_outputs?airtable_record_id=eq." + ID + "&youtube_stage=eq.YT2",
+      { ...SCANNED, youtube_stage: "YT0" },
+    ),
+    /path filter youtube_stage does not match/,
+  );
+  assert.deepEqual(calls, []);
 });
 
 test("recovery scans use lean receipts and exact action reads stay full", () => {
@@ -151,6 +218,20 @@ test("recovery scans use lean receipts and exact action reads stay full", () => 
   ]) {
     const source = readFileSync(new URL("./" + file, import.meta.url), "utf8");
     assert.match(source, /patchOutputReceipts/, file);
+    assert.match(source, /scannedRow: row/, file);
+    for (const column of [
+      "do_not_publish",
+      "publish_hold_reason",
+      "review_status",
+      "output_status",
+      "publish_status",
+      "auto_publish_enabled",
+      "scheduled_post_date",
+      "published_at",
+      "platform_post_url",
+    ]) {
+      assert.match(source, new RegExp(`"${column}"`), `${file} ${column}`);
+    }
   }
   const finish = readFileSync(new URL("./facebook-saved-finish-cron.mjs", import.meta.url), "utf8");
   assert.match(finish, /listColumns/);

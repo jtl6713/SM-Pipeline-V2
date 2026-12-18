@@ -75,7 +75,7 @@ export async function studioHealYouTubeStaleYt2Virgin(env, options = {}) {
     "test_run_id", "published_at", "platform_post_url", "do_not_publish",
     "auto_publish_enabled", "review_status", "output_status", "render_status",
     "final_file_url", "publish_status", "scheduled_post_date", "youtube_stage",
-    "error_messages:studio_home_overview_error_messages",
+    "publish_hold_reason", "error_messages:studio_home_overview_error_messages",
   ].join(",");
   const rows = await supabaseRest(
     env,
@@ -97,7 +97,7 @@ export async function studioHealYouTubeStaleYt2Virgin(env, options = {}) {
       env,
       `platform_outputs?airtable_record_id=eq.${encodeURIComponent(row.airtable_record_id)}`
         + `&published_at=is.null&youtube_stage=eq.YT2`,
-      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" }, scannedBag: row.error_messages },
+      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" }, scannedBag: row.error_messages, scannedRow: row },
     ).catch(() => null);
     if (updated !== null) {
       healed.push({

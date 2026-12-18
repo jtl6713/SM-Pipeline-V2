@@ -78,6 +78,8 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
   const select = [
     "id", "airtable_record_id", "output_number", "platform", "platform_output_type",
     "test_run_id", "published_at", "platform_post_url", "ig_carousel_status",
+    "do_not_publish", "publish_hold_reason", "review_status", "output_status",
+    "publish_status", "auto_publish_enabled", "scheduled_post_date", "publish_retry_eligible",
     "error_messages:studio_home_overview_error_messages", "updated_at",
   ].join(",");
   // PostgREST: spaced ilike values must be double-quoted (PGRST100).
@@ -111,7 +113,7 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
       env,
       `platform_outputs?airtable_record_id=eq.${encodeURIComponent(row.airtable_record_id)}`
         + `&published_at=is.null&ig_carousel_status=eq.${encodeURIComponent("Assets Ready")}`,
-      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" }, scannedBag: row.error_messages },
+      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" }, scannedBag: row.error_messages, scannedRow: row },
     ).catch(() => null);
     if (updated !== null) {
       healed.push({

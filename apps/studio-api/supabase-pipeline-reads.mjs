@@ -808,13 +808,161 @@ export function scannedReceiptConflict(stored, scanned, written) {
   return "";
 }
 
-function outputRecordIdFromPath(pathAndQuery) {
-  const match = String(pathAndQuery || "").match(/(?:^|[?&])airtable_record_id=eq\.([^&]+)/);
-  if (!match) return "";
+const LEAN_RECEIPT_REQUIRED = Object.freeze([
+  "airtable_record_id",
+  "published_at",
+  "platform_post_url",
+  "do_not_publish",
+  "publish_hold_reason",
+  "review_status",
+  "output_status",
+  "publish_status",
+  "auto_publish_enabled",
+  "scheduled_post_date",
+]);
+
+const LEAN_RECEIPT_FENCE = Object.freeze([
+  ...LEAN_RECEIPT_REQUIRED,
+  "test_run_id",
+  "platform",
+  "platform_output_type",
+  "render_status",
+  "ig_carousel_status",
+  "youtube_stage",
+  "final_file_url",
+  "publish_asset_url",
+  "tiktok_draft_status",
+  "studio_preview_url",
+  "publish_retry_eligible",
+  "publish_hold_set_at",
+  "publish_hold_released_at",
+]);
+
+const LEAN_RECEIPT_WRITABLE = Object.freeze([
+  "auto_publish_enabled",
+  "do_not_publish",
+  "ig_carousel_status",
+  "publish_asset_url",
+  "publish_hold_reason",
+  "publish_hold_released_at",
+  "publish_hold_set_at",
+  "publish_retry_eligible",
+  "publish_status",
+  "tiktok_draft_status",
+  "youtube_stage",
+]);
+
+const LEAN_RECEIPT_EVIDENCE = Object.freeze([
+  "Publish_Error_Stage",
+  "Publish_Error_Message",
+  "FB_Slideshow_Status",
+  "FB_Slideshow_Public_URL",
+  "Publish_Asset_URL",
+  "Final_File_URL",
+  "Studio_Preview_URL",
+  "TikTok_Draft_Email_Sent_At",
+  "TikTok_Draft_Publish_ID",
+  "TikTok_Draft_Status",
+  "YouTube_Video_ID",
+  "YouTube_Upload_Job_ID",
+  "YouTube_Stage",
+  "IG_Carousel_Parent_Container_ID",
+  "IG_Carousel_Published_Media_ID",
+  "IG_Carousel_Error_Message",
+  "IG_Carousel_Error_Stage",
+  "Studio_Publish_Dispatch_Note",
+  "Studio_Publish_Dispatch_Count",
+  "Publish_Attempt_Count",
+]);
+
+function decodeQueryPart(value) {
   try {
-    return decodeURIComponent(match[1]);
+    return decodeURIComponent(String(value || ""));
   } catch {
-    return "";
+    throw new Error("lean receipt write path filter is not valid");
+  }
+}
+
+function leanReceiptPathPredicates(pathAndQuery) {
+  const raw = String(pathAndQuery || "");
+  const query = raw.includes("?") ? raw.slice(raw.indexOf("?") + 1) : "";
+  if (!query) throw new Error("lean receipt write requires the original path filters");
+  const predicates = [];
+  let recordId = "";
+  for (const part of query.split("&")) {
+    if (!part) continue;
+    const split = part.indexOf("=");
+    if (split < 1) throw new Error("lean receipt write rejected path filter");
+    const key = decodeQueryPart(part.slice(0, split));
+    const value = decodeQueryPart(part.slice(split + 1));
+    if (key === "airtable_record_id") {
+      if (!value.startsWith("eq.") || recordId) throw new Error("lean receipt write rejected path filter airtable_record_id");
+      recordId = value.slice(3);
+      continue;
+    }
+    if (!LEAN_RECEIPT_FENCE.includes(key)) {
+      throw new Error(`lean receipt write rejected path filter ${key}`);
+    }
+    if (value === "is.null") predicates.push({ key, op: "null" });
+    else if (value.startsWith("eq.")) predicates.push({ key, op: "eq", value: value.slice(3) });
+    else throw new Error(`lean receipt write rejected path filter ${key}`);
+  }
+  if (!/^rec[A-Za-z0-9]{14}$/.test(recordId)) {
+    throw new Error("lean receipt write requires an exact record id");
+  }
+  return { recordId, predicates };
+}
+
+function scannedTypedValue(row, key) {
+  if (!row || typeof row !== "object" || Array.isArray(row) || !Object.prototype.hasOwnProperty.call(row, key)) {
+    throw new Error(`lean receipt write missing expected ${key}`);
+  }
+  const value = row[key];
+  if (value === undefined) throw new Error(`lean receipt write missing expected ${key}`);
+  return value;
+}
+
+function pathPredicateMatches(scanned, predicate) {
+  if (predicate.op === "null") return scanned == null;
+  if (scanned == null) return false;
+  if (typeof scanned === "boolean") return String(scanned) === predicate.value;
+  return String(scanned) === predicate.value;
+}
+
+export function leanReceiptExpectedTyped(pathAndQuery, scannedRow, columns = {}) {
+  const { recordId, predicates } = leanReceiptPathPredicates(pathAndQuery);
+  if (scannedTypedValue(scannedRow, "airtable_record_id") !== recordId) {
+    throw new Error("lean receipt write scanned record id does not match the path");
+  }
+  const expected = {};
+  for (const key of LEAN_RECEIPT_REQUIRED) expected[key] = scannedTypedValue(scannedRow, key);
+  for (const key of LEAN_RECEIPT_FENCE) {
+    if (Object.prototype.hasOwnProperty.call(scannedRow, key) && scannedRow[key] !== undefined) {
+      expected[key] = scannedRow[key];
+    }
+  }
+  for (const key of LEAN_RECEIPT_WRITABLE) {
+    if (Object.prototype.hasOwnProperty.call(columns || {}, key)) {
+      expected[key] = scannedTypedValue(scannedRow, key);
+    }
+  }
+  for (const predicate of predicates) {
+    const scanned = scannedTypedValue(scannedRow, predicate.key);
+    if (!pathPredicateMatches(scanned, predicate)) {
+      throw new Error(`lean receipt write path filter ${predicate.key} does not match the scanned row`);
+    }
+    expected[predicate.key] = scanned;
+  }
+  return expected;
+}
+
+function fenceScannedReceiptEvidence(scannedBag, expectedPresent, expectedAbsent) {
+  const bag = receiptObject(scannedBag);
+  const absent = new Set(expectedAbsent);
+  for (const key of LEAN_RECEIPT_EVIDENCE) {
+    if (!Object.prototype.hasOwnProperty.call(bag, key)) continue;
+    if (Object.prototype.hasOwnProperty.call(expectedPresent, key) || absent.has(key)) continue;
+    expectedPresent[key] = bag[key];
   }
 }
 
@@ -848,16 +996,15 @@ export async function patchOutputReceipts(env, pathAndQuery, options = {}) {
   if (!body || !Object.prototype.hasOwnProperty.call(body, "error_messages")) {
     return supabaseRest(env, pathAndQuery, options);
   }
-  const recordId = outputRecordIdFromPath(pathAndQuery);
-  if (!/^rec[A-Za-z0-9]{14}$/.test(recordId)) {
-    throw new Error("lean receipt write requires an exact record id");
-  }
   if (!options.scannedBag || typeof options.scannedBag !== "object" || Array.isArray(options.scannedBag)) {
     throw new Error("lean receipt write requires the scanned receipt bag");
   }
-  const delta = receiptWriteDelta(options.scannedBag, body.error_messages);
   const columns = { ...body };
   delete columns.error_messages;
+  const expectedTyped = leanReceiptExpectedTyped(pathAndQuery, options.scannedRow, columns);
+  const recordId = expectedTyped.airtable_record_id;
+  const delta = receiptWriteDelta(options.scannedBag, body.error_messages);
+  fenceScannedReceiptEvidence(options.scannedBag, delta.expectedPresent, delta.expectedAbsent);
   const writtenId = await supabaseRest(env, "rpc/studio_lean_receipt_write", {
     method: "POST",
     body: {
@@ -867,6 +1014,7 @@ export async function patchOutputReceipts(env, pathAndQuery, options = {}) {
       p_error_remove: delta.remove,
       p_expected_present: delta.expectedPresent,
       p_expected_absent: delta.expectedAbsent,
+      p_expected_typed: expectedTyped,
     },
   });
   if (writtenId !== recordId) return null;

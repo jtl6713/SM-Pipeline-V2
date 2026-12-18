@@ -155,7 +155,8 @@ export async function studioHealTikTokEmailedHandoffPastDue(env, options = {}) {
   const select = [
     "airtable_record_id", "output_number", "platform", "tiktok_draft_status",
     "review_status", "output_status", "do_not_publish", "test_run_id",
-    "published_at", "platform_post_url", "scheduled_post_date", "error_messages:studio_home_overview_error_messages",
+    "published_at", "platform_post_url", "scheduled_post_date", "publish_status",
+    "publish_hold_reason", "auto_publish_enabled", "error_messages:studio_home_overview_error_messages",
   ].join(",");
   const rows = await loadHandoffRows(env, { due, select, limit, allow });
 
@@ -168,7 +169,7 @@ export async function studioHealTikTokEmailedHandoffPastDue(env, options = {}) {
     if (!already) {
       const updated = await patchOutputReceipts(env,
         "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
-        { method: "PATCH", body: patch.body, scannedBag: row.error_messages });
+        { method: "PATCH", body: patch.body, scannedBag: row.error_messages, scannedRow: row });
       if (updated == null) continue;
     }
     dirtyIds.push(row.airtable_record_id);
