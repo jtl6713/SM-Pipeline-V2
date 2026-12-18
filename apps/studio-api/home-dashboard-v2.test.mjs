@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {buildDashboardSnapshot,dashboardPage,factoryDashboardEvidence} from './home-dashboard-v2-projection.mjs';
 import {refreshDashboardCache,makeDashboardIndex,projectDashboardIndex,readRecoveryShadowInventory,MAX_AGE_MS} from './home-dashboard-cache.mjs';
 import {dashboardV2Request} from './home-dashboard-v2-http.mjs';
-import {strictDashboardScan,dashboardOutputMode,dashboardRequestEvidence} from './home-dashboard-source.mjs';
+import {strictDashboardScan,dashboardOutputMode,dashboardRequestEvidence,readDashboardSource} from './home-dashboard-source.mjs';
 const id=n=>'rec'+String(n).padStart(14,'0');
 const chicago=id(90),miami=id(91);
 const now=Date.parse('2026-11-29T12:00:00Z');
@@ -276,4 +276,37 @@ test('private recovery Idea prefilter metadata is limited to existing Home membe
  assert.equal(Object.hasOwn(index.records[id(1)],'priorityIdeas'),false);
  assert.equal(Object.hasOwn(index.records[id(1)],'triage'),false);
  assert.equal(Object.hasOwn(projectDashboardIndex(index,{profileId:'',platform:'',outputType:'',mode:'',days:7}),'priorityIdeas'),false);
+});
+
+
+test('typed provider and media holds survive real dashboard source projection and pinned recovery membership',async()=>{
+ const four=[...profiles,{id:id(92),name:'NY',theme:'nyc'},{id:id(93),name:'LA',theme:'la'}];
+ const mapped=four.map((p,i)=>({airtable_record_id:p.id,id:'00000000-0000-4000-8000-'+String(i+1).padStart(12,'0')}));
+ const due=new Date(now-60000).toISOString(),base={content_profile_id:mapped[0].id,output_status:'Approved for Publishing',review_status:'Approved',publish_status:'Ready to Publish',scheduled_post_date:due,studio_scheduled_at:due,do_not_publish:false,auto_publish_enabled:true};
+ const raw=[
+  {...base,airtable_record_id:id(501),platform:'Instagram',publish_hold_reason:'QA-IG-AP3C-AMBIGUOUS-PARENT: reconcile provider before re-create',auto_publish_enabled:false},
+  {...base,airtable_record_id:id(502),platform:'TikTok',publish_hold_reason:'TIKTOK_9X16_REQUIRED: needs 9:16 before TTD0',auto_publish_enabled:false},
+  {...base,airtable_record_id:id(503),platform:'Facebook',publish_hold_reason:null},
+ ];
+ let activeReads=0;
+ const read=async(path)=>{
+  if(path.startsWith('content_profiles?'))return mapped;
+  if(path.startsWith('idea_candidates?'))return [];
+  if(path.startsWith('platform_outputs?')&&path.includes('output_status.neq.Published')&&path.includes('publish_status.neq.Published')){
+   activeReads++;
+   const query=new URLSearchParams(path.split('?')[1]);
+   const selected=query.get('select').split(',');
+   return raw.filter(r=>query.get('content_profile_id')==='eq.'+r.content_profile_id).map(r=>Object.fromEntries(Object.entries(r).filter(([key])=>selected.includes(key))));
+  }
+  throw Error('No historical or auxiliary data in this fixture');
+ };
+ const source=await readDashboardSource({},four.map(p=>p.id),{read});
+ assert.equal(activeReads,4); // unchanged, one short active page per profile
+ assert.equal(source.outputs.find(r=>r.id===id(501)).publish_hold_reason,raw[0].publish_hold_reason);
+ assert.equal(source.outputs.find(r=>r.id===id(502)).publish_hold_reason,raw[1].publish_hold_reason);
+ const env={STUDIO_MEDIA:bucketFixture()};
+ await refreshDashboardCache(env,four,{clock:()=>now,readSource:async()=>source});
+ const recovery=await readRecoveryShadowInventory(env.STUDIO_MEDIA,four,now);
+ assert.equal(recovery.buckets.past_due.rawCount,1);
+ assert.deepEqual(recovery.buckets.past_due.rows.map(r=>r.id),[id(503)]);
 });
