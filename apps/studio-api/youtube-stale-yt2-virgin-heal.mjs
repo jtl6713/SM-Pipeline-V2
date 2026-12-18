@@ -32,9 +32,12 @@ export function youtubeStaleYt2VirginCandidate(row, nowMs = Date.now()) {
   const due = Date.parse(String(row.scheduled_post_date || ""));
   if (!Number.isFinite(due) || due > nowMs) return false;
   const bag = bagOf(row);
-  if (String(bag.YouTube_Upload_Job_ID || row.youtube_upload_job_id || "").trim()) return false;
-  if (String(bag.YouTube_Video_ID || row.youtube_video_id || "").trim()) return false;
-  const attempts = Number(bag.Publish_Attempt_Count ?? row.publish_attempt_count ?? 0);
+  // youtube_upload_job_id, youtube_video_id, and publish_attempt_count are not
+  // platform_outputs columns. The lean receipt keeps these bag keys, so a
+  // missing key is absence and the write fences that absence.
+  if (String(bag.YouTube_Upload_Job_ID || "").trim()) return false;
+  if (String(bag.YouTube_Video_ID || "").trim()) return false;
+  const attempts = Number(bag.Publish_Attempt_Count ?? 0);
   const kicks = Number(bag.Studio_Publish_Dispatch_Count ?? 0);
   if (!Number.isFinite(attempts) || attempts !== 0) return false;
   if (!Number.isFinite(kicks) || kicks !== 0) return false;
@@ -75,7 +78,7 @@ export async function studioHealYouTubeStaleYt2Virgin(env, options = {}) {
     "test_run_id", "published_at", "platform_post_url", "do_not_publish",
     "auto_publish_enabled", "review_status", "output_status", "render_status",
     "final_file_url", "publish_status", "scheduled_post_date", "youtube_stage",
-    "error_messages:studio_home_overview_error_messages",
+    "publish_hold_reason", "error_messages:studio_home_overview_error_messages",
   ].join(",");
   const rows = await supabaseRest(
     env,
@@ -97,7 +100,7 @@ export async function studioHealYouTubeStaleYt2Virgin(env, options = {}) {
       env,
       `platform_outputs?airtable_record_id=eq.${encodeURIComponent(row.airtable_record_id)}`
         + `&published_at=is.null&youtube_stage=eq.YT2`,
-      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" }, scannedBag: row.error_messages },
+      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" }, scannedBag: row.error_messages, scannedRow: row },
     ).catch(() => null);
     if (updated !== null) {
       healed.push({

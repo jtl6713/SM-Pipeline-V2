@@ -147,7 +147,8 @@ export async function studioHealFbReelReadyPublic(env, options = {}) {
     "airtable_record_id", "output_number", "platform", "platform_output_type",
     "review_status", "output_status", "publish_status", "do_not_publish", "test_run_id",
     "published_at", "platform_post_url", "publish_hold_reason", "scheduled_post_date", "publish_asset_url",
-    "final_file_url", "studio_preview_url", "error_messages:studio_home_overview_error_messages",
+    "auto_publish_enabled", "publish_retry_eligible", "final_file_url", "studio_preview_url",
+    "error_messages:studio_home_overview_error_messages",
   ].join(",");
   const rows = await supabaseRest(env,
     "platform_outputs?platform=eq.Facebook&platform_output_type=eq.Facebook%20Reel"
@@ -173,7 +174,7 @@ export async function studioHealFbReelReadyPublic(env, options = {}) {
     if (!patch) continue;
     const updated = await patchOutputReceipts(env,
       "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
-      { method: "PATCH", body: patch.body, scannedBag: row.error_messages });
+      { method: "PATCH", body: patch.body, scannedBag: row.error_messages, scannedRow: row });
     if (updated == null) continue;
     dirtyIds.push(row.airtable_record_id);
     healed.push({

@@ -97,7 +97,8 @@ export async function studioHealIgCarouselParentReadyRestore(env, options = {}) 
     "airtable_record_id", "output_number", "platform", "platform_output_type",
     "review_status", "output_status", "do_not_publish", "auto_publish_enabled",
     "test_run_id", "published_at", "platform_post_url", "scheduled_post_date",
-    "ig_carousel_status", "error_messages:studio_home_overview_error_messages",
+    "ig_carousel_status", "publish_status", "publish_hold_reason", "publish_retry_eligible",
+    "error_messages:studio_home_overview_error_messages",
   ].join(",");
   // Values with spaces inside or=/and= must be double-quoted (PGRST100).
   const q = (value) => encodeURIComponent(`"${value}"`);
@@ -144,7 +145,7 @@ export async function studioHealIgCarouselParentReadyRestore(env, options = {}) 
     const updated = await patchOutputReceipts(env,
       "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id)
       + "&published_at=is.null",
-      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" }, scannedBag: row.error_messages });
+      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" }, scannedBag: row.error_messages, scannedRow: row });
     if (updated == null) continue;
     healed.push({
       id: row.airtable_record_id,

@@ -95,7 +95,8 @@ export async function studioHealStaleMissingSlideshowSkip(env, options = {}) {
   const select = [
     "airtable_record_id", "output_number", "platform", "platform_output_type",
     "review_status", "output_status", "publish_status", "do_not_publish", "test_run_id",
-    "published_at", "platform_post_url", "scheduled_post_date", "error_messages:studio_home_overview_error_messages",
+    "published_at", "platform_post_url", "scheduled_post_date", "publish_hold_reason",
+    "auto_publish_enabled", "error_messages:studio_home_overview_error_messages",
   ].join(",");
   const rows = await supabaseRest(env,
     "platform_outputs?platform=eq.Facebook&platform_output_type=eq.Facebook%20Reel"
@@ -115,7 +116,7 @@ export async function studioHealStaleMissingSlideshowSkip(env, options = {}) {
     if (!patch) continue;
     const updated = await patchOutputReceipts(env,
       "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
-      { method: "PATCH", body: patch.body, scannedBag: row.error_messages });
+      { method: "PATCH", body: patch.body, scannedBag: row.error_messages, scannedRow: row });
     if (updated == null) continue;
     dirtyIds.push(row.airtable_record_id);
     healed.push({
