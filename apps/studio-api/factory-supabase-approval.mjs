@@ -516,10 +516,15 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
         + "&select=id,origin,production_notes,master_assets&limit=2");
       return Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
     },
+    readAsset: async assetId => {
+      const rows=await supabaseRest(env,"media_assets?airtable_record_id=eq."+encodeURIComponent(assetId)
+        +"&select=airtable_record_id,metadata,updated_at&limit=2");
+      return Array.isArray(rows)&&rows.length===1?rows[0]:null;
+    },
     review: async context => {
       const base = String(env.PIPELINE_RUNNER_URL || "").trim().replace(/\/+$/, "");
       if (!base || !env.PIPELINE_RUNNER_SHARED_SECRET) throw Error("runner unavailable");
-      const response = await fetch(base + "/stages/sai1", {method:"POST",signal:AbortSignal.timeout(20000),
+      const response = await fetch(base + "/stages/sai1", {method:"POST",signal:AbortSignal.timeout(35000),
         headers:{"Content-Type":"application/json","X-Pipeline-Secret":String(env.PIPELINE_RUNNER_SHARED_SECRET)},
         body:JSON.stringify({source:"studio-factory-copy-alignment",...context})});
       if (!response.ok) throw Error("copy review unavailable");
