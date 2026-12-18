@@ -63,7 +63,7 @@ jobs:
           jq -e '.success==true and .result.enabled==true' /tmp/3334-enable.json >/dev/null
           curl -fsS "$BASE/workers/subdomain" -H "$AUTH" -o /tmp/3334-subdomain.json
           jq -er '.result.subdomain' /tmp/3334-subdomain.json >/tmp/3334-subdomain
-      - name: Verify exact selected cohort and existing Monrovia queue without writes
+      - name: Verify exact selected cohort, Monrovia queue and two Find Images cases without writes
         shell: bash
         run: |
           set -euo pipefail
@@ -82,7 +82,7 @@ jobs:
           done
           test "$code" = 200
           jq . /tmp/3334-evidence.json
-          jq -e '.ok==true and (.jobs|length)==12 and ([.jobs[].id]|unique|length)==12' /tmp/3334-evidence.json >/dev/null
+          jq -e '.ok==true and (.jobs|length)==12 and ([.jobs[].id]|unique|length)==12 and (.find_images|length)==2 and all(.find_images[];.pass==true)' /tmp/3334-evidence.json >/dev/null
       - name: Delete exact temporary bridge and verify active target unchanged
         if: always()
         shell: bash
