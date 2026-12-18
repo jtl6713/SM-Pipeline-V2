@@ -1,3 +1,5 @@
+2026-12-18 CT — Worker 0.10.1316-pastdue-hold-map-975a: re-ship hold-map after failed-output census recovery ledger partial/null rolled back 1315 (50212437663). Leave Worker live when core census is ok but recovery ledger is partial/unavailable. Confirm live 0.10.1316; holds stay unpublished.
+
 2026-12-18 CT — Worker 0.10.1315-pastdue-hold-map-975a: re-ship 1314 hold-map after overview-status bridge http=522 rolled it back (50211553172). Deploy verify leaves Worker live when status probe is unavailable after bounded retries. Confirm live 0.10.1315; holds stay unpublished.
 
 2026-12-18 CT — Worker 0.10.1314-pastdue-hold-map-975a: mapOutput projects Publish_Hold_Reason into Home overdue_due_at so intentional holds leave Approved Past Due. Also stop blind AP3C continue recreate on QA-IG-AP3C-AMBIGUOUS-PARENT / Meta HTTP 500. Confirm live 0.10.1314; holds stay unpublished.

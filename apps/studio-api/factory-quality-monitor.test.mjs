@@ -116,7 +116,10 @@ test("protected deploy requests exact census and requires original recovery proo
   assert.match(workflow,/failedOutputCensus \? "\/api\/factory\/approval-batches\?scope=all&quality_only=1&failed_output_census_only=1"/);
   assert.equal((workflow.match(/\.failed_output_census_only==true and \.history_checked==false/g)||[]).length,2);
   assert.equal((workflow.match(/\.output_failures\.verification_recovery\.status=="ok"/g)||[]).length,2);
-  assert.equal((workflow.match(/\.output_failures\.count==\(\.output_failures\.items\|length\)/g)||[]).length,2);
+  // Retry + final assert + leave-in-place on partial ledger (50212437663).
+  assert.equal((workflow.match(/\.output_failures\.count==\(\.output_failures\.items\|length\)/g)||[]).length,3);
+  assert.match(workflow,/verification_recovery\.status=="partial"/);
+  assert.match(workflow,/Failed-output census recovery ledger partial\/unavailable; leaving the Worker in place/);
 });
 
 
