@@ -10040,6 +10040,7 @@ const studioProfilesOverviewCache = {
 /*__STUDIO_WORKER_EXTRACT:respondProfilesOverviewSoft__*/
 /*__STUDIO_WORKER_EXTRACT:rememberProfilesOverviewSnapshot__*/
 /*__STUDIO_WORKER_EXTRACT:readStudioProfilesOverviewSnapshotFromR2__*/
+/*__STUDIO_WORKER_EXTRACT:runHomeInventoryQualityAudit__*/
 /*__STUDIO_WORKER_EXTRACT:readStudioProfilesOverviewSnapshot__*/
 /*__STUDIO_WORKER_EXTRACT:writeStudioProfilesOverviewSnapshot__*/
 /*__STUDIO_WORKER_EXTRACT:verifyStudioProfilesOverviewSnapshot__*/

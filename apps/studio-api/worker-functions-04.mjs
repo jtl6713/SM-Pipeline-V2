@@ -6127,7 +6127,7 @@ export async function runHomeInventoryQualityAudit(env) {
     return {signature:"QA-HOME-PROFILE-ZERO",status:"unavailable",reason:String(error?.message||error).slice(0,160),findings:[]};
   }
 }
-
+/*__STUDIO_WORKER_END:runHomeInventoryQualityAudit__*/
 
 export async function readStudioProfilesOverviewSnapshot(env, options = {}) {
   const cache = studioProfilesOverviewCache;
