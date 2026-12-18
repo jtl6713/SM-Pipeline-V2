@@ -1,4 +1,4 @@
-# 2026-12-18c: YT1 → ytp1 (do not re-yt0); keep FB/IG/TT arms.
+# 2026-12-18d: re-sweep newly due YT 13288 (CDN Ready to Publish → yt0).
 $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
 $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
 if(-not(Test-Path -LiteralPath $ef)){$ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env'}
