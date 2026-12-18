@@ -113,9 +113,10 @@ export async function studioHealStaleMissingSlideshowSkip(env, options = {}) {
   for (const row of rows) {
     const patch = staleMissingSlideshowHealPatch(row, nowMs);
     if (!patch) continue;
-    await patchOutputReceipts(env,
+    const updated = await patchOutputReceipts(env,
       "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
       { method: "PATCH", body: patch.body, scannedBag: row.error_messages });
+    if (updated == null) continue;
     dirtyIds.push(row.airtable_record_id);
     healed.push({
       key: "STALE_MISSING_SLIDESHOW_CLEARED",

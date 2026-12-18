@@ -143,10 +143,11 @@ export async function studioHealIgCarouselParentReadyRestore(env, options = {}) 
   for (const row of rows) {
     const patch = carouselParentReadyRestorePatch(row, nowMs);
     if (!patch) continue;
-    await patchOutputReceipts(env,
+    const updated = await patchOutputReceipts(env,
       "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id)
       + "&published_at=is.null",
       { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" }, scannedBag: row.error_messages });
+    if (updated == null) continue;
     healed.push({
       id: row.airtable_record_id,
       output_number: row.output_number ?? null,

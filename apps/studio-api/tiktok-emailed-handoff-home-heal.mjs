@@ -166,9 +166,10 @@ export async function studioHealTikTokEmailedHandoffPastDue(env, options = {}) {
     if (!patch) continue;
     const already = Boolean(bagOf(row)[TIKTOK_HANDOFF_HOME_HEAL_RECEIPT]) && !patch.needsStamp;
     if (!already) {
-      await patchOutputReceipts(env,
+      const updated = await patchOutputReceipts(env,
         "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
         { method: "PATCH", body: patch.body, scannedBag: row.error_messages });
+      if (updated == null) continue;
     }
     dirtyIds.push(row.airtable_record_id);
     healed.push({

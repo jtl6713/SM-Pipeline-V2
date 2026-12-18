@@ -792,6 +792,22 @@ export function mergeScannedReceiptWrite(stored, scanned, written) {
   return merged;
 }
 
+/** Return the first scanned key the heal changed whose stored value no longer matches the scan. */
+export function scannedReceiptConflict(stored, scanned, written) {
+  const current = receiptObject(stored);
+  const before = receiptObject(scanned);
+  const after = receiptObject(written);
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const inBefore = Object.prototype.hasOwnProperty.call(before, key);
+    const inAfter = Object.prototype.hasOwnProperty.call(after, key);
+    const changed = inBefore !== inAfter || (inBefore && inAfter && !receiptEqual(before[key], after[key]));
+    if (!changed) continue;
+    const inStored = Object.prototype.hasOwnProperty.call(current, key);
+    if (inBefore !== inStored || (inBefore && !receiptEqual(before[key], current[key]))) return key;
+  }
+  return "";
+}
+
 function outputRecordIdFromPath(pathAndQuery) {
   const match = String(pathAndQuery || "").match(/(?:^|[?&])airtable_record_id=eq\.([^&]+)/);
   if (!match) return "";
@@ -802,7 +818,11 @@ function outputRecordIdFromPath(pathAndQuery) {
   }
 }
 
-/** PATCH a Platform Output after re-reading the stored bag and merging the scan delta. */
+/**
+ * PATCH a Platform Output after one full-bag re-read. A scanned key that
+ * changed after the lean read, or a compare-and-set miss on updated_at, is a
+ * conflict: return null and do not report the row as healed.
+ */
 export async function patchOutputReceipts(env, pathAndQuery, options = {}) {
   const body = options.body;
   if (!body || !Object.prototype.hasOwnProperty.call(body, "error_messages")) {
@@ -814,18 +834,29 @@ export async function patchOutputReceipts(env, pathAndQuery, options = {}) {
   }
   const rows = await supabaseRest(
     env,
-    "platform_outputs?airtable_record_id=eq." + encodeURIComponent(recordId) + "&select=error_messages&limit=1",
+    "platform_outputs?airtable_record_id=eq." + encodeURIComponent(recordId) + "&select=error_messages,updated_at&limit=1",
   );
   if (!Array.isArray(rows) || rows.length !== 1) {
     throw new Error("lean receipt write missing stored bag");
   }
-  return supabaseRest(env, pathAndQuery, {
+  const updatedAt = String(rows[0]?.updated_at || "");
+  if (!updatedAt) return null;
+  const conflict = scannedReceiptConflict(rows[0]?.error_messages, options.scannedBag, body.error_messages);
+  if (conflict) return null;
+  const separator = String(pathAndQuery).includes("?") ? "&" : "?";
+  const casPath = /(?:^|[?&])updated_at=/.test(pathAndQuery)
+    ? pathAndQuery
+    : pathAndQuery + separator + "updated_at=eq." + encodeURIComponent(updatedAt);
+  const patched = await supabaseRest(env, casPath, {
     ...options,
+    headers: { ...(options.headers || {}), Prefer: "return=representation" },
     body: {
       ...body,
       error_messages: mergeScannedReceiptWrite(rows[0]?.error_messages, options.scannedBag, body.error_messages),
     },
   });
+  if (!Array.isArray(patched) || patched.length !== 1) return null;
+  return patched;
 }
 
 async function applyStoredProjection(env, table, rows, column) {
