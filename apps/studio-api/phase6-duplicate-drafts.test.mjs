@@ -46,8 +46,8 @@ test("photo_unconfigured lane excludes ideas that already have open PRs via FK",
 });
 
 test("existingDraftForIdea and findDraft fall back to the FK before minting", () => {
-  assert.match(wf02, /listSupabaseOpenProductionRequestsForIdea\(env, ideaRecordId\)/);
-  assert.match(wf03, /listSupabaseOpenProductionRequestsForIdea\(env, ideaRecordId\)/);
+  assert.match(wf02, /listSupabaseOpenProductionRequestIdsForIdea\(env, ideaRecordId\)/);
+  assert.match(wf03, /listSupabaseOpenProductionRequestIdsForIdea\(env, ideaRecordId\)/);
   const existing = wf02.slice(
     wf02.indexOf("export async function existingDraftForIdea"),
     wf02.indexOf("/*__STUDIO_WORKER_END:existingDraftForIdea__*/"),
@@ -58,9 +58,9 @@ test("existingDraftForIdea and findDraft fall back to the FK before minting", ()
   );
   assert.match(existing, /Phase 6 SoR/);
   assert.match(find, /Phase 6 SoR/);
-  assert.ok(existing.indexOf("listSupabaseOpenProductionRequestsForIdea")
+  assert.ok(existing.indexOf("listSupabaseOpenProductionRequestIdsForIdea")
     < existing.indexOf("if (!linkedIds.length) return null"));
-  assert.ok(find.indexOf("listSupabaseOpenProductionRequestsForIdea")
+  assert.ok(find.indexOf("listSupabaseOpenProductionRequestIdsForIdea")
     < find.indexOf("if (!ids.length) return null"));
 });
 
