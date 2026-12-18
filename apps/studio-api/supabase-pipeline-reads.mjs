@@ -4692,14 +4692,7 @@ export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 
   // have no number. PostgREST offset paging without a unique tie-breaker
   // can reorder those rows between pages and trigger strict duplicate-ID
   // rejection, leaving Factory Quality Agent status unavailable.
-  // These two read-only QA Home classification lanes use the same receipt
-  // projection as Home. The three historical approval/owner-copy documents
-  // are not classification or provider receipts. Explicit full diagnostics
-  // and every exact action preflight keep their original projection.
-  const projection = failure || homePastDueCandidatesOnly
-    ? QA_CENSUS_OUTPUT_SELECT.replace(",error_messages,", ",error_messages:studio_home_overview_error_messages,")
-    : QA_CENSUS_OUTPUT_SELECT;
-  const orderLimit = `select=${projection}&order=output_number.asc.nullslast,airtable_record_id.asc&limit=${capped}&offset=${start}`;
+  const orderLimit = `select=${QA_CENSUS_OUTPUT_SELECT}&order=output_number.asc.nullslast,airtable_record_id.asc&limit=${capped}&offset=${start}`;
   let path = `platform_outputs?test_run_id=is.null&${orderLimit}`;
   const translated = formula ? outputContentListFilter("output", formula) : null;
   if (failure) {
@@ -4729,6 +4722,11 @@ export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 
     // all raw statuses, all other signals, and the final Home classifier.
     // The broader failed/diagnostic and unfiltered scans are intentionally unchanged.
     path += "&published_at=is.null&or=(platform_post_url.is.null,platform_post_url.eq.)";
+  }
+  // Only filtered read-only QA Home lanes use the deployed lean receipt.
+  // Explicit full diagnostics and exact action preflights stay unchanged.
+  if (failure || homePastDueCandidatesOnly) {
+    path = path.replace(",error_messages,", ",error_messages:studio_home_overview_error_messages,");
   }
   const rows = await supabaseRest(env, path);
   const batch = Array.isArray(rows) ? rows : [];
