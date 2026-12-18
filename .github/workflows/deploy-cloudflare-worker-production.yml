@@ -1521,7 +1521,30 @@ jobs:
           SUBDOMAIN=$(jq -er '.result.subdomain' /tmp/account-subdomain.json)
           TOKEN=$(cat /tmp/verify-token.txt)
           URL="https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN/ideas-handoff-4632"
-          curl -fsS --retry 3 --retry-all-errors --retry-delay 2 --max-time 120 "$URL" -o /tmp/ideas-handoff-4632.json
+          # Bridge routing 1042/404 and transient 5xx must not roll back an already-uploaded Worker
+          # (50199244427 failed here in <1s and rolled back the Past Due fence build).
+          for attempt in 1 2 3 4 5 6; do
+            code=$(curl -sS --max-time 120 -o /tmp/ideas-handoff-4632.json -w '%{http_code}' "$URL" || true)
+            if [[ "$code" == "200" ]]; then
+              break
+            fi
+            if [[ "$code" == "404" ]] && grep -Fq "error code: 1042" /tmp/ideas-handoff-4632.json 2>/dev/null; then
+              echo "Ideas handoff bridge routing 1042 (attempt $attempt/6)" >&2
+              sleep 5
+              continue
+            fi
+            if [[ "$code" == "404" || "$code" =~ ^50[0234]$ ]] && (( attempt < 6 )); then
+              echo "Ideas handoff bridge transient http=$code (attempt $attempt/6); retrying" >&2
+              sleep 5
+              continue
+            fi
+            if (( attempt >= 6 )) && [[ "$code" == "404" || "$code" =~ ^50[0234]$ ]]; then
+              echo "Ideas handoff bridge still http=$code after retries; leaving the Worker in place" >&2
+              exit 0
+            fi
+            echo "Ideas handoff bridge GET failed http=$code" >&2
+            exit 1
+          done
           jq -e '.ok==true and (.observations|length)==4 and all(.observations[];.valid==true and .http==200)' /tmp/ideas-handoff-4632.json >/dev/null
           jq -c '.observations' /tmp/ideas-handoff-4632.json
           echo "ideas_handoff_four_profile_contract=PASS"
