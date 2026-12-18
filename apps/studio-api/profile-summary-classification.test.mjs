@@ -269,6 +269,9 @@ test("publish_hold_reason excludes Approved Past Due even after prior dispatch",
   assert.equal(homeOverdueDueAt(held), 0);
   assert.equal(homeApprovedExceptionKind(held, now), "");
   assert.equal(homeOutputContribution(held, now).overdue_unpublished, 0);
+  // V6 Approved Past Due uses calendar stamps from homeApprovedUpcomingAt.
+  assert.equal(homeApprovedUpcomingAt(held), 0);
+  assert.ok(homeApprovedUpcomingAt({ ...held, publish_hold_reason: "" }) > 0);
   assert.equal(homeOverdueDueAt({ ...held, publish_hold_reason: "" }) > 0, true);
   assert.equal(homeApprovedExceptionKind({ ...held, publish_hold_reason: null }, now), "approved_past_due");
 });

@@ -213,10 +213,17 @@ export function homeOverdueDueAt(row) {
  * NOT used by the approved-but-unpublished Home parentheses.
  */
 export function homeApprovedUpcomingAt(row) {
-  // V6 indexed calendar dates must use the same manual-handoff rule as Home and QA.
-  // Otherwise the immutable date index keeps counting emailed drafts as overdue.
+  // V6 indexed calendar dates must use the same hold / receipt rules as
+  // Home Past Due (homeOverdueDueAt). Otherwise the immutable date index keeps
+  // counting held tips as Approved Past Due (~44 UI surge while SoR unheld ~4).
   if (!row || !HOME_PLATFORMS.includes(row.platform) || !homeApprovedUnpublished(row)
-      || isTikTokEmailedManualHandoff(row)) return 0;
+      || isTikTokEmailedManualHandoff(row)
+      || String(row.publish_hold_reason || "").trim()
+      || youtubePublicUploadReceipt(row) || facebookGraphCooldown(row)
+      || facebookStoryRemoteVerificationPending(row)
+      || instagramStoryPublishedUnverified(row)
+      || homeManualPublishHold(row)
+      || homeNonterminalPublishError(row)) return 0;
   const when = Date.parse(String(row.scheduled_post_date || ""));
   if (!Number.isFinite(when) || when <= 0) return 0;
   const state = String(row.studio_state || "").trim().toLowerCase();
