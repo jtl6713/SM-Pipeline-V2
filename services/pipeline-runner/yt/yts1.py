@@ -27,12 +27,13 @@ from yt.constants import (
     PROCESSING_SUCCEEDED,
     RETRY_MINUTES,
     STAGE_YT1,
+    STAGE_YT2,
     STAGE_YT4,
     THUMB_PENDING,
     UPLOAD_UPLOADED,
     UPLOAD_UPLOADING,
 )
-from yt.eligibility import yts1_eligibility_reason
+from yt.eligibility import stranded_yt1_upload_poll, yts1_eligibility_reason
 from yt.package import youtube_thumbnail_publish_enabled
 from yt.yts2 import yts2_needs_videos_list
 
@@ -71,6 +72,7 @@ def process_request(
     result["job_id"] = job_id
     if reason:
         return {"processed": False, "reason": reason, **result}
+    stranded = stranded_yt1_upload_poll(output)
     if dry_run:
         return {"processed": False, "dry_run": True, **result}
 
@@ -140,6 +142,11 @@ def process_request(
             "YouTube_Upload_Completed_At": body.get("completedAt") or now,
             "YouTube_Upload_Progress_Percent": 100,
         }
+        if stranded and not skip_list:
+            # Advance only after the existing uploader returned a video ID.
+            fields["YouTube_Stage"] = STAGE_YT2
+        if stranded:
+            fields["Publish_Status"] = "Publishing"
         if skip_list:
             fields["YouTube_Stage"] = STAGE_YT4
             fields["YouTube_Processing_Progress_Percent"] = 100
@@ -153,6 +160,16 @@ def process_request(
         if skip_list:
             result["youtube_stage"] = STAGE_YT4
         return {"processed": True, **result}
+    if stranded and not (200 <= status_code <= 299 and job_status in {"queued", "uploading", "processing", "pending", "running"}):
+        # An unknown or failed old-job lookup is not proof of nonpublication.
+        # Preserve its identity and never hand it to the automatic re-upload lane.
+        client.update_record(PLATFORM_OUTPUTS_TABLE, record_id, {
+            "YouTube_Last_Checked_At": now,
+            "YouTube_Response_JSON": response_json(body),
+            "Publish_Next_Retry_At": retry_at(RETRY_MINUTES),
+            "Publish_Retry_Eligible": False,
+        })
+        return {"processed": True, "still_processing": True, "retained_existing_job": True, **result}
     if 200 <= status_code <= 299 and job_status not in {"completed", "failed"}:
         client.update_record(
             PLATFORM_OUTPUTS_TABLE,
@@ -161,6 +178,7 @@ def process_request(
                 "Publish_Next_Retry_At": retry_at(POLL_RETRY_MINUTES),
                 "YouTube_Response_JSON": response_json(body),
                 "YouTube_Upload_Status": UPLOAD_UPLOADING,
+                **({"YouTube_Stage": STAGE_YT2, "Publish_Status": "Publishing"} if stranded else {}),
                 "YouTube_Last_Checked_At": now,
                 "YouTube_Upload_Progress_Percent": body.get("progressPercent") if body.get("progressPercent") is not None else 0,
             },
