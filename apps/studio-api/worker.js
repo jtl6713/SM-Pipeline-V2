@@ -1588,7 +1588,7 @@ export default {
           // Previous release: 0.10.1286-failed-reel-hold-unblock-975a
           // Previous release: 0.10.1314-pastdue-hold-map-975a (verify 522 rolled back)
           // Previous release: 0.10.1315-pastdue-hold-map-975a (census partial rolled back)
-          version: "0.10.1319-asset-location-4891",
+          version: "0.10.1320-factory-outage-retry-2959",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
