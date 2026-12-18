@@ -1,3 +1,4 @@
+import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { recoverMiamiPartialFanout20261213, MIAMI_FANOUT_TARGET_20261213 } from "./miami-partial-fanout-recovery-20261213.mjs";
 import { ownerPhotoPreparePromotionConflict } from "./owner-photo-set-plan-4522.mjs";
@@ -12711,6 +12712,7 @@ async function studioRecoverStalledStoryboardFanout(env,ctx) {
 }
 
 export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
+  env=withSupabaseEgressLane(env,'quality_empty_output');
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env) || !env.STUDIO_MEDIA)
     return { skipped:"authority_unavailable" };
   // Once per 5-minute guarded window. A durable R2 first-claim protects

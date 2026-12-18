@@ -1,3 +1,4 @@
+import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -211,7 +212,7 @@ test("review-only cron executes exact isolated recovery and refuses unsafe readb
      }}};
    const cron=vm.runInNewContext(source+"\n"+"studioRecoverEmptyPlatformOutputCron",{
      studioWriteSource:()=>"supabase",studioSupabaseConfigured:()=>true,
-     PRODUCTION_REQUEST_TABLE:"requests",listRecords:async()=>[req],
+     PRODUCTION_REQUEST_TABLE:"requests",withSupabaseEgressLane,listSupabaseEscalatedRecoveryCandidateHints:async()=>[{id:req.id,fields:{Request_Status:req.fields.Request_Status,Production_Notes:req.fields.Production_Notes}}],
      parseStudioProductionJob:()=>({step:"escalated",error:"No Platform Outputs found for this Production Request"}),
      f:(r,k)=>r?.fields?.[k],studioFirstLinkedId:a=>a?.[0],arrayOrEmpty:x=>Array.isArray(x)?x:[],
      airtableFetch:async(e,table)=>({requests:req,ideas:idea,contents:parent}[table]),
@@ -262,7 +263,7 @@ test("Geneva paid narration gates exact 2+2+2 fanout, receipt replay, and ordina
      put:async(k,v,o)=>{if(o.onlyIf&&ledger.has(k))return null;ledger.set(k,JSON.parse(v));return {};}}};
  const cron=vm.runInNewContext(section("studioRecoverEmptyPlatformOutputCron").replace(/^export /,"")+"\nstudioRecoverEmptyPlatformOutputCron",{
    studioWriteSource:()=>"supabase",studioSupabaseConfigured:()=>true,PRODUCTION_REQUEST_TABLE:"requests",
-   listRecords:async()=>[req],parseStudioProductionJob:()=>({job_id:"spj-e6b6fb230dec",step:"escalated",error:"voiceover_claim_or_attempt_reconciliation_required"}),
+   withSupabaseEgressLane,listSupabaseEscalatedRecoveryCandidateHints:async()=>[{id:req.id,fields:{Request_Status:req.fields.Request_Status,Production_Notes:req.fields.Production_Notes}}],parseStudioProductionJob:()=>({job_id:"spj-e6b6fb230dec",step:"escalated",error:"voiceover_claim_or_attempt_reconciliation_required"}),
    f:(r,k)=>r?.fields?.[k],studioFirstLinkedId:a=>a?.[0],arrayOrEmpty:x=>Array.isArray(x)?x:[],
    airtableFetch:async(e,t)=>({requests:req,ideas:idea,contents:parent}[t]),
    productionRequestRevisionOpen:()=>false,Headers,console:{info(){},warn(){},error(){}},
