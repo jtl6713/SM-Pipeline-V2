@@ -873,6 +873,17 @@ const LEAN_RECEIPT_EVIDENCE = Object.freeze([
   "Studio_Publish_Dispatch_Note",
   "Studio_Publish_Dispatch_Count",
   "Publish_Attempt_Count",
+  "Platform_Post_ID",
+  "FB_Slideshow_Meta_Video_ID",
+]);
+
+// studio_home_overview_error_messages drops only these historical documents.
+// Every evidence key above stays in the lean bag when the stored row has it,
+// so a missing evidence key is a real absence and must be fenced.
+const LEAN_RECEIPT_PROJECTION_DROPS = Object.freeze([
+  "SM_Scheduling_Approval_Preflight_v1",
+  "Studio_3466_Owner_Creative_Copy_Repair_v1",
+  "Studio_3466_Grand_Central_Rights_Responsibility_v1",
 ]);
 
 function decodeQueryPart(value) {
@@ -960,9 +971,18 @@ function fenceScannedReceiptEvidence(scannedBag, expectedPresent, expectedAbsent
   const bag = receiptObject(scannedBag);
   const absent = new Set(expectedAbsent);
   for (const key of LEAN_RECEIPT_EVIDENCE) {
-    if (!Object.prototype.hasOwnProperty.call(bag, key)) continue;
+    if (LEAN_RECEIPT_PROJECTION_DROPS.includes(key)) {
+      throw new Error(`lean receipt write cannot fence dropped evidence ${key}`);
+    }
     if (Object.prototype.hasOwnProperty.call(expectedPresent, key) || absent.has(key)) continue;
-    expectedPresent[key] = bag[key];
+    if (Object.prototype.hasOwnProperty.call(bag, key)) {
+      expectedPresent[key] = bag[key];
+      continue;
+    }
+    // Missing means the scan treated the key as absent. A competing writer
+    // that creates it must make this write return no row.
+    expectedAbsent.push(key);
+    absent.add(key);
   }
 }
 

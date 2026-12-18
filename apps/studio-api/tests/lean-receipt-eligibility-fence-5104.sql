@@ -226,6 +226,33 @@ BEGIN
   UPDATE public.platform_outputs SET youtube_stage = 'YT2'
    WHERE airtable_record_id = 'rec12345678901234';
 
+  -- Scan saw no dispatch or attempt key. A competing dispatcher that creates
+  -- either key must not let the stale YT2 heal clear the stage.
+  UPDATE public.platform_outputs
+     SET error_messages = error_messages || '{"Studio_Publish_Dispatch_Count":1}'::jsonb,
+         youtube_stage = 'YT2'
+   WHERE airtable_record_id = 'rec12345678901234';
+  written := public.studio_lean_receipt_write(
+    'rec12345678901234', '{"youtube_stage":null}'::jsonb, '{"YouTube_Stage":""}'::jsonb, ARRAY[]::text[],
+    '{}'::jsonb, ARRAY['Studio_Publish_Dispatch_Count','Publish_Attempt_Count'], pg_temp.expected_typed()
+  );
+  IF written IS NOT NULL THEN RAISE EXCEPTION 'newly added dispatch key returned a row'; END IF;
+  SELECT youtube_stage INTO stage FROM public.platform_outputs WHERE airtable_record_id = 'rec12345678901234';
+  IF stage IS DISTINCT FROM 'YT2' THEN RAISE EXCEPTION 'stale YT2 heal cleared a dispatched row'; END IF;
+  UPDATE public.platform_outputs
+     SET error_messages = (error_messages - 'Studio_Publish_Dispatch_Count') || '{"Publish_Attempt_Count":1}'::jsonb
+   WHERE airtable_record_id = 'rec12345678901234';
+  written := public.studio_lean_receipt_write(
+    'rec12345678901234', '{"youtube_stage":null}'::jsonb, '{"YouTube_Stage":""}'::jsonb, ARRAY[]::text[],
+    '{}'::jsonb, ARRAY['Studio_Publish_Dispatch_Count','Publish_Attempt_Count'], pg_temp.expected_typed()
+  );
+  IF written IS NOT NULL THEN RAISE EXCEPTION 'newly added attempt key returned a row'; END IF;
+  SELECT youtube_stage INTO stage FROM public.platform_outputs WHERE airtable_record_id = 'rec12345678901234';
+  IF stage IS DISTINCT FROM 'YT2' THEN RAISE EXCEPTION 'stale YT2 heal cleared an attempted row'; END IF;
+  UPDATE public.platform_outputs
+     SET error_messages = error_messages - 'Publish_Attempt_Count'
+   WHERE airtable_record_id = 'rec12345678901234';
+
   UPDATE public.platform_outputs SET published_at = now()
    WHERE airtable_record_id = 'rec12345678901234';
   written := public.studio_lean_receipt_write(

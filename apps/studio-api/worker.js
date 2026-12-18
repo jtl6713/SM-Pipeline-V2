@@ -1596,7 +1596,8 @@ export default {
           // Previous release: 0.10.1335-management-scan-egress-975a
           // Previous release: 0.10.1336-lean-recovery-scans-975a
           // Previous release: 0.10.1337-lean-receipt-write-975a
-          version: "0.10.1338-lean-receipt-eligibility-975a",
+          // Previous release: 0.10.1338-lean-receipt-eligibility-975a
+          version: "0.10.1339-lean-receipt-absent-evidence-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,

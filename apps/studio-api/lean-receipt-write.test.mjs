@@ -80,7 +80,17 @@ test("lean receipt write merges changed keys and returns only the record id", as
     Publish_Error_Stage: "old",
     FB_Slideshow_Status: "Ready to Render",
   });
-  assert.deepEqual(calls[0].body.p_expected_absent, ["Heal"]);
+  assert.equal(calls[0].body.p_expected_absent[0], "Heal");
+  for (const key of [
+    "Studio_Publish_Dispatch_Count",
+    "Publish_Attempt_Count",
+    "YouTube_Video_ID",
+    "YouTube_Upload_Job_ID",
+    "Platform_Post_ID",
+  ]) {
+    assert.equal(calls[0].body.p_expected_absent.includes(key), true, key);
+  }
+  assert.equal(calls[0].body.p_expected_absent.includes("FB_Slideshow_Status"), false);
   assert.equal(calls[0].body.p_expected_typed.publish_status, "Ready to Schedule");
   assert.equal(calls[0].body.p_expected_typed.published_at, null);
   assert.equal(calls[0].body.p_expected_typed.do_not_publish, false);
@@ -188,6 +198,59 @@ test("lean receipt writes fail closed before any database call", async (t) => {
     /path filter youtube_stage does not match/,
   );
   assert.deepEqual(calls, []);
+});
+
+test("a YT2 heal fences missing dispatch and attempt keys on the same write", async (t) => {
+  const calls = [];
+  const before = globalThis.fetch;
+  t.after(() => { globalThis.fetch = before; });
+  globalThis.fetch = async (raw, init = {}) => {
+    const uri = new URL(raw);
+    calls.push({ method: init.method || "GET", url: uri, body: init.body ? JSON.parse(init.body) : null });
+    assert.equal(uri.pathname, "/rest/v1/rpc/studio_lean_receipt_write");
+    return Response.json(ID);
+  };
+  const scanned = {
+    ...SCANNED,
+    youtube_stage: "YT2",
+    render_status: "Rendered",
+    platform: "YouTube",
+    platform_output_type: "YouTube Short",
+  };
+  const scannedBag = { YouTube_Stage: "YT2" };
+  await patchOutputReceipts(
+    { SUPABASE_URL: BASE, SUPABASE_SERVICE_ROLE_KEY: "test" },
+    "platform_outputs?airtable_record_id=eq." + ID + "&published_at=is.null&youtube_stage=eq.YT2",
+    {
+      method: "PATCH",
+      scannedBag,
+      scannedRow: scanned,
+      body: {
+        youtube_stage: null,
+        error_messages: {
+          YouTube_Stage: "",
+          YouTube_Upload_Job_ID: "",
+          YouTube_Video_ID: "",
+          Studio_YouTube_Stale_Yt2_Virgin_Heal_v1: { prior_youtube_stage: "YT2" },
+        },
+      },
+    },
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls.filter((call) => call.method === "GET").length, 0);
+  assert.equal(calls[0].body.p_expected_present.YouTube_Stage, "YT2");
+  for (const key of [
+    "Studio_Publish_Dispatch_Count",
+    "Publish_Attempt_Count",
+    "YouTube_Upload_Job_ID",
+    "YouTube_Video_ID",
+  ]) {
+    assert.equal(calls[0].body.p_expected_absent.includes(key), true, key);
+  }
+  const projection = readFileSync(new URL("./migrations/20261218_home_overview_lean_receipts_3289.sql", import.meta.url), "utf8");
+  for (const key of ["Studio_Publish_Dispatch_Count", "Publish_Attempt_Count", "YouTube_Video_ID", "YouTube_Upload_Job_ID", "Platform_Post_ID"]) {
+    assert.doesNotMatch(projection, new RegExp(key));
+  }
 });
 
 test("recovery scans use lean receipts and exact action reads stay full", () => {
