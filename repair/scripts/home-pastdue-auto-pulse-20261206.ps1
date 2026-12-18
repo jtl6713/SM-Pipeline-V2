@@ -1,4 +1,4 @@
-# 2026-12-18: re-sweep after hold-map Worker 0.10.1316 (YT 13291 CDN-armed).
+# 2026-12-18b: re-sweep FB Reels 6650/11023 + YT 13226 after 1316 live.
 $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
 $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
 if(-not(Test-Path -LiteralPath $ef)){$ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env'}
