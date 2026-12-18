@@ -1589,7 +1589,8 @@ export default {
           // Previous release: 0.10.1314-pastdue-hold-map-975a (verify 522 rolled back)
           // Previous release: 0.10.1315-pastdue-hold-map-975a (census partial rolled back)
           // Previous release: 0.10.1322-factory-timeout-recovery-2959
-          version: "0.10.1325-recovery-dashboard-holds-4874",
+          // Previous release: 0.10.1325-recovery-dashboard-holds-4874
+          version: "0.10.1326-pastdue-yt0-desk-scan-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,

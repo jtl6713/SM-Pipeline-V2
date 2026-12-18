@@ -14,6 +14,18 @@ function assertColumnEqForm(filter, label) {
     `${label} must use column=op.value`);
 }
 
+test("youtube_yt0 uses column=op.value and due unpublished Short gates", () => {
+  const f = deskHealOutputFilter("youtube_yt0");
+  assertColumnEqForm(f, "youtube_yt0");
+  assert.match(f, /platform=eq\.YouTube/);
+  assert.match(f, /auto_publish_enabled=eq\.true/);
+  assert.match(f, /published_at=is\.null/);
+  assert.match(f, /scheduled_post_date=lte\.now\(\)/);
+  assert.match(f, /publish_hold_reason\.is\.null/);
+  assert.match(f, /youtube_stage\.eq\.YT0/);
+  assert.match(f, /Ready%20to%20Publish/);
+});
+
 test("youtube_ytp1 uses column=op.value and past-due YT1 gates", () => {
   const f = deskHealOutputFilter("youtube_ytp1");
   assertColumnEqForm(f, "youtube_ytp1");

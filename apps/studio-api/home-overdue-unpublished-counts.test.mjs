@@ -238,6 +238,8 @@ test("YTS1 stale jobs receive independent bounded status polling without duplica
   assert.match(publish, /YouTube_Privacy_Status\}="public"/);
   assert.match(publish, /studioPulseYtRecord\(env, "yts2", "YTS2", row\)/);
   assert.match(publish, /studioPulseYtRecord\(env, "yts3", "YTS3", row\)/);
+  assert.match(publish, /deskKind: "youtube_yt0"/);
+  assert.match(publish, /deskKind:"youtube_ytp1"/);
   assert.match(publish, /\{Published_At\}=BLANK\(\),\{Publish_Status\}!="Published",\{YouTube_Stage\}="YT2"/);
   assert.doesNotMatch(publish.slice(publish.indexOf("publicUploads"), publish.indexOf("const scans")), /"yts1"|"ytp1"/);
   assert.match(cron, /STUDIO_WORKER_EXTRACT:studioReconcileYoutubeUploadProcessing/);

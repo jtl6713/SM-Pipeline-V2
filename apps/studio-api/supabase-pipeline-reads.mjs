@@ -4163,6 +4163,20 @@ export function deskHealOutputFilter(kind, options = {}) {
       + "&or=(publish_next_retry_at.is.null,publish_next_retry_at.lte.now())"
       + `&or=(error_messages->>YouTube_Last_Checked_At.is.null,error_messages->>YouTube_Last_Checked_At.eq.,error_messages->>YouTube_Last_Checked_At.lt.${checkedBefore})`;
   }
+  // Due YouTube Shorts never reached YT0 under SoR: the Airtable formula scan
+  // is retired, and this stage previously had no Supabase deskKind. Virgin
+  // Ready-to-Publish Shorts then sat on Home Past Due until a runner pulse.
+  if (kind === "youtube_yt0") {
+    const blankVideo = "or=(error_messages->>YouTube_Video_ID.is.null,error_messages->>YouTube_Video_ID.eq.)";
+    const retryDue = "or=(publish_next_retry_at.is.null,publish_next_retry_at.lte.now())";
+    const stageReady = "or=(youtube_stage.is.null,youtube_stage.eq.,youtube_stage.eq.YT0)";
+    const pub = ["Ready to Publish", "Publishing", "Ready to Schedule"]
+      .map(encodeDeskFilterValue).join(",");
+    return `${quiet}&platform=eq.YouTube&auto_publish_enabled=eq.true&published_at=is.null`
+      + `&platform_post_url=is.null&review_status=eq.Approved`
+      + `&publish_status=in.(${pub})&or=(publish_hold_reason.is.null,publish_hold_reason.eq.)`
+      + `&scheduled_post_date=lte.now()&${stageReady}&${blankVideo}&${retryDue}`;
+  }
   if (kind === "youtube_ytp1") {
     const blankVideo = "or=(error_messages->>YouTube_Video_ID.is.null,error_messages->>YouTube_Video_ID.eq.)";
     const blankJob = "or=(error_messages->>YouTube_Upload_Job_ID.is.null,error_messages->>YouTube_Upload_Job_ID.eq.)";
@@ -4330,6 +4344,7 @@ export async function listSupabaseDeskHealOutputs(env, {
   // Publisher fairness: process the oldest due slot first. Descending date
   // allowed newer content to jump ahead and left older approved outputs stuck.
   const order = kind === "fresh_publish_ready"
+    || kind === "youtube_yt0"
     || kind === "youtube_ytp1"
     || kind === "youtube_yt1_saved_job"
     || kind === "facebook_fb0_ready"
