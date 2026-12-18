@@ -157,7 +157,7 @@ def _ready_gallery_lineage(settings, prior, payload):
     return result
 
 
-def finish_claim(client,record_id,transfer_id,claim_at,fields):
+def finish_claim(client,record_id,transfer_id,claim_at,fields,*,verified_existing_drive_id=None):
     from supabase_pipeline import _rest,_queue_row
     from urllib.parse import quote
     import json
@@ -170,6 +170,10 @@ def finish_claim(client,record_id,transfer_id,claim_at,fields):
     lineage_filter=""
     if (patch.get("status")=="Ready" and prior["payload"].get("asset_kind")=="Platform Variant"
             and prior["payload"].get("aspect_ratio")=="4:5"):
+        if verified_existing_drive_id is not None and (
+                prior["payload"].get("drive_file_id") != verified_existing_drive_id
+                or payload.get("drive_file_id") != verified_existing_drive_id):
+            raise governor.AdmissionDeferred("4:5 verified existing artifact identity changed")
         lineage=_ready_gallery_lineage(client._settings,prior,payload)
         patch["payload"]=payload
         patch.update(lineage)

@@ -130,6 +130,41 @@ def _row_has_authority(fields: dict[str, Any] | None) -> bool:
     return bool(drive_id and _media_asset_id(fields))
 
 
+def _is_gallery_variant(fields: dict[str, Any] | None) -> bool:
+    fields = fields or {}
+    return (str(fields.get("Asset_Kind") or "").strip() == "Platform Variant"
+            and str(fields.get("Aspect_Ratio") or "").strip() == "4:5")
+
+
+def _has_existing_gallery_identity(fields: dict[str, Any]) -> bool:
+    return _is_gallery_variant(fields) and bool(
+        str(fields.get("Drive_File_ID") or "").strip() or _media_asset_id(fields))
+
+
+def _verify_existing_gallery_bytes(drive: GoogleDriveClient, fields: dict[str, Any]) -> None:
+    """Never turn an unresolved existing artifact into a cache miss or new upload."""
+    if not _is_gallery_variant(fields):
+        return
+    drive_id = str(fields.get("Drive_File_ID") or "").strip()
+    if not drive_id:
+        raise governor.AdmissionDeferred("4:5 existing artifact identity incomplete")
+    try:
+        data, _ = drive.download_file(drive_id)
+        valid = _gallery_variant_geometry_valid(data)
+    except Exception as exc:
+        raise governor.AdmissionDeferred("4:5 existing artifact bytes unavailable") from exc
+    if not valid:
+        raise governor.AdmissionDeferred("4:5 existing artifact geometry invalid; revision-bound repair required")
+
+
+def _verify_gallery_authority_reuse(drive: GoogleDriveClient, fields: dict[str, Any]) -> None:
+    if not _has_existing_gallery_identity(fields):
+        return
+    if not _row_has_authority(fields):
+        raise governor.AdmissionDeferred("4:5 existing artifact lineage incomplete; reconcile before retry")
+    _verify_existing_gallery_bytes(drive, fields)
+
+
 def _fail_row(
     client: AirtableClient,
     record_id: str,
@@ -155,7 +190,15 @@ def _fail_row(
             record = client.get_record(MEDIA_TRANSFER_QUEUE_TABLE, record_id)
             current = record.get("fields") or {}
         except Exception:
-            current = {}
+            # No canonical read means no authority to reset or certify a row.
+            return
+    if _has_existing_gallery_identity(current):
+        # A provider/DB exception is not positive evidence of geometry, and
+        # returning a partial artifact to Pending could create another copy.
+        # Preserve the existing receipt and let exact reconciliation own it.
+        import logging
+        logging.getLogger(__name__).warning("4:5 artifact completion requires reconciliation record=%s: %s", record_id, message)
+        return
     if _row_has_authority(current):
         # A later 503/retry must not hide a crop that already landed in Drive.
         client.update_record(
@@ -254,6 +297,10 @@ def requeue_stale_processing(
         if stamp and (now_ms - stamp) < recovery_age:
             continue
         attempts = int(fields.get("Attempt_Count") or 0)
+        if _has_existing_gallery_identity(fields):
+            # Ungoverned stale recovery has no durable claim/byte proof.
+            # Neither certify Ready nor reset an existing artifact for replay.
+            continue
         if _row_has_authority(fields):
             client.update_record(
                 MEDIA_TRANSFER_QUEUE_TABLE,
@@ -327,7 +374,8 @@ def _claim_row(client: AirtableClient, record_id: str, fields: dict[str, Any]) -
         settings = getattr(client, "_settings", None)
         if not isinstance(settings, dict):
             raise RuntimeError("Supabase settings required for atomic transfer claim")
-        if expected=="Pending" and str(fields.get("Asset_Kind") or "")=="Platform Variant":
+        if str(fields.get("Asset_Kind") or "")=="Platform Variant" and (
+                expected=="Pending" or (expected=="Drive Uploaded" and _is_gallery_variant(fields))):
             restart_recovery.register_claim(record_id,str(fields.get("Transfer_ID") or ""),patch["Last_Attempt_At"])
         rows = _rest(
             settings,
@@ -774,6 +822,9 @@ def _process_variant_pending(
     if not folder_id or not source_drive_id or not ratio:
         raise RuntimeError("Platform variant row is missing folder, source drive id, or aspect ratio")
 
+    # Check existing bytes before taking a claim, so invalid or unavailable
+    # media cannot transition to Processing or fall through to a new upload.
+    _verify_gallery_authority_reuse(drive, fields)
     if governor.enabled():
         # A reused/cached asset still needs a canonical claim before writing
         # Ready, otherwise it can race a concurrent crop worker.
@@ -781,7 +832,8 @@ def _process_variant_pending(
     if _row_has_authority(fields):
         patch={"Transfer_Status":"Ready","Error_Message":None}
         if governor.enabled():
-            restart_recovery.finish_claim(client,record_id,str(fields.get("Transfer_ID") or ""),row.get("_smv1_claim_at"),patch)
+            restart_recovery.finish_claim(client,record_id,str(fields.get("Transfer_ID") or ""),row.get("_smv1_claim_at"),patch,
+                **({"verified_existing_drive_id": str(fields["Drive_File_ID"]).strip()} if _is_gallery_variant(fields) else {}))
         else:
             client.update_record(MEDIA_TRANSFER_QUEUE_TABLE,record_id,patch)
         return {
@@ -846,12 +898,14 @@ def process_variant_group(
         ratio = str(fields.get("Aspect_Ratio") or "").strip()
         if not folder_id or not ratio:
             raise RuntimeError("Platform variant row is missing folder or aspect ratio")
+        _verify_gallery_authority_reuse(drive, fields)
         if _row_has_authority(fields):
             patch = {"Transfer_Status": "Ready", "Error_Message": None}
             if governor.enabled():
                 try:
                     stamp=_claim_row(client,row["id"],fields)
-                    restart_recovery.finish_claim(client,row["id"],str(fields.get("Transfer_ID") or ""),stamp,patch)
+                    restart_recovery.finish_claim(client,row["id"],str(fields.get("Transfer_ID") or ""),stamp,patch,
+                        **({"verified_existing_drive_id": str(fields["Drive_File_ID"]).strip()} if _is_gallery_variant(fields) else {}))
                 except TransferClaimConflict:
                     continue
             elif airtable_lock:
@@ -1001,6 +1055,7 @@ def process_variant_group(
 def _process_variant_drive_uploaded(
     client: AirtableClient,
     row: dict,
+    drive: GoogleDriveClient | None = None,
 ) -> dict[str, Any]:
     record_id = row["id"]
     fields = row.get("fields", {})
@@ -1010,22 +1065,32 @@ def _process_variant_drive_uploaded(
     if not drive_id:
         raise RuntimeError("Drive Uploaded variant row is missing Drive_File_ID")
 
-    _claim_row(client, record_id, fields)
-    media_asset_id = ensure_media_asset(
-        client, fields, drive_id, drive_url, transfer_id, kind="Platform Variant"
-    )
-    client.update_record(
-        MEDIA_TRANSFER_QUEUE_TABLE,
-        record_id,
-        {
-            "Transfer_Status": "Ready",
-            "Media_Asset_Record_ID": media_asset_id,
-            "Generated_Media_Asset": [media_asset_id],
-            "Completed_At": _now_iso(),
-            "Error_Message": None,
-            "Preview_Status": "Pending",
-        },
-    )
+    gallery = _is_gallery_variant(fields)
+    if gallery:
+        _verify_existing_gallery_bytes(drive or GoogleDriveClient(), fields)
+        # A legacy uploaded row without an exact media receipt has ambiguous
+        # creation history. Do not mint another media identity on this path.
+        if not _media_asset_id(fields):
+            raise governor.AdmissionDeferred("4:5 uploaded artifact media lineage incomplete")
+    stamp = _claim_row(client, record_id, fields)
+    if gallery:
+        media_asset_id = _media_asset_id(fields)
+    else:
+        media_asset_id = ensure_media_asset(
+            client, fields, drive_id, drive_url, transfer_id, kind="Platform Variant"
+        )
+    patch = {
+        "Transfer_Status": "Ready",
+        "Media_Asset_Record_ID": media_asset_id,
+        "Generated_Media_Asset": [media_asset_id],
+        "Completed_At": _now_iso(),
+        "Error_Message": None,
+        "Preview_Status": "Pending",
+    }
+    if gallery and governor.enabled():
+        restart_recovery.finish_claim(client, record_id, transfer_id, stamp, patch, verified_existing_drive_id=drive_id)
+    else:
+        client.update_record(MEDIA_TRANSFER_QUEUE_TABLE, record_id, patch)
     return {
         "route": "variant_drive_uploaded",
         "queue_record_id": record_id,
@@ -1057,6 +1122,8 @@ def _process_preview_pending(
     else:
         source_bytes, source_mime = drive.download_file(drive_id)
         if kind == "Platform Variant":
+            if _is_gallery_variant(fields) and not _gallery_variant_geometry_valid(source_bytes):
+                raise RuntimeError("4:5 preview artifact geometry invalid; revision-bound repair required")
             preview_bytes = source_bytes
             content_type = "image/jpeg"
             suffix = f"-{drive_id}.jpg"
@@ -1153,7 +1220,8 @@ def process_queue_row(client: AirtableClient, row: dict) -> dict[str, Any]:
             except TransferClaimConflict:
                 return {"processed": False, "reason": "claimed_elsewhere", "queue_record_id": row["id"]}
             finally:
-                if str(fields.get("Asset_Kind") or "")=="Platform Variant" and status=="Pending":
+                if str(fields.get("Asset_Kind") or "")=="Platform Variant" and (
+                        status=="Pending" or (status=="Drive Uploaded" and _is_gallery_variant(fields))):
                     restart_recovery.mark_settled(str(row["id"]))
     return _process_queue_row_unlocked(client, row)
 
@@ -1179,7 +1247,7 @@ def _process_queue_row_unlocked(client: AirtableClient, row: dict) -> dict[str, 
         return _process_variant_pending(client, drive, variant, row)
 
     if kind == "Platform Variant" and transfer_status == "Drive Uploaded":
-        return _process_variant_drive_uploaded(client, row)
+        return _process_variant_drive_uploaded(client, row, drive)
 
     raise RuntimeError(
         f"Unsupported SMV1 queue state: kind={kind}, transfer={transfer_status}, preview={preview_status}"
