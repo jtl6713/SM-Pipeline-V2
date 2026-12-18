@@ -1149,6 +1149,23 @@ export async function studioReconcileYoutubePublishes(env, options = {}) {
   } catch (error) {
     console.warn("youtube manual-publish rearm failed", error);
   }
+  // An accepted YTP1 upload can persist its job ID before its stage
+  // advances to YT2. Never re-arm or re-upload these jobs; use only YTS1.
+  // The native runner independently revalidates the exact stranded state.
+  if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
+    try {
+      const stranded = await listSupabaseDeskHealOutputs(env, {
+        kind: "youtube_yt1_saved_job", limit: Math.min(2, limit), sortDirection: "asc",
+      });
+      for (const row of stranded) {
+        const poll = await studioPulseYtRecord(env, "yts1", "YTS1", row);
+        results.push({ id: row.id, stage: "yts1_saved_yt1_job", ok: poll?.ok !== false,
+          skipped: poll?.skipped || false, existing_upload_job_only: true });
+      }
+    } catch (error) {
+      console.warn("youtube saved YT1 upload poll unavailable", String(error?.message || error).slice(0, 150));
+    }
+  }
   // Already-published Shorts used to stay at YT2 / processing Not Started and
   // fill this scan, so live unpublished uploads never reached YTS2.
   try {
@@ -1177,23 +1194,6 @@ export async function studioReconcileYoutubePublishes(env, options = {}) {
     }
   } catch (error) {
     console.warn("youtube public upload continuation failed", error);
-  }
-  // An accepted YTP1 upload can persist its job ID before its stage
-  // advances to YT2. Never re-arm or re-upload these jobs; use only YTS1.
-  // The native runner independently revalidates the exact stranded state.
-  if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
-    try {
-      const stranded = await listSupabaseDeskHealOutputs(env, {
-        kind: "youtube_yt1_saved_job", limit: Math.min(2, limit), sortDirection: "asc",
-      });
-      for (const row of stranded) {
-        const poll = await studioPulseYtRecord(env, "yts1", "YTS1", row);
-        results.push({ id: row.id, stage: "yts1_saved_yt1_job", ok: poll?.ok !== false,
-          skipped: poll?.skipped || false, existing_upload_job_only: true });
-      }
-    } catch (error) {
-      console.warn("youtube saved YT1 upload poll unavailable", String(error?.message || error).slice(0, 150));
-    }
   }
   const scans = [
     {
