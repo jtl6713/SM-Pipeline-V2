@@ -240,3 +240,65 @@ def test_provider_reservation_cannot_commit_after_lease_loss(monkeypatch):
         with pytest.raises(RuntimeError,match="reservation changed"):
             rr.reserved_upload(drive,"recCrop","tid","folder","photo.jpg",b"bytes",claim_at=stamp)
     assert drive.uploads==0 and rr.receipt("recCrop")["drive_id"] is None
+
+
+@pytest.mark.parametrize("case", ["valid", "source_drive_mismatch", "generated_drive_mismatch",
+    "missing_source", "ambiguous_media", "typed_conflict", "alias_conflict", "lost_claim", "bad_readback"])
+def test_4874_gallery_completion_typed_lineage_is_same_claim_cas(monkeypatch,case):
+    import supabase_pipeline
+    stamp="2026-12-18T00:00:00+00:00"
+    source="rec"+"s"*14
+    generated="rec"+"g"*14
+    source_uuid="85f7554e-7341-4cc0-a04a-4360bf79d01f"
+    generated_uuid="20dd8cd5-e63e-4f66-ae53-b7117fcf2d5d"
+    prior={"airtable_record_id":"recCrop","source_media_asset_id":None,"generated_media_asset_id":None,
+        "payload":{"asset_kind":"Platform Variant","aspect_ratio":"4:5","transfer_id":"tid",
+        "source_media_asset_id":source,"source_drive_file_id":"original","source_order":7}}
+    if case=="typed_conflict":
+        prior["source_media_asset_id"]=generated_uuid
+    if case=="missing_source":
+        prior["payload"].pop("source_media_asset_id")
+    if case=="alias_conflict":
+        prior["payload"]["media_asset_record_id"]=source
+    writes=[]
+    def rest(settings,path,method,body=None,**kw):
+        if method=="GET" and path.startswith("studio_media_transfer_queue?"):
+            return [prior]
+        if method=="GET" and path.startswith("media_assets?"):
+            is_source=source in path
+            ident,compat,drive=(source_uuid,source,"original") if is_source else (generated_uuid,generated,"derivative")
+            if (is_source and case=="source_drive_mismatch") or (not is_source and case=="generated_drive_mismatch"):
+                drive="wrong"
+            row={"id":ident,"airtable_record_id":compat,"google_drive_file_id":drive}
+            return [row,row] if case=="ambiguous_media" else [row]
+        assert method=="PATCH" and path.startswith("studio_media_transfer_queue?")
+        writes.append((path,body,kw))
+        if case=="lost_claim":
+            return []
+        out={"airtable_record_id":"recCrop",**body}
+        if case=="bad_readback":
+            out["generated_media_asset_id"]=None
+        return [out]
+    monkeypatch.setattr(supabase_pipeline,"_rest",rest)
+    class Client: _settings={}
+    fields={"Transfer_Status":"Ready","Drive_File_ID":"derivative","Media_Asset_Record_ID":generated,
+        "Generated_Media_Asset":[generated]}
+    with g.resource_slot("transfer",key="recCrop",wait_seconds=0):
+        rr.register_claim("recCrop","tid",stamp)
+        if case=="valid":
+            result=rr.finish_claim(Client(),"recCrop","tid",stamp,fields)
+            assert result["source_media_asset_id"]==source_uuid
+            assert result["generated_media_asset_id"]==generated_uuid
+            assert result["payload"]["source_order"]==7
+        else:
+            with pytest.raises(g.AdmissionDeferred):
+                rr.finish_claim(Client(),"recCrop","tid",stamp,fields)
+    if case in ("valid","lost_claim","bad_readback"):
+        assert len(writes)==1
+        path,body,kw=writes[0]
+        assert "status=eq.Processing" in path and "last_attempt_at=eq." in path and "payload=eq." in path
+        assert "source_media_asset_id=is.null" in path and "generated_media_asset_id=is.null" in path
+        assert body["source_media_asset_id"]==source_uuid and body["generated_media_asset_id"]==generated_uuid
+        assert kw["prefer"]=="return=representation"
+    else:
+        assert writes==[]

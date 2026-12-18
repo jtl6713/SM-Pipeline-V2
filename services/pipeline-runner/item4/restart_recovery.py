@@ -103,10 +103,58 @@ def claim_row_path(record_id,transfer_id,claim_at):
 def read_claim(client,record_id,transfer_id,claim_at):
     from supabase_pipeline import _rest
     assert_current_claim(record_id,transfer_id,claim_at)
-    rows=_rest(client._settings,claim_row_path(record_id,transfer_id,claim_at)+"&select=airtable_record_id,payload&limit=1","GET")
+    rows=_rest(client._settings,claim_row_path(record_id,transfer_id,claim_at)+"&select=airtable_record_id,payload,source_media_asset_id,generated_media_asset_id&limit=1","GET")
     if not isinstance(rows,list) or len(rows)!=1 or not isinstance(rows[0].get("payload"),dict):
         raise governor.AdmissionDeferred("canonical crop claim no longer current")
     return rows[0]
+
+
+def _ready_gallery_lineage(settings, prior, payload):
+    """Resolve both exact compatibility IDs; never guess or overwrite a link.
+
+    This is a prospective governed completion fence for 4:5 variants, not
+    a historical repair or permission to replace an existing derivative.
+    """
+    from supabase_pipeline import _rest
+    from urllib.parse import quote
+    from uuid import UUID
+
+    def unavailable():
+        return governor.AdmissionDeferred("4:5 crop canonical media lineage unverified")
+
+    keys = ("source_media_asset_id", "generated_media_asset_id")
+    # The Ready patch must not switch already recorded media/Drive identities.
+    for key in (*keys, "source_drive_file_id", "drive_file_id", "media_asset_record_id"):
+        old = prior["payload"].get(key)
+        if old and old != payload.get(key):
+            raise unavailable()
+    if payload.get("media_asset_record_id") != payload.get("generated_media_asset_id"):
+        raise unavailable()
+    result = {}
+    for key, drive_key in zip(keys, ("source_drive_file_id", "drive_file_id")):
+        compat, drive = payload.get(key), payload.get(drive_key)
+        if not isinstance(compat, str) or not re.fullmatch(r"rec[A-Za-z0-9]{14}", compat) or not isinstance(drive, str) or not drive:
+            raise unavailable()
+        if key not in prior:
+            raise unavailable()
+        try:
+            rows = _rest(settings,
+                f"media_assets?airtable_record_id=eq.{quote(compat,safe='')}&select=id,airtable_record_id,google_drive_file_id&limit=2",
+                "GET")
+            if not isinstance(rows, list) or len(rows) != 1:
+                raise unavailable()
+            row = rows[0]
+            if row.get("airtable_record_id") != compat or row.get("google_drive_file_id") != drive:
+                raise unavailable()
+            ident = str(UUID(row["id"]))
+            if prior[key] is not None and prior[key] != ident:
+                raise unavailable()
+        except governor.AdmissionDeferred:
+            raise
+        except Exception as exc:
+            raise unavailable() from exc
+        result[key] = ident
+    return result
 
 
 def finish_claim(client,record_id,transfer_id,claim_at,fields):
@@ -115,17 +163,31 @@ def finish_claim(client,record_id,transfer_id,claim_at,fields):
     import json
     prior=read_claim(client,record_id,transfer_id,claim_at)
     patch=_queue_row({"fields":fields})
+    payload={**prior["payload"],**(patch.get("payload") or {})}
     if isinstance(patch.get("payload"),dict):
-        patch["payload"]={**prior["payload"],**patch["payload"]}
+        patch["payload"]=payload
+    lineage={}
+    lineage_filter=""
+    if (patch.get("status")=="Ready" and prior["payload"].get("asset_kind")=="Platform Variant"
+            and prior["payload"].get("aspect_ratio")=="4:5"):
+        lineage=_ready_gallery_lineage(client._settings,prior,payload)
+        patch["payload"]=payload
+        patch.update(lineage)
+        for key in lineage:
+            old=prior[key]
+            lineage_filter += f"&{key}=" + ("is.null" if old is None else f"eq.{quote(old,safe='')}")
     assert_current_claim(record_id,transfer_id,claim_at)
     observed=quote(json.dumps(prior["payload"],separators=(",",":")),safe="")
+    columns="airtable_record_id,status,payload" + (",source_media_asset_id,generated_media_asset_id" if lineage else "")
     rows=_rest(client._settings,claim_row_path(record_id,transfer_id,claim_at)+
-        f"&payload=eq.{observed}&select=airtable_record_id,status,payload",
+        f"&payload=eq.{observed}{lineage_filter}&select={columns}",
         "PATCH",patch,prefer="return=representation")
     if not isinstance(rows,list) or len(rows)!=1 or rows[0].get("airtable_record_id")!=record_id:
         raise governor.AdmissionDeferred("canonical crop completion claim changed")
     if rows[0].get("status")!=patch.get("status") or (isinstance(patch.get("payload"),dict) and rows[0].get("payload")!=patch["payload"]):
         raise RuntimeError("canonical crop completion did not verify")
+    if any(rows[0].get(key)!=value for key,value in lineage.items()):
+        raise governor.AdmissionDeferred("4:5 crop canonical media lineage completion unverified")
     return rows[0]
 
 
