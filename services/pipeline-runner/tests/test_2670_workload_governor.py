@@ -1488,3 +1488,60 @@ def test_explicit_service_entrypoint_owns_background_dispatcher():
     calls = [node for node in ast.walk(main) if isinstance(node, ast.Call)
              and isinstance(node.func, ast.Name) and node.func.id == "start_service_dispatcher"]
     assert len(calls) == 1
+
+
+def test_response_byte_metrics_keep_unknown_distinct_and_alarm_at_threshold(isolated_governor):
+    g = isolated_governor
+    g.record_db_request("GET", failed=False, decoded_bytes=70_000_000, header_bytes=100)
+    g.record_db_request("GET", failed=True)
+    g.record_db_request("PATCH", failed=False, decoded_bytes=0)
+    status = g.snapshot()["runner_egress"]
+    assert status["requests"] == 3
+    assert status["decoded_response_count"] == 2
+    assert status["decoded_response_bytes"] == 70_000_000
+    assert status["reported_content_length_count"] == 1
+    assert status["reported_content_length_bytes"] == 100
+    assert status["severity"] == "warning"
+    assert status["organization_billed_egress"] is None
+    g.record_db_request("GET", failed=False, decoded_bytes=25_000_000)
+    assert g.snapshot()["runner_egress"]["severity"] == "critical"
+    assert not g.circuit_open()  # local estimates do not stop essential work
+
+
+def test_no_measured_bytes_is_not_a_zero_usage_receipt(isolated_governor):
+    g = isolated_governor
+    g.record_db_request("GET", failed=True)
+    status = g.snapshot()["runner_egress"]
+    assert status["decoded_response_bytes"] is None
+    assert status["severity"] == "unknown"
+
+
+def test_provider_quota_cooldown_blocks_even_ordinary_read_probes(isolated_governor):
+    g = isolated_governor
+    g.trip_database_quota()
+    assert g.snapshot()["supabase_quota_cooldown_until"] > time.time()
+    for scope in ("supabase_read", "supabase_write"):
+        with pytest.raises(g.AdmissionDeferred, match="quota cooldown"):
+            with g.resource_slot(scope, allow_during_circuit=True, wait_seconds=0):
+                pytest.fail("must not admit network request while provider quota is confirmed")
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=0 WHERE name IN ('database_quota','database')")
+    assert g.snapshot()["supabase_quota_cooldown_until"] is None
+    with g.resource_slot("supabase_read", allow_during_circuit=True, wait_seconds=0):
+        pass
+
+
+def test_large_response_sample_has_no_query_values(monkeypatch, caplog):
+    import logging
+    import supabase_pipeline as sp
+    from types import SimpleNamespace
+    monkeypatch.setattr(sp, "_egress_minute", -1)
+    monkeypatch.setattr(sp, "_egress_emitted", 0)
+    monkeypatch.delenv("STUDIO_SUPABASE_EGRESS_SAMPLE_ENABLED", raising=False)
+    with caplog.at_level(logging.INFO, logger=sp.logger.name):
+        sp._sample_egress("platform_outputs?select=id,error_messages&id=eq.recPrivateId", "GET",
+                          SimpleNamespace(status_code=200), 2_000_000, None)
+    assert "SUPABASE_EGRESS_SAMPLE_2670" in caplog.text
+    assert "platform_outputs" in caplog.text
+    assert "recPrivateId" not in caplog.text
+    assert "error_messages" not in caplog.text
