@@ -39,7 +39,8 @@ foreach($row in $rows){
  $id=[string]$row.airtable_record_id;$n=[int]$row.output_number;if(-not $id){continue}
  if([string]$row.publish_hold_reason){[void]$out.Add(@{n=$n;skip='hold'});continue}
  $bag=Bag $row;$prev=[string]$bag.Platform_Media_ID
- if($prev){[void]$out.Add(@{n=$n;skip='has_media';media=$prev});continue}
+ # has_media: finish-only via home-pastdue-fbstory-finish-media (no duplicate Graph start)
+ if($prev -match '^\d{6,}$'){[void]$out.Add(@{n=$n;skip='has_media';media=$prev});continue}
  $preview=[string]$row.publish_asset_url;if(-not $preview){$preview=[string]$row.studio_preview_url};if(-not $preview){$preview=[string]$bag.Publish_Asset_URL}
  if($preview -notmatch '^https://media\.chicagoshining\.com/'){[void]$out.Add(@{n=$n;skip='no_cdn'});continue}
  $ci=[string]$row.content_item_airtable_id;$pname=''
