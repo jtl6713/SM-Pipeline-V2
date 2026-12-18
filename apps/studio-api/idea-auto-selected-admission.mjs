@@ -54,6 +54,69 @@ export function automaticSelectedIdeaAdmission(fields = {}, now = Date.now()) {
   return {...route, ids};
 }
 
+
+const selectedRecordId=/^rec[A-Za-z0-9]{14}$/;
+const selectedList=v=>Array.isArray(v)?v:[];
+const sameSelected=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const emptyObjectJson=v=>{
+  if(v==null||v==="")return true;
+  try{const p=typeof v==="string"?JSON.parse(v):v;return p&&typeof p==="object"&&!Array.isArray(p)&&Object.keys(p).length===0;}catch{return false;}
+};
+
+// Discovery only, not authorization: a reciprocal request link is legitimate
+// after a selected-media draft was saved and the next attachment step failed.
+// Recheck the canonical request before restoring ordinary admission.
+export function automaticSelectedDraftCandidate(fields={},now=Date.now()){
+  if([fields["Production Requests"],fields.Production_Request].some(v=>v!=null&&!Array.isArray(v)))return null;
+  const links=[...selectedList(fields["Production Requests"]),...selectedList(fields.Production_Request)];
+  if(!links.length||links.some(id=>!selectedRecordId.test(String(id)))||new Set(links).size!==1)return null;
+  const selection=automaticSelectedIdeaAdmission({...fields,"Production Requests":[],Production_Request:[]},now);
+  return selection?{...selection,request_id:links[0]}:null;
+}
+
+// A wholly empty, machine-created draft can resume the original exact native
+// selection; it cannot adopt a different request, overwrite any prepared work,
+// restart an approved/revised package, or infer a route from a stale job.
+export function automaticSelectedDraftAdmission(idea,request,now=Date.now()){
+  const i=idea?.fields||{},r=request?.fields||{};
+  if(!selectedRecordId.test(String(idea?.id))||!selectedRecordId.test(String(request?.id)))return null;
+  const linked=automaticSelectedDraftCandidate(i,now);
+  const selection=linked||automaticSelectedIdeaAdmission(i,now);
+  if(!selection||(linked&&linked.request_id!==request.id)||!sameSelected(r.Idea_Candidate,[idea.id])||
+      r.Active!==true||r.Request_Status!=="Draft"||r.Test_Run_ID||r.Submitted_At||
+      selectedList(r.Promoted_Content_Item).length||
+      r.Studio_Master_Asset_Status!=="None"||r.Studio_Master_Asset_Count!==0||
+      selectedList(r.Studio_Master_Media_Assets).length||r.Studio_Master_Assets_JSON!=="[]"||
+      r.Studio_Output_Plan_Status!=="Needs Plan"||r.Studio_Variant_Status||
+      !emptyObjectJson(r.Studio_Output_Plan_JSON)||!emptyObjectJson(r.Studio_Variant_Manifest_JSON)||
+      !emptyObjectJson(r.Studio_Production_Job_JSON)||
+      !/^origin=prepare-to-review(?:\r?\n|$)/i.test(String(r.Production_Notes||""))||
+      /\[factory-revision|\[selected-vo|\[automatic-ez-|\[story-first/i.test(String(r.Production_Notes||""))||
+      r.Master_Content_Type!==selection.content_type||!sameSelected(r.Target_Platforms,selection.platforms))return null;
+  const profile=selectedList(i.Content_Profile);
+  if(profile.length!==1||!selectedRecordId.test(profile[0])||
+      (selectedList(r.Content_Profile).length&&!sameSelected(r.Content_Profile,profile)))return null;
+  return {content_type:selection.content_type,platforms:selection.platforms,ids:selection.ids,request_id:request.id};
+}
+
+// Supabase typed parent/destination absence must be proven, not inferred from
+// JSON projections. Read only; caller owns the existing dispatcher/Idea lease.
+export async function verifyEmptySelectedDraftRequest(env,idea,request,{rest}){
+  if(typeof rest!=="function")return false;
+  const candidates=await rest(env,"idea_candidates?airtable_record_id=eq."+encodeURIComponent(idea.id)+"&select=id&limit=2");
+  if(!Array.isArray(candidates)||candidates.length!==1||!candidates[0]?.id)return false;
+  const ideaId=candidates[0].id;
+  const rows=await rest(env,"production_requests?airtable_record_id=eq."+encodeURIComponent(request.id)+"&select=id,idea_candidate_id,promoted_content_item_id,request_status&limit=2");
+  if(!Array.isArray(rows)||rows.length!==1||rows[0].idea_candidate_id!==ideaId||
+      rows[0].request_status!=="Draft"||rows[0].promoted_content_item_id||!rows[0].id)return false;
+  const id=encodeURIComponent(rows[0].id);
+  const [parents,outputs]=await Promise.all([
+    rest(env,"content_items?production_request_id=eq."+id+"&select=id&limit=1"),
+    rest(env,"production_request_outputs?production_request_id=eq."+id+"&select=id&limit=1"),
+  ]);
+  return Array.isArray(parents)&&parents.length===0&&Array.isArray(outputs)&&outputs.length===0;
+}
+
 // Discovery validates only the proposed candidate projections. The native
 // and narrated owners retain separate qualification and admission contracts.
 export function validateExistingCandidateAssignment(fields,now=Date.now()){
