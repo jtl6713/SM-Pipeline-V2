@@ -18,7 +18,7 @@ export class RecoveryShadowSource extends WorkerEntrypoint {
         throw Error('recovery_canonical_source_unavailable');
       return await readScopeVerifiedRecoveryInventory(PROFILE_IDS,{
         readInventory:profiles=>readRecoveryShadowInventory(this.env.STUDIO_MEDIA,profiles),
-        readProfiles:()=>listSupabaseContentProfiles(this.env,{activeOnly:true,limit:5}),
+        readProfiles:()=>listSupabaseContentProfiles(this.env,{activeOnly:true,limit:5,strict:true}),
         circuitOpen:supabaseCircuitOpen
       });
     } catch(error) {
