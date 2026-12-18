@@ -10,6 +10,7 @@ on:
       - 'apps/studio-api/idea-candidate-media*.mjs'
       - 'apps/studio-api/worker-functions-03.mjs'
       - 'apps/studio-api/recovery-runtime-entrypoint.mjs'
+      - 'apps/studio-api/ready-production-release-readback*.mjs'
       - 'apps/studio-api/home-dashboard-cache.mjs'
       - 'apps/studio-api/home-dashboard-source.mjs'
       - 'apps/studio-api/production-intake-pressure*.mjs'
@@ -35,7 +36,7 @@ jobs:
           node --check apps/studio-api/recovery-runtime-entrypoint.mjs
           node --check apps/studio-api/home-dashboard-cache.mjs
           node --check apps/studio-recovery-worker/worker.mjs
-          node --test apps/studio-api/recovery-priority-admission.test.mjs apps/studio-recovery-worker/shadow.test.mjs apps/studio-api/home-dashboard-v2.test.mjs apps/studio-api/home-dashboard-refresh-policy.test.mjs apps/studio-api/recovery-shadow-idea-triage.test.mjs apps/studio-api/recovery-shadow-warm-receipt.test.mjs apps/studio-api/recovery-shadow-family-observation.test.mjs apps/studio-api/recovery-shadow-predue.test.mjs apps/studio-api/production-intake-pressure.test.mjs apps/studio-api/recovery-shadow-idea-qualification.test.mjs apps/studio-api/automatic-narrated-idea-readiness.test.mjs apps/studio-api/idea-auto-selected-admission.test.mjs apps/studio-api/existing-library-auto-selection.test.mjs apps/studio-api/idea-candidate-media.test.mjs
+          node --test apps/studio-api/ready-production-release-readback.test.mjs apps/studio-api/recovery-priority-admission.test.mjs apps/studio-recovery-worker/shadow.test.mjs apps/studio-api/home-dashboard-v2.test.mjs apps/studio-api/home-dashboard-refresh-policy.test.mjs apps/studio-api/recovery-shadow-idea-triage.test.mjs apps/studio-api/recovery-shadow-warm-receipt.test.mjs apps/studio-api/recovery-shadow-family-observation.test.mjs apps/studio-api/recovery-shadow-predue.test.mjs apps/studio-api/production-intake-pressure.test.mjs apps/studio-api/recovery-shadow-idea-qualification.test.mjs apps/studio-api/automatic-narrated-idea-readiness.test.mjs apps/studio-api/idea-auto-selected-admission.test.mjs apps/studio-api/existing-library-auto-selection.test.mjs apps/studio-api/idea-candidate-media.test.mjs
       - name: Assert runtime-only private source wrapper preserves existing exports
         run: |
           grep -Fx "export { default } from './worker.js';" apps/studio-api/recovery-runtime-entrypoint.mjs
