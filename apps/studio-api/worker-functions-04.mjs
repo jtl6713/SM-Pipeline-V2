@@ -6573,13 +6573,14 @@ function profilesOverviewRefreshFailureComponents(error) {
 export async function runStudioProfilesOverviewForceRefresh(env, authorization, refreshState, {auditObservation=false}={}) {
   const operationId = String(refreshState?.operation_id || "");
   const startedMs = Date.now();
-  await patchProfilesOverviewRefreshState(env, operationId, {
-    status: "refreshing",
-    started_at: new Date(startedMs).toISOString(),
-    error: "",
-    component_status: { outputs: "refreshing", ideas: "refreshing" },
-  });
   try {
+    const started = await patchProfilesOverviewRefreshState(env, operationId, {
+      status: "refreshing",
+      started_at: new Date(startedMs).toISOString(),
+      error: "",
+      component_status: { outputs: "refreshing", ideas: "refreshing" },
+    });
+    if (!started?.updated) throw new Error("Forced Home refresh startup ownership not verified");
     const cache = studioProfilesOverviewCache;
     if (cache.inflight) {
       try {

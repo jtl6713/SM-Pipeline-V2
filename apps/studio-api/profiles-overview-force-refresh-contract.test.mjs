@@ -154,3 +154,22 @@ test("authoritative Airtable refresh filters terminal output history and promote
   assert.match(build, /filterFormula: profileOutputFormula/);
   assert.match(build, /filterFormula: studioOverviewUnpromotedIdeaFormula\(profileFormula\)/);
 });
+
+test("manual refresh startup and ownership failure enter terminal failure handling", () => {
+  const start=functions04.indexOf("export async function runStudioProfilesOverviewForceRefresh");
+  const end=functions04.indexOf("/*__STUDIO_WORKER_END:runStudioProfilesOverviewForceRefresh__*/",start);
+  const force=functions04.slice(start,end);
+  assert.match(force,/try \{\s*const started = await patchProfilesOverviewRefreshState/);
+  assert.match(force,/if \(!started\?\.updated\) throw new Error/);
+  assert.match(force,/catch \(error\) \{[\s\S]*status: "failed"/);
+});
+test("Worker deploy reports Home refresh verdict separately from deployment success", () => {
+  const workflow=fs.readFileSync(path.join(here,"../../.github/workflows/deploy-cloudflare-worker-production.yml"),"utf8");
+  const canary=workflow.slice(workflow.indexOf("id: verify_home_overview_refresh"),workflow.indexOf("- name: Verify Factory batch rollout"));
+  assert.match(canary,/verified=false/);
+  assert.match(canary,/verified=true[\s\S]*overview_force_refresh_production=PASS/);
+  const status=workflow.slice(workflow.indexOf("- name: Publish Studio API production deployment status"),workflow.indexOf("- name: Roll back to captured production version"));
+  assert.match(status,/HOME_OVERVIEW_VERIFIED/);
+  assert.match(status,/DEGRADED: Home overview refresh unverified/);
+  assert.match(status,/production\/studio-home-overview/);
+});
