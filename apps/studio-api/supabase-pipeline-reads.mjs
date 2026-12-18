@@ -4692,7 +4692,14 @@ export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 
   // have no number. PostgREST offset paging without a unique tie-breaker
   // can reorder those rows between pages and trigger strict duplicate-ID
   // rejection, leaving Factory Quality Agent status unavailable.
-  const orderLimit = `select=${QA_CENSUS_OUTPUT_SELECT}&order=output_number.asc.nullslast,airtable_record_id.asc&limit=${capped}&offset=${start}`;
+  // These two read-only QA Home classification lanes use the same receipt
+  // projection as Home. The three historical approval/owner-copy documents
+  // are not classification or provider receipts. Explicit full diagnostics
+  // and every exact action preflight keep their original projection.
+  const projection = failure || homePastDueCandidatesOnly
+    ? QA_CENSUS_OUTPUT_SELECT.replace(",error_messages,", ",error_messages:studio_home_overview_error_messages,")
+    : QA_CENSUS_OUTPUT_SELECT;
+  const orderLimit = `select=${projection}&order=output_number.asc.nullslast,airtable_record_id.asc&limit=${capped}&offset=${start}`;
   let path = `platform_outputs?test_run_id=is.null&${orderLimit}`;
   const translated = formula ? outputContentListFilter("output", formula) : null;
   if (failure) {
