@@ -32,8 +32,21 @@ test("sampling cap and opt-out are bounded; no timer, I/O, or throwing logger af
  r=0;
  observe({STUDIO_SUPABASE_EGRESS_SAMPLE_ENABLED:"false"},input);assert.equal(entries.length,0);
  for(let i=0;i<100;i++)observe({},input);
- assert.equal(entries.length,20);
- clock=60000;observe({},input);assert.equal(entries.length,21);
+ assert.equal(entries.length,16);
+ clock=60000;observe({},input);assert.equal(entries.length,17);
  const bad=makeSupabaseEgressSampler({random:()=>0,log:()=>{throw Error("log unavailable");}});
  assert.doesNotThrow(()=>bad({},input));assert.doesNotThrow(()=>bad({},null));
+});
+
+test("large outliers survive random sampling saturation without exceeding hard cap",()=>{
+ const entries=[];const observe=makeSupabaseEgressSampler({random:()=>0,now:()=>0,log:x=>entries.push(x)});
+ for(let i=0;i<50;i++)observe({},input);
+ const large={...input,text:"x".repeat(1024*1024+1)};
+ for(let i=0;i<50;i++)observe({},large);
+ assert.equal(entries.length,20);assert.equal(entries.filter(e=>e.sample_reason==="large").length,4);
+ assert.equal(entries.at(-1).decoded_utf8_bytes,null);
+ assert.equal(entries.at(-1).decoded_utf8_lower_bound,large.text.length);
+ const other=[];const skipRandom=makeSupabaseEgressSampler({random:()=>.99,now:()=>0,log:e=>other.push(e)});
+ skipRandom({},input);skipRandom({},large);
+ assert.equal(other.length,1);assert.equal(other[0].sample_reason,"large");
 });
