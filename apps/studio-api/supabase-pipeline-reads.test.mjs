@@ -7131,3 +7131,26 @@ test("#2670 Idea reciprocal-link enrichment uses its canonical UUID and only req
     for(const field of ["master_assets","output_plan","variant_manifest","production_job"])assert.ok(select.includes(field));
   } finally {globalThis.fetch=orig;}
 });
+
+test("#2670 exact settings reads preserve source fence and never download unrelated catalog", async()=>{
+ const env={STUDIO_WRITE_SOURCE:"supabase",SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"sb_secret_test"};
+ const id="recSetting0000001",calls=[];let wrong=false;
+ const orig=globalThis.fetch;
+ try{
+   globalThis.fetch=async href=>{
+     const u=new URL(String(href));calls.push(u);
+     assert.ok(u.pathname.endsWith("/engagement_settings"));
+     assert.equal(u.searchParams.get("airtable_record_id"),"eq."+id);
+     assert.equal(u.searchParams.get("limit"),"1");
+     assert.equal(u.searchParams.get("select"),"airtable_record_id,payload");
+     return Response.json([{airtable_record_id:wrong?"recSetting0000002":id,payload:{Setting_Name:"test",Active:false}}]);
+   };
+   assert.equal((await studioSideTableRead(env,"Pipeline Settings",id)).id,id);
+   assert.equal(calls[0].searchParams.get("payload->>source"),"eq.pipeline");
+   assert.equal((await studioSideTableRead(env,"Engagement Settings",id)).id,id);
+   assert.equal(calls[1].searchParams.get("payload->>source"),"eq.engagement");
+   wrong=true;
+   assert.equal(await studioSideTableRead(env,"Pipeline Settings",id),null);
+   assert.equal(calls.length,3);
+ }finally{globalThis.fetch=orig;}
+});
