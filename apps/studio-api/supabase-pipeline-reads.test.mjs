@@ -7062,14 +7062,18 @@ test("Home past-due candidate scan pushes down exact typed public receipts witho
     assert.equal(paths[1].get("published_at"),"is.null");
     assert.equal(paths[1].get("or"),"(platform_post_url.is.null,platform_post_url.eq.)");
     assert.equal(paths[1].get("and"),paths[0].get("and"),"retain original authoritative due/formula constraints");
+    assert.match(paths[0].get("select"),/,error_messages,/);
+    assert.match(paths[1].get("select"),/error_messages:studio_home_overview_error_messages/);
     assert.equal(exact.records.length,4);
     assert.deepEqual(homeIds(exact.records),homeIds(broad.records));
     assert.deepEqual(homeIds(exact.records),["rec00000000000003","rec00000000000004"]);
     // Failed, broad diagnostics, and full Home inventory retain the original scans.
     await listSupabaseOutputCensusPage(env,{filterFormula:QA_HOME_FAILED_CANDIDATE_FORMULA});
     assert.equal(paths.at(-1).get("home_failure_candidate"),"eq.true");
+    assert.match(paths.at(-1).get("select"),/error_messages:studio_home_overview_error_messages/);
     assert.equal(paths.at(-1).get("published_at"),null);
     await listSupabaseOutputCensusPage(env,{filterFormula:"{Test_Run_ID}=BLANK()"});
+    assert.match(paths.at(-1).get("select"),/,error_messages,/);
     assert.equal(paths.at(-1).get("published_at"),null);
     await assert.rejects(listSupabaseOutputCensusPage(env,{filterFormula:QA_HOME_FAILED_CANDIDATE_FORMULA,homePastDueCandidatesOnly:true}),/scoped to the Home past-due/);
   }finally{globalThis.fetch=originalFetch;}
