@@ -44,7 +44,7 @@ test("Production approval comes from request Submitted_At, never Factory approva
   const end = reads.indexOf("export async function listSupabasePipelineOutputs(", start);
   const body = reads.slice(start, end);
   assert.match(body, /production_approved_at\.desc\.nullslast/);
-  assert.match(body, /OUTPUT_SELECT \+ ",production_approved_at"/);
+  assert.match(body, /HOME_LEAN_OUTPUT_SELECT \+ ",production_approved_at"/);
   assert.doesNotMatch(body, /Review_Decision_At/);
   assert.match(api, /production_approved_at: f\(record, "Production_Approved_At"\)/);
   assert.match(ui, /Production approved/);
