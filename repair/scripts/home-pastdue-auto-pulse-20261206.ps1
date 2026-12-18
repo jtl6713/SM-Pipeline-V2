@@ -1,4 +1,4 @@
-# 2026-12-18f: pulse IG Reels 13271/2671 (CDN Ready) after 13288 Published.
+# 2026-12-18g: IG Reels 13271/2671 + clearer skip reason capture.
 $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
 $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
 if(-not(Test-Path -LiteralPath $ef)){$ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env'}
@@ -24,12 +24,15 @@ function Pulse($s,$id){
  Set-Content -LiteralPath $req -Value ('{"output_record_id":"'+$id+'","extra":{}}') -Encoding ascii -NoNewline
  $c=curl.exe -sS --max-time 220 -o $resp -w '%{http_code}' -X POST ('http://127.0.0.1:3350/stages/'+$s) -H ('X-Pipeline-Secret: '+$secret) -H 'Content-Type: application/json' --data-binary ('@'+$req)
  $b=if(Test-Path $resp){[string](Get-Content $resp -Raw)}else{''}
- @{stage=$s;http=[int]$c;status=([regex]::Match($b,'"status"\s*:\s*"([^"]+)"')).Groups[1].Value;reason=([regex]::Match($b,'"reason"\s*:\s*"([^"]+)"')).Groups[1].Value}
+ $st=([regex]::Match($b,'"status"\s*:\s*"([^"]+)"')).Groups[1].Value
+ $rs=([regex]::Match($b,'"reason"\s*:\s*"([a-z0-9_]{3,80})"')).Groups[1].Value
+ if(-not $rs){$rs=([regex]::Match($b,'\(([a-z0-9_]{3,80})\)')).Groups[1].Value}
+ @{stage=$s;http=[int]$c;status=$st;reason=$rs}
 }
 function Arm($id,$note,$extra){
  $row=(SupaGet ('/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=error_messages,publish_asset_url,final_file_url&limit=1'))[0]
  $bag=Bag $row;$asset=[string]$row.publish_asset_url;if(-not $asset){$asset=[string]$row.final_file_url}
- $bag.Publish_Error_Stage='';$bag.Publish_Error_Message='';$bag.Publish_Attempt_Count=0;$bag.Studio_Publish_Dispatch_Note=$note;$bag.Publish_Method='Automated'
+ $bag.Publish_Error_Stage='';$bag.Publish_Error_Message='';$bag.Publish_Attempt_Count=0;$bag.Studio_Publish_Dispatch_Note=$note;$bag.Publish_Method='Automated';$bag.Publish_Locked_By='';$bag.Publish_Locked_At='';$bag.Publish_Started_At=''
  if($asset -match '^https://media\.chicagoshining\.com/'){$bag.Publish_Asset_URL=$asset}
  if($extra){foreach($p in $extra.GetEnumerator()){$bag[$p.Key]=$p.Value}}
  $body=@{publish_status='Ready to Publish';auto_publish_enabled=$true;publish_method='Automated';publish_retry_eligible=$true;do_not_publish=$false;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}
