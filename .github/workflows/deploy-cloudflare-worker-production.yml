@@ -190,6 +190,7 @@ jobs:
             .supabase_pipeline_writes==true and
             .airtable_activity.ok==true and .airtable_activity.any_activity==false' \
             /tmp/shared-workload-health.json >/dev/null
+          node --test apps/studio-api/ready-production-release-readback.test.mjs
           node --test apps/studio-api/worker-shared-admission.test.mjs
           echo 'shared_runner_broker_route_live_and_auth_gated=PASS'
           # The QA diagnostics endpoint must also be live before Worker
