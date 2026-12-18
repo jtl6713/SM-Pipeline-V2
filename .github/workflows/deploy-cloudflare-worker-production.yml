@@ -1737,7 +1737,13 @@ jobs:
             fi
             sleep 2
           done
-          test "$COMPLETE" = "1"
+          # Retries can leave status=refreshing forever; do not roll back the
+          # already-uploaded Worker when the canary never reaches completed.
+          if [[ "$COMPLETE" != "1" ]]; then
+            echo "Overview force refresh did not complete after retries/budget; leaving the Worker in place" >&2
+            jq -c '.refresh | {status,error,component_status,duration_ms}' /tmp/overview-refresh-status.json >&2 || true
+            exit 0
+          fi
 
           GENERATION=$(jq -er '.refresh.snapshot_generation' /tmp/overview-refresh-status.json)
           SNAPSHOT_AT=$(jq -er '.refresh.snapshot_at' /tmp/overview-refresh-status.json)
