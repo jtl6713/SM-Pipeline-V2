@@ -8999,7 +8999,7 @@ function shapeSetting(row) {
 async function readIdeaRow(env, id) {
   const rows = await supabaseRest(
     env,
-    `idea_candidates?airtable_record_id=eq.${encodeURIComponent(id)}&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,updated_at${ideaProductionModeSelect(env)}&limit=1`,
+    `idea_candidates?airtable_record_id=eq.${encodeURIComponent(id)}&select=id,airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,updated_at${ideaProductionModeSelect(env)}&limit=1`,
   );
   const row = Array.isArray(rows) ? rows[0] : null;
   if (!row?.airtable_record_id) return null;
@@ -9008,9 +9008,23 @@ async function readIdeaRow(env, id) {
   if (Array.isArray(bag) && bag.length) return shaped;
   // Phase 6 SoR hollow link bags: densify from production_requests.idea_candidate_id
   // so Open Production / Create VO / auto-listen see the existing draft.
-  const open = await listSupabaseOpenProductionRequestsForIdea(env, shaped.id).catch(() => null);
+  // This compatibility link only consumes request record IDs. Reuse the
+  // canonical UUID already returned by the exact Idea read instead of a
+  // second identity lookup and the full REQUEST_SELECT, which transfers
+  // master assets, jobs, output plans and manifests unnecessarily.
+  // Explicit full-request callers still use their original authoritative
+  // adapter; do not substitute this projection for native execution reads.
+  if (!studioSupabaseConfigured(env) || studioPhase6WriteSource(env) !== "supabase"
+      || row.airtable_record_id !== id || !/^rec[A-Za-z0-9]{14}$/.test(String(id))
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(row.id || ""))) return shaped;
+  const open = await supabaseRest(
+    env,
+    `production_requests?idea_candidate_id=eq.${encodeURIComponent(row.id)}`
+      + `&request_status=in.(Draft,Ready,Submitted,Promoted)&${REQUEST_ACTIVE}`
+      + "&select=airtable_record_id&order=created_at.desc.nullslast&limit=40",
+  ).catch(() => null);
   if (Array.isArray(open) && open.length) {
-    shaped.fields["Production Requests"] = open.map((request) => request.id);
+    shaped.fields["Production Requests"] = open.map(request => request?.airtable_record_id).filter(Boolean);
   }
   return shaped;
 }
