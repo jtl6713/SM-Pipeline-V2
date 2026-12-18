@@ -72,6 +72,7 @@ import {
   listSupabaseDeskHealOutputs,
   listSupabaseIdeaLane,
   listSupabaseOpenProductionRequestsForIdea,
+  listSupabaseEscalatedRecoveryCandidateHints,
   listSupabaseOpenProductionRequestIdsForIdea,
   listSupabaseRevisionOpenProductionRequests,
   listSupabaseManualProductionRequests,
@@ -12729,12 +12730,9 @@ export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
       if(!storyboard?.skipped)console.info("STORYBOARD_FANOUT_3094",JSON.stringify(storyboard));
     }catch(error){console.warn("STORYBOARD_FANOUT_3094 deferred",String(error?.message||error).slice(0,160));}
   }
-  const formula = "AND({Test_Run_ID}=BLANK(),{Request_Status}!=\"Cancelled\",{Studio_Production_Job_JSON}!=\"\",OR(FIND('\"step\":\"escalated\"',{Studio_Production_Job_JSON}),FIND('\"step\": \"escalated\"',{Studio_Production_Job_JSON})))";
   let candidates;
   try {
-    candidates = await listRecords(env, PRODUCTION_REQUEST_TABLE, {
-      limit:100,sortField:"Updated_At",sortDirection:"desc",filterFormula:formula,
-    });
+    candidates = await listSupabaseEscalatedRecoveryCandidateHints(env);
   } catch(error) {
     return {skipped:"candidate_query_unavailable",error:String(error?.message||error).slice(0,120)};
   }
