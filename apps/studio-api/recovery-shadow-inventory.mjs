@@ -57,7 +57,8 @@ export async function readScopeVerifiedRecoveryInventory(profileIds,{readInvento
   if(circuitOpen())throw Error('recovery_scope_circuit_open');
   let rows;
   try{rows=await readProfiles();}catch{throw Error('recovery_live_scope_unavailable');}
-  if(!Array.isArray(rows)||rows.length!==profileIds.length||rows.map(row=>row.id).sort().join(',')!==[...profileIds].sort().join(','))
+  if(!Array.isArray(rows))throw Error('recovery_live_scope_unavailable');
+  if(rows.length!==profileIds.length||rows.map(row=>row.id).sort().join(',')!==[...profileIds].sort().join(','))
     throw Error('recovery_profile_scope_unverified');
   // The live scope read can take time; never hand off an expired generation.
   if(snapshot.observedAt>now()||now()-snapshot.observedAt>=SHADOW_MAX_AGE_MS)
