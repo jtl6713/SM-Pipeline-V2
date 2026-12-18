@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   homeOverdueDueAt,
   homeApprovedExceptionKind,
@@ -32,4 +33,13 @@ test("publish_hold_reason leaves Home Past Due even when auto_publish stays on",
   assert.ok(homeApprovedUpcomingAt(tip()) > 0);
   assert.ok(homeOverdueDueAt(tip()) > 0);
   assert.equal(homeApprovedExceptionKind(tip(), NOW), "approved_past_due");
+});
+
+test("Home overview select projects typed publish_hold_reason", () => {
+  const reads = readFileSync(new URL("./supabase-pipeline-reads.mjs", import.meta.url), "utf8");
+  const overview = reads.slice(
+    reads.indexOf("const OVERVIEW_OUTPUT_SELECT = ["),
+    reads.indexOf("const OVERVIEW_IDEA_SELECT"),
+  );
+  assert.match(overview, /"publish_hold_reason"/);
 });
