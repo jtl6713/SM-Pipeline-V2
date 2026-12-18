@@ -21,7 +21,7 @@ import { finishedReservationRecoveryError, recoverFinishedVideoReservation } fro
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { selectedPhotoProducerVersioned, selectedPhotoWatchdog, commitSelectedPhotoProducerCheckpoint } from "./selected-photo-producer-watchdog.mjs";
 import { repairApprovedPhotoRoute } from "./quality-approved-photo-route-repair.mjs";
-import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch, scanCandidateMediaWatches, enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
+import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, candidateWatchPresentation, candidateLocationReviewPhrases, candidateLocationReviewEvidence, setCandidateMediaWatch, scanCandidateMediaWatches, enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
@@ -319,7 +319,7 @@ import {
   summarizeObservations,
   youtubePublishedAfterIso,
 } from "./autonomous-produce.mjs";
-import { ideaLibraryNeighborhoodContext, ideaLibraryNeighborhoodAnchor, ideaAutoListenContentType, ideaManagePhotoPauseActive, ideaProductionConfigFields, mergeIdeaProductionNotes, mergeProductionRequestNotes, parseIdeaMachineNotes, parseIdeaNotedMediaIds, productionNotesForPromotionHandoff, productionPhotoWaitAutoOff, productionPhotoWaitRejectedIds, shouldAttachPhotoWaitAssets, withIdeaManagePhotoPause, withoutIdeaManagePhotoPause, withProductionPhotoWaitManual } from "./idea-photo-wait.mjs";
+import { acquisitionPhotoLocationMatches, ideaLibraryNeighborhoodContext, ideaLibraryNeighborhoodAnchor, ideaAutoListenContentType, ideaManagePhotoPauseActive, ideaProductionConfigFields, mergeIdeaProductionNotes, mergeProductionRequestNotes, parseIdeaMachineNotes, parseIdeaNotedMediaIds, productionNotesForPromotionHandoff, productionPhotoWaitAutoOff, productionPhotoWaitRejectedIds, shouldAttachPhotoWaitAssets, withIdeaManagePhotoPause, withoutIdeaManagePhotoPause, withProductionPhotoWaitManual } from "./idea-photo-wait.mjs";
 import {
   STUDIO_PUBLISH_RECONCILE_SCHEDULE_FORMULA,
   STUDIO_TIKTOK_INBOX_DUE_FORMULA,
@@ -2775,7 +2775,7 @@ export function mapIdea(record) {
       : null,
     candidate_photo_watch_eligible: candidateMediaEligible(record.fields) && candidatePhotoWatchEligible(record.fields),
     candidate_media_requires_new: candidateRequiresNewMedia(record.fields),
-    candidate_media_watch: candidateWatchState(record.fields),
+    candidate_media_watch: candidateWatchPresentation(record.fields),
     photo_match: parseIdeaPhotoMatchJson(f(record, "Studio_Photo_Match_JSON")),
     matched_media_asset_links: f(record, "Studio_Matched_Media_Assets") || [],
     library_asset_ids: [...new Set([
@@ -8138,6 +8138,20 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
   });
   const ranked = [];
   const restricted = [];
+  const reviewPhrases=candidateOnly&&!operatorSearch?candidateLocationReviewPhrases(idea.fields):[];
+  // One bounded, same-profile suggestion-only fallback. Distinct phrases in
+  // classified metadata are not authority to auto-select or promote media.
+  // Only the explicitly requested interactive candidate search uses it.
+  if(reviewPhrases.length){
+    const verifiedCount=records.filter(record=>firstLinkedRecordId(f(record,"Content_Profile"))===profileId&&
+      ideaLibraryIsEligibleImage(record)&&acquisitionPhotoLocationMatches(idea.fields,record.fields)).length;
+    const required=Math.min(20,Math.max(1,Number(f(idea,"Production_Carousel_Slide_Count_Min"))||1));
+    if(verifiedCount<required){
+      const extra=await listIdeaLibraryMediaRecords(env,{limit:40,searchTokens:reviewPhrases,kind:"photo",profileId,canonicalOnly:true});
+      const seen=new Set(records.map(record=>record.id));
+      for(const record of extra)if(!seen.has(record.id)){seen.add(record.id);records.push(record);}
+    }
+  }
   for (const record of records) {
     if (candidateOnly && firstLinkedRecordId(f(record, "Content_Profile")) !== profileId) continue;
     const eligible = ideaLibraryIsEligibleImage(record, { allowLowQuality: true })
@@ -8197,11 +8211,21 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
       queryTokens,
       today,
     });
+    // The foreground picker shares the background geographic guard. A
+    // strong fuzzy score is not evidence of the requested place.
+    if(candidateOnly && !acquisitionPhotoLocationMatches(idea.fields,record.fields)){
+      const conditional=candidateLocationReviewEvidence(idea.fields,record,reviewPhrases);
+      if(conditional)ranked.push({record,score:row?.score||1,confidence:"low",preselected:false,
+        match_reasons:["location_confirmation_required"],location_confirmation_required:true});
+      continue;
+    }
     if (row) ranked.push({
       ...row,
       // Low-quality media can be chosen, but never automatically checked.
       preselected: row.preselected && ideaLibraryIsEligibleImage(record),
     });
+    else if(candidateOnly&&candidateLocationReviewEvidence(idea.fields,record,reviewPhrases))
+      ranked.push({record,score:1,confidence:"low",preselected:false,match_reasons:["exact_contextual_phrase"]});
   }
   ranked.sort((a, b) => {
     if (operatorSearch || phrase) {
@@ -8222,7 +8246,8 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
     const photoOnly=candidateRequiresNewMedia(idea.fields);
     return {...item, preselected: item.preselected && isNew, candidate_media_new:isNew, media_class:mediaClass,
       ...(mediaClass==="Graphic" ? {media_kind:"graphic"} : {}),
-      candidate_media_block_reason:photoOnly && mediaClass!=="Image" ? "Authentic photos required — graphics and clips do not count." : null};
+      candidate_media_block_reason:row.location_confirmation_required ? "Location not confirmed — verify the photo classification or update the brief before assignment." : photoOnly && mediaClass!=="Image" ? "Authentic photos required — graphics and clips do not count." : null,
+      location_confirmation_required:row.location_confirmation_required===true};
   });
   return respond(request, env, {
     ok: true,
@@ -8231,6 +8256,7 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
     phrase: phrase || null,
     place_keys: operatorSearch ? [] : placeKeys,
     subject_keys: operatorSearch ? [] : subjectKeys,
+    conditional_match_count: capped.filter(row=>row.location_confirmation_required).length,
     match_policy: {
       auto_attach_confidence: "high",
       operator_search: operatorSearch,
