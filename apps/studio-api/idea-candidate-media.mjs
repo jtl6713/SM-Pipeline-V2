@@ -158,6 +158,44 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
   return result;
 }
 
+// Public discovery state must not claim old suggestions are current when the
+// authoritative Idea/Production boundary has moved. Do not alter persisted
+// watch state or start/stop the Production owner's separate media workflow.
+export function candidateWatchPresentation(fields={},now=Date.now()){
+  const watch=candidateWatchState(fields);
+  if(!watch.enabled)return watch;
+  if(!candidatePhotoWatchEligible(fields)||arr(fields["Production Requests"]).length||arr(fields.Production_Request).length)
+    return {...watch,enabled:false,status:"production_owned",match_ids:[]};
+  const last=Date.parse(watch.last_scan_at||"");
+  if((Number.isFinite(last)&&now-last>30*60000)||(watch.match_ids.length&&(!Number.isFinite(last)||last>now+60000)))return {...watch,status:"stale",match_ids:[]};
+  return watch;
+}
+
+// Suggestion-only exact contextual phrases. They may retrieve original food or
+// venue imagery even when a more specific location field was not classified.
+// They NEVER establish geographic truth or authorize automatic admission.
+const reviewWords=value=>str(value).normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+const reviewSuffix=new Set(["order","tips","tip","guide","plan","map","moment","check","facts","hacks","hack","sunset","sunrise","nightscape","crawl","under","after","before","explained","how","why","best","view","views","photo","photos","mini"]);
+export function candidateLocationReviewPhrases(fields={}){
+  if(candidateRequiresNewMedia(fields)||fields.Asset_Sourcing_Mode==="explore")return [];
+  const place=reviewWords(str(fields.Primary_Location).split(",")[0]);
+  const title=reviewWords(fields.Candidate_Title).split(" ").filter(Boolean);
+  const stop=title.findIndex(word=>reviewSuffix.has(word));
+  const topic=(stop<0?title:title.slice(0,stop)).slice(0,5).join(" ");
+  return [...new Set([place,topic].filter(p=>p.length>=7&&p.split(" ").length>=2&&p.split(" ").length<=6))].slice(0,2);
+}
+export function candidateLocationReviewEvidence(fields,record,phrases=candidateLocationReviewPhrases(fields)){
+  if(!Array.isArray(phrases)||!phrases.length)return null;
+  const a=record?.fields||{};
+  if(a.Media_Class!=="Image"||a.Asset_Role!=="Raw Photo"||a.Active!==true||a.Do_Not_Use===true||
+    a.Asset_Status!=="Available"||a.Classification_Status!=="Classified"||a.Raw_Source_Eligibility==="Ineligible"||
+    !["owned","licensed","public domain","cleared"].includes(str(a.Rights_Status).toLowerCase())||
+    !str(a["Google Drive File ID"]))return null;
+  const fieldsToCheck=[a["Asset Name"],a.Location,a.Asset_Description,a.Description,a.Topic,a.Subtopic,a.Visible_Subjects].map(v=>" "+reviewWords(v)+" ");
+  const phrase=phrases.find(p=>fieldsToCheck.some(v=>v.includes(" "+p+" ")));
+  return phrase?{phrase}:null;
+}
+
 export function candidateWatchState(fields = {}) {
   const state = fields.Studio_Candidate_Photo_Watch;
   if (!state || typeof state !== "object" || Array.isArray(state)) return {enabled:false};
