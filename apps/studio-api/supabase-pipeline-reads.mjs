@@ -5106,13 +5106,10 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
           {pageSize:250,maxRows:ideaCeiling,headers:pageHeaders,signal,requireArray:true},
         ).catch(error=>{throw new Error("Supabase Home Ideas inventory incomplete: "+String(error?.message||error).slice(0,120));})
       : Promise.resolve([]);
-    let outputGroups,ideaResult;
-    try{
-      [outputGroups,ideaResult]=await Promise.all([outputPromise,ideaPromise]);
-    }catch(error){
+    const [outputGroups, ideaResult] = await Promise.all([outputPromise,ideaPromise]).catch(error=>{
       console.warn("Home source scan incomplete",{profiles:[...progress.entries()],ideas:includeIdeas});
       throw error;
-    }
+    });
     const outputRows = outputGroups.flat();
     let ideaRows = Array.isArray(ideaResult) ? ideaResult : [];
     const ideasIncomplete = includeIdeas && !Array.isArray(ideaResult);
