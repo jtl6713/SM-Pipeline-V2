@@ -7172,17 +7172,32 @@ export async function resolveOutputProfileForSupabaseSync(env, record) {
   const contentUuidByAirtableId = new Map();
   const contentAirtableId = firstLink(record?.fields?.Content_Item);
   let contentRow = null;
+  let contentIdentityVerified = false;
   if (contentAirtableId) {
     const contentRows = await supabaseRest(
       env,
       `content_items?airtable_record_id=eq.${encodeURIComponent(contentAirtableId)}`
-        + `&select=id,airtable_record_id,content_profile_id,content_profiles(airtable_record_id)&limit=1`,
+        + `&select=id,airtable_record_id,content_profile_id,content_profiles(id,airtable_record_id)&limit=1`,
     ).catch(() => []);
     contentRow = Array.isArray(contentRows) && contentRows[0] ? contentRows[0] : null;
     if (contentRow?.id) contentUuidByAirtableId.set(contentAirtableId, contentRow.id);
+    contentIdentityVerified = Array.isArray(contentRows) && contentRows.length === 1 &&
+      typeof contentRow?.id === "string" && Boolean(contentRow.id.trim()) &&
+      contentRow.airtable_record_id === contentAirtableId;
   }
   const directProfileAirtableId = firstLink(record?.fields?.Content_Profile);
   if (directProfileAirtableId) {
+    // #5098: the exact Content Item FK embed is the same authoritative
+    // profile mapping. Reuse it only when both identities agree; mismatches,
+    // absent/malformed embeds and failed reads retain the direct lookup.
+    const parentProfileUuid = contentRow?.content_profile_id;
+    const parentProfile = contentRow?.content_profiles;
+    if (contentIdentityVerified && typeof parentProfileUuid === "string" &&
+        parentProfileUuid.trim() && parentProfile?.id === parentProfileUuid &&
+        parentProfile?.airtable_record_id === directProfileAirtableId) {
+      return { profileUuid: parentProfileUuid, contentUuidByAirtableId,
+        profileAirtableId: directProfileAirtableId };
+    }
     const profileUuid = await resolveSupabaseProfileId(env, directProfileAirtableId);
     if (profileUuid) {
       return { profileUuid, contentUuidByAirtableId, profileAirtableId: directProfileAirtableId };
