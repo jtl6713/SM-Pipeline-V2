@@ -583,7 +583,7 @@ export async function supabaseRest(env, pathAndQuery, { method = "GET", body = n
  * PostgREST/Supabase caps a single response (often 1000 rows) even when limit=10000.
  * Page with offset until exhausted or maxRows is reached.
  */
-export async function supabaseRestAll(env, pathAndQuery, { pageSize = 1000, maxRows = 10000, headers = {}, signal = null } = {}) {
+export async function supabaseRestAll(env, pathAndQuery, { pageSize = 1000, maxRows = 10000, headers = {}, signal = null, requireArray = false } = {}) {
   const size = Math.max(1, Math.min(1000, Number(pageSize) || 1000));
   const ceiling = Math.max(1, Math.min(50000, Number(maxRows) || 10000));
   const stripped = String(pathAndQuery || "")
@@ -597,6 +597,7 @@ export async function supabaseRestAll(env, pathAndQuery, { pageSize = 1000, maxR
   while (rows.length < ceiling) {
     const take = Math.min(size, ceiling - rows.length);
     const page = await supabaseRest(env, `${stripped}${joiner}limit=${take}&offset=${offset}`, { headers, signal });
+    if (requireArray && !Array.isArray(page)) throw new Error("Supabase overview output page is not an array");
     const batch = Array.isArray(page) ? page : [];
     rows.push(...batch);
     if (batch.length < take) break;
@@ -5022,7 +5023,9 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
       await resolveSupabaseProfileId(env, airtableId, { signal, headers: pageHeaders }),
     ]));
     const profileUuidByAirtable = new Map(resolved.filter(([, uuid]) => uuid));
-    if (!profileUuidByAirtable.size) return { outputs: [], ideas: [], profilesMissing: true };
+    if (profileUuidByAirtable.size !== new Set(ids).size || new Set(profileUuidByAirtable.values()).size !== profileUuidByAirtable.size) {
+      throw new Error("Supabase overview output profile resolution incomplete or ambiguous");
+    }
 
     const airtableByUuid = new Map([...profileUuidByAirtable].map(([airtableId, uuid]) => [uuid, airtableId]));
     const uuids = [...profileUuidByAirtable.values()];
@@ -5054,7 +5057,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
     })) : Promise.all(uuids.map((uuid) => supabaseRestAll(
       env,
       `platform_outputs?content_profile_id=eq.${uuid}&${openOutputFilter}&select=${OVERVIEW_OUTPUT_SELECT}&order=output_number.desc.nullslast,airtable_record_id.asc`,
-      { pageSize: 1000, maxRows: outCeiling, headers: pageHeaders, signal },
+      { pageSize: 1000, maxRows: outCeiling, headers: pageHeaders, signal, requireArray: true },
     )));
     const ideaPromise = includeIdeas
       ? new Promise((resolve) => {
@@ -5064,7 +5067,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
         supabaseRestAll(
           env,
           `idea_candidates?${profileFilter}&${OVERVIEW_OPEN_IDEA_FILTER}&select=${OVERVIEW_IDEA_SELECT}&order=created_at.desc.nullslast`,
-          { pageSize: 1000, maxRows: ideaCeiling, headers: pageHeaders, signal },
+          { pageSize: 1000, maxRows: ideaCeiling, headers: pageHeaders, signal, requireArray: true },
         ).then(
           (rows) => { clearTimeout(timer); resolve(rows); },
           () => { clearTimeout(timer); resolve(null); },
