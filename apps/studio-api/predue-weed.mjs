@@ -101,41 +101,55 @@ export function predueCarouselSlideIds(bag = {}) {
 
 /**
  * Load Final/4x5 public URLs for Carousel Slides (schedule-only Supabase read).
- * Dedupes by URL while preserving slide order.
+ * Rejects incomplete, displaced or duplicate-original packages; no partial manifest.
  */
 export async function predueClipsFromCarouselSlideIds(slideIds, {
-  rest = null,
+  rest = null, outputRecordId = "", expectedCount = 0,
 } = {}) {
-  if (typeof rest !== "function" || !Array.isArray(slideIds) || slideIds.length < 2) return [];
-  const ids = [...new Set(slideIds.filter((id) => RECORD.test(id)))].slice(0, 20);
-  if (ids.length < 2) return [];
+  // Reconstruction requires the entire original ordered package, not a URL-only
+  // subset. Different lettered derivatives may refer to the same Drive source.
+  if (typeof rest !== "function" || !RECORD.test(outputRecordId)
+      || !Number.isInteger(expectedCount) || expectedCount < 2 || expectedCount > 20
+      || !Array.isArray(slideIds) || slideIds.length !== expectedCount
+      || !slideIds.every((id) => RECORD.test(id))
+      || new Set(slideIds).size !== expectedCount) return [];
+  const ids = slideIds;
   const rows = await rest(
     "carousel_slides?airtable_record_id=in.(" + ids.map(encodeURIComponent).join(",") + ")"
     + "&deleted_from_carousel=eq.false"
     + "&select=airtable_record_id,current_order,fields&limit=40",
   );
-  if (!Array.isArray(rows) || !rows.length) return [];
+  if (!Array.isArray(rows) || rows.length !== expectedCount) return [];
   const byId = new Map(rows.map((r) => [String(r.airtable_record_id || ""), r]));
   const seen = new Set();
+  const sources = new Set();
   const clips = [];
   for (const id of ids) {
     const row = byId.get(id);
-    if (!row) continue;
+    if (!row) return [];
     const fields = row.fields && typeof row.fields === "object" ? row.fields : {};
+    const order = clips.length + 1;
+    const linked = fields["Platform Output"];
+    const file = String(fields.Asset_4x5_File_URL || "").trim();
+    const fromFile = file.match(/^https:\/\/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]+)(?:\/|$)/)?.[1] || "";
+    const stored = String(fields["Google Drive File ID"] || "").trim();
+    const source = stored || fromFile;
     const url = String(
       fields.Asset_4x5_Public_URL
       || fields["Final Image URL"]
       || fields["Current Image URL"]
       || "",
     ).trim();
-    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    if (!Array.isArray(linked) || linked.length !== 1 || linked[0] !== outputRecordId
+        || Number(row.current_order) !== order || Number(fields["Slide Number"]) !== order
+        || (present(fields["Current Order"]) && Number(fields["Current Order"]) !== order)
+        || fields["Deleted From Carousel"] === true
+        || !/^https?:\/\//i.test(url) || seen.has(url)
+        || !/^[A-Za-z0-9_-]+$/.test(source) || (stored && fromFile && stored !== fromFile)
+        || sources.has(source)) return [];
     seen.add(url);
-    clips.push({
-      order: clips.length + 1,
-      url,
-      src: url,
-      slide_id: id,
-    });
+    sources.add(source);
+    clips.push({ order, url, src: url, slide_id: id });
   }
   return clips;
 }
@@ -258,8 +272,8 @@ export function preDueWeedRepairable(entry, item, nowMs = Date.now()) {
     if (nonempty(row.selected_assets)) return { ok: false, reason: "gallery_already_present" };
     const clips = predueClipUrlsFromBag(bag);
     const slideIds = predueCarouselSlideIds(bag);
-    if (clips.length >= 2) actions.push("rebuild_gallery_manifest");
-    else if (slideIds.length >= 2) actions.push("rebuild_gallery_from_carousel_slides");
+    if (slideIds.length >= 2) actions.push("rebuild_gallery_from_carousel_slides");
+    else if (slideIds.length === 0 && clips.length >= 2) actions.push("rebuild_gallery_manifest");
     else return { ok: false, reason: "gallery_clip_urls_insufficient" };
   }
   if (reasons.includes("tiktok_handoff_typed_status")) {
@@ -419,7 +433,16 @@ async function applyWeedPatch(entry, item, { nowMs, rest }) {
   const gate = preDueWeedRepairable(entry, item, nowMs);
   if (gate.ok && gate.actions.includes("rebuild_gallery_from_carousel_slides")) {
     const slideIds = predueCarouselSlideIds(bagOf(entry));
-    const clips = await predueClipsFromCarouselSlideIds(slideIds, { rest });
+    const typedCount = Number(entry.row.selected_clip_count || 0);
+    const bagCount = Number(bagOf(entry).Selected_Clip_Count || 0);
+    if ((present(entry.row.selected_clip_count) && !Number.isInteger(typedCount))
+        || (present(bagOf(entry).Selected_Clip_Count) && !Number.isInteger(bagCount))
+        || (typedCount && bagCount && typedCount !== bagCount)) {
+      return { ok: false, reason: "gallery_carousel_slides_unresolved", provider_calls: 0, writes: 0 };
+    }
+    const clips = await predueClipsFromCarouselSlideIds(slideIds, {
+      rest, outputRecordId: entry.row.airtable_record_id, expectedCount: typedCount || bagCount,
+    });
     if (clips.length < 2) {
       return { ok: false, reason: "gallery_carousel_slides_unresolved", provider_calls: 0, writes: 0 };
     }

@@ -354,18 +354,19 @@ test("worker lease wires weed before clock rebook and forbids provider owners", 
 
 test("carousel slide URL resolve rebuilds gallery without provider", async () => {
   const clips = await predueClipsFromCarouselSlideIds(
-    ["recSlide000000001", "recSlide000000002", "recSlide000000001"],
+    ["recSlide000000001", "recSlide000000002"],
     {
+      outputRecordId: OUTPUT, expectedCount: 2,
       rest: async () => ([
         {
           airtable_record_id: "recSlide000000001",
           current_order: 1,
-          fields: { "Slide Number": 1, Asset_4x5_Public_URL: "https://cdn.example/a.jpg" },
+          fields: { "Slide Number": 1, "Platform Output": [OUTPUT], Asset_4x5_File_URL: "https://drive.google.com/file/d/sourceA/view", Asset_4x5_Public_URL: "https://cdn.example/a.jpg" },
         },
         {
           airtable_record_id: "recSlide000000002",
           current_order: 2,
-          fields: { "Slide Number": 2, "Final Image URL": "https://cdn.example/b.jpg" },
+          fields: { "Slide Number": 2, "Platform Output": [OUTPUT], Asset_4x5_File_URL: "https://drive.google.com/file/d/sourceB/view", "Final Image URL": "https://cdn.example/b.jpg" },
         },
       ]),
     },
@@ -383,4 +384,42 @@ test("carousel slide URL resolve rebuilds gallery without provider", async () =>
   assert.equal(built.body.selected_assets.source, "predue_weed_carousel_slides");
   assert.equal(built.body.publish_status, "Ready to Publish");
   assert.equal(built.body.error_messages.FB_Publish_Status, "Ready for Assets");
+});
+
+
+test("#4874 gallery reconstruction refuses duplicate originals, displaced orders and partial identity", async () => {
+  const ids = ["recSlide000000001", "recSlide000000002"];
+  const row = (i, source = "source" + i) => ({
+    airtable_record_id: ids[i - 1], current_order: i,
+    fields: { "Slide Number": i, "Platform Output": [OUTPUT],
+      Asset_4x5_File_URL: "https://drive.google.com/file/d/" + source + "/view",
+      Asset_4x5_Public_URL: "https://cdn.example/lettered/" + i + ".jpg" },
+  });
+  const resolve = (rows, options = {}, requested = ids) => predueClipsFromCarouselSlideIds(requested, {
+    outputRecordId: OUTPUT, expectedCount: 2, rest: async () => rows, ...options,
+  });
+  assert.equal((await resolve([row(2), row(1)])).length, 2, "REST response order is not manifest order");
+  assert.deepEqual(await resolve([row(1), row(2, "source1")]), [], "different URLs, same original");
+  assert.deepEqual(await resolve([row(1), { ...row(2), current_order: 1 }]), []);
+  assert.deepEqual(await resolve([row(1)]), []);
+  assert.deepEqual(await resolve([row(1), row(2)], { expectedCount: 8 }), []);
+  assert.deepEqual(await resolve([row(1), row(2)], {}, [ids[0], ids[0]]), []);
+  const wrongOwner = row(2);
+  wrongOwner.fields["Platform Output"] = [OUTPUT2];
+  assert.deepEqual(await resolve([row(1), wrongOwner]), []);
+  const missingSource = row(2);
+  delete missingSource.fields.Asset_4x5_File_URL;
+  assert.deepEqual(await resolve([row(1), missingSource]), []);
+  const conflict = row(2);
+  conflict.fields["Google Drive File ID"] = "sourceOther";
+  assert.deepEqual(await resolve([row(1), conflict]), []);
+});
+
+test("#4874 linked carousel authority cannot fall back to URL-only reconstruction", () => {
+  const e = entry({platform: "Facebook", type: "Facebook Photo Set", bag: {
+    "Carousel Slides": ["recSlide000000001", "recSlide000000002"],
+    Selected_Clip_1_URL: "https://cdn.example/one.jpg", Selected_Clip_2_URL: "https://cdn.example/two.jpg",
+  }});
+  const gate = preDueWeedRepairable(e, item({reasons: ["missing_gallery_manifest"], platform: "Facebook"}), NOW);
+  assert.deepEqual(gate.actions, ["rebuild_gallery_from_carousel_slides"]);
 });
