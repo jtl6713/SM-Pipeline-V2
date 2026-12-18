@@ -49,16 +49,16 @@ foreach($row in $cars){
   $bag0=Bag $row;$err=[string]$bag0.IG_Carousel_Error_Message;$st0=[string]$row.ig_carousel_status
   if($err -match 'AMBIGUOUS-PARENT' -or ($st0 -eq 'Retry Pending' -and $err -match 'AP3C' -and $err -match 'HTTP 500' -and $row.publish_retry_eligible -eq $false)){[void]$out.Add(@{n=$n;skip='ap3c_ambiguous'});continue}
   if($clips.Count -lt 2){$rb=@();for($i=1;$i -le 10;$i++){$u=[string]$bag0.("Selected_Clip_${i}_URL");if(-not $u){$u=[string]$bag0.("Clip_${i}_URL")};if($u -match '^https://media\.chicagoshining\.com/'){$rb+=@{order=$i;url=$u;src=$u;aspect_ratio='4:5'}}};if($rb.Count -ge 2){$clips=$rb}}
-  if($clips.Count -ge 2 -and $err -match 'incomplete_slide_set|RETRY-FENCED|canonical_slides_missing|no C9 final slides'){
+  $auth=[string]$sa.authority;$lettered=($auth -eq 'home-pd-legacy-lettered-fallback' -or ([string]$bag0.Selected_Clip_1_URL -match '/lettered/'))
+  if($lettered -and $clips.Count -ge 2 -and $err -match 'incomplete_slide_set|RETRY-FENCED|canonical_slides_missing|no C9 final slides'){
    $i=1;foreach($c in $clips){$u=[string]$c.url;if(-not $u){$u=[string]$c.src};if($u){$bag0.("Selected_Clip_${i}_URL")=$u;$i++}}
    $bag0.IG_Carousel_Error_Message='';$bag0.Studio_Publish_Dispatch_Note='pd:c9-hold';$bag0.Publish_Method='Automated'
-   $hold='QA-IG-AP1C: C9 slides missing for lettered CDN — Worker pulseAp0cSlides before publish'
+   $hold='QA-IG-AP1C: lettered CDN missing C9 — pulseAp0cSlides before publish'
    PatchJson $id @{selected_assets=@{selected_clips=@($clips)};ig_carousel_status='Ready for Asset Prep';publish_hold_reason=$hold;auto_publish_enabled=$false;publish_retry_eligible=$false;updated_at=$now;error_messages=$bag0}
    [void]$out.Add(@{n=$n;action='c9_hold';clips=$clips.Count});continue
   }
   if(-not [string]$bag0.Publish_Method){$bag0.Publish_Method='Automated'}
-  # Studio "Preparing Assets" is not an AP0C-eligible carousel status.
-  if($st0 -eq 'Preparing Assets' -or $st0 -eq 'Not Selected' -or -not $st0){$bag0.Studio_Publish_Dispatch_Note='pd:ap0c-rearm';PatchJson $id @{ig_carousel_status='Ready for Asset Prep';publish_method='Automated';auto_publish_enabled=$true;publish_retry_eligible=$true;error_messages=$bag0};[void]$out.Add(@{n=$n;action='ap0c_rearm'})}elseif(-not [string]$bag0.Publish_Method -or $bag0.Publish_Method -ne 'Automated'){PatchJson $id @{publish_method='Automated';auto_publish_enabled=$true;error_messages=$bag0}}
+  if($st0 -eq 'Preparing Assets' -or $st0 -eq 'Not Selected' -or -not $st0){$bag0.Studio_Publish_Dispatch_Note='pd:ap0c-rearm';PatchJson $id @{ig_carousel_status='Ready for Asset Prep';publish_method='Automated';auto_publish_enabled=$true;publish_retry_eligible=$true;error_messages=$bag0};[void]$out.Add(@{n=$n;action='ap0c_rearm'})}elseif($bag0.Publish_Method -ne 'Automated'){PatchJson $id @{publish_method='Automated';auto_publish_enabled=$true;error_messages=$bag0}}
   [void]$out.Add((Pulse 'ap0c' $id));sleep 4;[void]$out.Add((Pulse 'ap1c' $id));sleep 4
   $st=[string](Car $id).ig_carousel_status
   if($st -match 'Children Processing|Creating Children'){[void]$out.Add(@{n=$n;p2=(Pulse 'ap2c' $id)});sleep 8;$st=[string](Car $id).ig_carousel_status}
