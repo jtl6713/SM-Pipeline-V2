@@ -1814,7 +1814,8 @@ const OVERVIEW_OUTPUT_SELECT = [
   "youtube_stage", "tiktok_draft_type", "image_count", "image_output_selected",
   "fb_publish_status", "ig_carousel_status", "ig_carousel_next_retry_at",
   "ig_carousel_child_count", "ig_carousel_children_ready_count", "fb_resolved_publish_mode",
-  "error_messages",
+  // Only Home uses the canonical server-side read projection; no receipt is mutated.
+  "error_messages:studio_home_overview_error_messages",
   "created_at",
 ].join(",");
 
@@ -5063,36 +5064,55 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
       "or=(publish_status.is.null,publish_status.neq.Published)",
     ].join("&");
     stage = "output and Ideas scan";
-    const outputPromise = observation ? Promise.all(ids.map(async(profileId)=>{
-      const rows=[];let offset=0;
-      do {
-        const page=await listSupabaseExceptionObservationPage(env,observation,{scope:"home",profileId,offset,limit:250,signal});
-        rows.push(...page.records);
-        if(rows.length>=outCeiling)throw new Error("Frozen Home inventory exceeds complete-scan ceiling");
-        offset=page.offset;
-      } while(offset!==null);
-      return rows;
-    })) : Promise.all(uuids.map((uuid) => supabaseRestAll(
-      env,
-      `platform_outputs?content_profile_id=eq.${uuid}&${openOutputFilter}&select=${OVERVIEW_OUTPUT_SELECT}&order=output_number.desc.nullslast,airtable_record_id.asc`,
-      { pageSize: 1000, maxRows: outCeiling, headers: pageHeaders, signal, requireArray: true },
-    )));
+    // Two output reads at most, with bounded 250-row payloads. Preserve all
+    // profiles, filters, paging and Factory evidence; a failed page never
+    // becomes an empty profile. A single deadline cancels every sibling read.
+    const progress = new Map();
+    const outputPromise = (async()=>{
+      const outputGroups=[];
+      for(let index=0;index<ids.length;index+=2){
+        if(signal.aborted) throw new Error("Home source scan aborted");
+        const group=await Promise.all(ids.slice(index,index+2).map(async profileId=>{
+          const rows=[];
+          const uuid=profileUuidByAirtable.get(profileId);
+          let offset=0;
+          while(rows.length<outCeiling){
+            if(signal.aborted) throw new Error("Home source scan aborted");
+            const limit=Math.min(250,outCeiling-rows.length);
+            progress.set(profileId,{offset,completed:rows.length});
+            const page=observation
+              ? await listSupabaseExceptionObservationPage(env,observation,{scope:"home",profileId,offset,limit,signal})
+              : await supabaseRest(env,
+                `platform_outputs?content_profile_id=eq.${uuid}&${openOutputFilter}&select=${OVERVIEW_OUTPUT_SELECT}&order=output_number.desc.nullslast,airtable_record_id.asc&limit=${limit}&offset=${offset}`,
+                {headers:pageHeaders,signal});
+            const records=observation?page.records:page;
+            if(!Array.isArray(records)||records.length>limit) throw new Error("Supabase overview output page is not an array or exceeds limit");
+            rows.push(...records);
+            progress.set(profileId,{offset,completed:rows.length});
+            if(observation ? page.offset===null : records.length<limit)break;
+            offset=observation?page.offset:offset+records.length;
+          }
+          if(rows.length>=outCeiling)throw new Error("Profiles overview outputs exceeded complete-scan safety ceiling");
+          return rows;
+        }));
+        outputGroups.push(...group);
+      }
+      return outputGroups;
+    })();
     const ideaPromise = includeIdeas
-      ? new Promise((resolve) => {
-        const timer = setTimeout(() => resolve(null), 8000);
-        // Filter promoted status + blank Promoted_Content_Record_ID at source so
-        // Home does not page/count hundreds of historical idea_candidates.
-        supabaseRestAll(
+      ? supabaseRestAll(
           env,
           `idea_candidates?${profileFilter}&${OVERVIEW_OPEN_IDEA_FILTER}&select=${OVERVIEW_IDEA_SELECT}&order=created_at.desc.nullslast`,
-          { pageSize: 1000, maxRows: ideaCeiling, headers: pageHeaders, signal, requireArray: true },
-        ).then(
-          (rows) => { clearTimeout(timer); resolve(rows); },
-          () => { clearTimeout(timer); resolve(null); },
-        );
-      })
+          {pageSize:250,maxRows:ideaCeiling,headers:pageHeaders,signal,requireArray:true},
+        ).catch(error=>{throw new Error("Supabase Home Ideas inventory incomplete: "+String(error?.message||error).slice(0,120));})
       : Promise.resolve([]);
-    const [outputGroups, ideaResult] = await Promise.all([outputPromise, ideaPromise]);
+    let outputGroups,ideaResult;
+    try{
+      [outputGroups,ideaResult]=await Promise.all([outputPromise,ideaPromise]);
+    }catch(error){
+      console.warn("Home source scan incomplete",{profiles:[...progress.entries()],ideas:includeIdeas});
+      throw error;
+    }
     const outputRows = outputGroups.flat();
     let ideaRows = Array.isArray(ideaResult) ? ideaResult : [];
     const ideasIncomplete = includeIdeas && !Array.isArray(ideaResult);
@@ -5159,6 +5179,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
     throw error;
   } finally {
     clearTimeout(abortTimer);
+    controller.abort(); // Cancel siblings on any early rejection, before ownership can be released.
   }
 }
 
