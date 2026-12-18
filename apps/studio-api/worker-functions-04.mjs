@@ -158,6 +158,7 @@ import {reviewResolveCandidate,reviewResolvePilotOutput,resolveFactoryGalleryRev
 import { assertFactoryCreativeQaDeleteSafe } from "./factory-creative-qa-delete-gate.mjs";
 import { assertSupabaseNativeGalleryPublicationPackage, preflightNycOwnerGalleryApproval } from "./native-gallery-package-guard.mjs";
 import { originalFactoryIntent, originalIntentCoversGallery, originalIntentCoversSupabaseOutage, isOriginalIntentFailure } from "./factory-original-intent.mjs";
+import { factoryOutageCopyRequiresReview } from "./factory-copy-alignment.mjs";
 import { factoryObservedApprovalProgress, factoryCanonicalCompletedReceiptRead } from "./factory-approval-observed-progress.mjs";
 import { factoryBoundedActiveDiscovery } from "./factory-approval-active-discovery.mjs";
 import { readFactoryGlobalRolloutHealth } from "./factory-global-rollout-health.mjs";
@@ -14907,6 +14908,7 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
                 submittedAt: intent?.submittedAt || null,
                 originalIntentRecovery: recoveryItem?.original_intent_recovery === true,
                 supabaseOutageRecovery: recoveryItem?.supabase_outage_recovered === true,
+                 supabaseOutageWait: recoveryItem?.supabase_outage_wait === true,
                 creativeReview: originalParent?.records?.find(row=>row.id===id)?.creative_review || null,
                 policy: parentId ? globalPolicy : null,
                 pilotRollout: parentId ? null : rollout,
@@ -15652,7 +15654,7 @@ async function factoryBatchRecoverTerminalFailure(env, profileId, requestId, sna
             return fresh?.profileId === profileId && fresh.row?.airtable_record_id === exact.id &&
               Number(fresh.row.output_number) === Number(exact.output_id) &&
               factorySupabaseApprovalDisposition(fresh).eligible &&
-              originalIntentCoversSupabaseOutage(intent, fresh.row);
+              originalIntentCoversSupabaseOutage(intent, fresh.row) && !factoryOutageCopyRequiresReview(fresh);
           },
         });
         return retried?.items?.find(row=>row.id===item.id)?.status === "pending"
