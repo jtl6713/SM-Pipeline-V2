@@ -19,7 +19,7 @@ import {
   finalizeNycOwnerGalleryOnFactoryClick,
 } from "./native-gallery-package-guard.mjs";
 import { STORY_2915_ID, story2915GenerationValid, story2915NewApprovalValid, story2915HeldRecoveryReceiptValid } from "./story-expired-generation-2915.mjs";
-import { originalIntentCoversGallery } from "./factory-original-intent.mjs";
+import { originalIntentCoversGallery, originalIntentCoversSupabaseOutage } from "./factory-original-intent.mjs";
 import { generatedAudioSource, originalAudioIntentIssue } from "./factory-audio-intent.mjs";
 import { factoryGlobalAcceptsOutput } from "./factory-batch-global-policy.mjs";
 import {
@@ -474,7 +474,7 @@ export function nativeGalleryInitialReadiness(row, proof) {
 export async function factorySupabaseApproveOutput(env, id, profileId, {
   requestId = "", policy = null, pilotRollout = null,
   approvedByUserRecordId = null, submittedAt = null, originalIntentRecovery = false,
-  creativeReview = null,
+  supabaseOutageRecovery = false, creativeReview = null,
   verifyImages = verifyReviewImages, reviewCopy = reviewFactoryOutputCopy, onStage = async () => {}, onTiming = async () => {},
 } = {}) {
   // These exact awaited checkpoints are observational only; the canonical
@@ -507,6 +507,9 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
   if (state.already_satisfied) {
     return { id, already_approved: true, message: "Already approved or published in Supabase" };
   }
+  if (supabaseOutageRecovery && !originalIntentCoversSupabaseOutage({
+    requestId, approvedByUserRecordId, submittedAt,
+  }, entry.row)) throw Error("Supabase outage recovery: output changed since authenticated approval; fresh review required");
   // Review this exact output before the existing updated_at compare-and-swap.
   // Unavailable/ambiguous evidence remains nonblocking; reviewed siblings and
   // previously approved outputs are never changed by this check.
