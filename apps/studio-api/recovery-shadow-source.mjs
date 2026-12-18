@@ -1,7 +1,7 @@
 // Private named Worker entrypoint, not a public HTTP route. No caller-provided
 // predicates, IDs, credentials, mutation methods, or fallback to retired data.
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { listSupabaseContentProfiles, studioHomeReadSource, studioSupabaseConfigured, supabaseCircuitOpen } from './supabase-pipeline-reads.mjs';
+import { listSupabaseRecoveryScopeIds, studioHomeReadSource, studioSupabaseConfigured, supabaseCircuitOpen } from './supabase-pipeline-reads.mjs';
 import { readDashboardWarmReceipts } from './recovery-shadow-warm-receipt.mjs';
 import { readRecoveryShadowInventory } from './home-dashboard-cache.mjs';
 import {readScopeVerifiedRecoveryInventory,recoveryInventoryFailureReason} from './recovery-shadow-inventory.mjs';
@@ -18,7 +18,7 @@ export class RecoveryShadowSource extends WorkerEntrypoint {
         throw Error('recovery_canonical_source_unavailable');
       return await readScopeVerifiedRecoveryInventory(PROFILE_IDS,{
         readInventory:profiles=>readRecoveryShadowInventory(this.env.STUDIO_MEDIA,profiles),
-        readProfiles:()=>listSupabaseContentProfiles(this.env,{activeOnly:true,limit:5,strict:true}),
+        readProfiles:()=>listSupabaseRecoveryScopeIds(this.env,{strict:true}),
         circuitOpen:supabaseCircuitOpen,
         previousFingerprint:options?.previousFingerprint
       });
