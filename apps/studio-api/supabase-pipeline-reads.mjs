@@ -4148,13 +4148,15 @@ export function deskHealOutputFilter(kind, options = {}) {
   // scan returns unrelated rows — guarded YT1 never saw 2885 under 1143.
   // Past-due only so future YT1 prep rows cannot steal the guarded limit.
   if (kind === "youtube_yt1_saved_job") {
+    const checkedBefore = encodeDeskFilterValue(new Date(Date.now() - 2 * 60_000).toISOString());
     return `${quiet}&platform=eq.YouTube&youtube_stage=eq.YT1&auto_publish_enabled=eq.true`
       + `&review_status=eq.Approved&output_status=eq.${encodeDeskFilterValue("Approved for Publishing")}`
       + `&publish_method=eq.Automated&publish_status=in.(Publishing,Ready%20to%20Publish)&published_at=is.null&platform_post_url=is.null`
       + `&publish_hold_reason=is.null&scheduled_post_date=lte.now()&${presentErrorMessage("YouTube_Upload_Job_ID")}`
       + "&or=(error_messages->>YouTube_Video_ID.is.null,error_messages->>YouTube_Video_ID.eq.)"
       + "&or=(error_messages->>Platform_Post_ID.is.null,error_messages->>Platform_Post_ID.eq.)"
-      + "&or=(publish_next_retry_at.is.null,publish_next_retry_at.lte.now())";
+      + "&or=(publish_next_retry_at.is.null,publish_next_retry_at.lte.now())"
+      + `&or=(error_messages->>YouTube_Last_Checked_At.is.null,error_messages->>YouTube_Last_Checked_At.eq.,error_messages->>YouTube_Last_Checked_At.lt.${checkedBefore})`;
   }
   if (kind === "youtube_ytp1") {
     const blankVideo = "or=(error_messages->>YouTube_Video_ID.is.null,error_messages->>YouTube_Video_ID.eq.)";
