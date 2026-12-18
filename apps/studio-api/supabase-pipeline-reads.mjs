@@ -4616,9 +4616,12 @@ export async function listSupabaseContentPlatformOutputs(env, contentAirtableId,
   const uuid = Array.isArray(contents) ? contents[0]?.id : null;
   if (!uuid) throw new Error("Content Item could not be resolved in Supabase");
   const cap = Math.max(1, Math.min(100, Number(limit) || 100));
+  // Sibling inventory is a management scan. Compatibility writes re-read and
+  // merge the stored bag, so the lean receipt cannot erase historical keys.
+  // Keep the compact scheduling preflight; exact action reads stay full.
   const outputs = await supabaseRest(
     env,
-    `platform_outputs?content_item_id=eq.${encodeURIComponent(uuid)}&select=${OUTPUT_SELECT}`
+    `platform_outputs?content_item_id=eq.${encodeURIComponent(uuid)}&select=${MANAGEMENT_OUTPUT_SELECT}`
       + `&order=airtable_record_id.asc&limit=${cap + 1}`,
   );
   if (!Array.isArray(outputs)) throw new Error("Platform Output lookup returned no inventory");
@@ -10739,9 +10742,11 @@ async function readOutputContentListRows(env, kind, formula, limit, offset, view
     const outputOrder = options.sortField === "Published_At"
       ? `published_at.${options.sortDirection === "asc" ? "asc" : "desc"}.nullslast,output_number.desc`
       : "output_number.desc.nullslast";
+    // Formula lists are discovery scans for Pipeline, Failure, Past Due, and
+    // In Production recovery. Exact record reads keep the full receipt.
     const rows = await supabaseRest(
       env,
-      `platform_outputs?select=${OUTPUT_SELECT}`
+      `platform_outputs?select=${MANAGEMENT_OUTPUT_SELECT}`
         + `&order=${outputOrder}&limit=${limit}&offset=${offset}`
         + `&and=(${andClause})`,
     );

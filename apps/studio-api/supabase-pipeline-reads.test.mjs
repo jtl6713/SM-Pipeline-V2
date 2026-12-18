@@ -435,6 +435,8 @@ test("Factory Producer reads six linked outputs from Supabase when reciprocal Co
     assert.ok(rows.every((row) => row.fields.Content_Item[0] === contentId));
     assert.ok(rows.every((row) => row.fields.Output_Status === "Ready for Review"));
     assert.ok(urls.every((href) => href.startsWith("https://example.supabase.co/")));
+    assert.ok(urls.some((href) => href.includes("error_messages:studio_management_scan_error_messages")));
+    assert.ok(urls.every((href) => !href.includes("select=") || !/,error_messages,/.test(href)));
     const source = await readFile(new URL("./worker-functions-02.mjs", import.meta.url), "utf8");
     assert.match(source, /return listSupabaseContentPlatformOutputs\(env, contentId\)/);
   } finally {
@@ -3576,6 +3578,8 @@ test("studioSideTableRead serves slide and Output list formulas from Supabase", 
     );
     assert.equal(due.records[0].fields.Output_ID, 42);
     assert.ok(urls.some((url) => url.includes("scheduled_post_date.lte.now()")));
+    assert.ok(urls.some((url) => url.includes("platform_outputs?") && url.includes("error_messages:studio_management_scan_error_messages")));
+    assert.ok(urls.every((url) => !url.includes("platform_outputs?") || !/,error_messages,/.test(url)));
   } finally {
     globalThis.fetch = originalFetch;
   }
