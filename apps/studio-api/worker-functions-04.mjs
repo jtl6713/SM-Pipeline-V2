@@ -127,6 +127,7 @@ import {
   factoryBatchCronSelectJobs, factoryBatchCronReceiptCandidates, factoryBatchFailureRouted, factoryBatchFailure,
   factoryBatchMarkRemoved, factoryBatchMarkAlreadySatisfied,
   factoryBatchMarkExceptionRouted, factoryBatchRetryTransientOnce, factoryBatchRetryOriginalIntentOnce,
+  factoryBatchRetrySupabaseOutageOnce,
   factoryBatchReconcileSupabaseApprovalReceipts,
   factoryBatchLock, factoryBatchUnlock,
   factoryBatchActiveIndexProfiles, factoryBatchActiveIndexCandidates, factoryBatchIndexRemember,
@@ -156,7 +157,7 @@ import { releaseFactoryHoldInSupabase } from "./factory-hold-release.mjs";
 import {reviewResolveCandidate,reviewResolvePilotOutput,resolveFactoryGalleryReview} from "./factory-review-resolve.mjs";
 import { assertFactoryCreativeQaDeleteSafe } from "./factory-creative-qa-delete-gate.mjs";
 import { assertSupabaseNativeGalleryPublicationPackage, preflightNycOwnerGalleryApproval } from "./native-gallery-package-guard.mjs";
-import { originalFactoryIntent, originalIntentCoversGallery, isOriginalIntentFailure } from "./factory-original-intent.mjs";
+import { originalFactoryIntent, originalIntentCoversGallery, originalIntentCoversSupabaseOutage, isOriginalIntentFailure } from "./factory-original-intent.mjs";
 import { factoryObservedApprovalProgress, factoryCanonicalCompletedReceiptRead } from "./factory-approval-observed-progress.mjs";
 import { factoryBoundedActiveDiscovery } from "./factory-approval-active-discovery.mjs";
 import { readFactoryGlobalRolloutHealth } from "./factory-global-rollout-health.mjs";
@@ -14826,6 +14827,7 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
     // its profile lease. A future retry is not eligible continuation work.
     const continueAfterDrain = async (result) => {
       const processed = Number(result?.processed || 0);
+      if (result?.job?.items?.some(row => row.supabase_outage_wait && row.next_attempt_ms > Date.now())) return result;
       if (result?.claimed && processed > 0 && continueSlice < 8 &&
           (supabaseDrain ? Date.now() < startDeadlineMs && (scheduled || ctx?.waitUntil || options.inline) : ctx?.waitUntil)) {
         const continuation = (async () => {
@@ -14870,7 +14872,7 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
       if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
         const result = await factoryBatchDrain(env.STUDIO_MEDIA, {
           profileId, requestId, maxItems: 25, maxElapsedMs: scheduled ? 20000 : 8000,
-          startDeadlineMs,
+          startDeadlineMs, supabaseOutageRecovery: true,
           approve: async (id, currentJob, checkpoint = () => {}) => {
             await checkpoint("approval_lease_wait_started");
             return withOutputApprovalLock(env.STUDIO_MEDIA, id, async () => {
@@ -14885,6 +14887,7 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
               await checkpoint("output_claim_check_finished");
               const intent = originalFactoryIntent(currentJob, originalParent);
               const recoveryItem = currentJob.items.find(row => row.id === id);
+              if (recoveryItem?.supabase_outage_wait) await factoryRequireSupabaseProfiles(env);
               if (recoveryItem?.original_intent_recovery) {
                 const fresh = (await factorySupabaseApprovalRows(env,[id])).get(id);
                 if (!fresh || fresh.profileId !== profileId ||
@@ -14903,6 +14906,7 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
                 approvedByUserRecordId: intent?.approvedByUserRecordId || null,
                 submittedAt: intent?.submittedAt || null,
                 originalIntentRecovery: recoveryItem?.original_intent_recovery === true,
+                supabaseOutageRecovery: recoveryItem?.supabase_outage_recovered === true,
                 creativeReview: originalParent?.records?.find(row=>row.id===id)?.creative_review || null,
                 policy: parentId ? globalPolicy : null,
                 pilotRollout: parentId ? null : rollout,
@@ -15634,6 +15638,26 @@ async function factoryBatchRecoverTerminalFailure(env, profileId, requestId, sna
     if (missingNumber && !verifiedLegacySuccess(entry)) return "supabase_legacy_failure_identity_unverified";
     const status = factorySupabaseApprovalDisposition(entry);
     if (!status.already_satisfied) {
+      if (status.eligible && factoryBatchFailure(new Error(item.error || "")).supabaseOutage) {
+        const retried = await factoryBatchRetrySupabaseOutageOnce(env.STUDIO_MEDIA, {
+          profileId, requestId, recordId:item.id, outputId:item.output_id,
+          verifyOriginalIntent: async (job, exact) => {
+            const parent = job.group_request_id ? await factoryApprovalGroupRead(env.STUDIO_MEDIA, job.group_request_id) : null;
+            const intent = originalFactoryIntent(job, parent);
+            // Limit the new legacy recovery to recent accepted intents; old or
+            // changed packages remain visible for a fresh human decision.
+            if (!intent || Date.now() - Date.parse(intent.submittedAt) > 48*3600000) return false;
+            await factoryRequireSupabaseProfiles(env);
+            const fresh = (await factorySupabaseApprovalRows(env,[exact.id])).get(exact.id);
+            return fresh?.profileId === profileId && fresh.row?.airtable_record_id === exact.id &&
+              Number(fresh.row.output_number) === Number(exact.output_id) &&
+              factorySupabaseApprovalDisposition(fresh).eligible &&
+              originalIntentCoversSupabaseOutage(intent, fresh.row);
+          },
+        });
+        return retried?.items?.find(row=>row.id===item.id)?.status === "pending"
+          ? "verified_supabase_outage_retry_queued" : "supabase_failure_requires_fresh_review";
+      }
       if (!status.eligible || !isOriginalIntentFailure(item.error))
         return "supabase_failure_requires_manual_review";
       const retried = await factoryBatchRetryOriginalIntentOnce(env.STUDIO_MEDIA,{
@@ -15880,7 +15904,9 @@ export async function factoryBatchCronResume(env, ctx = null) {
             const requestId = String(child.request_id || "");
             if (!/^rec[A-Za-z0-9]+$/.test(profileId) || !/^[A-Za-z0-9_-]{12,128}$/.test(requestId)) continue;
             const job = await factoryBatchRead(env.STUDIO_MEDIA, profileId, requestId);
-            if (job && ["queued", "running"].includes(job.status)
+            if (job && (["queued", "running"].includes(job.status) ||
+                job.items.some(row=>row.status==="failed" && !factoryBatchFailureRouted(row) &&
+                  factoryBatchFailure(new Error(row.error || "")).supabaseOutage))
                 && !factoryBatchQualitySignals(job).some(s => s.code === "QA-FACTORY-BATCH-DUPLICATE-ITEM")) {
               candidates.push({ profileId, requestId, job });
             }
@@ -15962,7 +15988,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
     try {
       const result = await factoryBatchRecoverTerminalFailure(
         env,candidate.profileId,candidate.requestId,job);
-      if (["exception_routed","authoritative_output_removed","one_bounded_retry_queued","already_authoritative_success"].includes(result)) {
+      if (["exception_routed","authoritative_output_removed","one_bounded_retry_queued","verified_supabase_outage_retry_queued","already_authoritative_success"].includes(result)) {
         recoveredFailures++;
         console.log("Factory failed approval recovery", candidate.requestId, result);
       }
