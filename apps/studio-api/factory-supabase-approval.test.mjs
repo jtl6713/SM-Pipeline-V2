@@ -669,3 +669,20 @@ test("#4891 LA Broadway incident passes exact selected sources to reviewer and s
   assert.match(seen.caption,/Broadway Then\/Now in Chicago/);
   assert.equal(mock.calls.filter(call=>call.method==='PATCH').length,0);
 });
+
+test("#2959 outage recovery cannot approve K-Town Chicago copy for LA when reviewer is unavailable", async t => {
+  const row=output(IDS[0],8946);
+  row.output_title="K-Town Neon Night";
+  row.output_caption="K-Town Neon Night in Chicago";
+  row.output_hashtags="#Chicago #ChicagoNightlife";
+  const mock=mockSupabase(t,[row],{timeZone:"America/Los_Angeles"});
+  for (const mode of [{supabaseOutageRecovery:true},{supabaseOutageWait:true}]) {
+    await assert.rejects(factorySupabaseApproveOutput(env,IDS[0],PROFILE_ID,{
+      ...mode,policy,requestId:"factory-outage-recovery",approvedByUserRecordId:"recActor123456789",
+      submittedAt:"2026-12-18T00:39:18Z",
+      reviewCopy:async()=>{throw Error("offline reviewer must not be needed to fence suspect copy")},
+      verifyImages:async readiness=>readiness,
+    }),/output copy may conflict with its profile; fresh review required/);
+  }
+  assert.equal(mock.calls.filter(call=>call.method==="PATCH").length,0);
+});

@@ -162,3 +162,16 @@ test("incomplete or invalid timestamp cannot replace a complete Home snapshot", 
   await assert.rejects(publishProfilesOverviewGeneration(env,HOME_KEY,home(NaN,"bad")),/Invalid Home/);
   assert.deepEqual(await (await env.STUDIO_MEDIA.get(HOME_KEY)).json(),previous);
 });
+
+test("cross-isolate natural background and manual owners cannot both claim a scan",async()=>{
+  const bucket=new FakeR2(), now=Date.parse("2026-12-18T12:00:00Z");
+  const results=await Promise.all([
+    claimProfilesOverviewRefresh({STUDIO_MEDIA:bucket},{now,origin:"background"}),
+    claimProfilesOverviewRefresh({STUDIO_MEDIA:bucket},{now,origin:"manual"}),
+  ]);
+  const winner=results.find(x=>x.claimed),loser=results.find(x=>!x.claimed);
+  assert.ok(winner);assert.equal(results.filter(x=>x.claimed).length,1);
+  assert.equal(loser.reason,"in_progress");
+  assert.equal(loser.state.operation_id,winner.state.operation_id);
+  assert.equal(loser.state.origin,winner.state.origin);
+});

@@ -1,3 +1,4 @@
+import {recordScheduledHomeInventoryAudit} from "./home-inventory-zero-parity.mjs";
 import {validateExistingCandidateAssignment} from './idea-auto-selected-admission.mjs';
 import { recoverCompletedCaptions } from "./completed-caption-recovery.mjs";
 import {correctiveRemixOptions,prepareCorrectiveRemix,acceptCorrectiveRemix,correctiveRemixReleaseEnabled} from "./factory-corrective-remix-2593.mjs";
@@ -1587,7 +1588,7 @@ export default {
           // Previous release: 0.10.1286-failed-reel-hold-unblock-975a
           // Previous release: 0.10.1314-pastdue-hold-map-975a (verify 522 rolled back)
           // Previous release: 0.10.1315-pastdue-hold-map-975a (census partial rolled back)
-          version: "0.10.1319-asset-location-4891",
+          version: "0.10.1322-factory-timeout-recovery-2959",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5792,6 +5793,8 @@ export default {
             // read-only check never mutates publishing, approval or snapshots.
             const homeInventory=await runHomeInventoryQualityAudit(env);
             console.info("QA-HOME-PROFILE-ZERO scheduled",JSON.stringify(homeInventory));
+            await recordScheduledHomeInventoryAudit(env.STUDIO_MEDIA,homeInventory,scheduledAt)
+              .catch(()=>console.warn("QA-HOME-PROFILE-ZERO scheduled evidence unavailable"));
             // Existing one-shot exact parent/plan/ownership and held-output
             // recovery. Never make an approval or provider operation here.
             if(env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED==="true")return {status:"disabled"};

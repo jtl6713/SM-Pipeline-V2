@@ -452,3 +452,53 @@ test("#4874 duplicate-original gallery never reaches the real weed PATCH boundar
   assert.equal(out.provider_calls, 0);
   assert.deepEqual(preDueWeedCommittedIds(out), []);
 });
+
+
+test("#5073 unsuccessful weed candidates are capped and durable rotation admits the next tip", async () => {
+  const ids = Array.from({length: 8}, (_, i) => "recBudget" + String(i).padStart(8, "0"));
+  const readiness = {status: "structural_scan_only", items: ids.map(id => item({id}))};
+  const state = new Map();
+  const bucket = {get: async key => state.has(key) ? {text: async () => state.get(key)} : null,
+    put: async (key, text) => {state.set(key, text); return true;}};
+  const seen = [];
+  const options = {readiness, now: () => NOW, healthy: () => true, sourceOk: () => true,
+    loadDeskSent: async () => ({fingerprints: {}}), ticket: async () => ({ok: true}),
+    ticketBlocked: async () => ({ok: true}), lock: async (_id, fn) => fn(),
+    read: async id => {seen.push(id); return null;}, rest: async () => {throw Error("unexpected write");}};
+  const first = await runPreDueWeedRepair({STUDIO_MEDIA: bucket}, options);
+  assert.equal(first.inspected, 6);
+  assert.equal(first.workload.owner_lookup_calls, 6);
+  assert.equal(first.workload.gallery_requests, 0);
+  assert.equal(first.stop_reason, "attempt_budget");
+  assert.deepEqual(seen, ids.slice(0, 6));
+  seen.length = 0;
+  const second = await runPreDueWeedRepair({STUDIO_MEDIA: bucket}, options);
+  assert.equal(second.inspected, 6);
+  assert.deepEqual(seen, [...ids.slice(6), ...ids.slice(0, 4)]);
+  assert.equal(second.output_writes, 0);
+});
+
+test("#5073 idle weed lane has zero canonical reads; pressure stops and persists backoff", async () => {
+  const state = new Map();
+  let reads = 0;
+  const bucket = {get: async key => state.has(key) ? {text: async () => state.get(key)} : null,
+    put: async (key, text) => {state.set(key, text); return true;}};
+  const common = {now: () => NOW, healthy: () => true, sourceOk: () => true,
+    loadDeskSent: async () => ({fingerprints: {}}), ticket: async () => ({ok: true}),
+    ticketBlocked: async () => ({ok: true}), lock: async (_id, fn) => fn(),
+    read: async () => {reads++; throw Error("Supabase request timed out");},
+    rest: async () => {throw Error("unexpected write");}};
+  const idle = await runPreDueWeedRepair({STUDIO_MEDIA: bucket},
+    {...common, readiness: {status: "structural_scan_only", items: []}});
+  assert.equal(idle.inspected, 0);
+  assert.equal(reads, 0);
+  assert.equal(state.size, 0);
+  const readiness = {status: "structural_scan_only", items: [item(), item({id: OUTPUT2})]};
+  const first = await runPreDueWeedRepair({STUDIO_MEDIA: bucket}, {...common, readiness});
+  assert.equal(first.inspected, 1);
+  assert.equal(first.stop_reason, "database_pressure");
+  const second = await runPreDueWeedRepair({STUDIO_MEDIA: bucket}, {...common, readiness});
+  assert.equal(second.reason, "predue_weed_pressure_backoff");
+  assert.equal(reads, 1);
+  assert.equal(second.output_writes, 0);
+});

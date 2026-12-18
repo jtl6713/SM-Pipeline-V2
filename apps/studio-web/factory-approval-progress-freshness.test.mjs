@@ -72,3 +72,15 @@ test("pending approval lock retry is never displayed as terminal failure (#2959)
   assert.match(source,/Queued for automatic retry/);
   assert.match(source,/No resubmission is needed/);
 });
+
+test("Supabase outage pending state is explicit and not displayed as terminal (#2959)", async () => {
+  const source = await readFile(path.join(here, "assets/factory-desk.js"), "utf8");
+  const start = source.indexOf("  function factoryLivePhaseLabel(");
+  const end = source.indexOf("  function factoryLiveCurrent(",start);
+  assert.ok(start>=0 && end>start);
+  const phase = new Function(source.slice(start,end)+"return factoryLivePhaseLabel;")();
+  const now=Date.now();
+  assert.equal(phase({status:"pending",phase:"queued",pending_reason:"supabase_outage_wait",next_attempt_ms:now+60000},now),"Waiting for Supabase — automatic retry scheduled");
+  assert.equal(phase({status:"pending",phase:"queued",next_attempt_ms:now+60000},now),"Waiting to retry");
+  assert.equal(phase({status:"failed",phase:"failed",pending_reason:"supabase_outage_wait"},now),"Failed");
+});

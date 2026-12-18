@@ -3,7 +3,7 @@ import { scopedAutonomousHandoffHealth } from "./autonomous-handoff-health-4632.
 import { readProductionPressure } from "./production-intake-pressure.mjs";
 import { recordCommittedFamilyObservation } from "./recovery-shadow-family-observation.mjs";
 import { recordIdeaQualificationObservations } from "./recovery-shadow-idea-qualification.mjs";
-import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
+import { automaticSelectedIdeaAdmission, automaticSelectedDraftCandidate, automaticSelectedDraftAdmission, verifyEmptySelectedDraftRequest, qualifyAutomaticSelection, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
 import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl, preparedLibraryDraftPriority } from "./ready-production-delivery.mjs";
 import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
@@ -21,7 +21,7 @@ import { productionModeRoutingEnabled, assertManualListSchemaReady } from "./man
 import { carouselCronCandidateAdmission } from "./carousel-cron-legacy-admission.mjs";
 import { pulseBlankParentCarouselRepair } from "./carousel-blank-parent-repair.mjs";
 import {listReconcileDeskOrAirtable,clearFreshYoutubeRetryCooldown} from "./reconcile-desk-or-airtable.mjs";
-import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
+import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat, withIdeaDraftAdmissionLease } from "./worker-shared-admission.mjs";
 import { globalWorkloadEnabled, globalWorkloadAdmission, globalWorkloadRpc, startGlobalWorkloadHeartbeat } from "./global-workload-coordinator.mjs";
 import { protectedMediaReworkSummary } from "./factory-protected-media-rework.mjs";
 import {
@@ -124,9 +124,10 @@ import {
   factoryBatchDrain, factoryBatchRetry, factoryBatchSummary, factoryBatchCounts,
   factoryBatchQualitySignals, factoryBatchNeedsAttention, factoryBatchReconcile, factoryBatchCronScan,
   factoryBatchReadProfileClaim,
-  factoryBatchCronSelectJobs, factoryBatchCronReceiptCandidates, factoryBatchFailureRouted, factoryBatchFailure,
+  factoryBatchCronSelectJobs, factoryBatchCronReceiptCandidates, factoryBatchTerminalRecoveryCandidates, factoryBatchFailureRouted, factoryBatchFailure,
   factoryBatchMarkRemoved, factoryBatchMarkAlreadySatisfied,
   factoryBatchMarkExceptionRouted, factoryBatchRetryTransientOnce, factoryBatchRetryOriginalIntentOnce,
+  factoryBatchRetrySupabaseOutageOnce,
   factoryBatchReconcileSupabaseApprovalReceipts,
   factoryBatchLock, factoryBatchUnlock,
   factoryBatchActiveIndexProfiles, factoryBatchActiveIndexCandidates, factoryBatchIndexRemember,
@@ -156,7 +157,8 @@ import { releaseFactoryHoldInSupabase } from "./factory-hold-release.mjs";
 import {reviewResolveCandidate,reviewResolvePilotOutput,resolveFactoryGalleryReview} from "./factory-review-resolve.mjs";
 import { assertFactoryCreativeQaDeleteSafe } from "./factory-creative-qa-delete-gate.mjs";
 import { assertSupabaseNativeGalleryPublicationPackage, preflightNycOwnerGalleryApproval } from "./native-gallery-package-guard.mjs";
-import { originalFactoryIntent, originalIntentCoversGallery, isOriginalIntentFailure } from "./factory-original-intent.mjs";
+import { originalFactoryIntent, originalIntentCoversGallery, originalIntentCoversSupabaseOutage, isOriginalIntentFailure } from "./factory-original-intent.mjs";
+import { factoryOutageCopyRequiresReview } from "./factory-copy-alignment.mjs";
 import { factoryObservedApprovalProgress, factoryCanonicalCompletedReceiptRead } from "./factory-approval-observed-progress.mjs";
 import { factoryBoundedActiveDiscovery } from "./factory-approval-active-discovery.mjs";
 import { readFactoryGlobalRolloutHealth } from "./factory-global-rollout-health.mjs";
@@ -6242,8 +6244,21 @@ export async function verifyStudioProfilesOverviewSnapshot(env, expectedGenerati
 
 export async function refreshStudioProfilesOverviewSnapshot(env, authorization, { forceIdeas = false } = {}) {
   const cache = studioProfilesOverviewCache;
-  if (cache.inflight) return cache.inflight;
   const supabase = studioHomeReadSource(env) === "supabase";
+  if (supabase) {
+    // The manual and background paths must acquire the SAME durable singleton
+    // before any full source read, including across Worker isolates. A caller
+    // that loses the claim only observes the retained complete generation.
+    const snapshot = await readStudioProfilesOverviewSnapshot(env, {forceDurable:true});
+    const claim = await claimProfilesOverviewRefresh(env, {
+      baselineSnapshotAt:Number(snapshot?.at||0),
+      baselineGeneration:String(snapshot?.generation||""),
+      origin:"background",
+    });
+    if (!claim.claimed) return snapshot?.rows || cache.rows || [];
+    const verified = await runStudioProfilesOverviewForceRefresh(env, authorization, claim.state);
+    return verified?.rows || [];
+  }
   // Supabase output refresh does not wait on Airtable cooldown. The Airtable
   // fallback still does, so a cooling base cannot start a full overview scan.
   if (!supabase && airtableCooldownWaitMs() > AIRTABLE_SLOT_FAIL_FAST_MS) return cache.rows || [];
@@ -6416,6 +6431,7 @@ export async function profilesOverview(request, env, authorization, ctx) {
   }
   const url = new URL(request.url);
   const minGeneration = String(url.searchParams.get("min_generation") || "");
+  const snapshotOnly = url.searchParams.get("snapshot_only")==="1";
   const [snapshot, refreshRecord] = await Promise.all([
     readStudioProfilesOverviewSnapshot(env, { minGeneration }),
     readProfilesOverviewRefreshStateRecord(env).catch(() => null),
@@ -6426,6 +6442,12 @@ export async function profilesOverview(request, env, authorization, ctx) {
   const freshMs = studioProfilesOverviewFreshMs(snapshot);
   const homeSupabase = studioHomeReadSource(env) === "supabase";
   const snapshotSupabase = studioProfilesOverviewReadSource(snapshot) === "supabase";
+  // Protected preflight is an observation, not a second background scan.
+  if (snapshotOnly) return respondProfilesOverviewSoft(request, env, {
+    records:snapshot?.rows||[], cached:Boolean(snapshot?.rows?.length),
+    stale:!snapshot?.complete||age>=freshMs, refreshing:manualRefreshing,
+    snapshot:snapshot?.complete===true,
+  });
   if (snapshot?.rows?.length && snapshot.complete === true && snapshot.schemaVersion === 6 && age < freshMs && (!homeSupabase || snapshotSupabase)) {
     if (!manualRefreshing) scheduleStudioProfilesOverviewIdeasRefresh(ctx, env, authorization);
     return respondProfilesOverviewSoft(request, env, {
@@ -6468,6 +6490,17 @@ export async function profilesOverview(request, env, authorization, ctx) {
     });
   }
   const supabase = studioHomeReadSource(env) === "supabase";
+  if (supabase) {
+    // Cold canonical requests use the same singleton owner as warm refreshes.
+    // Never start the legacy inline build as a second unowned source scan.
+    const pending = scheduleStudioProfilesOverviewRefresh(ctx, env, authorization);
+    try {
+      const rows = await raceStudioOverviewBudget(pending, STUDIO_PROFILES_OVERVIEW_BUILD_BUDGET_MS, "overview-build");
+      return respondProfilesOverviewSoft(request,env,{records:rows,cached:Boolean(rows.length),snapshot:Boolean(rows.length),refreshing:!rows.length});
+    } catch (error) {
+      return respondProfilesOverviewSoft(request,env,{records:cache.rows||[],cached:Boolean(cache.rows?.length),stale:true,refreshing:true,snapshot:Boolean(cache.rows?.length)});
+    }
+  }
   const coolMs = airtableCooldownWaitMs();
   if (!supabase && coolMs > AIRTABLE_SLOT_FAIL_FAST_MS) {
     return respondProfilesOverviewSoft(request, env, { records: [], cooling: true });
@@ -6601,16 +6634,20 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
     });
     if (!started?.updated) throw new Error("Forced Home refresh startup ownership not verified");
     const cache = studioProfilesOverviewCache;
-    if (cache.inflight) {
+    if (cache.inflight && studioHomeReadSource(env) !== "supabase") {
       try {
         await raceStudioOverviewBudget(cache.inflight, 250, "overview-existing-build");
       } catch (error) {
         console.warn("profiles overview force refresh superseding slow background rebuild", error);
       }
     }
+    const canonicalHome = studioHomeReadSource(env)==="supabase";
+    const scopeOptions = canonicalHome ? {canonicalHome:true,signal:AbortSignal.timeout(5000)} : {};
     const profiles = resolvedProfiles || await raceStudioOverviewBudget(
-      resolveAuthorizedContentProfiles(env, authorization),
-      1500,
+      authorization ? resolveAuthorizedContentProfiles(env, authorization, scopeOptions)
+        : (canonicalHome ? listSupabaseContentProfiles(env,{limit:100,strict:true,signal:scopeOptions.signal}) : listContentProfileRecords(env))
+          .then(rows=>rows.filter(record=>Boolean(f(record,"Active")))),
+      canonicalHome ? 5_500 : 1500,
       "overview-force-resolve",
     );
     if (!profiles?.length) throw new Error("Profiles overview refresh resolved no authorized profiles");
@@ -6638,7 +6675,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       throw new Error("Frozen observation is not newer than previous Home generation");
     const owner = await readProfilesOverviewRefreshStateRecord(env);
     if (owner?.state?.operation_id !== operationId || owner.state.status !== "refreshing") throw new Error("Forced Home refresh ownership superseded");
-    const generation = `manual-${operationId}`;
+    const generation = `${refreshState.origin==="background"?"background":"manual"}-${operationId}`;
     const snapshot = await writeStudioProfilesOverviewSnapshot(
       env,
       rows,
@@ -6751,6 +6788,7 @@ export async function startProfilesOverviewForceRefresh(request, env, authorizat
   const claim = await claimProfilesOverviewRefresh(env, {
     baselineSnapshotAt: Number(snapshot?.at || 0),
     baselineGeneration: String(snapshot?.generation || ""),
+    origin:"manual",
   });
   if (!claim.claimed) {
     return respond(request, env, {
@@ -11789,7 +11827,7 @@ function readyProductionIdeaEligible(idea, requestRecord = null, env = null) {
     return status==="approved"&&hasStoryHandoffApproval(requestRecord)&&readyProductionExistingDraftEligible(idea,requestRecord);
   }
   if (String(f(idea, "Studio_Photo_Wait_Status") || "").trim() === "Ready") return true;
-  if (!requestRecord && productionModeRoutingEnabled(env) && automaticSelectedIdeaAdmission(idea.fields)) return true;
+  if (productionModeRoutingEnabled(env) && (!requestRecord ? automaticSelectedIdeaAdmission(idea.fields) : automaticSelectedDraftAdmission(idea,requestRecord))) return true;
   return readyProductionExistingDraftEligible(idea, requestRecord);
 }
 
@@ -11797,7 +11835,24 @@ async function discoverReadyProductionIdeas(env, { limit = 100 } = {}) {
   const cap = Math.max(1, Math.min(200, Number(limit) || 100));
   if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
     const rows = await listSupabaseIdeaLane(env, { lane: "ready_production", limit: cap }).catch(() => null);
-    if (Array.isArray(rows)) return rows.filter(idea=>readyProductionIdeaEligible(idea,null,env));
+    if (Array.isArray(rows)) {
+      const eligible=[];
+      let recoveryReads=0;
+      for(const idea of rows){
+        if(readyProductionIdeaEligible(idea,null,env)){eligible.push(idea);continue;}
+        // A machine-created empty selected-media draft is not an asset-ready
+        // Draft yet. Discover only exact bounded reciprocal candidates, and
+        // require canonical ownership/empty topology before enqueue.
+        if(!productionModeRoutingEnabled(env)||!automaticSelectedDraftCandidate(idea.fields)||recoveryReads>=8)continue;
+        recoveryReads++;
+        try{
+          const existing=await readyProductionRequestForIdea(env,idea);
+          if(automaticSelectedDraftAdmission(idea,existing)&&await verifyEmptySelectedDraftRequest(env,idea,existing,{rest:supabaseRest}))
+            eligible.push(idea);
+        }catch(error){console.warn("Selected native draft recovery discovery deferred",idea.id,Number(error?.status||0));}
+      }
+      return eligible;
+    }
   }
   if (productionModeRoutingEnabled(env)) throw new HttpError(503, "Canonical automatic Idea discovery unavailable");
   const ideas = await listRecords(env, env.AIRTABLE_IDEA_TABLE_ID, {
@@ -11956,8 +12011,12 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   const libraryRecovery=recovery.libraryRecovery;
   const listenerOwned=Boolean(requestRecord && ordinaryPhotoReadyDraft(idea.fields,requestRecord.fields,item4AssetManifest(requestRecord)));
   const plan = readyProductionIdeaPlan(idea, requestRecord);
-  const selectedAdmission = !requestRecord && productionModeRoutingEnabled(env)
-    ? automaticSelectedIdeaAdmission(idea.fields) : null;
+  const selectedResume = requestRecord && productionModeRoutingEnabled(env) ? automaticSelectedDraftAdmission(idea,requestRecord) : null;
+  const selectedAdmission = productionModeRoutingEnabled(env)
+    ? (requestRecord ? selectedResume : automaticSelectedIdeaAdmission(idea.fields)) : null;
+  if(selectedResume&&((lease.job.production_request_id&&lease.job.production_request_id!==requestRecord.id)||
+      !await verifyEmptySelectedDraftRequest(env,idea,requestRecord,{rest:supabaseRest})))
+    throw new HttpError(409,"Selected native draft topology changed; preserve the existing request");
   if(selectedAdmission){
     const blocked=await validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason,observeQualification:r=>{if(ctx?.waitUntil)try{ctx.waitUntil(recordIdeaQualificationObservations(env.STUDIO_MEDIA,"native",[r]).catch(()=>console.warn("RECOVERY_IDEA_QUALIFICATION_4874 unavailable")));}catch{/* no effect on existing claim */}}});
     if(blocked)return blocked;
@@ -12015,7 +12074,27 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     requestRecord = await createDraftForIdea(env, idea, authorization, input, selectedAdmission ? {directModeLease:true,expectedAutomaticSelection:selectedAdmission,existingReadyClaim:lease} : {});
   }
   if (!manualAssetSelection) {
-    if(!libraryRecovery && !listenerOwned)await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);
+    if(selectedResume){
+      // Borrow the existing ready-production / Idea lease, never claim a
+      // competing producer. Revalidate exact current selection, canonical
+      // one-owner topology and catalog safety immediately before attaching.
+      await withIdeaDraftAdmissionLease(env,idea.id,{
+        existingClaim:lease,readClaim:id=>readyProductionRead(env.STUDIO_MEDIA,id),
+        fail:message=>new HttpError(409,message),
+        work:async assertOwned=>{
+          const fresh=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+          const current=await readyProductionRequestForIdea(env,fresh);
+          if(JSON.stringify(automaticSelectedDraftAdmission(fresh,current))!==JSON.stringify(selectedResume)||
+              !await verifyEmptySelectedDraftRequest(env,fresh,current,{rest:supabaseRest}))
+            throw new HttpError(409,"Selected native draft or selection changed before resume");
+          const qualification=await qualifyAutomaticSelection(env,fresh,selectedResume,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,ideaLibraryRejectReason});
+          if(qualification.status!=="ready"||JSON.stringify(qualification.libraryIds)!==JSON.stringify(selectedResume.ids))
+            throw new HttpError(409,"Selected native draft source no longer qualified");
+          await assertOwned();
+          await attachItem4LibraryAssetIds(env,current.id,selectedResume.ids,authorization);
+        },
+      });
+    }else if(!libraryRecovery && !listenerOwned)await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);
   }
   requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
   const notes = String(f(requestRecord, "Production_Notes") || "");
@@ -14749,6 +14828,7 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
     // its profile lease. A future retry is not eligible continuation work.
     const continueAfterDrain = async (result) => {
       const processed = Number(result?.processed || 0);
+      if (result?.job?.items?.some(row => row.supabase_outage_wait && row.next_attempt_ms > Date.now())) return result;
       if (result?.claimed && processed > 0 && continueSlice < 8 &&
           (supabaseDrain ? Date.now() < startDeadlineMs && (scheduled || ctx?.waitUntil || options.inline) : ctx?.waitUntil)) {
         const continuation = (async () => {
@@ -14793,7 +14873,7 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
       if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
         const result = await factoryBatchDrain(env.STUDIO_MEDIA, {
           profileId, requestId, maxItems: 25, maxElapsedMs: scheduled ? 20000 : 8000,
-          startDeadlineMs,
+          startDeadlineMs, supabaseOutageRecovery: true,
           approve: async (id, currentJob, checkpoint = () => {}) => {
             await checkpoint("approval_lease_wait_started");
             return withOutputApprovalLock(env.STUDIO_MEDIA, id, async () => {
@@ -14808,6 +14888,7 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
               await checkpoint("output_claim_check_finished");
               const intent = originalFactoryIntent(currentJob, originalParent);
               const recoveryItem = currentJob.items.find(row => row.id === id);
+              if (recoveryItem?.supabase_outage_wait) await factoryRequireSupabaseProfiles(env);
               if (recoveryItem?.original_intent_recovery) {
                 const fresh = (await factorySupabaseApprovalRows(env,[id])).get(id);
                 if (!fresh || fresh.profileId !== profileId ||
@@ -14826,6 +14907,8 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
                 approvedByUserRecordId: intent?.approvedByUserRecordId || null,
                 submittedAt: intent?.submittedAt || null,
                 originalIntentRecovery: recoveryItem?.original_intent_recovery === true,
+                supabaseOutageRecovery: recoveryItem?.supabase_outage_recovered === true,
+                 supabaseOutageWait: recoveryItem?.supabase_outage_wait === true,
                 creativeReview: originalParent?.records?.find(row=>row.id===id)?.creative_review || null,
                 policy: parentId ? globalPolicy : null,
                 pilotRollout: parentId ? null : rollout,
@@ -15557,6 +15640,26 @@ async function factoryBatchRecoverTerminalFailure(env, profileId, requestId, sna
     if (missingNumber && !verifiedLegacySuccess(entry)) return "supabase_legacy_failure_identity_unverified";
     const status = factorySupabaseApprovalDisposition(entry);
     if (!status.already_satisfied) {
+      if (status.eligible && factoryBatchFailure(new Error(item.error || "")).supabaseOutage) {
+        const retried = await factoryBatchRetrySupabaseOutageOnce(env.STUDIO_MEDIA, {
+          profileId, requestId, recordId:item.id, outputId:item.output_id,
+          verifyOriginalIntent: async (job, exact) => {
+            const parent = job.group_request_id ? await factoryApprovalGroupRead(env.STUDIO_MEDIA, job.group_request_id) : null;
+            const intent = originalFactoryIntent(job, parent);
+            // Limit the new legacy recovery to recent accepted intents; old or
+            // changed packages remain visible for a fresh human decision.
+            if (!intent || Date.now() - Date.parse(intent.submittedAt) > 48*3600000) return false;
+            await factoryRequireSupabaseProfiles(env);
+            const fresh = (await factorySupabaseApprovalRows(env,[exact.id])).get(exact.id);
+            return fresh?.profileId === profileId && fresh.row?.airtable_record_id === exact.id &&
+              Number(fresh.row.output_number) === Number(exact.output_id) &&
+              factorySupabaseApprovalDisposition(fresh).eligible &&
+              originalIntentCoversSupabaseOutage(intent, fresh.row) && !factoryOutageCopyRequiresReview(fresh);
+          },
+        });
+        return retried?.items?.find(row=>row.id===item.id)?.status === "pending"
+          ? "verified_supabase_outage_retry_queued" : "supabase_failure_requires_fresh_review";
+      }
       if (!status.eligible || !isOriginalIntentFailure(item.error))
         return "supabase_failure_requires_manual_review";
       const retried = await factoryBatchRetryOriginalIntentOnce(env.STUDIO_MEDIA,{
@@ -15803,7 +15906,9 @@ export async function factoryBatchCronResume(env, ctx = null) {
             const requestId = String(child.request_id || "");
             if (!/^rec[A-Za-z0-9]+$/.test(profileId) || !/^[A-Za-z0-9_-]{12,128}$/.test(requestId)) continue;
             const job = await factoryBatchRead(env.STUDIO_MEDIA, profileId, requestId);
-            if (job && ["queued", "running"].includes(job.status)
+            if (job && (["queued", "running"].includes(job.status) ||
+                job.items.some(row=>row.status==="failed" && !factoryBatchFailureRouted(row) &&
+                  factoryBatchFailure(new Error(row.error || "")).supabaseOutage))
                 && !factoryBatchQualitySignals(job).some(s => s.code === "QA-FACTORY-BATCH-DUPLICATE-ITEM")) {
               candidates.push({ profileId, requestId, job });
             }
@@ -15876,7 +15981,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
   // Airtable identity and either independent absence or persisted audit proof.
   let recoveredFailures = 0;
   let attemptedFailures = 0;
-  for (const candidate of distinct) {
+  for (const candidate of factoryBatchTerminalRecoveryCandidates(distinct)) {
     if (attemptedFailures >= 4) break;
     const job = candidate.job;
     if (!["completed","failed"].includes(job?.status) ||
@@ -15885,7 +15990,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
     try {
       const result = await factoryBatchRecoverTerminalFailure(
         env,candidate.profileId,candidate.requestId,job);
-      if (["exception_routed","authoritative_output_removed","one_bounded_retry_queued","already_authoritative_success"].includes(result)) {
+      if (["exception_routed","authoritative_output_removed","one_bounded_retry_queued","verified_supabase_outage_retry_queued","already_authoritative_success"].includes(result)) {
         recoveredFailures++;
         console.log("Factory failed approval recovery", candidate.requestId, result);
       }

@@ -7,9 +7,9 @@ import {
   factoryBatchCronSelectJobs, factoryBatchListGlobal, factoryBatchNeedsAttention,
   factoryBatchBuild, factoryBatchQualitySignals, factoryBatchMarkRemoved,
   factoryBatchMarkExceptionRouted, factoryBatchFailureRouted, factoryBatchRetryEligible,
-  factoryBatchRetryTransientOnce, factoryBatchMarkAlreadySatisfied, factoryBatchRetryOriginalIntentOnce,
+  factoryBatchRetryTransientOnce, factoryBatchRetrySupabaseOutageOnce, factoryBatchMarkAlreadySatisfied, factoryBatchRetryOriginalIntentOnce,
   factoryBatchItemProgress, factoryBatchActiveIndexProfiles, factoryBatchActiveIndexCandidates, factoryBatchIndexRemember,
-  factoryBatchReconcileSupabaseApprovalReceipts, factoryBatchCronReceiptCandidates,
+  factoryBatchReconcileSupabaseApprovalReceipts, factoryBatchCronReceiptCandidates, factoryBatchTerminalRecoveryCandidates,
 } from "./factory-approval-queue.mjs";
 
 class FakeR2 {
@@ -1117,4 +1117,121 @@ test("2959: other 409 errors stay terminal, not lock contention",async()=>{
   await factoryBatchEnqueue(bucket,{...opts,records:records.slice(0,1)});
   const result=await factoryBatchDrain(bucket,{profileId,requestId,approve:async()=>{throw Object.assign(Error("Fresh review required"),{status:409});}});
   assert.equal(result.job.items[0].status,"failed");
+});
+
+test("#2959 Supabase circuit outage freezes 11 pending siblings without spending attempts, then resumes original 20", async () => {
+  const bucket = new FakeR2();
+  await factoryBatchEnqueue(bucket, opts);
+  let clock = Date.now();
+  const calls = new Map();
+  const committed = new Set();
+  let healthy = true;
+  const approve = async id => {
+    calls.set(id, (calls.get(id) || 0) + 1);
+    if (!healthy) throw Error("Supabase circuit open (The operation was aborted due to timeout); try again later");
+    assert.ok(!committed.has(id), "successful sibling must never replay");
+    committed.add(id);
+  };
+  const drain = maxItems => factoryBatchDrain(bucket, {profileId,requestId,maxItems,approve,
+    supabaseOutageRecovery:true,now:()=>clock,makeOwner:()=>crypto.randomUUID()});
+  await drain(9);
+  healthy = false;
+  let result = await drain(20);
+  assert.equal(result.processed,1);
+  assert.equal(result.job.status,"running");
+  assert.equal(factoryBatchCounts(result.job).approved_count,9);
+  assert.equal(factoryBatchCounts(result.job).pending_count,11);
+  assert.equal(factoryBatchCounts(result.job).failed_count,0);
+  for(let i=0;i<8;i++){
+    const before = [...result.job.items].find(row=>row.status==="pending");
+    assert.equal(factoryBatchItemProgress(before,{nowMs:clock}).pending_reason,"supabase_outage_wait");
+    assert.ok(result.job.items.filter(row=>row.status==="pending").every(row=>row.attempts===0 || !row.attempts));
+    assert.equal(factoryBatchCronSelectJobs([{profileId,requestId,job:result.job}],{nowMs:clock}).length,0);
+    assert.equal((await drain(20)).processed,0);
+    clock = Math.max(...result.job.items.map(row=>row.next_attempt_ms||0))+1;
+    result = await drain(20);
+    assert.equal(result.processed,1);
+  }
+  healthy = true;
+  clock = Math.max(...result.job.items.map(row=>row.next_attempt_ms||0))+1;
+  result = await drain(20);
+  assert.equal(result.job.status,"completed");
+  assert.equal(committed.size,20);
+  assert.equal(factoryBatchCounts(result.job).approved_count,20);
+  assert.equal(factoryBatchCounts(result.job).failed_count,0);
+  assert.equal((await drain(20)).processed,0);
+});
+
+test("#2959 historical outage recovery requires exact independent intent proof and preserves retry counters", async()=>{
+  const bucket = new FakeR2();
+  await factoryBatchEnqueue(bucket,{...opts,records:records.slice(0,2)});
+  const key = "studio/state/factory-approvals/v2/jobs/"+profileId+"/"+requestId+".json";
+  const job = bucket.objects.get(key).value;
+  job.status="completed";
+  Object.assign(job.items[0],{status:"approved"});
+  Object.assign(job.items[1],{status:"failed",error:"Supabase circuit open (timeout); try again later",attempts:5,auto_retry_count:1,total_attempts:6});
+  const exact={profileId,requestId,recordId:records[1].id,outputId:records[1].output_id};
+  const bad=await factoryBatchRetrySupabaseOutageOnce(bucket,{...exact,verifyOriginalIntent:async()=>false});
+  assert.equal(bad.items[1].status,"failed");
+  const good=await factoryBatchRetrySupabaseOutageOnce(bucket,{...exact,verifyOriginalIntent:async()=>true});
+  assert.equal(good.items[0].status,"approved");
+  assert.equal(good.items[1].status,"pending");
+  assert.equal(good.items[1].auto_retry_count,1);
+  assert.equal(good.items[1].total_attempts,6);
+  assert.equal(good.items[1].supabase_outage_recovered,true);
+  assert.match(good.items[1].failure_history[0].error,/circuit open/);
+});
+
+test("#2959 non-outage authorization and generic failures keep existing terminal/bounded behavior", async()=>{
+  const bucket = new FakeR2();
+  await factoryBatchEnqueue(bucket,{...opts,records:records.slice(0,1)});
+  const result=await factoryBatchDrain(bucket,{profileId,requestId,supabaseOutageRecovery:true,
+    approve:async()=>{throw Error("Cannot approve: publishing hold is active")}});
+  assert.equal(result.job.items[0].status,"failed");
+  const exact={profileId,requestId,recordId:records[0].id,outputId:records[0].output_id};
+  const denied=await factoryBatchRetrySupabaseOutageOnce(bucket,{...exact,verifyOriginalIntent:async()=>true});
+  assert.equal(denied.items[0].status,"failed");
+});
+
+test("#2959 exact request timeout pauses the queue and does not consume recovery attempts", async()=>{
+  const bucket=new FakeR2();
+  await factoryBatchEnqueue(bucket,{...opts,records:records.slice(0,2)});
+  const result=await factoryBatchDrain(bucket,{profileId,requestId,supabaseOutageRecovery:true,
+    approve:async()=>{throw Error("Supabase request timed out")}});
+  assert.equal(result.processed,1);
+  assert.equal(factoryBatchCounts(result.job).pending_count,2);
+  assert.equal(result.job.items[0].attempts,0);
+  assert.equal(result.job.items[0].supabase_outage_wait,true);
+});
+test("#2959 one guarded reclassification of a stranded previously recovered request timeout; never manual",async()=>{
+  const bucket=new FakeR2();
+  await factoryBatchEnqueue(bucket,{...opts,records:records.slice(0,2)});
+  const key="studio/state/factory-approvals/v2/jobs/"+profileId+"/"+requestId+".json";
+  const job=bucket.objects.get(key).value;
+  job.status="completed";
+  Object.assign(job.items[0],{status:"approved"});
+  Object.assign(job.items[1],{status:"failed",error:"Supabase request timed out",supabase_outage_recovered:true,total_attempts:6});
+  const exact={profileId,requestId,recordId:records[1].id,outputId:records[1].output_id};
+  assert.equal(factoryBatchRetryEligible(job.items[1]),false);
+  assert.equal((await factoryBatchRetrySupabaseOutageOnce(bucket,{...exact,verifyOriginalIntent:async()=>false})).items[1].status,"failed");
+  const recovered=await factoryBatchRetrySupabaseOutageOnce(bucket,{...exact,verifyOriginalIntent:async()=>true});
+  assert.equal(recovered.items[0].status,"approved");
+  assert.equal(recovered.items[1].status,"pending");
+  assert.equal(recovered.items[1].supabase_outage_timeout_reclassified,true);
+  assert.equal(recovered.items[1].total_attempts,6);
+  const current=bucket.objects.get(key).value;
+  current.status="completed";
+  Object.assign(current.items[1],{status:"failed",error:"Supabase request timed out"});
+  assert.equal((await factoryBatchRetrySupabaseOutageOnce(bucket,{...exact,verifyOriginalIntent:async()=>true})).items[1].status,"failed");
+});
+test("#2959 terminal recovery gives recent outage ledgers a fair bounded window without expanding probes",()=>{
+  const now=Date.parse("2026-12-18T15:00:00Z");
+  const make=(requestId,error,age)=>({requestId,job:{status:"completed",created_at:new Date(now-age).toISOString(),items:[{status:"failed",error}]}});
+  const old=Array.from({length:12},(_,i)=>make("old"+i,"validation failure",3*86400000));
+  const recent=["la","chicago","ny"].map(i=>make(i,"Supabase request timed out",3600000));
+  const selection=factoryBatchTerminalRecoveryCandidates([...old,...recent],now);
+  assert.equal(selection.length,4);
+  assert.equal(selection.filter(x=>recent.includes(x)).length,3);
+  assert.equal(selection.filter(x=>old.includes(x)).length,1);
+  assert.deepEqual(factoryBatchTerminalRecoveryCandidates([],now),[]);
 });

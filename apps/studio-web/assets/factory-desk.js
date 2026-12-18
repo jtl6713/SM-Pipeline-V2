@@ -1566,6 +1566,8 @@
       item?.status === "failed" ? "failed" :
       ["approved","already_satisfied","skipped_removed","superseded_duplicate"].includes(item?.status) ? "completed" : "processing"
     ));
+    if (item?.status === "pending" && item?.pending_reason === "supabase_outage_wait")
+      return "Waiting for Supabase — automatic retry scheduled";
     if (phase === "queued" && Number(item?.next_attempt_ms || 0) > now) return "Waiting to retry";
     if (item?.canonical_confirmed) return "Approved · ledger syncing";
     if (item?.status === "skipped_removed") return "Completed (removed)";
@@ -1975,7 +1977,8 @@
         const stateLabel = row.preview_only
           ? (row.status === "awaiting_acceptance" ? "Checking acceptance" : "Submitting")
           : row.progress_lag ? "Syncing approvals" :
-            active ? "Processing" : row.failed_count ? "Completed with failures" : "Completed";
+            active ? ((row.items || []).some(item => item.status === "pending" && item.pending_reason === "supabase_outage_wait")
+              && !(row.items || []).some(item => item.status === "processing") ? "Waiting for Supabase — automatic retry scheduled" : "Processing") : row.failed_count ? "Completed with failures" : "Completed";
         const completed = Number(row.done_count ?? (Number(row.total||0)-Number(row.pending_count||0)));
         const percent = row.total ? Math.round(100 * Number(row.approved_count || 0) / row.total) : 0;
         const picked = state.batchDetailsOpen && latest?.job_id === row.job_id;
@@ -2033,7 +2036,8 @@
         ${factoryLiveSummaryHtml(items.filter(item => item.profile_id === child.profile_id))}
       </section>`;
     }).join("")}</div>` : "";
-    const retryNotice = state.retryBatchNotice?.job_id === latest?.job_id ? state.retryBatchNotice : null;
+    const waitingForSupabase = (latest?.items || []).some(item => item.status === "pending" && item.pending_reason === "supabase_outage_wait");
+    const retryNotice = state.retryBatchNotice?.job_id === latest?.job_id && !waitingForSupabase ? state.retryBatchNotice : null;
     const failedItems = items.filter(item => item.status === "failed");
     const retryItems = items.filter(item => item.status === "pending" && item.error);
     details.innerHTML = latest ? `${latest.preview_only && state.batchSubmissionError ? '<p class="error-text" role="alert">' + esc(state.batchSubmissionError) + '</p>' : ""}${retryNotice ? '<p class="factory-batch-retry-result" role="status">' + esc(retryNotice.message) + '</p>' : ""}

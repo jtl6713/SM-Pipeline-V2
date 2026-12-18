@@ -1,3 +1,11 @@
+2026-12-18 CT — #3334 deploy merged #5064 (851d6fe) and retry #5061 after verified rollback of 50307001585: existing guarded selected-photo owner repairs missing I4 reciprocal identity only under normal shared lease and exact selected receipt/plan proof; Find Images conditional match/stale watch correction included. No I3 replay, duplicate producer, source or plan change, publication or hold bypass. All 23 applicable exact-head hosted checks passed for #5064.
+
+2026-12-18 CT — #3334 deploy merged #5061 (02c5da9): Find Images surfaces same-profile exact contextual raw candidates for location confirmation only, suppresses stale/production-owned watch suggestions; no auto-selection, production/publishing or owner changes. All 20 exact-head hosted checks passed.
+
+2026-12-18 CT — #3334 deploy #5057 (b0dd83c): existing governed Ready Production owner resumes exact empty machine-created selected native-photo drafts in place. Fresh canonical topology, catalog, and same-claim lease check precede attachment; no duplicate request, producer, publishing, hold removal or narration changes. All 26 exact-head hosted checks passed.
+
+2026-12-18 CT — #3334 deploy merged #5052 (2e2413e): selected existing-video originals recognize complete classified place within detailed locality, allow absent legacy eligibility only for explicitly owner-selected Classified Raw Photo with all existing source safeguards. 12/12 focused tests + hosted checks. Ordinary governed recovery only; no default narration, publication, hold, or ownership changes.
+
 2026-12-18 CT — #4891 recover missing selected-asset geography only from an exact same-profile canonical media record; recheck the record before confirmed mismatch. No writes or publication actions.
 
 2026-12-18 CT — Worker 0.10.1318-pastdue-hold-calendar-975a: homeApprovedUpcomingAt excludes publish_hold_reason (and homeOverdueDueAt parity holds/receipts) so V6 calendar Approved Past Due stops counting held tips (~44 UI vs ~4 SoR unheld). Confirm live 0.10.1318; force Home ledger rebuild after deploy (v10_hold_calendar_exclude_v1).
@@ -2542,3 +2550,7 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-17 CT — #4928: recognize exact authorized TikTok inbox-draft receipt as completed handoff for finished-video aggregate tracking. Preserve Manual Publish Required and do not create or mark a public post.
 
 2026-12-17 CT — Worker 0.10.1310-pastdue-hold-fence-975a: Home Past Due excludes publish_hold_reason; home-pd-auto sweep / predue-weed refuse safety and ASSET_DURATION holds so they cannot re-inflate Past Due. No provider publish changes.
+
+2026-12-18 CT — #2959 #5067 #5070 Worker 0.10.1321-factory-outage-copy-fence-2959: deploy protected Factory Supabase outage waiting and bounded original authenticated intent recovery. Preserve R2 leases, canonical CAS, exact successful receipts, explicit owner holds and ordinary publish guards. Release requires green checks and merged #5070 in addition to #5067 (50 checks passed). No Airtable fallback or direct publication. Verify exact original group d37fd41e-da76-4ebb-a065-31f397313c37 and all 11 failures after release; changed outputs and foreign-city copy fail closed; four LA K-Town outputs require fresh creative review under #4891.
+
+2026-12-18 CT — #2959 #5075 Worker 0.10.1322-factory-timeout-recovery-2959: exact Supabase request timeout follows existing bounded outage dependency wait; one guarded legacy reclassification, original intent and copy fence retained, manual broad retry excludes outage rows. Recent outage terminal candidates share unchanged four-probe cap, no additional database scans or provider calls. 50 local queue tests and 39 PR checks passed. Reconcile canonical already-Published #13250 without publishing; confirm original approval receipts for remaining five candidates. Four wrong-city packages remain excluded.

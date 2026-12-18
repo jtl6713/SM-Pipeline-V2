@@ -2270,7 +2270,7 @@ export async function item4ReconcileVariants(env, recordId, record = null, optio
     assets.flatMap((asset) => planRatios.map((ratio) => item4QueueTransferId(recordId, asset.id, ratio, asset)))
   );
   const authorityHeals = scoped
-    .filter((row) => item4QueueStatus(row) !== "Ready" && item4QueueRowHasAuthority(row))
+    .filter((row) => item4QueueStatus(row) !== "Ready" && item4QueueRowCountsReady(row))
     .map((row) => ({
       id: row.id,
       fields: { Transfer_Status: "Ready", Error_Message: null },
@@ -2301,7 +2301,7 @@ export async function item4ReconcileVariants(env, recordId, record = null, optio
   const planFailed = scoped.filter((row) =>
     planExpectedIds.has(String(f(row, "Transfer_ID") || "").trim())
     && ["Failed", "Error"].includes(item4QueueStatus(row))
-    && !item4QueueRowHasAuthority(row)
+    && !item4QueueRowCountsReady(row)
   );
   const pending = scoped.filter((row) =>
     ["Pending", "Drive Uploaded", "Processing"].includes(item4QueueStatus(row))
