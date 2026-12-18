@@ -10592,6 +10592,12 @@ export function item4QueueRowHasAuthority(row) {
 /*__STUDIO_WORKER_END:item4QueueRowHasAuthority__*/
 
 export function item4QueueRowCountsReady(row) {
+  // Native gallery readiness must come from the Runner's verified completion.
+  // A saved Drive/media identity alone does not certify dimensions or decoding.
+  if (String(f(row, "Asset_Kind") || "").trim() === "Platform Variant"
+      && String(f(row, "Aspect_Ratio") || "").trim() === "4:5") {
+    return item4QueueStatus(row) === "Ready" && item4QueueRowHasAuthority(row);
+  }
   if (item4QueueStatus(row) === "Ready") return true;
   return item4QueueRowHasAuthority(row);
 }
@@ -10608,7 +10614,10 @@ export async function item4RequeueTransientVariantFailures(env, rows) {
   const next = [];
   for (const row of Array.isArray(rows) ? rows : []) {
     const status = item4QueueStatus(row);
-    if (!["Failed", "Error"].includes(status) || item4QueueRowHasAuthority(row) || !item4QueueErrorIsTransient(f(row, "Error_Message"))) {
+    const existingGalleryIdentity = String(f(row, "Asset_Kind") || "").trim() === "Platform Variant"
+      && String(f(row, "Aspect_Ratio") || "").trim() === "4:5"
+      && Boolean(item4QueueDriveFileId(row) || item4QueueMediaAssetId(row));
+    if (!["Failed", "Error"].includes(status) || item4QueueRowHasAuthority(row) || existingGalleryIdentity || !item4QueueErrorIsTransient(f(row, "Error_Message"))) {
       next.push(row);
       continue;
     }
@@ -10638,7 +10647,10 @@ export async function item4RequeueFailedVariantsForHeal(env, rows) {
   const next = [];
   for (const row of Array.isArray(rows) ? rows : []) {
     const status = item4QueueStatus(row);
-    if (!["Failed", "Error"].includes(status) || item4QueueRowHasAuthority(row)) {
+    const existingGalleryIdentity = String(f(row, "Asset_Kind") || "").trim() === "Platform Variant"
+      && String(f(row, "Aspect_Ratio") || "").trim() === "4:5"
+      && Boolean(item4QueueDriveFileId(row) || item4QueueMediaAssetId(row));
+    if (!["Failed", "Error"].includes(status) || item4QueueRowHasAuthority(row) || existingGalleryIdentity) {
       next.push(row);
       continue;
     }
@@ -10890,7 +10902,9 @@ export async function item4UpsertVariantQueue(env, recordId, assets, ratios, out
       const currentStatus = current ? item4QueueStatus(current) : "";
       const currentPreviewStatus = current ? String(f(current, "Preview_Status") || "").trim() : "";
       const hasAuthority = current ? item4QueueRowHasAuthority(current) : false;
-      const preserveStatus = hasAuthority
+      const existingGalleryIdentity = runnerOwnsClaims && ratio === "4:5" && current
+        && Boolean(item4QueueDriveFileId(current) || item4QueueMediaAssetId(current));
+      const preserveStatus = hasAuthority || existingGalleryIdentity
         || ["Ready", "Drive Uploaded"].includes(currentStatus)
         || (currentStatus === "Processing" && (runnerOwnsClaims || !forceRetry));
 
@@ -10916,7 +10930,7 @@ export async function item4UpsertVariantQueue(env, recordId, assets, ratios, out
         Variant_Style: item4CropStyleToken(asset, ratio),
       };
 
-      if (hasAuthority && currentStatus !== "Ready") {
+      if (hasAuthority && currentStatus !== "Ready" && !(runnerOwnsClaims && ratio === "4:5")) {
         fields.Transfer_Status = "Ready";
         fields.Error_Message = null;
       } else if (!preserveStatus) {
