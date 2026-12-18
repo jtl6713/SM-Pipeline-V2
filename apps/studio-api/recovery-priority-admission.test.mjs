@@ -156,3 +156,43 @@ test('legacy Production remains committed under staged epoch2 policy until an au
  assert.equal((await run(b,PROD,'agent',at+600000,()=>{calls++;return {status:'adapter_evaluated',scanned:0,examined:0,attempted:0,confirmedPromoted:0,deferred:0,scopeWithheld:0,healthDeferred:false};},policy)).status,'returned');
  assert.equal(calls,3);assert.equal((await readPriorityOwnership(b,PROD)).lastReceipt.native.status,'adapter_evaluated');
 });
+
+test('returned native work survives one transient settlement read error without replay',async()=>{
+ const original=bucket();let ran=0,failed=false;
+ const b={...original,get:async(...args)=>{if(ran&&!failed){failed=true;throw Error('read transport');}return original.get(...args);}};
+ const result=await run(b,PROD,'legacy',at,()=>{ran++;return {status:'adapter_returned'};});
+ assert.equal(result.status,'returned');assert.equal(ran,1);assert.equal(failed,true);
+ const row=await readPriorityOwnership(b,PROD);
+ assert.equal(row.inFlight,false);assert.equal(row.lastReceipt.native.status,'adapter_returned');
+});
+test('lost settlement response is read back, not written twice or executed twice',async()=>{
+ const original=bucket();let ran=0,writes=0;
+ const b={...original,put:async(...args)=>{writes++;const result=await original.put(...args);if(writes===2)throw Error('response lost after commit');return result;}};
+ assert.equal((await run(b,PROD,'legacy',at,()=>{ran++;return {status:'adapter_returned'};})).status,'returned');
+ assert.equal(writes,2);assert.equal(ran,1);assert.equal((await readPriorityOwnership(b,PROD)).inFlight,false);
+});
+test('one thrown pre-commit settlement write may retry same CAS without native replay',async()=>{
+ const original=bucket();let ran=0,writes=0;
+ const b={...original,put:async(...args)=>{writes++;if(writes===2)throw Error('write transport');return original.put(...args);}};
+ assert.equal((await run(b,PROD,'legacy',at,()=>{ran++;return {status:'adapter_returned'};})).status,'returned');
+ assert.equal(writes,3);assert.equal(ran,1);assert.equal((await readPriorityOwnership(b,PROD)).inFlight,false);
+});
+test('persistent settlement transport errors retain the exact claim and deny cutover',async()=>{
+ const original=bucket();let ran=0,writes=0;
+ const b={...original,put:async(...args)=>{writes++;if(writes>1)throw Error('persistent transport');return original.put(...args);}};
+ assert.equal((await run(b,PROD,'legacy',at,()=>{ran++;return {status:'adapter_returned'};})).status,'settlement_unconfirmed');
+ assert.equal(writes,3);assert.equal(ran,1);assert.equal((await readPriorityOwnership(b,PROD)).inFlight,true);
+ assert.equal((await run(b,PROD,'agent',at+300000,()=>assert.fail('must not replay'),PRIORITY_OWNERS[PROD])).status,'draining');
+});
+test('settlement readback with changed claim token does not retry or settle another owner',async()=>{
+ const original=bucket();let ran=0,writes=0;
+ const b={...original,put:async(key,body,options)=>{
+  writes++;if(writes===2){
+   const old=await original.get(key),s=await old.json();
+   await original.put(key,JSON.stringify({...s,inFlight:{...s.inFlight,token:'different-token'}}),{onlyIf:{etagMatches:old.etag}});
+   throw Error('ambiguous response');
+  }return original.put(key,body,options);
+ }};
+ assert.equal((await run(b,PROD,'legacy',at,()=>{ran++;return {status:'adapter_returned'};})).status,'settlement_unconfirmed');
+ assert.equal(writes,2);assert.equal(ran,1);assert.equal((await readPriorityOwnership(b,PROD)).inFlight,true);
+});
