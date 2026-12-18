@@ -1,6 +1,5 @@
 $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
 $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
-if(-not(Test-Path -LiteralPath $ef)){$ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env'}
 function E($n){$x=@(Get-Content -LiteralPath $ef|?{$_ -match ('^\s*'+[regex]::Escape($n)+'\s*=')}|Select -Last 1);if(-not $x){throw "missing_$n"};([string]$x -split '=',2)[1].Trim().Trim('"',[char]39)}
 $secret=E 'PIPELINE_RUNNER_SHARED_SECRET';$sb=(E 'SUPABASE_URL').TrimEnd('/');$k=E 'SUPABASE_SERVICE_ROLE_KEY'
 function Bag($row){$b=@{};if($row.error_messages){foreach($p in $row.error_messages.PSObject.Properties){$b[$p.Name]=$p.Value}};$b}
@@ -39,7 +38,7 @@ function Arm($id,$note,$extra){
 }
 $due=(Get-Date).ToUniversalTime().ToString('o')
 $types='Instagram%20Story,YouTube%20Short,TikTok%20Video,Instagram%20Carousel,Instagram%20Reel,Facebook%20Reel,Facebook%20Photo%20Set'
-$q='/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_post_url=is.null&output_status=eq.Approved%20for%20Publishing&review_status=eq.Approved&publish_hold_reason=is.null&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=not.in.(Published,Failed)&platform_output_type=in.('+$types+')&order=scheduled_post_date.asc&limit=10&select=output_number,airtable_record_id,platform_output_type,publish_status,tiktok_draft_status,error_messages,publish_asset_url,final_file_url'
+$q='/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_post_url=is.null&output_status=eq.Approved%20for%20Publishing&review_status=eq.Approved&publish_hold_reason=is.null&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=not.in.(Published,Failed)&platform_output_type=in.('+$types+')&order=scheduled_post_date.asc&limit=10&select=output_number,airtable_record_id,platform_output_type,tiktok_draft_status,error_messages,publish_asset_url,final_file_url'
 $rows=@(SupaGet $q);$out=[Collections.Generic.List[object]]::new()
 foreach($row in $rows){
  $id=[string]$row.airtable_record_id;$n=[int]$row.output_number;$type=[string]$row.platform_output_type
