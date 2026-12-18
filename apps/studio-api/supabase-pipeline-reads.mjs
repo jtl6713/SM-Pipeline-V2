@@ -4285,8 +4285,7 @@ export function deskHealOutputFilter(kind, options = {}) {
 // records before R4 admission and before any guarded status repair.
 const RENDER_QUEUE_RECEIPT_SELECT = OUTPUT_SELECT.replace(",error_messages,", ",error_messages:studio_home_overview_error_messages,");
 
-function deskHealSelect(kind, queueDiscoveryOnly = false) {
-  if (kind === "render_queue" && queueDiscoveryOnly) return RENDER_QUEUE_RECEIPT_SELECT;
+function deskHealSelect(kind) {
   if (kind === "approved_past_due_all") return `${OUTPUT_SELECT}`;
   if (kind === "render_vo" || kind === "render_unfetchable" || kind === "inventory_unfetchable") {
     return `${OUTPUT_SELECT},render_clip_list,remotion_props`;
@@ -4383,7 +4382,8 @@ export async function listSupabaseDeskHealOutputs(env, {
       : kind === "ttd2_processing"
         ? `order=error_messages->>TikTok_Draft_Last_Checked_At.${direction}.nullsfirst`
         : `order=output_number.${direction}.nullslast`;
-  const select = deskHealSelect(kind, queueDiscoveryOnly);
+  const select = kind === "render_queue" && queueDiscoveryOnly
+    ? RENDER_QUEUE_RECEIPT_SELECT : deskHealSelect(kind);
   const filterOptions = { nowMs, requireAutoPublish, ordinaryOnly, cutoffIso, contentAirtableId, admissionOnly };
   if (kind === "render_unfetchable" || kind === "inventory_unfetchable") {
     const matches = [];
