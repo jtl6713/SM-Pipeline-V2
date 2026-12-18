@@ -45,9 +45,10 @@ foreach($row in $rows){
  $id=[string]$row.airtable_record_id;$n=[int]$row.output_number;$type=[string]$row.platform_output_type
  if(-not $id){continue}
  $bag=Bag $row;$ytid=[string]$bag.YouTube_Video_ID;$em=[string]$bag.Publish_Error_Message
- $stage=[string]$bag.Publish_Error_Stage
+ $stage=[string]$bag.Publish_Error_Stage;$ytjob=[string]$bag.YouTube_Upload_Job_ID;if(-not $ytjob){$ytjob=[string]$bag.YT_Upload_Job_ID}
  $arm=if($bag.Studio_Past_Due_Proactive_Arm_Heal_v1){[string]$bag.Studio_Past_Due_Proactive_Arm_Heal_v1.arm}else{''}
  if($stage -match '^(ASSET_DURATION|TIKTOK_9X16_REQUIRED|FB_STORY_NO_MEDIA|AP1_IGS_PUBLISHED_UNVERIFIED|RESCUE_SKIP)$' -or $em -match 'reports PUBLISHED[\s\S]*not confirmed|skipped:' -or $arm -match 'safety_hold|still_only|asset_hold' -or ($type -eq 'TikTok Video' -and [string]$row.tiktok_draft_status -match 'Draft Delivered')){[void]$out.Add(@{n=$n;skip='hold'});continue}
+ if($type -eq 'YouTube Short' -and $ytjob){[void]$out.Add(@{n=$n;skip='yt_job'});continue}
  if($type -eq 'YouTube Short' -and $ytid -match '^[A-Za-z0-9_-]{6,}$'){
   $bag.Platform_Post_ID=$ytid;$bag.Platform_Post_URL=('https://youtube.com/shorts/'+$ytid)
   $bag.Publish_Error_Stage='';$bag.Publish_Error_Message='';$bag.Studio_Publish_Dispatch_Note='pd:yt-id'
@@ -66,9 +67,7 @@ foreach($row in $rows){
    Arm $id ('pd:'+$type) $null;$cid=[string]$bag.IG_Story_Container_ID
    if($cid){[void]$out.Add(@{n=$n;pulse=(Pulse 'ap1_igs_poll' $id)})}else{[void]$out.Add(@{n=$n;pulse=(Pulse 'ap1_igs' $id)})}
   }elseif($type -eq 'YouTube Short'){
-   $ytjob=[string]$bag.YouTube_Upload_Job_ID;if(-not $ytjob){$ytjob=[string]$bag.YT_Upload_Job_ID}
-   if($ytjob){[void]$out.Add(@{n=$n;pulse=(Pulse 'yt1' $id)})}
-   else{Arm $id ('pd:'+$type) $null;[void]$out.Add(@{n=$n;pulse=(Pulse 'yt0' $id)})}
+   Arm $id ('pd:'+$type) $null;[void]$out.Add(@{n=$n;pulse=(Pulse 'yt0' $id)})
   }elseif($type -eq 'TikTok Video'){
    Arm $id ('pd:'+$type) $null
    $draft=[string]$row.tiktok_draft_status;$inbox=[string]$bag.TikTok_Draft_Publish_ID
