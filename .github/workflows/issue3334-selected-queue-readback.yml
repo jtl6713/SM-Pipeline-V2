@@ -71,8 +71,15 @@ jobs:
           echo "::add-mask::$TOKEN"
           DOMAIN=$(cat /tmp/3334-subdomain)
           URL="https://$BRIDGE_WORKER.$DOMAIN.workers.dev/$TOKEN"
-          code=$(curl -sS --max-time 180 -o /tmp/3334-evidence.json -w '%{http_code}' "$URL" || true)
-          echo "protected_readback_http=$code"
+          # A freshly enabled workers.dev route can return 404/1042 for 30–90s.
+          # Retry only routing 404, not a structured upstream Studio API failure.
+          code=000
+          for attempt in $(seq 1 30); do
+            code=$(curl -sS --max-time 45 -o /tmp/3334-evidence.json -w '%{http_code}' "$URL" || true)
+            echo "protected_readback_attempt=$attempt http=$code"
+            [[ "$code" == 404 ]] || break
+            sleep 4
+          done
           test "$code" = 200
           jq . /tmp/3334-evidence.json
           jq -e '.ok==true and (.jobs|length)==12 and ([.jobs[].id]|unique|length)==12' /tmp/3334-evidence.json >/dev/null
