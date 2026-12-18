@@ -114,6 +114,24 @@ function bagOf(row) {
   return bag && typeof bag === "object" && !Array.isArray(bag) ? { ...bag } : {};
 }
 
+/** Keys the arm changed on the lean scan bag. Unchanged historical receipts stay stored. */
+export function pastDueArmErrorMessageDelta(before, after) {
+  const prior = before && typeof before === "object" && !Array.isArray(before) ? before : {};
+  const next = after && typeof after === "object" && !Array.isArray(after) ? after : {};
+  const set = {};
+  const remove = [];
+  for (const key of Object.keys(next)) {
+    if (!Object.prototype.hasOwnProperty.call(prior, key)
+        || JSON.stringify(prior[key]) !== JSON.stringify(next[key])) {
+      set[key] = next[key];
+    }
+  }
+  for (const key of Object.keys(prior)) {
+    if (!Object.prototype.hasOwnProperty.call(next, key)) remove.push(key);
+  }
+  return { set, remove };
+}
+
 function hasMedia(row, bag) {
   return Boolean(predueRecoverableMediaUrl(row, bag)
     || String(row.publish_asset_url || row.final_file_url || row.studio_preview_url || "").trim()
@@ -2024,7 +2042,7 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     "scheduled_post_date", "studio_scheduled_at", "publish_hold_reason",
     "publish_asset_url", "final_file_url", "studio_preview_url",
     "selected_assets", "render_clip_list", "selected_clip_count", "image_count",
-    "error_messages", "ig_carousel_status",
+    "error_messages:studio_home_overview_error_messages", "ig_carousel_status",
     "ig_carousel_next_retry_at", "ig_carousel_children_ready_count",
     "publish_next_retry_at", "tiktok_draft_type",
     "tiktok_draft_status", "fb_publish_status", "image_output_selected",
@@ -2092,9 +2110,23 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
       }
     }
     try {
-      await supabaseRest(env,
-        "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
-        { method: "PATCH", body: patch.body });
+      // Lean scan bags omit bulky Home receipts. Merge only changed keys so a
+      // PATCH of the lean bag cannot erase the stored error_messages document.
+      const columns = { ...(patch.body || {}) };
+      const nextBag = columns.error_messages;
+      delete columns.error_messages;
+      const delta = nextBag
+        ? pastDueArmErrorMessageDelta(bagOf(row), nextBag)
+        : { set: {}, remove: [] };
+      await supabaseRest(env, "rpc/studio_past_due_arm_write", {
+        method: "POST",
+        body: {
+          p_record_id: row.airtable_record_id,
+          p_columns: columns,
+          p_error_set: delta.set,
+          p_error_remove: delta.remove,
+        },
+      });
       dirtyIds.push(row.airtable_record_id);
       healed.push({
         key: patch.key,
