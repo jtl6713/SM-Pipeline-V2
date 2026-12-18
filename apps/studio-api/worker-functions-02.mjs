@@ -2127,7 +2127,7 @@ export function item4BuildDriveManifest(recordId, assets, ratios, queueRows, pla
         media_asset_record_id: mediaAssetId,
         preview_url: previewUrl,
         preview_status: previewStatus || null,
-        file_name: String(f(q, "Target_File_Name") || item4VariantTargetFileName(asset, ratio)),
+        file_name: String(f(q, "Target_File_Name") || item4VariantTargetFileName(asset, ratio, recordId)),
         presentation: item4CropStyleToken(asset, ratio) === "center"
           ? (ratio === "9:16" ? "edge-to-edge center crop" : "center crop")
           : `focal crop ${item4CropStyleToken(asset, ratio)}`,

@@ -1,0 +1,22 @@
+name: Issue 4874 Bryant immutable replacement contract
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue4874-bryant-replacement*'
+      - 'apps/studio-api/worker-functions-01.mjs'
+      - 'apps/studio-api/worker-functions-02.mjs'
+      - '.github/workflows/issue4874-bryant-replacement.yml'
+permissions:
+  contents: read
+jobs:
+  hermetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          node --check repair/scripts/issue4874-bryant-replacement.mjs
+          node --test repair/scripts/issue4874-bryant-replacement.test.mjs

@@ -10522,11 +10522,11 @@ export function item4VariantRatioKey(ratio) {
 }
 /*__STUDIO_WORKER_END:item4VariantRatioKey__*/
 
-export function item4VariantTargetFileName(asset, ratio) {
+export function item4VariantTargetFileName(asset, ratio, recordId = null) {
   const original = String(asset?.name || "photo").trim() || "photo";
   const base = original.replace(/\.[^.]+$/, "") || "photo";
   const filename = `${item4SafeFileName(base)}__${item4VariantRatioKey(ratio)}__${ITEM4_VARIANT_RECIPE_VERSION}.jpg`;
-  const suffix = item4CropTransferSuffix(asset, ratio);
+  const suffix = item4CropTransferSuffix(asset, ratio, recordId);
   return suffix ? filename.replace(/\.jpg$/i, `${suffix}.jpg`) : filename;
 }
 /*__STUDIO_WORKER_END:item4VariantTargetFileName__*/
@@ -10550,8 +10550,20 @@ export function item4CropStyleToken(asset, ratio) {
 }
 /*__STUDIO_WORKER_END:item4CropStyleToken__*/
 
-export function item4CropTransferSuffix(asset, ratio) {
+export function item4CropTransferSuffix(asset, ratio, recordId = null) {
   const token = item4CropStyleToken(asset, ratio);
+  // #4874: reserved exact revision only; never change the 9:16 sibling.
+  // The protected reservation transaction is the only intended marker writer.
+  if (ratio === "4:5" && asset?.gallery_repair_revision != null) {
+    if (recordId !== "recaiCRhEnpQKD04a" || asset.id !== "394d44116a4f4e16a3"
+        || asset.order !== 7 || asset.media_asset_record_id !== "rec0SOY3KQ7hDzdAH"
+        || asset.google_drive_file_id !== "17fPK4X0lpHLGsA3C8IhczJbOVGBl39-x"
+        || asset.source_google_drive_file_id || token !== "center"
+        || asset.gallery_repair_revision !== "r4874-bryant-geometry-v1") {
+      throw new Error("Unrecognized governed gallery replacement revision");
+    }
+    return "-r4874-bryant-geometry-v1";
+  }
   return token === "center" ? "" : `-g${token}`;
 }
 /*__STUDIO_WORKER_END:item4CropTransferSuffix__*/
@@ -10577,7 +10589,7 @@ export function item4MergeAssetCrops(assets, cropsPayload) {
 /*__STUDIO_WORKER_END:item4MergeAssetCrops__*/
 
 export function item4QueueTransferId(recordId, assetId, ratio, asset = null) {
-  return `ITEM4-VARIANT-${ITEM4_VARIANT_RECIPE_VERSION}-${recordId}-${assetId}-${item4VariantRatioKey(ratio)}${item4CropTransferSuffix(asset, ratio)}`;
+  return `ITEM4-VARIANT-${ITEM4_VARIANT_RECIPE_VERSION}-${recordId}-${assetId}-${item4VariantRatioKey(ratio)}${item4CropTransferSuffix(asset, ratio, recordId)}`;
 }
 /*__STUDIO_WORKER_END:item4QueueTransferId__*/
 
@@ -10897,7 +10909,7 @@ export async function item4UpsertVariantQueue(env, recordId, assets, ratios, out
 
       const transferId = item4QueueTransferId(recordId, asset.id, ratio, asset);
       const targetOutputs = item4OutputIdsForRatio(outputRows, plan, ratio);
-      const targetFileName = item4VariantTargetFileName(asset, ratio);
+      const targetFileName = item4VariantTargetFileName(asset, ratio, recordId);
       const current = byTransferId.get(transferId) || null;
       const currentStatus = current ? item4QueueStatus(current) : "";
       const currentPreviewStatus = current ? String(f(current, "Preview_Status") || "").trim() : "";
