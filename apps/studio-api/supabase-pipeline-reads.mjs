@@ -5019,12 +5019,28 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
   const pageHeaders = { Prefer: "count=none" };
   let stage = "profile resolution";
   try {
-    const resolved = await Promise.all(ids.map(async (airtableId) => [
-      airtableId,
-      await resolveSupabaseProfileId(env, airtableId, { signal, headers: pageHeaders }),
-    ]));
-    const profileUuidByAirtable = new Map(resolved.filter(([, uuid]) => uuid));
-    if (profileUuidByAirtable.size !== new Set(ids).size || new Set(profileUuidByAirtable.values()).size !== profileUuidByAirtable.size) {
+    // Resolve the exact authorized scope in one canonical request. Four separate
+    // concurrent profile reads consume Worker connections and repeat the same lookup
+    // before any inventory can be scanned. Reject partial, duplicate or unexpected
+    // identities before constructing the output/Ideas filter.
+    const expected = new Set(ids);
+    if (expected.size !== ids.length || ids.length > 100) {
+      throw new Error("Supabase overview output profile resolution incomplete or ambiguous");
+    }
+    const resolved = await supabaseRest(env,
+      `content_profiles?airtable_record_id=in.(${ids.map(encodeURIComponent).join(",")})&select=id,airtable_record_id&limit=${ids.length + 1}`,
+      { signal, headers: pageHeaders },
+    );
+    const profileUuidByAirtable = new Map();
+    if (Array.isArray(resolved) && resolved.length === expected.size) {
+      for (const row of resolved) {
+        if (!expected.has(row?.airtable_record_id) || !row?.id || profileUuidByAirtable.has(row.airtable_record_id)) {
+          throw new Error("Supabase overview output profile resolution incomplete or ambiguous");
+        }
+        profileUuidByAirtable.set(row.airtable_record_id, row.id);
+      }
+    }
+    if (profileUuidByAirtable.size !== expected.size || new Set(profileUuidByAirtable.values()).size !== profileUuidByAirtable.size) {
       throw new Error("Supabase overview output profile resolution incomplete or ambiguous");
     }
 
