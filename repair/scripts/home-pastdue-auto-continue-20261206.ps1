@@ -28,7 +28,7 @@ function Pulse($s,$id){
 }
 function Car($id){(SupaGet ('/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=ig_carousel_status,error_messages&limit=1'))[0]}
 $out=New-Object Collections.ArrayList;$due=(Get-Date).ToUniversalTime().ToString('o')
-# YT: YT1→ytp1 start; saved job→yts1 poll; video id→yts2/yts3 (no blind Published stamp).
+# 2026-12-18e: YT 13288 Uploaded+public — yts2/yts3 finalize (no blind Published stamp).
 $yt=@(SupaGet ('/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&publish_hold_reason=is.null&platform_output_type=eq.YouTube%20Short&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=in.(Ready%20to%20Publish,Publishing)&order=scheduled_post_date.asc&limit=4&select=output_number,airtable_record_id,youtube_stage,error_messages'))
 foreach($row in $yt){
  $id=[string]$row.airtable_record_id;$n=[int]$row.output_number;$bag=Bag $row
