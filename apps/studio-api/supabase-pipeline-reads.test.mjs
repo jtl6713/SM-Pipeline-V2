@@ -1498,17 +1498,15 @@ test("held reschedule patch stores the hold and the note for Supabase readback",
         error_messages: { _runner_record_projection: "v1", Output_Notes: "keep" },
       }]); } };
     }
-    if (String(url).includes("do_not_publish,error_messages")) {
+    if (new URL(String(url)).searchParams.get("select")?.includes("studio_notes:error_messages->Studio_Output_Notes")) {
       return { ok: true, async text() { return JSON.stringify([{
         airtable_record_id: "recHeld1",
         platform: "Facebook",
         scheduled_post_date: "2026-11-13T15:00:00.000Z",
         publish_status: "Failed",
         do_not_publish: true,
-        error_messages: {
-          Studio_Output_Notes: "SPAM_COOLDOWN_RESCHEDULE_PENDING_VERIFICATION | 2026-11-13T15:00:00.000Z",
-          Publish_Error_Stage: "FBS3_RATE_LIMIT",
-        },
+        studio_notes: "SPAM_COOLDOWN_RESCHEDULE_PENDING_VERIFICATION | 2026-11-13T15:00:00.000Z",
+        publish_error_stage: "FBS3_RATE_LIMIT",
       }]); } };
     }
     return { ok: true, async text() { return ""; } };
@@ -7270,5 +7268,43 @@ test("legacy Schedule Grid transfers only the displayed scalar fields and parent
     }] });
   } finally {
     globalThis.fetch = oldFetch;
+  }
+});
+
+
+test("publishing monitor discovery only returns saved draft identity, not full JSON", async () => {
+  const previous = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async url => {
+    const query = new URL(String(url)).searchParams;
+    seen.push(query);
+    const projection = query.get("select");
+    const rows = projection.includes("draft_publish_id") ? [
+      { airtable_record_id: "recDraftOne", draft_publish_id: "draft-saved" },
+      { airtable_record_id: "recDraftTwo", draft_publish_id: null },
+    ] : projection === "airtable_record_id" ? [{ airtable_record_id: "recEmail" }] : [];
+    return { ok: true, async text() { return JSON.stringify(rows); } };
+  };
+  try {
+    const opts = { kind: "ttd2_processing", limit: 4, sortDirection: "asc", requireAutoPublish: true, ordinaryOnly: true };
+    await listSupabaseDeskHealOutputs(supabaseEnv, opts);
+    const rows = await listSupabaseDeskHealOutputs(supabaseEnv, { ...opts, publishMonitorDiscoveryOnly: true });
+    assert.deepEqual(rows, [
+      { id: "recDraftOne", fields: { TikTok_Draft_Publish_ID: "draft-saved" } },
+      { id: "recDraftTwo", fields: {} },
+    ]);
+    assert.equal(seen[1].get("select"), "airtable_record_id,draft_publish_id:error_messages->TikTok_Draft_Publish_ID");
+    const withoutSelect = query => [...query.entries()].filter(([k]) => k !== "select");
+    assert.deepEqual(withoutSelect(seen[0]), withoutSelect(seen[1]));
+    const email = await listSupabaseDeskHealOutputs(supabaseEnv,
+      { kind: "ttd3_email", limit: 2, sortDirection: "asc", publishMonitorDiscoveryOnly: true });
+    assert.deepEqual(email, [{ id: "recEmail", fields: {} }]);
+    assert.equal(seen[2].get("select"), "airtable_record_id");
+    assert.equal(seen[2].get("limit"), "2");
+    await assert.rejects(listSupabaseDeskHealOutputs(supabaseEnv,
+      { kind: "fresh_publish_ready", publishMonitorDiscoveryOnly: true }), /Unsupported publishing monitor/);
+    assert.equal(seen.length, 3);
+  } finally {
+    globalThis.fetch = previous;
   }
 });
