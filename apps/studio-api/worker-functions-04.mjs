@@ -6242,8 +6242,21 @@ export async function verifyStudioProfilesOverviewSnapshot(env, expectedGenerati
 
 export async function refreshStudioProfilesOverviewSnapshot(env, authorization, { forceIdeas = false } = {}) {
   const cache = studioProfilesOverviewCache;
-  if (cache.inflight) return cache.inflight;
   const supabase = studioHomeReadSource(env) === "supabase";
+  if (supabase) {
+    // The manual and background paths must acquire the SAME durable singleton
+    // before any full source read, including across Worker isolates. A caller
+    // that loses the claim only observes the retained complete generation.
+    const snapshot = await readStudioProfilesOverviewSnapshot(env, {forceDurable:true});
+    const claim = await claimProfilesOverviewRefresh(env, {
+      baselineSnapshotAt:Number(snapshot?.at||0),
+      baselineGeneration:String(snapshot?.generation||""),
+      origin:"background",
+    });
+    if (!claim.claimed) return snapshot?.rows || cache.rows || [];
+    const verified = await runStudioProfilesOverviewForceRefresh(env, authorization, claim.state);
+    return verified?.rows || [];
+  }
   // Supabase output refresh does not wait on Airtable cooldown. The Airtable
   // fallback still does, so a cooling base cannot start a full overview scan.
   if (!supabase && airtableCooldownWaitMs() > AIRTABLE_SLOT_FAIL_FAST_MS) return cache.rows || [];
@@ -6416,6 +6429,7 @@ export async function profilesOverview(request, env, authorization, ctx) {
   }
   const url = new URL(request.url);
   const minGeneration = String(url.searchParams.get("min_generation") || "");
+  const snapshotOnly = url.searchParams.get("snapshot_only")==="1";
   const [snapshot, refreshRecord] = await Promise.all([
     readStudioProfilesOverviewSnapshot(env, { minGeneration }),
     readProfilesOverviewRefreshStateRecord(env).catch(() => null),
@@ -6426,6 +6440,12 @@ export async function profilesOverview(request, env, authorization, ctx) {
   const freshMs = studioProfilesOverviewFreshMs(snapshot);
   const homeSupabase = studioHomeReadSource(env) === "supabase";
   const snapshotSupabase = studioProfilesOverviewReadSource(snapshot) === "supabase";
+  // Protected preflight is an observation, not a second background scan.
+  if (snapshotOnly) return respondProfilesOverviewSoft(request, env, {
+    records:snapshot?.rows||[], cached:Boolean(snapshot?.rows?.length),
+    stale:!snapshot?.complete||age>=freshMs, refreshing:manualRefreshing,
+    snapshot:snapshot?.complete===true,
+  });
   if (snapshot?.rows?.length && snapshot.complete === true && snapshot.schemaVersion === 6 && age < freshMs && (!homeSupabase || snapshotSupabase)) {
     if (!manualRefreshing) scheduleStudioProfilesOverviewIdeasRefresh(ctx, env, authorization);
     return respondProfilesOverviewSoft(request, env, {
@@ -6468,6 +6488,17 @@ export async function profilesOverview(request, env, authorization, ctx) {
     });
   }
   const supabase = studioHomeReadSource(env) === "supabase";
+  if (supabase) {
+    // Cold canonical requests use the same singleton owner as warm refreshes.
+    // Never start the legacy inline build as a second unowned source scan.
+    const pending = scheduleStudioProfilesOverviewRefresh(ctx, env, authorization);
+    try {
+      const rows = await raceStudioOverviewBudget(pending, STUDIO_PROFILES_OVERVIEW_BUILD_BUDGET_MS, "overview-build");
+      return respondProfilesOverviewSoft(request,env,{records:rows,cached:Boolean(rows.length),snapshot:Boolean(rows.length),refreshing:!rows.length});
+    } catch (error) {
+      return respondProfilesOverviewSoft(request,env,{records:cache.rows||[],cached:Boolean(cache.rows?.length),stale:true,refreshing:true,snapshot:Boolean(cache.rows?.length)});
+    }
+  }
   const coolMs = airtableCooldownWaitMs();
   if (!supabase && coolMs > AIRTABLE_SLOT_FAIL_FAST_MS) {
     return respondProfilesOverviewSoft(request, env, { records: [], cooling: true });
@@ -6601,16 +6632,20 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
     });
     if (!started?.updated) throw new Error("Forced Home refresh startup ownership not verified");
     const cache = studioProfilesOverviewCache;
-    if (cache.inflight) {
+    if (cache.inflight && studioHomeReadSource(env) !== "supabase") {
       try {
         await raceStudioOverviewBudget(cache.inflight, 250, "overview-existing-build");
       } catch (error) {
         console.warn("profiles overview force refresh superseding slow background rebuild", error);
       }
     }
+    const canonicalHome = studioHomeReadSource(env)==="supabase";
+    const scopeOptions = canonicalHome ? {canonicalHome:true,signal:AbortSignal.timeout(5000)} : {};
     const profiles = resolvedProfiles || await raceStudioOverviewBudget(
-      resolveAuthorizedContentProfiles(env, authorization),
-      1500,
+      authorization ? resolveAuthorizedContentProfiles(env, authorization, scopeOptions)
+        : (canonicalHome ? listSupabaseContentProfiles(env,{limit:100,strict:true,signal:scopeOptions.signal}) : listContentProfileRecords(env))
+          .then(rows=>rows.filter(record=>Boolean(f(record,"Active")))),
+      canonicalHome ? 5_500 : 1500,
       "overview-force-resolve",
     );
     if (!profiles?.length) throw new Error("Profiles overview refresh resolved no authorized profiles");
@@ -6638,7 +6673,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       throw new Error("Frozen observation is not newer than previous Home generation");
     const owner = await readProfilesOverviewRefreshStateRecord(env);
     if (owner?.state?.operation_id !== operationId || owner.state.status !== "refreshing") throw new Error("Forced Home refresh ownership superseded");
-    const generation = `manual-${operationId}`;
+    const generation = `${refreshState.origin==="background"?"background":"manual"}-${operationId}`;
     const snapshot = await writeStudioProfilesOverviewSnapshot(
       env,
       rows,
@@ -6751,6 +6786,7 @@ export async function startProfilesOverviewForceRefresh(request, env, authorizat
   const claim = await claimProfilesOverviewRefresh(env, {
     baselineSnapshotAt: Number(snapshot?.at || 0),
     baselineGeneration: String(snapshot?.generation || ""),
+    origin:"manual",
   });
   if (!claim.claimed) {
     return respond(request, env, {

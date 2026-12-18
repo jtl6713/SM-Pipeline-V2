@@ -41,3 +41,33 @@ export async function inspectHomeInventorySnapshot(snapshot, read, checkedAt=Dat
     return {...receipt,status:"unavailable",reason:String(error?.message||error).slice(0,160)};
   }
 }
+
+// Operational evidence only, not a second canonical inventory or recovery owner.
+// Called solely by the existing natural scheduled Quality lease.
+export const SCHEDULED_HOME_QA_RECEIPT_KEY="studio/state/qa-home-inventory-scheduled-v1.json";
+export async function recordScheduledHomeInventoryAudit(bucket, receipt, scheduledMs) {
+  if(!bucket?.get||!bucket?.put||!Number.isSafeInteger(scheduledMs)||scheduledMs<=0)
+    throw new Error("scheduled Home QA receipt unavailable");
+  if(receipt?.signature!=="QA-HOME-PROFILE-ZERO"||!["unavailable","no_zero_witness","suspected_mismatch"].includes(receipt.status))
+    throw new Error("invalid scheduled Home QA result");
+  const checked=Date.parse(receipt.checked_at||"");
+  const evidence={
+    signature:"QA-HOME-PROFILE-ZERO",
+    origin:"natural_quality_schedule",
+    scheduled_at:scheduledMs,
+    checked_at:Number.isFinite(checked)?checked:Date.now(),
+    snapshot_generation:receipt.snapshot_generation||null,
+    snapshot_at:receipt.snapshot_at||null,
+    checked_profiles:Number(receipt.checked_profiles||0),
+    status:receipt.status,
+    findings:(receipt.findings||[]).slice(0,20).map(f=>({profile_id:f.profile_id,witness_output_id:f.witness_output_id,platform:f.platform})),
+  };
+  const current=await bucket.get(SCHEDULED_HOME_QA_RECEIPT_KEY);
+  if(current && Number((await current.json()).scheduled_at)>=scheduledMs)return {status:"superseded"};
+  if(current&&!current.etag)throw new Error("scheduled Home QA receipt ETag missing");
+  const headers=new Headers();
+  if(current)headers.set("If-Match",current.httpEtag||'"'+current.etag+'"');
+  else headers.set("If-None-Match","*");
+  const saved=await bucket.put(SCHEDULED_HOME_QA_RECEIPT_KEY,JSON.stringify(evidence),{onlyIf:headers,httpMetadata:{contentType:"application/json"}});
+  return {status:saved?"recorded":"superseded"};
+}

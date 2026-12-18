@@ -21,6 +21,7 @@ export function normalizeProfilesOverviewRefreshState(value) {
   return {
     version: 1,
     status: String(state.status || "idle"),
+    origin: state.origin === "background" ? "background" : "manual",
     operation_id: String(state.operation_id || ""),
     revision: Number(state.revision || 0),
     requested_at: String(state.requested_at || ""),
@@ -66,6 +67,7 @@ export function publicProfilesOverviewRefreshState(state, now = Date.now()) {
   const stale = normalized.status === "refreshing" && ageMs >= PROFILES_OVERVIEW_REFRESH_STALE_MS;
   return {
     status: stale ? "failed" : normalized.status,
+    origin: normalized.origin,
     operation_id: normalized.operation_id || null,
     revision: normalized.revision,
     requested_at: normalized.requested_at || null,
@@ -162,6 +164,7 @@ export async function claimProfilesOverviewRefresh(env, options = {}) {
 
     const next = normalizeProfilesOverviewRefreshState({
       status: "refreshing",
+      origin: options.origin,
       operation_id: operationId(),
       revision: current.revision + 1,
       requested_at: iso(now),
