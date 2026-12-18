@@ -122,6 +122,20 @@ test("#4038 cross-platform soft stage keys do not block a healthy Reel/Short", (
   // Chicago 3519: Slideshow Video Ready column with Ready to Render is local prep.
   reel.fields.FB_Publish_Status = "Slideshow Video Ready";
   assert.deepEqual(check(reel), { eligible: true, reason: "fresh_approved_due_unattempted" });
+  // Chicago 9109: healed Video Ready + matching public CDN MP4 is FBS3 prep, not a Graph create.
+  const healed = fresh();
+  healed.fields.Platform = "Facebook";
+  healed.fields.Platform_Output_Type = "Facebook Reel";
+  healed.fields.FB_Publish_Status = "Ready for Assets";
+  healed.fields.FB_Slideshow_Status = "Video Ready";
+  healed.fields.Publish_Asset_URL = "https://media.chicagoshining.com/studio/previews/recJTxzoNdLj10Yan/jobs/job-20261023205912-85d84118.mp4";
+  healed.fields.FB_Slideshow_Public_URL = healed.fields.Publish_Asset_URL;
+  assert.deepEqual(check(healed), { eligible: true, reason: "fresh_approved_due_unattempted" });
+  healed.fields.FB_Slideshow_Public_URL = "https://drive.google.com/file/d/example/view";
+  assert.equal(check(healed).reason, "facebook_slideshow_stage_not_fresh");
+  healed.fields.FB_Slideshow_Public_URL = healed.fields.Publish_Asset_URL;
+  healed.fields.FB_Slideshow_Status = "Uploading";
+  assert.equal(check(healed).reason, "facebook_slideshow_stage_not_fresh");
   // Chicago 2885: YT0 prep-only JSON is not a provider create.
   const longform = fresh();
   longform.fields.Platform = "YouTube";
