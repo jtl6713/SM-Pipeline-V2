@@ -94,6 +94,7 @@ import {
   listSupabaseLibraryBatchExistingNames,
   listSupabaseIdeaLane,
   listSupabaseOpenProductionRequestsForIdea,
+  listSupabaseOpenProductionRequestIdsForIdea,
   listSupabaseUnfinishedIntakeBatches,
   listSupabasePipelineSettingsByNames,
   STUDIO_SUPABASE_ASSETS_READ_ROUTES,
@@ -808,9 +809,9 @@ export async function findDraftProductionRequestForIdea(env, ideaRecordId) {
     ? f(idea, "Production Requests") : [])
     .filter(id => /^rec[A-Za-z0-9]+$/.test(String(id || ""))))];
   if (!ids.length) {
-    const fromFk = await listSupabaseOpenProductionRequestsForIdea(env, ideaRecordId).catch(() => null);
+    const fromFk = await listSupabaseOpenProductionRequestIdsForIdea(env, ideaRecordId).catch(() => null);
     if (Array.isArray(fromFk) && fromFk.length) {
-      ids = fromFk.map((row) => row.id).filter(Boolean);
+      ids = fromFk.filter(Boolean);
     }
   }
   if (!ids.length) return null;
