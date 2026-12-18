@@ -1,4 +1,4 @@
-# 2026-12-18b: re-sweep FB Reels 6650/11023 + YT 13226 after 1316 live.
+# 2026-12-18c: YT1 → ytp1 (do not re-yt0); keep FB/IG/TT arms.
 $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
 $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
 if(-not(Test-Path -LiteralPath $ef)){$ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env'}
@@ -40,7 +40,7 @@ function Arm($id,$note,$extra){
 try{
 $due=(Get-Date).ToUniversalTime().ToString('o')
 $types='Instagram%20Story,YouTube%20Short,TikTok%20Video,Instagram%20Reel,Facebook%20Reel,Facebook%20Photo%20Set'
-$q='/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_post_url=is.null&output_status=eq.Approved%20for%20Publishing&review_status=eq.Approved&publish_hold_reason=is.null&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=not.in.(Published,Failed,Manual%20Publish%20Required)&platform_output_type=in.('+$types+')&order=scheduled_post_date.asc&limit=8&select=output_number,airtable_record_id,platform_output_type,tiktok_draft_status,fb_publish_status,error_messages,publish_asset_url,final_file_url'
+$q='/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_post_url=is.null&output_status=eq.Approved%20for%20Publishing&review_status=eq.Approved&publish_hold_reason=is.null&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=not.in.(Published,Failed,Manual%20Publish%20Required)&platform_output_type=in.('+$types+')&order=scheduled_post_date.asc&limit=8&select=output_number,airtable_record_id,platform_output_type,tiktok_draft_status,fb_publish_status,youtube_stage,error_messages,publish_asset_url,final_file_url'
 $rows=@(SupaGet $q);$out=New-Object Collections.ArrayList
 foreach($row in $rows){
  $id=[string]$row.airtable_record_id;$n=[int]$row.output_number;$type=[string]$row.platform_output_type
@@ -58,7 +58,10 @@ foreach($row in $rows){
   }elseif($type -eq 'Instagram Reel'){Arm $id ('pd:igr') $null;[void]$out.Add(@{n=$n;pulse=(Pulse 'ap1_ig' $id)})
   }elseif($type -eq 'Instagram Story'){
    if([string]$bag.IG_Story_Container_ID){[void]$out.Add(@{n=$n;pulse=(Pulse 'ap1_igs_poll' $id)})}else{[void]$out.Add(@{n=$n;pulse=(Pulse 'ap1_igs' $id)})}
-  }elseif($type -eq 'YouTube Short'){Arm $id ('pd:yt') $null;[void]$out.Add(@{n=$n;pulse=(Pulse 'yt0' $id)})
+  }elseif($type -eq 'YouTube Short'){
+   $yst=[string]$row.youtube_stage;if(-not $yst){$yst=[string]$bag.YouTube_Stage}
+   if($yst -eq 'YT1'){[void]$out.Add(@{n=$n;pulse=(Pulse 'ytp1' $id)})}
+   else{Arm $id ('pd:yt') $null;[void]$out.Add(@{n=$n;pulse=(Pulse 'yt0' $id)})}
   }elseif($type -eq 'TikTok Video'){
    Arm $id ('pd:tt') $null
    $draft=[string]$row.tiktok_draft_status;$inbox=[string]$bag.TikTok_Draft_Publish_ID
