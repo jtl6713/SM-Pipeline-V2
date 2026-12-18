@@ -6230,9 +6230,10 @@ export async function refreshStudioProfilesOverviewSnapshot(env, authorization, 
   // fallback still does, so a cooling base cannot start a full overview scan.
   if (!supabase && airtableCooldownWaitMs() > AIRTABLE_SLOT_FAIL_FAST_MS) return cache.rows || [];
   const run = (async () => {
+    const scopeOptions = supabase ? {canonicalHome:true,signal:AbortSignal.timeout(5000)} : {};
     const profiles = authorization
-      ? await resolveAuthorizedContentProfiles(env, authorization)
-      : (await listContentProfileRecords(env)).filter((record) => Boolean(f(record, "Active")));
+      ? await resolveAuthorizedContentProfiles(env, authorization,scopeOptions)
+      : (supabase ? await listSupabaseContentProfiles(env,{limit:100,strict:true,signal:scopeOptions.signal}) : await listContentProfileRecords(env)).filter((record) => Boolean(f(record, "Active")));
     if (!profiles?.length) return cache.rows || [];
     const observedAt = Date.now();
     const rows = await buildStudioProfilesOverviewRows(env, profiles, { forceIdeas, atMs: observedAt });
@@ -6570,7 +6571,7 @@ function profilesOverviewRefreshFailureComponents(error) {
   return { outputs: "failed", ideas: "failed" };
 }
 
-export async function runStudioProfilesOverviewForceRefresh(env, authorization, refreshState, {auditObservation=false}={}) {
+export async function runStudioProfilesOverviewForceRefresh(env, authorization, refreshState, {auditObservation=false,resolvedProfiles=null}={}) {
   const operationId = String(refreshState?.operation_id || "");
   const startedMs = Date.now();
   try {
@@ -6589,7 +6590,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
         console.warn("profiles overview force refresh superseding slow background rebuild", error);
       }
     }
-    const profiles = await raceStudioOverviewBudget(
+    const profiles = resolvedProfiles || await raceStudioOverviewBudget(
       resolveAuthorizedContentProfiles(env, authorization),
       1500,
       "overview-force-resolve",
@@ -6705,6 +6706,23 @@ export async function startProfilesOverviewForceRefresh(request, env, authorizat
     });
   }
 
+  // Resolve and authorize canonical Home scope while the HTTP request is
+  // still live. A failed lookup must not leave a durable operation refreshing.
+  let resolvedProfiles = null;
+  if (studioHomeReadSource(env) === "supabase") {
+    try {
+      resolvedProfiles = await resolveAuthorizedContentProfiles(env, authorization, {
+        canonicalHome:true,signal:AbortSignal.timeout(5000),
+      });
+      if (!resolvedProfiles.length) throw new Error("No authorized content profiles");
+    } catch (error) {
+      console.warn("canonical Home profile resolution unavailable",String(error?.message||error).slice(0,200));
+      return respond(request, env, {
+        ok:false,accepted:false,status:"unavailable",
+        refresh:{status:"failed",error:"Canonical Supabase Home profile resolution unavailable; previous inventory retained and no refresh claimed."},
+      },503);
+    }
+  }
   const claim = await claimProfilesOverviewRefresh(env, {
     baselineSnapshotAt: Number(snapshot?.at || 0),
     baselineGeneration: String(snapshot?.generation || ""),
@@ -6719,7 +6737,7 @@ export async function startProfilesOverviewForceRefresh(request, env, authorizat
   }
 
   const auditObservation = new URL(request.url).searchParams.get("audit_observation")==="1";
-  const run = runStudioProfilesOverviewForceRefresh(env, authorization, claim.state,{auditObservation});
+  const run = runStudioProfilesOverviewForceRefresh(env, authorization, claim.state,{auditObservation,resolvedProfiles});
   if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null));
   else await run;
   return respond(request, env, {

@@ -173,3 +173,14 @@ test("Worker deploy reports Home refresh verdict separately from deployment succ
   assert.match(status,/DEGRADED: Home overview refresh unverified/);
   assert.match(status,/production\/studio-home-overview/);
 });
+
+test("canonical Home profile authorization succeeds before durable refresh claim, no partial lease on source failure", ()=>{
+  const start=functions04.indexOf("export async function startProfilesOverviewForceRefresh");
+  const end=functions04.indexOf("/*__STUDIO_WORKER_END:startProfilesOverviewForceRefresh__*/",start);
+  const route=functions04.slice(start,end);
+  assert.ok(route.indexOf("canonicalHome:true") < route.indexOf("const claim = await claimProfilesOverviewRefresh"));
+  assert.match(route,/Canonical Supabase Home profile resolution unavailable; previous inventory retained and no refresh claimed/);
+  assert.match(route,/claim.state,\{auditObservation,resolvedProfiles\}/);
+  const resolver=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
+  assert.match(resolver,/options.canonicalHome === true\s*\? await listSupabaseContentProfiles\(env,\{limit:100,strict:true,signal:options.signal\}\)/);
+});
