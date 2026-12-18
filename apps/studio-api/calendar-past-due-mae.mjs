@@ -99,7 +99,14 @@ function hasConfirmedRemote(entry) {
 function hasSoftScratch(entry) {
   const fields = entry?.record?.fields || {};
   const bag = bagOf(entry);
-  if (SOFT_SCRATCH.some((name) => present(fields[name]) || present(bag[name]))) return true;
+  // Cleared provider attempt counters are not residual error state. All other
+  // scratch (including malformed counter values) still requires reconciliation.
+  const scratchPresent = (name, value) => {
+    if ((name === "IG_Story_Attempt_Count" || name === "FB_Slideshow_Attempt_Count")
+        && (value === 0 || (typeof value === "string" && value.trim() === "0"))) return false;
+    return present(value);
+  };
+  if (SOFT_SCRATCH.some((name) => scratchPresent(name, fields[name]) || scratchPresent(name, bag[name]))) return true;
   if (Number(fields.Publish_Attempt_Count ?? bag.Publish_Attempt_Count ?? 0) > 0) return true;
   if (Number(fields.Studio_Publish_Dispatch_Count ?? bag.Studio_Publish_Dispatch_Count ?? 0) > 0) return true;
   if (present(fields.Studio_Publish_Dispatch_Note ?? bag.Studio_Publish_Dispatch_Note)) return true;

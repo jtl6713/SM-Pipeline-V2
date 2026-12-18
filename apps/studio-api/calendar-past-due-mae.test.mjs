@@ -364,3 +364,29 @@ test("#4208 finished Publish Now blocks future MAE and preserves provider/hold e
   const scheduled = finishedEntry({ bag: { Output_Notes: FINISHED_NOTES.replace("immediate", "scheduled") } });
   assert.equal(finishedVideoPublishNow(scheduled), false);
 });
+
+test("#4874 committed recovery ignores cleared provider counters without hiding real errors", () => {
+  const tip = { ...LIVE[3], n: 9072, status: "Ready to Schedule", bag: {} };
+  const receipt = { state: "committed", output_record_id: tip.rid, scheduled_for: DUE };
+  const committed = (bag = {}) => entry(tip, {
+    bag: { [CALENDAR_PAST_DUE_RECEIPT]: receipt, ...bag },
+  });
+  for (const zero of [0, "0", " 0 "]) {
+    const e = committed({ IG_Story_Attempt_Count: zero, FB_Slideshow_Attempt_Count: zero });
+    assert.equal(calendarPastDueMaeEvidence(e, NOW), null, "cleared counters must not rebook");
+  }
+  const fieldsOnly = committed();
+  fieldsOnly.record.fields.IG_Story_Attempt_Count = 0;
+  fieldsOnly.record.fields.FB_Slideshow_Attempt_Count = "0";
+  assert.equal(calendarPastDueMaeEvidence(fieldsOnly, NOW), null);
+  for (const scratch of [
+    { IG_Story_Attempt_Count: 1 },
+    { FB_Slideshow_Attempt_Count: "2" },
+    { FB_Slideshow_Attempt_Count: "invalid" },
+    { IG_Story_Attempt_Count: 0, Publish_Error_Stage: "FAILED" },
+  ]) {
+    assert.equal(calendarPastDueMaeEvidence(committed(scratch), NOW)?.receipt.soft_scratch_present, true);
+  }
+  assert.equal(calendarPastDueMaeEvidence(committed({ Platform_Post_ID: "1789", FB_Slideshow_Attempt_Count: 2 }), NOW), null);
+  assert.equal(calendarPastDueMaeEvidence(entry(tip, { bag: { FB_Slideshow_Attempt_Count: 0 } }), NOW)?.receipt.soft_scratch_present, false);
+});
