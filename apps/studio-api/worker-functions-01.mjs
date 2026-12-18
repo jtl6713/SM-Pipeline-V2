@@ -3784,8 +3784,15 @@ export async function listContentProfileRecords(env, options = {}) {
 }
 /*__STUDIO_WORKER_END:listContentProfileRecords__*/
 
-export async function resolveAuthorizedContentProfiles(env, authorization) {
-  const profiles = await listContentProfileRecords(env);
+export async function resolveAuthorizedContentProfiles(env, authorization, options = {}) {
+  // Home rebuilds require a newly verified canonical profile set; a failed
+  // lookup cannot fall back to retired Airtable or claim an incomplete scope.
+  const profiles = options.canonicalHome === true
+    ? await listSupabaseContentProfiles(env,{limit:100,strict:true,signal:options.signal})
+    : await listContentProfileRecords(env);
+  if (options.canonicalHome === true && (!Array.isArray(profiles)||!profiles.length)) {
+    throw new Error("Canonical Home profile inventory unavailable");
+  }
   const organizationRecordId = authorization?.organization?.record_id;
 
   return profiles.filter((record) => {

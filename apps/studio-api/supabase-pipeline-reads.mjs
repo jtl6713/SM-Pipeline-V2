@@ -5906,7 +5906,7 @@ export function airtableShapedContentProfileFromSupabase(row) {
   return { id: row.airtable_record_id, fields };
 }
 
-export async function listSupabaseContentProfiles(env, { limit = 100, activeOnly = false } = {}) {
+export async function listSupabaseContentProfiles(env, { limit = 100, activeOnly = false, signal = null, strict = false } = {}) {
   if (!studioSupabaseConfigured(env)) return null;
   const cap = Math.max(1, Math.min(Number(limit) || 100, 100));
   const filter = activeOnly ? "&active=eq.true" : "";
@@ -5914,9 +5914,17 @@ export async function listSupabaseContentProfiles(env, { limit = 100, activeOnly
     env,
     `content_profiles?select=airtable_record_id,profile_name,brand_name,market_name,active,platform_setup`
       + `${filter}&order=profile_name.asc&limit=${cap}`,
-  ).catch(() => null);
-  if (!Array.isArray(rows)) return null;
-  return rows.map(airtableShapedContentProfileFromSupabase).filter((row) => row?.id);
+    {signal},
+  ).catch(error => { if(strict) throw error; return null; });
+  if (!Array.isArray(rows)) {
+    if(strict) throw new Error("Canonical Home profile read returned invalid data");
+    return null;
+  }
+  const shaped=rows.map(airtableShapedContentProfileFromSupabase).filter(row=>row?.id);
+  if(strict && (!shaped.length || shaped.length!==rows.length || rows.length>=cap || new Set(shaped.map(row=>row.id)).size!==shaped.length)) {
+    throw new Error("Canonical Home profile read incomplete");
+  }
+  return shaped;
 }
 
 export async function readSupabaseContentProfile(env, recordId) {
