@@ -1,9 +1,10 @@
 // Private named Worker entrypoint, not a public HTTP route. No caller-provided
 // predicates, IDs, credentials, mutation methods, or fallback to retired data.
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { listSupabaseContentProfiles, studioHomeReadSource, studioSupabaseConfigured } from './supabase-pipeline-reads.mjs';
+import { listSupabaseContentProfiles, studioHomeReadSource, studioSupabaseConfigured, supabaseCircuitOpen } from './supabase-pipeline-reads.mjs';
 import { readDashboardWarmReceipts } from './recovery-shadow-warm-receipt.mjs';
 import { readRecoveryShadowInventory } from './home-dashboard-cache.mjs';
+import {readScopeVerifiedRecoveryInventory,recoveryInventoryFailureReason} from './recovery-shadow-inventory.mjs';
 
 // Owner's four production profile identities confirmed by read-only canonical
 // Supabase profile inventory on 2026-12-17; unexpected profile scope fails closed.
@@ -12,10 +13,19 @@ export class RecoveryShadowSource extends WorkerEntrypoint {
   // Fixed, credential-free-to-caller, bounded private telemetry; no DB scan.
   async readWarmStatus() {return readDashboardWarmReceipts(this.env.STUDIO_MEDIA);}
   async readInventory() {
-    if(studioHomeReadSource(this.env)!=='supabase'||!studioSupabaseConfigured(this.env))
-      throw Error('recovery_canonical_source_unavailable');
-    const rows=await listSupabaseContentProfiles(this.env,{activeOnly:true,limit:5});
-    if(!Array.isArray(rows)||rows.length!==4||rows.map(row=>row.id).sort().join(',')!==PROFILE_IDS.join(','))throw Error('recovery_profile_scope_unverified');
-    return readRecoveryShadowInventory(this.env.STUDIO_MEDIA,rows.map(row=>({id:row.id})));
+    try {
+      if(studioHomeReadSource(this.env)!=='supabase'||!studioSupabaseConfigured(this.env))
+        throw Error('recovery_canonical_source_unavailable');
+      return await readScopeVerifiedRecoveryInventory(PROFILE_IDS,{
+        readInventory:profiles=>readRecoveryShadowInventory(this.env.STUDIO_MEDIA,profiles),
+        readProfiles:()=>listSupabaseContentProfiles(this.env,{activeOnly:true,limit:5,strict:true}),
+        circuitOpen:supabaseCircuitOpen
+      });
+    } catch(error) {
+      const reason=recoveryInventoryFailureReason(error);
+      // Fixed enum only: no provider error body, credentials, or records.
+      console.warn('RECOVERY_SHADOW_SOURCE_4874',reason);
+      throw Error(reason);
+    }
   }
 }
