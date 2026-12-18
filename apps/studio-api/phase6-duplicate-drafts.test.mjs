@@ -28,7 +28,12 @@ test("Idea single-record reads densify hollow Production Requests from the FK", 
   const start = reads.indexOf("async function readIdeaRow(env, id)");
   const end = reads.indexOf("async function readRequestRow(env, id)", start);
   const block = reads.slice(start, end);
-  assert.match(block, /listSupabaseOpenProductionRequestsForIdea\(env, shaped\.id\)/);
+  // Same canonical FK and active ownership states, but a link-only read
+  // must no longer resolve the Idea again or transfer full request manifests.
+  assert.match(block, /idea_candidate_id=eq\.\$\{encodeURIComponent\(row\.id\)\}/);
+  assert.match(block, /request_status=in\.\(Draft,Ready,Submitted,Promoted\)&\$\{REQUEST_ACTIVE\}/);
+  assert.match(block, /select=airtable_record_id&order=created_at\.desc\.nullslast&limit=40/);
+  assert.doesNotMatch(block, /listSupabaseOpenProductionRequestsForIdea\(|REQUEST_SELECT\}/);
   assert.match(block, /shaped\.fields\["Production Requests"\] = open\.map/);
 });
 
