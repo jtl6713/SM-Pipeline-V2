@@ -65,6 +65,7 @@ import { verifyExistingProviderReceipt } from "./exception-recovery-receipt.mjs"
 import { reconcileExceptionCensus } from "./exception-recovery-counts.mjs";
 import { buildFrozenCensusPartition, buildFrozenQaPartition } from "./exception-observation-partitions.mjs";
 import { QA_HOME_FAILED_CANDIDATE_FORMULA, qaHomePastDueCandidateFormula, classifyQualityAgentHomeBuckets } from "./quality-agent-home-parity.mjs";
+import { auditHomeInventoryZeros } from "./home-inventory-zero-parity.mjs";
 import { compareHomeSnapshotToExceptionCensus } from "./exception-recovery-home-parity.mjs";
 import { readExceptionRecoveryCensusCache, persistExceptionRecoveryCensusCache } from "./exception-recovery-census-cache.mjs";
 import { FB3_ACTION, RECEIPT_REPAIR_ACTION, executeFb3AdminRecovery, executeApprovedReceiptRepair } from "./exception-recovery-actions.mjs";
@@ -5917,7 +5918,7 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
     studioProfilesOverviewCache.ideasSource = "supabase";
   }
 
-  return profileList.map((profile) => {
+  const overviewRows = profileList.map((profile) => {
     const profileOutputs = (outputRows || []).filter((row) => studioOverviewRowMatchesProfile(row, profile));
     // Skip produce-job hydration — overview only needs studio_state + schedule fields.
     const mappedOutputs = profileOutputs.map((row) => mappedById.get(row.id) || mapOutput(row, null));
@@ -5974,6 +5975,14 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
       read_source: readSource,
     };
   });
+  if (usedSupabaseOutputs && !options.observation) {
+    const audit = await auditHomeInventoryZeros(overviewRows, path=>supabaseRest(env,path,{signal:AbortSignal.timeout(3000)}));
+    if (audit.findings.length) {
+      console.warn("QA-HOME-PROFILE-ZERO: refusing suspect overview generation",audit.findings);
+      throw new Error("Supabase Home output inventory zero conflicts with approved output evidence");
+    }
+  }
+  return overviewRows;
 }
 /*__STUDIO_WORKER_END:buildStudioProfilesOverviewRows__*/
 
@@ -7776,6 +7785,16 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false, observation 
     // QA diagnostic candidates are intentionally broad. Only mapped Home
     // predicates produce comparable Failed and Past Due category identities.
     const canonical = classifyQualityAgentHomeBuckets(rows, overdueScan.records, mapOutput, scanAtMs);
+    let homeInventoryParity = {status:"not_requested",findings:[]};
+    if (!observation && studioHomeReadSource(env)==="supabase") {
+      try {
+        const snapshot=await readStudioProfilesOverviewSnapshotFromR2(env);
+        homeInventoryParity=await auditHomeInventoryZeros(snapshot?.rows,path=>supabaseRest(env,path,{signal:AbortSignal.timeout(3000)}));
+        if(homeInventoryParity.findings.length) console.warn("QA-HOME-PROFILE-ZERO",homeInventoryParity.findings);
+      } catch(error) {
+        homeInventoryParity={status:"unavailable",findings:[],error:String(error?.message||error).slice(0,160)};
+      }
+    }
     const items = rows.map((record) => {
       const item = describeFailedOutput(record);
       return { ...item, profile_name: profileNames.get(item.profile_id) || item.profile_id };
@@ -7784,6 +7803,7 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false, observation 
       status: "ok", scanned_at: observation ? observation.observed_at : new Date().toISOString(),
       ...(observation?{observation_id:observation.id}:{}),
       count: rows.length, rows, items,
+      home_inventory_parity: homeInventoryParity,
       canonical_failed: { status: "ok", count: canonical.failed.length,
         items: canonical.failed.map((record) => {
           const item = describeFailedOutput(record, scanAtMs);
@@ -14475,6 +14495,7 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
         error: "Failed-output monitoring unavailable; count unknown." };
       let approvedPastDue = { status: "unavailable",
         error: "Past-due monitoring unavailable; count unknown." };
+      let homeInventoryParity={status:"unavailable",findings:[]};
       try {
         const snapshot = await loadStudioFailedOutputSnapshot(env, {
           fresh: url.searchParams.get("fresh_output_failures") === "1",
@@ -14483,6 +14504,7 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
           scanned_at: snapshot.scanned_at, items: snapshot.items,
           verification_recovery: snapshot.verification_recovery };
         approvedPastDue = snapshot.approved_past_due;
+        homeInventoryParity = snapshot.home_inventory_parity;
       } catch (error) {
         console.warn("Factory failed-output Quality Agent scan degraded",
           String(error?.code || error?.status || error?.name || "unknown"));
@@ -14509,7 +14531,7 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
       // Each source retains independent verification; unknown never means 0.
       return respond(request, env, {
         ...report, output_failures: outputFailures, approved_past_due: approvedPastDue,
-        production_to_factory: productionToFactory,
+        production_to_factory: productionToFactory, home_inventory_parity: homeInventoryParity,
       });
     }
     // Only the explicit view=completed request may load terminal batch history.
