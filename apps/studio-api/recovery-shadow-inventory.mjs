@@ -44,3 +44,32 @@ export function projectRecoveryShadowInventory(head,index,profileIds,now=Date.no
   if(head.homePastDueCount!==buckets.past_due.rawCount)throw Error('recovery_past_due_home_parity_mismatch');
   return {schema:1,source:'supabase_home_cache',generation:head.base,observedAt:head.observedAt,profiles:[...profileIds].sort(),buckets};
 }
+
+/** Receipt-first preflight: stale/missing/incomplete Home data cannot authorize
+ * an observation. Check it before spending the existing canonical scope read.
+ * The snapshot remains private until live canonical profile scope is verified.
+ * No cache-only authorization or fallback; never refresh, retry, or widen. */
+export async function readScopeVerifiedRecoveryInventory(profileIds,{readInventory,readProfiles,circuitOpen=()=>false,now=Date.now}){
+  const profiles=profileIds.map(id=>({id}));
+  const snapshot=await readInventory(profiles);
+  if(!snapshot||!Number.isFinite(snapshot.observedAt)||snapshot.observedAt>now()||now()-snapshot.observedAt>=SHADOW_MAX_AGE_MS)
+    throw Error('recovery_home_snapshot_stale');
+  if(circuitOpen())throw Error('recovery_scope_circuit_open');
+  let rows;
+  try{rows=await readProfiles();}catch{throw Error('recovery_live_scope_unavailable');}
+  if(!Array.isArray(rows)||rows.length!==profileIds.length||rows.map(row=>row.id).sort().join(',')!==[...profileIds].sort().join(','))
+    throw Error('recovery_profile_scope_unverified');
+  // The live scope read can take time; never hand off an expired generation.
+  if(snapshot.observedAt>now()||now()-snapshot.observedAt>=SHADOW_MAX_AGE_MS)
+    throw Error('recovery_home_snapshot_stale');
+  return snapshot;
+}
+export function recoveryInventoryFailureReason(error){
+ const reason=error?.message;
+ if(['recovery_canonical_source_unavailable','recovery_home_snapshot_unavailable','recovery_home_snapshot_stale',
+ 'recovery_home_index_unavailable','recovery_scope_circuit_open','recovery_live_scope_unavailable','recovery_profile_scope_unverified',
+ 'recovery_snapshot_unavailable_or_stale','recovery_index_scope_mismatch','recovery_snapshot_over_budget',
+ 'recovery_record_identity_mismatch','recovery_past_due_home_parity_mismatch',
+ ...Object.keys(RECOVERY_METRICS).map(agent=>'recovery_incomplete_metric_'+agent)].includes(reason))return reason;
+ return 'recovery_inventory_unavailable';
+}
