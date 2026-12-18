@@ -56,7 +56,7 @@ import { homeApprovedExceptionKind, homeIsUnpublishedFailure, homeOutputInProduc
 import { productionDiagnosticsSummary } from "./production-output-diagnostics.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
 import {exactProductionAgentProfiles,scopedProductionPair} from "./recovery-priority-production-contract.mjs";
-import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, autonomousLibraryOrigin, autonomousPhotoWaitOrigin, guardedAutonomousLibraryRecoveryEligible, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent, repairPhotoWaitRequestBacklink } from "./submitted-approval-recovery.mjs";
+import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, verifySubmittedSelectedPhotoOrphan, bindSelectedPhotoOrphanOwnership, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, autonomousLibraryOrigin, autonomousPhotoWaitOrigin, guardedAutonomousLibraryRecoveryEligible, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent, repairPhotoWaitRequestBacklink } from "./submitted-approval-recovery.mjs";
 import {
   studioReadSource,
   studioPipelineReadSource,
@@ -10683,8 +10683,9 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         parentIdeaIds: f(parent, "Source_Candidate"),
       };
       const strictProof = verifySubmittedPromotionOwnership(ownership);
-      const proof = strictProof.safe
-        ? strictProof : verifySubmittedAutonomousOrphan(ownership);
+      const autonomousProof = strictProof.safe ? strictProof : verifySubmittedAutonomousOrphan(ownership);
+      const proof = autonomousProof.safe || !guardedSelectedPhotoOnly || libraryRecovery
+        ? autonomousProof : verifySubmittedSelectedPhotoOrphan(ownership,idea.fields,parseStudioProductionJob(pendingRequest));
       if (!proof.safe) {
         console.warn("Studio submitted approval ownership recovery withheld", pendingRequest.id, strictProof.reason, proof.reason);
         // A denied proof is also an attempted recovery. Persist its reason and
@@ -10751,8 +10752,9 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         parentIdeaIds: f(currentParent, "Source_Candidate"),
       };
       const latestStrict = verifySubmittedPromotionOwnership(currentOwnership);
-      const latestProof = latestStrict.safe
-        ? latestStrict : verifySubmittedAutonomousOrphan(currentOwnership);
+      const latestAutonomous = latestStrict.safe ? latestStrict : verifySubmittedAutonomousOrphan(currentOwnership);
+      const latestProof = latestAutonomous.safe || !guardedSelectedPhotoOnly || libraryRecovery
+        ? latestAutonomous : verifySubmittedSelectedPhotoOrphan(currentOwnership,currentIdea.fields,parseStudioProductionJob(latest));
       if (!latestProof.safe) continue;
       attemptedSubmitted = true;
       if (guardedSelectedPhotoOnly) {
@@ -10768,6 +10770,20 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
           supabaseRest(env,"content_items?production_request_id=eq."+encodeURIComponent(nativeRequest.id)+"&select=*&limit=2"),
           supabaseRest(env,"production_requests?idea_candidate_id=eq."+encodeURIComponent(nativeRequest.idea_candidate_id)+"&request_status=in.(Draft,Ready,Submitted)&select=id&limit=2"),
         ]);
+        // An owner-approved selected-photo stamp may have lost both I4
+        // backlinks. Only normal shared admission permits identity recovery;
+        // a half-open selected-photo probe alone cannot authorize it.
+        if (!libraryRecovery && latestProof.reason==="selected_photo_orphan_candidate") {
+          if(recoveryProbe||nativeIdeas?.length!==1||nativeIdeas[0].airtable_record_id!==currentIdea.id||
+            nativeParents?.length!==0||siblings?.length!==1||siblings[0].id!==nativeRequest.id)
+            throw new Error("Selected-photo orphan normal shared admission or unique owner unverified");
+          leaseHeartbeat.assertOwned();
+          if(!(await runnerWorkerLease(env,"renew",leaseIdeaId,leaseToken)).admitted)
+            throw new Error("Selected-photo orphan shared production lease lost");
+          const bound=await bindSelectedPhotoOrphanOwnership({request:nativeRequest,idea:nativeIdeas[0],parentId:currentParent.id,
+            rest:(path,options)=>supabaseRest(env,path,options),assertOwned:()=>leaseHeartbeat.assertOwned()});
+          nativeRequest=bound.request;nativeParents.push(bound.parent);
+        }
         if (libraryRecovery && latestProof.repairParentOwner && latestProof.repairLink
             && nativeIdeas?.length===1 && nativeIdeas[0].airtable_record_id===currentIdea.id
             && nativeParents?.length===0 && siblings?.length===1 && siblings[0].id===nativeRequest.id) {
