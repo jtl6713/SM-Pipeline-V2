@@ -1124,10 +1124,23 @@ jobs:
               const overview = url.pathname === "/$TOKEN/overview";
               const overviewRefresh = url.pathname === "/$TOKEN/overview-refresh";
               const overviewStatus = url.pathname === "/$TOKEN/overview-status";
-              const readyProductionDiagnostic = url.pathname === "/$TOKEN/ready-production-diagnostic";
+              // Protected deployment-only capability. The normal Studio HTTP
+              // inspector is still tenant-admin authorized; this exact group
+              // selection cannot call a domain mutation or arbitrary ID.
+              if (url.pathname === "/$TOKEN/ready-production-diagnostic") {
+                if(request.method!=="GET")return new Response("Method not allowed",{status:405});
+                const group=url.searchParams.get("group")||"baseline";
+                if([...url.searchParams.keys()].some(k=>k!=="group")||url.searchParams.getAll("group").length>1||
+                   !["baseline","multi_profile","ordinary","canaries"].includes(group))
+                  return new Response("Invalid release group",{status:400});
+                try{
+                  const data=await env.READY_RELEASE.read(group);
+                  return Response.json(data,{headers:{"Cache-Control":"no-store"}});
+                }catch{return Response.json({ok:false,error:"ready_release_evidence_unavailable"},{status:503,headers:{"Cache-Control":"no-store"}});}
+              }
               const summary = url.pathname === "/$TOKEN/summary";
               const summaryReconcile = url.pathname === "/$TOKEN/summary-reconcile";
-              if (url.pathname !== "/$TOKEN" && !genevaPicker && !ideaModeCapability && !factoryStatus && !factoryDesk && !pilsenPreview && !chicagoCanary && !globalCanary && !failedOutputCensus && !qualityFacebookPreview && !overview && !overviewRefresh && !overviewStatus && !readyProductionDiagnostic && !summary && !summaryReconcile && !reviewSessions && !reviewQueue && !scriptedFeedbackProbe && !qaCatalog && !qaRuns && !qaUnauthenticated && !qaNativeRun && !qaWorkload) return new Response("Not found", {status:404});
+              if (url.pathname !== "/$TOKEN" && !genevaPicker && !ideaModeCapability && !factoryStatus && !factoryDesk && !pilsenPreview && !chicagoCanary && !globalCanary && !failedOutputCensus && !qualityFacebookPreview && !overview && !overviewRefresh && !overviewStatus && !summary && !summaryReconcile && !reviewSessions && !reviewQueue && !scriptedFeedbackProbe && !qaCatalog && !qaRuns && !qaUnauthenticated && !qaNativeRun && !qaWorkload) return new Response("Not found", {status:404});
               const generation = String(url.searchParams.get("generation") || "");
               const path = genevaPicker ? "/api/ideas/rec9892fa65d1ab7e/library-suggestions?q=Geneva&include=video&candidate_only=1"
                 : ideaModeCapability ? "/api/production-mode/capabilities"
@@ -1139,7 +1152,6 @@ jobs:
                 : reviewSessions ? "/api/rendering-review/sessions?profile_id=recT2rbKX3MF7cVFU"
                 : reviewQueue ? "/api/rendering-review/queue?profile_id=recT2rbKX3MF7cVFU"
                 : qualityFacebookPreview ? "/api/operations/outputs/" + previewOutputId + "/schedule"
-                : readyProductionDiagnostic ? "/api/admin/ready-production-diagnostic" + (url.searchParams.get("ideas") ? "?ideas=" + encodeURIComponent(url.searchParams.get("ideas")) : "")
                 : overviewRefresh ? "/api/profiles/overview/refresh"
                 : overviewStatus ? "/api/profiles/overview/refresh-status"
                 : summaryReconcile ? "/api/profiles/overview/summary/reconcile"
@@ -1240,7 +1252,7 @@ jobs:
           };
           EOF
           jq -n --arg service "$TARGET_WORKER" --arg bucket "$(cat /tmp/studio-media-bucket.txt)" \
-            '{main_module:"worker.js",compatibility_date:"2026-08-02",bindings:[{type:"service",name:"STUDIO_API",service:$service},{type:"r2_bucket",name:"STUDIO_MEDIA",bucket_name:$bucket}]}' >/tmp/verify-metadata.json
+            '{main_module:"worker.js",compatibility_date:"2026-08-02",bindings:[{type:"service",name:"STUDIO_API",service:$service},{type:"service",name:"READY_RELEASE",service:$service,entrypoint:"ReadyProductionDeploymentReadback"},{type:"r2_bucket",name:"STUDIO_MEDIA",bucket_name:$bucket}]}' >/tmp/verify-metadata.json
           node --check /tmp/verify-worker.js
           API_ROOT="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
           AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
@@ -1285,7 +1297,7 @@ jobs:
             sleep 3
           done
           test "$SESSION_CODE" = "200"
-          jq -e '.ok==true and .authenticated==true and .authorized==true and .email=="joseph.t.logan@gmail.com"' /tmp/session.json >/dev/null
+          jq -e '.ok==true and .authenticated==true and .authorized==true and .permissions.tenant_admin==true and .email=="joseph.t.logan@gmail.com"' /tmp/session.json >/dev/null
           echo "functional_session_check=PASS"
           # One bounded read, using the existing authenticated protected bridge.
           if jq -e '.enabled==true' deploy/idea-mode-transition-3334.json >/dev/null; then
@@ -2035,8 +2047,14 @@ jobs:
           SUBDOMAIN=$(jq -er '.result.subdomain' /tmp/ready-production-subdomain.json)
           TOKEN=$(cat /tmp/verify-token.txt)
           URL="https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN/ready-production-diagnostic"
+          # Existing session gate must have proven the actual tenant-admin role.
+          jq -e '.ok==true and .authenticated==true and .authorized==true and .permissions.tenant_admin==true' /tmp/session.json >/dev/null
+          # Negative probe: no caller-supplied ID, non-GET, or unscoped URL.
+          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "${URL}?ideas=recnviDYIh1G5o4ba")" = 400
+          test "$(curl -sS --max-time 15 -X POST -o /dev/null -w '%{http_code}' "$URL")" = 405
+          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/unscoped-ready-production-diagnostic")" = 404
           CODE=$(curl -sS --max-time 60 -o /tmp/ready-production-diagnostic.json -w '%{http_code}' "$URL" || true)
-          if [[ "$CODE" != "200" ]] || ! jq -e '.ok==true and .read_only==true and .source=="worker_r2_binding" and (.jobs|length)==4' /tmp/ready-production-diagnostic.json >/dev/null 2>&1; then
+          if [[ "$CODE" != "200" ]] || ! jq -e '.ok==true and .read_only==true and .source=="worker_r2_binding" and .release_group=="baseline" and (.jobs|length)==4 and ([.jobs[].idea_id]|sort)==(["recnviDYIh1G5o4ba","rec4k3Jevbal4GphK","recDRsvCYnlpGNPZc","recjeoGFgKv5GnUrQ"]|sort)' /tmp/ready-production-diagnostic.json >/dev/null 2>&1; then
             echo "Ready-production inspector not reachable, http=$CODE" >&2
             head -c 250 /tmp/ready-production-diagnostic.json >&2 || true
             exit 1
@@ -2047,9 +2065,8 @@ jobs:
           # Read existing R2 jobs for each key profile without mutating records.
           # In particular, these three master-ready Drafts should not be marked
           # healthy merely because the old completed canaries are healthy.
-          TARGETS="rec0vF6sXMezZIhWQ,rec7YWfCWZEMA7sCd,recI69eD9p2wFhOLx,recjeoGFgKv5GnUrQ,recOBKABTNVnxFiny"
-          CODE=$(curl -sS --max-time 60 -o /tmp/ready-production-city-jobs.json -w '%{http_code}' "${URL}?ideas=${TARGETS}" || true)
-          if [[ "$CODE" != "200" ]] || ! jq -e '.ok==true and .read_only==true and (.jobs|length)==5' /tmp/ready-production-city-jobs.json >/dev/null 2>&1; then
+          CODE=$(curl -sS --max-time 60 -o /tmp/ready-production-city-jobs.json -w '%{http_code}' "${URL}?group=multi_profile" || true)
+          if [[ "$CODE" != "200" ]] || ! jq -e '.ok==true and .read_only==true and .source=="worker_r2_binding" and .release_group=="multi_profile" and (.jobs|length)==5 and ([.jobs[].idea_id]|sort)==(["rec0vF6sXMezZIhWQ","rec7YWfCWZEMA7sCd","recI69eD9p2wFhOLx","recjeoGFgKv5GnUrQ","recOBKABTNVnxFiny"]|sort)' /tmp/ready-production-city-jobs.json >/dev/null 2>&1; then
             echo "Multi-profile Ready-production read-only diagnostic unavailable http=$CODE" >&2
             exit 1
           fi
@@ -2064,9 +2081,8 @@ jobs:
           SUBDOMAIN=$(curl -fsS "$API_ROOT/workers/subdomain" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -er '.result.subdomain')
           TOKEN=$(cat /tmp/verify-token.txt)
           URL="https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN/ready-production-diagnostic"
-          TARGETS="recmdxF6NAnq3sZ5v,rec8NSGmpRxgTJxg3"
-          CODE=$(curl -sS --max-time 60 -o /tmp/ready-production-4615.json -w '%{http_code}' "${URL}?ideas=${TARGETS}" || true)
-          if [[ "$CODE" != "200" ]] || ! jq -e '.ok==true and .read_only==true and .source=="worker_r2_binding" and ([.jobs[].idea_id]|sort)==(["recmdxF6NAnq3sZ5v","rec8NSGmpRxgTJxg3"]|sort)' /tmp/ready-production-4615.json >/dev/null 2>&1; then
+          CODE=$(curl -sS --max-time 60 -o /tmp/ready-production-4615.json -w '%{http_code}' "${URL}?group=ordinary" || true)
+          if [[ "$CODE" != "200" ]] || ! jq -e '.ok==true and .read_only==true and .source=="worker_r2_binding" and .release_group=="ordinary" and ([.jobs[].idea_id]|sort)==(["recmdxF6NAnq3sZ5v","rec8NSGmpRxgTJxg3"]|sort)' /tmp/ready-production-4615.json >/dev/null 2>&1; then
             echo "Ordinary Idea diagnostic unavailable; production acceptance remains unverified (HTTP $CODE)" >&2
             exit 1
           fi
@@ -2081,9 +2097,8 @@ jobs:
           SUBDOMAIN=$(curl -fsS "$API_ROOT/workers/subdomain" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -er '.result.subdomain')
           TOKEN=$(cat /tmp/verify-token.txt)
           URL="https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN/ready-production-diagnostic"
-          TARGETS="recS9GV9ms75ehocg,recdb3da763e9edfe,reca2c91fafafdd4d,recqL0Jr2NpVAGMCL,recInsSQeg8uYfbb9,reclVjWmg8dEgeIl0"
-          CODE=$(curl -sS --max-time 60 -o /tmp/ready-production-4615-canaries.json -w '%{http_code}' "${URL}?ideas=${TARGETS}" || true)
-          if [[ "$CODE" != "200" ]] || ! jq -e '.ok==true and .read_only==true and .source=="worker_r2_binding" and ([.jobs[].idea_id]|sort)==(["recS9GV9ms75ehocg","recdb3da763e9edfe","reca2c91fafafdd4d","recqL0Jr2NpVAGMCL","recInsSQeg8uYfbb9","reclVjWmg8dEgeIl0"]|sort)' /tmp/ready-production-4615-canaries.json >/dev/null 2>&1; then
+          CODE=$(curl -sS --max-time 60 -o /tmp/ready-production-4615-canaries.json -w '%{http_code}' "${URL}?group=canaries" || true)
+          if [[ "$CODE" != "200" ]] || ! jq -e '.ok==true and .read_only==true and .source=="worker_r2_binding" and .release_group=="canaries" and ([.jobs[].idea_id]|sort)==(["recS9GV9ms75ehocg","recdb3da763e9edfe","reca2c91fafafdd4d","recqL0Jr2NpVAGMCL","recInsSQeg8uYfbb9","reclVjWmg8dEgeIl0"]|sort)' /tmp/ready-production-4615-canaries.json >/dev/null 2>&1; then
             echo "Exact canary queue diagnostic unavailable (HTTP $CODE); no production acceptance claim" >&2
             exit 1
           fi
