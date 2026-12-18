@@ -50,3 +50,20 @@ test("large outliers survive random sampling saturation without exceeding hard c
  skipRandom({},input);skipRandom({},large);
  assert.equal(other.length,1);assert.equal(other[0].sample_reason,"large");
 });
+
+test("route burst warnings account for unsampled responses and reset each minute without claiming billed bytes",()=>{
+ let clock=0;const alerts=[],samples=[];
+ const observe=makeSupabaseEgressSampler({random:()=>.99,now:()=>clock,log:e=>samples.push(e),burstLog:e=>alerts.push(e)});
+ const payload={...input,text:"x".repeat(1024*1024)};
+ for(let i=0;i<64;i++)observe({},payload);
+ assert.equal(samples.length,0);
+ assert.deepEqual(alerts.map(e=>e.threshold_decoded_bytes),[16,64].map(n=>n*1024*1024));
+ assert.equal(alerts[0].requests,16);
+ assert.equal(alerts[0].endpoint,"platform_outputs");
+ assert.equal(alerts[0].provider_billed_bytes,null);
+ assert.ok(!JSON.stringify(alerts).includes("secret-value"));
+ clock=60000;
+ for(let i=0;i<16;i++)observe({},payload);
+ assert.equal(alerts.length,3);
+ assert.equal(alerts[2].minute_slot,1);
+});
