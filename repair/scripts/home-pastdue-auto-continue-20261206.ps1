@@ -34,7 +34,11 @@ foreach($row in $cars){
  try{
   $sa=$row.selected_assets;$clips=@();if($sa -and $sa.selected_clips){$clips=@($sa.selected_clips)}
   $bag0=Bag $row;$err=[string]$bag0.IG_Carousel_Error_Message;$st0=[string]$row.ig_carousel_status
-  if($clips.Count -ge 2 -and ($err -match 'no C9 final slides' -or ($st0 -eq 'Retry Pending' -and $err -match 'AP0C'))){
+  if($st0 -eq 'Retry Pending' -and $err -match 'AP3C|AMBIGUOUS-PARENT|HTTP 500'){
+   $bag0.IG_Carousel_Error_Message='';$bag0.IG_Carousel_Error_Stage='';$bag0.Publish_Error_Message='';$bag0.Publish_Error_Stage='';$bag0.Publish_Locked_At='';$bag0.Publish_Locked_By='';$bag0.Studio_Publish_Dispatch_Note='pd:ap3c';$bag0.Publish_Method='Automated';$bag0.Publish_Attempt_Count=0
+   PatchJson $id @{ig_carousel_status='Children Ready';publish_status='Ready to Publish';auto_publish_enabled=$true;publish_retry_eligible=$true;publish_method='Automated';do_not_publish=$false;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag0}
+   [void]$out.Add(@{n=$n;action='rearm3'});[void]$out.Add((Pulse 'ap3c' $id));sleep 6
+  }elseif($clips.Count -ge 2 -and ($err -match 'no C9 final slides' -or ($st0 -eq 'Retry Pending' -and $err -match 'AP0C'))){
    $i=1;foreach($c in $clips){$u=[string]$c.url;if(-not $u){$u=[string]$c.src};if($u){$bag0.("Selected_Clip_${i}_URL")=$u;$bag0.("Clip_${i}_URL")=$u;$i++}}
    $bag0.IG_Carousel_Error_Message='';$bag0.Publish_Error_Message='';$bag0.Publish_Error_Stage='';$bag0.Studio_Publish_Dispatch_Note='pd:ap0c';$bag0.Publish_Attempt_Count=0
    PatchJson $id @{ig_carousel_status='Ready for Asset Prep';publish_status='Ready to Publish';auto_publish_enabled=$true;publish_retry_eligible=$true;do_not_publish=$false;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag0}
@@ -45,8 +49,15 @@ foreach($row in $cars){
   }
   $st=[string](Car $id).ig_carousel_status
   if($st -match 'Children Processing|Creating Children'){[void]$out.Add(@{n=$n;p2=(Pulse 'ap2c' $id)});sleep 8;$st=[string](Car $id).ig_carousel_status}
-  if($st -eq 'Children Ready'){[void]$out.Add(@{n=$n;p3=(Pulse 'ap3c' $id)});sleep 3;$st=[string](Car $id).ig_carousel_status}
-  if($st -eq 'Parent Processing'){[void]$out.Add(@{n=$n;p3p=(Pulse 'ap3p' $id)});sleep 4;$st=[string](Car $id).ig_carousel_status}
+  if($st -eq 'Children Ready'){[void]$out.Add(@{n=$n;p3=(Pulse 'ap3c' $id)});sleep 4;$st=[string](Car $id).ig_carousel_status}
+  if($st -eq 'Retry Pending'){
+   $bag1=Bag (Car $id);if([string]$bag1.IG_Carousel_Error_Message -match 'AP3C|AMBIGUOUS-PARENT|HTTP 500'){
+    $bag1.IG_Carousel_Error_Message='';$bag1.IG_Carousel_Error_Stage='';$bag1.Publish_Locked_At='';$bag1.Publish_Locked_By='';$bag1.Studio_Publish_Dispatch_Note='pd:ap3c2'
+    PatchJson $id @{ig_carousel_status='Children Ready';publish_retry_eligible=$true;auto_publish_enabled=$true;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag1}
+    sleep 8;[void]$out.Add(@{n=$n;p3r=(Pulse 'ap3c' $id)});sleep 4;$st=[string](Car $id).ig_carousel_status
+   }
+  }
+  if($st -match 'Parent Processing|Creating Parent'){[void]$out.Add(@{n=$n;p3p=(Pulse 'ap3p' $id)});sleep 4;$st=[string](Car $id).ig_carousel_status}
   if($st -eq 'Parent Ready'){[void]$out.Add(@{n=$n;p4=(Pulse 'ap4c' $id)});sleep 3;$st=[string](Car $id).ig_carousel_status}
   if($st -eq 'Publishing'){[void]$out.Add(@{n=$n;p5=(Pulse 'ap5c' $id)})}
   $a=(SupaGet ('/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=publish_status,published_at,ig_carousel_status,platform_post_url&limit=1'))[0]
