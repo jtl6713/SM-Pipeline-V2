@@ -140,6 +140,19 @@ test("2h Ready to Schedule with media arms; AP0C no-C9 scratch flags", () => {
   assert.equal(gate.ok, true);
   assert.ok(gate.actions.includes("arm_ready_to_publish"));
 
+  const held = preDueWeedRepairable(entry({
+    row: {
+      publish_status: "Ready to Schedule",
+      scheduled_post_date: due2h,
+      publish_error_stage: "ASSET_DURATION",
+    },
+    bag: { Publish_Error_Stage: "ASSET_DURATION" },
+  }), item({
+    reasons: ["ready_to_schedule_unarmed"], window: "2h", due: due2h,
+  }), NOW);
+  assert.equal(held.ok, false);
+  assert.equal(held.reason, "no_weed_action");
+
   const carousel = classifyPreDue(baseRow({
     platform: "Instagram",
     platform_output_type: "Instagram Carousel",

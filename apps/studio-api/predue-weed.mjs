@@ -221,8 +221,12 @@ export function preDueWeedRepairable(entry, item, nowMs = Date.now()) {
   if (reasons.includes("ready_to_schedule_unarmed")) {
     // Only arm inside the 2h tip window — earlier Ready to Schedule is intentional.
     // Non-2h tips keep the classify reason for desk visibility without failing other arms.
+    // Never re-arm hard asset holds (IG Story still-only ASSET_DURATION) into Past Due.
+    const assetHold = /^(ASSET_DURATION|TIKTOK_9X16_REQUIRED|FB_STORY_NO_MEDIA)$/i
+      .test(String(bag.Publish_Error_Stage || row.publish_error_stage || "").trim());
     const canArm = String(item?.window || "") === "2h"
       && String(row.publish_status || "").trim() === "Ready to Schedule"
+      && !assetHold
       && (predueRecoverableMediaUrl(row, bag)
         || present(row.publish_asset_url) || present(row.final_file_url)
         || present(row.studio_preview_url) || nonempty(row.selected_assets));
