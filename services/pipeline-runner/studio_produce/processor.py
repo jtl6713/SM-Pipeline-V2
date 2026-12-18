@@ -393,8 +393,6 @@ def start_job(
     client = AirtableClient()
     request = load_request(client, request_id)
     verify_selected_photo_acceptance(request)
-    parent = load_parent(client, request)
-    outputs = load_outputs(client, request_id, parent)
     job = read_job(request)
     versioned = needs_selected_photo_acceptance(request)
     if versioned:
@@ -416,6 +414,13 @@ def start_job(
         if bound != job:
             _write_owned_job(client, request, bound)
             job = bound
+    # A durable wake of an already routed job only needs the request receipt.
+    # Load the family only for new routing, route correction, or terminal resume.
+    needs_family = (not job or not job.get("job_id") or not job.get("route")
+                    or (vibe_cut and is_finished_route(str(job.get("route") or "")))
+                    or (resume and job_is_terminal(job)))
+    parent = load_parent(client, request) if needs_family else None
+    outputs = load_outputs(client, request_id, parent) if needs_family else []
     if not job or not job.get("job_id"):
         route = derive_route(fields, outputs)
         job = bind_selected_photo_job(request, new_job(route=route, step="themes"))
@@ -617,8 +622,6 @@ def _run(
             return "yielded_progressed" if advanced else "yielded"
         request = load_request(client, request_id)
         verify_selected_photo_acceptance(request)
-        parent = load_parent(client, request)
-        outputs = load_outputs(client, request_id, parent)
         job = read_job(request)
         identity = verify_selected_photo_job(request, job)
         if selected_attempt is not None and (identity, job.get("job_id")) != selected_attempt:
@@ -644,12 +647,15 @@ def _run(
         if not handler:
             _write_owned_job(client, request, blocked(f"Unknown step {step}"))
             return
+        # Only runnable stages need downstream family payloads.
+        parent = load_parent(client, request)
+        outputs = load_outputs(client, request_id, parent)
         ctx = {
             "request_id": request_id,
             "request": request,
             "parent": parent,
             "outputs": outputs,
-            "slides": load_slides(client, parent),
+            "slides": [] if step == "images" else load_slides(client, parent),
             "job": job,
             # Repair adapters may mutate only while this existing producer's
             # local and global lease fences remain valid. No second producer.
