@@ -1,5 +1,4 @@
 $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
-# fix: env fallback + ArrayList (List::new killed Speakeasy)
 $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
 if(-not(Test-Path -LiteralPath $ef)){$ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env'}
 function E($n){$x=@(Get-Content -LiteralPath $ef|?{$_ -match ('^\s*'+[regex]::Escape($n)+'\s*=')}|Select -Last 1);if(-not $x){throw "missing_$n"};([string]$x -split '=',2)[1].Trim().Trim('"',[char]39)}
@@ -15,7 +14,7 @@ function SupaGet($path){
 }
 function PatchJson($id,$obj){
  $tmp=Join-Path $env:TEMP ('patch-'+[guid]::NewGuid().ToString('n')+'.json')
- [IO.File]::WriteAllText($tmp,($obj|ConvertTo-Json -Compress -Depth 8))
+ [IO.File]::WriteAllText($tmp,($obj|ConvertTo-Json -Compress -Depth 6))
  $code=curl.exe -sS --max-time 45 -o (Join-Path $env:TEMP 'patch-out.json') -w '%{http_code}' -X PATCH ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&published_at=is.null') -H ('apikey: '+$k) -H ('Authorization: Bearer '+$k) -H 'Content-Type: application/json' -H 'Prefer: return=minimal' --data-binary ('@'+$tmp)
  ri $tmp -Force -EA 0
  if([int]$code -lt 200 -or [int]$code -ge 300){throw ('patch_'+$code)}
@@ -36,11 +35,12 @@ function Arm($id,$note,$extra){
  if($extra){foreach($p in $extra.GetEnumerator()){$bag[$p.Key]=$p.Value}}
  $body=@{publish_status='Ready to Publish';auto_publish_enabled=$true;publish_method='Automated';publish_retry_eligible=$true;do_not_publish=$false;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}
  if($asset){$body.publish_asset_url=$asset}
+ if($extra -and $extra['FB_Publish_Status']){$body.fb_publish_status=[string]$extra['FB_Publish_Status'];$body.image_output_selected=$true}
  PatchJson $id $body
 }
 try{
 $due=(Get-Date).ToUniversalTime().ToString('o')
-$types='Instagram%20Story,YouTube%20Short,TikTok%20Video,Instagram%20Carousel,Instagram%20Reel,Facebook%20Reel,Facebook%20Photo%20Set'
+$types='Instagram%20Story,YouTube%20Short,TikTok%20Video,Instagram%20Reel,Facebook%20Reel,Facebook%20Photo%20Set'
 $q='/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_post_url=is.null&output_status=eq.Approved%20for%20Publishing&review_status=eq.Approved&publish_hold_reason=is.null&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=not.in.(Published,Failed)&platform_output_type=in.('+$types+')&order=scheduled_post_date.asc&limit=10&select=output_number,airtable_record_id,platform_output_type,tiktok_draft_status,error_messages,publish_asset_url,final_file_url'
 $rows=@(SupaGet $q);$out=New-Object Collections.ArrayList
 foreach($row in $rows){
@@ -79,8 +79,6 @@ foreach($row in $rows){
    $pids=[string]$bag.FB_Photo_IDs_JSON;if(-not $pids){$pids=[string]$bag.FB_Photo_IDs}
    if($pids -match '\d{10,}'){Arm $id ('pd:fb2') @{Image_Output_Selected=$true;FB_Publish_Status='Photo Media Ready';FB_Photo_IDs_JSON=$pids};[void]$out.Add(@{n=$n;pulse=(Pulse 'fb2' $id)})}
    else{Arm $id ('pd:fb0') @{Image_Output_Selected=$true;FB_Publish_Status='Ready for Assets'};[void]$out.Add(@{n=$n;pulse=(Pulse 'fb0' $id)})}
-  }elseif($type -eq 'Instagram Carousel'){
-   Arm $id ('pd:'+$type) $null;[void]$out.Add(@{n=$n;p0=(Pulse 'ap0c' $id)});sleep 5;[void]$out.Add(@{n=$n;p1=(Pulse 'ap1c' $id)})
   }
  }catch{[void]$out.Add(@{n=$n;err=[string]$_.Exception.Message})}
  sleep 2

@@ -1585,7 +1585,8 @@ export default {
           // Previous release: 0.10.1285-existing-photo-selection
           // Previous release: 0.10.1286-failed-reel-hold-unblock-975a
           // Previous release: 0.10.1311-pastdue-tt-prep-975a
-          version: "0.10.1312-pastdue-inventory-leave-975a",
+          // Previous release: 0.10.1312-pastdue-inventory-leave-975a
+          version: "0.10.1313-pastdue-refresh-leave-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
