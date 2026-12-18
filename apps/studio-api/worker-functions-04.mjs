@@ -124,7 +124,7 @@ import {
   factoryBatchDrain, factoryBatchRetry, factoryBatchSummary, factoryBatchCounts,
   factoryBatchQualitySignals, factoryBatchNeedsAttention, factoryBatchReconcile, factoryBatchCronScan,
   factoryBatchReadProfileClaim,
-  factoryBatchCronSelectJobs, factoryBatchCronReceiptCandidates, factoryBatchFailureRouted, factoryBatchFailure,
+  factoryBatchCronSelectJobs, factoryBatchCronReceiptCandidates, factoryBatchTerminalRecoveryCandidates, factoryBatchFailureRouted, factoryBatchFailure,
   factoryBatchMarkRemoved, factoryBatchMarkAlreadySatisfied,
   factoryBatchMarkExceptionRouted, factoryBatchRetryTransientOnce, factoryBatchRetryOriginalIntentOnce,
   factoryBatchRetrySupabaseOutageOnce,
@@ -15981,7 +15981,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
   // Airtable identity and either independent absence or persisted audit proof.
   let recoveredFailures = 0;
   let attemptedFailures = 0;
-  for (const candidate of distinct) {
+  for (const candidate of factoryBatchTerminalRecoveryCandidates(distinct)) {
     if (attemptedFailures >= 4) break;
     const job = candidate.job;
     if (!["completed","failed"].includes(job?.status) ||

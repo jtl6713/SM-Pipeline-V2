@@ -9,7 +9,7 @@ import {
   factoryBatchMarkExceptionRouted, factoryBatchFailureRouted, factoryBatchRetryEligible,
   factoryBatchRetryTransientOnce, factoryBatchRetrySupabaseOutageOnce, factoryBatchMarkAlreadySatisfied, factoryBatchRetryOriginalIntentOnce,
   factoryBatchItemProgress, factoryBatchActiveIndexProfiles, factoryBatchActiveIndexCandidates, factoryBatchIndexRemember,
-  factoryBatchReconcileSupabaseApprovalReceipts, factoryBatchCronReceiptCandidates,
+  factoryBatchReconcileSupabaseApprovalReceipts, factoryBatchCronReceiptCandidates, factoryBatchTerminalRecoveryCandidates,
 } from "./factory-approval-queue.mjs";
 
 class FakeR2 {
@@ -1191,4 +1191,47 @@ test("#2959 non-outage authorization and generic failures keep existing terminal
   const exact={profileId,requestId,recordId:records[0].id,outputId:records[0].output_id};
   const denied=await factoryBatchRetrySupabaseOutageOnce(bucket,{...exact,verifyOriginalIntent:async()=>true});
   assert.equal(denied.items[0].status,"failed");
+});
+
+test("#2959 exact request timeout pauses the queue and does not consume recovery attempts", async()=>{
+  const bucket=new FakeR2();
+  await factoryBatchEnqueue(bucket,{...opts,records:records.slice(0,2)});
+  const result=await factoryBatchDrain(bucket,{profileId,requestId,supabaseOutageRecovery:true,
+    approve:async()=>{throw Error("Supabase request timed out")}});
+  assert.equal(result.processed,1);
+  assert.equal(factoryBatchCounts(result.job).pending_count,2);
+  assert.equal(result.job.items[0].attempts,0);
+  assert.equal(result.job.items[0].supabase_outage_wait,true);
+});
+test("#2959 one guarded reclassification of a stranded previously recovered request timeout; never manual",async()=>{
+  const bucket=new FakeR2();
+  await factoryBatchEnqueue(bucket,{...opts,records:records.slice(0,2)});
+  const key="studio/state/factory-approvals/v2/jobs/"+profileId+"/"+requestId+".json";
+  const job=bucket.objects.get(key).value;
+  job.status="completed";
+  Object.assign(job.items[0],{status:"approved"});
+  Object.assign(job.items[1],{status:"failed",error:"Supabase request timed out",supabase_outage_recovered:true,total_attempts:6});
+  const exact={profileId,requestId,recordId:records[1].id,outputId:records[1].output_id};
+  assert.equal(factoryBatchRetryEligible(job.items[1]),false);
+  assert.equal((await factoryBatchRetrySupabaseOutageOnce(bucket,{...exact,verifyOriginalIntent:async()=>false})).items[1].status,"failed");
+  const recovered=await factoryBatchRetrySupabaseOutageOnce(bucket,{...exact,verifyOriginalIntent:async()=>true});
+  assert.equal(recovered.items[0].status,"approved");
+  assert.equal(recovered.items[1].status,"pending");
+  assert.equal(recovered.items[1].supabase_outage_timeout_reclassified,true);
+  assert.equal(recovered.items[1].total_attempts,6);
+  const current=bucket.objects.get(key).value;
+  current.status="completed";
+  Object.assign(current.items[1],{status:"failed",error:"Supabase request timed out"});
+  assert.equal((await factoryBatchRetrySupabaseOutageOnce(bucket,{...exact,verifyOriginalIntent:async()=>true})).items[1].status,"failed");
+});
+test("#2959 terminal recovery gives recent outage ledgers a fair bounded window without expanding probes",()=>{
+  const now=Date.parse("2026-12-18T15:00:00Z");
+  const make=(requestId,error,age)=>({requestId,job:{status:"completed",created_at:new Date(now-age).toISOString(),items:[{status:"failed",error}]}});
+  const old=Array.from({length:12},(_,i)=>make("old"+i,"validation failure",3*86400000));
+  const recent=["la","chicago","ny"].map(i=>make(i,"Supabase request timed out",3600000));
+  const selection=factoryBatchTerminalRecoveryCandidates([...old,...recent],now);
+  assert.equal(selection.length,4);
+  assert.equal(selection.filter(x=>recent.includes(x)).length,3);
+  assert.equal(selection.filter(x=>old.includes(x)).length,1);
+  assert.deepEqual(factoryBatchTerminalRecoveryCandidates([],now),[]);
 });
