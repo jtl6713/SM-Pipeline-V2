@@ -56,7 +56,9 @@ foreach($row in $cars){
    PatchJson $id @{selected_assets=@{selected_clips=@($clips)};ig_carousel_status='Ready for Asset Prep';publish_hold_reason=$hold;auto_publish_enabled=$false;publish_retry_eligible=$false;updated_at=$now;error_messages=$bag0}
    [void]$out.Add(@{n=$n;action='c9_hold';clips=$clips.Count});continue
   }
-  if(-not [string]$bag0.Publish_Method){$bag0.Publish_Method='Automated';PatchJson $id @{publish_method='Automated';auto_publish_enabled=$true;error_messages=$bag0}}
+  if(-not [string]$bag0.Publish_Method){$bag0.Publish_Method='Automated'}
+  # Studio "Preparing Assets" is not an AP0C-eligible carousel status.
+  if($st0 -eq 'Preparing Assets' -or $st0 -eq 'Not Selected' -or -not $st0){$bag0.Studio_Publish_Dispatch_Note='pd:ap0c-rearm';PatchJson $id @{ig_carousel_status='Ready for Asset Prep';publish_method='Automated';auto_publish_enabled=$true;publish_retry_eligible=$true;error_messages=$bag0};[void]$out.Add(@{n=$n;action='ap0c_rearm'})}elseif(-not [string]$bag0.Publish_Method -or $bag0.Publish_Method -ne 'Automated'){PatchJson $id @{publish_method='Automated';auto_publish_enabled=$true;error_messages=$bag0}}
   [void]$out.Add((Pulse 'ap0c' $id));sleep 4;[void]$out.Add((Pulse 'ap1c' $id));sleep 4
   $st=[string](Car $id).ig_carousel_status
   if($st -match 'Children Processing|Creating Children'){[void]$out.Add(@{n=$n;p2=(Pulse 'ap2c' $id)});sleep 8;$st=[string](Car $id).ig_carousel_status}
