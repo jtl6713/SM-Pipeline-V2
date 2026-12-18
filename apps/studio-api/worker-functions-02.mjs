@@ -72,6 +72,7 @@ import {
   listSupabaseDeskHealOutputs,
   listSupabaseIdeaLane,
   listSupabaseOpenProductionRequestsForIdea,
+  listSupabaseOpenProductionRequestIdsForIdea,
   listSupabaseRevisionOpenProductionRequests,
   listSupabaseManualProductionRequests,
   syncAllProfilesPipelineToSupabase,
@@ -3885,9 +3886,9 @@ export async function existingDraftForIdea(env, ideaRecordId, authorization, loa
   // Phase 6 SoR: Airtable no longer maintains the reciprocal link. Fall back to
   // production_requests.idea_candidate_id before treating this as "no draft".
   if (!linkedIds.length) {
-    const fromFk = await listSupabaseOpenProductionRequestsForIdea(env, ideaRecordId).catch(() => null);
+    const fromFk = await listSupabaseOpenProductionRequestIdsForIdea(env, ideaRecordId).catch(() => null);
     if (Array.isArray(fromFk) && fromFk.length) {
-      linkedIds = fromFk.map((row) => row.id).filter(Boolean);
+      linkedIds = fromFk.filter(Boolean);
     }
   }
   if (!linkedIds.length) return null;
@@ -4071,7 +4072,7 @@ export async function createDraftForIdea(env, idea, authorization, input = null,
         throw new HttpError(409,"Automatic selected media or route changed before admission");
     }
     if (expectedAutomaticSelection || requireNoExistingRequest) {
-      const canonical = await listSupabaseOpenProductionRequestsForIdea(env, idea.id);
+      const canonical = await listSupabaseOpenProductionRequestIdsForIdea(env, idea.id);
       if (!Array.isArray(canonical)) throw new HttpError(503,"Production ownership unavailable; check progress before retrying");
       if (canonical.length) throw new HttpError(409,"An existing Production request owns this Idea. Check its progress before retrying.");
     }
@@ -4210,9 +4211,9 @@ export async function approveStoryFirstAutomaticHandoff(request,env,url,authoriz
     // Status is observation only, even if the original handoff was interrupted.
     const idea=await loadAuthorizedIdea(env,ideaId,authorization);
     if(f(idea,"Studio_Production_Source")!=="script_a_short")throw new HttpError(409,"Storyboard Idea required");
-    const requests=await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
+    const requests=await listSupabaseOpenProductionRequestIdsForIdea(env,idea.id);
     if(!Array.isArray(requests)||requests.length>1)throw new HttpError(409,"Existing Production Request identity needs reconciliation");
-    const draft=requests.length?await loadAuthorizedProductionRequest(env,requests[0].id,authorization):null;
+    const draft=requests.length?await loadAuthorizedProductionRequest(env,requests[0],authorization):null;
     const owners=draft?f(draft,"Idea_Candidate"):null;
     if(draft&&(!Array.isArray(owners)||owners.length!==1||owners[0]!==idea.id))
       throw new HttpError(409,"Existing Production Request owner mismatch");

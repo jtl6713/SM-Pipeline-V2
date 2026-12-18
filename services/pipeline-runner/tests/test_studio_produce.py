@@ -1596,3 +1596,28 @@ def test_committed_fanout_check_keeps_transport_failure_distinct(monkeypatch):
     monkeypatch.setattr(steps, "read_committed_fanout", unavailable)
     with pytest.raises(TimeoutError, match="canonical read unavailable"):
         steps._require_committed_destinations(object(), ctx)
+
+
+def test_terminal_runner_stage_never_reads_downstream_family(monkeypatch):
+    from studio_produce import processor
+    request_id = "recRequest0000001"
+    request = {"id": request_id, "fields": {}}
+    job = {"job_id": "terminal-job", "step": "done"}
+    def forbidden(*args, **kwargs):
+        raise AssertionError("terminal receipt must not hydrate downstream family")
+    monkeypatch.setattr(processor, "AirtableClient", lambda: object())
+    monkeypatch.setattr(processor, "load_request", lambda client, rid: request)
+    monkeypatch.setattr(processor, "verify_selected_photo_acceptance", lambda request: None)
+    monkeypatch.setattr(processor, "read_job", lambda request: job)
+    monkeypatch.setattr(processor, "verify_selected_photo_job", lambda request, job: None)
+    monkeypatch.setattr(processor, "TERMINAL_STEPS", {"done"})
+    for name in ("load_parent", "load_outputs", "load_slides"):
+        monkeypatch.setattr(processor, name, forbidden)
+    assert processor._run(request_id) is None
+
+
+def test_supabase_gateway_and_quota_errors_trigger_governor():
+    from studio_produce import workload_governor as governor
+    assert governor.is_database_overload(RuntimeError("Supabase GET production_requests failed 521: upstream"))
+    assert governor.is_database_overload(RuntimeError("Supabase GET production_requests failed 402: quota"))
+    assert not governor.is_database_overload(RuntimeError("Other provider failed 402: billing"))

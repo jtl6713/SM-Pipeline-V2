@@ -472,7 +472,7 @@ def trip_database_circuit(*, cooldown_seconds: float = 90) -> None:
 def is_database_overload(error: BaseException) -> bool:
     message = str(error).lower()
     if "supabase" in message and any(code in message for code in
-        (" 429", " 500", " 502", " 503", " 504", " 522", "timeout", "timed out")):
+        (" failed 402:", " 429", " 500", " 502", " 503", " 504", " 521", " 522", "timeout", "timed out")):
         return True
     return any(s in message for s in (
         "connection terminated due to connection timeout",

@@ -188,6 +188,6 @@ test("native dispatcher wires its existing R2 claim into the guarded draft path"
   const start=draft.indexOf("export async function createDraftForIdea(");
   const end=draft.indexOf("/*__STUDIO_WORKER_END:createDraftForIdea__*/",start);
   const block=draft.slice(start,end);
-  assert.ok(block.includes("listSupabaseOpenProductionRequestsForIdea"));
+  assert.ok(block.includes("listSupabaseOpenProductionRequestIdsForIdea"));
   assert.ok(block.indexOf("await assertOwned();")<block.lastIndexOf("return await save();"));
 });

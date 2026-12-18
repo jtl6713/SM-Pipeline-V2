@@ -92,6 +92,7 @@ import {
   listSupabaseIdeaLane,
   listSupabaseAutonomousDraftRequests,
   listSupabaseOpenProductionRequestsForIdea,
+  listSupabaseOpenProductionRequestIdsForIdea,
   IDEA_CANDIDATES_TABLE_ID,
   readSupabasePipelineSetting,
   listSupabasePipelineSettingsByNames,
@@ -7123,6 +7124,11 @@ test("#2670 Idea reciprocal-link enrichment uses its canonical UUID and only req
     urls.length=0;missingUuid=false;unavailable=true;
     assert.deepEqual((await studioSideTableRead(env,IDEA_CANDIDATES_TABLE_ID,idea)).fields["Production Requests"],[]);
     assert.equal(urls.length,2);
+    // Explicit identity callers use the same bounded canonical ownership predicate.
+    urls.length=0;unavailable=false;
+    assert.deepEqual(await listSupabaseOpenProductionRequestIdsForIdea(env,idea),[rid1,rid2]);
+    assert.equal(urls.length,2);
+    assert.equal(urls[1].searchParams.get("select"),"airtable_record_id");
     // Full explicit native execution reads retain the full request projection.
     urls.length=0;unavailable=false;
     await listSupabaseOpenProductionRequestsForIdea(env,idea);
@@ -7153,4 +7159,18 @@ test("#2670 exact settings reads preserve source fence and never download unrela
    assert.equal(await studioSideTableRead(env,"Pipeline Settings",id),null);
    assert.equal(calls.length,3);
  }finally{globalThis.fetch=orig;}
+});
+
+ test("#2670 gateway 521 and quota 402 use the existing Supabase pressure circuit", () => {
+  try {
+    resetSupabaseCircuitForTests();
+    assert.equal(noteSupabaseCircuitFailure(new Error("Supabase GET production_requests failed 521: upstream")), true);
+    assert.equal(supabaseCircuitOpen(),false);
+    assert.equal(noteSupabaseCircuitFailure(new Error("Supabase GET production_requests failed 402: quota")),true);
+    assert.equal(supabaseCircuitOpen(),true);
+    resetSupabaseCircuitForTests();
+    assert.equal(noteSupabaseCircuitFailure(new Error("Provider failed 402: unrelated")),false);
+    assert.equal(noteSupabaseCircuitFailure(new Error("Supabase GET production_requests failed 402: quota")),true);
+    assert.equal(supabaseCircuitOpen(),true);
+  } finally {resetSupabaseCircuitForTests();}
 });

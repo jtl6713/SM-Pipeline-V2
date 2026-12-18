@@ -483,7 +483,7 @@ export function isSupabasePoolOrTimeoutError(error) {
   if (error?.name === "TimeoutError") return true;
   const message = supabasePoolErrorMessage(error);
   return /PGRST003|57014|statement timeout|connection pool|Timed out acquiring|circuit open|signal timed out|connection terminated due to connection timeout|Supabase request timed out/i.test(message)
-    || /Supabase\s+\w+\s+.+\s+failed\s+(?:429|500|502|503|504|522):/i.test(message);
+    || /Supabase\s+\w+\s+.+\s+failed\s+(?:402|429|500|502|503|504|521|522):/i.test(message);
 }
 
 export function supabaseCircuitSnapshot(now = Date.now()) {
@@ -504,7 +504,8 @@ export function noteSupabaseCircuitFailure(error, now = Date.now()) {
   if (!isSupabasePoolOrTimeoutError(error)) return false;
   supabaseCircuitState.failures = Number(supabaseCircuitState.failures || 0) + 1;
   supabaseCircuitState.lastError = supabasePoolErrorMessage(error).slice(0, 240);
-  if (supabaseCircuitState.failures >= SUPABASE_CIRCUIT_FAIL_THRESHOLD) {
+  if (supabaseCircuitState.failures >= SUPABASE_CIRCUIT_FAIL_THRESHOLD
+      || /Supabase\s+\w+\s+.+\s+failed\s+402:/i.test(supabasePoolErrorMessage(error))) {
     supabaseCircuitState.openUntil = Math.max(
       Number(supabaseCircuitState.openUntil || 0),
       Number(now) + SUPABASE_CIRCUIT_OPEN_MS,
@@ -3206,7 +3207,7 @@ export async function listSupabaseReadyAutomaticLibraryDrafts(env,{limit=100}={}
  * Phase 6 SoR no longer maintains Airtable's reciprocal "Production Requests"
  * link on the Idea, so draft idempotency must query idea_candidate_id.
  */
-export async function listSupabaseOpenProductionRequestsForIdea(env, ideaAirtableId) {
+async function readOpenProductionRequestRowsForIdea(env, ideaAirtableId, select) {
   if (!studioSupabaseConfigured(env) || studioPhase6WriteSource(env) !== "supabase") return null;
   const ideaId = String(ideaAirtableId || "").trim();
   if (!/^rec[A-Za-z0-9]{14}$/.test(ideaId)) return [];
@@ -3220,10 +3221,21 @@ export async function listSupabaseOpenProductionRequestsForIdea(env, ideaAirtabl
       // when the reciprocal Production Requests bag is hollow under Phase 6.
       + `&request_status=in.(Draft,Ready,Submitted,Promoted)`
       + `&${REQUEST_ACTIVE}`
-      + `&select=${REQUEST_SELECT}&order=created_at.desc.nullslast&limit=40`,
+      + `&select=${select}&order=created_at.desc.nullslast&limit=40`,
   ).catch(() => null);
   if (!Array.isArray(rows)) return null;
-  return rows.map(airtableShapedProductionRequestFromSupabase).filter((row) => row?.id);
+  return rows;
+}
+
+/** Identity-only ownership lookup: never transfer the request manifest just to retrieve IDs. */
+export async function listSupabaseOpenProductionRequestIdsForIdea(env, ideaAirtableId) {
+  const rows = await readOpenProductionRequestRowsForIdea(env, ideaAirtableId, "airtable_record_id");
+  return Array.isArray(rows) ? rows.map((row) => row?.airtable_record_id).filter(Boolean) : null;
+}
+
+export async function listSupabaseOpenProductionRequestsForIdea(env, ideaAirtableId) {
+  const rows = await readOpenProductionRequestRowsForIdea(env, ideaAirtableId, REQUEST_SELECT);
+  return Array.isArray(rows) ? rows.map(airtableShapedProductionRequestFromSupabase).filter((row) => row?.id) : null;
 }
 
 /** Idea airtable ids that already have an open Production Request (FK). */

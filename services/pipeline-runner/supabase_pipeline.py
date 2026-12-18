@@ -298,7 +298,9 @@ def _rest(settings: dict, path: str, method: str, body: Any = None, *, prefer: s
     # Only 2xx are successful record payloads.
     if response.status_code < 200 or response.status_code >= 300:
         _metric(True, elapsed_ms)
-        if governor.enabled() and response.status_code in {429, 500, 502, 503, 504, 522}:
+        if governor.enabled() and response.status_code == 402:
+            governor.trip_database_circuit(cooldown_seconds=900)
+        elif governor.enabled() and response.status_code in {429, 500, 502, 503, 504, 521, 522}:
             governor.trip_database_circuit()
         detail = (response.text or "")[:400]
         raise RuntimeError(f"Supabase {method} {path} failed {response.status_code}: {detail}")
