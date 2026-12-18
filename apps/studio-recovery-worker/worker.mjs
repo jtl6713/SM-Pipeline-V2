@@ -34,16 +34,26 @@ export class RecoveryShadowState {
     if(!enabled.length)return json({status:'paused',mutationsEnabled:false});
     // At most one attempt per tick; ownership is only for shadow observation,
     // NOT the cross-system production mutation claim required for later cutover.
+    const observationOnly=!Object.values(requestedInterventions(this.env)).some(Boolean);
+    const modeKey=enabled.join(',');
     const claimed=await this.storage.transaction(async tx=>{
       const last=await tx.get(slotKey);
       if(last&&last.slot>=slot)return false;
       if(last?.state==='running'&&last.expiresAt>now)return false;
-      await tx.put(slotKey,{slot,state:'running',expiresAt:now+60000});return true;
+      const previousFingerprint=observationOnly&&last?.state==='complete'&&last.modeKey===modeKey&&
+        typeof last.fingerprint==='string'&&/^[a-f0-9]{64}$/.test(last.fingerprint)&&
+        Number.isFinite(last.verifiedAt)&&now-last.verifiedAt<600000?last.fingerprint:null;
+      await tx.put(slotKey,{slot,state:'running',expiresAt:now+60000});
+      return {previousFingerprint,verifiedAt:previousFingerprint?last.verifiedAt:null};
     });
     if(!claimed)return json({status:'duplicate_or_busy'});
-    let snapshot;
+    let snapshot,unchanged=false;
     try {
-      snapshot=validateInventory(await shadowTimeout(this.env.STUDIO_RECOVERY_SOURCE.readInventory()),Date.now());
+      const source=this.env.STUDIO_RECOVERY_SOURCE;
+      const value=await shadowTimeout(observationOnly?source.readInventory({previousFingerprint:claimed.previousFingerprint}):source.readInventory());
+      if(observationOnly&&claimed.previousFingerprint&&value?.unchanged===true&&value.fingerprint===claimed.previousFingerprint)
+        unchanged=true;
+      else snapshot=validateInventory(value,Date.now());
     } catch {
       snapshot=null;
     }
@@ -51,6 +61,13 @@ export class RecoveryShadowState {
     const receipt=await this.storage.transaction(async tx=>{
       const last=await tx.get(slotKey);
       if(last?.slot!==slot||last.state!=='running'||last.expiresAt<=finished)return {status:'claim_lost'};
+      if(unchanged){
+        // No fresh canonical observation: do not extend the heartbeat or
+        // invoke any intervention. Retain last verified evidence unchanged.
+        await tx.put(slotKey,{slot,state:'complete',finishedAt:finished,modeKey,
+          fingerprint:claimed.previousFingerprint,verifiedAt:claimed.verifiedAt});
+        return {status:'unchanged_no_new_observation',mutationsEnabled:false};
+      }
       const result=[];
       for(const agent of enabled) {
         const previous=await tx.get(agentKey(agent));
@@ -64,7 +81,10 @@ export class RecoveryShadowState {
         await tx.put(agentKey(agent),entry);
         result.push({agent,status:entry.status,rawCount:entry.rawCount??null,coverage:entry.coverage??null});
       }
-      await tx.put(slotKey,{slot,state:'complete',finishedAt:finished});
+      const fingerprint=observationOnly&&result.every(a=>a.status==='shadow')&&
+        /^[a-f0-9]{64}$/.test(snapshot?.sourceFingerprint??'')?snapshot.sourceFingerprint:null;
+      await tx.put(slotKey,{slot,state:'complete',finishedAt:finished,modeKey,
+        fingerprint,verifiedAt:fingerprint?finished:null});
       return {status:snapshot?'observed':'source_unavailable',agents:result,mutationsEnabled:false};
     });
     // Persist shadow observation first; invoke fixed source adapters only on
