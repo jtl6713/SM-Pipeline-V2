@@ -136,6 +136,9 @@ test("#4038 cross-platform soft stage keys do not block a healthy Reel/Short", (
   healed.fields.FB_Slideshow_Public_URL = healed.fields.Publish_Asset_URL;
   healed.fields.FB_Slideshow_Status = "Uploading";
   assert.equal(check(healed).reason, "facebook_slideshow_stage_not_fresh");
+  healed.fields.FB_Slideshow_Status = "Video Ready";
+  healed.fields.Studio_Archived_Hold_Evidence_3096 = { version: "issue-3096-archive-hold-v1" };
+  assert.equal(check(healed).reason, "facebook_slideshow_stage_not_fresh");
   // Chicago 2885: YT0 prep-only JSON is not a provider create.
   const longform = fresh();
   longform.fields.Platform = "YouTube";

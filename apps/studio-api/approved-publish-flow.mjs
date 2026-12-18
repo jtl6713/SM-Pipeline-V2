@@ -305,8 +305,11 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
     archive.approved_caption===read("Output_Caption","output_caption") &&
     asset===str(read("FB_Slideshow_Public_URL","fb_slideshow_public_url")) &&
     /^https:\/\/media\.chicagoshining\.com\/studio\/previews\/rec[A-Za-z0-9]{14}\/(?:current\.mp4|jobs\/job-[A-Za-z0-9-]+\.mp4)$/.test(asset);
+  // Ordinary healed Reels (9109) may publish from Video Ready + matching CDN.
+  // Archived #3096 holds keep their own proof and old-slot fence.
   const localReelVideoReady = outputType === "Facebook Reel" && platform === "Facebook"
     && fbSlide === "Video Ready"
+    && archive == null
     && asset && asset === str(read("FB_Slideshow_Public_URL", "fb_slideshow_public_url"))
     && /^https:\/\/media\.chicagoshining\.com\//i.test(asset);
   if (outputType === "Facebook Reel" && fbSlide && !["Not Required", "Ready to Render"].includes(fbSlide)
