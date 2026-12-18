@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {projectRecoveryShadowInventory,RECOVERY_METRICS} from '../studio-api/recovery-shadow-inventory.mjs';
+import {projectRecoveryShadowInventory,RECOVERY_METRICS,readScopeVerifiedRecoveryInventory,recoveryInventoryFailureReason} from '../studio-api/recovery-shadow-inventory.mjs';
 import {AGENTS,agentModes,validateInventory,summarizeAgent,slotFor} from './shadow.mjs';
 import worker,{RecoveryShadowState} from './worker.mjs';
 import fs from 'node:fs';
@@ -182,4 +182,36 @@ test('Production transfer protocol is absent from existing canary; only exact se
  }
  await invokePriorityIntervention({...env,RECOVERY_PRODUCTION_TRANSFER_PROTOCOL:PRODUCTION_TRANSFER_PROTOCOL},'asset_ready_ideas',scheduled);
  assert.deepEqual(calls,[['production',scheduled],['production',scheduled],['production',scheduled],['production',scheduled,PRODUCTION_TRANSFER_PROTOCOL],['ideas',scheduled]]);
+});
+
+test('receipt-first source spends zero canonical queries on missing/stale inventory or open circuit',async()=>{
+ const t=Date.now();let scopeReads=0;
+ const readProfiles=async()=>{scopeReads++;return profiles.map(id=>({id}));};
+ for(const [readInventory,circuitOpen,reason] of [
+  [async()=>{throw Error('recovery_home_snapshot_unavailable');},()=>false,'recovery_home_snapshot_unavailable'],
+  [async()=>({observedAt:t-600000}),()=>false,'recovery_home_snapshot_stale'],
+  [async()=>{throw Error('recovery_home_index_unavailable');},()=>false,'recovery_home_index_unavailable'],
+  [async()=>snapshot(t),()=>true,'recovery_scope_circuit_open']
+ ]){
+  await assert.rejects(readScopeVerifiedRecoveryInventory(profiles,{readInventory,readProfiles,circuitOpen,now:()=>t}),{message:reason});
+ }
+ assert.equal(scopeReads,0);
+});
+test('fresh receipt requires exactly one current canonical verification before returning any inventory',async()=>{
+ const t=Date.now(),s=snapshot(t);let reads=0,scopeReads=0,clock=t;
+ const readInventory=async p=>{reads++;assert.deepEqual(p,profiles.map(id=>({id})));return s;};
+ const readProfiles=async()=>{scopeReads++;return profiles.map(id=>({id})).reverse();};
+ const args={readInventory,readProfiles,now:()=>clock};
+ assert.equal(await readScopeVerifiedRecoveryInventory(profiles,args),s);
+ assert.equal(reads,1);assert.equal(scopeReads,1);
+ await assert.rejects(readScopeVerifiedRecoveryInventory(profiles,{...args,readProfiles:async()=>[...profiles.map(id=>({id})),{id:rid(99)}]}),/scope_unverified/);
+ await assert.rejects(readScopeVerifiedRecoveryInventory(profiles,{...args,readProfiles:async()=>null}),/live_scope_unavailable/);
+ await assert.rejects(readScopeVerifiedRecoveryInventory(profiles,{...args,readProfiles:async()=>{throw Error('secret provider response');}}),/live_scope_unavailable/);
+ await assert.rejects(readScopeVerifiedRecoveryInventory(profiles,{...args,readProfiles:async()=>{clock=t+600000;return profiles.map(id=>({id}));}}),/snapshot_stale/);
+});
+test('source failure telemetry is restricted to fixed non-sensitive reasons',()=>{
+ assert.equal(recoveryInventoryFailureReason(Error('recovery_scope_circuit_open')),'recovery_scope_circuit_open');
+ assert.equal(recoveryInventoryFailureReason(Error('recovery_incomplete_metric_past_due')),'recovery_incomplete_metric_past_due');
+ assert.equal(recoveryInventoryFailureReason(Error('credential=private')),'recovery_inventory_unavailable');
+ assert.equal(recoveryInventoryFailureReason(null),'recovery_inventory_unavailable');
 });
