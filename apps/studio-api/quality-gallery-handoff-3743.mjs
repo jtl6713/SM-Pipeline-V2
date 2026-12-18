@@ -58,6 +58,11 @@ async function owner(read,row,decision){
   return {idea:idea.airtable_record_id,profile:profile.airtable_record_id,request_version:req.updated_at};
 }
 const FIELDS=TARGET_FIELDS+",image_count,production_approved_at";
+// Candidate discovery only. The locked re-read keeps the full receipt bag
+// before the status write, so dropping the three historical documents here
+// cannot erase them. Eligibility keys used below are retained by the Home
+// projection.
+const CANDIDATE_FIELDS=FIELDS.replace(",error_messages,",",error_messages:studio_home_overview_error_messages,");
 const TYPES="platform_output_type=in.(Instagram%20Carousel,Facebook%20Photo%20Set)";
 const STATE="output_status=eq.Ready%20for%20Review&render_status=eq.Native%20Photo%20Route&publish_status=eq.Not%20Ready&do_not_publish=eq.false&auto_publish_enabled=eq.false&test_run_id=is.null&scheduled_post_date=is.null&studio_scheduled_at=is.null&youtube_scheduled_publish_at=is.null&published_at=is.null&platform_post_url=is.null&platform_publish_response=is.null";
 export async function runQualityGalleryHandoff(env,{
@@ -75,7 +80,7 @@ export async function runQualityGalleryHandoff(env,{
   // prepared-revision query so unresolved legacy creative cannot starve repair.
   const [sample,candidates]=await Promise.all([
     read("platform_outputs?"+TYPES+"&"+STATE+"&select=airtable_record_id,output_number,selected_clip_count,error_messages:studio_home_overview_error_messages,review_status,output_status,render_status,publish_status,do_not_publish,auto_publish_enabled&order=updated_at.desc&limit="+n),
-    read("platform_outputs?"+TYPES+"&"+STATE+"&error_messages->"+KEY+"->>complete=eq.true&or=(review_status.is.null,review_status.eq.Pending,review_status.eq.Pending%20Review)&select="+FIELDS+"&order=updated_at.asc&limit="+n),
+    read("platform_outputs?"+TYPES+"&"+STATE+"&error_messages->"+KEY+"->>complete=eq.true&or=(review_status.is.null,review_status.eq.Pending,review_status.eq.Pending%20Review)&select="+CANDIDATE_FIELDS+"&order=updated_at.asc&limit="+n),
   ]);
   if(!Array.isArray(sample)||sample.length>n||!Array.isArray(candidates)||candidates.length>n)return result("unavailable","bounded_inventory_unavailable");
   const findings=[];
