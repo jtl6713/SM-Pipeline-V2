@@ -3,13 +3,13 @@
   "operation": "diagnose_existing_shadow_source_only",
   "target": "studio-recovery-worker",
   "actions_enabled": false,
-  "inspect_ideas": true,
-  "expected_version": "210eba29-ac3d-476f-bea8-49e3c219cfba",
-  "prior_run": 50100375928,
-  "source_release_run": 50101014348,
+  "inspect_staged_production": true,
+  "expected_version": "acfffe0d-6444-4273-8a1f-6c9f84032b9a",
+  "prior_run": 50223508872,
+  "source_release_run": 50213759661,
   "include_warm_status": true,
   "priority_ownership": {
-    "expected_source_version": "fae1bded-af0f-4cd7-b4bd-814c4115bf59",
-    "min_observed_at": 1797523769000
+    "expected_source_version": "90471b45-7902-4e20-9d74-291b72abb254",
+    "min_observed_at": 1797563186000
   }
 }
