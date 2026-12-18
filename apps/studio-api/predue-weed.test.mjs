@@ -354,18 +354,19 @@ test("worker lease wires weed before clock rebook and forbids provider owners", 
 
 test("carousel slide URL resolve rebuilds gallery without provider", async () => {
   const clips = await predueClipsFromCarouselSlideIds(
-    ["recSlide000000001", "recSlide000000002", "recSlide000000001"],
+    ["recSlide000000001", "recSlide000000002"],
     {
+      outputRecordId: OUTPUT, expectedCount: 2,
       rest: async () => ([
         {
           airtable_record_id: "recSlide000000001",
           current_order: 1,
-          fields: { "Slide Number": 1, Asset_4x5_Public_URL: "https://cdn.example/a.jpg" },
+          fields: { "Slide Number": 1, "Platform Output": [OUTPUT], Asset_4x5_File_URL: "https://drive.google.com/file/d/sourceA/view", Asset_4x5_Public_URL: "https://cdn.example/a.jpg" },
         },
         {
           airtable_record_id: "recSlide000000002",
           current_order: 2,
-          fields: { "Slide Number": 2, "Final Image URL": "https://cdn.example/b.jpg" },
+          fields: { "Slide Number": 2, "Platform Output": [OUTPUT], Asset_4x5_File_URL: "https://drive.google.com/file/d/sourceB/view", "Final Image URL": "https://cdn.example/b.jpg" },
         },
       ]),
     },
@@ -383,4 +384,121 @@ test("carousel slide URL resolve rebuilds gallery without provider", async () =>
   assert.equal(built.body.selected_assets.source, "predue_weed_carousel_slides");
   assert.equal(built.body.publish_status, "Ready to Publish");
   assert.equal(built.body.error_messages.FB_Publish_Status, "Ready for Assets");
+});
+
+
+test("#4874 gallery reconstruction refuses duplicate originals, displaced orders and partial identity", async () => {
+  const ids = ["recSlide000000001", "recSlide000000002"];
+  const row = (i, source = "source" + i) => ({
+    airtable_record_id: ids[i - 1], current_order: i,
+    fields: { "Slide Number": i, "Platform Output": [OUTPUT],
+      Asset_4x5_File_URL: "https://drive.google.com/file/d/" + source + "/view",
+      Asset_4x5_Public_URL: "https://cdn.example/lettered/" + i + ".jpg" },
+  });
+  const resolve = (rows, options = {}, requested = ids) => predueClipsFromCarouselSlideIds(requested, {
+    outputRecordId: OUTPUT, expectedCount: 2, rest: async () => rows, ...options,
+  });
+  assert.equal((await resolve([row(2), row(1)])).length, 2, "REST response order is not manifest order");
+  assert.deepEqual(await resolve([row(1), row(2, "source1")]), [], "different URLs, same original");
+  assert.deepEqual(await resolve([row(1), { ...row(2), current_order: 1 }]), []);
+  assert.deepEqual(await resolve([row(1)]), []);
+  assert.deepEqual(await resolve([row(1), row(2)], { expectedCount: 8 }), []);
+  assert.deepEqual(await resolve([row(1), row(2)], {}, [ids[0], ids[0]]), []);
+  const wrongOwner = row(2);
+  wrongOwner.fields["Platform Output"] = [OUTPUT2];
+  assert.deepEqual(await resolve([row(1), wrongOwner]), []);
+  const missingSource = row(2);
+  delete missingSource.fields.Asset_4x5_File_URL;
+  assert.deepEqual(await resolve([row(1), missingSource]), []);
+  const conflict = row(2);
+  conflict.fields["Google Drive File ID"] = "sourceOther";
+  assert.deepEqual(await resolve([row(1), conflict]), []);
+});
+
+test("#4874 linked carousel authority cannot fall back to URL-only reconstruction", () => {
+  const e = entry({platform: "Facebook", type: "Facebook Photo Set", bag: {
+    "Carousel Slides": ["recSlide000000001", "recSlide000000002"],
+    Selected_Clip_1_URL: "https://cdn.example/one.jpg", Selected_Clip_2_URL: "https://cdn.example/two.jpg",
+  }});
+  const gate = preDueWeedRepairable(e, item({reasons: ["missing_gallery_manifest"], platform: "Facebook"}), NOW);
+  assert.deepEqual(gate.actions, ["rebuild_gallery_from_carousel_slides"]);
+});
+
+test("#4874 duplicate-original gallery never reaches the real weed PATCH boundary", async () => {
+  const ids = ["recSlide000000001", "recSlide000000002"];
+  const candidate = item({ reasons: ["missing_gallery_manifest"], platform: "Facebook" });
+  let patches = 0, reads = 0;
+  const out = await runPreDueWeedRepair({STUDIO_MEDIA: {get: async () => null, put: async () => true}}, {
+    readiness: {status: "structural_scan_only", items: [candidate]},
+    now: () => NOW, healthy: () => true, sourceOk: () => true,
+    loadDeskSent: async () => ({fingerprints: {}}), ticket: async () => ({ok: true}),
+    ticketBlocked: async () => ({ok: true}), lock: async (_id, fn) => fn(),
+    read: async () => entry({platform: "Facebook", type: "Facebook Photo Set",
+      row: {selected_clip_count: 2}, bag: {"Carousel Slides": ids, Selected_Clip_Count: "2"}}),
+    rest: async (path, options) => {
+      if (options?.method === "PATCH") { patches++; return []; }
+      if (path.startsWith("carousel_slides?")) {
+        reads++;
+        return ids.map((id, i) => ({airtable_record_id: id, current_order: i + 1,
+          fields: {"Platform Output": [OUTPUT], "Slide Number": i + 1,
+            Asset_4x5_File_URL: "https://drive.google.com/file/d/sameOriginal/view",
+            Asset_4x5_Public_URL: "https://cdn.example/lettered/" + i + ".jpg"}}));
+      }
+      return [];
+    },
+  });
+  assert.equal(reads, 1, "exercise live-shaped gallery resolution");
+  assert.equal(patches, 0);
+  assert.equal(out.provider_calls, 0);
+  assert.deepEqual(preDueWeedCommittedIds(out), []);
+});
+
+
+test("#5073 unsuccessful weed candidates are capped and durable rotation admits the next tip", async () => {
+  const ids = Array.from({length: 8}, (_, i) => "recBudget" + String(i).padStart(8, "0"));
+  const readiness = {status: "structural_scan_only", items: ids.map(id => item({id}))};
+  const state = new Map();
+  const bucket = {get: async key => state.has(key) ? {text: async () => state.get(key)} : null,
+    put: async (key, text) => {state.set(key, text); return true;}};
+  const seen = [];
+  const options = {readiness, now: () => NOW, healthy: () => true, sourceOk: () => true,
+    loadDeskSent: async () => ({fingerprints: {}}), ticket: async () => ({ok: true}),
+    ticketBlocked: async () => ({ok: true}), lock: async (_id, fn) => fn(),
+    read: async id => {seen.push(id); return null;}, rest: async () => {throw Error("unexpected write");}};
+  const first = await runPreDueWeedRepair({STUDIO_MEDIA: bucket}, options);
+  assert.equal(first.inspected, 6);
+  assert.equal(first.workload.owner_lookup_calls, 6);
+  assert.equal(first.workload.gallery_requests, 0);
+  assert.equal(first.stop_reason, "attempt_budget");
+  assert.deepEqual(seen, ids.slice(0, 6));
+  seen.length = 0;
+  const second = await runPreDueWeedRepair({STUDIO_MEDIA: bucket}, options);
+  assert.equal(second.inspected, 6);
+  assert.deepEqual(seen, [...ids.slice(6), ...ids.slice(0, 4)]);
+  assert.equal(second.output_writes, 0);
+});
+
+test("#5073 idle weed lane has zero canonical reads; pressure stops and persists backoff", async () => {
+  const state = new Map();
+  let reads = 0;
+  const bucket = {get: async key => state.has(key) ? {text: async () => state.get(key)} : null,
+    put: async (key, text) => {state.set(key, text); return true;}};
+  const common = {now: () => NOW, healthy: () => true, sourceOk: () => true,
+    loadDeskSent: async () => ({fingerprints: {}}), ticket: async () => ({ok: true}),
+    ticketBlocked: async () => ({ok: true}), lock: async (_id, fn) => fn(),
+    read: async () => {reads++; throw Error("Supabase request timed out");},
+    rest: async () => {throw Error("unexpected write");}};
+  const idle = await runPreDueWeedRepair({STUDIO_MEDIA: bucket},
+    {...common, readiness: {status: "structural_scan_only", items: []}});
+  assert.equal(idle.inspected, 0);
+  assert.equal(reads, 0);
+  assert.equal(state.size, 0);
+  const readiness = {status: "structural_scan_only", items: [item(), item({id: OUTPUT2})]};
+  const first = await runPreDueWeedRepair({STUDIO_MEDIA: bucket}, {...common, readiness});
+  assert.equal(first.inspected, 1);
+  assert.equal(first.stop_reason, "database_pressure");
+  const second = await runPreDueWeedRepair({STUDIO_MEDIA: bucket}, {...common, readiness});
+  assert.equal(second.reason, "predue_weed_pressure_backoff");
+  assert.equal(reads, 1);
+  assert.equal(second.output_writes, 0);
 });

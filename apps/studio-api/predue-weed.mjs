@@ -15,7 +15,7 @@
 import { TIKTOK_EMAILED_DRAFT_STATUSES } from "./tiktok-emailed-handoff.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
-import { supabaseRest, studioWriteSource, studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
+import { supabaseRest, studioWriteSource, studioSupabaseConfigured, isSupabasePoolOrTimeoutError } from "./supabase-pipeline-reads.mjs";
 import {
   loadPredueDeskSent,
   rememberPredueDeskSent,
@@ -46,6 +46,9 @@ export const PREDUE_GRAPH_FAILED_RE = /graph_failed|FBS3_FINISH|FBS3_AMBIGUOUS|G
 
 export const PREDUE_WEED_RECEIPT = "Studio_4038_PreDue_Weed_Repair_Receipt";
 export const PREDUE_WEED_LIMIT = 6;
+const PREDUE_WEED_CURSOR_KEY = "quality/predue-weed-attempt-cursor-v1.json";
+const PREDUE_WEED_ADMISSION_MS = 30_000;
+const PREDUE_WEED_PRESSURE_BACKOFF_MS = 120_000;
 const RECORD = /^rec[A-Za-z0-9]{14}$/;
 const GALLERY = new Set(["Instagram Carousel", "Facebook Photo Set", "TikTok Slideshow"]);
 const FB_READY = new Set([
@@ -101,41 +104,55 @@ export function predueCarouselSlideIds(bag = {}) {
 
 /**
  * Load Final/4x5 public URLs for Carousel Slides (schedule-only Supabase read).
- * Dedupes by URL while preserving slide order.
+ * Rejects incomplete, displaced or duplicate-original packages; no partial manifest.
  */
 export async function predueClipsFromCarouselSlideIds(slideIds, {
-  rest = null,
+  rest = null, outputRecordId = "", expectedCount = 0,
 } = {}) {
-  if (typeof rest !== "function" || !Array.isArray(slideIds) || slideIds.length < 2) return [];
-  const ids = [...new Set(slideIds.filter((id) => RECORD.test(id)))].slice(0, 20);
-  if (ids.length < 2) return [];
+  // Reconstruction requires the entire original ordered package, not a URL-only
+  // subset. Different lettered derivatives may refer to the same Drive source.
+  if (typeof rest !== "function" || !RECORD.test(outputRecordId)
+      || !Number.isInteger(expectedCount) || expectedCount < 2 || expectedCount > 20
+      || !Array.isArray(slideIds) || slideIds.length !== expectedCount
+      || !slideIds.every((id) => RECORD.test(id))
+      || new Set(slideIds).size !== expectedCount) return [];
+  const ids = slideIds;
   const rows = await rest(
     "carousel_slides?airtable_record_id=in.(" + ids.map(encodeURIComponent).join(",") + ")"
     + "&deleted_from_carousel=eq.false"
     + "&select=airtable_record_id,current_order,fields&limit=40",
   );
-  if (!Array.isArray(rows) || !rows.length) return [];
+  if (!Array.isArray(rows) || rows.length !== expectedCount) return [];
   const byId = new Map(rows.map((r) => [String(r.airtable_record_id || ""), r]));
   const seen = new Set();
+  const sources = new Set();
   const clips = [];
   for (const id of ids) {
     const row = byId.get(id);
-    if (!row) continue;
+    if (!row) return [];
     const fields = row.fields && typeof row.fields === "object" ? row.fields : {};
+    const order = clips.length + 1;
+    const linked = fields["Platform Output"];
+    const file = String(fields.Asset_4x5_File_URL || "").trim();
+    const fromFile = file.match(/^https:\/\/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]+)(?:\/|$)/)?.[1] || "";
+    const stored = String(fields["Google Drive File ID"] || "").trim();
+    const source = stored || fromFile;
     const url = String(
       fields.Asset_4x5_Public_URL
       || fields["Final Image URL"]
       || fields["Current Image URL"]
       || "",
     ).trim();
-    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    if (!Array.isArray(linked) || linked.length !== 1 || linked[0] !== outputRecordId
+        || Number(row.current_order) !== order || Number(fields["Slide Number"]) !== order
+        || (present(fields["Current Order"]) && Number(fields["Current Order"]) !== order)
+        || fields["Deleted From Carousel"] === true
+        || !/^https?:\/\//i.test(url) || seen.has(url)
+        || !/^[A-Za-z0-9_-]+$/.test(source) || (stored && fromFile && stored !== fromFile)
+        || sources.has(source)) return [];
     seen.add(url);
-    clips.push({
-      order: clips.length + 1,
-      url,
-      src: url,
-      slide_id: id,
-    });
+    sources.add(source);
+    clips.push({ order, url, src: url, slide_id: id });
   }
   return clips;
 }
@@ -258,8 +275,8 @@ export function preDueWeedRepairable(entry, item, nowMs = Date.now()) {
     if (nonempty(row.selected_assets)) return { ok: false, reason: "gallery_already_present" };
     const clips = predueClipUrlsFromBag(bag);
     const slideIds = predueCarouselSlideIds(bag);
-    if (clips.length >= 2) actions.push("rebuild_gallery_manifest");
-    else if (slideIds.length >= 2) actions.push("rebuild_gallery_from_carousel_slides");
+    if (slideIds.length >= 2) actions.push("rebuild_gallery_from_carousel_slides");
+    else if (slideIds.length === 0 && clips.length >= 2) actions.push("rebuild_gallery_manifest");
     else return { ok: false, reason: "gallery_clip_urls_insufficient" };
   }
   if (reasons.includes("tiktok_handoff_typed_status")) {
@@ -419,7 +436,16 @@ async function applyWeedPatch(entry, item, { nowMs, rest }) {
   const gate = preDueWeedRepairable(entry, item, nowMs);
   if (gate.ok && gate.actions.includes("rebuild_gallery_from_carousel_slides")) {
     const slideIds = predueCarouselSlideIds(bagOf(entry));
-    const clips = await predueClipsFromCarouselSlideIds(slideIds, { rest });
+    const typedCount = Number(entry.row.selected_clip_count || 0);
+    const bagCount = Number(bagOf(entry).Selected_Clip_Count || 0);
+    if ((present(entry.row.selected_clip_count) && !Number.isInteger(typedCount))
+        || (present(bagOf(entry).Selected_Clip_Count) && !Number.isInteger(bagCount))
+        || (typedCount && bagCount && typedCount !== bagCount)) {
+      return { ok: false, reason: "gallery_carousel_slides_unresolved", provider_calls: 0, writes: 0 };
+    }
+    const clips = await predueClipsFromCarouselSlideIds(slideIds, {
+      rest, outputRecordId: entry.row.airtable_record_id, expectedCount: typedCount || bagCount,
+    });
     if (clips.length < 2) {
       return { ok: false, reason: "gallery_carousel_slides_unresolved", provider_calls: 0, writes: 0 };
     }
@@ -462,6 +488,29 @@ export function preDueWeedCommittedIds(result) {
     .filter((id) => RECORD.test(id)))];
 }
 
+// The existing minute maintenance lease serializes this lane. This R2-only
+// cursor advances on attempted admission, not success, so a blocked tip
+// cannot consume the entire next window. No SQL when the lane has no candidates.
+function compareWeedCandidate(a, b) {
+  return Date.parse(a.due) - Date.parse(b.due) || String(a.id).localeCompare(String(b.id));
+}
+async function readWeedAttemptCursor(bucket) {
+  const obj = await bucket.get(PREDUE_WEED_CURSOR_KEY);
+  if (!obj) return null;
+  const value = JSON.parse(await obj.text());
+  if (value?.version !== 1 || !RECORD.test(value.id)
+      || !Number.isFinite(Date.parse(value.due))
+      || !Number.isFinite(value.backoff_until) || value.backoff_until < 0) {
+    throw Error("predue weed cursor invalid");
+  }
+  return value;
+}
+async function writeWeedAttemptCursor(bucket, item, backoffUntil = 0) {
+  return !!await bucket.put(PREDUE_WEED_CURSOR_KEY, JSON.stringify({
+    version: 1, id: item.id, due: item.due, backoff_until: backoffUntil,
+  }), {httpMetadata: {contentType: "application/json"}});
+}
+
 export async function runPreDueWeedRepair(env, {
   readiness,
   now = Date.now,
@@ -487,19 +536,77 @@ export async function runPreDueWeedRepair(env, {
   const ticketed = [];
   let weeds = 0;
   let outputWrites = 0;
+  let attempts = 0;
+  let deskPosts = 0;
+  let stopReason = "";
+  const workload = {owner_lookup_calls: 0, gallery_requests: 0, gallery_rows_returned: 0,
+    cas_requests: 0, cas_rows_returned: 0, direct_request_errors: 0, direct_request_ms: 0};
+  const meteredRest = async (query, options) => {
+    if (now() - nowMs >= PREDUE_WEED_ADMISSION_MS) throw Error("predue weed admission budget");
+    const patch = options?.method === "PATCH";
+    const started = now();
+    if (patch) workload.cas_requests++; else workload.gallery_requests++;
+    try {
+      const rows = await rest(query, options);
+      if (Array.isArray(rows)) {
+        if (patch) workload.cas_rows_returned += rows.length;
+        else workload.gallery_rows_returned += rows.length;
+      }
+      return rows;
+    } catch (error) {
+      workload.direct_request_errors++;
+      throw error;
+    } finally { workload.direct_request_ms += Math.max(0, now() - started); }
+  };
 
   const candidates = readiness.items
     .filter((item) => preDueWeedEligible(item, nowMs))
-    .sort((a, b) => Date.parse(a.due) - Date.parse(b.due) || String(a.id).localeCompare(String(b.id)));
+    .sort(compareWeedCandidate);
+  let ordered = candidates;
+  if (candidates.length) {
+    try {
+      const cursor = await readWeedAttemptCursor(env.STUDIO_MEDIA);
+      if (cursor?.backoff_until > nowMs) {
+        return {status: "deferred", reason: "predue_weed_pressure_backoff", provider_calls: 0,
+          output_writes: 0, inspected: 0, eligible_candidates: candidates.length};
+      }
+      if (cursor) {
+        const rotate = group => {
+          const next = group.findIndex(item => compareWeedCandidate(item, cursor) > 0);
+          return next > 0 ? [...group.slice(next), ...group.slice(0, next)] : group;
+        };
+        // Near-due work remains ahead of the 24/48-hour preventive queue.
+        ordered = [...rotate(candidates.filter(item => item.window === "2h")),
+          ...rotate(candidates.filter(item => item.window !== "2h"))];
+      }
+    } catch {
+      return {status: "unavailable", reason: "predue_weed_cursor_unavailable", provider_calls: 0,
+        output_writes: 0, inspected: 0, eligible_candidates: candidates.length};
+    }
+  }
 
-  for (const item of candidates) {
-    if (weeds >= PREDUE_WEED_LIMIT) break;
+  for (const item of ordered) {
+    if (attempts >= PREDUE_WEED_LIMIT) { stopReason = "attempt_budget"; break; }
+    if (now() - nowMs >= PREDUE_WEED_ADMISSION_MS) { stopReason = "admission_budget"; break; }
+    if (!healthy()) { stopReason = "database_pressure"; break; }
+    try {
+      // Reserve the next attempt in the durable cursor before any database read.
+      if (!await writeWeedAttemptCursor(env.STUDIO_MEDIA, item)) {
+        stopReason = "cursor_write_failed";
+        break;
+      }
+      attempts += 1;
+    } catch {
+      stopReason = "cursor_write_failed";
+      break;
+    }
     try {
       const booked = await lock(item.id, async () => {
+        workload.owner_lookup_calls++;
         const entry = await read(item.id);
         const gate = preDueWeedRepairable(entry, item, nowMs);
         if (!gate.ok) return { ok: false, reason: gate.reason, stage: "gate" };
-        return applyWeedPatch(entry, item, { nowMs, rest });
+        return applyWeedPatch(entry, item, { nowMs, rest: meteredRest });
       });
       if (booked?.ok) {
         weeds += 1;
@@ -525,7 +632,8 @@ export async function runPreDueWeedRepair(env, {
         continue;
       }
       const fingerprint = preDueRepairBlockedFingerprint(item, reason);
-      if (!deskSent.fingerprints[fingerprint] && item.window === "2h") {
+      if (!deskSent.fingerprints[fingerprint] && item.window === "2h" && deskPosts < PREDUE_WEED_LIMIT) {
+        deskPosts++;
         const desk = await ticketBlocked(item, reason, { nowMs });
         if (desk?.ok) {
           await rememberPredueDeskSent(env.STUDIO_MEDIA, deskSent, fingerprint, nowMs);
@@ -534,14 +642,21 @@ export async function runPreDueWeedRepair(env, {
         blocked.push({ id: item.id, reason, fingerprint, ok: !!desk?.ok });
         ticketed.push(blocked[blocked.length - 1]);
       }
-    } catch {
-      // next candidate
+    } catch (error) {
+      if (isSupabasePoolOrTimeoutError(error) || !healthy()) {
+        stopReason = "database_pressure";
+        try {
+          await writeWeedAttemptCursor(env.STUDIO_MEDIA, item, now() + PREDUE_WEED_PRESSURE_BACKOFF_MS);
+        } catch { /* Current run still stops; shared Supabase circuit remains authoritative. */ }
+        break;
+      }
+      // A malformed candidate does not consume the following candidate's turn.
     }
   }
 
   // 2h unrepaired weed risks still desk once (measure + escalate).
   const repairedIds = new Set(repaired.map((r) => r.output_record_id));
-  for (const item of readiness.items) {
+  for (const item of stopReason === "database_pressure" ? [] : readiness.items) {
     if (item.window !== "2h") continue;
     if (!preDueWeedEligible(item, nowMs)) continue;
     if (repairedIds.has(item.id)) continue;
@@ -550,6 +665,8 @@ export async function runPreDueWeedRepair(env, {
       ticketed.push({ id: item.id, fingerprint, ok: true, skipped: true });
       continue;
     }
+    if (deskPosts >= PREDUE_WEED_LIMIT || !healthy()) break;
+    deskPosts++;
     const desk = await ticket(item, { nowMs });
     if (desk?.ok) {
       await rememberPredueDeskSent(env.STUDIO_MEDIA, deskSent, fingerprint, nowMs);
@@ -567,17 +684,27 @@ export async function runPreDueWeedRepair(env, {
       output_writes: outputWrites,
       ticketed,
       blocked,
-      inspected: candidates.length,
+      inspected: attempts,
+      eligible_candidates: candidates.length,
+      stop_reason: stopReason || null,
+      duration_ms: Math.max(0, now() - nowMs),
+      workload,
+      desk_posts: deskPosts,
     };
   }
   return {
-    status: ticketed.length ? "ticketed_only" : "no_predue_weed_repair",
+    status: stopReason === "database_pressure" ? "deferred" : ticketed.length ? "ticketed_only" : "no_predue_weed_repair",
     repaired: [],
     weeds: 0,
     provider_calls: 0,
     output_writes: 0,
     ticketed,
     blocked,
-    inspected: candidates.length,
+    inspected: attempts,
+      eligible_candidates: candidates.length,
+      stop_reason: stopReason || null,
+      duration_ms: Math.max(0, now() - nowMs),
+      workload,
+      desk_posts: deskPosts,
   };
 }
