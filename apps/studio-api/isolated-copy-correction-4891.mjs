@@ -26,6 +26,12 @@ export async function correctOneOutput({id,profileId,caption,hashtags,operationI
     const result=await ops.commitVacateAndHold({id,profileId,operationId,expected:before,
       caption:clean(caption),hashtags:clean(hashtags),providerEvidence:evidence});
     if(result?.status!=='committed') return fail('commit_unverified');
+    const after=await ops.readOutput(id);
+    if(!after || after.id!==before.id || after.output_caption!==clean(caption) || after.output_hashtags!==clean(hashtags) ||
+       after.do_not_publish!==true || after.auto_publish_enabled!==false || after.review_status==='Approved' ||
+       after.scheduled_post_date || after.studio_scheduled_at || after.youtube_scheduled_publish_at ||
+       after.final_file_url!==before.final_file_url || after.published_at || after.platform_post_url)
+      return fail('readback_unverified');
     const receipt=await ops.readReceipt(operationId);
     if(receipt?.output_id!==id || receipt?.profile_id!==profileId || receipt?.publishing_authorized!==false ||
        receipt?.caption!==clean(caption) || receipt?.hashtags!==clean(hashtags) || receipt?.review_required!==true)
