@@ -7286,7 +7286,7 @@ test("publishing monitor discovery only returns saved draft identity, not full J
     return { ok: true, async text() { return JSON.stringify(rows); } };
   };
   try {
-    const opts = { kind: "ttd2_processing", limit: 4, sortDirection: "asc", requireAutoPublish: true, ordinaryOnly: true };
+    const opts = { kind: "ttd2_processing", limit: 4, sortDirection: "asc", requireAutoPublish: true, ordinaryOnly: true, nowMs: Date.parse("2026-12-18T22:00:00Z") };
     await listSupabaseDeskHealOutputs(supabaseEnv, opts);
     const rows = await listSupabaseDeskHealOutputs(supabaseEnv, { ...opts, publishMonitorDiscoveryOnly: true });
     assert.deepEqual(rows, [
