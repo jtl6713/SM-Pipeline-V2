@@ -1,3 +1,5 @@
+2026-12-18 CT — Ideas handoff bridge 404/5xx leave-in-place after retries (50199244427). Past Due pulse skips IGS-unverified/TT-draft/rescue before Arm and yt1-continues tips that already have a YouTube upload job.
+
 2026-12-17 CT — Worker 0.10.1311 leave-in-place on stale overview singleton after retries (50197988491). Pulse query skips publish_hold_reason so publishable tips fill slots. Confirm live 0.10.1311; holds stay unpublished.
 
 2026-12-17 CT — Worker 0.10.1311-pastdue-tt-prep-975a retry: leave Worker in place on Canonical Supabase read unavailable during All Profiles verify (50195225042/50196772945 rolled back after upload). Pulse FB2 when photo IDs exist; TTD2 when Processing+inbox. Confirm live 0.10.1311; holds stay unpublished.
