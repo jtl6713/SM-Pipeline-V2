@@ -4279,13 +4279,20 @@ export function deskHealOutputFilter(kind, options = {}) {
   throw new Error("Unknown desk heal candidate list");
 }
 
-function deskHealSelect(kind) {
+// Queue discovery never writes its receipt bag. Preserve every operational receipt
+// except the three historical approval/owner-copy documents already excluded by
+// the deployed Home projection. Full media/receipt reads still happen on exact
+// records before R4 admission and before any guarded status repair.
+const RENDER_QUEUE_RECEIPT_SELECT = OUTPUT_SELECT.replace(",error_messages,", ",error_messages:studio_home_overview_error_messages,");
+
+function deskHealSelect(kind, queueDiscoveryOnly = false) {
+  if (kind === "render_queue" && queueDiscoveryOnly) return RENDER_QUEUE_RECEIPT_SELECT;
   if (kind === "approved_past_due_all") return `${OUTPUT_SELECT}`;
   if (kind === "render_vo" || kind === "render_unfetchable" || kind === "inventory_unfetchable") {
     return `${OUTPUT_SELECT},render_clip_list,remotion_props`;
   }
   if (kind === "render_queue" || kind === "inprod_blank_render") {
-    return `${OUTPUT_SELECT},render_heal_fields,render_clip_list,output_filename,render_total_frames`;
+    return `${RENDER_QUEUE_RECEIPT_SELECT},render_heal_fields,render_clip_list,output_filename,render_total_frames`;
   }
   if (kind === "render_failed") {
     return `${OUTPUT_SELECT},render_clip_list,output_filename,render_total_frames,final_file_storage_status`;
@@ -4346,6 +4353,7 @@ export async function listSupabaseDeskHealOutputs(env, {
   cutoffIso = "",
   contentAirtableId = "",
   admissionOnly = false,
+  queueDiscoveryOnly = false,
 } = {}) {
   if (!studioSupabaseConfigured(env)) throw new Error("Supabase desk heal read is not configured");
   const capped = Math.max(1, Math.min(80, Number(limit) || 30));
@@ -4375,7 +4383,7 @@ export async function listSupabaseDeskHealOutputs(env, {
       : kind === "ttd2_processing"
         ? `order=error_messages->>TikTok_Draft_Last_Checked_At.${direction}.nullsfirst`
         : `order=output_number.${direction}.nullslast`;
-  const select = deskHealSelect(kind);
+  const select = deskHealSelect(kind, queueDiscoveryOnly);
   const filterOptions = { nowMs, requireAutoPublish, ordinaryOnly, cutoffIso, contentAirtableId, admissionOnly };
   if (kind === "render_unfetchable" || kind === "inventory_unfetchable") {
     const matches = [];
@@ -5994,6 +6002,25 @@ export async function listSupabaseContentProfiles(env, { limit = 100, activeOnly
     throw new Error("Canonical Home profile read incomplete");
   }
   return shaped;
+}
+
+// A recovery scope check consumes identities only. Do not download profile
+// settings or use a cached authorization; a fifth active row fails closed.
+export async function listSupabaseRecoveryScopeIds(env, { strict = false } = {}) {
+  if (!studioSupabaseConfigured(env)) return null;
+  try {
+    const rows = await supabaseRest(env,
+      "content_profiles?select=airtable_record_id&active=eq.true&order=profile_name.asc&limit=5");
+    if (!Array.isArray(rows) || rows.length !== 4 ||
+        rows.some(row => !/^rec[A-Za-z0-9]{14}$/.test(row?.airtable_record_id || "")) ||
+        new Set(rows.map(row => row.airtable_record_id)).size !== 4) {
+      throw new Error("Canonical recovery profile scope incomplete");
+    }
+    return rows.map(row => ({ id: row.airtable_record_id }));
+  } catch (error) {
+    if (strict) throw error;
+    return null;
+  }
 }
 
 export async function readSupabaseContentProfile(env, recordId) {
