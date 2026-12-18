@@ -5,11 +5,11 @@
   "actions_enabled": false,
   "inspect_staged_production": true,
   "expected_version": "acfffe0d-6444-4273-8a1f-6c9f84032b9a",
-  "prior_run": 50223508872,
-  "source_release_run": 50213759661,
-  "include_warm_status": true,
+  "prior_run": 50255520930,
+  "source_release_run": 50329484197,
+  "include_warm_status": false,
   "priority_ownership": {
-    "expected_source_version": "90471b45-7902-4e20-9d74-291b72abb254",
-    "min_observed_at": 1797563186000
+    "expected_source_version": "78225fd9-4541-42eb-a023-a5e25c07ce55",
+    "min_observed_at": 1797608623480
   }
 }
