@@ -1706,7 +1706,7 @@ jobs:
               # the pool time to drain and try the canary again before rolling it back.
               # Transient Supabase pool / canonical-read misses (runs 50195225042,
               # 50196772945) must not roll back an already-uploaded Worker.
-              TRANSIENT_SUPABASE=$([[ "$ERROR" == *"Canonical Supabase read unavailable"* || "$ERROR" == *"no legacy archive fallback"* ]] && echo true || echo false)
+              TRANSIENT_SUPABASE=$([[ "$ERROR" == *"Canonical Supabase read unavailable"* || "$ERROR" == *"no legacy archive fallback"* || "$ERROR" == *"Supabase Home output inventory unavailable"* || "$ERROR" == *"Airtable fallback disabled"* ]] && echo true || echo false)
               if [[ "$ERROR" == *"overview-force-build budget"* || "$ERROR" == *"overview-force-resolve budget"* || "$ERROR" == *"cooling down"* || "$TRANSIENT_SUPABASE" == "true" || ( "$STALE_EXPIRED" == "true" && "$ERROR" == "Refresh operation expired before completion; the previous complete snapshot is still in use." ) ]] && (( BUDGET_RETRIES < 3 )); then
                 BUDGET_RETRIES=$((BUDGET_RETRIES + 1))
                 echo "Overview force refresh hit bounded read budget, Supabase transient, or confirmed stale singleton (retry $BUDGET_RETRIES/3)" >&2
