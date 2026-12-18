@@ -3,7 +3,7 @@ import { scopedAutonomousHandoffHealth } from "./autonomous-handoff-health-4632.
 import { readProductionPressure } from "./production-intake-pressure.mjs";
 import { recordCommittedFamilyObservation } from "./recovery-shadow-family-observation.mjs";
 import { recordIdeaQualificationObservations } from "./recovery-shadow-idea-qualification.mjs";
-import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
+import { automaticSelectedIdeaAdmission, automaticSelectedDraftCandidate, automaticSelectedDraftAdmission, verifyEmptySelectedDraftRequest, qualifyAutomaticSelection, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
 import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl, preparedLibraryDraftPriority } from "./ready-production-delivery.mjs";
 import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
@@ -21,7 +21,7 @@ import { productionModeRoutingEnabled, assertManualListSchemaReady } from "./man
 import { carouselCronCandidateAdmission } from "./carousel-cron-legacy-admission.mjs";
 import { pulseBlankParentCarouselRepair } from "./carousel-blank-parent-repair.mjs";
 import {listReconcileDeskOrAirtable,clearFreshYoutubeRetryCooldown} from "./reconcile-desk-or-airtable.mjs";
-import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
+import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat, withIdeaDraftAdmissionLease } from "./worker-shared-admission.mjs";
 import { globalWorkloadEnabled, globalWorkloadAdmission, globalWorkloadRpc, startGlobalWorkloadHeartbeat } from "./global-workload-coordinator.mjs";
 import { protectedMediaReworkSummary } from "./factory-protected-media-rework.mjs";
 import {
@@ -11825,7 +11825,7 @@ function readyProductionIdeaEligible(idea, requestRecord = null, env = null) {
     return status==="approved"&&hasStoryHandoffApproval(requestRecord)&&readyProductionExistingDraftEligible(idea,requestRecord);
   }
   if (String(f(idea, "Studio_Photo_Wait_Status") || "").trim() === "Ready") return true;
-  if (!requestRecord && productionModeRoutingEnabled(env) && automaticSelectedIdeaAdmission(idea.fields)) return true;
+  if (productionModeRoutingEnabled(env) && (!requestRecord ? automaticSelectedIdeaAdmission(idea.fields) : automaticSelectedDraftAdmission(idea,requestRecord))) return true;
   return readyProductionExistingDraftEligible(idea, requestRecord);
 }
 
@@ -11833,7 +11833,24 @@ async function discoverReadyProductionIdeas(env, { limit = 100 } = {}) {
   const cap = Math.max(1, Math.min(200, Number(limit) || 100));
   if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
     const rows = await listSupabaseIdeaLane(env, { lane: "ready_production", limit: cap }).catch(() => null);
-    if (Array.isArray(rows)) return rows.filter(idea=>readyProductionIdeaEligible(idea,null,env));
+    if (Array.isArray(rows)) {
+      const eligible=[];
+      let recoveryReads=0;
+      for(const idea of rows){
+        if(readyProductionIdeaEligible(idea,null,env)){eligible.push(idea);continue;}
+        // A machine-created empty selected-media draft is not an asset-ready
+        // Draft yet. Discover only exact bounded reciprocal candidates, and
+        // require canonical ownership/empty topology before enqueue.
+        if(!productionModeRoutingEnabled(env)||!automaticSelectedDraftCandidate(idea.fields)||recoveryReads>=8)continue;
+        recoveryReads++;
+        try{
+          const existing=await readyProductionRequestForIdea(env,idea);
+          if(automaticSelectedDraftAdmission(idea,existing)&&await verifyEmptySelectedDraftRequest(env,idea,existing,{rest:supabaseRest}))
+            eligible.push(idea);
+        }catch(error){console.warn("Selected native draft recovery discovery deferred",idea.id,Number(error?.status||0));}
+      }
+      return eligible;
+    }
   }
   if (productionModeRoutingEnabled(env)) throw new HttpError(503, "Canonical automatic Idea discovery unavailable");
   const ideas = await listRecords(env, env.AIRTABLE_IDEA_TABLE_ID, {
@@ -11992,8 +12009,12 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   const libraryRecovery=recovery.libraryRecovery;
   const listenerOwned=Boolean(requestRecord && ordinaryPhotoReadyDraft(idea.fields,requestRecord.fields,item4AssetManifest(requestRecord)));
   const plan = readyProductionIdeaPlan(idea, requestRecord);
-  const selectedAdmission = !requestRecord && productionModeRoutingEnabled(env)
-    ? automaticSelectedIdeaAdmission(idea.fields) : null;
+  const selectedResume = requestRecord && productionModeRoutingEnabled(env) ? automaticSelectedDraftAdmission(idea,requestRecord) : null;
+  const selectedAdmission = productionModeRoutingEnabled(env)
+    ? (requestRecord ? selectedResume : automaticSelectedIdeaAdmission(idea.fields)) : null;
+  if(selectedResume&&((lease.job.production_request_id&&lease.job.production_request_id!==requestRecord.id)||
+      !await verifyEmptySelectedDraftRequest(env,idea,requestRecord,{rest:supabaseRest})))
+    throw new HttpError(409,"Selected native draft topology changed; preserve the existing request");
   if(selectedAdmission){
     const blocked=await validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason,observeQualification:r=>{if(ctx?.waitUntil)try{ctx.waitUntil(recordIdeaQualificationObservations(env.STUDIO_MEDIA,"native",[r]).catch(()=>console.warn("RECOVERY_IDEA_QUALIFICATION_4874 unavailable")));}catch{/* no effect on existing claim */}}});
     if(blocked)return blocked;
@@ -12051,7 +12072,27 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     requestRecord = await createDraftForIdea(env, idea, authorization, input, selectedAdmission ? {directModeLease:true,expectedAutomaticSelection:selectedAdmission,existingReadyClaim:lease} : {});
   }
   if (!manualAssetSelection) {
-    if(!libraryRecovery && !listenerOwned)await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);
+    if(selectedResume){
+      // Borrow the existing ready-production / Idea lease, never claim a
+      // competing producer. Revalidate exact current selection, canonical
+      // one-owner topology and catalog safety immediately before attaching.
+      await withIdeaDraftAdmissionLease(env,idea.id,{
+        existingClaim:lease,readClaim:id=>readyProductionRead(env.STUDIO_MEDIA,id),
+        fail:message=>new HttpError(409,message),
+        work:async assertOwned=>{
+          const fresh=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+          const current=await readyProductionRequestForIdea(env,fresh);
+          if(JSON.stringify(automaticSelectedDraftAdmission(fresh,current))!==JSON.stringify(selectedResume)||
+              !await verifyEmptySelectedDraftRequest(env,fresh,current,{rest:supabaseRest}))
+            throw new HttpError(409,"Selected native draft or selection changed before resume");
+          const qualification=await qualifyAutomaticSelection(env,fresh,selectedResume,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,ideaLibraryRejectReason});
+          if(qualification.status!=="ready"||JSON.stringify(qualification.libraryIds)!==JSON.stringify(selectedResume.ids))
+            throw new HttpError(409,"Selected native draft source no longer qualified");
+          await assertOwned();
+          await attachItem4LibraryAssetIds(env,current.id,selectedResume.ids,authorization);
+        },
+      });
+    }else if(!libraryRecovery && !listenerOwned)await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);
   }
   requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
   const notes = String(f(requestRecord, "Production_Notes") || "");
