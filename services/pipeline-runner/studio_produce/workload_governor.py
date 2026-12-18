@@ -248,11 +248,21 @@ def _connect() -> Iterator[sqlite3.Connection]:
                         latency_max_ms REAL NOT NULL DEFAULT 0,
                         PRIMARY KEY (minute, operation)
                     )""")
-                    metric_columns = {row[1] for row in init.execute("PRAGMA table_info(request_metrics)")}
-                    if "latency_total_ms" not in metric_columns:
-                        init.execute("ALTER TABLE request_metrics ADD COLUMN latency_total_ms REAL NOT NULL DEFAULT 0")
-                    if "latency_max_ms" not in metric_columns:
-                        init.execute("ALTER TABLE request_metrics ADD COLUMN latency_max_ms REAL NOT NULL DEFAULT 0")
+                    # Serialize additive schema upgrades across Windows Runner processes.
+                    init.execute("BEGIN IMMEDIATE")
+                    try:
+                        metric_columns = {row[1] for row in init.execute("PRAGMA table_info(request_metrics)")}
+                        for name, declaration in (
+                            ("latency_total_ms", "REAL"), ("latency_max_ms", "REAL"),
+                            ("decoded_bytes", "INTEGER"), ("decoded_known", "INTEGER"),
+                            ("header_bytes", "INTEGER"), ("header_known", "INTEGER"),
+                        ):
+                            if name not in metric_columns:
+                                init.execute(f"ALTER TABLE request_metrics ADD COLUMN {name} {declaration} NOT NULL DEFAULT 0")
+                        init.commit()
+                    except BaseException:
+                        init.rollback()
+                        raise
                     _initialized_paths.add(identity)
                 finally:
                     init.close()
@@ -467,6 +477,22 @@ def trip_database_circuit(*, cooldown_seconds: float = 90) -> None:
             ON CONFLICT(name) DO UPDATE SET until_at=max(until_at,excluded.until_at)""", (until,))
         db.commit()
     logger.warning("database workload circuit open for at least %.0fs", cooldown_seconds)
+
+
+def trip_database_quota(*, cooldown_seconds: float = 900) -> None:
+    """A provider-confirmed 402 differs from transient database pressure.
+    Even ordinarily allowed read probes must stop until the cooldown expires.
+    Do not clear the quota latch on an unrelated successful in-flight call.
+    """
+    with _connect() as db:
+        _transaction(db)
+        until = time.time() + max(30.0, cooldown_seconds)
+        for name in ("database", "database_quota"):
+            db.execute("""INSERT INTO governor_control(name,until_at) VALUES(?,?)
+                ON CONFLICT(name) DO UPDATE SET until_at=max(until_at,excluded.until_at)""",
+                (name, until))
+        db.commit()
+    logger.warning("Supabase quota response: REST admission cooling down")
 
 
 def is_database_overload(error: BaseException) -> bool:
@@ -1158,6 +1184,9 @@ def resource_slot(
             with _connect() as db:
                 _transaction(db)
                 now = time.time()
+                if scope in _DB_REQUEST_SCOPES and db.execute(
+                        "SELECT 1 FROM governor_control WHERE name='database_quota' AND until_at>?", (now,)).fetchone():
+                    raise AdmissionDeferred("Supabase quota cooldown; REST admission deferred")
                 db.execute("DELETE FROM resource_leases WHERE lease_until < ?", (now,))
                 active = db.execute("SELECT COUNT(*) FROM resource_leases WHERE scope=?", (scope,)).fetchone()[0]
                 allowed = ((not admission_paused() or recovery_read_allowed)
@@ -1274,22 +1303,52 @@ def resource_active(scope: str, key: str) -> bool:
     return bool(row)
 
 
-def record_db_request(method: str, *, failed: bool, latency_ms: float = 0) -> None:
+def record_db_request(method: str, *, failed: bool, latency_ms: float = 0,
+                      decoded_bytes: int | None = None, header_bytes: int | None = None) -> None:
     if not enabled():
         return
     minute = int(time.time() // 60)
     operation = "read" if method.upper() in {"GET", "HEAD"} else "write"
+    decoded_known = type(decoded_bytes) is int and 0 <= decoded_bytes < 10**15
+    header_known = type(header_bytes) is int and 0 <= header_bytes < 10**15
     with _connect() as db:
         db.execute("""INSERT INTO request_metrics
-            (minute,operation,total,failures,latency_total_ms,latency_max_ms)
-            VALUES(?,?,1,?,?,?)
+            (minute,operation,total,failures,latency_total_ms,latency_max_ms,decoded_bytes,decoded_known,header_bytes,header_known)
+            VALUES(?,?,1,?,?,?,?,?,?,?)
             ON CONFLICT(minute,operation) DO UPDATE SET
             total=total+1, failures=failures+excluded.failures,
             latency_total_ms=latency_total_ms+excluded.latency_total_ms,
-            latency_max_ms=max(latency_max_ms,excluded.latency_max_ms)""",
-            (minute, operation, int(failed), max(0.0, latency_ms), max(0.0, latency_ms)))
+            latency_max_ms=max(latency_max_ms,excluded.latency_max_ms),
+            decoded_bytes=decoded_bytes+excluded.decoded_bytes, decoded_known=decoded_known+excluded.decoded_known,
+            header_bytes=header_bytes+excluded.header_bytes, header_known=header_known+excluded.header_known""",
+            (minute, operation, int(failed), max(0.0, latency_ms), max(0.0, latency_ms),
+             decoded_bytes if decoded_known else 0, int(decoded_known), header_bytes if header_known else 0, int(header_known)))
         # Keep only 30 minutes of local counters (no request payloads or IDs).
         db.execute("DELETE FROM request_metrics WHERE minute<?", (minute - 30,))
+
+
+def runner_egress_status(history: list[dict]) -> dict:
+    """Local decoded-response signal, never a claim about organization billing."""
+    requests = sum(row["requests"] for row in history)
+    known = sum(row["decoded_response_count"] for row in history)
+    decoded = sum(row["decoded_response_bytes"] or 0 for row in history)
+    header_known = sum(row["reported_content_length_count"] for row in history)
+    header = sum(row["reported_content_length_bytes"] or 0 for row in history)
+    # The target 150 GB / 31 days ~= 100 MB / 30 min across ALL runtimes.
+    # This is a conservative investigation signal when Runner alone approaches
+    # the entire target; not a billed-byte cap, nor authority to stop production.
+    target = 100_000_000
+    severity = ("critical" if decoded >= target * .95 else
+                "escalation" if decoded >= target * .85 else
+                "warning" if decoded >= target * .70 else
+                "within_local_signal" if known and known == requests else "unknown")
+    return {"window_minutes": 30, "runtime": "runner_rest_only",
+            "requests": requests, "decoded_response_count": known,
+            "decoded_response_bytes": decoded if known else None,
+            "reported_content_length_count": header_known,
+            "reported_content_length_bytes": header if header_known else None,
+            "local_investigation_threshold_bytes": target, "severity": severity,
+            "organization_billed_egress": None}
 
 
 def snapshot() -> dict[str, object]:
@@ -1323,7 +1382,7 @@ def snapshot() -> dict[str, object]:
             else "half_open" if circuit_row else "closed"
         )
         history_rows = db.execute("""SELECT minute, operation, total, failures,
-            latency_total_ms, latency_max_ms
+            latency_total_ms, latency_max_ms, decoded_bytes, decoded_known, header_bytes, header_known
             FROM request_metrics WHERE minute>=?
             ORDER BY minute DESC, operation LIMIT 60""",
             (int(now // 60) - 29,),
@@ -1336,8 +1395,12 @@ def snapshot() -> dict[str, object]:
                 "failures": int(failed),
                 "mean_latency_ms": round(total_ms / max(1, total), 1),
                 "max_latency_ms": round(max_ms, 1),
+                "decoded_response_bytes": int(decoded) if decoded_known else None,
+                "decoded_response_count": int(decoded_known),
+                "reported_content_length_bytes": int(header) if header_known else None,
+                "reported_content_length_count": int(header_known),
             }
-            for minute, operation, total, failed, total_ms, max_ms in history_rows
+            for minute, operation, total, failed, total_ms, max_ms, decoded, decoded_known, header, header_known in history_rows
         ]
         rows = db.execute("""SELECT operation,SUM(total),SUM(failures),
             SUM(latency_total_ms),MAX(latency_max_ms)
@@ -1352,8 +1415,11 @@ def snapshot() -> dict[str, object]:
             }
             for operation, total, failed, total_ms, max_ms in rows
         }
+        egress = runner_egress_status(history)
         return {
             "enabled": True, "scope": "single_windows_host",
+            "runner_egress": egress,
+            "supabase_quota_cooldown_until": (db.execute("SELECT MAX(until_at) FROM governor_control WHERE name='database_quota' AND until_at>?", (now,)).fetchone()[0]),
             "recovery_read_only": admission_paused(),
             "admission_paused": admission_paused() or circuit_open(db),
             "active_jobs": queued.get("running", 0),

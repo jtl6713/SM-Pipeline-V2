@@ -252,6 +252,55 @@ def _ready(record: dict, kind: str) -> bool:
     )
 
 
+# #2670: local sampled endpoint attribution. No extra network, parsing, body
+# copy, query values, user IDs or credentials. Cap logs even during an outage.
+from threading import Lock as _EgressLock
+_egress_lock = _EgressLock()
+_egress_minute = -1
+_egress_emitted = 0
+_EGRESS_ENDPOINTS = frozenset({
+    "platform_outputs", "production_requests", "content_items", "content_profiles",
+    "idea_candidates", "media_assets", "engagement_settings", "production_request_outputs",
+    "studio_media_transfer_queue", "studio_media_transfer_targets", "rpc",
+    "rendering_review_jobs", "carousel_slides", "studio_side_effect_outbox",
+})
+
+
+def _sample_egress(path, method, response, decoded_bytes, header_bytes):
+    import random
+    import time
+    from urllib.parse import parse_qs
+    import hashlib
+    global _egress_minute, _egress_emitted
+    if os.getenv("STUDIO_SUPABASE_EGRESS_SAMPLE_ENABLED", "").lower() == "false":
+        return
+    large = decoded_bytes is not None and decoded_bytes >= 1024 * 1024
+    if not large and random.random() >= .01:
+        return
+    minute = int(time.time() // 60)
+    with _egress_lock:
+        if minute != _egress_minute:
+            _egress_minute, _egress_emitted = minute, 0
+        if _egress_emitted >= 20:
+            return
+        _egress_emitted += 1
+    route, _, query = path.lstrip("/").partition("?")
+    endpoint = route.split("/", 1)[0]
+    endpoint = endpoint if endpoint in _EGRESS_ENDPOINTS else "other"
+    select = parse_qs(query).get("select", [None])[0]
+    projection = ("implicit-all" if select is None else
+                  ("wildcard:" if "*" in select else "projected:") +
+                  hashlib.sha256(select[:2048].encode()).hexdigest()[:8])
+    logger.info("SUPABASE_EGRESS_SAMPLE_2670 %s", json.dumps({
+        "schema": 1, "runtime": "pipeline-runner", "endpoint": endpoint,
+        "method": method if method in {"GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"} else "other",
+        "status": response.status_code, "projection": projection,
+        "decoded_response_bytes": decoded_bytes, "reported_content_length": header_bytes,
+        "sample_reason": "large" if large else "random", "random_fraction": .01,
+        "per_process_minute_cap": 20,
+    }))
+
+
 def _rest(settings: dict, path: str, method: str, body: Any = None, *, prefer: str | None = None) -> Any:
     import requests
     import time
@@ -262,11 +311,24 @@ def _rest(settings: dict, path: str, method: str, body: Any = None, *, prefer: s
     if prefer is None:
         prefer = "return=representation" if method == "GET" else "return=minimal"
 
-    def _metric(failed: bool, latency_ms: float) -> None:
+    def _metric(failed: bool, latency_ms: float, response=None) -> None:
         # Telemetry must never turn an otherwise successful canonical write into
         # a retryable failure that could duplicate external side effects.
         try:
-            governor.record_db_request(method, failed=failed, latency_ms=latency_ms)
+            decoded_bytes = None
+            header_bytes = None
+            if response is not None:
+                content = getattr(response, "content", None)
+                if isinstance(content, bytes):
+                    decoded_bytes = len(content)
+                headers = getattr(response, "headers", {}) or {}
+                value = headers.get("content-length")
+                if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 15:
+                    header_bytes = int(value)
+            governor.record_db_request(method, failed=failed, latency_ms=latency_ms,
+                                       decoded_bytes=decoded_bytes, header_bytes=header_bytes)
+            if response is not None:
+                _sample_egress(path, method, response, decoded_bytes, header_bytes)
         except Exception:
             logger.warning("governor request-metrics update failed", exc_info=True)
 
@@ -297,14 +359,14 @@ def _rest(settings: dict, path: str, method: str, body: Any = None, *, prefer: s
     # requests.ok is true for 3xx (including PostgREST PGRST201 HTTP 300).
     # Only 2xx are successful record payloads.
     if response.status_code < 200 or response.status_code >= 300:
-        _metric(True, elapsed_ms)
+        _metric(True, elapsed_ms, response)
         if governor.enabled() and response.status_code == 402:
-            governor.trip_database_circuit(cooldown_seconds=900)
+            governor.trip_database_quota(cooldown_seconds=900)
         elif governor.enabled() and response.status_code in {429, 500, 502, 503, 504, 521, 522}:
             governor.trip_database_circuit()
         detail = (response.text or "")[:400]
         raise RuntimeError(f"Supabase {method} {path} failed {response.status_code}: {detail}")
-    _metric(False, elapsed_ms)
+    _metric(False, elapsed_ms, response)
     if governor.enabled() and elapsed_ms >= 8000:
         # Slow successful calls are an early capacity warning, not a failure.
         # Preserve the successful result; reduce *future* heavy admissions.
