@@ -12,14 +12,15 @@ const PROFILE_IDS=Object.freeze(['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNl
 export class RecoveryShadowSource extends WorkerEntrypoint {
   // Fixed, credential-free-to-caller, bounded private telemetry; no DB scan.
   async readWarmStatus() {return readDashboardWarmReceipts(this.env.STUDIO_MEDIA);}
-  async readInventory() {
+  async readInventory(options) {
     try {
       if(studioHomeReadSource(this.env)!=='supabase'||!studioSupabaseConfigured(this.env))
         throw Error('recovery_canonical_source_unavailable');
       return await readScopeVerifiedRecoveryInventory(PROFILE_IDS,{
         readInventory:profiles=>readRecoveryShadowInventory(this.env.STUDIO_MEDIA,profiles),
         readProfiles:()=>listSupabaseContentProfiles(this.env,{activeOnly:true,limit:5,strict:true}),
-        circuitOpen:supabaseCircuitOpen
+        circuitOpen:supabaseCircuitOpen,
+        previousFingerprint:options?.previousFingerprint
       });
     } catch(error) {
       const reason=recoveryInventoryFailureReason(error);
