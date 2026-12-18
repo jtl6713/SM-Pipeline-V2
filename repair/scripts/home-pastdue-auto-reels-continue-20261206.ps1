@@ -7,7 +7,7 @@ function Bag($row){$b=@{};if($row.error_messages){foreach($p in $row.error_messa
 function Emit($o){Write-Output ('HOME_PD_REELS='+((($o|ConvertTo-Json -Compress -Depth 6)|Out-String).Trim()))}
 function SupaGet($path){
  $tmp=Join-Path $env:TEMP ('sb-'+[guid]::NewGuid().ToString('n')+'.json')
- $code=curl.exe -sS --max-time 30 -o $tmp -w '%{http_code}' -H ('apikey: '+$k) -H ('Authorization: Bearer '+$k) ($sb+$path)
+ $code=curl.exe -sS --max-time 60 -o $tmp -w '%{http_code}' -H ('apikey: '+$k) -H ('Authorization: Bearer '+$k) ($sb+$path)
  if([int]$code -lt 200 -or [int]$code -ge 300){throw ('sb_'+$code)}
  $txt=[string](Get-Content $tmp -Raw);Remove-Item $tmp -Force -EA SilentlyContinue
  if(-not $txt){return @()};$d=$txt|ConvertFrom-Json;if($d -is [System.Array]){return @($d)};return @($d)
