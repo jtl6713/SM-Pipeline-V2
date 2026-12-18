@@ -4723,6 +4723,11 @@ export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 
     // The broader failed/diagnostic and unfiltered scans are intentionally unchanged.
     path += "&published_at=is.null&or=(platform_post_url.is.null,platform_post_url.eq.)";
   }
+  // Only filtered read-only QA Home lanes use the deployed lean receipt.
+  // Explicit full diagnostics and exact action preflights stay unchanged.
+  if (failure || homePastDueCandidatesOnly) {
+    path = path.replace(",error_messages,", ",error_messages:studio_home_overview_error_messages,");
+  }
   const rows = await supabaseRest(env, path);
   const batch = Array.isArray(rows) ? rows : [];
   let records = batch.filter((row) => row?.airtable_record_id).map(shapeDeskHealRecord);

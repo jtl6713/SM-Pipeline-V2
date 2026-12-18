@@ -1621,3 +1621,64 @@ def test_supabase_gateway_and_quota_errors_trigger_governor():
     assert governor.is_database_overload(RuntimeError("Supabase GET production_requests failed 521: upstream"))
     assert governor.is_database_overload(RuntimeError("Supabase GET production_requests failed 402: quota"))
     assert not governor.is_database_overload(RuntimeError("Other provider failed 402: billing"))
+
+
+def test_producer_stage_family_eliminates_unused_reads_and_keeps_action_reads(monkeypatch):
+    from studio_produce import processor
+    calls = []
+    parent = {"id": "recParent"}
+    outputs = [{"id": "recOutput"}]
+    slides = [{"id": "recSlide"}]
+    monkeypatch.setattr(processor, "load_parent", lambda *_: calls.append("parent") or parent)
+    monkeypatch.setattr(processor, "load_outputs", lambda *_: calls.append("outputs") or outputs)
+    monkeypatch.setattr(processor, "load_slides", lambda *_: calls.append("slides") or slides)
+    client = object()
+    request = {"id": "recRequest"}
+    for step, expected_calls, expected_family in [
+        ("queue_crops", [], (None, [], [])),
+        ("crops", [], (None, [], [])),
+        ("images", ["parent"], (parent, [], [])),
+        ("ingest", ["parent", "slides"], (parent, [], slides)),
+        ("audio", ["parent", "outputs"], (parent, outputs, [])),
+        ("themes", ["parent", "outputs", "slides"], (parent, outputs, slides)),
+        ("stamp", ["parent", "outputs", "slides"], (parent, outputs, slides)),
+        ("render", ["parent", "outputs", "slides"], (parent, outputs, slides)),
+    ]:
+        calls.clear()
+        assert processor.load_stage_family(client, request["id"], request, step) == expected_family
+        assert calls == expected_calls
+    # No cache: the next admitted action must hydrate its current receipts.
+    calls.clear()
+    processor.load_stage_family(client, request["id"], request, "render")
+    processor.load_stage_family(client, request["id"], request, "render")
+    assert calls == ["parent", "outputs", "slides"] * 2
+
+
+def test_exact_parked_family_hydrates_one_full_record_per_member():
+    from studio_produce.context import load_outputs
+    from studio_produce.constants import PLATFORM_OUTPUTS_TABLE
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+        def get_record(self, table, oid):
+            assert table == PLATFORM_OUTPUTS_TABLE
+            self.calls.append(("exact", oid))
+            return {"id": oid, "fields": {"Output_ID": int(oid[-1])},
+                    "_render_claim_output_snapshot": {"receipt": oid}}
+        def list_records(self, table, **kwargs):
+            assert table == PLATFORM_OUTPUTS_TABLE
+            assert kwargs["fields"] == ["Output_ID"]
+            assert kwargs["max_records"] == 50
+            self.calls.append(("identities", None))
+            return [{"id": "recOutput2", "fields": {"Output_ID": 2}},
+                    {"id": "recOutput1", "fields": {"Output_ID": 1}}]
+    client = FakeClient()
+    parent = {"id": "recParent", "fields": {"Platform Outputs": ["recOutput1", "recOutput2"]}}
+    rows = load_outputs(client, "recRequest", parent, True)
+    assert [row["id"] for row in rows] == ["recOutput2", "recOutput1"]
+    assert client.calls == [("exact", "recOutput1"), ("exact", "recOutput2")]
+    assert rows[0]["_render_claim_output_snapshot"]["receipt"] == "recOutput2"
+    client.calls.clear()
+    rows = load_outputs(client, "recRequest", {"id": "recParent", "fields": {}}, True)
+    assert client.calls == [("identities", None), ("exact", "recOutput2"), ("exact", "recOutput1")]
+    assert rows[1]["_render_claim_output_snapshot"]["receipt"] == "recOutput1"

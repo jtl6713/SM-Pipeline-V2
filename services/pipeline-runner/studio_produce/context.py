@@ -121,7 +121,9 @@ def load_outputs(
     client: AirtableClient,
     request_id: str,
     parent: dict[str, Any] | None = None,
+    exact: bool = False,
 ) -> list[dict[str, Any]]:
+    """Return the family; when exact is required, hydrate each member once."""
     if parent is None:
         parent = load_parent(client, client.get_record(PRODUCTION_REQUESTS_TABLE, request_id))
     ids = _parent_output_ids(parent)
@@ -137,6 +139,7 @@ def load_outputs(
         max_records=50,
         sort_field="Output_ID",
         sort_direction="desc",
+        **({"fields": ["Output_ID"]} if exact else {}),
     )
     # The compatibility list projection deliberately omits the full typed
     # render-claim snapshot. The six audited parked stamp jobs need that
@@ -144,10 +147,11 @@ def load_outputs(
     # parent branch above already supplies through single-record reads.
     from studio_produce.parked_stamp_recovery import SCOPE
     scope = SCOPE.get(request_id)
-    if (scope and parent_id == scope[1] and len(rows) == 6
+    scoped_exact = (scope and parent_id == scope[1] and len(rows) == 6
             and len({row.get("id") for row in rows}) == 6
             and all(row.get("id") for row in rows)
-            and {str(field(row, "Output_ID")) for row in rows} == {str(n) for n in scope[2]}):
+            and {str(field(row, "Output_ID")) for row in rows} == {str(n) for n in scope[2]})
+    if (exact and all(row.get("id") for row in rows)) or scoped_exact:
         rows = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in rows]
     return _active_city_outputs(client, request_id, parent, rows)
 
