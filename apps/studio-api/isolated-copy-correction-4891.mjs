@@ -15,7 +15,8 @@ export async function correctOneOutput({id,profileId,caption,hashtags,operationI
       return fail('identity_unverified');
     if(before.published_at || before.platform_post_url || /^(published|publishing|uploading)$/i.test(clean(before.publish_status)))
       return fail('already_published_or_in_flight');
-    if(before.do_not_publish===true || before.test_run_id || !before.final_file_url)
+    if(before.do_not_publish!==false || before.auto_publish_enabled!==false || before.test_run_id || !before.final_file_url ||
+       !['Ready for Review','Approved for Publishing'].includes(clean(before.output_status)))
       return fail('held_test_or_media_missing');
     const evidence=await ops.resolveProviderOutcome(before);
     if(evidence?.outcome!=='confirmed_no_external_post') return fail('provider_outcome_unresolved');
