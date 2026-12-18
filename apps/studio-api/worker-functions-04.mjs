@@ -6242,7 +6242,6 @@ export async function verifyStudioProfilesOverviewSnapshot(env, expectedGenerati
 
 export async function refreshStudioProfilesOverviewSnapshot(env, authorization, { forceIdeas = false } = {}) {
   const cache = studioProfilesOverviewCache;
-  if (cache.inflight) return cache.inflight;
   const supabase = studioHomeReadSource(env) === "supabase";
   if (supabase) {
     // The manual and background paths must acquire the SAME durable singleton
