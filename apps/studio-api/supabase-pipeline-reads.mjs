@@ -765,6 +765,282 @@ export function mergePresentOutputBagFields(existing, fields = {}) {
   return merged;
 }
 
+function receiptObject(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+
+function receiptEqual(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/**
+ * Apply only the receipt keys a lean scan actually changed. Keys omitted from
+ * the scan, including the historical documents the Home projection drops, stay
+ * on the stored bag. An unchanged scanned key does not overwrite a concurrent
+ * stored value.
+ */
+export function mergeScannedReceiptWrite(stored, scanned, written) {
+  const merged = { ...receiptObject(stored) };
+  const before = receiptObject(scanned);
+  const after = receiptObject(written);
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const inBefore = Object.prototype.hasOwnProperty.call(before, key);
+    const inAfter = Object.prototype.hasOwnProperty.call(after, key);
+    if (inBefore && !inAfter) delete merged[key];
+    else if (inAfter && (!inBefore || !receiptEqual(before[key], after[key]))) merged[key] = after[key];
+  }
+  return merged;
+}
+
+/** Return the first scanned key the heal changed whose stored value no longer matches the scan. */
+export function scannedReceiptConflict(stored, scanned, written) {
+  const current = receiptObject(stored);
+  const before = receiptObject(scanned);
+  const after = receiptObject(written);
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const inBefore = Object.prototype.hasOwnProperty.call(before, key);
+    const inAfter = Object.prototype.hasOwnProperty.call(after, key);
+    const changed = inBefore !== inAfter || (inBefore && inAfter && !receiptEqual(before[key], after[key]));
+    if (!changed) continue;
+    const inStored = Object.prototype.hasOwnProperty.call(current, key);
+    if (inBefore !== inStored || (inBefore && !receiptEqual(before[key], current[key]))) return key;
+  }
+  return "";
+}
+
+const LEAN_RECEIPT_REQUIRED = Object.freeze([
+  "airtable_record_id",
+  "published_at",
+  "platform_post_url",
+  "do_not_publish",
+  "publish_hold_reason",
+  "review_status",
+  "output_status",
+  "publish_status",
+  "auto_publish_enabled",
+  "scheduled_post_date",
+]);
+
+const LEAN_RECEIPT_FENCE = Object.freeze([
+  ...LEAN_RECEIPT_REQUIRED,
+  "test_run_id",
+  "platform",
+  "platform_output_type",
+  "render_status",
+  "ig_carousel_status",
+  "youtube_stage",
+  "final_file_url",
+  "publish_asset_url",
+  "tiktok_draft_status",
+  "studio_preview_url",
+  "publish_retry_eligible",
+  "publish_hold_set_at",
+  "publish_hold_released_at",
+]);
+
+const LEAN_RECEIPT_WRITABLE = Object.freeze([
+  "auto_publish_enabled",
+  "do_not_publish",
+  "ig_carousel_status",
+  "publish_asset_url",
+  "publish_hold_reason",
+  "publish_hold_released_at",
+  "publish_hold_set_at",
+  "publish_retry_eligible",
+  "publish_status",
+  "tiktok_draft_status",
+  "youtube_stage",
+]);
+
+const LEAN_RECEIPT_EVIDENCE = Object.freeze([
+  "Publish_Error_Stage",
+  "Publish_Error_Message",
+  "FB_Slideshow_Status",
+  "FB_Slideshow_Public_URL",
+  "Publish_Asset_URL",
+  "Final_File_URL",
+  "Studio_Preview_URL",
+  "TikTok_Draft_Email_Sent_At",
+  "TikTok_Draft_Publish_ID",
+  "TikTok_Draft_Status",
+  "YouTube_Video_ID",
+  "YouTube_Upload_Job_ID",
+  "YouTube_Stage",
+  "IG_Carousel_Parent_Container_ID",
+  "IG_Carousel_Published_Media_ID",
+  "IG_Carousel_Error_Message",
+  "IG_Carousel_Error_Stage",
+  "Studio_Publish_Dispatch_Note",
+  "Studio_Publish_Dispatch_Count",
+  "Publish_Attempt_Count",
+  "Platform_Post_ID",
+  "FB_Slideshow_Meta_Video_ID",
+]);
+
+// studio_home_overview_error_messages drops only these historical documents.
+// Every evidence key above stays in the lean bag when the stored row has it,
+// so a missing evidence key is a real absence and must be fenced.
+const LEAN_RECEIPT_PROJECTION_DROPS = Object.freeze([
+  "SM_Scheduling_Approval_Preflight_v1",
+  "Studio_3466_Owner_Creative_Copy_Repair_v1",
+  "Studio_3466_Grand_Central_Rights_Responsibility_v1",
+]);
+
+function decodeQueryPart(value) {
+  try {
+    return decodeURIComponent(String(value || ""));
+  } catch {
+    throw new Error("lean receipt write path filter is not valid");
+  }
+}
+
+function leanReceiptPathPredicates(pathAndQuery) {
+  const raw = String(pathAndQuery || "");
+  const query = raw.includes("?") ? raw.slice(raw.indexOf("?") + 1) : "";
+  if (!query) throw new Error("lean receipt write requires the original path filters");
+  const predicates = [];
+  let recordId = "";
+  for (const part of query.split("&")) {
+    if (!part) continue;
+    const split = part.indexOf("=");
+    if (split < 1) throw new Error("lean receipt write rejected path filter");
+    const key = decodeQueryPart(part.slice(0, split));
+    const value = decodeQueryPart(part.slice(split + 1));
+    if (key === "airtable_record_id") {
+      if (!value.startsWith("eq.") || recordId) throw new Error("lean receipt write rejected path filter airtable_record_id");
+      recordId = value.slice(3);
+      continue;
+    }
+    if (!LEAN_RECEIPT_FENCE.includes(key)) {
+      throw new Error(`lean receipt write rejected path filter ${key}`);
+    }
+    if (value === "is.null") predicates.push({ key, op: "null" });
+    else if (value.startsWith("eq.")) predicates.push({ key, op: "eq", value: value.slice(3) });
+    else throw new Error(`lean receipt write rejected path filter ${key}`);
+  }
+  if (!/^rec[A-Za-z0-9]{14}$/.test(recordId)) {
+    throw new Error("lean receipt write requires an exact record id");
+  }
+  return { recordId, predicates };
+}
+
+function scannedTypedValue(row, key) {
+  if (!row || typeof row !== "object" || Array.isArray(row) || !Object.prototype.hasOwnProperty.call(row, key)) {
+    throw new Error(`lean receipt write missing expected ${key}`);
+  }
+  const value = row[key];
+  if (value === undefined) throw new Error(`lean receipt write missing expected ${key}`);
+  return value;
+}
+
+function pathPredicateMatches(scanned, predicate) {
+  if (predicate.op === "null") return scanned == null;
+  if (scanned == null) return false;
+  if (typeof scanned === "boolean") return String(scanned) === predicate.value;
+  return String(scanned) === predicate.value;
+}
+
+export function leanReceiptExpectedTyped(pathAndQuery, scannedRow, columns = {}) {
+  const { recordId, predicates } = leanReceiptPathPredicates(pathAndQuery);
+  if (scannedTypedValue(scannedRow, "airtable_record_id") !== recordId) {
+    throw new Error("lean receipt write scanned record id does not match the path");
+  }
+  const expected = {};
+  for (const key of LEAN_RECEIPT_REQUIRED) expected[key] = scannedTypedValue(scannedRow, key);
+  for (const key of LEAN_RECEIPT_FENCE) {
+    if (Object.prototype.hasOwnProperty.call(scannedRow, key) && scannedRow[key] !== undefined) {
+      expected[key] = scannedRow[key];
+    }
+  }
+  for (const key of LEAN_RECEIPT_WRITABLE) {
+    if (Object.prototype.hasOwnProperty.call(columns || {}, key)) {
+      expected[key] = scannedTypedValue(scannedRow, key);
+    }
+  }
+  for (const predicate of predicates) {
+    const scanned = scannedTypedValue(scannedRow, predicate.key);
+    if (!pathPredicateMatches(scanned, predicate)) {
+      throw new Error(`lean receipt write path filter ${predicate.key} does not match the scanned row`);
+    }
+    expected[predicate.key] = scanned;
+  }
+  return expected;
+}
+
+function fenceScannedReceiptEvidence(scannedBag, expectedPresent, expectedAbsent) {
+  const bag = receiptObject(scannedBag);
+  const absent = new Set(expectedAbsent);
+  for (const key of LEAN_RECEIPT_EVIDENCE) {
+    if (LEAN_RECEIPT_PROJECTION_DROPS.includes(key)) {
+      throw new Error(`lean receipt write cannot fence dropped evidence ${key}`);
+    }
+    if (Object.prototype.hasOwnProperty.call(expectedPresent, key) || absent.has(key)) continue;
+    if (Object.prototype.hasOwnProperty.call(bag, key)) {
+      expectedPresent[key] = bag[key];
+      continue;
+    }
+    // Missing means the scan treated the key as absent. A competing writer
+    // that creates it must make this write return no row.
+    expectedAbsent.push(key);
+    absent.add(key);
+  }
+}
+
+function receiptWriteDelta(scanned, written) {
+  const before = receiptObject(scanned);
+  const after = receiptObject(written);
+  const set = {};
+  const remove = [];
+  const expectedPresent = {};
+  const expectedAbsent = [];
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const inBefore = Object.prototype.hasOwnProperty.call(before, key);
+    const inAfter = Object.prototype.hasOwnProperty.call(after, key);
+    const changed = inBefore !== inAfter || (inBefore && inAfter && !receiptEqual(before[key], after[key]));
+    if (!changed) continue;
+    if (inBefore) expectedPresent[key] = before[key];
+    else expectedAbsent.push(key);
+    if (inAfter) set[key] = after[key];
+    else remove.push(key);
+  }
+  return { set, remove, expectedPresent, expectedAbsent };
+}
+
+/**
+ * Merge only the receipt keys a lean scan changed. updated_at is not advanced
+ * by every writer, so the write fences those scanned key values in SQL and
+ * returns the record id. A key conflict or zero-row write returns null.
+ */
+export async function patchOutputReceipts(env, pathAndQuery, options = {}) {
+  const body = options.body;
+  if (!body || !Object.prototype.hasOwnProperty.call(body, "error_messages")) {
+    return supabaseRest(env, pathAndQuery, options);
+  }
+  if (!options.scannedBag || typeof options.scannedBag !== "object" || Array.isArray(options.scannedBag)) {
+    throw new Error("lean receipt write requires the scanned receipt bag");
+  }
+  const columns = { ...body };
+  delete columns.error_messages;
+  const expectedTyped = leanReceiptExpectedTyped(pathAndQuery, options.scannedRow, columns);
+  const recordId = expectedTyped.airtable_record_id;
+  const delta = receiptWriteDelta(options.scannedBag, body.error_messages);
+  fenceScannedReceiptEvidence(options.scannedBag, delta.expectedPresent, delta.expectedAbsent);
+  const writtenId = await supabaseRest(env, "rpc/studio_lean_receipt_write", {
+    method: "POST",
+    body: {
+      p_record_id: recordId,
+      p_columns: columns,
+      p_error_set: delta.set,
+      p_error_remove: delta.remove,
+      p_expected_present: delta.expectedPresent,
+      p_expected_absent: delta.expectedAbsent,
+      p_expected_typed: expectedTyped,
+    },
+  });
+  if (writtenId !== recordId) return null;
+  return [{ airtable_record_id: writtenId }];
+}
+
 async function applyStoredProjection(env, table, rows, column) {
   const ids = [...new Set(rows.map((row) => row?.airtable_record_id).filter(Boolean))];
   if (!ids.length) return rows;
@@ -6821,7 +7097,7 @@ export async function backfillRunnerRecordProjections(env, deps = {}) {
   const openOutputs = await supabaseRest(
     env,
     `platform_outputs?do_not_publish=eq.false&output_status=neq.Published&output_status=neq.Cancelled`
-      + `&select=airtable_record_id,error_messages,content_item_id`
+      + `&select=airtable_record_id,error_messages:studio_home_overview_error_messages,content_item_id`
       + `&order=output_number.desc.nullslast&limit=${scanLimit}`,
   ).catch(() => []);
   const unmarkedOutputs = (openOutputs || [])

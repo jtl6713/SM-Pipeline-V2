@@ -9,7 +9,7 @@
  *
  * Status-only / schedule-free. Never creates Meta objects. Never Approves.
  */
-import { supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
+import { patchOutputReceipts, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
 
 export const AP1C_IMAGE_URL_HEAL_RECEIPT = "Studio_Carousel_Ap1c_Image_Url_Heal_v1";
 /** Skip re-clear within 6h after a heal that still left image_url sticky. */
@@ -78,7 +78,9 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
   const select = [
     "id", "airtable_record_id", "output_number", "platform", "platform_output_type",
     "test_run_id", "published_at", "platform_post_url", "ig_carousel_status",
-    "error_messages", "updated_at",
+    "do_not_publish", "publish_hold_reason", "review_status", "output_status",
+    "publish_status", "auto_publish_enabled", "scheduled_post_date", "publish_retry_eligible",
+    "error_messages:studio_home_overview_error_messages", "updated_at",
   ].join(",");
   // PostgREST: spaced ilike values must be double-quoted (PGRST100).
   const imageUrl = encodeURIComponent('"*image_url is required*"');
@@ -107,11 +109,11 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
       deferred.push({ airtable_record_id: row.airtable_record_id, reason: "ensure_slides_failed" });
       continue;
     }
-    const updated = await supabaseRest(
+    const updated = await patchOutputReceipts(
       env,
       `platform_outputs?airtable_record_id=eq.${encodeURIComponent(row.airtable_record_id)}`
         + `&published_at=is.null&ig_carousel_status=eq.${encodeURIComponent("Assets Ready")}`,
-      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" } },
+      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" }, scannedBag: row.error_messages, scannedRow: row },
     ).catch(() => null);
     if (updated !== null) {
       healed.push({

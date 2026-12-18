@@ -20,7 +20,7 @@ const SELECT = [
   "review_status","publish_status","auto_publish_enabled","remotion_job_id",
   "final_file_url","published_at","platform_post_url",
   "output_filename","render_total_frames","render_clip_list_text","render_clip_list",
-  "selected_assets","selected_clip_count","error_messages","updated_at",
+  "selected_assets","selected_clip_count","error_messages:studio_home_overview_error_messages","updated_at",
 ].join(",");
 
 export function assessR4TypedMetadataRecovery(row) {
