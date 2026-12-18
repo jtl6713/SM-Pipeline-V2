@@ -125,7 +125,7 @@ def test_fb0_repairs_missing_multi_photo_mode(monkeypatch):
     monkeypatch.setattr(fb0, "AirtableClient", lambda: client)
     monkeypatch.setattr(
         fb0, "PipelineSettings",
-        lambda _c: type("Settings", (), {"get": lambda _self, key: {"FB_MAX_PHOTOS": 10, "FB_IMAGE_STAGE_MAX_RETRIES": 3}.get(key)})(),
+        lambda _c: type("Settings", (), {"get": lambda _self, key: {"FB_MAX_PHOTOS": 10, "FB_IMAGE_STAGE_MAX_RETRIES": 3}.get(key), "get_pair": lambda self, first, second: (self.get(first), self.get(second))})(),
     )
     monkeypatch.setattr(fb0, "list_ready_slides", lambda *_a, **_kw: [
         {
