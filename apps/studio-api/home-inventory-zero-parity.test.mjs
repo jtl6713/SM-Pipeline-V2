@@ -130,3 +130,44 @@ test("batched Home identity lookup fails closed on duplicate or unexpected profi
     }
   } finally {globalThis.fetch=original;}
 });
+
+import {recordScheduledHomeInventoryAudit,SCHEDULED_HOME_QA_RECEIPT_KEY} from "./home-inventory-zero-parity.mjs";
+test("natural Quality receipt is bounded, generation-specific and cannot be overwritten by an older tick",async()=>{
+  let value=null,etag=0;
+  const bucket={
+    async get(key){assert.equal(key,SCHEDULED_HOME_QA_RECEIPT_KEY);return value?{etag:String(etag),json:async()=>JSON.parse(value)}:null;},
+    async put(key,next,opts){assert.equal(key,SCHEDULED_HOME_QA_RECEIPT_KEY);assert.ok(opts.onlyIf);value=next;etag++;return {etag};},
+  };
+  const receipt=await inspectHomeInventorySnapshot(snap,async path=>path.startsWith("content_profiles?")?[{id:uuid}]:[{airtable_record_id:"recWitness0000001",platform:"Instagram"}]);
+  assert.equal((await recordScheduledHomeInventoryAudit(bucket,receipt,1700000001000)).status,"recorded");
+  const proof=JSON.parse(value);
+  assert.equal(proof.origin,"natural_quality_schedule");
+  assert.equal(proof.snapshot_generation,"test-generation");
+  assert.equal(proof.findings.length,1);
+  assert.equal((await recordScheduledHomeInventoryAudit(bucket,{...receipt,status:"unavailable"},1700000000000)).status,"superseded");
+  assert.deepEqual(JSON.parse(value),proof);
+  const worker=readFileSync(new URL("./worker.js",import.meta.url),"utf8");
+  const i=worker.indexOf('if(lane==="quality"){');
+  assert.match(worker.slice(i,i+1800),/await recordScheduledHomeInventoryAudit\(env.STUDIO_MEDIA,homeInventory,scheduledAt\)/);
+});
+test("Home reads bounded pages using only the lean computed error projection",async()=>{
+  const original=globalThis.fetch, pageCalls=[];
+  globalThis.fetch=async (url,init)=>{
+    const p=new URL(String(url));
+    if(p.pathname.endsWith("/content_profiles"))return {ok:true,text:async()=>JSON.stringify([{id:uuid,airtable_record_id:zero.id}])};
+    if(p.pathname.endsWith("/platform_outputs")){
+      pageCalls.push(p);
+      assert.equal(p.searchParams.get("limit"),"250");
+      assert.ok(p.searchParams.get("select").split(",").includes("error_messages:studio_home_overview_error_messages"));
+      assert.ok(!p.searchParams.get("select").split(",").includes("error_messages"));
+      const rows=Number(p.searchParams.get("offset"))===0?Array.from({length:250},(_,i)=>({airtable_record_id:"rec"+String(i).padStart(14,"0"),content_profile_id:uuid,platform:"Facebook",output_status:"Approved for Publishing"})):[];
+      return {ok:true,text:async()=>JSON.stringify(rows)};
+    }
+    return {ok:true,text:async()=>"[]"};
+  };
+  try{
+    const pack=await listSupabaseOverviewPack(env,{profileAirtableIds:[zero.id],includeIdeas:false});
+    assert.equal(pack.output_count,250);
+    assert.deepEqual(pageCalls.map(p=>p.searchParams.get("offset")),["0","250"]);
+  }finally{globalThis.fetch=original;}
+});
