@@ -184,3 +184,10 @@ test("canonical Home profile authorization succeeds before durable refresh claim
   const resolver=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
   assert.match(resolver,/options.canonicalHome === true\s*\? await listSupabaseContentProfiles\(env,\{limit:100,strict:true,signal:options.signal\}\)/);
 });
+
+test("preclaim canonical source failures expose a bounded reason without leaking source details",()=>{
+  const route=functions04.slice(functions04.indexOf("export async function startProfilesOverviewForceRefresh"),functions04.indexOf("/*__STUDIO_WORKER_END:startProfilesOverviewForceRefresh__*/"));
+  assert.match(route,/failure_stage:"canonical_profile_resolution",failure_code:failureCode/);
+  for(const code of ["source_circuit_open","source_timeout","authorized_scope_empty","source_scope_incomplete","source_http_unavailable","source_resolution_failed"])assert.ok(route.includes(code));
+  assert.doesNotMatch(route,/refresh:\{[^}]*error:message/);
+});
