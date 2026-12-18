@@ -1,0 +1,107 @@
+name: Management Preflight Digest PostgreSQL Contract
+
+on:
+  pull_request:
+    paths:
+      - apps/studio-api/migrations/20261218_management_preflight_digest.sql
+      - .github/workflows/management-preflight-digest-hermetic.yml
+
+permissions:
+  contents: read
+
+jobs:
+  postgres-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_PASSWORD: hermetic-test-only
+          POSTGRES_DB: receipt_fixture
+        options: >-
+          --health-cmd "pg_isready -U postgres -d receipt_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Exercise exact migration on disposable fixture
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$PG_CONTAINER"
+          # No production credentials, endpoints, or database rows are used.
+          cat <<'SQL' | docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d receipt_fixture
+          CREATE ROLE anon;
+          CREATE ROLE authenticated;
+          CREATE ROLE service_role;
+          CREATE TABLE public.platform_outputs (error_messages jsonb);
+          GRANT USAGE ON SCHEMA public TO service_role;
+          GRANT SELECT ON public.platform_outputs TO service_role;
+          SQL
+          docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d receipt_fixture < apps/studio-api/migrations/20261218_management_preflight_digest.sql
+          cat <<'SQL' | docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d receipt_fixture
+          INSERT INTO public.platform_outputs(error_messages) VALUES
+            (jsonb_build_object('SM_Scheduling_Approval_Preflight_v1',jsonb_build_object('signature',repeat('a',4096),'evidence','verified'),'Studio_3466_Owner_Creative_Copy_Repair_v1','history','unrelated','preserved')),
+            (jsonb_build_object('SM_Scheduling_Approval_Preflight_v1',jsonb_build_object('signature',repeat('a',4097),'evidence','verified'))),
+            (jsonb_build_object('SM_Scheduling_Approval_Preflight_v1',jsonb_build_object('signature',repeat('🌆',1024),'evidence','verified'))),
+            (jsonb_build_object('SM_Scheduling_Approval_Preflight_v1',jsonb_build_object('signature',repeat('🌆',1025),'evidence','verified'))),
+            ('{"SM_Scheduling_Approval_Preflight_v1":{"signature":"sha256:477384f0fa190babe4547bdc52bb411ef69691e4a55fa97d00e0b8d4f9657769","evidence":"verified"}}'),
+            ('{"SM_Scheduling_Approval_Preflight_v1":{"signature":12},"unrelated":"preserved"}'),
+            ('{"Studio_3466_Grand_Central_Rights_Responsibility_v1":"history","unrelated":"preserved"}'),
+            ('null'), (NULL);
+          DO $$
+          DECLARE
+            p public.platform_outputs;
+            projected jsonb;
+            sig text;
+            expected text;
+            exact text;
+          BEGIN
+            IF has_function_privilege('anon','public.studio_management_scan_error_messages(public.platform_outputs)','EXECUTE')
+              OR has_function_privilege('authenticated','public.studio_management_scan_error_messages(public.platform_outputs)','EXECUTE')
+              OR NOT has_function_privilege('service_role','public.studio_management_scan_error_messages(public.platform_outputs)','EXECUTE') THEN
+              RAISE EXCEPTION 'function privilege regression';
+            END IF;
+            IF EXISTS (SELECT 1 FROM pg_proc WHERE oid='public.studio_management_scan_error_messages(public.platform_outputs)'::regprocedure AND (prosecdef OR provolatile <> 's')) THEN
+              RAISE EXCEPTION 'security invoker/stability regression';
+            END IF;
+            FOR p IN SELECT * FROM public.platform_outputs LOOP
+              projected := public.studio_management_scan_error_messages(p);
+              exact := p.error_messages -> 'SM_Scheduling_Approval_Preflight_v1' ->> 'signature';
+              sig := projected -> 'SM_Scheduling_Approval_Preflight_v1' ->> 'signature';
+              IF jsonb_typeof(p.error_messages -> 'SM_Scheduling_Approval_Preflight_v1' -> 'signature') = 'string' THEN
+                IF exact = repeat('a',4097) THEN
+                  expected := 'sha256:4e369b5618643c3abddd027b650bfa54810be3b418028a7c9d82299a59d008e8';
+                ELSIF exact = repeat('🌆',1025) THEN
+                  expected := 'sha256:477384f0fa190babe4547bdc52bb411ef69691e4a55fa97d00e0b8d4f9657769';
+                ELSE
+                  expected := exact;
+                END IF;
+                IF sig IS DISTINCT FROM expected OR projected -> 'SM_Scheduling_Approval_Preflight_v1' ->> 'evidence' IS DISTINCT FROM 'verified' THEN
+                  RAISE EXCEPTION 'exact/compact receipt or evidence regression';
+                END IF;
+              ELSIF projected ? 'SM_Scheduling_Approval_Preflight_v1' THEN
+                RAISE EXCEPTION 'invalid signature projected';
+              END IF;
+              IF projected ? 'Studio_3466_Owner_Creative_Copy_Repair_v1' OR projected ? 'Studio_3466_Grand_Central_Rights_Responsibility_v1' THEN
+                RAISE EXCEPTION 'historical document leaked';
+              END IF;
+              IF p.error_messages -> 'unrelated' IS DISTINCT FROM projected -> 'unrelated' THEN
+                RAISE EXCEPTION 'unrelated receipt dropped';
+              END IF;
+              IF jsonb_typeof(p.error_messages) IS DISTINCT FROM 'object' AND p.error_messages IS DISTINCT FROM projected THEN
+                RAISE EXCEPTION 'non-object/null changed';
+              END IF;
+            END LOOP;
+            IF (SELECT count(*) FROM public.platform_outputs WHERE error_messages -> 'SM_Scheduling_Approval_Preflight_v1' ->> 'signature' IN (repeat('a',4097),repeat('🌆',1025))) <> 2 THEN
+              RAISE EXCEPTION 'canonical oversized receipts mutated';
+            END IF;
+          END $$;
+          SET ROLE service_role;
+          SELECT count(public.studio_management_scan_error_messages(p)) FROM public.platform_outputs p;
+          RESET ROLE;
+          SQL
