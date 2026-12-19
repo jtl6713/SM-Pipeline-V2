@@ -7,10 +7,13 @@ const feed=(over={})=>({schema:"studio.ready-discovery-feed.1",scope,epoch:"e1",
   coverage_complete:true,contiguous:true,lanes:[...DISCOVERY_LANES],head:10,observed_at_ms:t,...over});
 const time={timeCoverageComplete:true};
 const checkpoint=completeReadyDiscoveryPass(feed(),scope,t,t+100,lanes,time);
-const decide=(over={})=>readyDiscoveryDecision({scope,feed:feed(),checkpoint,timeCoverageComplete:true,nowMs:t+200,...over});
+const decide=(over={})=>readyDiscoveryDecision({scope,feed:feed({observed_at_ms:t+150}),checkpoint,timeCoverageComplete:true,nowMs:t+200,...over});
 test("verified unchanged discovery performs zero discovery calls without extending deadline",()=>{
   assert.equal(decide().action,"skip_discovery_only");
   assert.equal(checkpoint.next_reconcile_ms,t+100+MAX_RECONCILE_MS);
+});
+test("pre-pass observation cannot be reused after checkpoint completion",()=>{
+  assert.deepEqual(decide({feed:feed()}),{action:"discover",reason:"pre_checkpoint_observation"});
 });
 test("material event during or after discovery is not acknowledged by prior pass",()=>{
   assert.equal(checkpoint.acknowledged_head,10);
