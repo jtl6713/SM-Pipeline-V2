@@ -62,6 +62,20 @@ def process_request(
     if reason:
         return {"processed": False, "reason": reason, **result}
     if manifest_location_mismatch(output):
+        # Fail closed before any attempt, lock, or provider call. Stamp the
+        # reason so the past-due arm can rebook. A silent skip leaves Home
+        # counting the overdue row (Facebook Photo Set 10459).
+        already = field_str(output, "Publish_Error_Message")
+        if already != "source_location_mismatch":
+            client.update_record(
+                PLATFORM_OUTPUTS_TABLE,
+                record_id,
+                {
+                    "Publish_Error_Stage": "source_location_mismatch",
+                    "Publish_Error_Message": "source_location_mismatch",
+                },
+                typecast=True,
+            )
         return {"processed": False, "reason": "source_location_mismatch", **result}
     if dry_run:
         return {"processed": False, "dry_run": True, **result}
