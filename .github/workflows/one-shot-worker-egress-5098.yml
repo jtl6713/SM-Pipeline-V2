@@ -1,0 +1,52 @@
+name: One-time Worker egress attribution 5098
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/one-shot-worker-egress-5098.yml'
+      - 'repair/scripts/issue5098-worker-egress-tail.py'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/one-shot-worker-egress-5098.yml'
+permissions:
+  contents: read
+jobs:
+  parser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 repair/scripts/issue5098-worker-egress-tail.py --self-test
+  passive-attribution:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: parser
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: One bounded passive tail; no application or database calls
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          npm install --prefix "$work" --no-save --silent wrangler@4.123.0
+          start=$(( $(date +%s) / 60 - 1 ))
+          set +e
+          (ulimit -f 32768; timeout -s INT 210s "$work/node_modules/.bin/wrangler" tail chicagoshining-studio-api --format json >"$work/events.json" 2>"$work/tail.err")
+          rc=$?
+          set -e
+          end=$(( $(date +%s) / 60 ))
+          echo "tail_exit=$rc"
+          if grep -Eiq 'authentication|permission|unauthorized|forbidden' "$work/tail.err"; then
+            echo "tail_permission_unavailable=true"
+            exit 1
+          fi
+          if [[ "$rc" != 0 && "$rc" != 124 && "$rc" != 130 ]]; then
+            echo "tail_incomplete=true"
+            exit 1
+          fi
+          python3 repair/scripts/issue5098-worker-egress-tail.py --input "$work/events.json" --start "$start" --end "$end"
+          echo 'one_time_passive_observation=true; no raw events retained'
