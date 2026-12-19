@@ -100,7 +100,7 @@ def protected_mode(owner_assisted_stop=False,adaptive_two=False,adaptive_three=F
  release_mode(owner_assisted_stop,adaptive_two,adaptive_three,same_cap_three)
  return "same-cap-three" if same_cap_three else "adaptive-three" if adaptive_three else "adaptive-two-owner" if adaptive_two and owner_assisted_stop else "adaptive-two-ops" if adaptive_two else "legacy-owner" if owner_assisted_stop else "inactive"
 def require_capability(code,body,mode):
- if code!=200 or not isinstance(body,dict) or body.get("ok") is not True or body.get("schema")!=SCHEMA or body.get("blocked") is not False or body.get("execution_ms")!=1080000 or body.get("cleanup_ms")!=90000 or body.get("exit_grace_ms")!=20000 or not isinstance(body.get("modes"),list) or mode not in body["modes"]:
+ if code!=200 or not isinstance(body,dict) or body.get("ok") is not True or body.get("schema")!=SCHEMA or not isinstance(body.get("deployed_commit"),str) or not re.fullmatch("[a-f0-9]{40}",body["deployed_commit"]) or body.get("blocked") is not False or body.get("execution_ms")!=1080000 or body.get("cleanup_ms")!=90000 or body.get("exit_grace_ms")!=20000 or not isinstance(body.get("modes"),list) or mode not in body["modes"]:
   raise RuntimeError("protected_maintenance_capability_unverified")
 def terminal_cleanup(job_id,body):
  j=body.get("job") if isinstance(body,dict) and body.get("ok") is True else None
