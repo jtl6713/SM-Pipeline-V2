@@ -15,7 +15,7 @@ CREATE TABLE public.factory_narration_render_4891(revision_id uuid PRIMARY KEY,a
 CREATE TABLE public.factory_narration_audio_4891(claim_id uuid PRIMARY KEY,state text);
 CREATE TABLE public.factory_narration_audio_member_4891(revision_id uuid PRIMARY KEY,claim_id uuid);
 ALTER TABLE public.platform_outputs ADD COLUMN output_hashtags text, ADD COLUMN studio_preview_url text, ADD COLUMN publish_asset_url text, ADD COLUMN remotion_job_id text, ADD COLUMN remotion_props jsonb, ADD COLUMN output_filename text;
-CREATE FUNCTION public.studio_4891_final_bag(jsonb,uuid,jsonb,jsonb,jsonb,jsonb) RETURNS jsonb LANGUAGE sql AS $ SELECT $1 $;
+CREATE FUNCTION public.studio_4891_final_bag(jsonb,uuid,jsonb,jsonb,jsonb,jsonb) RETURNS jsonb LANGUAGE sql AS $$ SELECT $1 $$;
 CREATE TABLE public.factory_held_caption_4891(output_id uuid);
 CREATE TABLE public.tiktok_handoff_claims(output_record_id text);
 INSERT INTO public.content_items VALUES
