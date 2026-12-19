@@ -201,3 +201,14 @@ def test_idea_capture_new_identity_uses_lean_verified_receipt():
     assert rest.call_count == 2
     assert "select=airtable_record_id&limit=2" in rest.call_args_list[0].args[1]
     assert rest.call_args.args[3][0]["payload"] == {"Candidate_Title": "Synthetic"}
+
+
+def test_idea_write_lanes_are_distinguishable_without_record_ids():
+    for path, expected in [
+        ("idea_batches?airtable_record_id=eq.recSynthetic&select=fields,updated_at", "idea_batch_snapshot"),
+        ("idea_candidates?airtable_record_id=eq.recSynthetic&select=airtable_record_id", "idea_identity_check"),
+        ("idea_candidates?airtable_record_id=eq.recSynthetic&select=airtable_record_id,payload,updated_at", "idea_payload_merge_read"),
+    ]:
+        endpoint, _, purpose = pipeline._egress_route(path, "GET")
+        assert endpoint in {"idea_batches", "idea_candidates"}
+        assert purpose == expected

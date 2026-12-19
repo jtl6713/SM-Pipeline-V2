@@ -264,7 +264,7 @@ _egress_totals = {}
 _EGRESS_SUMMARY_CAP = 32
 _EGRESS_ENDPOINTS = frozenset({
     "platform_outputs", "production_requests", "content_items", "content_profiles",
-    "idea_candidates", "media_assets", "engagement_settings", "production_request_outputs",
+    "idea_candidates", "idea_batches", "media_assets", "engagement_settings", "production_request_outputs",
     "studio_media_transfer_queue", "studio_media_transfer_targets", "rpc",
     "rendering_review_jobs", "carousel_slides", "studio_side_effect_outbox",
 })
@@ -298,6 +298,10 @@ def _egress_route(path, method):
             purpose = "lean_output_projection"
         else:
             purpose = "other_output_read"
+    elif endpoint == "idea_batches" and exact_id and select in {"fields", "fields,updated_at"}:
+        purpose = "idea_batch_snapshot"
+    elif endpoint == "idea_candidates" and exact_id:
+        purpose = "idea_identity_check" if select == "airtable_record_id" else "idea_payload_merge_read"
     elif endpoint in {"content_items", "media_assets", "engagement_settings", "studio_media_transfer_queue"}:
         if exact_id and select in {"extras", "metadata", "payload"}:
             purpose = "receipt_merge_read"
