@@ -1,0 +1,19 @@
+name: Ready production pressure witness 5098 CI
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-api/ready-production-queue.mjs'
+      - 'apps/studio-api/ready-production-queue.test.mjs'
+      - '.github/workflows/ready-production-pressure-witness-5098.yml'
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test --test-name-pattern='5098 pressure witness' apps/studio-api/ready-production-queue.test.mjs

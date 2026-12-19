@@ -556,6 +556,7 @@ export async function readyProductionClaim(bucket, ideaId, owner, nowMs = Date.n
       status: "running",
       stage: "claimed",
       prior_stage: value.stage || null,
+      ...(value.pressure_change_witness!==undefined ? {pressure_change_witness:null} : {}),
       attempts: Number(value.attempts || 0) + 1,
       consecutive_admission_deferrals: 0,
       owner,
@@ -603,7 +604,18 @@ export function readyProductionFailure(error) {
 export async function readyProductionFinishClaim(bucket, lease, outcome = {}, nowMs = Date.now()) {
   if (!lease?.key || !lease?.owner) return null;
   const status = String(outcome.status || "retry_wait");
-  return cas(bucket, lease.key, (value) => {
+  // A late ordinary pressure denial is not a completion by a current owner.
+  // Return an explicit unconfirmed result instead of echoing newer R2 state.
+  const ordinaryPressureOutcome = status==="retry_wait" && outcome.stage==="production_backpressure"
+    && !lease.job?.production_request_id && !lease.job?.selected_photo_revision && !outcome.production_request_id;
+  let stalePressure = false;
+  const completed = await cas(bucket, lease.key, (value) => {
+    if (ordinaryPressureOutcome && (value.owner!==lease.owner || value.status!=="running" ||
+        Number(value.lease_expires_ms||0)<=nowMs || value.production_request_id || value.selected_photo_revision ||
+        !Number.isSafeInteger(value.attempts) || value.attempts<=0 || value.attempts!==lease.job?.attempts)) {
+      stalePressure = true;
+      return null;
+    }
     if (value.owner !== lease.owner) return null;
     if (value.selected_photo_revision!==undefined &&
         ((outcome.production_request_id!==undefined && outcome.production_request_id!==value.production_request_id) ||
@@ -641,6 +653,81 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
       last_error: outcome.last_error == null ? null : String(outcome.last_error).slice(0, 500),
     };
   });
+  return stalePressure ? null : completed;
+}
+
+// #5098 contract for a future canonical change-feed adapter. NOT a polling
+// optimization by itself: no caller may use "unchanged" until the adapter
+// proves material event coverage, continuity, and expiry for every scope.
+const PRESSURE_WITNESS_FIELDS = [
+  "idea_generation", "profile_generation", "asset_generation",
+  "request_generation", "recovery_owner_generation",
+  "physical_global_generation", "physical_profile_generation",
+  "submitted_global_generation", "submitted_profile_generation",
+];
+const PRESSURE_WITNESS_MAX_FRESH_MS = 5 * 60 * 1000;
+function ordinaryPressureDeferral(job) {
+  return job?.schema===READY_PRODUCTION_SCHEMA && job.status==="retry_wait" &&
+    job.stage==="production_backpressure" && !job.owner && job.lease_expires_ms===0 &&
+    !job.production_request_id && job.selected_photo_revision===undefined &&
+    ID.test(String(job.idea_id||"")) && ID.test(String(job.profile_id||""));
+}
+function pressureWitnessFingerprint(job, proof, nowMs) {
+  if (!ordinaryPressureDeferral(job) || proof?.schema!=="studio.ready-pressure-witness.1" ||
+      proof.idea_id!==job.idea_id || proof.profile_id!==job.profile_id ||
+      proof.complete_material_event_coverage!==true || proof.contiguous!==true ||
+      typeof proof.epoch!=="string" || !/^[a-zA-Z0-9:_-]{1,100}$/.test(proof.epoch) ||
+      !Number.isSafeInteger(proof.observed_at_ms) || !Number.isSafeInteger(proof.valid_until_ms) ||
+      proof.observed_at_ms>nowMs || proof.valid_until_ms<=nowMs ||
+      proof.valid_until_ms-proof.observed_at_ms>PRESSURE_WITNESS_MAX_FRESH_MS ||
+      PRESSURE_WITNESS_FIELDS.some(k=>!Number.isSafeInteger(proof[k])||proof[k]<0))
+    return null;
+  return {epoch:proof.epoch,...Object.fromEntries(PRESSURE_WITNESS_FIELDS.map(k=>[k,proof[k]]))};
+}
+
+// Any missing, stale, discontinuous or regressed generation falls through
+// to the existing governed path. A change is a wake, NEVER permission to
+// admit, skip canonical eligibility, create requests or retire an owner.
+export function readyProductionPressureWitnessDecision(job, proof, nowMs=Date.now()) {
+  const current=pressureWitnessFingerprint(job,proof,nowMs);
+  const prior=job?.pressure_change_witness;
+  if (!current || !prior || prior.epoch!==current.epoch ||
+      PRESSURE_WITNESS_FIELDS.some(k=>!Number.isSafeInteger(prior[k])||prior[k]<0||current[k]<prior[k]))
+    return "normal";
+  return PRESSURE_WITNESS_FIELDS.every(k=>current[k]===prior[k]) ? "unchanged" : "wake";
+}
+
+// Attach only to the exact ordinary denial snapshot after the source
+// adapter has supplied complete canonical evidence. A CAS loser must NOT
+// replay a stale record or overwrite a newer claim.
+export async function readyProductionRecordPressureWitness(bucket,snapshot,proof,nowMs=Date.now()) {
+  const fingerprint=pressureWitnessFingerprint(snapshot,proof,nowMs);
+  if (!fingerprint) return {recorded:false,reason:"unverified"};
+  const key=readyProductionJobKey(snapshot.idea_id);
+  const old=await read(bucket,key);
+  if (!old || JSON.stringify(old.value)!==JSON.stringify(snapshot))
+    return {recorded:false,reason:"snapshot_changed"};
+  if (snapshot.pressure_change_witness)
+    return {recorded:false,reason:"already_recorded"};
+  const next={...old.value,pressure_change_witness:fingerprint};
+  return await putMatch(bucket,key,next,old.etag)
+    ? {recorded:true,job:next} : {recorded:false,reason:"snapshot_changed"};
+}
+
+// Wake only the exact observed deferral, once, by shortening its existing
+// deadline. The ordinary claim, governor and fresh canonical checks remain
+// mandatory; never invent a success or modify attempts/owner/request.
+export async function readyProductionWakePressureWitness(bucket,snapshot,proof,nowMs=Date.now()) {
+  if (readyProductionPressureWitnessDecision(snapshot,proof,nowMs)!=="wake")
+    return {woke:false,reason:"no_verified_change"};
+  const key=readyProductionJobKey(snapshot.idea_id);
+  const old=await read(bucket,key);
+  if (!old || JSON.stringify(old.value)!==JSON.stringify(snapshot))
+    return {woke:false,reason:"snapshot_changed"};
+  const next={...old.value,next_attempt_ms:0,pressure_change_witness:null,
+    updated_at:new Date(nowMs).toISOString()};
+  return await putMatch(bucket,key,next,old.etag)
+    ? {woke:true,job:next} : {woke:false,reason:"snapshot_changed"};
 }
 
 /** Metadata prerequisite only: never retire the durable production monitor

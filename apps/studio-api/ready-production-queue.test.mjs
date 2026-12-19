@@ -5,6 +5,9 @@ import {
   READY_PRODUCTION_MAX_CONCURRENCY,
   readyProductionClaim,
   readyProductionRecordAdmissionDeferral,
+  readyProductionPressureWitnessDecision,
+  readyProductionRecordPressureWitness,
+  readyProductionWakePressureWitness,
   readyProductionRead,
   readyProductionBindSelectedPhotoClaim,
   readyProductionEnqueue,
@@ -861,4 +864,88 @@ test("#5098 pressure accounting cannot undo an existing request or a different c
   assert.equal(result.attempts,2);
   assert.equal(result.production_request_id,"recExistingRequest5098");
   assert.equal(result.consecutive_pressure_deferrals,0);
+});
+
+const proofFor=(job,now,extra={})=>({
+  schema:"studio.ready-pressure-witness.1",idea_id:job.idea_id,profile_id:job.profile_id,
+  complete_material_event_coverage:true,contiguous:true,epoch:"canonical-test",
+  observed_at_ms:now,valid_until_ms:now+60_000,
+  idea_generation:1,profile_generation:1,asset_generation:1,request_generation:1,
+  recovery_owner_generation:1,physical_global_generation:1,physical_profile_generation:1,
+  submitted_global_generation:1,submitted_profile_generation:1,...extra,
+});
+async function pressureFixture() {
+  const bucket=new FakeR2();
+  await readyProductionEnqueue(bucket,{ideaId:"recReadyIdea000001",profileId:"recReadyProfile001"});
+  const lease=await readyProductionClaim(bucket,"recReadyIdea000001","owner-a",1000,10000);
+  const denied=await readyProductionFinishClaim(bucket,lease,{
+    status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000},2000);
+  const recorded=await readyProductionRecordPressureWitness(bucket,denied,proofFor(denied,2000),2000);
+  assert.equal(recorded.recorded,true);
+  return {bucket,denied:recorded.job};
+}
+test("#5098 pressure witness unchanged vs material physical, reservation, eligibility and owner changes",async()=>{
+  const {bucket,denied}=await pressureFixture();
+  const at=3000,seq=bucket.version;
+  assert.equal(readyProductionPressureWitnessDecision(denied,proofFor(denied,at),at),"unchanged");
+  assert.equal(bucket.version,seq);
+  for(const k of ["idea_generation","profile_generation","asset_generation","request_generation",
+  "recovery_owner_generation","physical_global_generation","physical_profile_generation",
+  "submitted_global_generation","submitted_profile_generation"]) {
+    assert.equal(readyProductionPressureWitnessDecision(denied,proofFor(denied,at,{[k]:2}),at),"wake");
+  }
+  const wake=await readyProductionWakePressureWitness(bucket,denied,proofFor(denied,at,{submitted_profile_generation:2}),at);
+  assert.equal(wake.woke,true);
+  assert.equal(wake.job.next_attempt_ms,0);
+  assert.equal(wake.job.status,"retry_wait");
+  assert.equal(wake.job.attempts,denied.attempts);
+  assert.equal(wake.job.owner,null);
+  assert.equal(wake.job.production_request_id,null);
+  assert.equal((await readyProductionWakePressureWitness(bucket,denied,proofFor(denied,at,{submitted_profile_generation:2}),at)).woke,false);
+  assert.ok(await readyProductionClaim(bucket,denied.idea_id,"ordinary-new-owner",at,10000));
+});
+test("#5098 pressure witness missing, stale, incomplete, wrong scope and rollback use normal governed path",async()=>{
+  const {denied}=await pressureFixture(),at=4000;
+  for(const proof of [null,proofFor(denied,at,{contiguous:false}),proofFor(denied,at,{complete_material_event_coverage:false}),
+    proofFor(denied,at,{idea_generation:0}),proofFor(denied,at,{epoch:"other"}),
+    proofFor(denied,at,{valid_until_ms:at}),proofFor(denied,at,{profile_id:"recOther"}),
+    proofFor(denied,at,{submitted_profile_generation:undefined})]) {
+    assert.equal(readyProductionPressureWitnessDecision(denied,proof,at),"normal");
+  }
+  for(const patch of [{owner:"in-flight"},{production_request_id:"recExisting"},{status:"running"},
+    {selected_photo_revision:"selected"},{stage:"human_revision"}]) {
+    assert.equal(readyProductionPressureWitnessDecision({...denied,...patch},proofFor(denied,at),at),"normal");
+  }
+});
+test("#5098 pressure witness CAS loser never overwrites a newer claim",async()=>{
+  const {bucket,denied}=await pressureFixture(),at=3000;
+  const put=bucket.put.bind(bucket);
+  bucket.put=async(key,body,opts)=>{
+    bucket.put=put;
+    await put(key,JSON.stringify({...denied,status:"running",owner:"new-owner",lease_expires_ms:99999}),{});
+    return put(key,body,opts);
+  };
+  const wake=await readyProductionWakePressureWitness(bucket,denied,proofFor(denied,at,{physical_global_generation:2}),at);
+  assert.equal(wake.woke,false);
+  assert.equal((await readyProductionRead(bucket,denied.idea_id)).owner,"new-owner");
+});
+
+test("#5098 pressure witness stale late finish and duplicate ack leave state untouched",async()=>{
+  const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001";
+  await readyProductionEnqueue(bucket,{ideaId,profileId});
+  const outcome={status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000};
+  const expired=await readyProductionClaim(bucket,ideaId,"old",1000,500);
+  const before=bucket.version;
+  assert.equal(await readyProductionFinishClaim(bucket,expired,outcome,1501),null);
+  assert.equal(bucket.version,before);
+  const current=await readyProductionClaim(bucket,ideaId,"new",2000,2000);
+  assert.equal(await readyProductionFinishClaim(bucket,expired,outcome,2100),null);
+  assert.equal((await readyProductionRead(bucket,ideaId)).owner,"new");
+  assert.equal(await readyProductionFinishClaim(bucket,{...current,job:{...current.job,attempts:999}},outcome,2100),null);
+  assert.equal((await readyProductionRead(bucket,ideaId)).status,"running");
+  const finished=await readyProductionFinishClaim(bucket,current,outcome,2200);
+  assert.equal(finished.consecutive_pressure_deferrals,1);
+  const after=bucket.version;
+  assert.equal(await readyProductionFinishClaim(bucket,current,outcome,2300),null);
+  assert.equal(bucket.version,after);
 });
