@@ -1,12 +1,18 @@
-param([string]$Commit,[string]$DeployScript,[string]$HandoffScript,[switch]$OwnerAssistedStop,[switch]$AdaptiveTwoTrial,[switch]$AdaptiveThreeTrial,[switch]$SameCapThreeRelease)
+param([string]$Commit,[string]$DeployScript,[string]$HandoffScript,[string]$DeploymentSafetyScript,[switch]$OwnerAssistedStop,[switch]$AdaptiveTwoTrial,[switch]$AdaptiveThreeTrial,[switch]$SameCapThreeRelease)
 $ErrorActionPreference='Stop'
 if($SameCapThreeRelease){if($AdaptiveTwoTrial -or $AdaptiveThreeTrial -or $OwnerAssistedStop){throw 'same_cap_stop_mode_invalid'};$AdaptiveTwoTrial=$true}
 if($AdaptiveThreeTrial){if($AdaptiveTwoTrial -or $OwnerAssistedStop){throw 'dual_three_stop_mode_invalid'};$AdaptiveTwoTrial=$true}
 $priorCap=if($SameCapThreeRelease){3}elseif($AdaptiveThreeTrial){2}else{1}
 $priorEnabled=[bool]($SameCapThreeRelease -or $AdaptiveThreeTrial)
-$floorCpu=if($SameCapThreeRelease -or $AdaptiveThreeTrial){6}else{4}
-$floorRam=if($SameCapThreeRelease -or $AdaptiveThreeTrial){10GB}else{8GB}
-$floorDisk=if($SameCapThreeRelease -or $AdaptiveThreeTrial){35GB}else{30GB}
+# The legacy adaptive flag is also used for protocol/identity/rollback. It
+# does not imply capacity activation in a same-capacity source installation.
+if($SameCapThreeRelease){
+  if(-not $DeploymentSafetyScript -or -not (Test-Path -LiteralPath $DeploymentSafetyScript -PathType Leaf)){throw 'remotion_deployment_policy_unavailable'}
+  . $DeploymentSafetyScript
+}
+$floorCpu=if($AdaptiveThreeTrial){6}else{4}
+$floorRam=if($AdaptiveThreeTrial){10GB}else{8GB}
+$floorDisk=if($AdaptiveThreeTrial){35GB}else{30GB}
 $priorVersion=if($AdaptiveTwoTrial){'2026-12-09-4403-concurrent-memory-v1'}else{'2026-12-06-4090-interrupted-recovery-v1'}
 $priorCommit=if($SameCapThreeRelease){'43abd5b7240f56ecda4e7118ace04458aa9a2c36'}elseif($AdaptiveThreeTrial){'92089794a6a2d6d9dfdf43a984c3e991e185ed59'}elseif($AdaptiveTwoTrial){'107ad3bae4af918f1269f2888d2233cb25f1da63'}else{'747fbfdec8b68a195004b82d6e59f251a88213c2'}
 $expectedCap=if($SameCapThreeRelease -or $AdaptiveThreeTrial){3}elseif($AdaptiveTwoTrial){2}else{1}
@@ -32,10 +38,18 @@ $local='http://127.0.0.1:3333'
 $entered=$false
 $rendererEntered=$false
 $priorOwnerEnv=[Environment]::GetEnvironmentVariable('REMOTION_BOOTSTRAP_ADMISSION_OWNER','Process')
-function Assert-AdaptiveHeadroom([bool]$Fenced){
+function Assert-ReleaseReadiness([bool]$Fenced){
   $h=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 10
   $m=Invoke-RestMethod -Uri "$local/internal/render-capacity" -Headers $rendererHeaders -TimeoutSec 10
   if($h.ok -ne $true -or $h.version -cne $priorVersion -or $h.remotionMaxConcurrent -ne $priorCap -or $h.remotionExecutionCapacity.configured -ne $priorCap -or $h.remotionExecutionCapacity.enabled -ne $priorEnabled -or $h.admissionFence.admissionClosed -ne $Fenced -or $h.admissionFence.activeAcceptedOperations -ne 0 -or $h.remotionActiveRenders -ne 0 -or $h.remotionInFlightJobs -ne 0 -or $h.remotionPreparingJobs -ne 0 -or $h.remotionQueuedRenders -ne 0){throw 'dual_prior_idle_unverified'}
+  if($SameCapThreeRelease){
+    $media=@(Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe' OR Name='ffprobe.exe'" -ErrorAction Stop)
+    $receipt=Assert-RemotionSameCapacityInstallHeadroom -Capacity $m -MediaProcessCount $media.Count
+    $receipt|Add-Member -NotePropertyName fenced -NotePropertyValue $Fenced
+    Write-Output ('REMOTION2846_DEPLOYMENT_HEADROOM='+($receipt|ConvertTo-Json -Compress))
+    return
+  }
+  # Capacity-increasing releases retain their original admission floors.
   if($m.ok -ne $true -or $null -eq $m.sample -or $null -eq $m.sample.sampledAtUtc -or $null -eq $m.sample.cpuBusy -or $null -eq $m.sample.freeMemory -or $null -eq $m.sample.freeDisk -or $m.memory.cooldownActive -ne $false){throw 'dual_telemetry_unavailable'}
   $stamp=[DateTimeOffset]$m.sample.sampledAtUtc
   $age=([DateTimeOffset]::UtcNow-$stamp.ToUniversalTime()).TotalSeconds
@@ -68,7 +82,7 @@ try{
       Start-Sleep -Seconds 3
     }while($idleClock.Elapsed.TotalSeconds -lt 90)
     if($idleSamples -lt 3){throw 'dual_governor_busy'}
-    Assert-AdaptiveHeadroom $false
+    Assert-ReleaseReadiness $false
   }
   # Session 0 boot services may not be manageable by the interactive Ops account.
   # Fail before starting the Runner drain or preparing another archive.
@@ -121,11 +135,11 @@ try{
   if($null -eq $h.remotionJobs){throw 'consumer_job_map_unverified'}
   & python $HandoffScript prepare --renderer $rendererRoot --runner $root @handoffArgs
   if($LASTEXITCODE -ne 0){throw 'durable_terminal_handoff_prepare_failed'}
-  if($AdaptiveTwoTrial){Assert-AdaptiveHeadroom $true}
+  if($AdaptiveTwoTrial){Assert-ReleaseReadiness $true}
   Write-Output 'REMOTION2846_DRAIN_PASS=runner_and_renderer_idle_terminal_handoff_verified'
   # The new process starts with its local admission closed, before listen().
   [Environment]::SetEnvironmentVariable('REMOTION_BOOTSTRAP_ADMISSION_OWNER',$rendererOwner,'Process')
-  & $DeployScript -Service remotion-renderer -Commit $Commit -Yes -RemotionControlledBootstrap -RemotionTerminalHandoffScript $HandoffScript -RemotionOwnerAssistedStop:$OwnerAssistedStop -RemotionAdaptiveTwoTrial:($AdaptiveTwoTrial -and -not $AdaptiveThreeTrial -and -not $SameCapThreeRelease) -RemotionAdaptiveThreeTrial:$AdaptiveThreeTrial -RemotionSameCapThreeRelease:$SameCapThreeRelease
+  & $DeployScript -Service remotion-renderer -Commit $Commit -Yes -RemotionControlledBootstrap -RemotionTerminalHandoffScript $HandoffScript -RemotionDeploymentSafetyScript $DeploymentSafetyScript -RemotionOwnerAssistedStop:$OwnerAssistedStop -RemotionAdaptiveTwoTrial:($AdaptiveTwoTrial -and -not $AdaptiveThreeTrial -and -not $SameCapThreeRelease) -RemotionAdaptiveThreeTrial:$AdaptiveThreeTrial -RemotionSameCapThreeRelease:$SameCapThreeRelease
   if($LASTEXITCODE -and $LASTEXITCODE -ne 0){throw 'deploy_script_failed'}
   $h=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
   $p=Invoke-RestMethod -Uri 'https://render.chicagoshining.com/health' -TimeoutSec 15
@@ -148,7 +162,7 @@ try{
 }catch{
   # Log only an allowlisted error identifier, never exception text or credentials.
   $reason=[string]$_.FullyQualifiedErrorId
-  if($reason -match '\A(?:dual_[a-z_]+|expected_prior_renderer_unverified|remotion_listener_[a-z_]+|drain_[a-z_]+|active_jobs_not_drained|durable_terminal_handoff_prepare_failed|new_runtime_unverified|inactive_4403_capacity_unverified|exact_deploy_commit_unverified|runner_gate_not_acknowledged|renderer_gate_not_acknowledged|independent_terminal_handoff_readback_failed|new_renderer_gate_release_unverified)\z'){
+  if($reason -match '\A(?:dual_[a-z_]+|remotion_deployment_[a-z_]+|expected_prior_renderer_unverified|remotion_listener_[a-z_]+|drain_[a-z_]+|active_jobs_not_drained|durable_terminal_handoff_prepare_failed|new_runtime_unverified|inactive_4403_capacity_unverified|exact_deploy_commit_unverified|runner_gate_not_acknowledged|renderer_gate_not_acknowledged|independent_terminal_handoff_readback_failed|new_renderer_gate_release_unverified)\z'){
     Write-Output ('REMOTION2846_LOCAL_ERROR='+$reason)
   }else{Write-Output 'REMOTION2846_LOCAL_ERROR=unclassified_local_exception'}
   throw
