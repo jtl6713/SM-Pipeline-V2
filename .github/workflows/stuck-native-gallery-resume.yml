@@ -40,6 +40,8 @@ jobs:
           assert 'recyDxnP5JdfiPjVG' not in body
           assert '_adopt_existing_review_slides' in source
           assert '_select_crop_receipt' in source
+          assert '.stuck-native-gallery-resume-v2' in body
+          assert '409' in body
           PY
   resume:
     if: github.ref == 'refs/heads/main'
@@ -54,12 +56,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          ready=0
           for i in $(seq 1 90); do
             if curl -fsS --max-time 20 'https://pipeline.chicagoshining.com/health' -o /tmp/runner-health.json \
               && jq -e '.ok==true and .service=="pipeline-runner" and .version=="2026-12-19-stuck-native-gallery-recovery" and .studio_write_source=="supabase" and .supabase_pipeline_writes==true' /tmp/runner-health.json >/dev/null; then
-              echo "runner_version_ready=PASS"
-              exit 0
+              ready=$((ready + 1))
+              if [ "$ready" -ge 3 ]; then
+                echo "runner_version_ready=PASS"
+                exit 0
+              fi
+              sleep 10
+              continue
             fi
+            ready=0
             sleep 20
           done
           echo "runner_version_ready=FAILED"
@@ -113,7 +122,7 @@ jobs:
             @{request="rec1wSpbYucf0yyNP"; job="spj-4e1758a1c58c"; outputs=@(13298)},
             @{request="recF1KmPU2sXMFTxe"; job="spj-47b4b9721330"; outputs=@(13311)}
           )
-          $marker = Join-Path (Split-Path $p) ".stuck-native-gallery-resume-v1"
+          $marker = Join-Path (Split-Path $p) ".stuck-native-gallery-resume-v2"
           $fs = [System.IO.File]::Open($marker,[System.IO.FileMode]::CreateNew,[System.IO.FileAccess]::Write)
           $fs.Dispose()
           foreach ($item in $scope) {
@@ -142,12 +151,26 @@ jobs:
               'command': Path('/tmp/stuck-gallery-resume.ps1').read_text(), 'confirm': True
           }))
           PY
-          code=$(curl -sS --max-time 25 -o /tmp/stuck-gallery-start.json -w '%{http_code}' \
-            -X POST 'https://ops.chicagoshining.com/api/shell' \
-            -H "Authorization: Bearer $OPS_RUN_TOKEN" -H 'Content-Type: application/json' \
-            --data-binary @/tmp/stuck-gallery-resume-command.json || true)
-          [ "$code" = 200 ] || [ "$code" = 202 ]
-          job=$(jq -er '.job.id // .jobId' /tmp/stuck-gallery-start.json)
+          job=''
+          for attempt in $(seq 1 36); do
+            code=$(curl -sS --max-time 25 -o /tmp/stuck-gallery-start.json -w '%{http_code}' \
+              -X POST 'https://ops.chicagoshining.com/api/shell' \
+              -H "Authorization: Bearer $OPS_RUN_TOKEN" -H 'Content-Type: application/json' \
+              --data-binary @/tmp/stuck-gallery-resume-command.json || true)
+            if [ "$code" = 200 ] || [ "$code" = 202 ]; then
+              job=$(jq -er '.job.id // .jobId' /tmp/stuck-gallery-start.json)
+              echo "stuck_gallery_ops_admitted=$job"
+              break
+            fi
+            if [ "$code" != 409 ]; then
+              echo "stuck_gallery_ops_http=$code"
+              jq -c '{ok,error,message,jobId,job:{id:.job.id,status:.job.status}}' /tmp/stuck-gallery-start.json 2>/dev/null || true
+              exit 1
+            fi
+            echo "stuck_gallery_ops_busy attempt=$attempt"
+            sleep 10
+          done
+          [ -n "$job" ] || { echo "stuck_gallery_ops_busy=FAILED"; exit 1; }
           for i in $(seq 1 80); do
             curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_RUN_TOKEN" \
               "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/stuck-gallery-result.json
@@ -155,10 +178,12 @@ jobs:
             if [ "$status" = ok ]; then
               jq -r '.job.log // ""' /tmp/stuck-gallery-result.json > /tmp/stuck-gallery-safe-readback.log
               grep -c 'stuck_gallery_resume_accepted=true' /tmp/stuck-gallery-safe-readback.log | grep -qx 6
+              echo "stuck_gallery_resume=PASS"
               exit 0
             fi
             if [ "$status" = failed ]; then
               echo "stuck_gallery_resume=FAILED"
+              jq -r '.job.log // ""' /tmp/stuck-gallery-result.json | tail -n 40 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
               exit 1
             fi
             sleep 3
