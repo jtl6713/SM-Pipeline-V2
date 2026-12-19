@@ -1454,12 +1454,32 @@ function Get-LatestBackup([string]$ServiceName) {
     return $null
 }
 
+# Host-local ownership is shared by manual shells and the Ops-triggered
+# installer. Hold the handle until receipt/history and worktree cleanup finish;
+# an interrupted process releases it automatically. Never unlink the lock file.
+function Enter-OpsDeploymentLock {
+    param([string]$LogDirectory)
+    $null=[IO.Directory]::CreateDirectory($LogDirectory)
+    $path=Join-Path $LogDirectory 'ops-dashboard-deployment.lock'
+    try {
+        return [IO.File]::Open($path,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    } catch [IO.IOException] {
+        throw 'Ops deployment ownership unavailable (another deployment may be active); no service stop, source change or receipt write performed.'
+    }
+}
+
 if ([string]::IsNullOrWhiteSpace($Service)) {
     $Service = Select-Service
 }
 
 $Config = $ServiceMap[$Service]
 if (-not $Config) { throw "Unknown service: $Service" }
+
+$opsDeploymentLock=$null
+try {
+if ($Service -eq 'ops-dashboard') {
+    $opsDeploymentLock=Enter-OpsDeploymentLock -LogDirectory $LogBase
+}
 
 $RuntimeRoot = Join-Path $PipelineRoot ([string]$Config.RuntimePath)
 $RepoServicePath = [string]$Config.RepoPath
@@ -2002,4 +2022,8 @@ finally {
         }
         catch {}
     }
+}
+
+} finally {
+    if ($null -ne $opsDeploymentLock) { $opsDeploymentLock.Dispose() }
 }
