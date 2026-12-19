@@ -34,6 +34,15 @@ function validate(body){
     body.digests.some(x=>typeof x!=='string'||!HEX64.test(x)))throw Error('protected_maintenance_request_invalid');
   return {schema:SCHEMA,commit:body.commit,mode:body.mode,digests:[...body.digests],confirm:true};
 }
+function installedCommit(root){
+  try{
+    const m=JSON.parse(fs.readFileSync(path.join(root,'.smv2-deployment.json'),'utf8'));
+    const managed=['server.js','protected-maintenance.cjs','protected-maintenance-cleanup.ps1'];
+    if(m.service==='ops-dashboard'&&HEX40.test(m.deployed_commit)&&typeof m.deployed_commit==='string'&&
+      Array.isArray(m.managed_files)&&managed.every(f=>m.managed_files.includes(f)))return m.deployed_commit;
+  }catch{}
+  return null;
+}
 function capability(){return {schema:SCHEMA,execution_ms:EXECUTION_MS,cleanup_ms:CLEANUP_MS,exit_grace_ms:EXIT_GRACE_MS,modes:Object.keys(MODES)};}
 function buildCommand(request){
   const b=validate(request);
@@ -81,7 +90,7 @@ function createSupervisor({root,opsToken,appendLog,onTerminal,spawnChild=spawn,n
   const dir=path.join(root,'Services','ops-dashboard','logs');
   const marker=path.join(dir,'protected-maintenance-active.json');
   const helper=path.join(root,'Services','ops-dashboard','protected-maintenance-cleanup.ps1');
-  const blocked=()=>fs.existsSync(marker);
+  const blocked=()=>{try{fs.statSync(marker);return true;}catch(e){return e.code!=='ENOENT';}};
   let active=null;
   function update(record){atomic(marker,record);}
   function proofEnv(record,phase){
@@ -222,4 +231,4 @@ function createSupervisor({root,opsToken,appendLog,onTerminal,spawnChild=spawn,n
   }
   return {start,restore,blocked,lookup,available:()=>Boolean(opsToken)&&fs.existsSync(helper)};
 }
-module.exports={SCHEMA,EXECUTION_MS,CLEANUP_MS,EXIT_GRACE_MS,MODES,SOURCES,validate,capability,buildCommand,owner,cleanupEligible,outcomes,createSupervisor};
+module.exports={SCHEMA,EXECUTION_MS,CLEANUP_MS,EXIT_GRACE_MS,MODES,SOURCES,validate,installedCommit,capability,buildCommand,owner,cleanupEligible,outcomes,createSupervisor};
