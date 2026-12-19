@@ -662,7 +662,8 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
         denialObservation.denial_owner===value.owner &&
         denialObservation.denial_attempt===value.attempts &&
         denialObservation.denial_reason===outcome.pressure_reason &&
-        ["global_production_pressure","profile_production_pressure"].includes(outcome.pressure_reason) &&
+        ["global_production_pressure","profile_production_pressure",
+         "committed_production_pressure","committed_profile_production_pressure"].includes(outcome.pressure_reason) &&
         denialObservation.observed_at_ms>=Date.parse(value.updated_at)) {
       next.pressure_denial_witness=pressureWitnessFingerprint(next,denialObservation,nowMs);
     }

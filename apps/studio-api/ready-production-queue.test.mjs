@@ -978,7 +978,7 @@ test("#5098 unproven denial cannot establish a suppression baseline",async()=>{
     const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001";
     await readyProductionEnqueue(bucket,{ideaId,profileId});
     const lease=await readyProductionClaim(bucket,ideaId,"owner-a",1000,10000);
-    const reason=scenario==="unavailable"?"inventory_unavailable":"global_production_pressure";
+    const reason=scenario==="unavailable"?"production_inventory_unavailable":"global_production_pressure";
     const proof=proofFor(lease.job,scenario==="stale"?999:1500,{
       denial_kind:"capacity",denial_owner:scenario==="wrong-owner"?"other":lease.owner,
       denial_attempt:lease.job.attempts,denial_reason:reason});
@@ -989,5 +989,22 @@ test("#5098 unproven denial cannot establish a suppression baseline",async()=>{
     const late=proofFor(denied,3000);
     assert.equal((await readyProductionRecordPressureWitness(bucket,denied,late,3000)).reason,"unverified");
     assert.equal(readyProductionPressureWitnessDecision({...denied,pressure_change_witness:late},late,3000),"normal");
+  }
+});
+
+test("#5098 complete denial contract covers both physical inventory and submitted reservation capacity",async()=>{
+  for (const reason of ["global_production_pressure","profile_production_pressure",
+    "committed_production_pressure","committed_profile_production_pressure"]) {
+    const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001";
+    await readyProductionEnqueue(bucket,{ideaId,profileId});
+    const lease=await readyProductionClaim(bucket,ideaId,"owner-a",1000,10000);
+    const proof=proofFor(lease.job,1500,{denial_kind:"capacity",denial_owner:lease.owner,
+      denial_attempt:lease.job.attempts,denial_reason:reason});
+    const denied=await readyProductionFinishClaim(bucket,lease,{
+      status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000,
+      pressure_reason:reason,pressure_denial_observation:proof},2000);
+    const settled=await readyProductionRecordPressureWitness(bucket,denied,proofFor(denied,3000),3000);
+    assert.equal(settled.recorded,true);
+    assert.equal(readyProductionPressureWitnessDecision(settled.job,proofFor(denied,3000),3000),"unchanged");
   }
 });
