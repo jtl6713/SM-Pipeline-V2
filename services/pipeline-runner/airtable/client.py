@@ -120,6 +120,17 @@ class AirtableClient:
                                   expected_fingerprint=expected_fingerprint,operation=operation)
         return {"id":record_id,"fields":fields}
 
+    def commit_fb_followup_receipt(self, record_id: str, fields: dict, *, stage: str,
+                                    expected_lock_at: str, expected_post_id: str,
+                                    expected_fingerprint: str, expected_fb_state: str,
+                                    expected_publish_status: str) -> dict:
+        from supabase_pipeline import commit_fb_followup_atomic_receipt
+        commit_fb_followup_atomic_receipt(self._settings, record_id, fields, stage=stage,
+            expected_lock_at=expected_lock_at, expected_post_id=expected_post_id,
+            expected_fingerprint=expected_fingerprint, expected_fb_state=expected_fb_state,
+            expected_publish_status=expected_publish_status)
+        return {"id": record_id, "fields": fields}
+
     def update_record(self, table_id: str, record_id: str, fields: dict, *, typecast: bool = False) -> dict:
         from settings_store import commit_setting
 
