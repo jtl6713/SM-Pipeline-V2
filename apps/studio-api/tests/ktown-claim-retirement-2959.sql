@@ -74,7 +74,13 @@ INSERT INTO public.factory_narration_render_4891(revision_id,audio_claim_id,stat
  VALUES ('1a6c7049-f695-40d8-97df-36986b9c53d0','b695663a-58eb-462d-9c43-230052627ff5','attached','job-20261219042124-4aa06b7d-c433638d455d3b6b8462f7922c80d6e8',
  '{"claim_id":"1a6c7049-f695-40d8-97df-36986b9c53d0","job_id":"job-20261219042124-4aa06b7d-c433638d455d3b6b8462f7922c80d6e8","filename":"managed-v1-job-20261219042124-4aa06b7d-c433638d455d3b6b8462f7922c80d6e8-d3fda0bbe31c92f5b38f7e4b3ecc4168.mp4"}',clock_timestamp()),
  ('4e53508c-a715-42c2-873b-53abd1e91370','b695663a-58eb-462d-9c43-230052627ff5','bound',NULL,NULL,clock_timestamp());
+-- Production uses stored generated columns; BEFORE UPDATE sees undefined NEW values.
+ALTER TABLE public.platform_outputs
+ ADD COLUMN remotion_props_text text GENERATED ALWAYS AS (remotion_props::text) STORED,
+ ADD COLUMN production_request_output_text text GENERATED ALWAYS AS (coalesce(error_messages->>'Production_Request_Output','')) STORED,
+ ADD COLUMN home_failure_candidate boolean GENERATED ALWAYS AS (lower(coalesce(output_status,'')) LIKE '%failed%') STORED;
 \ir ../migrations/20261219_ktown_claim_retirement_2959.sql
+\ir ../migrations/20261219_ktown_retirement_generated_guard_2959.sql
 CREATE TRIGGER guard_staged_narration BEFORE UPDATE ON public.platform_outputs FOR EACH ROW EXECUTE FUNCTION public.studio_4891_guard_staged_narration();
 DO $$
 DECLARE e jsonb:=jsonb_build_object('schema','studio.ktown-discard-host.1','correction_disabled',true,'runner_idle',true,'bound_admission_absent',true,'terminal','{"schema":1,"claim":"1a6c7049-f695-40d8-97df-36986b9c53d0","jobId":"job-20261219042124-4aa06b7d-c433638d455d3b6b8462f7922c80d6e8","filename":"managed-v1-job-20261219042124-4aa06b7d-c433638d455d3b6b8462f7922c80d6e8-d3fda0bbe31c92f5b38f7e4b3ecc4168.mp4","admissionDigest":"6ed0cb0124451d858613420cf481fe35eea4bca5ba9617182d7e7f730fc0fc8c","status":"completed","createdAt":"2026-12-19T04:21:24.017Z","updatedAt":"2026-12-19T04:21:43.938Z","completedAt":"2026-12-19T04:21:43.938Z","artifact":{"bytes":5878176,"sha256":"45ff433303ede56aab5e0e4eb6ddf9eab837a14af1ad2c829eb3f9fe7584e6a5"}}'::jsonb);
