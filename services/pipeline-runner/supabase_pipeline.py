@@ -719,8 +719,8 @@ def _merge_json_bag(settings: dict, table: str, record_id: str, column: str, pat
     return merged
 
 
-def _partial_output_bag_and_json(settings: dict, record: dict) -> dict:
-    """Bag + JSON columns for a partial Output mutation (TTD1 publish_id, etc.)."""
+def _partial_output_delta(record: dict) -> tuple[dict, dict]:
+    """Return sparse bag delta and JSON-column patch without database I/O."""
     fields = record.get("fields") or {}
     body: dict[str, Any] = {}
     bag = _pack(fields, TYPED_OUTPUT, OUTPUT_EXCLUDE)
@@ -738,10 +738,6 @@ def _partial_output_bag_and_json(settings: dict, record: dict) -> dict:
     for key in fields:
         if key in TYPED_OUTPUT:
             bag[key] = ""
-    if bag:
-        body["error_messages"] = _merge_json_bag(
-            settings, "platform_outputs", record["id"], "error_messages", bag
-        )
     for airtable_key, column in OUTPUT_JSON_COLUMNS.items():
         if airtable_key not in fields:
             continue
@@ -750,8 +746,44 @@ def _partial_output_bag_and_json(settings: dict, record: dict) -> dict:
             body[column] = parsed
         elif fields.get(airtable_key) in (None, ""):
             body[column] = None
+    return bag, body
+
+
+def _partial_output_bag_and_json(settings: dict, record: dict) -> dict:
+    """Existing sparse writer retains its legacy merge until each lane migrates."""
+    bag, body = _partial_output_delta(record)
+    if bag:
+        body["error_messages"] = _merge_json_bag(
+            settings, "platform_outputs", record["id"], "error_messages", bag
+        )
     return body
 
+
+def commit_ttd1_atomic_receipt(settings: dict, record_id: str, fields: dict, *,
+                               expected_lock_at: str, expected_prior_publish_id: str) -> None:
+    """Candidate exact TTD1 accepted receipt writer; no GET or fallback.
+
+    Only call after the protected SQL release and fenced stage integration.
+    A missing/ambiguous acknowledgement is not permission to initialize again.
+    """
+    import re
+
+    if not re.fullmatch(r"rec[A-Za-z0-9]{14}", record_id or "") or not expected_lock_at:
+        raise ValueError("Missing exact TTD1 receipt identity")
+    record = {"id": record_id, "fields": fields}
+    bag, json_columns = _partial_output_delta(record)
+    typed = {**_partial_patch(record, "output"), **json_columns}
+    payload = {
+        "p_record_id": record_id,
+        "p_expected_lock_at": expected_lock_at,
+        "p_expected_prior_publish_id": expected_prior_publish_id or "",
+        "p_typed": typed,
+        "p_delta": bag,
+    }
+    receipt = _rest(settings, "rpc/studio_commit_ttd1_receipt_5098", "POST",
+                    payload, prefer="return=representation")
+    if receipt != {"committed": True}:
+        raise RuntimeError("TTD1 exact atomic receipt not confirmed")
 
 def _partial_content_extras(settings: dict, record: dict) -> dict:
     fields = record.get("fields") or {}
