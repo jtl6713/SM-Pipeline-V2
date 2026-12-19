@@ -72,7 +72,7 @@ def process_request(
         return {"processed": False, "reason": "missing_output_record_id", **result}
 
     client = AirtableClient()
-    output = client.get_record(PLATFORM_OUTPUTS_TABLE, record_id)
+    output = client.get_ttd2_poll_record(record_id)
     if test_run_id and field_str(output, "Test_Run_ID") != test_run_id:
         return {"processed": False, "reason": "test_run_mismatch", **result}
 
