@@ -423,8 +423,12 @@ def try_list_supabase_records(
         "Output_ID", "Test_Run_ID", "Replace_Transaction_ID", "Replace_Fingerprint",
     ]
     output_promote_only = table_id == PLATFORM_OUTPUTS_TABLE and fields == ["Output_ID", "Output_Notes"]
+    output_sibling_display_only = (
+        table_id == PLATFORM_OUTPUTS_TABLE
+        and tuple(fields or ()) == _TTD_SIBLING_DISPLAY_FIELDS
+    )
     if fields and columns and any(name not in columns for name in fields) and not (
-        output_dispatch_only or output_promote_only
+        output_dispatch_only or output_promote_only or output_sibling_display_only
     ):
         return None
     order_column = "airtable_record_id"
@@ -548,6 +552,15 @@ _EXPLICIT_FIELD_BAGS = {
 # their existing path, and exact get_record/transaction reads never use this.
 _OUTPUT_PROJECTION_EXCLUDED = frozenset({"Output_Title", "FB_Resolved_Publish_Mode"})
 
+# TTD3 finished-video email only: status labels, schedule and permalink.
+# Recommended_Publication_At is a legacy bag key, not a typed output column.
+# Do not generalize arbitrary bag-only projections into operational reads.
+_TTD_SIBLING_DISPLAY_FIELDS = (
+    "Platform", "Studio_Output_Type", "Format", "Platform_Output_Type",
+    "Platform_Post_URL", "Publish_Status", "Scheduled_Post_Date",
+    "Recommended_Publication_At", "Output_Status",
+)
+
 
 def _explicit_field_projection(
     table_id: str, fields: list[str] | None,
@@ -560,7 +573,14 @@ def _explicit_field_projection(
     """
     bag = _EXPLICIT_FIELD_BAGS.get(table_id)
     columns = _columns_for(table_id)
-    if not bag or not fields or len(fields) > 12 or any(name not in columns for name in fields):
+    sibling_display = (
+        table_id == PLATFORM_OUTPUTS_TABLE
+        and tuple(fields or ()) == _TTD_SIBLING_DISPLAY_FIELDS
+    )
+    if not bag or not fields or len(fields) > 12 or any(
+        name not in columns and not (sibling_display and name == "Recommended_Publication_At")
+        for name in fields
+    ):
         return None
     if table_id == PLATFORM_OUTPUTS_TABLE and _OUTPUT_PROJECTION_EXCLUDED.intersection(fields):
         return None
@@ -568,8 +588,8 @@ def _explicit_field_projection(
     required = {"airtable_record_id"}
     aliases: list[tuple[str, str, str | None]] = []
     for index, name in enumerate(dict.fromkeys(fields)):
-        column = columns[name]
-        if column not in required:
+        column = columns.get(name)
+        if column is not None and column not in required:
             selected.append(column)
             required.add(column)
         alias = f"compat_explicit_{index}"
