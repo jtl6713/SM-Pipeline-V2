@@ -1,0 +1,498 @@
+{
+  "schema_version": 1,
+  "issue": 4891,
+  "review_date": "2026-12-18",
+  "status": "observed_candidate_only_not_factory_approval",
+  "notes": [
+    "This is pre-correction evidence, not a live authorization, signed QA receipt, provider absence proof, or post-render review.",
+    "Source SHA is from exact indexed canonical output reads; photo checksums are from retained local renderer source cache. Cover visuals were observed in browser; cover bytes are not pinned here. Revalidate evidence and source freshness in protected receipt installation.",
+    "Stories retain the existing 10-second single-photo treatment and must not use longer feed narration.",
+    "Do not release any existing publication hold; no published sibling in scope."
+  ],
+  "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+  "market": "Los Angeles",
+  "voice_id": "hv8WzBOrsvuSUeIQGOCM",
+  "shared_watermark": {
+    "catalog_record_id": "recTnq3abS2rcsTzK",
+    "policy": "factory-correction-branding-preflight.mjs",
+    "sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344"
+  },
+  "catalog_evidence": [
+    {
+      "asset_record_id": "rec0ktOAaldOVifXE",
+      "location": "Koreatown, Los Angeles, California, USA",
+      "rights_status": "Owned",
+      "available": true,
+      "owner_profile": "recF7UAn0LkMZZrWZ"
+    },
+    {
+      "asset_record_id": "rec2Dr75rPvLv8fAZ",
+      "location": "Little Tokyo, Los Angeles",
+      "rights_status": "Owned",
+      "available": true,
+      "owner_profile": "recF7UAn0LkMZZrWZ"
+    },
+    {
+      "asset_record_id": "recexRhXGWhxpE1CD",
+      "location": "Little Tokyo, Downtown Los Angeles, California, USA",
+      "rights_status": "Owned",
+      "available": true,
+      "owner_profile": "recF7UAn0LkMZZrWZ"
+    },
+    {
+      "asset_record_id": "recgi2oRREkNrMgV1",
+      "location": "Little Tokyo, Los Angeles",
+      "rights_status": "Owned",
+      "available": true,
+      "owner_profile": "recF7UAn0LkMZZrWZ"
+    },
+    {
+      "asset_record_id": "recLhFKKnkUblLF6q",
+      "location": "Los Angeles - Koreatown",
+      "rights_status": "Owned",
+      "available": true,
+      "owner_profile": "recF7UAn0LkMZZrWZ"
+    },
+    {
+      "asset_record_id": "recpgB26bPhEiv26Y",
+      "location": "Little Tokyo, Los Angeles",
+      "rights_status": "Owned",
+      "available": true,
+      "owner_profile": "recF7UAn0LkMZZrWZ"
+    },
+    {
+      "asset_record_id": "recR7FCRGgy4YFHQ9",
+      "location": "Little Tokyo, Los Angeles",
+      "rights_status": "Owned",
+      "available": true,
+      "owner_profile": "recF7UAn0LkMZZrWZ"
+    },
+    {
+      "asset_record_id": "rectFc2MF9VuzhpfP",
+      "location": "Little Tokyo, Los Angeles",
+      "rights_status": "Owned",
+      "available": true,
+      "owner_profile": "recF7UAn0LkMZZrWZ"
+    },
+    {
+      "asset_record_id": "rectTp3ORUmRL5utm",
+      "location": "Little Tokyo, Los Angeles, California",
+      "rights_status": "Owned",
+      "available": true,
+      "owner_profile": "recF7UAn0LkMZZrWZ"
+    },
+    {
+      "asset_record_id": "recXuVg6YQmOg19z5",
+      "location": "Little Tokyo, Downtown Los Angeles, Los Angeles",
+      "rights_status": "Owned",
+      "available": true,
+      "owner_profile": "recF7UAn0LkMZZrWZ"
+    },
+    {
+      "asset_record_id": "reczKYti5jqhxd7Xr",
+      "location": "Koreatown, Los Angeles",
+      "rights_status": "Owned",
+      "available": true,
+      "owner_profile": "recF7UAn0LkMZZrWZ"
+    },
+    {
+      "asset_record_id": "reczW479okdZ8yaKn",
+      "location": "Koreatown, Los Angeles",
+      "rights_status": "Owned",
+      "available": true,
+      "owner_profile": "recF7UAn0LkMZZrWZ"
+    }
+  ],
+  "groups": {
+    "little-tokyo-feed": {
+      "caption": "Explore a cozy afternoon in Little Tokyo, Los Angeles—steaming bowls, matcha, manga shops, and neighborhood boutiques. Where would you start?",
+      "hashtags": "#LosAngeles #LittleTokyoLA #JapaneseFood #LAEats #HiddenGems",
+      "narration": "Spend an afternoon in Little Tokyo, Los Angeles. Explore the neighborhood at your own pace, from noodle shops and matcha counters to manga stores and little boutiques."
+    },
+    "ktown-feed": {
+      "caption": "K-Town Neon Night in Los Angeles: neon lights, sizzling grills, and the energy of Koreatown after dark. Save this for your next LA night out.",
+      "hashtags": "#LosAngeles #KoreatownLA #LANightlife #NeonNights #LAEats",
+      "narration": "After dark, Los Angeles' Koreatown comes alive with glowing signs, lively streets, and the promise of a great late-night bite. Save K-Town for your next LA adventure."
+    },
+    "ktown-story": {
+      "caption": "K-Town Neon Night in Los Angeles: neon lights, lively streets and late-night flavor.",
+      "hashtags": "#LosAngeles #KoreatownLA #LANightlife #NeonNights #LAEats",
+      "narration": "Koreatown after dark in Los Angeles: glowing signs, lively streets, and late-night flavor."
+    }
+  },
+  "outputs": [
+    {
+      "output_number": 12977,
+      "output_id": "7556cc27-5b35-4d5a-a3b9-b10b6a41387d",
+      "record_id": "recnRiEibzoPjGorD",
+      "content_item_id": "a1198948-b07c-48a3-b561-85a4427dbc26",
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "observed_updated_at": "2026-12-18 05:34:54.695+00",
+      "source_sha256": "4113d25c98b1d87e05209bca0dea3d7580e93ece86b73cc47c629e5189bee8c3",
+      "render_job": "job-20261218052854-0b0affdc-6fa68f1102cfd1fafc94a7b28d02809c",
+      "platform": "Instagram",
+      "format": "Reel",
+      "group": "little-tokyo-feed",
+      "frames": 900,
+      "fps": 30,
+      "original_voiceover_seconds": 20.990839,
+      "ordered_photos": [
+        {
+          "asset": "recpgB26bPhEiv26Y",
+          "sha": "d9748dec78f38ac157b60bf74e18a175a2baeaa56783786d755fbe436b524990"
+        },
+        {
+          "asset": "recexRhXGWhxpE1CD",
+          "sha": "a2533de2226c98a70da05c0db4bbfe27787658aebbea51d3f2c880aa9ad4a8dc"
+        },
+        {
+          "asset": "rec2Dr75rPvLv8fAZ",
+          "sha": "67873c9bfe5735b1bd85e8d83ba42ad4f6a05928f6d50644e813770167faddc9"
+        },
+        {
+          "asset": "recR7FCRGgy4YFHQ9",
+          "sha": "9b899612eb87564587872e8eca1fc21dfbd7fab57bd6a7bb571e58d0b8f04129"
+        },
+        {
+          "asset": "recXuVg6YQmOg19z5",
+          "sha": "4d4df38c80358eb299ef8a35e53663218b9b0798ed46c063cbbe4d6c4e1bbe83"
+        },
+        {
+          "asset": "recgi2oRREkNrMgV1",
+          "sha": "85999d15e796bd9abd558585d11cc9ca82b339eee9a870829fff460f6aa2a99d"
+        },
+        {
+          "asset": "rectTp3ORUmRL5utm",
+          "sha": "6535d19ff0096362ac45bf2333444c3ac55f9d5adf0fe47e7ef5cffbe5bbf839"
+        },
+        {
+          "asset": "rectFc2MF9VuzhpfP",
+          "sha": "c13949266631d01c7c24a6f0a5353a913a672e28ea08d0d78c355675ad743ccc"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_reference": "recWEZAeKH7qtg2qr/cover-9x16.png",
+      "pre_correction_review": "source photos independently examined; canonical catalog ownership/location checked; corresponding cover visually examined; final corrected media not yet available"
+    },
+    {
+      "output_number": 13154,
+      "output_id": "a052d926-9026-4c1e-b4f9-549f26b7898f",
+      "record_id": "reclzyAJvjBppnBeQ",
+      "content_item_id": "a1198948-b07c-48a3-b561-85a4427dbc26",
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "observed_updated_at": "2026-12-18 05:44:53.801+00",
+      "source_sha256": "7bb528b397e6d01407961ef5d8e6c2d0bacb1e0dc7d4a08666fd7d9e3108998d",
+      "render_job": "job-20261218053128-45e767da-b01e1027e745cd2a3499bbcea30bb0b4",
+      "platform": "Facebook",
+      "format": "Reel",
+      "group": "little-tokyo-feed",
+      "frames": 900,
+      "fps": 30,
+      "original_voiceover_seconds": 20.990839,
+      "ordered_photos": [
+        {
+          "asset": "recpgB26bPhEiv26Y",
+          "sha": "d9748dec78f38ac157b60bf74e18a175a2baeaa56783786d755fbe436b524990"
+        },
+        {
+          "asset": "recexRhXGWhxpE1CD",
+          "sha": "a2533de2226c98a70da05c0db4bbfe27787658aebbea51d3f2c880aa9ad4a8dc"
+        },
+        {
+          "asset": "rec2Dr75rPvLv8fAZ",
+          "sha": "67873c9bfe5735b1bd85e8d83ba42ad4f6a05928f6d50644e813770167faddc9"
+        },
+        {
+          "asset": "recR7FCRGgy4YFHQ9",
+          "sha": "9b899612eb87564587872e8eca1fc21dfbd7fab57bd6a7bb571e58d0b8f04129"
+        },
+        {
+          "asset": "recXuVg6YQmOg19z5",
+          "sha": "4d4df38c80358eb299ef8a35e53663218b9b0798ed46c063cbbe4d6c4e1bbe83"
+        },
+        {
+          "asset": "recgi2oRREkNrMgV1",
+          "sha": "85999d15e796bd9abd558585d11cc9ca82b339eee9a870829fff460f6aa2a99d"
+        },
+        {
+          "asset": "rectTp3ORUmRL5utm",
+          "sha": "6535d19ff0096362ac45bf2333444c3ac55f9d5adf0fe47e7ef5cffbe5bbf839"
+        },
+        {
+          "asset": "rectFc2MF9VuzhpfP",
+          "sha": "c13949266631d01c7c24a6f0a5353a913a672e28ea08d0d78c355675ad743ccc"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_reference": "recWEZAeKH7qtg2qr/cover-9x16.png",
+      "pre_correction_review": "source photos independently examined; canonical catalog ownership/location checked; corresponding cover visually examined; final corrected media not yet available"
+    },
+    {
+      "output_number": 13155,
+      "output_id": "4f03fd77-5701-456d-a3d7-814dab097ec0",
+      "record_id": "recHsXbr3d6Hf9XBH",
+      "content_item_id": "a1198948-b07c-48a3-b561-85a4427dbc26",
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "observed_updated_at": "2026-12-18 05:49:56.504+00",
+      "source_sha256": "15295cadcac4f08985878994f1ec384e5100a84f3e7ce6fd87d47e4ba8a19fbd",
+      "render_job": "job-20261218053432-98ab41a5-dc1ee54f5c63e088815f7d674fb25f83",
+      "platform": "TikTok",
+      "format": "Video Draft",
+      "group": "little-tokyo-feed",
+      "frames": 900,
+      "fps": 30,
+      "original_voiceover_seconds": 20.990839,
+      "ordered_photos": [
+        {
+          "asset": "recpgB26bPhEiv26Y",
+          "sha": "d9748dec78f38ac157b60bf74e18a175a2baeaa56783786d755fbe436b524990"
+        },
+        {
+          "asset": "recexRhXGWhxpE1CD",
+          "sha": "a2533de2226c98a70da05c0db4bbfe27787658aebbea51d3f2c880aa9ad4a8dc"
+        },
+        {
+          "asset": "rec2Dr75rPvLv8fAZ",
+          "sha": "67873c9bfe5735b1bd85e8d83ba42ad4f6a05928f6d50644e813770167faddc9"
+        },
+        {
+          "asset": "recR7FCRGgy4YFHQ9",
+          "sha": "9b899612eb87564587872e8eca1fc21dfbd7fab57bd6a7bb571e58d0b8f04129"
+        },
+        {
+          "asset": "recXuVg6YQmOg19z5",
+          "sha": "4d4df38c80358eb299ef8a35e53663218b9b0798ed46c063cbbe4d6c4e1bbe83"
+        },
+        {
+          "asset": "recgi2oRREkNrMgV1",
+          "sha": "85999d15e796bd9abd558585d11cc9ca82b339eee9a870829fff460f6aa2a99d"
+        },
+        {
+          "asset": "rectTp3ORUmRL5utm",
+          "sha": "6535d19ff0096362ac45bf2333444c3ac55f9d5adf0fe47e7ef5cffbe5bbf839"
+        },
+        {
+          "asset": "rectFc2MF9VuzhpfP",
+          "sha": "c13949266631d01c7c24a6f0a5353a913a672e28ea08d0d78c355675ad743ccc"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_reference": "recWEZAeKH7qtg2qr/cover-9x16.png",
+      "pre_correction_review": "source photos independently examined; canonical catalog ownership/location checked; corresponding cover visually examined; final corrected media not yet available"
+    },
+    {
+      "output_number": 13156,
+      "output_id": "9ce666d2-e474-4e1e-a669-1b00ec9add85",
+      "record_id": "recCVgxxVgphRfGED",
+      "content_item_id": "a1198948-b07c-48a3-b561-85a4427dbc26",
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "observed_updated_at": "2026-12-18 06:04:54.685+00",
+      "source_sha256": "a45c278e7990fc5f99ef589995c008132d051549fe674d1bed98dd4bacd4fdc6",
+      "render_job": "job-20261218053602-3f88d06d-df8bf1430e598192e5dced4395dc32fd",
+      "platform": "YouTube",
+      "format": "Short",
+      "group": "little-tokyo-feed",
+      "frames": 900,
+      "fps": 30,
+      "original_voiceover_seconds": 20.990839,
+      "ordered_photos": [
+        {
+          "asset": "recpgB26bPhEiv26Y",
+          "sha": "d9748dec78f38ac157b60bf74e18a175a2baeaa56783786d755fbe436b524990"
+        },
+        {
+          "asset": "recexRhXGWhxpE1CD",
+          "sha": "a2533de2226c98a70da05c0db4bbfe27787658aebbea51d3f2c880aa9ad4a8dc"
+        },
+        {
+          "asset": "rec2Dr75rPvLv8fAZ",
+          "sha": "67873c9bfe5735b1bd85e8d83ba42ad4f6a05928f6d50644e813770167faddc9"
+        },
+        {
+          "asset": "recR7FCRGgy4YFHQ9",
+          "sha": "9b899612eb87564587872e8eca1fc21dfbd7fab57bd6a7bb571e58d0b8f04129"
+        },
+        {
+          "asset": "recXuVg6YQmOg19z5",
+          "sha": "4d4df38c80358eb299ef8a35e53663218b9b0798ed46c063cbbe4d6c4e1bbe83"
+        },
+        {
+          "asset": "recgi2oRREkNrMgV1",
+          "sha": "85999d15e796bd9abd558585d11cc9ca82b339eee9a870829fff460f6aa2a99d"
+        },
+        {
+          "asset": "rectTp3ORUmRL5utm",
+          "sha": "6535d19ff0096362ac45bf2333444c3ac55f9d5adf0fe47e7ef5cffbe5bbf839"
+        },
+        {
+          "asset": "rectFc2MF9VuzhpfP",
+          "sha": "c13949266631d01c7c24a6f0a5353a913a672e28ea08d0d78c355675ad743ccc"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_reference": "recWEZAeKH7qtg2qr/cover-9x16.png",
+      "pre_correction_review": "source photos independently examined; canonical catalog ownership/location checked; corresponding cover visually examined; final corrected media not yet available"
+    },
+    {
+      "output_number": 13188,
+      "output_id": "94820539-4423-43ec-aab7-f07f933b6c2d",
+      "record_id": "recd8QxtBZwt8BI6F",
+      "content_item_id": "cdc11cf9-e8ce-4a29-aca7-1599c9f5fab2",
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "observed_updated_at": "2026-12-17 23:52:19.525+00",
+      "source_sha256": "1688867a694ded4c5813fd02e723b1397218e1e5ce9bd619cd17e2e199300037",
+      "render_job": "job-20261217232905-b55baa8f-0afad4e25e7dd34f2c754996953fccdb",
+      "platform": "Facebook",
+      "format": "Reel",
+      "group": "ktown-feed",
+      "frames": 587,
+      "fps": 30,
+      "original_voiceover_seconds": 19.458322,
+      "ordered_photos": [
+        {
+          "asset": "rec0ktOAaldOVifXE",
+          "sha": "7533287cc985168818b90f2946716423f4dc4df05c18b9b21fb8a3aac41e010a"
+        },
+        {
+          "asset": "reczW479okdZ8yaKn",
+          "sha": "a8c75a74a61a80eb0c381677f866c6239252bae979a3f4a53652a6493a937e02"
+        },
+        {
+          "asset": "recLhFKKnkUblLF6q",
+          "sha": "752a2867a461527aa7325daf600042839c333aff2fab66c3fb60c79677f35c42"
+        },
+        {
+          "asset": "reczKYti5jqhxd7Xr",
+          "sha": "8c200cfabfeae2623c3a37be0ba3862f914b6b270cbd0208314b4ce96b76e219"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_reference": "recUfWoLSPgOMgtMY/cover-9x16.png",
+      "pre_correction_review": "source photos independently examined; canonical catalog ownership/location checked; corresponding cover visually examined; final corrected media not yet available"
+    },
+    {
+      "output_number": 13189,
+      "output_id": "f3b214d4-7e0f-4b3c-bbe3-8a6eaecf23fc",
+      "record_id": "recyvYL3VEw8h7BIT",
+      "content_item_id": "cdc11cf9-e8ce-4a29-aca7-1599c9f5fab2",
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "observed_updated_at": "2026-12-18 02:24:32.647+00",
+      "source_sha256": "9bf79a79c7980a384c05ca012e1b03262c1a98a6f73a78ef3ede5c518980ec83",
+      "render_job": "job-20261218000447-0eb5f62c-8b5c49039709a3a76685a18571eeb4d7",
+      "platform": "TikTok",
+      "format": "Video Draft",
+      "group": "ktown-feed",
+      "frames": 587,
+      "fps": 30,
+      "original_voiceover_seconds": 19.458322,
+      "ordered_photos": [
+        {
+          "asset": "rec0ktOAaldOVifXE",
+          "sha": "7533287cc985168818b90f2946716423f4dc4df05c18b9b21fb8a3aac41e010a"
+        },
+        {
+          "asset": "reczW479okdZ8yaKn",
+          "sha": "a8c75a74a61a80eb0c381677f866c6239252bae979a3f4a53652a6493a937e02"
+        },
+        {
+          "asset": "recLhFKKnkUblLF6q",
+          "sha": "752a2867a461527aa7325daf600042839c333aff2fab66c3fb60c79677f35c42"
+        },
+        {
+          "asset": "reczKYti5jqhxd7Xr",
+          "sha": "8c200cfabfeae2623c3a37be0ba3862f914b6b270cbd0208314b4ce96b76e219"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_reference": "recUfWoLSPgOMgtMY/cover-9x16.png",
+      "pre_correction_review": "source photos independently examined; canonical catalog ownership/location checked; corresponding cover visually examined; final corrected media not yet available"
+    },
+    {
+      "output_number": 13190,
+      "output_id": "960e74ad-b15a-48de-ad62-73baa822a60e",
+      "record_id": "recAmnTDNQLWrGXIQ",
+      "content_item_id": "cdc11cf9-e8ce-4a29-aca7-1599c9f5fab2",
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "observed_updated_at": "2026-12-17 23:52:19.332+00",
+      "source_sha256": "a50313b781218c8d9b5e1b5eeb79b3147bdbea979c359505f32279eab40ef18f",
+      "render_job": "job-20261217232203-509c69b6-9a495890c07be999a1e9418dca4e953e",
+      "platform": "Instagram",
+      "format": "Reel",
+      "group": "ktown-feed",
+      "frames": 587,
+      "fps": 30,
+      "original_voiceover_seconds": 19.458322,
+      "ordered_photos": [
+        {
+          "asset": "rec0ktOAaldOVifXE",
+          "sha": "7533287cc985168818b90f2946716423f4dc4df05c18b9b21fb8a3aac41e010a"
+        },
+        {
+          "asset": "reczW479okdZ8yaKn",
+          "sha": "a8c75a74a61a80eb0c381677f866c6239252bae979a3f4a53652a6493a937e02"
+        },
+        {
+          "asset": "recLhFKKnkUblLF6q",
+          "sha": "752a2867a461527aa7325daf600042839c333aff2fab66c3fb60c79677f35c42"
+        },
+        {
+          "asset": "reczKYti5jqhxd7Xr",
+          "sha": "8c200cfabfeae2623c3a37be0ba3862f914b6b270cbd0208314b4ce96b76e219"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_reference": "recUfWoLSPgOMgtMY/cover-9x16.png",
+      "pre_correction_review": "source photos independently examined; canonical catalog ownership/location checked; corresponding cover visually examined; final corrected media not yet available"
+    },
+    {
+      "output_number": 13191,
+      "output_id": "77017fd9-f2e9-4313-9d8c-e42403761310",
+      "record_id": "recvrFCBp7mEiwP6k",
+      "content_item_id": "cdc11cf9-e8ce-4a29-aca7-1599c9f5fab2",
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "observed_updated_at": "2026-12-17 23:52:19.074+00",
+      "source_sha256": "b6aafd12460fd0dea166cedffdbcbd14321416980f38aa2d88e3920c5941b280",
+      "render_job": "job-20261217232441-e75ff41e-971895ba1a454e3f308555249ecb1ff4",
+      "platform": "Facebook",
+      "format": "Story",
+      "group": "ktown-story",
+      "frames": 300,
+      "fps": 30,
+      "original_voiceover_seconds": 4.040272,
+      "ordered_photos": [
+        {
+          "asset": "rec0ktOAaldOVifXE",
+          "sha": "7533287cc985168818b90f2946716423f4dc4df05c18b9b21fb8a3aac41e010a"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_reference": "recUfWoLSPgOMgtMY/cover-9x16.png",
+      "pre_correction_review": "source photos independently examined; canonical catalog ownership/location checked; corresponding cover visually examined; final corrected media not yet available"
+    },
+    {
+      "output_number": 13192,
+      "output_id": "bf63e10d-5db3-44c0-aa3a-4b85b3aa13c0",
+      "record_id": "recjgrQMUF6hq7vQU",
+      "content_item_id": "cdc11cf9-e8ce-4a29-aca7-1599c9f5fab2",
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "observed_updated_at": "2026-12-18 02:24:32.441+00",
+      "source_sha256": "09eb6f4bfe46951edc944401192bc28441e002d65249af64b83c51f166658945",
+      "render_job": "job-20261217232804-1058eb30-ec863079684660cce2320374a9ea1879",
+      "platform": "Instagram",
+      "format": "Story",
+      "group": "ktown-story",
+      "frames": 300,
+      "fps": 30,
+      "original_voiceover_seconds": 4.040272,
+      "ordered_photos": [
+        {
+          "asset": "rec0ktOAaldOVifXE",
+          "sha": "7533287cc985168818b90f2946716423f4dc4df05c18b9b21fb8a3aac41e010a"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_reference": "recUfWoLSPgOMgtMY/cover-9x16.png",
+      "pre_correction_review": "source photos independently examined; canonical catalog ownership/location checked; corresponding cover visually examined; final corrected media not yet available"
+    }
+  ]
+}
