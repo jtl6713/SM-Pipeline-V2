@@ -115,7 +115,7 @@ CREATE TRIGGER studio_4403_guard_output_claim BEFORE UPDATE ON public.platform_o
 CREATE TRIGGER studio_4632_guard_claim_stamp BEFORE UPDATE ON public.platform_outputs FOR EACH ROW EXECUTE FUNCTION studio_4632_guard_claim_stamp();
 \ir ../migrations/20261219_held_terminal_rejection_4891.sql
 \ir ../migrations/20261219_held_terminal_generated_projection_4891.sql
-DO $
+DO $$
 DECLARE t record; evidence jsonb:='[]'; proof jsonb; result jsonb; hold_reason text:='Recovery fanout requires separate safety verification before publishing.';
 BEGIN
  FOR t IN SELECT * FROM (VALUES
