@@ -5472,13 +5472,17 @@
       loadFactoryDesk(true).catch(() => {});
     }
   });
-  // Rendering continues in the background: Factory must refresh actual output
-  // readiness, not just its separate batch-status widget, while the page is open.
+  // #5098: a full Desk snapshot is expensive; keep autonomous arrival
+  // discovery bounded to one check per three minutes per visible tab. Manual
+  // refresh, visibility return, mutation and batch-completion paths stay immediate.
+  // Never launch an automatic full scan while another reconciliation is reading.
+  const FACTORY_BACKGROUND_DESK_REFRESH_MS = 180000;
   setInterval(() => {
-    if (!document.hidden && $("page-factory")?.classList.contains("active")) {
+    if (!document.hidden && $("page-factory")?.classList.contains("active")
+        && !state.loading && !state.reconcilingBatchDesk) {
       loadFactoryDesk(true).catch(() => {});
     }
-  }, 45000);
+  }, FACTORY_BACKGROUND_DESK_REFRESH_MS);
   // Populate the Factory filter as soon as this lightweight page module loads.
   // Waiting for /api/factory/desk makes an already-available profile list
   // appear empty while the much more expensive queue request is in flight.
