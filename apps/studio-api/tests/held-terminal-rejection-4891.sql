@@ -5,7 +5,9 @@ CREATE TABLE public.platform_outputs(
  output_status text,render_status text,render_total_frames integer,publish_status text,scheduled_post_date timestamptz,production_approved_at timestamptz,published_at timestamptz,studio_scheduled_at timestamptz,
  auto_publish_enabled boolean,do_not_publish boolean,review_status text,publish_hold_reason text,publish_hold_source text,platform_post_url text,test_run_id text,final_file_url text,studio_preview_url text,
  error_messages jsonb,selected_assets jsonb,render_clip_list jsonb,thumbnail_url text,remotion_job_id text,remotion_props jsonb,updated_at timestamptz,
- render_clip_list_text text GENERATED ALWAYS AS (render_clip_list::text) STORED);
+ render_clip_list_text text GENERATED ALWAYS AS (render_clip_list::text) STORED,
+ remotion_props_text text GENERATED ALWAYS AS (remotion_props::text) STORED,
+ home_failure_candidate boolean GENERATED ALWAYS AS (lower(coalesce(render_status,'')) LIKE '%failed%' OR nullif(btrim(coalesce(error_messages->>'Remotion_Error_Message','')),'') IS NOT NULL) STORED);
 CREATE TABLE public.studio_render_claims_4403(claim_id uuid primary key,output_id uuid,state text,job_id text,status_url text,render_url text,payload jsonb,source_snapshot jsonb,artifact_reservation jsonb,qa_receipt jsonb,terminal_proof jsonb,settled_at timestamptz);
 CREATE OR REPLACE FUNCTION public.studio_4403_render_source(p_row jsonb)
  RETURNS jsonb
@@ -112,7 +114,8 @@ END $function$
 CREATE TRIGGER studio_4403_guard_output_claim BEFORE UPDATE ON public.platform_outputs FOR EACH ROW EXECUTE FUNCTION studio_4403_guard_output_claim();
 CREATE TRIGGER studio_4632_guard_claim_stamp BEFORE UPDATE ON public.platform_outputs FOR EACH ROW EXECUTE FUNCTION studio_4632_guard_claim_stamp();
 \ir ../migrations/20261219_held_terminal_rejection_4891.sql
-DO $$
+\ir ../migrations/20261219_held_terminal_generated_projection_4891.sql
+DO $
 DECLARE t record; evidence jsonb:='[]'; proof jsonb; result jsonb; hold_reason text:='Recovery fanout requires separate safety verification before publishing.';
 BEGIN
  FOR t IN SELECT * FROM (VALUES
@@ -142,7 +145,7 @@ BEGIN
  UPDATE public.platform_outputs SET do_not_publish=true WHERE output_number=13018;
  result:=public.studio_4891_retire_held_bad_attempts(evidence);
  IF result->>'accepted'<>'true' OR jsonb_array_length(result->'settled')<>2 THEN RAISE EXCEPTION 'wrong result'; END IF;
- IF (SELECT count(*) FROM public.platform_outputs WHERE do_not_publish AND publish_hold_reason=hold_reason AND publish_hold_source='pipeline' AND output_status='In Production' AND render_status='Failed' AND remotion_job_id IS NULL AND remotion_props IS NULL AND final_file_url IS NULL AND studio_preview_url IS NULL AND error_messages->'Studio_4891_Rejected_Completed_Attempt'->>'disposition'='rejected_encoded_frame_mismatch')<>2 THEN RAISE EXCEPTION 'hold or output changed improperly'; END IF;
+ IF (SELECT count(*) FROM public.platform_outputs WHERE do_not_publish AND publish_hold_reason=hold_reason AND publish_hold_source='pipeline' AND output_status='In Production' AND render_status='Failed' AND remotion_job_id IS NULL AND remotion_props IS NULL AND remotion_props_text IS NULL AND home_failure_candidate IS TRUE AND final_file_url IS NULL AND studio_preview_url IS NULL AND error_messages->'Studio_4891_Rejected_Completed_Attempt'->>'disposition'='rejected_encoded_frame_mismatch')<>2 THEN RAISE EXCEPTION 'hold or output changed improperly'; END IF;
  IF (SELECT count(*) FROM public.studio_render_claims_4403 WHERE state='settled' AND terminal_proof->>'status'='completed' AND payload IS NOT NULL AND source_snapshot IS NOT NULL AND artifact_reservation IS NULL)<>2 THEN RAISE EXCEPTION 'terminal proof lost'; END IF;
  BEGIN
   PERFORM public.studio_4891_retire_held_bad_attempts(evidence);
