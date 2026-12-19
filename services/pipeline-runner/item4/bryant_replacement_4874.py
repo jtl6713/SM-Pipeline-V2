@@ -17,6 +17,9 @@ from item4.settings import pipeline_settings
 REQUEST = "recaiCRhEnpQKD04a"
 ALIAS = "rec4874Bryant0001"
 KEY = "ITEM4-VARIANT-fill-crop-v2-recaiCRhEnpQKD04a-394d44116a4f4e16a3-4x5-r4874-bryant-geometry-v1"
+REVISION = "r4874-bryant-geometry-v1"
+OUTPUT_IDS = frozenset(("06c449ec-c9e2-4054-a3ca-6d15f2aa81ae", "5b44564f-ff7e-4532-b607-3e8f18f0c391"))
+INSPECT_PHASES = frozenset(("unreserved", "reserved_pending", "ready_uncommitted", "committed"))
 SOURCE = "17fPK4X0lpHLGsA3C8IhczJbOVGBl39-x"
 OLD = "1Kuq_1p37KtUJ8dBwZOoS7LMCZhM7tywt"
 SHA = "a51f719f7e4a7041d544269ae66fc1934a3d15fe96fe01cdf0cd9f9379518b0f"
@@ -67,10 +70,18 @@ def _rpc(client, phase, proof=None):
     # Every RPC uses existing DB request governor, timeout, circuit and telemetry.
     result = _rest(client._settings, "rpc/studio_4874_bryant_replacement", "POST",
                    {"p_phase": phase, "p_proof": proof or {}}, prefer="return=representation")
-    if not isinstance(result, dict):
+    if (not isinstance(result, dict) or result.get("alias") != ALIAS
+            or result.get("transfer_id") != KEY or result.get("revision") != REVISION):
         raise RuntimeError("replacement_transaction_receipt_unverified")
-    if phase != "inspect" and (result.get("phase") != phase or result.get("applied") is not True
-                               or result.get("alias") != ALIAS or result.get("transfer_id") != KEY):
+    outputs = result.get("outputs")
+    if (not isinstance(outputs, list) or len(outputs) != 2
+            or any(not isinstance(x, str) for x in outputs) or set(outputs) != OUTPUT_IDS):
+        raise RuntimeError("replacement_transaction_receipt_unverified")
+    if phase == "inspect":
+        state = result.get("phase")
+        if state not in INSPECT_PHASES or result.get("eligible") is not (state != "committed"):
+            raise RuntimeError("replacement_inspection_unverified")
+    elif result.get("phase") != phase or result.get("applied") is not True:
         raise RuntimeError("replacement_transaction_receipt_unverified")
     return result
 
@@ -86,7 +97,16 @@ def run(phase):
             client = AirtableClient()
             if phase == "inspect":
                 return _rpc(client, "inspect")
+            state = _rpc(client, "inspect")
+            if state.get("phase") == "committed":
+                # Lost acknowledgment: the two-output readback is terminal,
+                # not permission to repeat any media reads or mutation.
+                return state
+            if state.get("eligible") is not True:
+                raise ValueError("replacement_eligibility_unverified")
             if phase == "reserve":
+                if state.get("phase") != "unreserved":
+                    raise ValueError("replacement_already_reserved_or_unknown")
                 drive = GoogleDriveClient()
                 w, h, sha = _image(_drive_bytes(drive, SOURCE))
                 ow, oh, osh = _image(_drive_bytes(drive, OLD))
@@ -95,10 +115,11 @@ def run(phase):
                 owned()
                 return _rpc(client, "reserve", {"source_drive_id": SOURCE,"old_drive_id": OLD,
                     "source_sha256":sha,"old_sha256":osh,"width":ow,"height":oh,"format":"JPEG","full_decode":True})
-            state = _rpc(client, "inspect")
             if state.get("alias") != ALIAS or state.get("transfer_id") != KEY:
                 raise ValueError("replacement_reservation_required")
             if phase in {"crop","preview"}:
+                if state.get("phase") != "reserved_pending":
+                    raise ValueError("replacement_not_pending")
                 if phase == "crop" and state.get("status") != "Pending":
                     raise ValueError("replacement_crop_not_pending")
                 if phase == "preview" and (state.get("status"),state.get("preview_status")) != ("Ready","Pending"):
@@ -114,7 +135,7 @@ def run(phase):
                 owned()
                 from item4.processor import process_queue_row
                 return process_queue_row(client,row)
-            if (state.get("status"),state.get("preview_status")) != ("Ready","Ready"):
+            if state.get("phase") != "ready_uncommitted" or (state.get("status"),state.get("preview_status")) != ("Ready","Ready"):
                 raise ValueError("replacement_not_ready")
             ident = state.get("drive_id")
             if not isinstance(ident,str) or not ident or ident in (SOURCE,OLD):
@@ -131,5 +152,10 @@ def run(phase):
             if (sw,sh,ssha)!=(720,900,SHA) or w<1080 or h<1350 or w*5!=h*4 or (w,h,sha)!=(pw,ph,psha) or sha==SHA:
                 raise ValueError("replacement_new_geometry_or_lineage_invalid")
             owned()
-            return _rpc(client,"rebind",{"source_sha256":ssha,"drive_id":ident,"preview_url":url,
+            receipt = _rpc(client,"rebind",{"source_sha256":ssha,"drive_id":ident,"preview_url":url,
                 "width":w,"height":h,"format":"JPEG","full_decode":True,"output_sha256":sha,"preview_sha256":psha})
+
+            committed = _rpc(client, "inspect")
+            if committed.get("phase") != "committed":
+                raise RuntimeError("replacement_committed_readback_unverified")
+            return {"receipt": receipt, "readback": committed}
