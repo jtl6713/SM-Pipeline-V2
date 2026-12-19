@@ -124,5 +124,7 @@ test("#5098 full Factory desk refresh has a three-minute cadence and no overlapp
   assert.match(source,/document\.addEventListener\("visibilitychange",[\s\S]{0,200}loadFactoryDesk\(true\)/);
   assert.match(source,/async function reconcileFinishedBatchDesk[\s\S]{0,1500}fetchJson\("\/api\/factory\/desk"/);
   assert.match(source,/\}, 3000\);/);
-  assert.match(html,/factory-desk\.js\?v=0\.6\.1210-factory-desk-cadence-5098/);
+  const version = html.match(/app-item4-1008\.js\?v=([^"&]+)/)?.[1];
+  assert.ok(version, "current shared UI release version is required");
+  assert.ok(html.includes("factory-desk.js?v="+version), "Factory desk keeps current shared cache key");
 });
