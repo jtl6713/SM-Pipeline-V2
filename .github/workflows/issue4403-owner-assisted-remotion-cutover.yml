@@ -6,7 +6,7 @@ name: Issue 4403 owner-assisted protected renderer release
 # Keep all existing checks, fenced terminal inventory, rollback and cap-one defaults.
 on:
   pull_request:
-    paths: ['.github/workflows/issue4403-owner-assisted-remotion-cutover.yml','deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1','deploy/local-services/test-remotion-owner-assisted-stop.ps1','deploy/local-services/Deploy-SMService.ps1','repair/scripts/issue2846-remotion-retry-cutover.py','repair/scripts/issue2846-remotion-retry-cutover.ps1','deploy/local-services/RemotionDeploymentSafety.ps1','deploy/local-services/test-remotion-deployment-safety.ps1']
+    paths: ['.github/workflows/issue4403-owner-assisted-remotion-cutover.yml','deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1','deploy/local-services/test-remotion-owner-assisted-stop.ps1','deploy/local-services/Deploy-SMService.ps1','repair/scripts/issue2846-remotion-retry-cutover.py','repair/scripts/issue2846-remotion-retry-cutover.ps1','deploy/local-services/RemotionDeploymentSafety.ps1','deploy/local-services/test-remotion-deployment-safety.ps1','repair/scripts/issue2846-remotion-terminal-handoff.py','apps/studio-api/migrations/20261219_terminal_consumer_census_4891.sql','apps/studio-api/tests/terminal-consumer-census-4891.sql']
   workflow_dispatch:
     inputs:
       confirm_local_stop:
@@ -43,6 +43,17 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v6
         with:
@@ -59,6 +70,7 @@ jobs:
           git diff --exit-code 43abd5b7240f56ecda4e7118ace04458aa9a2c36 78faa27ec9f2f703eff42ff974e3b804f6316f72 -- services/remotion-renderer/package.json services/remotion-renderer/package-lock.json
       - run: python3 -m py_compile repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-terminal-handoff.py
       - run: python3 repair/scripts/issue2846-remotion-terminal-handoff.py --self-test
+      - run: PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -f apps/studio-api/tests/terminal-consumer-census-4891.sql
       - run: |
           python3 - <<'PY'
           import runpy
@@ -111,7 +123,7 @@ jobs:
       - name: Verify renderer and deployment source unchanged on current main
         run: |
           git fetch --no-tags origin main
-          git diff --exit-code "$GITHUB_SHA" FETCH_HEAD -- services/remotion-renderer deploy/local-services/Deploy-SMService.ps1 repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-retry-cutover.ps1 repair/scripts/issue2846-remotion-terminal-handoff.py deploy/local-services/RemotionDeploymentSafety.ps1 deploy/local-services/test-remotion-deployment-safety.ps1 deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1 deploy/local-services/Start-ChicagoShiningHidden.ps1 .github/workflows/issue4403-owner-assisted-remotion-cutover.yml
+          git diff --exit-code "$GITHUB_SHA" FETCH_HEAD -- services/remotion-renderer deploy/local-services/Deploy-SMService.ps1 repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-retry-cutover.ps1 repair/scripts/issue2846-remotion-terminal-handoff.py deploy/local-services/RemotionDeploymentSafety.ps1 deploy/local-services/test-remotion-deployment-safety.ps1 deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1 deploy/local-services/Start-ChicagoShiningHidden.ps1 apps/studio-api/migrations/20261219_terminal_consumer_census_4891.sql apps/studio-api/tests/terminal-consumer-census-4891.sql .github/workflows/issue4403-owner-assisted-remotion-cutover.yml
       - name: Require unchanged installed renderer for adaptive same-source release
         if: inputs.adaptive_two == true || inputs.adaptive_three == true
         run: git diff --exit-code 107ad3bae4af918f1269f2888d2233cb25f1da63 "$GITHUB_SHA" -- services/remotion-renderer
