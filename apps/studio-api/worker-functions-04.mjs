@@ -34,7 +34,7 @@ import { metaReviewRecoverySummary } from "./meta-review-recovery-attention.mjs"
 import { matchNewlyCreatedIdeaPhotos } from "./worker-functions-03.mjs";
 import { readIgPublishLease, markIgLeaseRecovered, igPublishLeaseEnabled } from "./qa-ig-publish-lease.mjs";
 import { evaluateReviewPackage, verifyReviewImages, factoryReviewVisibility, factoryApprovalHoldReleaseEligibility } from "./review-package-readiness.mjs";
-import { PREFLIGHT_KEY, verifiedSchedulingPreflight } from "./scheduling-approval-preflight.mjs";
+import { PREFLIGHT_KEY, verifiedSchedulingPreflightCompact } from "./scheduling-approval-preflight.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { autonomousPlanOutputSpilloverRepair } from "./autonomous-plan-output-recovery.mjs";
 import { item4DestinationParity } from "./item4-plan-integrity.mjs";
@@ -9916,7 +9916,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
     });
   }
 
-  const outputRows = mergedOutputs.map((record) => {
+  const outputRows = await Promise.all(mergedOutputs.map(async (record) => {
     const queueMeta = renderQueueById.get(record.id) || null;
     const mapped = mapOutput(record, null, queueMeta);
     const contentId = firstOpsLinkedId(f(record, "Content_Item"));
@@ -9978,7 +9978,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
       record, readiness, studioState, outputCreativeAvailable(record),
     );
     const schedulingTechnicalReady = reviewVisibility.visible &&
-      !mediaRework && !metaRepair && !creativeQa && verifiedSchedulingPreflight({
+      !mediaRework && !metaRepair && !creativeQa && await verifiedSchedulingPreflightCompact({
         id: record.id,
         airtable_record_id: record.id,
         content_item_id: contentId,
@@ -10142,7 +10142,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
       has_outputs: true,
     });
     return outputRow;
-  });
+  }));
 
   // Prefer outputs; retain pre-fanout Draft/Ready requests.
   const contentIdsWithOutputs = new Set(outputRows.map((row) => row.content_item_id).filter(Boolean));
