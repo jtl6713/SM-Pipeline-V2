@@ -58,10 +58,36 @@ CREATE TABLE public.factory_narration_source_review_4891 (
  reviewed_by text NOT NULL CHECK(length(btrim(reviewed_by)) BETWEEN 1 AND 300),
  reviewed_at timestamptz NOT NULL
 );
+CREATE INDEX factory_narration_source_review_output_4891 ON public.factory_narration_source_review_4891(output_id);
 ALTER TABLE public.factory_narration_source_review_4891 ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.factory_narration_source_review_4891 FROM PUBLIC,anon,authenticated,service_role;
 GRANT SELECT ON public.factory_narration_source_review_4891 TO service_role;
 CREATE POLICY narration_source_review_read_4891 ON public.factory_narration_source_review_4891 FOR SELECT TO service_role USING(true);
+
+-- Compact exact batch: the protected Runner obtains evidence from the durable
+-- table, never a caller-supplied callback or an unbounded discovery query.
+CREATE FUNCTION public.studio_4891_source_proofs(p_revisions uuid[])
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' STABLE AS $$
+DECLARE proofs jsonb; n int; distinct_n int;
+BEGIN
+ IF coalesce(cardinality(p_revisions),0) NOT BETWEEN 1 AND 9
+ OR cardinality(p_revisions)<>(SELECT count(DISTINCT x) FROM unnest(p_revisions) x)
+ THEN RETURN NULL; END IF;
+ SELECT count(*),count(DISTINCT r.revision_id),jsonb_agg(jsonb_build_object(
+  'revision_id',r.revision_id,'source_sha256',q.source_sha256,'review_receipt_id',q.review_receipt_id,
+  'market',q.market_name,'location_verified',true,'branding_verified',true,'rights_verified',true) ORDER BY r.revision_id)
+ INTO n,distinct_n,proofs
+ FROM unnest(p_revisions) requested(revision_id)
+ JOIN public.factory_narration_correction_4891 r ON r.revision_id=requested.revision_id
+ JOIN public.factory_narration_source_review_4891 q ON q.output_id=r.output_id
+  AND q.profile_id=r.profile_id AND q.content_item_id=r.content_item_id AND q.intent=r.intent
+ WHERE q.source_sha256=public.studio_4891_source_digest(r.output_id)
+ AND r.state='held_pending_narration';
+ IF n<>cardinality(p_revisions) OR distinct_n<>n THEN RETURN NULL; END IF;
+ RETURN proofs;
+END $$;
+REVOKE ALL ON FUNCTION public.studio_4891_source_proofs(uuid[]) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_4891_source_proofs(uuid[]) TO service_role;
 
 -- No rows are selected by status, market, or script. Only supplied revision
 -- UUIDs (1..9); immutable unique identity arbitrates concurrent reservations.

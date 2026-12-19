@@ -46,6 +46,7 @@ BEGIN
  INTO all_proofs FROM public.factory_narration_correction_4891;
  SELECT jsonb_agg(x) INTO proof FROM jsonb_array_elements(all_proofs) x WHERE (x->>'revision_id')::uuid=ANY(revs);
  SET LOCAL ROLE service_role;
+ IF public.studio_4891_source_proofs(revs) IS NOT NULL THEN RAISE EXCEPTION 'unreviewed proof discovery succeeded'; END IF;
  res:=public.studio_4891_reserve_audio(claim,revs,voice,script,proof);
  IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'self-attested source accepted without trusted receipt'; END IF;
  RESET ROLE;
@@ -56,6 +57,10 @@ BEGIN
  'Los Angeles',r.intent,repeat('e',64),CASE WHEN r.revision_id=third_rev THEN 10 ELSE 20 END,'synthetic_review_owner',clock_timestamp()
  FROM public.factory_narration_correction_4891 r;
  SET LOCAL ROLE service_role;
+ IF jsonb_array_length(public.studio_4891_source_proofs(revs)) IS DISTINCT FROM 2
+ OR public.studio_4891_source_proofs(ARRAY[first_rev,first_rev]) IS NOT NULL
+ THEN RAISE EXCEPTION 'invalid exact proof resolution'; END IF;
+ proof:=public.studio_4891_source_proofs(revs);
  res:=public.studio_4891_reserve_audio(claim,revs,voice,script,jsonb_set(proof,'{0,review_receipt_id}','"fake_receipt_123"'));
  IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'untrusted receipt ID accepted'; END IF;
  res:=public.studio_4891_reserve_audio(claim,revs,'wrong_voice_1',script,proof);

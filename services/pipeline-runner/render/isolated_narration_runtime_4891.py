@@ -1,8 +1,8 @@
 """Protected Runner integration candidate for #4891; deliberately unmounted.
 
 No CLI, scheduler, HTTP route, or ambient job discovery. A future protected
-coordinator must supply a verified source reviewer and exact staged revision
-IDs. Merely importing this module never queries production or calls providers.
+coordinator must supply exact staged revision IDs. The durable protected
+source-review table is the only evidence authority. Merely importing this module never queries production or calls providers.
 """
 from __future__ import annotations
 
@@ -61,13 +61,12 @@ def ensure_reserved_file(drive, folder: str, file_id: str, filename: str, audio:
 
 
 def governed_shared_audio(*, settings: dict, claim_id: str, revisions: list[str],
-                          profile_id: str, content_item_id: str, voice_id: str, narration: str,
-                          independently_verified_source_receipts: Callable[[list[str]],list[dict]]) -> dict:
+                          profile_id: str, content_item_id: str, voice_id: str, narration: str) -> dict:
     """Call only from the future protected exact correction coordinator.
 
-    The source-receipt callback must read actual trusted, independent QA
-    receipts, not user-submitted booleans. This function is unmounted until
-    that authoritative receipt integration and downstream R4 binding exist.
+    Read trusted independent QA receipts via one exact canonical RPC.
+    This function is unmounted until protected receipt installation and
+    downstream R4 binding exist.
     """
     if (not isinstance(revisions,list) or not 1<=len(revisions)<=9
             or not all(uuid_ok(v) for v in revisions) or len(set(revisions))!=len(revisions)
@@ -86,7 +85,6 @@ def governed_shared_audio(*, settings: dict, claim_id: str, revisions: list[str]
 
     normalizer=settings.get(constants.PIPELINE_SETTING_NORMALIZER_URL) or settings.get("voiceover_normalizer_url")
     if (not supabase_configured(settings) or studio_write_source(settings)!="supabase" or not normalizer
-            or not callable(independently_verified_source_receipts)
             or (constants.ELEVENLABS_MODEL_ID, constants.ELEVENLABS_OUTPUT_FORMAT,
                 constants.NORMALIZER_TARGET_LUFS, constants.NORMALIZER_TRUE_PEAK_DBTP,
                 constants.NORMALIZER_TARGET_LRA, constants.NORMALIZER_OUTPUT_BITRATE_KBPS)
@@ -95,14 +93,18 @@ def governed_shared_audio(*, settings: dict, claim_id: str, revisions: list[str]
     try:
         with governor.exact_preparation_slot(wait_seconds=0) as owned:
             owned()
-            proofs=independently_verified_source_receipts(revisions)
+            proofs=_rest(settings,"rpc/studio_4891_source_proofs","POST",{"p_revisions":revisions},prefer="return=representation")
+            if (not isinstance(proofs,list) or len(proofs)!=len(revisions)
+                    or any(not isinstance(p,dict) for p in proofs)
+                    or {p.get("revision_id") for p in proofs}!=set(revisions)):
+                return deferred("trusted_exact_source_reviews_missing",claim_id)
             drive=GoogleDriveClient()
             folder=constants.VOICEOVER_DRIVE_FOLDER_ID
             def missing(exc):
                 return isinstance(exc,requests.HTTPError) and exc.response is not None and exc.response.status_code==404
             def rpc(name,payload):
                 owned()
-                # Three fixed, exact, compact RPCs, no full-table reads.
+                # Fixed, exact, compact state RPCs, no full-table reads.
                 if name not in {"studio_4891_reserve_audio","studio_4891_audio_receipt","studio_4891_advance_audio"}:
                     raise ValueError("unexpected audio RPC")
                 reply=_rest(settings,"rpc/"+name,"POST",payload,prefer="return=representation")
