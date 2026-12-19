@@ -14,11 +14,11 @@ BEGIN
  OR has_table_privilege('anon','public.factory_held_caption_4891','SELECT')
  THEN RAISE EXCEPTION 'unsafe held caption ACL'; END IF;
  SELECT * INTO rr FROM public.platform_outputs WHERE output_number=13188;
- rr.id:=target_id; rr.output_number:=12914; rr.airtable_record_id:='recA1111111111111';
+ rr.id:=target_id; rr.output_number:=12914; rr.airtable_record_id:='recB1111111111111';
  rr.output_status:='Ready for Review'; rr.review_status:=NULL; rr.output_caption:=NULL;
  rr.do_not_publish:=true; rr.publish_hold_source:='pipeline'; rr.error_messages:='{"other":"preserve"}'; rr.updated_at:=stamp;
  INSERT INTO public.platform_outputs SELECT (rr).*;
- rr.id:=other_id; rr.output_number:=12913; rr.airtable_record_id:='recA2222222222222';
+ rr.id:=other_id; rr.output_number:=12913; rr.airtable_record_id:='recB2222222222222';
  INSERT INTO public.platform_outputs SELECT (rr).*;
  SELECT to_jsonb(o)-'updated_at'-'output_caption' INTO before_row FROM public.platform_outputs o WHERE o.id=target_id;
  SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) INTO before_siblings FROM public.platform_outputs o WHERE o.id<>target_id;
