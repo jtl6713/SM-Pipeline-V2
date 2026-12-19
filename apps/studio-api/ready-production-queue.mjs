@@ -610,6 +610,16 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
          (outcome.selected_photo_revision!==undefined && outcome.selected_photo_revision!==value.selected_photo_revision) ||
          (outcome.profile_id!==undefined && outcome.profile_id!==value.profile_id)))
       throw Error("Selected-photo claim cannot replace its bound delivery identity");
+    // A claimed ordinary new-intake candidate can be denied by the later
+    // canonical inventory gate before a request is created. This is not a
+    // production attempt. Never undo a claim with an existing/bound request,
+    // expired owner, or changed claim identity. Keep the existing retry window
+    // until a durable canonical eligibility + capacity wake signal is wired.
+    const pressureDeferral = status === "retry_wait" && outcome.stage === "production_backpressure"
+      && !value.production_request_id && !value.selected_photo_revision
+      && value.status === "running" && Number(value.lease_expires_ms || 0) > nowMs
+      && Number.isSafeInteger(value.attempts) && value.attempts > 0
+      && value.attempts === lease.job?.attempts && !outcome.production_request_id;
     const retryDelay = status === "retry_wait"
       ? Number(outcome.retry_delay_ms || readyProductionRetryDelayMs(value.attempts))
       : status === "awaiting_review"
@@ -618,6 +628,11 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
     return {
       ...value,
       ...outcome,
+      ...(pressureDeferral ? {
+        attempts: value.attempts - 1,
+        consecutive_pressure_deferrals: Number(value.consecutive_pressure_deferrals || 0) + 1,
+        last_pressure_deferral_at: new Date(nowMs).toISOString(),
+      } : {consecutive_pressure_deferrals: 0}),
       status,
       owner: null,
       lease_expires_ms: 0,
