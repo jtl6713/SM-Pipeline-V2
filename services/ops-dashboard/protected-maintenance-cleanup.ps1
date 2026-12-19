@@ -50,23 +50,42 @@ try {
     if($w.ok -ne $true -or $w.enabled -ne $true -or $w.smv1_maintenance_active -isnot [bool]){throw 'runner_identity_unverified'}
     return $w
   }
-  $h=Get-ExactRenderer
-  $w=Get-Runner
-  if($h.admissionFence.admissionClosed -eq $true){
-    Assert-IdleRenderer $h
-    $end=Invoke-RestMethod -Method POST -Uri "$local/admin/admission-fence" -Headers $rh -ContentType 'application/json' -Body (@{action='end';owner=$rendererOwner}|ConvertTo-Json -Compress) -TimeoutSec 10
-    if($end.ok -ne $true -or $end.admissionClosed -ne $false){throw 'renderer_owner_release_unverified'}
+  function Invoke-ExactCleanup {
+    $h=Get-ExactRenderer
+    $w=Get-Runner
+    if($h.admissionFence.admissionClosed -eq $true){
+      Assert-IdleRenderer $h
+      $end=Invoke-RestMethod -Method POST -Uri "$local/admin/admission-fence" -Headers $rh -ContentType 'application/json' -Body (@{action='end';owner=$rendererOwner}|ConvertTo-Json -Compress) -TimeoutSec 10
+      if($end.ok -ne $true -or $end.admissionClosed -ne $false){throw 'renderer_owner_release_unverified'}
+    }
+    $h=Get-ExactRenderer
+    if($h.admissionFence.admissionClosed -ne $false){throw 'renderer_gate_not_open'}
+    if($w.smv1_maintenance_active -eq $true){
+      Assert-IdleRenderer $h
+      $end=Invoke-RestMethod -Method POST -Uri "$runner/admin/workload/smv1-maintenance" -Headers $headers -ContentType 'application/json' -Body (@{action='end';token=$owner}|ConvertTo-Json -Compress) -TimeoutSec 10
+      if($end.ok -ne $true){throw 'runner_owner_release_unverified'}
+    }
+    $w=Get-Runner
+    $h=Get-ExactRenderer
+    if($w.smv1_maintenance_active -ne $false -or $h.admissionFence.admissionClosed -ne $false){throw 'cleanup_readback_unverified'}
   }
-  $h=Get-ExactRenderer
-  if($h.admissionFence.admissionClosed -ne $false){throw 'renderer_gate_not_open'}
-  if($w.smv1_maintenance_active -eq $true){
-    Assert-IdleRenderer $h
-    $end=Invoke-RestMethod -Method POST -Uri "$runner/admin/workload/smv1-maintenance" -Headers $headers -ContentType 'application/json' -Body (@{action='end';token=$owner}|ConvertTo-Json -Compress) -TimeoutSec 10
-    if($end.ok -ne $true){throw 'runner_owner_release_unverified'}
+  # For a transport failure, re-read both gates before retrying. Never retry
+  # a known CAS refusal or validation failure. The supervisor caps the entire
+  # helper at 90 seconds, including this single retry.
+  for($attempt=0;$attempt -lt 2;$attempt++){
+    try { Invoke-ExactCleanup; break }
+    catch {
+      $ex=$_.Exception
+      $transient=$false
+      if($ex -is [Net.WebException]){
+        $transient=$ex.Status -in @([Net.WebExceptionStatus]::Timeout,[Net.WebExceptionStatus]::ConnectFailure,[Net.WebExceptionStatus]::ConnectionClosed,[Net.WebExceptionStatus]::ReceiveFailure,[Net.WebExceptionStatus]::SendFailure)
+      }
+      if(($ex.GetType().FullName -ceq 'System.Net.Http.HttpRequestException' -and -not $ex.StatusCode) -or $ex -is [Threading.Tasks.TaskCanceledException]){$transient=$true}
+      if($ex.Response -and [int]$ex.Response.StatusCode -in @(500,502,503,504)){$transient=$true}
+      if($attempt -ne 0 -or -not $transient){throw}
+      Start-Sleep -Seconds 1
+    }
   }
-  $w=Get-Runner
-  $h=Get-ExactRenderer
-  if($w.smv1_maintenance_active -ne $false -or $h.admissionFence.admissionClosed -ne $false){throw 'cleanup_readback_unverified'}
   Write-Output 'PROTECTED_MAINTENANCE_CLEANUP_PASS'
   exit 0
 }catch{
