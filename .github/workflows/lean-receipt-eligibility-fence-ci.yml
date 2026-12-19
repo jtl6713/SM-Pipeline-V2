@@ -9,6 +9,7 @@ on:
       - 'apps/studio-api/*heal*.mjs'
       - 'apps/studio-api/carousel-parent-ready-restore.mjs'
       - 'apps/studio-api/carousel-failed-parent-recreate.mjs'
+      - 'apps/studio-api/carousel-failed-parent-child-recreate.mjs'
       - 'apps/studio-api/worker.js'
       - '.github/workflows/lean-receipt-eligibility-fence-ci.yml'
 permissions:
