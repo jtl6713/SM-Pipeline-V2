@@ -11,7 +11,7 @@ from asset.constants import GDRIVE_STUDIO_INTAKE_FOLDER, GDRIVE_VIDEO_FOLDER
 from asset.helpers import drive_video_duration_seconds
 from branding.watermark import brand_watermark_bytes, profile_requires_watermark, watermark_media_bytes
 from integrations.google_drive import GoogleDriveClient
-from asset.visual_screen import screen_asset, screening_note
+from asset.visual_screen import screen_asset, screening_note, review_existing_photo_overlay
 
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
 MAX_VIDEO_BYTES = 200 * 1024 * 1024
@@ -273,6 +273,9 @@ def watermark_existing_drive_asset(
         content=content, filename=filename, mime_type=effective_mime,
         profile_name=profile_name,
     )
+    if screen["decision"] == "review":
+        screen = review_existing_photo_overlay(content=content, filename=filename,
+            mime_type=effective_mime, profile_name=profile_name, initial=screen)
     if screen["decision"] != "clean":
         raise ValueError(
             f"Asset held for third-party overlay review ({screen['decision']}): "
