@@ -25,6 +25,7 @@ on:
       - 'services/pipeline-runner/render/isolated_narration_scope_4891.py'
       - 'services/pipeline-runner/app.py'
       - 'repair/scripts/issue4891-exact-protected-render.py'
+      - 'repair/scripts/issue4891-build-protected-request.py'
       - '.github/workflows/issue4891-exact-protected-render.yml'
       - 'services/pipeline-runner/tests/test_isolated_narration_render_4891.py'
       - 'apps/studio-api/qa-agent-auth.mjs'
@@ -69,3 +70,27 @@ jobs:
         env:
           PYTHONPATH: services/pipeline-runner
         run: python -m unittest discover -s services/pipeline-runner/tests -p 'test_isolated_narration*_4891.py' -v
+      - name: Execute exact protected dispatch request builder without credentials or network
+        env:
+          PYTHONPATH: services/pipeline-runner
+        run: |
+          python - <<'PY'
+          import hashlib,json,os,subprocess,sys
+          from pathlib import Path
+          path=Path('/tmp/issue4891-request.json')
+          script='repair/scripts/issue4891-build-protected-request.py'
+          cases=[('source_preflight','all-nine'),('stage_group','ktown-feed'),('audio_launch_group','ktown-story'),('launch_output','13188'),('harvest_output','12977')]
+          for op,target in cases:
+              subprocess.run([sys.executable,script],env={**os.environ,'OPERATION':op,'TARGET':target},check=True)
+              payload=json.loads(path.read_text())
+              assert payload['confirm'] is True
+              assert "--operation '"+op+"' --target '"+target+"'" in payload['command']
+              assert "--run-id '"+os.environ['GITHUB_RUN_ID']+"'" in payload['command']
+              assert os.environ['GITHUB_SHA'] in payload['command']
+              assert hashlib.sha256(Path('repair/scripts/issue4891-exact-protected-render.py').read_bytes()).hexdigest() in payload['command']
+              path.unlink()
+          for env in ({'TARGET':'13157'},{'GITHUB_RUN_ID':"bad'argument"},{'GITHUB_SHA':'invalid'}):
+              result=subprocess.run([sys.executable,script],env={**os.environ,'OPERATION':'launch_output','TARGET':'13188',**env},capture_output=True)
+              assert result.returncode!=0 and not path.exists()
+          print('protected request builder: five allowed operations, three negative cases PASS')
+          PY
