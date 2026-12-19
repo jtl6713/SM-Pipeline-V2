@@ -186,6 +186,39 @@ export async function factorySupabaseApprovalRows(env, ids) {
   return result;
 }
 
+// #5098: the recurring ledger repair is not an approval attempt. First read
+// only the exact identifiers/status and original-request receipt needed to
+// detect a possible committed approval. The common negative path must not
+// transfer media packages, plans, family/audio/ownership data. A possible
+// positive still runs the original full-batch reader and all existing checks;
+// the caller then verifies the exact request/profile/receipt and R2 CAS.
+export async function factorySupabaseApprovalReceiptRows(env, ids, {
+  rest = query => supabaseRest(env, query),
+  readFull = wanted => factorySupabaseApprovalRows(env, wanted),
+} = {}) {
+  const unique = validIds(ids);
+  const select = "airtable_record_id,output_number,review_status,output_status,receipt:error_messages->SM_Factory_Supabase_Approval_Receipt";
+  const rows = await rest("platform_outputs?airtable_record_id=" + listFilter(unique) + "&select=" + select + "&limit=21");
+  if (!Array.isArray(rows) || rows.length !== unique.length
+      || new Set(rows.map(row => row?.airtable_record_id)).size !== unique.length
+      || rows.some(row => !unique.includes(row?.airtable_record_id))) {
+    throw Error("Factory Supabase receipt discovery identity missing or ambiguous");
+  }
+  const possible = rows.some(row => {
+    const receipt = row.receipt;
+    return row.review_status === "Approved"
+      && ["Approved for Publishing", "Scheduled", "Published"].includes(String(row.output_status || ""))
+      && receipt?.authority === "supabase"
+      && receipt?.output_record_id === row.airtable_record_id
+      && Number(receipt?.output_number) === Number(row.output_number)
+      && Number.isFinite(Date.parse(String(receipt?.approved_at || "")));
+  });
+  // Preserve the original full-batch fail-closed ownership and family checks
+  // for every potentially reconcilable snapshot; no positive is inferred here.
+  if (possible) return readFull(unique);
+  return new Map();
+}
+
 // #3096: already-approved reservations need the current exact output and
 // ownership, not a second creative/audio approval. Read all three in one
 // canonical PostgreSQL snapshot, retaining the complete exact CAS projection.
