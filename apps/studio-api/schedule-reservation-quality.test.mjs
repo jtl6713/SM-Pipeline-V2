@@ -258,3 +258,38 @@ test("priority drift recheck preserves exact system hold and all provider and Fa
     {Publish_Attempt_Count:1},{Remotion_Job_ID:"existing"},{Publish_Hold_Released_At:"2026-12-15"},
   ])assert.equal(stillHeldSeedDriftCandidate({fields:{...fields,...patch}}),false,JSON.stringify(patch));
 });
+
+
+import { recoverFactoryDeleteReservation } from "./schedule-reservation-quality.mjs";
+
+test("Factory Delete recovers only the exact quarantined reservation with canonical evidence", async () => {
+  const original = snapshot();
+  const lane = original.lane;
+  const state = { ...original, ok: true,
+    lock: { ...original.lock, state: "Recovery Required" },
+    quarantine: { reservation_id: original.lock.reservation_id, fencing_generation: 7 },
+  };
+  const reads = [], writes = [];
+  const args = {
+    lane,
+    readLane: async () => state,
+    readOutput: async id => { reads.push(id); return { id, fields: { Scheduled_Post_Date: original.active_reservation.selected_iso } }; },
+    reconcile: async body => { writes.push(body); return { ok: true, reconciled: true }; },
+  };
+  assert.equal(await recoverFactoryDeleteReservation(args), true);
+  assert.deepEqual(reads, ["recOut1"]);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].expected_reservation_id, original.lock.reservation_id);
+  assert.equal(writes[0].expected_fencing_generation, 7);
+  assert.equal(writes[0].expected_platform_output_record_id, "recOut1");
+  assert.equal(writes[0].observation, "committed");
+  reads.length = writes.length = 0;
+  assert.equal(await recoverFactoryDeleteReservation({ ...args, readLane: async () => ({ ...state, quarantine: { ...state.quarantine, fencing_generation: 6 } }) }), false);
+  assert.equal(reads.length, 0);
+  assert.equal(writes.length, 0);
+  assert.equal(await recoverFactoryDeleteReservation({ ...args, readOutput: async id => ({ id, fields: { Scheduled_Post_Date: "2026-10-19T10:30:00Z" } }) }), false);
+  assert.equal(writes.length, 0);
+  assert.equal(await recoverFactoryDeleteReservation({ ...args, readOutput: async id => ({ id, fields: { Scheduled_Post_Date: original.active_reservation.selected_iso, Studio_Scheduled_At: "2026-10-19T10:30:00Z" } }) }), false);
+  assert.equal(writes.length, 0);
+  assert.equal(await recoverFactoryDeleteReservation({ ...args, reconcile: async () => ({ ok: true, reconciled: false }) }), false);
+});

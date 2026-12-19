@@ -116,6 +116,7 @@ import {
   scheduleReservationAuthoritativeIso,
   scheduleReservationDriftFinding,
   scheduleReservationRecoveryObservation,
+  recoverFactoryDeleteReservation,
   scheduleReservationSnapshotFindings,
   writeScheduleReservationQualityLatest,
 } from "./schedule-reservation-quality.mjs";
@@ -11059,13 +11060,7 @@ export async function studioAtomicVacateSkippedOutput(env, row, fields, operatio
   if (!profileId || !platform) {
     throw new HttpError(409, "Schedule vacate cannot establish the atomic profile/platform lane");
   }
-  const previousRaw = String(
-    f(current, "Scheduled_Post_Date")
-    || f(current, "YouTube_Scheduled_Publish_At")
-    || f(current, "Studio_Scheduled_At")
-    || ""
-  ).trim();
-  const result = await runAtomicScheduleTransaction(env, {
+  const runVacate = () => runAtomicScheduleTransaction(env, {
     content_profile_id: profileId,
     platform,
     output_type: outputType,
@@ -11076,17 +11071,25 @@ export async function studioAtomicVacateSkippedOutput(env, row, fields, operatio
     legacy: async () => {
       throw new HttpError(503, "Atomic schedule transaction unexpectedly entered legacy mode");
     },
-    plan: async () => ({
-      action: "vacate",
-      selectedIso: "",
-      previousIso: previousRaw,
-      patchFields: {
-        ...(fields || {}),
-        Scheduled_Post_Date: null,
-        YouTube_Scheduled_Publish_At: null,
-        Studio_Scheduled_At: null,
-      },
-    }),
+    plan: async () => {
+      const authoritative = await maeVerifiedScheduleRecord(env,current.id);
+      if (authoritative?.id !== current.id ||
+          /^(published|publishing)$/i.test(String(f(authoritative,"Publish_Status") || "")) ||
+          /^(published|publishing)$/i.test(String(f(authoritative,"Output_Status") || "")) ||
+          f(authoritative,"Published_At"))
+        throw new HttpError(409,"Output is no longer eligible for Factory Delete");
+      return {
+        action: "vacate",
+        selectedIso: "",
+        previousIso: scheduleReservationAuthoritativeIso(authoritative),
+        patchFields: {
+          ...(fields || {}),
+          Scheduled_Post_Date: null,
+          YouTube_Scheduled_Publish_At: null,
+          Studio_Scheduled_At: null,
+        },
+      };
+    },
     write: async (plan, { signal }) => airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, current.id, {
       method: "PATCH",
       signal,
@@ -11101,8 +11104,9 @@ export async function studioAtomicVacateSkippedOutput(env, row, fields, operatio
         f(authoritative, "YouTube_Scheduled_Publish_At"),
         f(authoritative, "Studio_Scheduled_At"),
       ].some((value) => String(value || "").trim());
-      if (stillScheduled) {
-        throw new HttpError(409, "Schedule vacate could not be verified in Airtable");
+      if (stillScheduled || f(authoritative,"Output_Status") !== "Skipped" ||
+          f(authoritative,"Review_Status") !== "Skipped" || f(authoritative,"Do_Not_Publish") !== true) {
+        throw new HttpError(409, "Schedule vacate and exact skipped output could not be verified");
       }
       written.__atomic_verified_record = authoritative;
       return "";
@@ -11117,8 +11121,29 @@ export async function studioAtomicVacateSkippedOutput(env, row, fields, operatio
     },
   }, { maxWaitMs: 30_000 });
 
+  let result;
+  try {
+    result = await runVacate();
+  } catch (error) {
+    // Only a pre-write acquire refusal can be retried; all ambiguous writes
+    // are left to the existing fenced recovery owner.
+    if (error?.schedule_reservation_phase !== "acquire" ||
+        !["lane_quarantined","recovery_required"].includes(error?.code)) throw error;
+    const recovered = await recoverFactoryDeleteReservation({
+      lane: {content_profile_id:profileId,platform},
+      readLane: lane => readScheduleReservationLane(env,lane),
+      readOutput: outputId => maeVerifiedScheduleRecord(env,outputId),
+      reconcile: args => reconcileScheduleReservation(env,args),
+    });
+    if (!recovered) throw error;
+    result = await runVacate();
+  }
   if (result?.already_committed) {
-    return airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, current.id);
+    const verified = await maeVerifiedScheduleRecord(env,current.id);
+    if (f(verified,"Output_Status") !== "Skipped" || f(verified,"Review_Status") !== "Skipped" ||
+        f(verified,"Do_Not_Publish") !== true || scheduleReservationAuthoritativeIso(verified))
+      throw new HttpError(409,"Previous Delete receipt no longer matches exact canonical output");
+    return verified;
   }
   return result?.value?.__atomic_verified_record || result?.value;
 }
@@ -11136,36 +11161,18 @@ export async function factoryDeleteDeskItem(env, id, kind, actor, note) {
   if (kind === "request") {
     throw new HttpError(409, "Production requests cannot be deleted from Factory yet; open Production or Operations");
   }
+  return withOutputApprovalLock(env.STUDIO_MEDIA,id,async () => {
   const existing = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id);
   const outputStatus = String(f(existing, "Output_Status") || "").trim();
   const publishStatus = String(f(existing, "Publish_Status") || "").trim();
-  if (publishStatus === "Published" || outputStatus === "Published" || f(existing, "Published_At")) {
+  if (publishStatus === "Published" || outputStatus === "Published" || f(existing, "Published_At") || f(existing, "Platform_Post_URL")) {
     throw new HttpError(409, "Published outputs cannot be deleted");
   }
+  if (existing.id !== id) throw new HttpError(409, "Factory Delete identity changed");
   const line = `Factory Desk delete/skip by ${actor || "operator"} at ${stamp}.${note ? ` ${note}` : ""}`;
-  const contentId = studioFirstLinkedId(f(existing, "Content_Item"));
+  // Delete is exact-output scoped; never discover, skip or vacate siblings.
   const targets = new Map([[existing.id, existing]]);
-  if (contentId) {
-    const siblings = await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
-      limit: 40,
-      fields: ["Output_Status", "Publish_Status", "Published_At", "Platform_Post_URL", "Review_Notes", "Content_Item"],
-      filterFormula: `AND({Test_Run_ID}=BLANK(),FIND("${contentId}", ARRAYJOIN({Content_Item})))`,
-    }).catch(() => []);
-    for (const row of siblings || []) {
-      if (!row?.id || targets.has(row.id)) continue;
-      const siblingOutput = String(f(row, "Output_Status") || "").trim();
-      const siblingPublish = String(f(row, "Publish_Status") || "").trim();
-      if (siblingOutput === "Published" || siblingPublish === "Published" || f(row, "Published_At") || f(row, "Platform_Post_URL")) {
-        continue;
-      }
-      targets.set(row.id, row);
-    }
-  }
-  // #2618: deletion is an unpublished multi-sibling skip that can erase
-  // historical scheduling and creative review state, not a simple card removal.
-  // Before touching ANY sibling, check the entire exact target set against the
-  // canonical Supabase creative-QA marker, including approved/scheduled holds.
-  // A browser-hidden Delete button is NOT authorization for this mutation.
+  // Preserve the canonical creative-QA guard before any exact mutation.
   if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
     const ids = [...targets.keys()];
     try {
@@ -11199,6 +11206,7 @@ export async function factoryDeleteDeskItem(env, id, kind, actor, note) {
     const profile = scheduleReservationAuthorityEnabled(env)
       ? await item4ProductionProfileRecord(env, source).catch(() => null)
       : null;
+    if (scheduleReservationAuthorityEnabled(env) && (!profile?.id || !f(source, "Platform"))) throw new HttpError(409, "Exact scheduling lane identity unavailable");
     if (scheduleReservationLaneEnabled(env, profile?.id, f(source, "Platform"))) {
       // Vacating an enabled lane requires a fenced authoritative confirmation.
       await studioAtomicVacateSkippedOutput(
@@ -11211,15 +11219,13 @@ export async function factoryDeleteDeskItem(env, id, kind, actor, note) {
   if (legacyPatches.length) {
     await airtableBatchUpdate(env, env.AIRTABLE_OUTPUT_TABLE_ID, legacyPatches, { typecast: true });
   }
-  const count = patches.length;
   return {
     id,
     kind: "output",
     output_ids: patches.map((row) => row.id),
-    message: count === 1
-      ? "Output marked Skipped (removed from Factory queues)."
-      : `Removed ${count} unpublished outputs from this content package.`,
+    message: "Output marked Skipped (removed from Factory queues).",
   };
+  });
 }
 /*__STUDIO_WORKER_END:factoryDeleteDeskItem__*/
 

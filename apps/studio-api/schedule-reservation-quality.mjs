@@ -446,3 +446,42 @@ export function stillHeldSeedDriftCandidate(record){
       "Platform_Publish_Response","IG_Story_Container_ID","IG_Story_Post_ID","Instagram_Reel_Container_ID","YouTube_Video_ID","TikTok_Draft_Publish_ID","Publish_Started_At","Publish_Locked_At"].every(k=>!f[k])&&
     !Number(f.Publish_Attempt_Count||0)&&!Number(f.Studio_Publish_Dispatch_Count||0);
 }
+
+/** One user-initiated Delete may reconcile the exact quarantined lane owner.
+ * The authoritative observation is a bounded one-row read; never replay a
+ * write, guess an outcome, clear a lane, or retry an ambiguous transaction.
+ */
+export async function recoverFactoryDeleteReservation({ lane, readLane, readOutput, reconcile }) {
+  const state = await readLane(lane);
+  const lock = state?.lock, active = state?.active_reservation, quarantine = state?.quarantine;
+  if (state?.ok !== true || !quarantine || !lock || !active ||
+      state.lane?.content_profile_id !== lane.content_profile_id ||
+      String(state.lane?.platform || "").toLowerCase() !== String(lane.platform).toLowerCase() ||
+      lock.state !== SCHEDULE_RESERVATION_STATES.RECOVERY_REQUIRED ||
+      quarantine.reservation_id !== active.reservation_id ||
+      lock.reservation_id !== active.reservation_id ||
+      lock.platform_output_record_id !== active.platform_output_record_id ||
+      !active.platform_output_record_id ||
+      !Number.isSafeInteger(lock.fencing_generation) || lock.fencing_generation <= 0 ||
+      active.fencing_generation !== lock.fencing_generation ||
+      quarantine.fencing_generation !== lock.fencing_generation ||
+      !["reserve","move","vacate"].includes(active.action)) return false;
+  if (active.action !== "vacate" && !iso(active.selected_iso)) return false;
+  if (active.previous_iso && !iso(active.previous_iso)) return false;
+  const row = await readOutput(active.platform_output_record_id);
+  if (row?.id !== active.platform_output_record_id) return false;
+  const fields = row.fields || row;
+  const clocks = [fields.Scheduled_Post_Date,fields.YouTube_Scheduled_Publish_At,fields.Studio_Scheduled_At]
+    .filter(v=>v !== null && v !== undefined && String(v).trim() !== "");
+  if (clocks.some(v=>!iso(v)) || new Set(clocks.map(iso)).size > 1) return false;
+  const observation = scheduleReservationRecoveryObservation(state,scheduleReservationAuthoritativeIso(row));
+  if (observation.observation === "ambiguous") return false;
+  const result = await reconcile({
+    ...lane, recovery_operation_id: ("factory-delete-recovery:"+active.reservation_id).slice(0,180),
+    expected_reservation_id:active.reservation_id,
+    expected_fencing_generation:lock.fencing_generation,
+    expected_platform_output_record_id:active.platform_output_record_id,
+    ...observation,
+  });
+  return result?.ok === true && result?.reconciled === true;
+}
