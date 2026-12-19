@@ -332,12 +332,19 @@ jobs:
           # Observe this same accepted job for a bounded period. Never submit
           # a second deployment on timeout or ambiguous transport completion.
           deploy_observe_deadline=$((SECONDS + 1800))
+          last_drain_observation=''
           while (( SECONDS < deploy_observe_deadline )); do
             code=$(curl -sS --max-time 20 -o /tmp/job.json -w '%{http_code}' \
               -H "Authorization: Bearer $selected" "$BASE/api/jobs/$JOB" || true)
             if [[ "$code" == "200" ]]; then
               status=$(jq -r '.job.status // empty' /tmp/job.json)
               echo "ops_job_status=$status"
+              # Print only the fixed, counts-only observation, never the raw live job log.
+              drain_observation=$(jq -r '.job.log // ""' /tmp/job.json | tr -d '\r' | grep -E '^RUNNER_DRAIN_OBSERVATION elapsed_seconds=[0-9]+ (unavailable|\{"maintenance":(true|false)(,"[a-z_]+":[0-9]+)+\})$' | tail -1 || true)
+              if [[ -n "$drain_observation" && "$last_drain_observation" != "$drain_observation" ]]; then
+                echo "$drain_observation"
+                last_drain_observation="$drain_observation"
+              fi
               case "$status" in
                 ok)
                   # A version label or green Ops status alone cannot prove the tested source.
