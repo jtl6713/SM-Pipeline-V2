@@ -120,8 +120,11 @@ jobs:
                 if ! jq -e '.ok==true and .schema=="studio.protected-remotion-maintenance.1" and .blocked==false and .execution_ms==1080000 and .cleanup_ms==90000 and .exit_grace_ms==20000 and (.modes|index("same-cap-three")!=null) and (.deployed_commit|test("^[a-f0-9]{40}$"))' /tmp/cap.json >/dev/null; then continue; fi
                 installed=$(jq -r .deployed_commit /tmp/cap.json)
                 git fetch --no-tags origin main
-                git merge-base --is-ancestor "$GITHUB_SHA" "$installed"
-                git merge-base --is-ancestor "$installed" FETCH_HEAD
+                # The previous manifest can briefly remain while the self-deploy
+                # process finishes writing its new receipt. Poll, never declare
+                # a stale receipt either a success or an immediate deploy failure.
+                if ! git merge-base --is-ancestor "$GITHUB_SHA" "$installed"; then continue; fi
+                if ! git merge-base --is-ancestor "$installed" FETCH_HEAD; then continue; fi
                 git diff --exit-code "$GITHUB_SHA" "$installed" -- services/ops-dashboard
                 jq -c '{ok,service,version,host}' /tmp/health.json
                 jq -c '{schema,deployed_commit,execution_ms,cleanup_ms,exit_grace_ms,blocked}' /tmp/cap.json
