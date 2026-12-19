@@ -261,6 +261,7 @@ test("recovery scans use lean receipts and exact action reads stay full", () => 
     "stale-music-duration-hold-heal.mjs",
     "stale-missing-slideshow-heal.mjs",
     "carousel-parent-ready-restore.mjs",
+    "carousel-failed-parent-recreate.mjs",
     "carousel-ap1c-image-url-heal.mjs",
     "predue-hygiene.mjs",
     "r4-typed-metadata-recovery.mjs",
@@ -277,6 +278,7 @@ test("recovery scans use lean receipts and exact action reads stay full", () => 
     "stale-music-duration-hold-heal.mjs",
     "stale-missing-slideshow-heal.mjs",
     "carousel-parent-ready-restore.mjs",
+    "carousel-failed-parent-recreate.mjs",
     "carousel-ap1c-image-url-heal.mjs",
   ]) {
     const source = readFileSync(new URL("./" + file, import.meta.url), "utf8");

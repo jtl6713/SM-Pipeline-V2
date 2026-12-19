@@ -45,6 +45,10 @@ export function carouselParentReadyRestoreCandidate(row, nowMs = Date.now()) {
   if (!Number.isFinite(due) || due > nowMs) return false;
   if (!carouselParentId(row)) return false;
   if (String(bagOf(row).IG_Carousel_Published_Media_ID || "").trim()) return false;
+  // A Meta parent that already finished in ERROR cannot be published. Restoring
+  // Parent Ready makes AP4C retry media_publish against that dead container.
+  const parentStatus = String(bagOf(row).IG_Carousel_Parent_Status || "").trim().toUpperCase();
+  if (parentStatus === "ERROR" || parentStatus === "EXPIRED") return false;
   const status = String(row.ig_carousel_status || "").trim();
   if (!RESTORABLE.has(status)) return false;
   // Already healthy for AP4C — only heal when status drifted or DNP is stuck.
