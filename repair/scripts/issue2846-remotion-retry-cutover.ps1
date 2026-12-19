@@ -38,6 +38,15 @@ $local='http://127.0.0.1:3333'
 $entered=$false
 $rendererEntered=$false
 $priorOwnerEnv=[Environment]::GetEnvironmentVariable('REMOTION_BOOTSTRAP_ADMISSION_OWNER','Process')
+# New scoped transport carries its start time. Guard irreversible entry and
+# preserve time for normal owner-CAS cleanup; the Ops deadline is 540s.
+function Assert-ProtectedPhaseBudget([string]$Phase,[int]$ReserveSeconds){
+  if(-not $SameCapThreeRelease){return}
+  if(-not $env:REMOTION4891_OPERATION_STARTED_UTC){throw 'protected_renderer_transport_required'}
+  $elapsed=([DateTimeOffset]::UtcNow-[DateTimeOffset]::Parse($env:REMOTION4891_OPERATION_STARTED_UTC)).TotalSeconds
+  if($elapsed -lt 0 -or $elapsed+$ReserveSeconds -ge 540){throw "protected_renderer_phase_deadline_$Phase"}
+  Write-Output ("REMOTION4891_PHASE="+$Phase)
+}
 function Assert-ReleaseReadiness([bool]$Fenced){
   $h=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 10
   $m=Invoke-RestMethod -Uri "$local/internal/render-capacity" -Headers $rendererHeaders -TimeoutSec 10
@@ -112,6 +121,7 @@ try{
     if($AdaptiveTwoTrial -and ($listener.SessionId -ne [System.Diagnostics.Process]::GetCurrentProcess().SessionId -or ($listenerOwner.Domain+'\'+$listenerOwner.User) -ine [Security.Principal.WindowsIdentity]::GetCurrent().Name)){throw 'dual_same_session_owner_unverified'}
     Write-Output 'REMOTION2846_STOP_PREFLIGHT_PASS'
   }
+  Assert-ProtectedPhaseBudget 'before_drain' 240
   $g=Invoke-RestMethod -Method POST -Uri "$runner/admin/workload/smv1-maintenance" -Headers $headers -ContentType 'application/json' -Body (@{action='begin';token=$owner}|ConvertTo-Json -Compress) -TimeoutSec 15
   if($g.ok -ne $true){throw 'runner_gate_not_acknowledged'}
   $entered=$true
@@ -133,12 +143,14 @@ try{
   }while($clock.Elapsed.TotalSeconds -lt 120)
   if($stable -lt 3){throw 'active_jobs_not_drained'}
   if($null -eq $h.remotionJobs){throw 'consumer_job_map_unverified'}
+  Assert-ProtectedPhaseBudget 'before_handoff' 180
   & python $HandoffScript prepare --renderer $rendererRoot --runner $root @handoffArgs
   if($LASTEXITCODE -ne 0){throw 'durable_terminal_handoff_prepare_failed'}
   if($AdaptiveTwoTrial){Assert-ReleaseReadiness $true}
   Write-Output 'REMOTION2846_DRAIN_PASS=runner_and_renderer_idle_terminal_handoff_verified'
   # The new process starts with its local admission closed, before listen().
   [Environment]::SetEnvironmentVariable('REMOTION_BOOTSTRAP_ADMISSION_OWNER',$rendererOwner,'Process')
+  Assert-ProtectedPhaseBudget 'before_deployment' 180
   & $DeployScript -Service remotion-renderer -Commit $Commit -Yes -RemotionControlledBootstrap -RemotionTerminalHandoffScript $HandoffScript -RemotionDeploymentSafetyScript $DeploymentSafetyScript -RemotionOwnerAssistedStop:$OwnerAssistedStop -RemotionAdaptiveTwoTrial:($AdaptiveTwoTrial -and -not $AdaptiveThreeTrial -and -not $SameCapThreeRelease) -RemotionAdaptiveThreeTrial:$AdaptiveThreeTrial -RemotionSameCapThreeRelease:$SameCapThreeRelease
   if($LASTEXITCODE -and $LASTEXITCODE -ne 0){throw 'deploy_script_failed'}
   $h=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
@@ -150,6 +162,7 @@ try{
   foreach($x in @($h,$p)){
     if($x.remotionMaxConcurrent -ne $expectedCap -or $x.remotionExecutionCapacity.configured -ne $expectedCap -or $x.remotionExecutionCapacity.enabled -ne [bool]$AdaptiveTwoTrial -or $null -eq $x.remotionMemoryIncident){throw 'inactive_4403_capacity_unverified'}
   }
+  Assert-ProtectedPhaseBudget 'before_readback' 45
   & python $HandoffScript readback --renderer $rendererRoot --runner $root @handoffArgs
   if($LASTEXITCODE -ne 0){throw 'independent_terminal_handoff_readback_failed'}
   $manifest=Get-Content -LiteralPath (Join-Path $rendererRoot '.smv2-deployment.json') -Raw|ConvertFrom-Json

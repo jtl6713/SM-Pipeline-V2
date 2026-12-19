@@ -1,6 +1,6 @@
 """Exact-version protected Remotion retry release; no legacy bootstrap.
 Only exact render path is temporarily fenced; no unrelated ingress edits.
-The public gate is removed in finally, including unsuccessful cutover.
+For the new scoped transport, an ambiguous/failed accepted operation retains the public gate pending exact owner reconciliation.
 """
 import argparse,copy,hashlib,json,os,re,time
 from pathlib import Path
@@ -93,6 +93,9 @@ def tunnel_api_token(env):
   raise RuntimeError("dedicated_tunnel_credential_unavailable")
  return token
 
+def should_restore_public_fence(attempted, scoped, dispatch_uncertain, protected_success):
+ return attempted and (not scoped or not dispatch_uncertain or protected_success)
+
 def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, same_cap_three=False):
  adaptive,prior,prior_cap,expected_cap,prior_enabled=release_mode(owner_assisted_stop,adaptive_two,adaptive_three,same_cap_three)
  if (owner_assisted_stop or adaptive) and (os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"):
@@ -111,7 +114,10 @@ def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, sa
   if candidate:
    code,d=req(ops+"/api/catalog",token=candidate)
    print("REMOTION2846_OPS_AUTH_HTTP="+str(code),flush=True)
-   if code==200 and d.get("ok") is True:token=candidate;break
+   if code==200 and d.get("ok") is True:
+    if same_cap_three and (d.get("protectedRendererProtocol")!="remotion-same-cap-4891-v1" or d.get("protectedRendererPending") is not False):
+     raise RuntimeError("protected_renderer_transport_unverified")
+    token=candidate;break
  if not token:raise RuntimeError("ops_auth_unavailable")
  def get_cfg():
   code,d=req(endpoint,token=cf)
@@ -139,7 +145,7 @@ def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, sa
  if req(BASE+"/render?cutover="+str(time.time_ns()))[0]!=404:raise RuntimeError("unexpected_unfenced_route")
  if get_cfg()!=original:raise RuntimeError("concurrent_tunnel_change")
  fenced=copy.deepcopy(original);fenced["ingress"].insert(0,RULE)
- attempted=False;job=None
+ attempted=False;job=None;dispatch_uncertain=False;protected_success=False
  try:
   attempted=True;put(fenced)
   if get_cfg()!=fenced:raise RuntimeError("fence_readback_unverified")
@@ -164,20 +170,30 @@ def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, sa
   pieces.append(f"try{{& $p0 -Commit '{sha}' -DeployScript $p1 -HandoffScript $p2 -DeploymentSafetyScript $p3{owner_flag}}}finally{{Remove-Item -LiteralPath $p0,$p1,$p2,$p3 -Force -ErrorAction SilentlyContinue}}")
   # Retry only explicit lock refusals (no command accepted). Bound the
   # interval with the public fence installed. Ambiguous responses stop.
-  for _ in range(12):
-   code,d=req(ops+"/api/shell","POST",token,{"command":"".join(pieces),"confirm":True})
-   if code!=409:break
-   if d.get("ok") is not False or d.get("error")!="Another Ops job is still running. Wait or Unlock actions first." or not isinstance(d.get("jobId"),str):
-    raise RuntimeError("ops_conflict_unverified")
-   time.sleep(5)
+  if same_cap_three:
+   # No legacy fallback or retry of a potentially accepted request.
+   dispatch_uncertain=True
+   code,d=req(ops+"/api/protected-renderer-4891","POST",token,{"commit":sha,"hashes":[hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in paths],"confirm":True})
+   if code==409 and d.get("ok") is False and d.get("error")=="Protected renderer operation or Ops job already active.":
+    dispatch_uncertain=False
+   if code!=202:raise RuntimeError("protected_renderer_submit_unverified")
+  else:
+   for _ in range(12):
+    code,d=req(ops+"/api/shell","POST",token,{"command":"".join(pieces),"confirm":True})
+    if code!=409:break
+    if d.get("ok") is not False or d.get("error")!="Another Ops job is still running. Wait or Unlock actions first." or not isinstance(d.get("jobId"),str):
+     raise RuntimeError("ops_conflict_unverified")
+    time.sleep(5)
   if code not in (200,202):raise RuntimeError("ops_submit_"+str(code))
   job=d.get("job",{}).get("id") or d.get("jobId")
   if not isinstance(job,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}",job):raise RuntimeError("ops_job_identity")
   print("REMOTION2846_OPS_JOB="+job,flush=True)
-  for _ in range(150):
+  deadline=time.monotonic()+(615 if same_cap_three else 600)
+  while time.monotonic()<deadline:
    code,d=req(ops+"/api/jobs/"+job,token=token)
    if code==200:
     j=d.get("job",{})
+    if same_cap_three and (j.get("id")!=job or j.get("action")!="remotion-same-cap-4891-v1"):raise RuntimeError("protected_renderer_job_identity_unverified")
     if j.get("status") in ("ok","failed"):
      lines=[x for x in str(j.get("log","")).splitlines() if x.startswith("REMOTION2846_")]
      for x in lines:print(x,flush=True)
@@ -185,11 +201,14 @@ def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, sa
      h=health()
      c=h.get("cleanup",{})
      if h.get("version")!=NEW or h.get("remotionMaxConcurrent")!=expected_cap or h.get("remotionExecutionCapacity",{}).get("configured")!=expected_cap or h.get("remotionExecutionCapacity",{}).get("enabled") is not adaptive or not isinstance(h.get("remotionMemoryIncident"),dict) or h.get("selectedPhotoAdmissionV1") is not True or h.get("selectedPhotoTerminalJournalV1") is not True or h.get("selectedPhotoTerminalProofV1") is not True or h.get("selectedPhotoInterruptedRecoveryV1") is not True or c.get("privateRenderTempV1") is not True or c.get("privateRenderTempEnabled") is not True or c.get("cleanupAuthorizationConfigured") is not True or h.get("admissionFence",{}).get("admissionClosed") is not False:raise RuntimeError("public_new_version_unverified")
+     protected_success=True
      break
    time.sleep(4)
   else:raise RuntimeError("ops_terminal_unverified")
  finally:
-  if attempted:
+  if attempted and not should_restore_public_fence(attempted,same_cap_three,dispatch_uncertain,protected_success):
+   print("REMOTION4891_PUBLIC_FENCE_RETAINED=protected_operation_unverified_owner_reconciliation_required",flush=True)
+  elif attempted:
    current=get_cfg()
    if current==original:pass
    elif current==fenced:put(original)
