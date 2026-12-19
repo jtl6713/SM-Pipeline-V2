@@ -84,7 +84,9 @@ jobs:
           name: studio-corrective-media-evidence
           # Public repository: retain only sanitized technical measurements;
           # never distribute unapproved media or contact sheets as Actions artifacts.
-          path: evidence-2593-agent/*.technical.json
+          path: |
+            evidence-2593-agent/*.technical.json
+            evidence-4891-agent/*.technical.json
           if-no-files-found: ignore
           retention-days: 7
       - name: Remove ephemeral transport

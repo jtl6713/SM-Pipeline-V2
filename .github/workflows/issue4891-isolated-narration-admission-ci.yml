@@ -16,6 +16,13 @@ on:
       - 'services/pipeline-runner/r4/processor.py'
       - 'services/pipeline-runner/r4/render_request.py'
       - 'services/pipeline-runner/tests/test_isolated_narration_4891.py'
+      - 'repair/sql/issue4891-isolated-render-candidate.sql'
+      - 'apps/studio-api/tests/isolated-narration-render-4891.sql'
+      - 'apps/studio-api/quality-narration-4891*'
+      - 'services/pipeline-runner/render/isolated_narration_render_4891.py'
+      - 'services/pipeline-runner/tests/test_isolated_narration_render_4891.py'
+      - 'apps/studio-api/qa-agent-auth.mjs'
+      - 'scripts/studio*qa*'
       - '.github/workflows/issue4891-isolated-narration-admission-ci.yml'
 permissions:
   contents: read
@@ -42,14 +49,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test apps/studio-api/isolated-copy-correction-4891.test.mjs apps/studio-api/isolated-narration-admission-4891.test.mjs
+      - run: node --test apps/studio-api/isolated-copy-correction-4891.test.mjs apps/studio-api/isolated-narration-admission-4891.test.mjs apps/studio-api/quality-narration-4891.test.mjs
       - name: Disposable PostgreSQL admission and sibling isolation
         env:
           PGPASSWORD: synthetic-ci-only
-        run: psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/isolated-narration-admission-4891.sql -f apps/studio-api/tests/isolated-narration-audio-4891.sql -f apps/studio-api/tests/isolated-held-caption-4891.sql
+        run: psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/isolated-narration-admission-4891.sql -f apps/studio-api/tests/isolated-narration-audio-4891.sql -f apps/studio-api/tests/isolated-held-caption-4891.sql -f apps/studio-api/tests/isolated-narration-render-4891.sql
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m py_compile scripts/studio_narration_qa_4891.py scripts/studio_qa_agent.py
       - name: Ordinary Runner fallback and late-marker fence
         env:
           PYTHONPATH: services/pipeline-runner

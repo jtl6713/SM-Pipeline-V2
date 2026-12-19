@@ -17,8 +17,10 @@ import urllib.request
 
 try:
     from .studio_corrective_qa import validate_media_manifest, run_media_manifest
+    from .studio_narration_qa_4891 import validate_narration_manifest, run_narration_manifest
 except ImportError:
     from studio_corrective_qa import validate_media_manifest, run_media_manifest
+    from studio_narration_qa_4891 import validate_narration_manifest, run_narration_manifest
 
 ROOT = pathlib.Path("docs/qa-test-center/agent-requests")
 SAFE = {"QA-DIAG-001", "QA-CAT-001", "QA-AT-001"}
@@ -35,6 +37,9 @@ def load_manifest(path):
     data = json.loads(p.read_text())
     if not isinstance(data, dict):
         raise ValueError("Invalid QA request fields")
+    if "narration_media" in data or "narration_creative_reviews" in data:
+        if data.get("request_id")!=p.stem: raise ValueError("Request ID must match filename")
+        return validate_narration_manifest(data)
     if "media" in data or "creative_reviews" in data:
         if data.get("request_id") != p.stem:
             raise ValueError("Request ID must match filename")
@@ -213,7 +218,7 @@ def main():
                     raise RuntimeError("QA endpoint rejected request: HTTP "+str(e.code)+reason) from None
                 if attempt==2: raise RuntimeError("QA endpoint unavailable after bounded retry") from None
                 time.sleep(3*(attempt+1))
-    if "media" in data or "creative_reviews" in data:
+    if any(k in data for k in ("media","creative_reviews","narration_media","narration_creative_reviews")):
         media_opener = CurlOpener(max_bytes=32*1024*1024)
         def download(path):
             req=urllib.request.Request(endpoint+"/api/internal/qa-agent/"+path,
@@ -250,7 +255,10 @@ def main():
                 raise RuntimeError("Independent media preview HTTP "+str(e.code)+" "+detail) from None
             except (urllib.error.URLError,TimeoutError):
                 raise RuntimeError("Independent media transport unavailable") from None
-        run_media_manifest(data,call,download)
+        if "narration_media" in data or "narration_creative_reviews" in data:
+            run_narration_manifest(data,call,download)
+        else:
+            run_media_manifest(data,call,download)
         return
     catalog=call("catalog")
     if not isinstance(catalog.get("tests"),list) or not catalog["tests"]: raise RuntimeError("Authenticated catalog unavailable")
