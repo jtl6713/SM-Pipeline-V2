@@ -3483,7 +3483,14 @@ export async function listSupabaseProductionRequestsByIds(env, ids) {
 export async function listSupabaseReadyAutomaticLibraryDrafts(env,{limit=100}={}) {
   if (!studioSupabaseConfigured(env) || studioPhase6WriteSource(env)!=="supabase") return null;
   const cap=Math.max(1,Math.min(100,Number(limit)||100));
-  const select=REQUEST_SELECT.replace("idea_candidates(airtable_record_id)","idea_candidates!inner(airtable_record_id,production_mode,production_source)");
+  // This is the ready-library discovery list, not an execution read. Ranking
+  // consumes variant STATUS, while reciprocal eligibility consumes masters,
+  // plan, notes, identity and the legacy bag. A Ready master/plan cannot
+  // qualify for the empty-selected-draft gate (which alone checks these
+  // two heavy JSON documents). Canonical claimed work re-reads exact rows.
+  // Do not change REQUEST_SELECT for ordinary execution/authorization.
+  const select=REQUEST_SELECT.split(",").filter(column=>column!=="variant_manifest"&&column!=="production_job").join(",")
+    .replace("idea_candidates(airtable_record_id)","idea_candidates!inner(airtable_record_id,production_mode,production_source)");
   const rows=await supabaseRest(env,
     "production_requests?request_status=in.(Draft,Ready,Submitted)&master_asset_status=eq.Ready&output_plan_status=eq.Ready"+
     "&idea_candidates.production_mode=eq.automatic&idea_candidates.production_source=eq.idea"+
