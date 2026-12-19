@@ -507,6 +507,7 @@ const maintenance = protectedMaintenance.createSupervisor({
     if (job.cleanup === 'verified' && activeJobId === job.id) activeJobId = null;
   }
 });
+function installedMaintenanceCommit() {return protectedMaintenance.installedCommit(ROOT);}
 function maintenanceJob(id = randomUUID()) {
   const job = { id, action: 'protected-maintenance', service: 'remotion-renderer',
     status: 'running', cleanup: 'pending', startedAt: new Date().toISOString(),
@@ -568,11 +569,7 @@ const server = http.createServer(async (req, res) => {
         if (!maintenance.available()) {json(res,503,{ok:false,error:'protected_maintenance_unavailable'});return;}
         // The installer writes the deployment manifest after health succeeds.
         // A capability receipt requires the installed source identity as well.
-        let deployedCommit=null;
-        try {
-          const manifest=JSON.parse(fs.readFileSync(path.join(ROOT,'.smv2-deployment.json'),'utf8'));
-          if (manifest.service==='ops-dashboard'&&/^[a-f0-9]{40}$/.test(manifest.deployed_commit)) deployedCommit=manifest.deployed_commit;
-        } catch {}
+        const deployedCommit=installedMaintenanceCommit();
         if (!deployedCommit) {json(res,503,{ok:false,error:'protected_maintenance_manifest_unverified'});return;}
         json(res,200,{ok:true,...protectedMaintenance.capability(),deployed_commit:deployedCommit,blocked:maintenance.blocked()});return;
       }
@@ -583,6 +580,7 @@ const server = http.createServer(async (req, res) => {
         catch {json(res,400,{ok:false,error:'protected_maintenance_request_invalid'});return;}
         // Body reading yields; recheck exclusivity before any process starts.
         if (refuseProtectedBusy(res) || refuseOrdinaryBusy(res)) return;
+        if (!installedMaintenanceCommit() || !maintenance.available()) {json(res,503,{ok:false,error:'protected_maintenance_not_started'});return;}
         const job=maintenanceJob();
         try {maintenance.start(job,request);}
         catch {
