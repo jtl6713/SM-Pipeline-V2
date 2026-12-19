@@ -132,6 +132,8 @@ def _split_top(args: str) -> list[str] | None:
 
 
 def _predicate(text: str) -> str | None:
+    if text == 'RECORD_ID()!="rec4874Bryant0001"':
+        return "airtable_record_id.neq.rec4874Bryant0001"
     if text.startswith("AND(") and text.endswith(")"):
         return _join("and", text[4:-1])
     if text.startswith("OR(") and text.endswith(")"):

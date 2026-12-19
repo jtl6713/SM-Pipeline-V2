@@ -409,11 +409,13 @@ def select_eligible_rows(
 ) -> list[dict]:
     """Select SMV1 work. Prefer unfinished crops so Ready+Preview rows cannot starve them."""
     limit = max(1, min(int(max_records or 1), 40))
+    def ordinary(formula):
+        return f'AND({formula},RECORD_ID()!=\"rec4874Bryant0001\")'
     if production_request_record_id:
         crop_formula = smv1_pending_crop_formula(production_request_record_id, test_run_id or "")
         crop_rows = client.list_records(
             MEDIA_TRANSFER_QUEUE_TABLE,
-            formula=crop_formula,
+            formula=ordinary(crop_formula),
             max_records=limit,
         )
         if crop_rows or crops_only:
@@ -424,7 +426,7 @@ def select_eligible_rows(
 
         crop_rows = client.list_records(
             MEDIA_TRANSFER_QUEUE_TABLE,
-            formula=f'AND({{Test_Run_ID}}=BLANK(),{SMV1_PENDING_CROP_FORMULA})',
+            formula=ordinary(f'AND({{Test_Run_ID}}=BLANK(),{SMV1_PENDING_CROP_FORMULA})'),
             max_records=limit,
         )
         if crop_rows or crops_only:
@@ -432,7 +434,7 @@ def select_eligible_rows(
         formula = SMV1_PRODUCTION_FORMULA
     return client.list_records(
         MEDIA_TRANSFER_QUEUE_TABLE,
-        formula=formula,
+        formula=ordinary(formula),
         max_records=limit,
     )
 
@@ -458,6 +460,8 @@ def group_pending_variant_rows(rows: list[dict]) -> tuple[dict[str, list[dict]],
     groups: dict[str, list[dict]] = {}
     leftover: list[dict] = []
     for row in rows or []:
+        if str(row.get("id")) == "rec4874Bryant0001":
+            continue
         fields = row.get("fields") or {}
         kind = str(fields.get("Asset_Kind") or "").strip()
         status = str(fields.get("Transfer_Status") or "").strip()
@@ -829,7 +833,7 @@ def _process_variant_pending(
     # Check existing bytes before taking a claim, so invalid or unavailable
     # media cannot transition to Processing or fall through to a new upload.
     _verify_gallery_authority_reuse(drive, fields)
-    if governor.enabled():
+    if governor.enabled() and row.get("_bryant_admitted_phase") != "crop":
         # A reused/cached asset still needs a canonical claim before writing
         # Ready, otherwise it can race a concurrent crop worker.
         row["_smv1_claim_at"]=_claim_row(client, record_id, fields)
@@ -1210,7 +1214,10 @@ def _process_preview_pending(
     }
 
 
-def process_queue_row(client: AirtableClient, row: dict) -> dict[str, Any]:
+def process_queue_row(client: AirtableClient, row: dict, *, bryant_phase=None) -> dict[str, Any]:
+    ALIAS = "rec4874Bryant0001"
+    if (str(row["id"]) == ALIAS) != (bryant_phase is not None) or (bryant_phase is not None and not governor.enabled()):
+        raise governor.AdmissionDeferred("protected Bryant phase required")
     if governor.enabled():
         with governor.resource_slot("transfer", key=str(row["id"]), limit=1):
             current = client.get_record(MEDIA_TRANSFER_QUEUE_TABLE, str(row["id"]))
@@ -1220,6 +1227,12 @@ def process_queue_row(client: AirtableClient, row: dict) -> dict[str, Any]:
             if status not in {"Pending", "Drive Uploaded"} and not (status == "Ready" and preview == "Pending"):
                 return {"processed": False, "reason": "no_longer_eligible", "queue_record_id": row["id"]}
             try:
+                if bryant_phase is not None:
+                    from item4.bryant_replacement_4874 import admit_media
+                    stamp = admit_media(client, current, bryant_phase)
+                    current["_bryant_admitted_phase"] = bryant_phase
+                    if bryant_phase == "crop":
+                        current["_smv1_claim_at"] = stamp
                 return _process_queue_row_unlocked(client, current)
             except TransferClaimConflict:
                 return {"processed": False, "reason": "claimed_elsewhere", "queue_record_id": row["id"]}
@@ -1231,6 +1244,9 @@ def process_queue_row(client: AirtableClient, row: dict) -> dict[str, Any]:
 
 
 def _process_queue_row_unlocked(client: AirtableClient, row: dict) -> dict[str, Any]:
+    ALIAS = "rec4874Bryant0001"
+    if str(row["id"]) == ALIAS and row.get("_bryant_admitted_phase") not in {"crop","preview"}:
+        raise governor.AdmissionDeferred("protected Bryant admission missing")
     settings = pipeline_settings(client)
     drive = GoogleDriveClient()
     variant = VariantServiceClient(settings)

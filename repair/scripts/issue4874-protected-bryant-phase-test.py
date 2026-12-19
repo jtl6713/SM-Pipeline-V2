@@ -14,6 +14,12 @@ class Contract(unittest.TestCase):
     def test_no_false_success(self):
         for v in ({"processed":False,"queue_record_id":m.ALIAS,"transfer_id":m.KEY,"route":"crop"},self.receipt("rebind",applied=True),{"phase":"unreserved"},{}):
             with self.assertRaises(ValueError):m.validate("crop",{"ok":True,"result":v})
+    def test_crossed_routes(self):
+        for phase,route in (("crop","preview_pending"),("preview","variant_pending"),("crop",""),("preview","unknown")):
+            with self.assertRaises(ValueError):
+                m.validate(phase,{"ok":True,"result":{"queue_record_id":m.ALIAS,"transfer_id":m.KEY,"route":route}})
+        for phase,route in (("crop","variant_pending"),("preview","preview_pending")):
+            self.assertEqual(m.validate(phase,{"ok":True,"result":{"queue_record_id":m.ALIAS,"transfer_id":m.KEY,"route":route}}),"phase_returned_readback_required")
     def test_wrong_identity(self):
         r=self.receipt("reserve",applied=True);r["outputs"]=["other","other"]
         with self.assertRaises(ValueError):m.validate("reserve",{"ok":True,"result":r})

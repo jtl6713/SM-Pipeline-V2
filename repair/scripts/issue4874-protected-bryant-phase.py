@@ -33,7 +33,7 @@ def validate(phase, response):
         return r["phase"]
     if phase == "reserve" and exact(r) and r.get("phase") == "reserve" and r.get("applied") is True:
         return "reserved"
-    if phase in {"crop","preview"} and r.get("processed") is not False and r.get("queue_record_id")==ALIAS and r.get("transfer_id")==KEY and isinstance(r.get("route"),str):
+    if phase in {"crop","preview"} and r.get("processed") is not False and r.get("queue_record_id")==ALIAS and r.get("transfer_id")==KEY and r.get("route") in ({"variant_pending", "variant_authority_reuse", "variant_persistent_cache_reuse"} if phase=="crop" else {"preview_pending"}):
         return "phase_returned_readback_required"
     if phase == "rebind":
         receipt,readback=r.get("receipt"),r.get("readback")

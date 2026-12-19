@@ -94,6 +94,25 @@ class Contract(unittest.TestCase):
         m._rest=lambda *a,**kw:{"phase":"reserved","alias":m.ALIAS,"transfer_id":m.KEY}
         for phase in ("reserve","crop","preview","rebind"):
             with self.assertRaises(RuntimeError):m.run(phase)
+    def test_media_phase_drift_before_rpc_or_register(self):
+        events=[];m=module(events); rr=types.SimpleNamespace(register_claim=lambda *a:events.append("claim"))
+        pkg=types.ModuleType("item4");pkg.restart_recovery=rr
+        m._rpc=lambda *args:events.append("rpc")
+        row={"id":m.ALIAS,"fields":{"Transfer_ID":m.KEY,"Production_Request_Record_ID":m.REQUEST,
+             "Source_Drive_File_ID":m.SOURCE,"Aspect_Ratio":"4:5","Asset_Kind":"Platform Variant",
+             "Transfer_Status":"Ready","Preview_Status":"Pending"}}
+        with patch.dict(sys.modules,{"item4":pkg}):
+            with self.assertRaises(m.governor.AdmissionDeferred):m.admit_media(object(),row,"crop")
+        self.assertEqual(events,[])
+    def test_media_admission_receipt(self):
+        events=[];m=module(events); rr=types.SimpleNamespace(register_claim=lambda *a:events.append("claim"))
+        pkg=types.ModuleType("item4");pkg.restart_recovery=rr
+        m._rpc=lambda client,phase,proof:events.append(phase) or {"claim_at":proof["claim_at"]}
+        row={"id":m.ALIAS,"fields":{"Transfer_ID":m.KEY,"Production_Request_Record_ID":m.REQUEST,
+             "Source_Drive_File_ID":m.SOURCE,"Aspect_Ratio":"4:5","Asset_Kind":"Platform Variant",
+             "Transfer_Status":"Pending","Preview_Status":"Pending"}}
+        with patch.dict(sys.modules,{"item4":pkg}):m.admit_media(object(),row,"crop")
+        self.assertEqual(events,["claim","admit_crop"])
     def test_decode_rejects_truncated_and_wrong_format(self):
         m=module([])
         with self.assertRaises(Exception):m._image(photo(1080,1350)[:-100])
