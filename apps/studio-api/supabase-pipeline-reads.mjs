@@ -2187,6 +2187,14 @@ const REQUEST_SELECT = [
   "idea_candidates(airtable_record_id)",
 ].join(",");
 
+// Factory only renders job state, request identity, status and links. It never
+// reads master assets, the output plan or the variant manifest from this pack.
+// Keep the legacy status bag and current job intact for admission/pause parity.
+const FACTORY_ACTIVE_REQUEST_SELECT = REQUEST_SELECT.split(",")
+  .filter(field => !["master_assets","output_plan","variant_manifest"].includes(field)).join(",");
+// Historical review parents contribute only their identity, title and promoted-content link.
+const FACTORY_REVIEW_PARENT_SELECT = "airtable_record_id,production_request_id,requested_title,publish_status";
+
 function flattenOutputRow(row) {
   return {
     ...row,
@@ -5937,7 +5945,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
     }),
     supabaseRest(
       env,
-      `production_requests?request_status=neq.Cancelled&select=${REQUEST_SELECT}`
+      `production_requests?request_status=neq.Cancelled&select=${FACTORY_ACTIVE_REQUEST_SELECT}`
         + `&order=updated_at.desc.nullslast&limit=${reqCap}`,
     ).catch(() => []),
     readFactoryIdeaProfileRows(env),
@@ -6079,7 +6087,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
     const linked = await supabaseRest(
       env,
       `production_requests?publish_status->>promoted_content_airtable_id=in.(${chunk.map(encodeURIComponent).join(",")})`
-        + `&request_status=neq.Cancelled&select=${REQUEST_SELECT}`
+        + `&request_status=neq.Cancelled&select=${FACTORY_REVIEW_PARENT_SELECT}`
         + `&order=updated_at.desc.nullslast&limit=${chunk.length * 5}`,
     ).catch((error) => {
       console.warn("Factory review-parent lookup unavailable", String(error?.message || error));
