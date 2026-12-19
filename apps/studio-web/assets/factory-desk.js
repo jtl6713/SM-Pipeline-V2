@@ -61,6 +61,7 @@
     lastBatchSuccessMs: 0,
     batchActivityError: "",
     batchActivityPartialError: "",
+    verifiedBatchProofs: new Map(),
     batchRefreshRequested: false,
     submissionPreview: null,
     batchDiscoveryLoading: false,
@@ -1640,10 +1641,22 @@
   }
 
   function factoryBatchDisplayRow(row) {
-    const proof = row?.progress_verification;
+    let proof = row?.progress_verification;
     const original = Array.isArray(row?.items) ? row.items : [];
-    if (!row?.group || proof?.status !== "verified" ||
-        original.length !== Number(row.total)) return row;
+    if (!row?.group || !row.request_id || original.length !== Number(row.total) || !original.length) return row;
+    const key = JSON.stringify([row.request_id, original.map(item =>
+      [item.id, item.output_id, item.profile_id]).sort((a,b) => String(a[0]).localeCompare(String(b[0])))]);
+    if (proof?.status === "verified") {
+      state.verifiedBatchProofs.delete(key);
+      state.verifiedBatchProofs.set(key, proof);
+      if (state.verifiedBatchProofs.size > 32)
+        state.verifiedBatchProofs.delete(state.verifiedBatchProofs.keys().next().value);
+    } else if (proof?.status === "unavailable") {
+      const previous = state.verifiedBatchProofs.get(key);
+      if (!previous) return row;
+      proof = { ...previous, status: "stale", reason: proof.reason };
+      row = { ...row, progress_verification: proof };
+    } else return row;
     const confirmed = new Set(proof.approved_item_ids || []);
     let awaitingLedger = 0;
     const items = original.map(item => {
@@ -1919,8 +1932,14 @@
       page.textContent = "Page " + (1 + Math.floor(state.completedOffset / 20));
     }
     const ledgerLag = batches.reduce((sum, row) => sum + Number(row.progress_lag || 0), 0);
-    const verificationUnavailable = batches.some(row => row.group &&
-      row.progress_verification?.status === "unavailable");
+    const unverified = batches.filter(row => row.group &&
+      ["unavailable", "stale"].includes(row.progress_verification?.status));
+    const reasonLabels = { invalid_batch_identity: "invalid batch identity",
+      incomplete_receipt_rows: "incomplete receipt records", database_circuit_open: "database circuit open",
+      database_timeout: "database timeout", receipt_read_failed: "receipt read failed" };
+    const verificationReason = [...new Set(unverified.map(row =>
+      reasonLabels[row.progress_verification.reason] || "receipt read unavailable"))].join(", ");
+    const verificationStale = unverified.some(row => row.progress_verification.status === "stale");
     summary.textContent = activityUnknown
       ? (state.batchActivityError ? "Approval activity unavailable · retrying automatically"
         : viewed?.activity_confidence === "saved-requests-only"
@@ -1931,7 +1950,8 @@
       : `${totals.active} active · ${totals.approved} approved · ${totals.pending} pending · ${totals.failed} failed`
         + (preview ? " · " + preview.total + " selected output(s) awaiting server acceptance" : "")
         + (ledgerLag ? ` · ${ledgerLag} verified approval(s) syncing to Activity` : "")
-        + (verificationUnavailable ? " · Supabase verification unavailable; ledger-only view" : "");
+        + (unverified.length ? " · Approval verification incomplete (" + verificationReason + "); " +
+          (verificationStale ? "last verified receipts retained where available" : "ledger counts only; not verified") : "");
     // Aggregate the selected batch snapshot, not the profile's output queue.
     // Failed/skipped outputs count as processed, never as successfully approved.
     const aggregateTotal = batches.reduce((sum, row) => sum + Math.max(0, Number(row.total) || 0), 0);
@@ -5035,6 +5055,8 @@
     const searching = Boolean(String(state.needsEyesSearch || "").trim());
     // Display exactly the still-selectable review queue, excluding every
     // submitted output while durable Activity owns its progress and failures.
+    const queueUnverified = desk.queue_verification === "partial" || desk.queue_verification === "unavailable" ||
+      Boolean(desk.warning) || desk.quality_agent_handoff?.status === "partial";
     const visibleNeedsEyes = factoryVisibleNeedsEyes(desk.lanes?.needs_eyes);
     // Operators should see the very small actionable unheld review cohort
     // before long publication-held preview queues, even with 12-group paging.
@@ -5082,6 +5104,7 @@
     if (repairHint) repairHint.textContent = repairGroups.map(group => group.title + ": " + group.cards.length).join(" · ") +
       (state.metaRecoveryOnly ? " · Showing affected Meta outputs only; total includes all Repair records." : " · All unresolved records remain visible.");
     renderSummary(summary);
+    if (queueUnverified && !summary.needs_eyes) setCount("factoryCountNeedsEyes", "—");
     const factoryRoot = $("page-factory");
     const statusBar = $("factoryDeskStatus");
     const fallbackLanes = factoryRoot?.querySelector(".factory-lanes");
@@ -5121,7 +5144,8 @@
     if (visibleNote) visibleNote.textContent = factoryProfileId()
       ? "Filtered counts show visible queue rows." : "Global counts from the Factory queue.";
     renderLane("factoryLaneAutoHigh", filtered(desk.lanes?.auto_high), "Nothing in active produce/render right now.", { lane: "auto_high" });
-    renderLane("factoryLaneNeedsEyes", filtered(visibleNeedsEyes), "No Ready for Review items waiting on eyes.", { lane: "needs_eyes", groupContent: true });
+    renderLane("factoryLaneNeedsEyes", filtered(visibleNeedsEyes), queueUnverified
+      ? "Review queue verification incomplete; no all-clear." : "No Ready for Review items waiting on eyes.", { lane: "needs_eyes", groupContent: true });
     renderLane("factoryLaneNeedsAssets", filtered(desk.lanes?.needs_assets), "Pile empty — add up to 3 from candidates below.", { pile: true, lane: "needs_assets" });
     renderLane("factoryLaneManual", filtered(state.metaRecoveryOnly
       ? manualCards.filter(card => card.meta_repair_required === true)
@@ -5321,7 +5345,7 @@
         return desk;
       }
     }
-    setStatus(savedMessage);
+    setStatus(desk.warning ? savedMessage + " " + desk.warning : savedMessage);
     return desk;
   }
 
@@ -5352,7 +5376,9 @@
       reconcilePersistedFactoryPending(true).catch(() => {});
       return desk;
     } catch (error) {
-      setStatus(error.message || String(error), true);
+      setStatus((error.message || String(error)) + " · Factory queue not verified; refresh to recover.", true);
+      setCount("factoryCountNeedsEyes", "—");
+      if (!state.desk) renderLane("factoryLaneNeedsEyes", [], "Review queue verification unavailable; no all-clear.", { lane: "needs_eyes", groupContent: true });
       return null;
     } finally {
       state.loading = false;

@@ -7,7 +7,7 @@ const start = source.indexOf("  function factoryBatchDisplayCounts(items) {");
 const end = source.indexOf("  function renderFactoryBatchActivity(batch) {", start);
 assert.ok(start >= 0 && end > start, "Factory display projection exists");
 // Evaluate only the pure presentation helpers, not browser code or network.
-const project = new Function(source.slice(start, end) + "\nreturn factoryBatchDisplayRow;")();
+const project = new Function("state", source.slice(start, end) + "\nreturn factoryBatchDisplayRow;")({ verifiedBatchProofs: new Map() });
 
 test("14 submitted outputs show 9/14 and 64% despite R2's 0/14 bookkeeping", () => {
   const profiles = ["chi", "mia", "nyc"];

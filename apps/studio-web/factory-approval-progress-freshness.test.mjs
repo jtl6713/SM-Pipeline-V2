@@ -84,3 +84,22 @@ test("Supabase outage pending state is explicit and not displayed as terminal (#
   assert.equal(phase({status:"pending",phase:"queued",next_attempt_ms:now+60000},now),"Waiting to retry");
   assert.equal(phase({status:"failed",phase:"failed",pending_reason:"supabase_outage_wait"},now),"Failed");
 });
+
+test("Factory keeps exact last verified receipt counts when a later read fails", async () => {
+  const source = await readFile(path.join(here, "assets/factory-desk.js"), "utf8");
+  const start = source.indexOf("  function factoryBatchDisplayCounts(");
+  const end = source.indexOf("  // POST/start_group", start);
+  assert.ok(start >= 0 && end > start);
+  const project = new Function("state", source.slice(start,end)+"return factoryBatchDisplayRow;")({ verifiedBatchProofs: new Map() });
+  const group = { group: true, request_id: "original-request", total: 1,
+    items: [{ id: "rec12345678901234", output_id: 1, profile_id: "rec12345678901235", status: "pending" }] };
+  const proof = {status:"verified", approved_item_ids:[group.items[0].id], verified_at:"2026-12-19T11:00:00Z"};
+  assert.equal(project({...group,progress_verification:proof}).approved_count,1);
+  const failed = project({...group,progress_verification:{status:"unavailable",reason:"database_timeout"}});
+  assert.equal(failed.progress_verification.status,"stale");
+  assert.equal(failed.approved_count,1);
+  assert.equal(project({...group,request_id:"different-request",progress_verification:{status:"unavailable"}}).approved_count,undefined);
+  assert.equal(project({...group,items:[{...group.items[0],output_id:2}],progress_verification:{status:"unavailable"}}).approved_count,undefined);
+  assert.match(source,/queueUnverified && !summary\.needs_eyes\) setCount\("factoryCountNeedsEyes", "—"\)/);
+  assert.match(source,/Review queue verification incomplete; no all-clear/);
+});
