@@ -1164,6 +1164,28 @@ def _reap_dead_smv1_owners(db: sqlite3.Connection, now: float) -> int:
     return removed
 
 
+# Child scopes may finish pre-existing governed work, but DB leases themselves
+# are never evidence of an admitted parent. Once the non-DB workload is quiet,
+# the maintenance transaction makes the drain monotonic across processes.
+_MAINTENANCE_CHILD_SCOPES = _DB_REQUEST_SCOPES | frozenset({"photo_group", "ratio", "transfer"})
+
+
+def _maintenance_has_active_work(db: sqlite3.Connection, now: float, *, database_child: bool) -> bool:
+    # Queued jobs and demand-only reservations are not drain owners. Preserve
+    # unknown existing active resources as real work, rather than hiding them.
+    if db.execute("SELECT 1 FROM producer_jobs WHERE state='running' AND lease_until>? LIMIT 1",
+                  (now,)).fetchone():
+        return True
+    excluded = _DB_REQUEST_SCOPES | {FANOUT_TURN_SCOPE, EXACT_PREPARATION_WAITER_SCOPE}
+    if not database_child:
+        # Already active leaf resources may read/write to settle, but cannot
+        # bootstrap fresh leaf work after their actual root has gone.
+        excluded |= _MAINTENANCE_CHILD_SCOPES
+    placeholders = ",".join("?" for _ in excluded)
+    return bool(db.execute(f"""SELECT 1 FROM resource_leases WHERE lease_until>?
+        AND scope NOT IN ({placeholders}) LIMIT 1""", (now, *sorted(excluded))).fetchone())
+
+
 @contextmanager
 def resource_slot(
     scope: str, *, key: str = "", limit: int = 1,
@@ -1222,13 +1244,15 @@ def resource_slot(
                 elif scope == EXTERNAL_R3_SCOPE and (_exact_preparation_active(db, now) or _exact_preparation_waiter(db, now)):
                     reason = "preparation_owned_or_waiting"
                     allowed = False
-                # Freeze independent root admissions, not the child resources
-                # (including DB requests) needed by already admitted owners.
-                if scope in {
-                    "smv1_drain", EXTERNAL_R3_SCOPE, "parked_producer_scan",
-                    "recovery_media_stage", "recovery_idea_promotion",
-                } and smv1_maintenance_active(db):
-                    allowed = False
+                # This check and the lease insert share the maintenance
+                # transaction. Do not wait/reacquire after the final root has
+                # drained; circuit/recovery read exceptions cannot bypass it.
+                # An existing child may complete its HTTP call normally.
+                if smv1_maintenance_active(db) and (
+                    scope not in _MAINTENANCE_CHILD_SCOPES
+                    or not _maintenance_has_active_work(db, now, database_child=scope in _DB_REQUEST_SCOPES)
+                ):
+                    raise AdmissionDeferred(f"{scope} admission deferred: maintenance isolation")
                 reaped = 0
                 if allowed and scope in _SMV1_LOCAL_SCOPES:
                     reaped = _reap_dead_smv1_owners(db, now)
@@ -1568,3 +1592,4 @@ def ensure_dispatcher(worker: Callable[[str, str], None],
                 time.sleep(DISPATCH_INTERVAL)
         threading.Thread(target=_dispatch, daemon=True, name="studio-workload-dispatcher").start()
         _dispatch_started = True
+

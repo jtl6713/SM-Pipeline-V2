@@ -105,6 +105,16 @@ def production_tick():
     if len(os.getenv("REMOTION_CLEANUP_TOKEN","").strip())<32:
         LOG.info("QA_ARTIFACT_RELEASE_3498 state=blocked_auth counts=%s deletion_authority=false",snapshot())
         return
+    from studio_produce import workload_governor as governor
+    try:
+        with governor.resource_slot("qa_artifact_release", limit=1, wait_seconds=0):
+            return _production_tick_admitted()
+    except governor.AdmissionDeferred:
+        # Do not claim a spool item while fenced.
+        return
+
+
+def _production_tick_admitted():
     # Fresh canonical readback; existing adapter is Supabase-only.
     from airtable.client import AirtableClient
     from airtable.constants import PLATFORM_OUTPUTS_TABLE
@@ -144,3 +154,4 @@ def start_consumer():
             except Exception:LOG.warning("QA_ARTIFACT_RELEASE_3498 state=unavailable deletion_authority=false")
             time.sleep(INTERVAL)
     threading.Thread(target=worker,name="qa-artifact-release-3498",daemon=True).start()
+
