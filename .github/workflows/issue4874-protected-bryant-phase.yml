@@ -23,6 +23,10 @@ jobs:
   phase:
     if: github.event_name == 'push' && github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: check
+    # Hold the existing Worker release fence as well as the workflow-level Runner fence.
+    concurrency:
+      group: chicagoshining-studio-api-production-deploy
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 13
     env:
