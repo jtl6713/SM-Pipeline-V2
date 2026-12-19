@@ -114,3 +114,22 @@ test("summary caps projection cardinality without dropping response totals, rese
  clock=120000;observe({},input);assert.equal(summaries[1].groups.length,1);
  assert.doesNotThrow(()=>makeSupabaseEgressSampler({now:()=>clock,summaryLog:()=>{throw Error("offline")}})({},input));
 });
+
+
+test("management and due census labels distinguish identical projections without exposing values",()=>{
+ let clock=0;const summaries=[],laneSummaries=[];
+ const observe=makeSupabaseEgressSampler({random:()=>.99,now:()=>clock,summaryLog:e=>summaries.push(e),laneLog:e=>laneSummaries.push(e)});
+ const shared={STUDIO_SUPABASE_EGRESS_SAMPLE_ENABLED:"true"};
+ const lanes=["factory_desk_management","management_formula","failed_quality_census","failed_quality_due"];
+ for(const lane of lanes)observe(withSupabaseEgressLane(shared,lane),input);
+ observe(shared,input);
+ clock=60000;observe(shared,input);
+ assert.equal(summaries[0].groups.length,5);
+ assert.equal(summaries[0].groups.reduce((n,g)=>n+g.completed_responses,0),5);
+ assert.ok(lanes.every(lane=>summaries[0].groups.some(g=>g.lane===lane&&g.completed_responses===1&&g.decoded_utf8_lower_bound===input.text.length)));
+ assert.equal(new Set(summaries[0].groups.map(g=>g.projection)).size,1);
+ assert.equal(laneSummaries.length,4);
+ assert.ok(laneSummaries.every(g=>g.provider_billed_bytes===null));
+ assert.equal(Object.getOwnPropertySymbols(shared).length,0);
+ assert.ok(!JSON.stringify(summaries).includes("secret-value"));
+});
