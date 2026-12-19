@@ -1,0 +1,50 @@
+name: "#5098 Read exact timed-out Runner sync receipt"
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/runner-sync-receipt-5098.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/runner-sync-receipt-5098.yml'
+permissions:
+  contents: read
+concurrency:
+  group: production-pipeline-runner
+  cancel-in-progress: false
+jobs:
+  exact-receipt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Hermetic exact identity and response projection
+        shell: bash
+        run: |
+          set -euo pipefail
+          ID='30befc1f-27a6-45f5-a9b3-fe890568eed2'
+          cat > /tmp/validate-sync.jq <<'JQ'
+          if .ok == true and .job.id == $id and .job.action == "sync"
+            and (.job.status == "running" or .job.status == "ok" or .job.status == "failed")
+          then {id:.job.id, action:.job.action, status:.job.status, exitCode:.job.exitCode, endedAt:.job.endedAt}
+          else error("invalid exact sync receipt") end
+          JQ
+          printf '%s' '{"ok":true,"job":{"id":"30befc1f-27a6-45f5-a9b3-fe890568eed2","action":"sync","status":"ok","exitCode":0,"endedAt":"test","log":"private"}}' > /tmp/fixture.json
+          jq -e -c --arg id "$ID" -f /tmp/validate-sync.jq /tmp/fixture.json > /tmp/projection.json
+          jq -e '.status=="ok" and .exitCode==0 and (has("log")|not)' /tmp/projection.json
+          if jq -e --arg id wrong -f /tmp/validate-sync.jq /tmp/fixture.json >/dev/null 2>&1; then exit 1; fi
+      - name: Read exact existing Ops sync job, never start or retry it
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+        run: |
+          set -euo pipefail
+          ID='30befc1f-27a6-45f5-a9b3-fe890568eed2'
+          test -n "$OPS_TOKEN_A"
+          # Token A is the authenticated credential used by the failed workflow.
+          # One exact GET only. No catalog probe, POST, shell, DB, retries, or logs.
+          code=$(curl -sS --max-time 20 -o /tmp/receipt.json -w '%{http_code}' \
+            -H "Authorization: Bearer $OPS_TOKEN_A" "https://ops.chicagoshining.com/api/jobs/$ID")
+          test "$code" = 200 || { echo "::error::Exact Ops receipt HTTP $code"; exit 1; }
+          jq -e -c --arg id "$ID" -f /tmp/validate-sync.jq /tmp/receipt.json
+          rm -f /tmp/receipt.json
