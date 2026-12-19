@@ -143,6 +143,7 @@ import { studioHealPastDueProactiveArm } from "./past-due-proactive-arm-heal.mjs
 import { studioAlignPastDueClocks, studioClearDeadInstagramStoryContainers, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
 import { studioHealIgCarouselParentReadyRestore } from "./carousel-parent-ready-restore.mjs";
 import { studioHealIgCarouselFailedParentRecreate } from "./carousel-failed-parent-recreate.mjs";
+import { studioHealIgCarouselFailedParentChildRecreate } from "./carousel-failed-parent-child-recreate.mjs";
 import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
 import {
   scheduleMissAirtableSyncTargets,
@@ -1602,8 +1603,8 @@ export default {
           // Previous release: 0.10.1340-gallery-handoff-lean-receipt-975a
           // Previous release: 0.10.1341-compact-preflight-digest-5098
           // Previous release: 0.10.1342-agent-lean-discovery-5098
-          // Previous release: 0.10.1344-pastdue-carousel-parent-error-975a
-          version: "0.10.1345-pastdue-carousel-recreate-fence-975a",
+          // Previous release: 0.10.1345-pastdue-carousel-recreate-fence-975a
+          version: "0.10.1346-pastdue-carousel-child-recreate-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5341,6 +5342,11 @@ export default {
             .then((result) => console.info("3159 guarded IG failed-parent recreate",
               JSON.stringify(result)))
             .catch((error) => console.warn("3159 guarded IG failed-parent recreate failed",
+              String(error?.message || error))));
+          ctx.waitUntil(studioHealIgCarouselFailedParentChildRecreate(env, { limit: 1 })
+            .then((result) => console.info("3159 guarded IG failed-parent child recreate",
+              JSON.stringify(result)))
+            .catch((error) => console.warn("3159 guarded IG failed-parent child recreate failed",
               String(error?.message || error))));
           ctx.waitUntil(studioHealIgCarouselParentReadyRestore(env, { limit: 4 })
             .then((result) => console.info("3159 guarded IG parent-ready restore",
