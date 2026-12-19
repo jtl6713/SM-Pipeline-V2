@@ -20,6 +20,27 @@ CREATE TABLE public.tiktok_handoff_claims(output_record_id text);
 GRANT SELECT,UPDATE ON public.platform_outputs TO service_role;
 GRANT SELECT ON public.content_items,public.studio_render_claims_4403,public.factory_scoped_mix_4324,public.tiktok_handoff_claims TO service_role;
 \ir ../../../repair/sql/issue4891-review-narration-admission-candidate.sql
+\ir ../../../repair/sql/issue4891-production-hold-provenance-candidate.sql
+-- Production parity for false-to-true hold acquisition (source/reason).
+-- Mimic stamp_platform_output_publish_hold: an unchanged previous typed reason
+-- is not considered newly supplied; the canonical error-bag provenance wins.
+CREATE FUNCTION public.fixture_stamp_platform_output_publish_hold() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE supplied_reason text;
+BEGIN
+ IF NEW.do_not_publish IS TRUE AND OLD.do_not_publish IS DISTINCT FROM TRUE THEN
+  supplied_reason:=nullif(btrim(NEW.publish_hold_reason),'');
+  IF supplied_reason IS NOT DISTINCT FROM nullif(btrim(OLD.publish_hold_reason),'') THEN supplied_reason:=NULL; END IF;
+  NEW.publish_hold_reason:=coalesce(supplied_reason,nullif(btrim(NEW.error_messages->>'Publish_Hold_Reason'),''),
+    nullif(btrim(NEW.error_messages->>'Studio_Hold_Reason'),''),
+    'System hold: creator did not provide a detailed reason');
+  NEW.publish_hold_source:=coalesce(CASE WHEN NEW.publish_hold_source IS DISTINCT FROM OLD.publish_hold_source
+    THEN nullif(btrim(NEW.publish_hold_source),'') END,nullif(btrim(NEW.error_messages->>'Publish_Hold_Source'),''),'pipeline');
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER stamp_platform_output_publish_hold BEFORE UPDATE OF do_not_publish ON public.platform_outputs
+ FOR EACH ROW EXECUTE FUNCTION public.fixture_stamp_platform_output_publish_hold();
 INSERT INTO public.content_items VALUES('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
 INSERT INTO public.platform_outputs(id,airtable_record_id,output_number,content_item_id,content_profile_id,platform,format,output_title,
  output_status,review_status,render_status,publish_status,do_not_publish,auto_publish_enabled,publish_retry_eligible,
@@ -72,6 +93,11 @@ BEGIN
  res:=public.studio_4891_stage_review_narration(rev,'rec11111111111111',13188,profile,content,stamp+interval '1 microsecond',
    'operator',intent,evidence||jsonb_build_object('observed_updated_at',stamp+interval '1 microsecond'));
  IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'stale expected stamp accepted'; END IF;
+ -- A contradictory bag must not be silently overwritten on hold acquisition.
+ UPDATE public.platform_outputs SET error_messages='{"unrelated":"preserved","Publish_Hold_Source":"conflict"}' WHERE output_number=13188;
+ res:=public.studio_4891_stage_review_narration(rev,'rec11111111111111',13188,profile,content,stamp,'operator',intent,evidence);
+ IF res->>'reason' IS DISTINCT FROM 'hold_provenance_unverified' THEN RAISE EXCEPTION 'conflicting provenance accepted'; END IF;
+ UPDATE public.platform_outputs SET error_messages='{"unrelated":"preserved"}' WHERE output_number=13188;
  SET LOCAL ROLE service_role;
  res:=public.studio_4891_stage_review_narration(rev,'rec11111111111111',13188,profile,content,stamp,'operator',intent,evidence);
  IF res->>'accepted' IS DISTINCT FROM 'true' OR res->>'state' IS DISTINCT FROM 'held_pending_narration'
