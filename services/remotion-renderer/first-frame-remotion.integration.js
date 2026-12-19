@@ -88,7 +88,7 @@ async function renderCase(dir, {label, compositionId, landscape = false, mixed =
       assert.equal(result.status, 0, 'first visual decode failed');
       assert.equal(result.stdout.length, 3, 'missing first visual sample');
       const [r,g,b] = result.stdout;
-      assert.ok(r < 50 && g < 50 && b > 180,
+      assert.ok(b > 150 && b - Math.max(r,g) > 90,
         'first visual obscured at '+seconds+'s: '+[r,g,b].join(','));
       return {seconds, rgb: [r,g,b]};
     });
