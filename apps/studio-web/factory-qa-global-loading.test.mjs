@@ -15,7 +15,9 @@ test("routine navigation and focus refreshes reuse coalesced census; explicit re
   assert.match(js,/query\.set\("quality_only", "1"\)/);
   assert.match(js,/operationsFactoryBatchQualityRefresh"\)\?\.addEventListener\("click", refreshCensusSoon\)/);
   assert.doesNotMatch(js,/if \(force\) query\.set\("fresh_output_failures"/);
-  assert.match(js,/function refreshSoon\(\).*refresh\(true\)/s);
+  assert.match(js,/function refreshSoon\(force = false\)[\s\S]{0,220}!document\.hidden && panelIds\.some\(isVisible\)[\s\S]{0,100}refresh\(force === true\)/);
+  assert.match(js,/if \(!force && state\.inFlight && state\.profile === scopeKey\) return/);
+  assert.match(js,/if \(!force && state\.profile === scopeKey && now - state\.lastRequest < 12000\) return/);
   assert.match(js,/function refreshCensusSoon\(\).*refresh\(true, true\)/s);
   assert.match(js,/factoryBatchQualityRefresh"\)\?\.addEventListener\("click", refreshCensusSoon\)/);
   assert.doesNotMatch(js,/if \(global && force\) query\.set\("fresh_output_failures"/);
