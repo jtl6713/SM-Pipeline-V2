@@ -258,6 +258,10 @@ from threading import Lock as _EgressLock
 _egress_lock = _EgressLock()
 _egress_minute = -1
 _egress_emitted = 0
+# Unsampled, finite-purpose aggregate; flushed by ordinary next-minute traffic.
+# A stopped process or unflushed minute is unknown, not zero usage.
+_egress_totals = {}
+_EGRESS_SUMMARY_CAP = 32
 _EGRESS_ENDPOINTS = frozenset({
     "platform_outputs", "production_requests", "content_items", "content_profiles",
     "idea_candidates", "media_assets", "engagement_settings", "production_request_outputs",
@@ -266,35 +270,102 @@ _EGRESS_ENDPOINTS = frozenset({
 })
 
 
-def _sample_egress(path, method, response, decoded_bytes, header_bytes):
-    import random
-    import time
+def _egress_route(path, method):
+    """Classify known read shapes; never return URL, filter values or IDs."""
     from urllib.parse import parse_qs
-    import hashlib
-    global _egress_minute, _egress_emitted
-    if os.getenv("STUDIO_SUPABASE_EGRESS_SAMPLE_ENABLED", "").lower() == "false":
-        return
-    large = decoded_bytes is not None and decoded_bytes >= 1024 * 1024
-    if not large and random.random() >= .01:
-        return
-    minute = int(time.time() // 60)
-    with _egress_lock:
-        if minute != _egress_minute:
-            _egress_minute, _egress_emitted = minute, 0
-        if _egress_emitted >= 20:
-            return
-        _egress_emitted += 1
+
     route, _, query = path.lstrip("/").partition("?")
     endpoint = route.split("/", 1)[0]
     endpoint = endpoint if endpoint in _EGRESS_ENDPOINTS else "other"
-    select = parse_qs(query).get("select", [None])[0]
+    params = parse_qs(query)
+    select = params.get("select", [None])[0]
+    exact_id = "airtable_record_id" in params
+    if method != "GET":
+        purpose = "mutation"
+    elif endpoint == "platform_outputs":
+        if exact_id and select in {
+            "do_not_publish",
+            "do_not_publish,auto_publish_enabled,publish_retry_eligible,scheduled_post_date,studio_scheduled_at",
+        }:
+            purpose = "hold_preservation"
+        elif exact_id and select == "error_messages":
+            purpose = "receipt_merge_read"
+        elif exact_id and (select is None or "*" in select):
+            purpose = "exact_output_authority"
+        elif select and "studio_management_scan_error_messages" in select:
+            purpose = "management_receipt_list"
+        elif select and ("compat_explicit_" in select or "compat_output_id" in select):
+            purpose = "lean_output_projection"
+        else:
+            purpose = "other_output_read"
+    elif endpoint in {"content_items", "media_assets", "engagement_settings", "studio_media_transfer_queue"}:
+        if exact_id and select in {"extras", "metadata", "payload"}:
+            purpose = "receipt_merge_read"
+        elif select and "compat_explicit_" in select:
+            purpose = "lean_field_projection"
+        else:
+            purpose = "other_read"
+    else:
+        purpose = "other_read"
+    return endpoint, select, purpose
+
+
+def _sample_egress(path, method, response, decoded_bytes, header_bytes):
+    import random
+    import time
+    import hashlib
+    global _egress_minute, _egress_emitted, _egress_totals
+    if os.getenv("STUDIO_SUPABASE_EGRESS_SAMPLE_ENABLED", "").lower() == "false":
+        return
+    endpoint, select, purpose = _egress_route(path, method)
+    large = decoded_bytes is not None and decoded_bytes >= 1024 * 1024
+    minute = int(time.time() // 60)
+    previous = None
+    sample = large or random.random() < .01
+    with _egress_lock:
+        if minute != _egress_minute:
+            if _egress_totals:
+                previous = (_egress_minute, _egress_totals)
+            _egress_minute, _egress_emitted, _egress_totals = minute, 0, {}
+        group = (endpoint, purpose)
+        if group not in _egress_totals and len(_egress_totals) >= _EGRESS_SUMMARY_CAP - 1:
+            group = ("other", "overflow")
+        totals = _egress_totals.setdefault(group, {
+            "completed_responses": 0, "decoded_response_bytes": 0,
+            "unknown_decoded_bytes": 0, "http_error_responses": 0,
+            "large_responses": 0,
+        })
+        totals["completed_responses"] += 1
+        if decoded_bytes is None:
+            totals["unknown_decoded_bytes"] += 1
+        else:
+            totals["decoded_response_bytes"] += decoded_bytes
+        if response.status_code < 200 or response.status_code >= 300:
+            totals["http_error_responses"] += 1
+        if large:
+            totals["large_responses"] += 1
+        sample = sample and _egress_emitted < 20
+        if sample:
+            _egress_emitted += 1
+    if previous:
+        window, groups = previous
+        logger.info("SUPABASE_EGRESS_LANE_SUMMARY_5098 %s", json.dumps({
+            "schema": 1, "runtime": "pipeline-runner",
+            "minute_start_unix": window * 60,
+            "groups": [
+                {"endpoint": ep, "purpose": lane, **totals}
+                for (ep, lane), totals in sorted(groups.items())
+            ],
+        }))
+    if not sample:
+        return
     projection = ("implicit-all" if select is None else
                   ("wildcard:" if "*" in select else "projected:") +
                   hashlib.sha256(select[:2048].encode()).hexdigest()[:8])
     logger.info("SUPABASE_EGRESS_SAMPLE_2670 %s", json.dumps({
         "schema": 1, "runtime": "pipeline-runner", "endpoint": endpoint,
         "method": method if method in {"GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"} else "other",
-        "status": response.status_code, "projection": projection,
+        "status": response.status_code, "projection": projection, "purpose": purpose,
         "decoded_response_bytes": decoded_bytes, "reported_content_length": header_bytes,
         "sample_reason": "large" if large else "random", "random_fraction": .01,
         "per_process_minute_cap": 20,
@@ -1347,11 +1418,26 @@ def _preserve_existing_native_gallery_hold(settings: dict, row: dict) -> dict:
     record_id = str(row.get("airtable_record_id") or "")
     if not record_id:
         raise RuntimeError("native_gallery_hold_identity_missing")
+    # The only effect of a positive hold read is to write these exact five
+    # protective values. When ALL are explicitly present and already match
+    # (and no outgoing provider/schedule evidence is present), either hold
+    # result yields the identical write. Do not spend a read on that no-op.
+    # Any missing, ambiguous, or potentially hold-clearing value still
+    # requires a fresh authoritative read; never cache hold authority.
+    if (
+        row.get("do_not_publish") is True
+        and row.get("auto_publish_enabled") is False
+        and row.get("publish_retry_eligible") is False
+        and all(key in row and row[key] is None for key in (
+            "scheduled_post_date", "studio_scheduled_at",
+            "youtube_scheduled_publish_at", "published_at", "platform_post_url",
+        ))
+    ):
+        return row
     existing = _rest(
         settings,
         f"platform_outputs?airtable_record_id=eq.{record_id}"
-        "&select=do_not_publish,auto_publish_enabled,publish_retry_eligible,"
-        "scheduled_post_date,studio_scheduled_at&limit=1",
+        "&select=do_not_publish&limit=1",
         "GET",
     )
     if not isinstance(existing, list) or len(existing) > 1:
