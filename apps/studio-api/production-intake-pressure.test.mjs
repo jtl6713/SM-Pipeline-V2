@@ -1,7 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createProductionPressureReadCoalescer,productionPressureConfig,evaluateProductionPressure,readProductionPressure,ordinaryDraftPressureCandidate,evaluateCommittedPressure,committedPressureObservation,exactReadyDraftReservation} from "./production-intake-pressure.mjs";
-const asPressureRow=({output_plan,...rest})=>({...rest,pressure_plan_items:output_plan?.items??null});
+const asPressureRow=({output_plan,production_job,...rest})=>{
+ const items=output_plan?.items, count=Array.isArray(items)?items.length:0;
+ const scalar=v=>typeof v==="string"&&Buffer.byteLength(v)<=64?v:null;
+ return {...rest,pressure_plan:{schema:1,count,job_empty:production_job==null||
+  (!!production_job&&typeof production_job==="object"&&!Array.isArray(production_job)&&!Object.keys(production_job).length),
+  items:Array.isArray(items)&&count<=32?items.map(i=>({platform:scalar(i?.platform),output_type:scalar(i?.output_type)})):null}};
+};
 const rows=(a,b=0)=>[...Array.from({length:a},()=>({content_profile_id:"p1"})),...Array.from({length:b},()=>({content_profile_id:"p2"}))];
 const enforce=productionPressureConfig({STUDIO_4632_BACKPRESSURE_MODE:"enforce"});
 test("pressure is configurable and enforces by default",()=>{
@@ -178,23 +184,23 @@ test("exact existing ready drafts use actual destinations, preserving global/pro
   assert.equal(missing.known,false);assert.equal(missing.defer,true);
 });
 
-test("#5098 pressure transfers only plan items, preserves exact receipt and rejects omitted alias",async()=>{
+test("#5098 pressure transfers only scalar destinations, preserves exact receipt and rejects omitted alias",async()=>{
  const uuid=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0'),profile=uuid(9);
- const row={...committed(uuid(1),profile,[igCarousel]),output_plan:{items:[igCarousel],unrelated:"x".repeat(131072)}};
+ const row={...committed(uuid(1),profile,[igCarousel]),output_plan:{items:[{...igCarousel,manifest:'m'.repeat(131072)}],unrelated:"x".repeat(131072)}};
  const projected=asPressureRow(row);
  const calls=[];let wire=projected,observed;
  const read=async path=>{calls.push(path);return path.startsWith("content_profiles?")?[{id:profile}]:path.startsWith("production_requests?")?[wire]:[]};
  const result=await readProductionPressure({},'recProfile',read,{observePending:r=>{observed=r;}});
- assert.equal(calls.length,3);assert.match(calls[2],/pressure_plan_items:output_plan->items/);
+ assert.equal(calls.length,3);assert.match(calls[2],/pressure_plan:studio_pressure_plan_5098/);
  assert.doesNotMatch(calls[2],/,output_plan,/);
  assert.equal(result.defer,false);assert.equal(result.committedBudget,1);
  assert.equal(observed.families[0].verifiedPlan,true);
- assert.ok(JSON.stringify(row).length-JSON.stringify(projected).length>130000);
+ assert.ok(JSON.stringify(row).length-JSON.stringify(projected).length>260000);
  // Unknown/missing projection cannot be mistaken for a real empty plan.
  wire={id:row.id,idea_candidates:row.idea_candidates};
  const missing=await readProductionPressure({},'recProfile',read);
  assert.equal(missing.known,false);assert.equal(missing.defer,true);
- wire={...projected,pressure_plan_items:null};
+ wire={...projected,pressure_plan:{schema:1,count:0,items:null,job_empty:true}};
  const malformed=await readProductionPressure({},'recProfile',read);
  assert.equal(malformed.committedBudget,6);assert.equal(malformed.verifiedCommittedFamilies,0);
 });
@@ -227,4 +233,15 @@ test("#5098 shared inventory failure is not cached, widened, or retried", async(
   const pair=await Promise.allSettled([read(path),read(path)]);
   assert.equal(calls,1);assert.ok(pair.every(x=>x.status==="rejected"));
   await assert.rejects(read(path),/transient/);assert.equal(calls,2);
+});
+
+ test("#5098 compact pressure projection preserves over-limit counts and rejects forged partial summaries",async()=>{
+ const profile="p1", huge=committed("overflow",profile,Array.from({length:33},(_,i)=>destination("x",String(i))));
+ let wire=asPressureRow(huge);
+ const read=async p=>p.startsWith("content_profiles?")?[{id:profile}]:p.startsWith("production_requests?")?[wire]:[];
+ const r=await readProductionPressure({},"recProfile",read);
+ assert.equal(r.known,true);assert.equal(r.committedBudget,33);assert.equal(r.verifiedCommittedFamilies,0);assert.equal(r.defer,true);
+ for(const p of [{schema:1,count:5,items:null,job_empty:true},{schema:1,count:2,items:[igCarousel],job_empty:true},{schema:1,count:1,items:[{...igCarousel,manifest:"extra"}],job_empty:true}]){
+  wire={...wire,pressure_plan:p};const result=await readProductionPressure({},"recProfile",read);assert.equal(result.known,false);assert.equal(result.defer,true);
+ }
 });
