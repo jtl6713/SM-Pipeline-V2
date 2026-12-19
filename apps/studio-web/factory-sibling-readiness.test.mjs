@@ -109,5 +109,6 @@ test("legacy cards without canonical links fall back to Content_ID with strict p
 test("Factory continually refreshes output readiness and checks the latest state before group approval", () => {
   assert.match(source, /loadFactoryDesk\(true\)[\s\S]*const cards = \(state\.desk\?\.lanes\?\.needs_eyes/);
   assert.match(source, /fetchJson\("\/api\/factory\/desk", \{ cache: "no-store" \}\)/);
-  assert.match(source, /setInterval\(\(\) => \{[\s\S]*loadFactoryDesk\(true\)[\s\S]*\}, 45000\)/);
+  assert.match(source, /FACTORY_BACKGROUND_DESK_REFRESH_MS = 180000/);
+  assert.match(source, /setInterval\(\(\) => \{[\s\S]*loadFactoryDesk\(true\)[\s\S]*\}, FACTORY_BACKGROUND_DESK_REFRESH_MS\)/);
 });
