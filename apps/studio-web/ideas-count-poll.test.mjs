@@ -6,7 +6,7 @@ const app=readFileSync(new URL("./assets/app-item4-1008.js",import.meta.url),"ut
 const source=app.slice(app.indexOf("  let ideasLoadFlight ="),app.indexOf("  function productionPageActive()"));
 function harness({hidden=false, menu=false, active=null}={}){
  const calls=[],renders=[],timers=[],notes=[];
- const list={innerHTML:"last verified",body:{scrollTop:40},querySelector(sel){if(sel==="table")return {};if(sel===".idea-window-body")return this.body;if(sel===".idea-more-actions[open]"&&menu)return {};return null;},contains:()=>false};
+ const list={innerHTML:"last verified",body:{scrollTop:40},hasAttribute(){return !!this.inert;},setAttribute(){this.inert=true;},removeAttribute(){this.inert=false;},querySelector(sel){if(sel==="table")return {};if(sel===".idea-window-body")return this.body;if(sel===".idea-more-actions[open]"&&menu)return {};return null;},contains:()=>false};
  const ctx={activeIdea:active,selectedProfileId:"nyc",ideasCache:[],candidateMediaBusy:false,ideaRowWatchInFlight:new Set(),ideaRowDeletesInFlight:new Set(),ideaModeInFlight:new Set(),selectedVoInFlight:new Set(),prepareReviewInFlight:new Set(),existingIdeaModeChoiceAvailable:false,ordinaryEditorGuardActive:false,
   document:{hidden,body:{},activeElement:null},window:{},Date,
   $(id){return id==="ideasList"?list:id==="page-ideas"||id==="ideaManageDrawer"?{classList:{contains:()=>true}}:null;},

@@ -748,7 +748,15 @@
     }
     if (selectedProfileId !== profile.id) {
       dashboardCache = {metrics:{},ideas:[],content:[],outputs:[]};
+      dashboardLastRefreshAt = 0;
+      dashboardInflight = null;
+      ideasLoadFlight = null; ideasLoadGeneration++; ideasVerifiedScope = "";
+      productionDraftFlight = null; productionDraftGeneration++; productionDraftVerifiedScope = "";
+      pipelineDemandFlight = null;
       ideasCache = [];
+      for (const id of ["ideasList","productionRequestList","operationsQueueSummary"]) {
+        const node = $(id); if(node) node.replaceChildren();
+      }
       operationsQualityDeskSnapshot = null;
       operationsQualityActivitySnapshot = null;
       operationsQueueRows = [];
@@ -1463,7 +1471,7 @@
       if (status.library_intake) { renderLibraryIntakeNotice(status.library_intake); noteInventoryCheck("operationsIntakeFreshness", selectedProfileId, "checked"); }
       if (intakePollStartedAt && !intakeIsFinished(status)) showIntakeProgress(status);
     } catch {
-      noteInventoryCheck("operationsIntakeFreshness", selectedProfileId, "failed"); // keep the last successful intake snapshot
+      if (scope === selectedProfileId && activeNavPage() === "operations") noteInventoryCheck("operationsIntakeFreshness", scope, "failed"); // keep the last successful intake snapshot
     } finally {
       intakeFormRefreshInFlight = false;
     }
@@ -2593,8 +2601,14 @@
           DASHBOARD_POLL_MAX_MS,
           Math.max(DASHBOARD_POLL_MS, dashboardPollDelayMs * 2),
         );
-        renderScheduledContentOverview(dashboardCache.outputs || []);
-        renderDashboardMetrics();
+        if (dashboardLastRefreshAt) {
+          renderScheduledContentOverview(dashboardCache.outputs || []);
+          renderDashboardMetrics();
+        } else {
+          const scheduled = $("studioHubScheduled"), metrics = $("metrics");
+          if (scheduled) scheduled.textContent = "Inventory unavailable · Refresh";
+          if (metrics) metrics.textContent = "Inventory unavailable · Refresh";
+        }
         updateDashboardLiveHint();
       }
     })();
@@ -19887,7 +19901,8 @@ function timedScriptAssetLabel(asset, index) {
         noteInventoryCheck("ideasInventoryFreshness", profile, "unverified");
         return;
       }
-      const unchanged = keep && JSON.stringify(ideasCache)===JSON.stringify(records);
+      const unchanged = keep && !target.hasAttribute("inert") && JSON.stringify(ideasCache)===JSON.stringify(records);
+      target.removeAttribute("inert");
       ideasCache = records;
       ideasVerifiedScope = profile;
       populateIdeaExistingSelect(records);
@@ -19900,6 +19915,7 @@ function timedScriptAssetLabel(asset, index) {
       if(profile!==selectedProfileId || generation!==ideasLoadGeneration)return;
       existingIdeaModeChoiceAvailable=false;
       noteInventoryCheck("ideasInventoryFreshness", profile, "failed");
+      if (keep) target.setAttribute("inert", ""); // stale rows are visible but not actionable
       if (!keep) {
         ideasCache = [];
         populateIdeaExistingSelect([]);
@@ -27238,7 +27254,7 @@ function timedScriptAssetLabel(asset, index) {
         target.scrollTop = scrollTop;
       }
       maybeOpenFilteredPipelineOutput();
-      if (pipelinePageActive() && !document.hidden && !pipelineCountdownTimer) setPipelineLiveHint(historyStale ? (latestRows.length ? "Newest outputs live · older history refreshing" : "Older snapshot · use Refresh") : "Live · refreshed just now");
+      if (pipelinePageActive() && !document.hidden && !pipelineCountdownTimer) setPipelineLiveHint(historyStale ? (latestRows.length ? "Newest outputs live · older history refreshing" : "Older snapshot · use Refresh") : "Checked · refresh on demand");
     } catch (e) {
       // A short Airtable pause must not blank the list. Keep the last verified
       // Pipeline on screen and hold Approve All until the next successful fetch.

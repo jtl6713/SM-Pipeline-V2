@@ -30,11 +30,11 @@ test("native photo packages never display video 0/3 destination render counts", 
  assert.match(video, /pipeline-progress-inline/);
 });
 
-test("Pipeline navigation and failed live polls cannot present stale Home snapshot as active output", () => {
+test("Pipeline navigation and failed demand reads cannot present stale Home snapshot as active output", () => {
  const open = app.slice(app.indexOf("function openDashboardCard("), app.indexOf("function ideaPathMode("));
  assert.doesNotMatch(open,/pipelineOutputs\s*=\s*dashboardCache\.outputs/);
  assert.match(open,/pipelineOutputs = \[\]/);
- const refresh = app.slice(app.indexOf("async function refreshPipelineOutputs("),app.indexOf("async function loadOutputs()"));
+ const refresh = app.slice(app.indexOf("async function refreshPipelineOutputsOnce("),app.indexOf("async function loadOutputs()"));
  assert.match(refresh,/if \(!Array\.isArray\(outputsResult\?\.records\)\) throw/);
  assert.match(refresh,/Pipeline data is unavailable or out of date/);
  assert.match(refresh,/Pipeline data unverified/);

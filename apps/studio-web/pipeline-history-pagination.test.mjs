@@ -7,7 +7,7 @@ const api = readFileSync(new URL("../studio-api/worker-functions-03.mjs", import
 const reads = readFileSync(new URL("../studio-api/supabase-pipeline-reads.mjs", import.meta.url), "utf8");
 
 test("Pipeline requests exactly one content page from Supabase", () => {
-  const start = ui.indexOf("async function refreshPipelineOutputs(");
+  const start = ui.indexOf("async function refreshPipelineOutputsOnce(");
   const end = ui.indexOf("async function loadOutputs()", start);
   const body = ui.slice(start, end);
   assert.ok(start >= 0 && end > start);

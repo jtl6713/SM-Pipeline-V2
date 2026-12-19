@@ -153,7 +153,7 @@ test("live legacy Woodstock and Frankfort shape names the available narrated-pho
   assert.doesNotMatch(label({...idea,candidate_media_editable:false}),/Available workflow/);
   f.ctx.ordinaryEditorGuardActive=false;
   assert.doesNotMatch(label(idea),/Available workflow/);
-  const list=app.slice(app.indexOf("  async function loadIdeas()"),app.indexOf("  function productionPageActive()"));
+  const list=app.slice(app.indexOf("  async function loadIdeasOnce("),app.indexOf("  function productionPageActive()"));
   assert.ok(list.indexOf("ordinaryEditorGuardActive=caps?.ok===true")>=0);
   assert.ok(list.indexOf("ordinaryEditorGuardActive=caps?.ok===true")<list.indexOf("renderIdeasTable(target, records)"));
 });

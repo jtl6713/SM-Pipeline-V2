@@ -1,6 +1,6 @@
 (() => {
   const endpoint = "/api/ai-api";
-  const CACHE_KEY = "studio.ai_api_status_v1";
+  // No persisted status across reload or sign-in boundaries.
   let current = "OpenAI";
   let lastPayload = null;
   let revision = 0;
@@ -13,26 +13,7 @@
     if (label) label.textContent = window.StudioDemandRefresh.age(checkedAt) + " " + statusSuffix;
   }
 
-  function readCache() {
-    try {
-      const raw = sessionStorage.getItem(CACHE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === "object" ? parsed : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function writeCache(payload) {
-    try {
-      sessionStorage.setItem(CACHE_KEY, JSON.stringify(payload || {}));
-    } catch {
-      /* ignore */
-    }
-  }
-
-  function render(payload = {}, { stale = false } = {}) {
+  function render(payload = {}, { stale = false, preferenceVerified = !stale } = {}) {
     const host = document.getElementById("aiApiFooter");
     if (!host) return;
     lastPayload = payload;
@@ -66,7 +47,8 @@
       primaryLabel,
       '<span id="aiApiFreshness" role="status" class="ai-api-stale"></span> <button type="button" class="ai-api-toggle" id="aiApiRefresh">Refresh</button>'
     ].join("");
-    document.getElementById("aiApiToggle")?.addEventListener("click", toggle);
+    const toggleButton=document.getElementById("aiApiToggle");
+    if(toggleButton) { toggleButton.disabled=!preferenceVerified; toggleButton.addEventListener("click", toggle); }
     document.getElementById("aiApiRefresh")?.addEventListener("click", () => load("manual"));
     paintAge();
   }
@@ -81,7 +63,7 @@
         headers: { Accept: "application/json" },
         signal: AbortSignal.timeout(6000),
       });
-      if (!response.ok) throw new Error("AI API status unavailable");
+      if (!response.ok) { const error=new Error("AI API status unavailable"); error.status=response.status; throw error; }
       const payload = await response.json();
       if (!["OpenAI", "Azure"].includes(payload?.preferred_provider)) throw new Error("Invalid provider status");
       return payload;
@@ -89,17 +71,17 @@
       if (startedRevision !== revision || switching) return;
       if (payload.settings_cached) {
         statusSuffix = "· cached / unverified";
-        render(lastPayload || payload, { stale: true });
+        render(payload, { stale: true });
         return;
       }
       checkedAt = Date.now();
       statusSuffix = payload.runner_connected === false ? "· runner status unavailable" : "· preference checked";
-      writeCache(payload);
       render(payload);
-    }, () => {
+    }, error => {
       if (startedRevision !== revision || switching) return;
       statusSuffix = "· refresh failed";
-      const cached = lastPayload || readCache();
+      if (error?.status===401 || error?.status===403) { lastPayload=null; checkedAt=0; }
+      const cached = lastPayload;
       if (cached) {
         render(cached, { stale: true });
         return;
@@ -111,7 +93,7 @@
   }
 
   async function toggle(event) {
-    if(switching) return;
+    if(switching || event?.currentTarget?.disabled) return;
     const previous = lastPayload || { preferred_provider: current };
     switching = true;
     revision++;
@@ -140,8 +122,7 @@
       // PATCH confirms only the preference, not the other runner fields.
       checkedAt = Date.now();
       statusSuffix = "· preference confirmed; other status unverified";
-      writeCache({ ...previous, ...payload });
-      render({ ...previous, ...payload }, { stale: true });
+      render({ ...previous, ...payload }, { stale: true, preferenceVerified: true });
     } catch (error) {
       switching = false;
       statusSuffix = "· change unconfirmed";
@@ -153,8 +134,6 @@
     }
   }
 
-  const boot = readCache();
-  if (boot) render(boot, { stale: true });
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => load("reload"), { once: true });
   else load();
   // Local text only; never fetch on a timer.
