@@ -1222,3 +1222,41 @@ export function factoryBatchTerminalRecoveryCandidates(jobs, nowMs = Date.now())
   const outage=rotate(eligible.filter(recent)), ordinary=rotate(eligible.filter(c=>!recent(c)));
   return [...outage.slice(0,3),...ordinary,...outage.slice(3)].slice(0,4);
 }
+
+
+/**
+ * Reconcile only an exact durable retirement, before ordinary approval-family
+ * admission. A skipped destination is intentionally not an approvable family
+ * member. The one projected read happens inside the existing profile lease
+ * and ledger verifier; no family/audio/full error bag is required.
+ */
+export async function factoryBatchRecoverExactRetirement(bucket, {
+  profileId, requestId, recordId, outputId, loadCanonical, owner = "factory-exact-retirement-" + crypto.randomUUID(),
+} = {}) {
+  if (!await factoryBatchLock(bucket, profileId, owner, Date.now())) return "profile_busy";
+  let disposition = "supabase_retirement_readback_unverified";
+  try {
+    await factoryBatchMarkDiscarded(bucket, {
+      profileId, requestId, recordId, outputId,
+      verifyDiscarded: async () => {
+        const rows = await loadCanonical(recordId, outputId);
+        if (!Array.isArray(rows) || rows.length !== 1) return null;
+        const row = rows[0];
+        if (row.airtable_record_id !== recordId || Number(row.output_number) !== Number(outputId)) return null;
+        if (!row.retirement) {
+          disposition = ["Skipped", "Cancelled"].includes(row.output_status)
+            ? "supabase_failure_requires_manual_review" : "ordinary";
+          return null;
+        }
+        if (row.profile?.airtable_record_id !== profileId
+            || !row.content_profile_id || row.content?.content_profile_id !== row.content_profile_id) return null;
+        return row;
+      },
+    });
+    return "authoritative_output_removed";
+  } catch {
+    return disposition;
+  } finally {
+    await factoryBatchUnlock(bucket, profileId, owner);
+  }
+}
