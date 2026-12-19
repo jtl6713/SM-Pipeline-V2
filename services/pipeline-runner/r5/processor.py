@@ -64,6 +64,7 @@ def select_outputs(
     max_records: int = MAX_RECORDS,
     after_output_number: int | None = None,
 ) -> list[dict[str, Any]]:
+    from supabase_reads import R5_DISCOVERY_FIELDS
     if output_record_id:
         formula = r5_exact_output_formula(output_record_id, test_run_id or "")
         max_records = 1
@@ -71,8 +72,8 @@ def select_outputs(
             PLATFORM_OUTPUTS_TABLE,
             formula=formula,
             max_records=max_records,
+            fields=list(R5_DISCOVERY_FIELDS),
         )
-    from supabase_reads import R5_DISCOVERY_FIELDS
     if after_output_number is None:
         return client.list_records(
             PLATFORM_OUTPUTS_TABLE, view=R5_VIEW,
@@ -1168,7 +1169,7 @@ def process_one(
 ) -> dict[str, Any]:
     client = AirtableClient()
     if output_record_id:
-        output = client.get_record(PLATFORM_OUTPUTS_TABLE, output_record_id)
+        output = client.get_r5_discovery_record(output_record_id)
         output_test = field_str(output, "Test_Run_ID")
         if test_run_id and output_test != test_run_id:
             return {
