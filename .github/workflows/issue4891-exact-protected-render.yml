@@ -5,11 +5,16 @@ on:
       operation:
         type: choice
         required: true
-        options: [source_preflight, stage_group, audio_launch_group, launch_output, harvest_output]
+        options: [source_preflight, activate_lease, deactivate_lease, stage_group, audio_launch_group, launch_output, harvest_output]
       target:
         type: string
         required: true
         description: 'Exact cohort key or allowed LA output number'
+      lease_confirmation:
+        type: string
+        required: false
+        default: ''
+        description: 'For activation/deactivation only: ACTIVATE-EXACT-LA-NINE or DEACTIVATE-EXACT-LA-NINE'
 permissions:
   contents: read
 concurrency:
@@ -23,6 +28,7 @@ jobs:
     env:
       OPERATION: ${{ inputs.operation }}
       TARGET: ${{ inputs.target }}
+      LEASE_CONFIRMATION: ${{ inputs.lease_confirmation }}
       OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
       OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
       OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}

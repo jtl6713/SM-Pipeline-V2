@@ -25,9 +25,11 @@ on:
       - 'services/pipeline-runner/render/isolated_narration_render_4891.py'
       - 'services/pipeline-runner/render/isolated_narration_scope_4891.py'
       - 'services/pipeline-runner/tests/test_isolated_narration_scope_4891.py'
+      - 'services/pipeline-runner/tests/test_isolated_narration_activation_4891.py'
       - 'services/pipeline-runner/app.py'
       - 'repair/scripts/issue4891-exact-protected-render.py'
       - 'repair/scripts/issue4891-build-protected-request.py'
+      - 'repair/evidence/issue4891-la-protected-source-receipts.json'
       - '.github/workflows/issue4891-exact-protected-render.yml'
       - 'services/pipeline-runner/tests/test_isolated_narration_render_4891.py'
       - 'apps/studio-api/qa-agent-auth.mjs'
@@ -77,8 +79,9 @@ jobs:
           PYTHONPATH: services/pipeline-runner
         run: |
           python - <<'PY'
-          import hashlib,json,os,subprocess,sys
+          import hashlib,json,os,shutil,subprocess,sys,tempfile
           from pathlib import Path
+          from render.isolated_narration_scope_4891 import SOURCE_FILES,OUTPUTS,GROUPS,PROFILE,VOICE
           path=Path('/tmp/issue4891-request.json')
           script='repair/scripts/issue4891-build-protected-request.py'
           cases=[('source_preflight','all-nine'),('stage_group','ktown-feed'),('audio_launch_group','ktown-story'),('launch_output','13188'),('harvest_output','12977')]
@@ -94,5 +97,44 @@ jobs:
           for env in ({'TARGET':'13157'},{'GITHUB_RUN_ID':"bad'argument"},{'GITHUB_SHA':'invalid'}):
               result=subprocess.run([sys.executable,script],env={**os.environ,'OPERATION':'launch_output','TARGET':'13188',**env},capture_output=True)
               assert result.returncode!=0 and not path.exists()
-          print('protected request builder: five allowed operations, three negative cases PASS')
+          root=Path.cwd()
+          # A synthetic reviewed manifest exists only in a disposable fixture
+          # tree. It cannot create or modify the real protected-main evidence.
+          with tempfile.TemporaryDirectory() as work:
+              fixture=Path(work)
+              for rel in [*(f'services/pipeline-runner/{name}' for name in SOURCE_FILES),'repair/scripts/issue4891-exact-protected-render.py']:
+                  dest=fixture/rel;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(root/rel,dest)
+              manifest=fixture/'repair/evidence/issue4891-la-protected-source-receipts.json'
+              manifest.parent.mkdir(parents=True)
+              common={**os.environ,'PYTHONPATH':str(root/'services/pipeline-runner'),'TARGET':'all-nine'}
+              def launch(operation,confirmation):
+                  return subprocess.run([sys.executable,str(root/script)],cwd=fixture,
+                      env={**common,'OPERATION':operation,'LEASE_CONFIRMATION':confirmation},capture_output=True)
+              assert launch('activate_lease','ACTIVATE-EXACT-LA-NINE').returncode!=0 and not path.exists()
+              rows=[{'output_number':int(n),'output_id':o['output_id'],'record_id':o['record_id'],
+                     'content_item_id':o['content_item_id'],'profile_id':PROFILE,'intent':GROUPS[o['group']],
+                     'expected_updated_at':o['expected_updated_at'],'source_sha256':'a'*64,'render_props_sha256':'b'*64,
+                     'cover_sha256':'c'*64,'watermark_sha256':'d'*64,'review_receipt_id':'synthetic-'+n} for n,o in OUTPUTS.items()]
+              evidence={'schema':'studio.4891-protected-source-review.1','status':'owner_reviewed_source_evidence',
+                        'profile_id':PROFILE,'voice_id':VOICE,'source_preflight_run_id':'12345','publishing_authorized':False,'reviews':rows}
+              manifest.write_text(json.dumps(evidence))
+              assert launch('activate_lease','incorrect').returncode!=0 and not path.exists()
+              assert launch('activate_lease','ACTIVATE-EXACT-LA-NINE').returncode==0
+              assert '--manifest-sha '+hashlib.sha256(manifest.read_bytes()).hexdigest() in json.loads(path.read_text())['command']
+              path.unlink()
+              rows[0]['record_id']='invalid'
+              manifest.write_text(json.dumps(evidence))
+              assert launch('activate_lease','ACTIVATE-EXACT-LA-NINE').returncode!=0 and not path.exists()
+              assert launch('deactivate_lease','DEACTIVATE-EXACT-LA-NINE').returncode==0
+              assert '--manifest-sha ' not in json.loads(path.read_text())['command']
+              path.unlink()
+          # Validate the actual committed manifest with the same production
+          # request builder, without executing the resulting command.
+          manifest=root/'repair/evidence/issue4891-la-protected-source-receipts.json'
+          assert manifest.is_file()
+          subprocess.run([sys.executable,script],env={**os.environ,'OPERATION':'activate_lease',
+              'TARGET':'all-nine','LEASE_CONFIRMATION':'ACTIVATE-EXACT-LA-NINE'},check=True)
+          assert '--manifest-sha '+hashlib.sha256(manifest.read_bytes()).hexdigest() in json.loads(path.read_text())['command']
+          path.unlink()
+          print('protected request builder: ordinary actions, lease, committed evidence PASS')
           PY
