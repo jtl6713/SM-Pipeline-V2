@@ -1,0 +1,19 @@
+name: Ready production discovery event contract 5098 CI
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-api/ready-production-discovery-events.mjs'
+      - 'apps/studio-api/ready-production-discovery-events.test.mjs'
+      - '.github/workflows/ready-production-discovery-event-contract-5098.yml'
+permissions:
+  contents: read
+jobs:
+  discovery-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test apps/studio-api/ready-production-discovery-events.test.mjs
