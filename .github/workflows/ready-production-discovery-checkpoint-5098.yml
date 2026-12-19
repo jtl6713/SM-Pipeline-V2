@@ -6,6 +6,8 @@ on:
       - 'apps/studio-api/ready-production-discovery-checkpoint.test.mjs'
       - 'apps/studio-api/ready-production-discovery-events.mjs'
       - 'apps/studio-api/ready-production-discovery-events.test.mjs'
+      - 'apps/studio-api/ready-production-discovery-invocation.mjs'
+      - 'apps/studio-api/ready-production-discovery-invocation.test.mjs'
       - '.github/workflows/ready-production-discovery-checkpoint-5098.yml'
 permissions:
   contents: read
@@ -18,4 +20,4 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test apps/studio-api/ready-production-discovery-events.test.mjs apps/studio-api/ready-production-discovery-checkpoint.test.mjs
+      - run: node --test apps/studio-api/ready-production-discovery-events.test.mjs apps/studio-api/ready-production-discovery-checkpoint.test.mjs apps/studio-api/ready-production-discovery-invocation.test.mjs
