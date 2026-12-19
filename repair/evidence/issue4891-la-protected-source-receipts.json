@@ -1,0 +1,441 @@
+{
+  "schema": "studio.4891-protected-source-review.1",
+  "status": "owner_reviewed_source_evidence",
+  "issue": 4891,
+  "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+  "voice_id": "hv8WzBOrsvuSUeIQGOCM",
+  "source_preflight_run_id": "50438932848",
+  "source_preflight_main": "d2a3813c29a79ca87cb224e0afef304d3c7cac3b",
+  "publishing_authorized": false,
+  "source_review_basis": "Owner-authorized exact correction; source photos previously independently examined and catalog location and ownership observed; fresh canonical exact source digest, stamp, photo order, frames and cover references match. Current local source cache photo and watermark byte hashes match. Cover visually re-examined and actual bytes hashed; retained music hashed; authoritative catalog rights and active flags remain enforced at owner installer. Not a final creative QA or publishing approval.",
+  "prior_review_manifest": "repair/evidence/issue4891-la-source-review-20261218.json",
+  "reviews": [
+    {
+      "content_item_id": "a1198948-b07c-48a3-b561-85a4427dbc26",
+      "cover_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recWEZAeKH7qtg2qr/cover-9x16.png",
+      "expected_updated_at": "2026-12-18T05:34:54.695+00:00",
+      "fps": 30,
+      "frames": 900,
+      "music_url": "https://drive.google.com/uc?export=download&id=1NptYQLFLWhLdzUWI8t7-SKH_SiWCJAj2",
+      "output_id": "7556cc27-5b35-4d5a-a3b9-b10b6a41387d",
+      "output_number": 12977,
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "record_id": "recnRiEibzoPjGorD",
+      "render_props_sha256": "493408e529297e9b5c5f97c752b7af816103ea2d7b9540fdd8c65384f1c8ee88",
+      "source_sha256": "4113d25c98b1d87e05209bca0dea3d7580e93ece86b73cc47c629e5189bee8c3",
+      "thumbnail_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recWEZAeKH7qtg2qr/cover-9x16.png",
+      "watermark_url": "https://drive.google.com/uc?export=download&id=1WQyd5W1__HkaEkWyC38IMErW8702Rd4u",
+      "review_receipt_id": "source-4891-50438932848-12977",
+      "intent": {
+        "caption": "Explore a cozy afternoon in Little Tokyo, Los Angeles—steaming bowls, matcha, manga shops, and neighborhood boutiques. Where would you start?",
+        "hashtags": "#LosAngeles #LittleTokyoLA #JapaneseFood #LAEats #HiddenGems",
+        "narration": "Spend an afternoon in Little Tokyo, Los Angeles. Explore the neighborhood at your own pace, from noodle shops and matcha counters to manga stores and little boutiques."
+      },
+      "ordered_photos": [
+        {
+          "asset": "recpgB26bPhEiv26Y",
+          "sha": "d9748dec78f38ac157b60bf74e18a175a2baeaa56783786d755fbe436b524990"
+        },
+        {
+          "asset": "recexRhXGWhxpE1CD",
+          "sha": "a2533de2226c98a70da05c0db4bbfe27787658aebbea51d3f2c880aa9ad4a8dc"
+        },
+        {
+          "asset": "rec2Dr75rPvLv8fAZ",
+          "sha": "67873c9bfe5735b1bd85e8d83ba42ad4f6a05928f6d50644e813770167faddc9"
+        },
+        {
+          "asset": "recR7FCRGgy4YFHQ9",
+          "sha": "9b899612eb87564587872e8eca1fc21dfbd7fab57bd6a7bb571e58d0b8f04129"
+        },
+        {
+          "asset": "recXuVg6YQmOg19z5",
+          "sha": "4d4df38c80358eb299ef8a35e53663218b9b0798ed46c063cbbe4d6c4e1bbe83"
+        },
+        {
+          "asset": "recgi2oRREkNrMgV1",
+          "sha": "85999d15e796bd9abd558585d11cc9ca82b339eee9a870829fff460f6aa2a99d"
+        },
+        {
+          "asset": "rectTp3ORUmRL5utm",
+          "sha": "6535d19ff0096362ac45bf2333444c3ac55f9d5adf0fe47e7ef5cffbe5bbf839"
+        },
+        {
+          "asset": "rectFc2MF9VuzhpfP",
+          "sha": "c13949266631d01c7c24a6f0a5353a913a672e28ea08d0d78c355675ad743ccc"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_sha256": "9d808383d66f6d555800317d70e8143638c5370f36acb95c2b09c9434775b097",
+      "music_sha256": "ea5905d81dfa46d2a038164bff112a5713fd445d4bf658218f7ec7b179e757f8"
+    },
+    {
+      "content_item_id": "a1198948-b07c-48a3-b561-85a4427dbc26",
+      "cover_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recWEZAeKH7qtg2qr/cover-9x16.png",
+      "expected_updated_at": "2026-12-18T05:44:53.801+00:00",
+      "fps": 30,
+      "frames": 900,
+      "music_url": "https://drive.google.com/uc?export=download&id=1NptYQLFLWhLdzUWI8t7-SKH_SiWCJAj2",
+      "output_id": "a052d926-9026-4c1e-b4f9-549f26b7898f",
+      "output_number": 13154,
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "record_id": "reclzyAJvjBppnBeQ",
+      "render_props_sha256": "373a4f8c189322a3bd19ae6dead1c5b4e193df02fb729a6210410dcfbf92c1e3",
+      "source_sha256": "7bb528b397e6d01407961ef5d8e6c2d0bacb1e0dc7d4a08666fd7d9e3108998d",
+      "thumbnail_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recWEZAeKH7qtg2qr/cover-9x16.png",
+      "watermark_url": "https://drive.google.com/uc?export=download&id=1WQyd5W1__HkaEkWyC38IMErW8702Rd4u",
+      "review_receipt_id": "source-4891-50438932848-13154",
+      "intent": {
+        "caption": "Explore a cozy afternoon in Little Tokyo, Los Angeles—steaming bowls, matcha, manga shops, and neighborhood boutiques. Where would you start?",
+        "hashtags": "#LosAngeles #LittleTokyoLA #JapaneseFood #LAEats #HiddenGems",
+        "narration": "Spend an afternoon in Little Tokyo, Los Angeles. Explore the neighborhood at your own pace, from noodle shops and matcha counters to manga stores and little boutiques."
+      },
+      "ordered_photos": [
+        {
+          "asset": "recpgB26bPhEiv26Y",
+          "sha": "d9748dec78f38ac157b60bf74e18a175a2baeaa56783786d755fbe436b524990"
+        },
+        {
+          "asset": "recexRhXGWhxpE1CD",
+          "sha": "a2533de2226c98a70da05c0db4bbfe27787658aebbea51d3f2c880aa9ad4a8dc"
+        },
+        {
+          "asset": "rec2Dr75rPvLv8fAZ",
+          "sha": "67873c9bfe5735b1bd85e8d83ba42ad4f6a05928f6d50644e813770167faddc9"
+        },
+        {
+          "asset": "recR7FCRGgy4YFHQ9",
+          "sha": "9b899612eb87564587872e8eca1fc21dfbd7fab57bd6a7bb571e58d0b8f04129"
+        },
+        {
+          "asset": "recXuVg6YQmOg19z5",
+          "sha": "4d4df38c80358eb299ef8a35e53663218b9b0798ed46c063cbbe4d6c4e1bbe83"
+        },
+        {
+          "asset": "recgi2oRREkNrMgV1",
+          "sha": "85999d15e796bd9abd558585d11cc9ca82b339eee9a870829fff460f6aa2a99d"
+        },
+        {
+          "asset": "rectTp3ORUmRL5utm",
+          "sha": "6535d19ff0096362ac45bf2333444c3ac55f9d5adf0fe47e7ef5cffbe5bbf839"
+        },
+        {
+          "asset": "rectFc2MF9VuzhpfP",
+          "sha": "c13949266631d01c7c24a6f0a5353a913a672e28ea08d0d78c355675ad743ccc"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_sha256": "9d808383d66f6d555800317d70e8143638c5370f36acb95c2b09c9434775b097",
+      "music_sha256": "ea5905d81dfa46d2a038164bff112a5713fd445d4bf658218f7ec7b179e757f8"
+    },
+    {
+      "content_item_id": "a1198948-b07c-48a3-b561-85a4427dbc26",
+      "cover_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recWEZAeKH7qtg2qr/cover-9x16.png",
+      "expected_updated_at": "2026-12-18T05:49:56.504+00:00",
+      "fps": 30,
+      "frames": 900,
+      "music_url": "https://drive.google.com/uc?export=download&id=1NptYQLFLWhLdzUWI8t7-SKH_SiWCJAj2",
+      "output_id": "4f03fd77-5701-456d-a3d7-814dab097ec0",
+      "output_number": 13155,
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "record_id": "recHsXbr3d6Hf9XBH",
+      "render_props_sha256": "3a5e3b256eb1cdb7be813729b20288e8c1c6724af12dfe67457f103f9b372a63",
+      "source_sha256": "15295cadcac4f08985878994f1ec384e5100a84f3e7ce6fd87d47e4ba8a19fbd",
+      "thumbnail_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recWEZAeKH7qtg2qr/cover-9x16.png",
+      "watermark_url": "https://drive.google.com/uc?export=download&id=1WQyd5W1__HkaEkWyC38IMErW8702Rd4u",
+      "review_receipt_id": "source-4891-50438932848-13155",
+      "intent": {
+        "caption": "Explore a cozy afternoon in Little Tokyo, Los Angeles—steaming bowls, matcha, manga shops, and neighborhood boutiques. Where would you start?",
+        "hashtags": "#LosAngeles #LittleTokyoLA #JapaneseFood #LAEats #HiddenGems",
+        "narration": "Spend an afternoon in Little Tokyo, Los Angeles. Explore the neighborhood at your own pace, from noodle shops and matcha counters to manga stores and little boutiques."
+      },
+      "ordered_photos": [
+        {
+          "asset": "recpgB26bPhEiv26Y",
+          "sha": "d9748dec78f38ac157b60bf74e18a175a2baeaa56783786d755fbe436b524990"
+        },
+        {
+          "asset": "recexRhXGWhxpE1CD",
+          "sha": "a2533de2226c98a70da05c0db4bbfe27787658aebbea51d3f2c880aa9ad4a8dc"
+        },
+        {
+          "asset": "rec2Dr75rPvLv8fAZ",
+          "sha": "67873c9bfe5735b1bd85e8d83ba42ad4f6a05928f6d50644e813770167faddc9"
+        },
+        {
+          "asset": "recR7FCRGgy4YFHQ9",
+          "sha": "9b899612eb87564587872e8eca1fc21dfbd7fab57bd6a7bb571e58d0b8f04129"
+        },
+        {
+          "asset": "recXuVg6YQmOg19z5",
+          "sha": "4d4df38c80358eb299ef8a35e53663218b9b0798ed46c063cbbe4d6c4e1bbe83"
+        },
+        {
+          "asset": "recgi2oRREkNrMgV1",
+          "sha": "85999d15e796bd9abd558585d11cc9ca82b339eee9a870829fff460f6aa2a99d"
+        },
+        {
+          "asset": "rectTp3ORUmRL5utm",
+          "sha": "6535d19ff0096362ac45bf2333444c3ac55f9d5adf0fe47e7ef5cffbe5bbf839"
+        },
+        {
+          "asset": "rectFc2MF9VuzhpfP",
+          "sha": "c13949266631d01c7c24a6f0a5353a913a672e28ea08d0d78c355675ad743ccc"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_sha256": "9d808383d66f6d555800317d70e8143638c5370f36acb95c2b09c9434775b097",
+      "music_sha256": "ea5905d81dfa46d2a038164bff112a5713fd445d4bf658218f7ec7b179e757f8"
+    },
+    {
+      "content_item_id": "a1198948-b07c-48a3-b561-85a4427dbc26",
+      "cover_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recWEZAeKH7qtg2qr/cover-9x16.png",
+      "expected_updated_at": "2026-12-18T06:04:54.685+00:00",
+      "fps": 30,
+      "frames": 900,
+      "music_url": "https://drive.google.com/uc?export=download&id=1NptYQLFLWhLdzUWI8t7-SKH_SiWCJAj2",
+      "output_id": "9ce666d2-e474-4e1e-a669-1b00ec9add85",
+      "output_number": 13156,
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "record_id": "recCVgxxVgphRfGED",
+      "render_props_sha256": "bd4ba8c61a9d665ffed5ad07da04756f981a34b7436aef38b96bf6f97bbcd80b",
+      "source_sha256": "a45c278e7990fc5f99ef589995c008132d051549fe674d1bed98dd4bacd4fdc6",
+      "thumbnail_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recWEZAeKH7qtg2qr/cover-9x16.png",
+      "watermark_url": "https://drive.google.com/uc?export=download&id=1WQyd5W1__HkaEkWyC38IMErW8702Rd4u",
+      "review_receipt_id": "source-4891-50438932848-13156",
+      "intent": {
+        "caption": "Explore a cozy afternoon in Little Tokyo, Los Angeles—steaming bowls, matcha, manga shops, and neighborhood boutiques. Where would you start?",
+        "hashtags": "#LosAngeles #LittleTokyoLA #JapaneseFood #LAEats #HiddenGems",
+        "narration": "Spend an afternoon in Little Tokyo, Los Angeles. Explore the neighborhood at your own pace, from noodle shops and matcha counters to manga stores and little boutiques."
+      },
+      "ordered_photos": [
+        {
+          "asset": "recpgB26bPhEiv26Y",
+          "sha": "d9748dec78f38ac157b60bf74e18a175a2baeaa56783786d755fbe436b524990"
+        },
+        {
+          "asset": "recexRhXGWhxpE1CD",
+          "sha": "a2533de2226c98a70da05c0db4bbfe27787658aebbea51d3f2c880aa9ad4a8dc"
+        },
+        {
+          "asset": "rec2Dr75rPvLv8fAZ",
+          "sha": "67873c9bfe5735b1bd85e8d83ba42ad4f6a05928f6d50644e813770167faddc9"
+        },
+        {
+          "asset": "recR7FCRGgy4YFHQ9",
+          "sha": "9b899612eb87564587872e8eca1fc21dfbd7fab57bd6a7bb571e58d0b8f04129"
+        },
+        {
+          "asset": "recXuVg6YQmOg19z5",
+          "sha": "4d4df38c80358eb299ef8a35e53663218b9b0798ed46c063cbbe4d6c4e1bbe83"
+        },
+        {
+          "asset": "recgi2oRREkNrMgV1",
+          "sha": "85999d15e796bd9abd558585d11cc9ca82b339eee9a870829fff460f6aa2a99d"
+        },
+        {
+          "asset": "rectTp3ORUmRL5utm",
+          "sha": "6535d19ff0096362ac45bf2333444c3ac55f9d5adf0fe47e7ef5cffbe5bbf839"
+        },
+        {
+          "asset": "rectFc2MF9VuzhpfP",
+          "sha": "c13949266631d01c7c24a6f0a5353a913a672e28ea08d0d78c355675ad743ccc"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_sha256": "9d808383d66f6d555800317d70e8143638c5370f36acb95c2b09c9434775b097",
+      "music_sha256": "ea5905d81dfa46d2a038164bff112a5713fd445d4bf658218f7ec7b179e757f8"
+    },
+    {
+      "content_item_id": "cdc11cf9-e8ce-4a29-aca7-1599c9f5fab2",
+      "cover_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recUfWoLSPgOMgtMY/cover-9x16.png",
+      "expected_updated_at": "2026-12-17T23:52:19.525+00:00",
+      "fps": 30,
+      "frames": 587,
+      "music_url": "https://drive.google.com/uc?export=download&id=17W55wNKYW1tJr2KHBjdFNUsMZy0QUh9X",
+      "output_id": "94820539-4423-43ec-aab7-f07f933b6c2d",
+      "output_number": 13188,
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "record_id": "recd8QxtBZwt8BI6F",
+      "render_props_sha256": "34c5d7204a982746fce32fa4796b2667ae19e5a216af5f53cb85e141e1fbc92a",
+      "source_sha256": "1688867a694ded4c5813fd02e723b1397218e1e5ce9bd619cd17e2e199300037",
+      "thumbnail_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recUfWoLSPgOMgtMY/cover-9x16.png",
+      "watermark_url": "https://drive.google.com/uc?export=download&id=1WQyd5W1__HkaEkWyC38IMErW8702Rd4u",
+      "review_receipt_id": "source-4891-50438932848-13188",
+      "intent": {
+        "caption": "K-Town Neon Night in Los Angeles: neon lights, sizzling grills, and the energy of Koreatown after dark. Save this for your next LA night out.",
+        "hashtags": "#LosAngeles #KoreatownLA #LANightlife #NeonNights #LAEats",
+        "narration": "After dark, Los Angeles' Koreatown comes alive with glowing signs, lively streets, and the promise of a great late-night bite. Save K-Town for your next LA adventure."
+      },
+      "ordered_photos": [
+        {
+          "asset": "rec0ktOAaldOVifXE",
+          "sha": "7533287cc985168818b90f2946716423f4dc4df05c18b9b21fb8a3aac41e010a"
+        },
+        {
+          "asset": "reczW479okdZ8yaKn",
+          "sha": "a8c75a74a61a80eb0c381677f866c6239252bae979a3f4a53652a6493a937e02"
+        },
+        {
+          "asset": "recLhFKKnkUblLF6q",
+          "sha": "752a2867a461527aa7325daf600042839c333aff2fab66c3fb60c79677f35c42"
+        },
+        {
+          "asset": "reczKYti5jqhxd7Xr",
+          "sha": "8c200cfabfeae2623c3a37be0ba3862f914b6b270cbd0208314b4ce96b76e219"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_sha256": "632cdf94eeb10818181c8f7c09f6bd9d2e570532489cef98cd22579ef693bb47",
+      "music_sha256": "f90e7d4a27c4c185cb62a44a83461c6738d1bb04e8835f1abff7629b11fb1168"
+    },
+    {
+      "content_item_id": "cdc11cf9-e8ce-4a29-aca7-1599c9f5fab2",
+      "cover_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recUfWoLSPgOMgtMY/cover-9x16.png",
+      "expected_updated_at": "2026-12-18T02:24:32.647+00:00",
+      "fps": 30,
+      "frames": 587,
+      "music_url": "https://drive.google.com/uc?export=download&id=17W55wNKYW1tJr2KHBjdFNUsMZy0QUh9X",
+      "output_id": "f3b214d4-7e0f-4b3c-bbe3-8a6eaecf23fc",
+      "output_number": 13189,
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "record_id": "recyvYL3VEw8h7BIT",
+      "render_props_sha256": "de1b161d421e0fa685f39888c533c0aadf129abf228be0216f08662acd083598",
+      "source_sha256": "9bf79a79c7980a384c05ca012e1b03262c1a98a6f73a78ef3ede5c518980ec83",
+      "thumbnail_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recUfWoLSPgOMgtMY/cover-9x16.png",
+      "watermark_url": "https://drive.google.com/uc?export=download&id=1WQyd5W1__HkaEkWyC38IMErW8702Rd4u",
+      "review_receipt_id": "source-4891-50438932848-13189",
+      "intent": {
+        "caption": "K-Town Neon Night in Los Angeles: neon lights, sizzling grills, and the energy of Koreatown after dark. Save this for your next LA night out.",
+        "hashtags": "#LosAngeles #KoreatownLA #LANightlife #NeonNights #LAEats",
+        "narration": "After dark, Los Angeles' Koreatown comes alive with glowing signs, lively streets, and the promise of a great late-night bite. Save K-Town for your next LA adventure."
+      },
+      "ordered_photos": [
+        {
+          "asset": "rec0ktOAaldOVifXE",
+          "sha": "7533287cc985168818b90f2946716423f4dc4df05c18b9b21fb8a3aac41e010a"
+        },
+        {
+          "asset": "reczW479okdZ8yaKn",
+          "sha": "a8c75a74a61a80eb0c381677f866c6239252bae979a3f4a53652a6493a937e02"
+        },
+        {
+          "asset": "recLhFKKnkUblLF6q",
+          "sha": "752a2867a461527aa7325daf600042839c333aff2fab66c3fb60c79677f35c42"
+        },
+        {
+          "asset": "reczKYti5jqhxd7Xr",
+          "sha": "8c200cfabfeae2623c3a37be0ba3862f914b6b270cbd0208314b4ce96b76e219"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_sha256": "632cdf94eeb10818181c8f7c09f6bd9d2e570532489cef98cd22579ef693bb47",
+      "music_sha256": "f90e7d4a27c4c185cb62a44a83461c6738d1bb04e8835f1abff7629b11fb1168"
+    },
+    {
+      "content_item_id": "cdc11cf9-e8ce-4a29-aca7-1599c9f5fab2",
+      "cover_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recUfWoLSPgOMgtMY/cover-9x16.png",
+      "expected_updated_at": "2026-12-17T23:52:19.332+00:00",
+      "fps": 30,
+      "frames": 587,
+      "music_url": "https://drive.google.com/uc?export=download&id=17W55wNKYW1tJr2KHBjdFNUsMZy0QUh9X",
+      "output_id": "960e74ad-b15a-48de-ad62-73baa822a60e",
+      "output_number": 13190,
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "record_id": "recAmnTDNQLWrGXIQ",
+      "render_props_sha256": "b89274dbf9773ba4ad8afd61dba8b42aaf66be93cbde180f7e35626e5e026a77",
+      "source_sha256": "a50313b781218c8d9b5e1b5eeb79b3147bdbea979c359505f32279eab40ef18f",
+      "thumbnail_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recUfWoLSPgOMgtMY/cover-9x16.png",
+      "watermark_url": "https://drive.google.com/uc?export=download&id=1WQyd5W1__HkaEkWyC38IMErW8702Rd4u",
+      "review_receipt_id": "source-4891-50438932848-13190",
+      "intent": {
+        "caption": "K-Town Neon Night in Los Angeles: neon lights, sizzling grills, and the energy of Koreatown after dark. Save this for your next LA night out.",
+        "hashtags": "#LosAngeles #KoreatownLA #LANightlife #NeonNights #LAEats",
+        "narration": "After dark, Los Angeles' Koreatown comes alive with glowing signs, lively streets, and the promise of a great late-night bite. Save K-Town for your next LA adventure."
+      },
+      "ordered_photos": [
+        {
+          "asset": "rec0ktOAaldOVifXE",
+          "sha": "7533287cc985168818b90f2946716423f4dc4df05c18b9b21fb8a3aac41e010a"
+        },
+        {
+          "asset": "reczW479okdZ8yaKn",
+          "sha": "a8c75a74a61a80eb0c381677f866c6239252bae979a3f4a53652a6493a937e02"
+        },
+        {
+          "asset": "recLhFKKnkUblLF6q",
+          "sha": "752a2867a461527aa7325daf600042839c333aff2fab66c3fb60c79677f35c42"
+        },
+        {
+          "asset": "reczKYti5jqhxd7Xr",
+          "sha": "8c200cfabfeae2623c3a37be0ba3862f914b6b270cbd0208314b4ce96b76e219"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_sha256": "632cdf94eeb10818181c8f7c09f6bd9d2e570532489cef98cd22579ef693bb47",
+      "music_sha256": "f90e7d4a27c4c185cb62a44a83461c6738d1bb04e8835f1abff7629b11fb1168"
+    },
+    {
+      "content_item_id": "cdc11cf9-e8ce-4a29-aca7-1599c9f5fab2",
+      "cover_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recUfWoLSPgOMgtMY/cover-9x16.png",
+      "expected_updated_at": "2026-12-17T23:52:19.074+00:00",
+      "fps": 30,
+      "frames": 300,
+      "music_url": "https://drive.google.com/uc?export=download&id=17W55wNKYW1tJr2KHBjdFNUsMZy0QUh9X",
+      "output_id": "77017fd9-f2e9-4313-9d8c-e42403761310",
+      "output_number": 13191,
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "record_id": "recvrFCBp7mEiwP6k",
+      "render_props_sha256": "52d9594155628014e240e730a9b6e32dd4da58ff893d146fc011ae079247b0d9",
+      "source_sha256": "b6aafd12460fd0dea166cedffdbcbd14321416980f38aa2d88e3920c5941b280",
+      "thumbnail_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recUfWoLSPgOMgtMY/cover-9x16.png",
+      "watermark_url": "https://drive.google.com/uc?export=download&id=1WQyd5W1__HkaEkWyC38IMErW8702Rd4u",
+      "review_receipt_id": "source-4891-50438932848-13191",
+      "intent": {
+        "caption": "K-Town Neon Night in Los Angeles: neon lights, lively streets and late-night flavor.",
+        "hashtags": "#LosAngeles #KoreatownLA #LANightlife #NeonNights #LAEats",
+        "narration": "Koreatown after dark in Los Angeles: glowing signs, lively streets, and late-night flavor."
+      },
+      "ordered_photos": [
+        {
+          "asset": "rec0ktOAaldOVifXE",
+          "sha": "7533287cc985168818b90f2946716423f4dc4df05c18b9b21fb8a3aac41e010a"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_sha256": "632cdf94eeb10818181c8f7c09f6bd9d2e570532489cef98cd22579ef693bb47",
+      "music_sha256": "f90e7d4a27c4c185cb62a44a83461c6738d1bb04e8835f1abff7629b11fb1168"
+    },
+    {
+      "content_item_id": "cdc11cf9-e8ce-4a29-aca7-1599c9f5fab2",
+      "cover_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recUfWoLSPgOMgtMY/cover-9x16.png",
+      "expected_updated_at": "2026-12-18T02:24:32.441+00:00",
+      "fps": 30,
+      "frames": 300,
+      "music_url": "https://drive.google.com/uc?export=download&id=17W55wNKYW1tJr2KHBjdFNUsMZy0QUh9X",
+      "output_id": "bf63e10d-5db3-44c0-aa3a-4b85b3aa13c0",
+      "output_number": 13192,
+      "profile_id": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      "record_id": "recjgrQMUF6hq7vQU",
+      "render_props_sha256": "7d6f9e843d6f091bd42dd1c7945587d79b2786f09b7caaaba24e068c70d7c364",
+      "source_sha256": "09eb6f4bfe46951edc944401192bc28441e002d65249af64b83c51f166658945",
+      "thumbnail_url": "https://media.chicagoshining.com/studio/previews/thumbnails/recUfWoLSPgOMgtMY/cover-9x16.png",
+      "watermark_url": "https://drive.google.com/uc?export=download&id=1WQyd5W1__HkaEkWyC38IMErW8702Rd4u",
+      "review_receipt_id": "source-4891-50438932848-13192",
+      "intent": {
+        "caption": "K-Town Neon Night in Los Angeles: neon lights, lively streets and late-night flavor.",
+        "hashtags": "#LosAngeles #KoreatownLA #LANightlife #NeonNights #LAEats",
+        "narration": "Koreatown after dark in Los Angeles: glowing signs, lively streets, and late-night flavor."
+      },
+      "ordered_photos": [
+        {
+          "asset": "rec0ktOAaldOVifXE",
+          "sha": "7533287cc985168818b90f2946716423f4dc4df05c18b9b21fb8a3aac41e010a"
+        }
+      ],
+      "watermark_sha256": "2199893b2668e976e350631e5386e33aece14d0b96a77907538ab67bbf50b344",
+      "cover_sha256": "632cdf94eeb10818181c8f7c09f6bd9d2e570532489cef98cd22579ef693bb47",
+      "music_sha256": "f90e7d4a27c4c185cb62a44a83461c6738d1bb04e8835f1abff7629b11fb1168"
+    }
+  ]
+}
