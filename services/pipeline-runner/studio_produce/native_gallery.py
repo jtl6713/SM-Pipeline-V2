@@ -114,12 +114,34 @@ def selected_body(clips):
     return list(clips[:9])
 
 
+def _stale_preapproval_record(output):
+    """Airtable-shaped twin of the stale native preapproval fence."""
+    selected = parse_json_field(field(output, "Selected_Assets_JSON")) or {}
+    bag = field(output, "Error_Messages") or output.get("error_messages") or {}
+    if not isinstance(bag, dict):
+        bag = {}
+    return (field_str(output, "Output_Status") == "In Production"
+            and field_str(output, "Review_Status") == "Pending Review"
+            and field_str(output, "Publish_Status") == "Ready to Publish"
+            and field(output, "Publish_Retry_Eligible") is True
+            and field(output, "Auto_Publish_Enabled") is not True
+            and field(output, "Do_Not_Publish") is not True
+            and not any(field(output, k) for k in (
+                "Production_Approved_At", "Scheduled_Post_Date", "Studio_Scheduled_At",
+                "YouTube_Scheduled_Publish_At", "Published_At", "Platform_Post_URL",
+                "Platform_Publish_Response", "Publish_Asset_URL", "Final_File_URL",
+                "Studio_Preview_URL", "Remotion_Job_ID", "Publish_Hold_Reason", "Publish_Hold_Source"))
+            and not (isinstance(selected, dict) and selected.get(KEY))
+            and not any(v for k, v in bag.items() if re.search(r"approval|publish|scheduled|render_claim|hold", k, re.I)))
+
+
 def pending_gallery(output):
+    publish = field_str(output, "Publish_Status")
     if (field_str(output, "Output_Status") not in {"In Production", "Ready for Review"}
             or field_str(output, "Render_Status") != "Native Photo Route"
             or (field(output, "Do_Not_Publish") is True and not _fanout_fields(output.get("fields") or {}))
             or field_str(output, "Review_Status") not in {"", "Pending", "Review Sent", "Pending Review"}
-            or field_str(output, "Publish_Status") not in {"", "Not Ready"}):
+            or (publish not in {"", "Not Ready"} and not _stale_preapproval_record(output))):
         return False
     selected = parse_json_field(field(output, "Selected_Assets_JSON"))
     return (meta_gallery(field_str(output, "Platform"), field_str(output, "Studio_Output_Type"),
@@ -362,6 +384,105 @@ def _clip(base, order, asset, drive, url, sha, cover=False):
             "watermarked": True, "lettered": True, "is_cover": cover, "sha256": sha}
 
 
+def _crop_preview_geometry_ok(crop):
+    """A superseded undersized crop must not keep a later verified crop ambiguous."""
+    url = str((crop or {}).get("preview_url") or "")
+    if not url.startswith(CDN + "studio/previews/") or ".." in url:
+        return False
+    try:
+        with requests.get(url, stream=True, timeout=(5, 15), allow_redirects=False) as response:
+            if response.status_code != 200 or response.headers.get("Content-Type", "").split(";")[0].lower() != "image/jpeg":
+                return False
+            received = bytearray()
+            for part in response.iter_content(65536):
+                received.extend(part)
+                if len(received) > 8 * 1024 * 1024:
+                    return False
+        with Image.open(io.BytesIO(bytes(received))) as image:
+            width, height = image.size
+            return (image.format == "JPEG" and width * SIZE[1] == height * SIZE[0]
+                    and width >= SIZE[0] and height >= SIZE[1])
+    except (OSError, ValueError, requests.RequestException):
+        return False
+
+
+def _select_crop_receipt(crops):
+    if not isinstance(crops, list) or not crops:
+        raise RuntimeError("Native gallery crop receipts unavailable")
+    if len(crops) == 1:
+        return crops[0]
+    verified = [crop for crop in crops if _crop_preview_geometry_ok(crop)]
+    if len(verified) != 1:
+        raise RuntimeError("Native gallery crop identity ambiguous")
+    return verified[0]
+
+
+def _verified_cdn_bytes(url, sha):
+    if not isinstance(url, str) or not url.startswith(CDN + "studio/previews/") or ".." in url:
+        raise RuntimeError("Native gallery slide URL is outside the owned preview namespace")
+    with requests.get(url, stream=True, timeout=(5, 15), allow_redirects=False) as response:
+        if response.status_code != 200 or response.headers.get("Content-Type", "").split(";")[0].lower() != "image/jpeg":
+            raise RuntimeError("Native gallery CDN image unavailable")
+        received = bytearray()
+        for part in response.iter_content(65536):
+            received.extend(part)
+            if len(received) > 8 * 1024 * 1024:
+                raise RuntimeError("Native gallery CDN byte budget exceeded")
+    data = bytes(received)
+    if _image_proof(data) != sha:
+        raise RuntimeError("Native gallery CDN image hash mismatch")
+    return data
+
+
+def _adopt_existing_review_slides(existing, oid, rid, pid):
+    """Finish an already written unapproved review package without regenerating it.
+
+    A later cover or crop identity change must not rewrite Review Sent slides.
+    """
+    if not isinstance(existing, list) or not 2 <= len(existing) <= 10:
+        return None
+    ordered = sorted(existing, key=lambda slide: int(slide.get("current_order") or 0))
+    prepared, fingerprint = [], None
+    for index, slide in enumerate(ordered, 1):
+        fields = slide.get("fields") or {}
+        marker = fields.get(KEY) or {}
+        sha = str(marker.get("sha256") or "")
+        url = str(fields.get("Final Image URL") or "")
+        drive = str(fields.get("Google Drive File ID") or "")
+        asset = str(fields.get("Asset_Family_Key") or "")
+        package = str(marker.get("package_sha256") or "")
+        if (slide.get("airtable_record_id") != _slide_id(oid, index)
+                or slide.get("current_order") != index
+                or slide.get("deleted_from_carousel") is not False
+                or fields.get("Platform Output") != [oid]
+                or fields.get("Content Item") != [pid]
+                or fields.get("Approved For Final") is not False
+                or fields.get("Shared_Asset_Approved") is not False
+                or fields.get("Review Status") not in {"Review Sent", "Pending Review", "Pending"}
+                or marker.get("request_id") != rid
+                or marker.get("owned_media_verified") is not True
+                or marker.get("human_approval_required") is not True
+                or not re.fullmatch(r"[0-9a-f]{64}", sha)
+                or not re.fullmatch(r"[0-9a-f]{64}", package)
+                or not REC.fullmatch(asset)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{15,}", drive)
+                or fields.get("Current Image URL") != url
+                or not url.endswith("/" + sha + ".jpg")):
+            return None
+        if fingerprint is None:
+            fingerprint = package
+        elif fingerprint != package:
+            return None
+        _verified_cdn_bytes(url, sha)
+        prepared.append(_clip({"asset_name": fields.get("Slide Name") or ("Generated cover" if index == 1 else f"Photo {index}")},
+                              index, asset, drive, url, sha, index == 1))
+    recomputed = hashlib.sha256(json.dumps([[c["order"], c["media_asset_record_id"], c["google_drive_file_id"], c["url"], c["sha256"]]
+                                            for c in prepared], separators=(",", ":")).encode()).hexdigest()
+    if recomputed != fingerprint or len({c["url"] for c in prepared}) != len(prepared):
+        return None
+    return prepared, fingerprint
+
+
 def _same_slide(actual, desired):
     f = actual.get("fields") or {}
     return (actual.get("airtable_record_id") == desired["airtable_record_id"]
@@ -519,7 +640,9 @@ def complete_gallery(client, request, parent, output, *, require_owned=None, exp
     if not all(REC.fullmatch(x) for x in (oid, pid, rid)):
         raise RuntimeError("Native gallery identity invalid")
     row = _one(read(f"platform_outputs?airtable_record_id=eq.{oid}&select=*&limit=2"))
-    stale_preapproval = bool(recover_stale_preapproval and require_owned is not None and expected_revision is not None and _stale_native_preapproval(row))
+    stale_preapproval = _stale_native_preapproval(row) and (
+        require_owned is None
+        or bool(recover_stale_preapproval and expected_revision is not None))
     if not _safe_output(row) and not stale_preapproval:
         raise RuntimeError("Native gallery not an unapproved safe production output")
     fanout = _fanout_hold(row)
@@ -563,180 +686,186 @@ def complete_gallery(client, request, parent, output, *, require_owned=None, exp
     caption = _legacy_caption(client, request, parent, row) if legacy else str(row.get("output_caption") or "")
     if not caption.strip():
         raise RuntimeError("Native gallery caption unavailable")
-    target_body = len(selected_body(clips))
-    # Walk selected sources in order; only skip byte-identical final images.
-    # Preserve the original inventory and never pull unrelated assets.
-    sources = request_row.get("master_assets") or []
-    source_ids = {str(s.get("id")) for s in sources if isinstance(s, dict)}
-    source_catalog = {str(s.get("id")):s for s in sources if isinstance(s,dict)}
-    crop_rows = read(f"studio_media_transfer_queue?payload->>production_request_record_id=eq.{rid}"
-                     "&payload->>aspect_ratio=eq.4%3A5&status=eq.Ready&select=payload&limit=100")
-    if not isinstance(crop_rows, list):
-        raise RuntimeError("Native gallery crop receipts unavailable")
-    crop_map = {}
-    for crop_row in crop_rows:
-        crop = crop_row["payload"]
-        key = str(crop.get("source_asset_id"))
-        if key in crop_map:
-            raise RuntimeError("Native gallery crop identity ambiguous")
-        crop_map[key] = crop
-    cover_drive = (parent_row.get("extras") or {}).get("Thumbnail_Google_Drive_File_ID")
-    cover_url = str(parent_row.get("thumbnail_url") or "")
-    cover_status = (parent_row.get("extras") or {}).get("Thumbnail_Status")
-    recovered_cover = cover_status == "Not Needed" and bool((parent_row.get("extras") or {}).get("Thumbnail_Prompt"))
-    # Exact guarded original Drive identity still needs the same decoder,
-    # rights checks and staged public full-byte hash proof.
-    exact_drive = bool(require_owned is not None and expected_revision is not None
-        and not fanout and exact_original_drive_cover
-        and cover_drive == exact_original_drive_cover
-        and cover_status == "Generated"
-        and cover_url == "https://drive.google.com/uc?id="+cover_drive+"&export=download")
-    if (not cover_drive or (not cover_url.startswith(CDN + "studio/previews/thumbnails/" + pid + "/") and not exact_drive)
-            or (cover_status != "Generated" and not recovered_cover)):
-        raise RuntimeError("Native gallery generated cover provenance missing")
-    drive = GoogleDriveClient()
-    uploader = R2UploadClient()
-    watermark = brand_watermark_bytes(client)
-    cover_raw, _ = drive.download_file(cover_drive, timeout=60)
-    if len(cover_raw) > 16 * 1024 * 1024:
-        raise RuntimeError("Native cover byte budget exceeded")
-    if recovered_cover:
-        with requests.get(cover_url, stream=True, timeout=(5, 15), allow_redirects=False) as response:
-            if response.status_code != 200 or not response.headers.get("Content-Type", "").lower().startswith("image/"):
-                raise RuntimeError("Recovery fanout designed cover CDN unavailable")
-            received = bytearray()
-            for part in response.iter_content(65536):
-                received.extend(part)
-                if len(received) > 16 * 1024 * 1024:
-                    raise RuntimeError("Recovery fanout cover byte budget exceeded")
-        if hashlib.sha256(_cover_jpeg(bytes(received))).digest() != hashlib.sha256(_cover_jpeg(cover_raw)).digest():
-            raise RuntimeError("Recovery fanout cover Drive and CDN bytes differ")
-    prior_cover = read("media_assets?google_drive_file_id=eq."+quote(cover_drive)
-                       +"&select=airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,metadata&limit=2")
-    if not isinstance(prior_cover, list) or len(prior_cover)>1:
-        raise RuntimeError("Native cover media identity ambiguous")
-    if prior_cover:
-        if not _owned(prior_cover[0], profile, cover_drive):
-            raise RuntimeError("Existing cover rights or profile unverified")
-        cover_id = prior_cover[0]["airtable_record_id"]
+    adopted = None if legacy else _adopt_existing_review_slides(existing, oid, rid, pid)
+    if adopted:
+        prepared, fingerprint = adopted
+        skipped_duplicates = []
+        slides = list(existing)
     else:
+        target_body = len(selected_body(clips))
+        # Walk selected sources in order; only skip byte-identical final images.
+        # Preserve the original inventory and never pull unrelated assets.
+        sources = request_row.get("master_assets") or []
+        source_ids = {str(s.get("id")) for s in sources if isinstance(s, dict)}
+        source_catalog = {str(s.get("id")):s for s in sources if isinstance(s,dict)}
+        crop_rows = read(f"studio_media_transfer_queue?payload->>production_request_record_id=eq.{rid}"
+                         "&payload->>aspect_ratio=eq.4%3A5&status=eq.Ready&select=payload&limit=100")
+        if not isinstance(crop_rows, list):
+            raise RuntimeError("Native gallery crop receipts unavailable")
+        grouped_crops = {}
+        for crop_row in crop_rows:
+            crop = crop_row["payload"]
+            grouped_crops.setdefault(str(crop.get("source_asset_id")), []).append(crop)
+        crop_map = {key: _select_crop_receipt(crops) for key, crops in grouped_crops.items()}
+        cover_drive = (parent_row.get("extras") or {}).get("Thumbnail_Google_Drive_File_ID")
+        cover_url = str(parent_row.get("thumbnail_url") or "")
+        cover_status = (parent_row.get("extras") or {}).get("Thumbnail_Status")
+        recovered_cover = cover_status == "Not Needed" and bool((parent_row.get("extras") or {}).get("Thumbnail_Prompt"))
+        # Exact guarded original Drive identity still needs the same decoder,
+        # rights checks and staged public full-byte hash proof.
+        exact_drive = bool(require_owned is not None and expected_revision is not None
+            and not fanout and exact_original_drive_cover
+            and cover_drive == exact_original_drive_cover
+            and cover_status == "Generated"
+            and cover_url == "https://drive.google.com/uc?id="+cover_drive+"&export=download")
+        if (not cover_drive or (not cover_url.startswith(CDN + "studio/previews/thumbnails/" + pid + "/") and not exact_drive)
+                or (cover_status != "Generated" and not recovered_cover)):
+            raise RuntimeError("Native gallery generated cover provenance missing")
+        drive = GoogleDriveClient()
+        uploader = R2UploadClient()
+        watermark = brand_watermark_bytes(client)
+        cover_raw, _ = drive.download_file(cover_drive, timeout=60)
+        if len(cover_raw) > 16 * 1024 * 1024:
+            raise RuntimeError("Native cover byte budget exceeded")
+        if recovered_cover:
+            with requests.get(cover_url, stream=True, timeout=(5, 15), allow_redirects=False) as response:
+                if response.status_code != 200 or not response.headers.get("Content-Type", "").lower().startswith("image/"):
+                    raise RuntimeError("Recovery fanout designed cover CDN unavailable")
+                received = bytearray()
+                for part in response.iter_content(65536):
+                    received.extend(part)
+                    if len(received) > 16 * 1024 * 1024:
+                        raise RuntimeError("Recovery fanout cover byte budget exceeded")
+            if hashlib.sha256(_cover_jpeg(bytes(received))).digest() != hashlib.sha256(_cover_jpeg(cover_raw)).digest():
+                raise RuntimeError("Recovery fanout cover Drive and CDN bytes differ")
+        prior_cover = read("media_assets?google_drive_file_id=eq."+quote(cover_drive)
+                           +"&select=airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,metadata&limit=2")
+        if not isinstance(prior_cover, list) or len(prior_cover)>1:
+            raise RuntimeError("Native cover media identity ambiguous")
+        if prior_cover:
+            if not _owned(prior_cover[0], profile, cover_drive):
+                raise RuntimeError("Existing cover rights or profile unverified")
+            cover_id = prior_cover[0]["airtable_record_id"]
+        else:
+            guard()
+            cover_asset, _ = client.upsert_record(MEDIA_ASSETS_TABLE, {
+                "Asset Name": f"Studio generated cover {pid}", "Google Drive File ID": cover_drive,
+                "Media_Class": "Image", "Asset_Status": "Available", "Active": True, "Do_Not_Use": False,
+                "Rights_Status": "Owned", "Content_Profile": [profile],
+            }, merge_field="Google Drive File ID")
+            cover_id = cover_asset["id"]
+            stored_cover = _one(read(f"media_assets?airtable_record_id=eq.{cover_id}&select=airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,metadata&limit=2"))
+            if not _owned(stored_cover, profile, cover_drive):
+                raise RuntimeError("Native cover media authority not verified")
+        ids = [cover_id]
+        prepared = []
         guard()
-        cover_asset, _ = client.upsert_record(MEDIA_ASSETS_TABLE, {
-            "Asset Name": f"Studio generated cover {pid}", "Google Drive File ID": cover_drive,
-            "Media_Class": "Image", "Asset_Status": "Available", "Active": True, "Do_Not_Use": False,
-            "Rights_Status": "Owned", "Content_Profile": [profile],
-        }, merge_field="Google Drive File ID")
-        cover_id = cover_asset["id"]
-        stored_cover = _one(read(f"media_assets?airtable_record_id=eq.{cover_id}&select=airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,metadata&limit=2"))
-        if not _owned(stored_cover, profile, cover_drive):
-            raise RuntimeError("Native cover media authority not verified")
-    ids = [cover_id]
-    prepared = []
-    guard()
-    url, sha = _stage(uploader, _cover_jpeg(cover_raw), pid)
-    prepared.append(_clip({"asset_name":"Generated cover"}, 1, cover_id, cover_drive, url, sha, True))
-    skipped_duplicates = []
-    seen_sources = set()
-    source_hashes = set()
-    final_hashes = {sha}
-    for clip in clips:
-        if len(prepared) == target_body + 1:
-            break
-        if not isinstance(clip, dict) or clip.get("media_kind") != "photo" or not clip.get("source_asset_id"):
-            raise RuntimeError("Native gallery must contain exact selected stills")
-        source_id = clip["source_asset_id"]
-        if source_id in seen_sources:
-            raise RuntimeError("Native gallery duplicate source identity")
-        seen_sources.add(source_id)
-        crop = crop_map.get(source_id) or {}
-        asset_id, drive_id = crop.get("media_asset_record_id"), crop.get("drive_file_id")
-        if (source_id not in source_ids or not REC.fullmatch(str(asset_id or ""))
-                or not drive_id or crop.get("width") != 1080 or crop.get("height") != 1350):
-            raise RuntimeError("Native gallery crop ownership or geometry not verified")
-        asset = _one(read(f"media_assets?airtable_record_id=eq.{asset_id}&select=airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,file_size_bytes,metadata&limit=2"))
-        if not _owned(asset, profile, drive_id):
-            raise RuntimeError("Native gallery source is unavailable or rights unverified")
-        if (legacy or fanout) and drive_id != clip.get("google_drive_file_id"):
-            raise RuntimeError("Legacy gallery crop Drive provenance changed")
-        try:
-            receipt_bytes=(asset.get("metadata") or {}).get("artifact_lifecycle_v1",{}).get("output_bytes")
-            if (type(receipt_bytes) is int and receipt_bytes>8*1024*1024
-                    or type(asset.get("file_size_bytes")) is int and asset["file_size_bytes"]>8*1024*1024):
-                target=_one(read(f"production_request_outputs?platform_output_id=eq.{row['id']}&select=airtable_record_id,production_request_id,content_item_id,platform,enabled,aspect_ratio&limit=2"))
-                if (target.get("production_request_id")!=request_row["id"] or target.get("content_item_id")!=parent_row["id"]
-                        or target.get("platform")!=row.get("platform") or target.get("enabled") is not True or target.get("aspect_ratio")!="4:5"):
-                    raise RuntimeError("Native gallery large crop destination unverified")
-                size,digest=_large_crop_receipt(asset,crop,clip,source_catalog[source_id],rid,target["airtable_record_id"])
-                guard()
-                raw=_download_verified_large_crop(drive,drive_id,size,digest)
-                body=_prepare_verified_large_body_jpeg(raw,size,digest)
-            else:
-                raw, _ = drive.download_file(drive_id, timeout=60)
-                body = _prepare_body_jpeg(raw)
-        except (RuntimeError, OSError, ValueError) as exc:
-            raise RuntimeError(f"Native gallery source {asset_id}: {exc}") from exc
-        # Different Drive IDs can carry identical source bytes (#10430).
-        # Check the already-normalized source before per-slide text or branding
-        # changes its final hash. No additional network or decoder work.
-        source_sha = hashlib.sha256(body).hexdigest()
-        if source_sha in source_hashes:
-            skipped_duplicates.append({"source_asset_id": source_id, "sha256": source_sha,
-                                       "reason": "duplicate_pre_lettering_source"})
-            continue
-        source_hashes.add(source_sha)
-        jpeg = letter_jpeg_bytes(body, overlay_text_for_clip(clip, str(row.get("output_title") or "")))
-        final = apply_watermark_bytes(jpeg, watermark, output_format="jpeg")
-        # Exact final JPEG hash, not filename or a fuzzy similarity guess.
-        final_sha = hashlib.sha256(final).hexdigest()
-        if asset_id in ids:
-            raise RuntimeError("Native gallery duplicate media asset identity")
-        if final_sha in final_hashes:
-            skipped_duplicates.append({"source_asset_id": source_id, "sha256": final_sha})
-            continue
-        guard()
-        url, sha = _stage(uploader, final, pid)
-        if sha != final_sha:
-            raise RuntimeError("Native gallery staged final SHA mismatch")
-        final_hashes.add(sha)
-        prepared.append(_clip(clip, len(prepared)+1, asset_id, drive_id, url, sha))
-        ids.append(asset_id)
-    if fanout and (skipped_duplicates or len(prepared) != len(clips)+1):
-        raise RuntimeError("Recovery fanout must preserve every selected source in exact order")
-    if len(prepared) != target_body + 1:
-        raise RuntimeError(f"Native gallery insufficient distinct verified images: {len(prepared)} of {target_body+1}; {len(skipped_duplicates)} exact duplicates")
-    if len(set(ids)) != len(ids) or len({c["url"] for c in prepared}) != len(prepared):
-        raise RuntimeError("Native gallery identity or final URL collision")
-    fingerprint = hashlib.sha256(json.dumps([[c["order"],c["media_asset_record_id"],c["google_drive_file_id"],c["url"],c["sha256"]]
-                                             for c in prepared], separators=(",",":")).encode()).hexdigest()
-    slides = []
-    for c in prepared:
-        n = c["order"]
-        fields = {"Platform Output":[oid], "PO_Output_ID":[number], "Content Item":[pid],
-                  "Slide Number":n, "Current Order":n, "Slide Name":c.get("asset_name") or f"Photo {n}",
-                  "Is Cover":n == 1, "Deleted From Carousel":False, "Platform":row["platform"], "Aspect Ratio":"4:5",
-                  "Final Image URL":c["url"], "Current Image URL":c["url"], "Asset_4x5_Public_URL":c["url"],
-                  "Asset_4x5_Public_Status":"Ready", "IG_Public_Asset_URL":c["url"], "IG_Public_Asset_Status":"Ready",
-                  "Google Drive File ID":c["google_drive_file_id"], "Asset_Family_Key":c["media_asset_record_id"],
-                  "Review Status":"Review Sent", "Shared_Asset_Approved":False, "Approved For Final":False,
-                  KEY:{"request_id":rid,"package_sha256":fingerprint,"sha256":c["sha256"],
-                       "owned_media_verified":True,"human_approval_required":True}}
-        slides.append({"airtable_record_id":_slide_id(oid,n),"current_order":n,"deleted_from_carousel":False,
-                       "fields":fields,"updated_at":_now()})
-    desired = {s["airtable_record_id"]:s for s in slides}
-    if any(s["airtable_record_id"] not in desired or not _same_slide(s, desired[s["airtable_record_id"]]) for s in existing):
-        raise RuntimeError("Native gallery retry encountered a different or approved revision")
-    missing = [s for s in slides if s["airtable_record_id"] not in {e["airtable_record_id"] for e in existing}]
-    if legacy:
-        if skipped_duplicates or len(prepared) != len(clips)+1:
-            raise RuntimeError("Legacy gallery exact source order cannot be preserved")
-        _retire_legacy_drafts(read, write, row, drafts, rid, fingerprint)
-    if missing:
-        write("carousel_slides?on_conflict=airtable_record_id","POST",missing,
-              "resolution=ignore-duplicates,return=representation")
-    verified = read(selector)
-    if not isinstance(verified,list) or len(verified)!=len(slides) or any(
-            s.get("airtable_record_id") not in desired or not _same_slide(s,desired[s["airtable_record_id"]]) for s in verified):
-        raise RuntimeError("Native gallery persisted slide readback incomplete")
+        url, sha = _stage(uploader, _cover_jpeg(cover_raw), pid)
+        prepared.append(_clip({"asset_name":"Generated cover"}, 1, cover_id, cover_drive, url, sha, True))
+        skipped_duplicates = []
+        seen_sources = set()
+        source_hashes = set()
+        final_hashes = {sha}
+        for clip in clips:
+            if len(prepared) == target_body + 1:
+                break
+            if not isinstance(clip, dict) or clip.get("media_kind") != "photo" or not clip.get("source_asset_id"):
+                raise RuntimeError("Native gallery must contain exact selected stills")
+            source_id = clip["source_asset_id"]
+            if source_id in seen_sources:
+                raise RuntimeError("Native gallery duplicate source identity")
+            seen_sources.add(source_id)
+            crop = crop_map.get(source_id) or {}
+            asset_id, drive_id = crop.get("media_asset_record_id"), crop.get("drive_file_id")
+            if (source_id not in source_ids or not REC.fullmatch(str(asset_id or ""))
+                    or not drive_id or crop.get("width") != 1080 or crop.get("height") != 1350):
+                raise RuntimeError("Native gallery crop ownership or geometry not verified")
+            asset = _one(read(f"media_assets?airtable_record_id=eq.{asset_id}&select=airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,file_size_bytes,metadata&limit=2"))
+            if not _owned(asset, profile, drive_id):
+                raise RuntimeError("Native gallery source is unavailable or rights unverified")
+            if (legacy or fanout) and drive_id != clip.get("google_drive_file_id"):
+                raise RuntimeError("Legacy gallery crop Drive provenance changed")
+            try:
+                receipt_bytes=(asset.get("metadata") or {}).get("artifact_lifecycle_v1",{}).get("output_bytes")
+                if (type(receipt_bytes) is int and receipt_bytes>8*1024*1024
+                        or type(asset.get("file_size_bytes")) is int and asset["file_size_bytes"]>8*1024*1024):
+                    target=_one(read(f"production_request_outputs?platform_output_id=eq.{row['id']}&select=airtable_record_id,production_request_id,content_item_id,platform,enabled,aspect_ratio&limit=2"))
+                    if (target.get("production_request_id")!=request_row["id"] or target.get("content_item_id")!=parent_row["id"]
+                            or target.get("platform")!=row.get("platform") or target.get("enabled") is not True or target.get("aspect_ratio")!="4:5"):
+                        raise RuntimeError("Native gallery large crop destination unverified")
+                    size,digest=_large_crop_receipt(asset,crop,clip,source_catalog[source_id],rid,target["airtable_record_id"])
+                    guard()
+                    raw=_download_verified_large_crop(drive,drive_id,size,digest)
+                    body=_prepare_verified_large_body_jpeg(raw,size,digest)
+                else:
+                    raw, _ = drive.download_file(drive_id, timeout=60)
+                    body = _prepare_body_jpeg(raw)
+            except (RuntimeError, OSError, ValueError) as exc:
+                raise RuntimeError(f"Native gallery source {asset_id}: {exc}") from exc
+            # Different Drive IDs can carry identical source bytes (#10430).
+            # Check the already-normalized source before per-slide text or branding
+            # changes its final hash. No additional network or decoder work.
+            source_sha = hashlib.sha256(body).hexdigest()
+            if source_sha in source_hashes:
+                skipped_duplicates.append({"source_asset_id": source_id, "sha256": source_sha,
+                                           "reason": "duplicate_pre_lettering_source"})
+                continue
+            source_hashes.add(source_sha)
+            jpeg = letter_jpeg_bytes(body, overlay_text_for_clip(clip, str(row.get("output_title") or "")))
+            final = apply_watermark_bytes(jpeg, watermark, output_format="jpeg")
+            # Exact final JPEG hash, not filename or a fuzzy similarity guess.
+            final_sha = hashlib.sha256(final).hexdigest()
+            if asset_id in ids:
+                raise RuntimeError("Native gallery duplicate media asset identity")
+            if final_sha in final_hashes:
+                skipped_duplicates.append({"source_asset_id": source_id, "sha256": final_sha})
+                continue
+            guard()
+            url, sha = _stage(uploader, final, pid)
+            if sha != final_sha:
+                raise RuntimeError("Native gallery staged final SHA mismatch")
+            final_hashes.add(sha)
+            prepared.append(_clip(clip, len(prepared)+1, asset_id, drive_id, url, sha))
+            ids.append(asset_id)
+        if fanout and (skipped_duplicates or len(prepared) != len(clips)+1):
+            raise RuntimeError("Recovery fanout must preserve every selected source in exact order")
+        unique_count = target_body + 1 - len(skipped_duplicates)
+        if len(prepared) != target_body + 1 and not (
+                not fanout and skipped_duplicates and len(prepared) == unique_count and 2 <= len(prepared) <= 10):
+            raise RuntimeError(f"Native gallery insufficient distinct verified images: {len(prepared)} of {target_body+1}; {len(skipped_duplicates)} exact duplicates")
+        if len(set(ids)) != len(ids) or len({c["url"] for c in prepared}) != len(prepared):
+            raise RuntimeError("Native gallery identity or final URL collision")
+        fingerprint = hashlib.sha256(json.dumps([[c["order"],c["media_asset_record_id"],c["google_drive_file_id"],c["url"],c["sha256"]]
+                                                 for c in prepared], separators=(",",":")).encode()).hexdigest()
+        slides = []
+        for c in prepared:
+            n = c["order"]
+            fields = {"Platform Output":[oid], "PO_Output_ID":[number], "Content Item":[pid],
+                      "Slide Number":n, "Current Order":n, "Slide Name":c.get("asset_name") or f"Photo {n}",
+                      "Is Cover":n == 1, "Deleted From Carousel":False, "Platform":row["platform"], "Aspect Ratio":"4:5",
+                      "Final Image URL":c["url"], "Current Image URL":c["url"], "Asset_4x5_Public_URL":c["url"],
+                      "Asset_4x5_Public_Status":"Ready", "IG_Public_Asset_URL":c["url"], "IG_Public_Asset_Status":"Ready",
+                      "Google Drive File ID":c["google_drive_file_id"], "Asset_Family_Key":c["media_asset_record_id"],
+                      "Review Status":"Review Sent", "Shared_Asset_Approved":False, "Approved For Final":False,
+                      KEY:{"request_id":rid,"package_sha256":fingerprint,"sha256":c["sha256"],
+                           "owned_media_verified":True,"human_approval_required":True}}
+            slides.append({"airtable_record_id":_slide_id(oid,n),"current_order":n,"deleted_from_carousel":False,
+                           "fields":fields,"updated_at":_now()})
+        desired = {s["airtable_record_id"]:s for s in slides}
+        if any(s["airtable_record_id"] not in desired or not _same_slide(s, desired[s["airtable_record_id"]]) for s in existing):
+            raise RuntimeError("Native gallery retry encountered a different or approved revision")
+        missing = [s for s in slides if s["airtable_record_id"] not in {e["airtable_record_id"] for e in existing}]
+        if legacy:
+            if skipped_duplicates or len(prepared) != len(clips)+1:
+                raise RuntimeError("Legacy gallery exact source order cannot be preserved")
+            _retire_legacy_drafts(read, write, row, drafts, rid, fingerprint)
+        if missing:
+            write("carousel_slides?on_conflict=airtable_record_id","POST",missing,
+                  "resolution=ignore-duplicates,return=representation")
+        verified = read(selector)
+        if not isinstance(verified,list) or len(verified)!=len(slides) or any(
+                s.get("airtable_record_id") not in desired or not _same_slide(s,desired[s["airtable_record_id"]]) for s in verified):
+            raise RuntimeError("Native gallery persisted slide readback incomplete")
     at = _now()
     marker = {"complete":True,"request_id":rid,"package_sha256":fingerprint,"prepared_at":at,
               "slide_count":len(prepared),"human_approval_required":True,"provider_writes":0,
