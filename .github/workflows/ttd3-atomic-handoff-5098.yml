@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'apps/studio-api/migrations/20261219_ttd3_atomic_handoff_5098.sql'
+      - 'apps/studio-api/migrations/20261219_ttd1_handoff_rearm_5098.sql'
+      - 'apps/studio-api/tests/ttd1-handoff-rearm-5098.sql'
       - 'apps/studio-api/tests/ttd3-atomic-handoff-5098.sql'
       - '.github/workflows/ttd3-atomic-handoff-5098.yml'
       - 'services/pipeline-runner/supabase_pipeline.py'
@@ -34,7 +36,9 @@ jobs:
       - name: Verify receipt fence and grants in disposable DB
         env:
           PGPASSWORD: synthetic-ci-only
-        run: psql -h 127.0.0.1 -U postgres -d ttd_receipt_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/ttd3-atomic-handoff-5098.sql
+        run: |
+          psql -h 127.0.0.1 -U postgres -d ttd_receipt_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/ttd3-atomic-handoff-5098.sql
+          psql -h 127.0.0.1 -U postgres -d ttd_receipt_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/ttd1-handoff-rearm-5098.sql
 
   runner-contract:
     runs-on: ubuntu-latest
