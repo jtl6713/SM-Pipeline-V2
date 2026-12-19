@@ -925,6 +925,86 @@ class SupabaseRecordMiss(LookupError):
     """
 
 
+
+# #5098 TTD2 is a provider status poll, not a render or mutable output snapshot.
+# Include exact replacement, hold, retry, token and historical catch-up proof
+# dependencies. Keep canonical link precedence and destination fallback.
+_TTD2_POLL_FIELDS = (
+    "Asset_Aspect_Family", "Auto_Publish_Enabled", "Brand_Name", "Content_Item",
+    "Content_Profile", "Content_Profile_Name", "Do_Not_Publish", "Final_File_ID",
+    "Final_File_URL", "Image_Output_Selected", "Image_Output_Type", "Image_Publish_Mode",
+    "Last_Publish_Attempt_At", "Manual_Published_URL", "Market_Name", "Output_ID",
+    "Output_Notes", "Output_Status", "Platform", "Platform_Output_Type",
+    "Platform_Post_ID", "Platform_Post_URL", "Profile_Name", "Publish_Asset_URL",
+    "Publish_Attempt_Count", "Publish_Error_Stage", "Publish_Hold_Reason", "Publish_Hold_Source",
+    "Publish_Locked_At", "Publish_Locked_By", "Publish_Next_Retry_At", "Publish_Status",
+    "Published_At", "Replace_Fingerprint", "Replace_Transaction_ID", "Review_Status",
+    "Scheduled_Post_Date", "State_Region", "Studio_3096_Historical_MAE_Receipt", "Studio_3096_Historical_Qualification",
+    "Studio_Output_Type", "Studio_Scheduled_At", "Test_Run_ID", "TikTok_Draft_Delivered_At",
+    "TikTok_Draft_Email_Sent_At", "TikTok_Draft_Poll_Attempt_Count", "TikTok_Draft_Publish_ID", "TikTok_Draft_Status",
+    "TikTok_Draft_Type", "TikTok_Manual_Completion_Token", "TikTok_Manual_Completion_URL",
+)
+
+
+def _ttd2_poll_projection() -> tuple[str, list[tuple[str, str, str | None]], set[str]]:
+    selected = ["airtable_record_id"]
+    required = {"airtable_record_id", "content_items", "content_profiles"}
+    aliases = []
+    for index, name in enumerate(_TTD2_POLL_FIELDS):
+        column = _OUTPUT_FIELDS.get(name)
+        if column is not None and column not in required:
+            selected.append(column)
+            required.add(column)
+        alias = f"compat_explicit_ttd2_{index}"
+        selected.append(f"{alias}:error_messages->{name}")
+        required.add(alias)
+        aliases.append((name, alias, None))
+    selected.extend(("content_items(airtable_record_id)", "content_profiles(airtable_record_id)"))
+    return ",".join(selected), aliases, required
+
+
+def read_ttd2_poll_record(settings: dict | None, record_id: str) -> dict:
+    """Fresh exact TTD2 authority (one indexed GET, no wildcard or fallback).
+
+    Only the polling stage uses this shape. Null typed columns retain the
+    matching legacy JSON key. Null relationships preserve old compatibility
+    fallback; missing aliases or malformed relationships are unavailable,
+    not permission to poll. Never truncate any requested safety field.
+    """
+    record_id = str(record_id or "").strip()
+    if not record_id or runner_table_read_source(settings, PLATFORM_OUTPUTS_TABLE) != "supabase":
+        raise RuntimeError("TTD2 poll authority unavailable")
+    select, aliases, required = _ttd2_poll_projection()
+    path = (
+        "platform_outputs?airtable_record_id=eq." + quote(record_id, safe="")
+        + "&select=" + quote(select, safe="(),") + "&limit=1"
+    )
+    payload = _rest(settings or {}, path, "GET")
+    if isinstance(payload, list) and not payload:
+        raise SupabaseRecordMiss(PLATFORM_OUTPUTS_TABLE, record_id)
+    if not isinstance(payload, list) or len(payload) != 1 or not isinstance(payload[0], dict):
+        raise RuntimeError("TTD2 poll authority response unavailable")
+    row = payload[0]
+    if row.get("airtable_record_id") != record_id or not required.issubset(row):
+        raise RuntimeError("TTD2 poll authority identity or projection unavailable")
+    for key in ("content_items", "content_profiles"):
+        value = row[key]
+        if value is not None and (
+            not isinstance(value, dict)
+            or not isinstance(value.get("airtable_record_id"), str)
+            or not value["airtable_record_id"].strip()
+        ):
+            raise RuntimeError("TTD2 poll authority relationship unavailable")
+    record = _shape_explicit_fields(row, _OUTPUT_FIELDS, aliases)
+    if record is None:
+        raise RuntimeError("TTD2 poll authority shaping unavailable")
+    for key, field_name in (("content_items", "Content_Item"), ("content_profiles", "Content_Profile")):
+        linked = _linked(row, key)
+        if linked:
+            record["fields"][field_name] = [linked]
+    return record
+
+
 def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str) -> dict | None:
     """One Airtable-shaped record, or None when this call must use Airtable.
 
