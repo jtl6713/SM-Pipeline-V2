@@ -1,6 +1,6 @@
 """Exact-version protected Remotion retry release; no legacy bootstrap.
 Only exact render path is temporarily fenced; no unrelated ingress edits.
-The public gate is removed in finally, including unsuccessful cutover.
+The public gate is removed only after no admission or independently verified cleanup.
 """
 import argparse,copy,hashlib,json,os,re,time
 from pathlib import Path
@@ -93,9 +93,26 @@ def tunnel_api_token(env):
   raise RuntimeError("dedicated_tunnel_credential_unavailable")
  return token
 
+SCHEMA="studio.protected-remotion-maintenance.1"
+SOURCES=["repair/scripts/issue2846-remotion-retry-cutover.ps1","deploy/local-services/Deploy-SMService.ps1","repair/scripts/issue2846-remotion-terminal-handoff.py","deploy/local-services/RemotionDeploymentSafety.ps1"]
+JOB_ID=re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}")
+def protected_mode(owner_assisted_stop=False,adaptive_two=False,adaptive_three=False,same_cap_three=False):
+ release_mode(owner_assisted_stop,adaptive_two,adaptive_three,same_cap_three)
+ return "same-cap-three" if same_cap_three else "adaptive-three" if adaptive_three else "adaptive-two-owner" if adaptive_two and owner_assisted_stop else "adaptive-two-ops" if adaptive_two else "legacy-owner" if owner_assisted_stop else "inactive"
+def require_capability(code,body,mode):
+ if code!=200 or not isinstance(body,dict) or body.get("ok") is not True or body.get("schema")!=SCHEMA or not isinstance(body.get("deployed_commit"),str) or not re.fullmatch("[a-f0-9]{40}",body["deployed_commit"]) or body.get("blocked") is not False or body.get("execution_ms")!=1080000 or body.get("cleanup_ms")!=90000 or body.get("exit_grace_ms")!=20000 or not isinstance(body.get("modes"),list) or mode not in body["modes"]:
+  raise RuntimeError("protected_maintenance_capability_unverified")
+def terminal_cleanup(job_id,body):
+ j=body.get("job") if isinstance(body,dict) and body.get("ok") is True else None
+ if not isinstance(j,dict) or j.get("id")!=job_id or j.get("action")!="protected-maintenance":raise RuntimeError("protected_maintenance_job_unverified")
+ if j.get("status")=="quarantined":raise RuntimeError("protected_maintenance_quarantined")
+ if j.get("status")=="running":return None
+ if j.get("status") not in ("ok","failed") or j.get("cleanup")!="verified" or type(j.get("exitCode")) is not int or (j["exitCode"]==0)!=(j["status"]=="ok") or not j.get("endedAt"):
+  raise RuntimeError("protected_maintenance_cleanup_unverified")
+ return j
 def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, same_cap_three=False):
  adaptive,prior,prior_cap,expected_cap,prior_enabled=release_mode(owner_assisted_stop,adaptive_two,adaptive_three,same_cap_three)
- if (owner_assisted_stop or adaptive) and (os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"):
+ if (os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"):
   raise RuntimeError("owner_assisted_dispatch_required")
  sha=os.environ["GITHUB_SHA"]
  if not re.fullmatch("[a-f0-9]{40}",sha):raise RuntimeError("commit_unverified")
@@ -122,6 +139,10 @@ def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, sa
  def put(cfg):
   code,d=req(endpoint,"PUT",cf,{"config":cfg})
   if code!=200 or d.get("success") is not True:raise RuntimeError("tunnel_update_unverified_"+str(code))
+ mode=protected_mode(owner_assisted_stop,adaptive_two,adaptive_three,same_cap_three)
+ code,body=req(ops+"/api/protected-maintenance/capability",token=token)
+ require_capability(code,body,mode)
+ print("PROTECTED_MAINTENANCE_CAPABILITY_PASS",flush=True)
  wait_ops_idle(ops,token,request=req)
  before=health()
  if before.get("version")!=prior or before.get("cleanup",{}).get("privateRenderTempV1") is not True or before.get("cleanup",{}).get("cleanupAuthorizationConfigured") is not True:raise RuntimeError("prior_version_unverified")
@@ -139,47 +160,46 @@ def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, sa
  if req(BASE+"/render?cutover="+str(time.time_ns()))[0]!=404:raise RuntimeError("unexpected_unfenced_route")
  if get_cfg()!=original:raise RuntimeError("concurrent_tunnel_change")
  fenced=copy.deepcopy(original);fenced["ingress"].insert(0,RULE)
- attempted=False;job=None
+ attempted=False;job=None;possibly_admitted=False
  try:
   attempted=True;put(fenced)
   if get_cfg()!=fenced:raise RuntimeError("fence_readback_unverified")
   good=0
+  propagation_deadline=time.monotonic()+120
   for _ in range(15):
+   if time.monotonic()>=propagation_deadline:break
    if req(BASE+"/render?cutover="+str(time.time_ns()))[0]==503 and health().get("version")==prior:good+=1
    else:good=0
    if good>=3:break
    time.sleep(3)
   if good<3:raise RuntimeError("public_fence_propagation_unverified")
   print("REMOTION2846_PUBLIC_FENCE_PASS",flush=True)
-  paths=["repair/scripts/issue2846-remotion-retry-cutover.ps1","deploy/local-services/Deploy-SMService.ps1","repair/scripts/issue2846-remotion-terminal-handoff.py","deploy/local-services/RemotionDeploymentSafety.ps1"]
-  pieces=["$ErrorActionPreference='Stop';"]
-  for i,path in enumerate(paths):
-   digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
-   var="$p"+str(i)
-   suffix='.py' if path.endswith('.py') else '.ps1'
-   pieces.append(f"{var}=Join-Path $env:TEMP ('2846-cutover-{i}-'+[guid]::NewGuid()+'{suffix}');")
-   pieces.append(f"Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{path}' -UseBasicParsing -OutFile {var} -TimeoutSec 55;")
-   pieces.append(f"if((Get-FileHash -LiteralPath {var} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};")
-  owner_flag=(" -OwnerAssistedStop" if owner_assisted_stop else "")+(" -AdaptiveTwoTrial" if adaptive_two else "")+(" -AdaptiveThreeTrial" if adaptive_three else "")+(" -SameCapThreeRelease" if same_cap_three else "")
-  pieces.append(f"try{{& $p0 -Commit '{sha}' -DeployScript $p1 -HandoffScript $p2 -DeploymentSafetyScript $p3{owner_flag}}}finally{{Remove-Item -LiteralPath $p0,$p1,$p2,$p3 -Force -ErrorAction SilentlyContinue}}")
-  # Retry only explicit lock refusals (no command accepted). Bound the
-  # interval with the public fence installed. Ambiguous responses stop.
-  for _ in range(12):
-   code,d=req(ops+"/api/shell","POST",token,{"command":"".join(pieces),"confirm":True})
-   if code!=409:break
-   if d.get("ok") is not False or d.get("error")!="Another Ops job is still running. Wait or Unlock actions first." or not isinstance(d.get("jobId"),str):
-    raise RuntimeError("ops_conflict_unverified")
-   time.sleep(5)
-  if code not in (200,202):raise RuntimeError("ops_submit_"+str(code))
-  job=d.get("job",{}).get("id") or d.get("jobId")
-  if not isinstance(job,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}",job):raise RuntimeError("ops_job_identity")
+  request={"schema":SCHEMA,"commit":sha,"mode":mode,"digests":[hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in SOURCES],"confirm":True}
+  # No generic console fallback. Retry only a verified refusal (no execution).
+  for _ in range(4):
+   possibly_admitted=True
+   code,d=req(ops+"/api/protected-maintenance/remotion-cutover","POST",token,request)
+   if code==409 and d.get("ok") is False and d.get("error") in ("Another Ops job is still running. Wait or Unlock actions first.","protected_maintenance_recovery_required"):
+    if d["error"]=="protected_maintenance_recovery_required":raise RuntimeError("protected_maintenance_blocked")
+    possibly_admitted=False
+    time.sleep(5)
+    continue
+   if code in (400,503) and d.get("ok") is False and d.get("error") in ("protected_maintenance_request_invalid","protected_maintenance_not_started","protected_maintenance_auth_required"):
+    possibly_admitted=False
+   break
+  if code!=202 or d.get("ok") is not True:raise RuntimeError("ops_submit_"+str(code))
+  receipt=d.get("job",{})
+  job=receipt.get("id")
+  if not isinstance(job,str) or not JOB_ID.fullmatch(job) or receipt.get("action")!="protected-maintenance":raise RuntimeError("ops_job_identity")
   print("REMOTION2846_OPS_JOB="+job,flush=True)
-  for _ in range(150):
+  poll_deadline=time.monotonic()+1260
+  while time.monotonic()<poll_deadline:
    code,d=req(ops+"/api/jobs/"+job,token=token)
    if code==200:
-    j=d.get("job",{})
-    if j.get("status") in ("ok","failed"):
-     lines=[x for x in str(j.get("log","")).splitlines() if x.startswith("REMOTION2846_")]
+    j=terminal_cleanup(job,d)
+    if j is not None:
+     possibly_admitted=False
+     lines=[x for x in str(j.get("log","")).splitlines() if x.startswith(("REMOTION2846_","PROTECTED_MAINTENANCE_"))]
      for x in lines:print(x,flush=True)
      if j.get("status")!="ok" or not any(x.startswith("REMOTION2846_DEPLOY_PASS=") for x in lines) or "REMOTION2846_RUNNER_RELEASE_PASS" not in lines or "REMOTION2846_LOCAL_AUTH_GATE_PASS" not in lines or not any(x.startswith("REMOTION2846_HANDOFF_READBACK=") for x in lines):raise RuntimeError("local_cutover_not_verified")
      h=health()
@@ -189,7 +209,9 @@ def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, sa
    time.sleep(4)
   else:raise RuntimeError("ops_terminal_unverified")
  finally:
-  if attempted:
+  if attempted and possibly_admitted:
+   print("PROTECTED_MAINTENANCE_PUBLIC_FENCE_RETAINED=cleanup_unverified",flush=True)
+  if attempted and not possibly_admitted:
    current=get_cfg()
    if current==original:pass
    elif current==fenced:put(original)
@@ -199,7 +221,9 @@ def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, sa
    else:raise RuntimeError("owned_fence_restore_unverified")
    if RULE in get_cfg()["ingress"]:raise RuntimeError("owned_fence_still_present")
    print("REMOTION2846_PUBLIC_FENCE_RELEASED",flush=True)
+   restoration_deadline=time.monotonic()+120
    for _ in range(15):
+    if time.monotonic()>=restoration_deadline:raise RuntimeError("public_admission_restore_unverified")
     if req(BASE+"/render?cutover="+str(time.time_ns()))[0]==404:break
     time.sleep(3)
    else:raise RuntimeError("public_admission_restore_unverified")

@@ -1,6 +1,10 @@
 name: Deploy Ops Dashboard via Ops Dashboard
 
 on:
+  pull_request:
+    paths:
+      - 'services/ops-dashboard/**'
+      - '.github/workflows/deploy-ops-dashboard-via-ops.yml'
   push:
     branches: [main]
     paths:
@@ -11,19 +15,42 @@ permissions:
   contents: read
 
 concurrency:
-  group: chicagoshining-ops-dashboard-deploy
+  group: ${{ github.event_name == 'pull_request' && format('ops-dashboard-validation-{0}', github.ref) || 'chicagoshining-ops-dashboard-deploy' }}
   cancel-in-progress: false
 
 jobs:
+  validate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate rollout shell and immutable verification
+        run: |
+          python3 - <<'PY'
+          import pathlib, subprocess, yaml
+          workflow=yaml.safe_load(pathlib.Path('.github/workflows/deploy-ops-dashboard-via-ops.yml').read_text())
+          scripts=[step['run'] for step in workflow['jobs']['deploy']['steps'] if 'run' in step]
+          for script in scripts:
+              subprocess.run(['bash','-n'],input=script,text=True,check=True)
+          assert 'git diff --exit-code "$GITHUB_SHA" "$installed" -- services/ops-dashboard' in scripts[-1]
+          assert '/api/protected-maintenance/capability' in scripts[-1]
+          assert 'protected_maintenance_recovery_required' in scripts[0]
+          PY
   deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
       OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
       OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
-      EXPECTED_VERSION: 2026-10-02-service-versions
     steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Deploy Ops Dashboard through its allowlisted deploy action
         id: ops_deploy
         shell: bash
@@ -32,8 +59,8 @@ jobs:
           BASE='https://ops.chicagoshining.com'
           echo 'started=0' >> "$GITHUB_OUTPUT"
           if [[ -z "${OPS_TOKEN_A:-}" && -z "${OPS_TOKEN_B:-}" && -z "${OPS_TOKEN_C:-}" ]]; then
-            echo '::warning::Ops Dashboard deploy skipped because no OPS_DASHBOARD_TOKEN, DASHBOARD_TOKEN, or OPS_TOKEN repository secret is configured.'
-            exit 0
+            echo '::error::Ops Dashboard deployment credential unavailable; capability not verified.'
+            exit 1
           fi
           selected=''
           for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
@@ -60,6 +87,10 @@ jobs:
               break
             fi
             if [[ "$code" == "409" ]]; then
+              if jq -e '.error=="protected_maintenance_recovery_required"' /tmp/run.json >/dev/null 2>&1; then
+                echo "Protected maintenance remains fenced; no unlock or competing deployment."
+                exit 5
+              fi
               echo "ops_dashboard_busy=1 attempt=$attempt"
               sleep 10
               continue
@@ -71,17 +102,34 @@ jobs:
           test "$started" = "1"
           echo 'started=1' >> "$GITHUB_OUTPUT"
 
-      - name: Verify restarted Ops Dashboard version
+      - name: Verify restarted Ops Dashboard version and exact maintenance capability
         if: steps.ops_deploy.outputs.started == '1'
         shell: bash
         run: |
           set -euo pipefail
           BASE='https://ops.chicagoshining.com'
+          EXPECTED_VERSION=$(sed -n "s/^const OPS_DASHBOARD_VERSION = '\([^']*\)';$/\1/p" services/ops-dashboard/server.js)
+          test -n "$EXPECTED_VERSION"
           for i in $(seq 1 36); do
             code=$(curl -sS --max-time 20 -o /tmp/health.json -w '%{http_code}' "$BASE/health" || true)
             if [[ "$code" == "200" ]] && jq -e --arg v "$EXPECTED_VERSION" '.ok==true and .version==$v' /tmp/health.json >/dev/null 2>&1; then
-              jq -c '{ok,service,version,host}' /tmp/health.json
-              exit 0
+              for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+                if [[ -z "$candidate" ]]; then continue; fi
+                capcode=$(curl -sS --max-time 15 -o /tmp/cap.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/protected-maintenance/capability" || true)
+                if [[ "$capcode" != "200" ]]; then continue; fi
+                if ! jq -e '.ok==true and .schema=="studio.protected-remotion-maintenance.1" and .blocked==false and .execution_ms==1080000 and .cleanup_ms==90000 and .exit_grace_ms==20000 and (.modes|index("same-cap-three")!=null) and (.deployed_commit|test("^[a-f0-9]{40}$"))' /tmp/cap.json >/dev/null; then continue; fi
+                installed=$(jq -r .deployed_commit /tmp/cap.json)
+                git fetch --no-tags origin main
+                # The previous manifest can briefly remain while the self-deploy
+                # process finishes writing its new receipt. Poll, never declare
+                # a stale receipt either a success or an immediate deploy failure.
+                if ! git merge-base --is-ancestor "$GITHUB_SHA" "$installed"; then continue; fi
+                if ! git merge-base --is-ancestor "$installed" FETCH_HEAD; then continue; fi
+                git diff --exit-code "$GITHUB_SHA" "$installed" -- services/ops-dashboard
+                jq -c '{ok,service,version,host}' /tmp/health.json
+                jq -c '{schema,deployed_commit,execution_ms,cleanup_ms,exit_grace_ms,blocked}' /tmp/cap.json
+                exit 0
+              done
             fi
             sleep 5
           done
