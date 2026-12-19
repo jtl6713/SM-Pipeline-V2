@@ -979,6 +979,82 @@ function Stop-VerifiedOpsDashboardListener {
     Write-Host 'OPS5172_EXACT_LISTENER_STOP_PASS'
 }
 
+# Read-only local telemetry during the supervisor's blocking stop RPC.
+# The same stop is submitted exactly once; diagnostics never authorize stop.
+function Get-RunnerDrainObservation {
+    param([string]$Root)
+    $lines=@(Get-Content -LiteralPath (Join-Path $Root '.env') | Where-Object {$_ -match '^\s*PIPELINE_RUNNER_SHARED_SECRET\s*='})
+    if($lines.Count -ne 1){throw 'drain observation auth unavailable'}
+    $secret=([string]($lines[0] -split '=',2)[1]).Trim().Trim('"').Trim([char]39)
+    if($secret.Length -lt 24){throw 'drain observation auth unavailable'}
+    $request=[Net.HttpWebRequest]::Create('http://127.0.0.1:3350/admin/workload')
+    $request.Proxy=$null
+    $request.AllowAutoRedirect=$false
+    $request.Method='GET'
+    $request.Timeout=5000
+    $request.ReadWriteTimeout=5000
+    $request.Headers.Add('X-Pipeline-Secret',$secret)
+    $response=$request.GetResponse()
+    try {
+        $reader=[IO.StreamReader]::new($response.GetResponseStream())
+        try {
+            $buffer=New-Object char[] 1048577
+            $n=$reader.ReadBlock($buffer,0,$buffer.Length)
+            if($n -le 0 -or $n -gt 1048576){throw 'drain observation unavailable'}
+            $snapshot=(-join $buffer[0..($n-1)])|ConvertFrom-Json
+        } finally {$reader.Dispose()}
+    } finally {$response.Dispose()}
+    if($snapshot.smv1_maintenance_active -isnot [bool]){throw 'drain observation unavailable'}
+    $counts=Get-RunnerDeploymentDrainCounts $snapshot $true
+    $safe=[ordered]@{maintenance=$snapshot.smv1_maintenance_active}
+    $names=@('active_jobs','worker_heavy','smv1_drain','photo_group','transfer','ratio','supabase_read','supabase_write','library_image_upload','library_image_classify','exact_preparation','external_r3','parked_producer_scan','recovery_media_stage','recovery_idea_promotion','database_recovery_probe','worker_selected_vo_recovery','other_active_resources')
+    $other=0L
+    foreach($key in $counts.Keys){
+        if($key -cin $names){$safe[$key]=$counts[$key]}
+        else{$other+=[long]$counts[$key]}
+    }
+    $safe['unclassified_count']=$other
+    return ($safe|ConvertTo-Json -Compress)
+}
+
+function Invoke-RunnerObservedStop([string]$Token,[string]$Root){
+    # A private in-process runspace holds the existing synchronous authenticated
+    # control call. Do not add a second mutation, force-stop or extend its lease.
+    $ps=[PowerShell]::Create()
+    $pending=$null
+    try{
+        $source=(Get-Command Invoke-RunnerSupervisorControl -CommandType Function).Definition
+        $null=$ps.AddScript({
+            param($definition,$lease)
+            $ErrorActionPreference='Stop'
+            Set-Item -Path Function:Invoke-RunnerSupervisorControl -Value ([scriptblock]::Create($definition))
+            Invoke-RunnerSupervisorControl -Operation stop -Token $lease
+        }).AddArgument($source).AddArgument($Token)
+        $pending=$ps.BeginInvoke()
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        while(-not $pending.IsCompleted){
+            $elapsed=[int]$clock.Elapsed.TotalSeconds
+            try{
+                $sample=Get-RunnerDrainObservation -Root $Root
+                Write-Host "RUNNER_DRAIN_OBSERVATION elapsed_seconds=$elapsed $sample"
+            }catch{
+                Write-Host "RUNNER_DRAIN_OBSERVATION elapsed_seconds=$elapsed unavailable"
+            }
+            $null=$pending.AsyncWaitHandle.WaitOne(15000)
+        }
+        $result=@($ps.EndInvoke($pending))
+        if($ps.HadErrors -or $result.Count -ne 1){throw 'Runner supervisor stop not confirmed; no automatic retry'}
+        return $result[0]
+    }finally{
+        # On ordinary errors, wait for settlement before disposal; a diagnostic
+        # exception cannot cause an accepted mutation to be automatically retried.
+        if($null -ne $pending -and -not $pending.IsCompleted){
+            $null=$pending.AsyncWaitHandle.WaitOne()
+        }
+        $ps.Dispose()
+    }
+}
+
 function Stop-LocalService {
     param([hashtable]$Config)
 
@@ -992,12 +1068,15 @@ function Stop-LocalService {
         if ($state.state -eq 'running') {
             $before=$state
             try {
-                $state=Invoke-RunnerSupervisorControl -Operation stop -Token $script:RunnerSupervisorLease
+                $state=Invoke-RunnerObservedStop -Token $script:RunnerSupervisorLease -Root $RuntimeRoot
             } catch {
                 $stopFailure=$_
                 $proven=$false
                 try {
                     $after=Invoke-RunnerSupervisorControl -Operation status
+                    if($after.last_failure.stage -ceq 'pre-stop-deferred-incumbent-restored' -and $after.last_failure.exception -ceq 'PreStopDeferred'){
+                        Write-Host 'RUNNER_DRAIN_TERMINAL=pre_stop_deferred'
+                    }
                     $root=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'SM-Pipeline-V2-Runner-Supervisor'
                     $journal=Get-Content -LiteralPath (Join-Path $root 'private\state\intent.json') -Raw -ErrorAction Stop|ConvertFrom-Json
                     $receipt=Get-Content -LiteralPath $SourceManifestPath -Raw -ErrorAction Stop|ConvertFrom-Json

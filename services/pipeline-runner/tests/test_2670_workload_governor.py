@@ -1545,3 +1545,59 @@ def test_large_response_sample_has_no_query_values(monkeypatch, caplog):
     assert "platform_outputs" in caplog.text
     assert "recPrivateId" not in caplog.text
     assert "error_messages" not in caplog.text
+
+
+def test_maintenance_reaps_only_proven_dead_local_leases(isolated_governor, monkeypatch):
+    g = isolated_governor
+    now = 2000000000
+    monkeypatch.setattr(g.time, "time", lambda: now)
+    monkeypatch.setattr(g, "_process_definitely_exited", lambda pid: pid == 101)
+    assert g.enqueue("recWaiting")
+    assert g.set_smv1_maintenance("a"*32, begin=True)
+    with g._connect() as db:
+        for scope in ("supabase_read", "supabase_write", "smv1_drain", "photo_group", "transfer"):
+            for owner, label in ((101, "dead"), (102, "live"), (None, "legacy")):
+                db.execute("""INSERT INTO resource_leases
+                    (scope,lease_key,token,lease_until,owner_pid) VALUES(?,?,?,?,?)""",
+                    (scope,label,label,now+1200,owner))
+    assert g.claim_next() is None
+    assert g.snapshot()["active_resource_slots"]["supabase_read"] == 3
+    now += 119
+    assert g.claim_next() is None
+    assert g.snapshot()["active_resource_slots"]["smv1_drain"] == 3
+    now += 2
+    assert g.claim_next() is None
+    for scope in ("supabase_read", "supabase_write", "smv1_drain", "photo_group", "transfer"):
+        assert g.snapshot()["active_resource_slots"][scope] == 2
+    assert g.snapshot()["queued_jobs"] == 1
+    assert g.set_smv1_maintenance("a"*32, begin=False)
+    assert g.claim_next() is not None
+
+
+@pytest.mark.parametrize("scope", ["external_r3", "parked_producer_scan",
+    "recovery_media_stage", "recovery_idea_promotion"])
+def test_maintenance_fences_independent_root_not_child(isolated_governor, scope):
+    g = isolated_governor
+    with g.resource_slot(scope, wait_seconds=0):
+        assert g.snapshot()["active_resource_slots"][scope] == 1
+        assert g.set_smv1_maintenance("b"*32, begin=True)
+        with pytest.raises(g.AdmissionDeferred):
+            with g.resource_slot(scope, limit=2, wait_seconds=0):
+                pytest.fail("new independent root entered during drain")
+        with g.resource_slot("supabase_read", wait_seconds=0):
+            assert g.snapshot()["active_resource_slots"]["supabase_read"] == 1
+    assert g.snapshot()["active_resource_slots"][scope] == 0
+    assert g.set_smv1_maintenance("b"*32, begin=False)
+
+
+def test_quiescence_counts_unknown_active_but_not_reservations(isolated_governor):
+    g = isolated_governor
+    with g._connect() as db:
+        for scope in ("future_private_scope", g.FANOUT_TURN_SCOPE, g.EXACT_PREPARATION_WAITER_SCOPE):
+            db.execute("INSERT INTO resource_leases(scope,lease_key,token,lease_until) VALUES(?,?,?,?)",
+                       (scope,"singleton","opaque",time.time()+120))
+    counts = g.snapshot()["active_resource_slots"]
+    assert counts["other_active_resources"] == 1
+    assert "future_private_scope" not in counts
+    assert g.FANOUT_TURN_SCOPE not in counts
+    assert g.EXACT_PREPARATION_WAITER_SCOPE not in counts

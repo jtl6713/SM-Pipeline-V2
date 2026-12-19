@@ -659,3 +659,34 @@ jobs:
           $install=$s.IndexOf('$stage=''install-approved-supervisor''')
           $start=$s.IndexOf('Start-ScheduledTask -TaskName $taskName')
           if($stop -lt 0 -or $install -le $stop -or $start -le $install){throw 'Unsafe supervisor installation ordering'}
+
+
+      - name: Observed stop submits exactly one control call on success and refusal
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Deploy-SMService.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Deployment parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-RunnerObservedStop'},$true))
+          if($defs.Count -ne 1){throw 'Observed stop fixture ambiguous'}
+          . ([scriptblock]::Create($defs[0].Extent.Text))
+          $env:SMV2_STOP_FIXTURE=Join-Path $env:TEMP ('smv2-stop-fixture-'+[guid]::NewGuid().ToString('N'))
+          function Get-RunnerDrainObservation { param($Root) throw 'synthetic unavailable observation' }
+          function Invoke-RunnerSupervisorControl {
+            param($Operation,$Token)
+            if($Operation -cne 'stop' -or $Token -cnotmatch '^[a-f0-9]{64}$'){throw 'fixture contract invalid'}
+            Add-Content -LiteralPath $env:SMV2_STOP_FIXTURE -Value 'stop'
+            Start-Sleep -Milliseconds 500
+            if($Token -eq ('b'*64)){throw 'synthetic refused stop'}
+            [pscustomobject]@{state='stopped';deployment_fenced=$true}
+          }
+          try{
+            $state=Invoke-RunnerObservedStop -Token ('a'*64) -Root 'unused'
+            if($state.state -cne 'stopped' -or $state.deployment_fenced -ne $true){throw 'Stop result lost'}
+            $refused=$false
+            try{Invoke-RunnerObservedStop -Token ('b'*64) -Root 'unused' | Out-Null}catch{$refused=$true}
+            if(-not $refused){throw 'Refused stop treated as success'}
+            if(@(Get-Content -LiteralPath $env:SMV2_STOP_FIXTURE).Count -ne 2){throw 'Unexpected duplicate stop'}
+            Write-Host 'RUNNER_OBSERVED_STOP_FIXTURE=PASS'
+          }finally{Remove-Item -LiteralPath $env:SMV2_STOP_FIXTURE -Force -ErrorAction SilentlyContinue}
