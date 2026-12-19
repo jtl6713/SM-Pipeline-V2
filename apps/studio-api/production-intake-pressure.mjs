@@ -1,6 +1,12 @@
 // #4632 soft intake pressure. This is an observation/deferral policy, not a
 // second producer or a permission to change an output or release a hold.
 const integer=(value,fallback)=>{const n=Number(value);return Number.isInteger(n)&&n>=1&&n<=500?n:fallback;};
+// PostgREST returns PostgreSQL UUIDs in canonical lowercase form. A missing,
+// malformed or unassigned family must not be counted as another profile.
+const canonicalUuid=v=>typeof v==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+const identifiedPending=pending=>Array.isArray(pending)&&
+  pending.every(r=>canonicalUuid(r?.id)&&canonicalUuid(r.idea_candidates?.content_profile_id))&&
+  new Set(pending.map(r=>r.id)).size===pending.length;
 export function productionPressureConfig(env={}){
   const raw=String(env.STUDIO_4632_BACKPRESSURE_MODE||"enforce").toLowerCase();
   return {mode:["off","observe","enforce"].includes(raw)?raw:"enforce",
@@ -73,10 +79,8 @@ export function exactReadyDraftReservation(row,profileId,draft,config){
 // intake pressure decision. No new query, no proof of physical materialization,
 // no change to admission, and no false complete count if the bound was hit.
 export function committedPressureObservation(pending,config,observedAt=Date.now()){
- const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
  const limit=config.globalLimit+1,cap=64;
- if(!Number.isSafeInteger(observedAt)||!Array.isArray(pending)||pending.length>limit||
-    pending.some(r=>!uuid(r?.id)||!uuid(r.idea_candidates?.content_profile_id))||new Set(pending.map(r=>r.id)).size!==pending.length)return null;
+ if(!Number.isSafeInteger(observedAt)||!identifiedPending(pending)||pending.length>limit)return null;
  const families=pending.slice(0,cap).map(row=>{
    const r=committedReservation(row,config.admissionReserve);
    return {requestId:row.id,profileUuid:row.idea_candidates.content_profile_id,reservedDestinations:r.count,verifiedPlan:r.verified};
@@ -85,7 +89,10 @@ export function committedPressureObservation(pending,config,observedAt=Date.now(
  return {schema:1,observedAt,complete:pending.length<limit&&pending.length<=cap,families};
 }
 export function evaluateCommittedPressure(pressure,pending,config,profileId=null){
-  if(!Array.isArray(pending)||pending.some(r=>!r?.id)||new Set(pending.map(r=>r.id)).size!==pending.length)
+  // The decision and private observation share the same identity gate.
+  // A null embed or malformed profile cannot be assumed to belong elsewhere;
+  // preserve ordinary deferral and never issue a complete generation witness.
+  if(!identifiedPending(pending)||(profileId!==null&&!canonicalUuid(profileId)))
     return {...pressure,known:false,reason:"production_inventory_unavailable",defer:config.mode==="enforce"};
   const reservations=pending.map(r=>({...committedReservation(r,config.admissionReserve),
     profile:r.idea_candidates?.content_profile_id}));
@@ -140,7 +147,7 @@ export async function readProductionPressure(env,profileRecordId,read,{observePe
   try{
     if(!/^rec[A-Za-z0-9]+$/.test(String(profileRecordId||"")))throw Error("profile identity unavailable");
     const profiles=await read("content_profiles?airtable_record_id=eq."+encodeURIComponent(profileRecordId)+"&select=id&limit=2");
-    if(!Array.isArray(profiles)||profiles.length!==1||!profiles[0]?.id)throw Error("profile identity unavailable");
+    if(!Array.isArray(profiles)||profiles.length!==1||!canonicalUuid(profiles[0]?.id))throw Error("profile identity unavailable");
     // Bound the query: one over the global threshold proves pressure even if
     // more rows exist. Below it, the per-profile count is complete. Do not
     // count held, review-approved, published or test outputs as active work.
@@ -149,6 +156,8 @@ export async function readProductionPressure(env,profileRecordId,read,{observePe
       +"&test_run_id=is.null&do_not_publish=is.false&published_at=is.null&platform_post_url=is.null"
       +"&and=(or(review_status.is.null,review_status.in.(Review%20Sent,Pending,Pending%20Review)),or(output_status.eq.In%20Production,and(output_status.eq.Ready%20for%20Review,or(output_caption.is.null,output_caption.eq.))))"
       +"&limit="+(config.globalLimit+1));
+    if(!Array.isArray(rows)||rows.some(row=>!canonicalUuid(row?.content_profile_id)))
+      throw Error("output profile identity unavailable");
     let reservation={count:config.admissionReserve,verified:false};
     if(readyDraft){
       if(!/^rec[A-Za-z0-9]{14}$/.test(String(readyDraft.recordId||"")))throw Error("draft identity unavailable");
