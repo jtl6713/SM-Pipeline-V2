@@ -182,8 +182,7 @@ def process_request(
         draft_type = str(body.get("draft_type") or (body.get("data") or {}).get("draft_type") or field_str(output, "TikTok_Draft_Type") or "").strip()
         if field_str(output, "TikTok_Draft_Type").casefold() == DRAFT_TYPE_VIDEO.casefold():
             draft_type = DRAFT_TYPE_VIDEO
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
+        client.commit_ttd1_success_receipt(
             record_id,
             {
                 **unlock_fields(),
@@ -210,6 +209,8 @@ def process_request(
                 "Platform_Publish_Response_JSON": response_json(body),
                 "TikTok_Draft_Poll_Attempt_Count": 0,
             },
+            expected_lock_at=now,
+            expected_prior_publish_id=field_str(output, "TikTok_Draft_Publish_ID"),
         )
         result["needs_poll"] = True
         result["tiktok_draft_status"] = STATUS_PROCESSING
