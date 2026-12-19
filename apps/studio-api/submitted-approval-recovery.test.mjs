@@ -351,7 +351,10 @@ test("automatic library stamp recovery preserves reverse-owned held Shorts and c
  await assert.rejects(()=>linkAutonomousLibraryFanout({request,parent,rest:async(path,opts)=>opts?[]:rest(path),assertOwned:()=>{}}),/CAS unverified/);
  await assert.rejects(()=>linkAutonomousLibraryFanout({request,parent,rest,assertOwned:()=>{throw Error("lease lost")}}),/lease lost/);
  const source=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
- assert.match(source,/production_job->>route=eq.uploaded%3Aphoto_sequence/);
+ assert.match(source,/rpc\/studio_guarded_production_discovery/);
+ const discoverySql=readFileSync(new URL("./migrations/20261218_guarded_production_discovery.sql",import.meta.url),"utf8");
+ assert.match(discoverySql,/production_job->>'route'='uploaded:photo_sequence'/);
+ assert.match(discoverySql,/production_notes LIKE 'origin=autonomous cited_trend=library%'/);
  assert.match(source,/libraryRecovery\s*\? await runnerWorkerLease\(env, "claim_autonomous_library_fanout"/);
  assert.match(source,/recoveryHold:true,recoveryReviewOnly:true,skipDirectiveSync:true/);
 });
@@ -468,7 +471,9 @@ test("ordinary photo-wait recovery proves exact accepted video and preserves adv
   }
  }
  const worker=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
- assert.match(worker,/production_notes=eq\."\+encodeURIComponent\("origin=autonomous"\)/);
+ assert.match(worker,/rpc\/studio_guarded_production_discovery/);
+ const discoverySql=readFileSync(new URL("./migrations/20261218_guarded_production_discovery.sql",import.meta.url),"utf8");
+ assert.match(discoverySql,/production_notes='origin=autonomous'/);
  assert.match(worker,/libraryRecovery && latestProof\.repairParentOwner/);
  assert.match(worker,/resumeExistingProducerOnly:photoWaitRecovery/);
  const finalizer=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
