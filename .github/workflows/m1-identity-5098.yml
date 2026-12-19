@@ -1,0 +1,20 @@
+name: M1 identity projection 5098
+on:
+  pull_request:
+    paths:
+      - 'services/pipeline-runner/m1/**'
+      - 'services/pipeline-runner/tests/test_m1_identity_5098.py'
+      - '.github/workflows/m1-identity-5098.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -q -r services/pipeline-runner/requirements.txt pytest
+      - run: python -m pytest -q tests/test_m1_identity_5098.py tests/test_runner_routine_deploy_2876.py
+        working-directory: services/pipeline-runner
