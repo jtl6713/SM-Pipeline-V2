@@ -35,11 +35,16 @@ test("a live URL still wins over a skipped status", () => {
   assert.equal(state, "Published");
 });
 
-test("factory delete removes the unpublished content package", () => {
+test("factory delete removes only the selected unpublished output and preserves siblings", () => {
   const worker = readStudioWorkerSource();
-  assert.match(worker, /Removed \$\{count\} unpublished outputs from this content package/);
-  assert.match(worker, /Review_Status: "Skipped"/);
-  assert.match(worker, /Scheduled_Post_Date: null/);
+  const start = worker.indexOf("export async function factoryDeleteDeskItem");
+  assert.ok(start >= 0);
+  const body = worker.slice(start, worker.indexOf("/*__STUDIO_WORKER_END:factoryDeleteDeskItem__*/", start));
+  assert.match(body, /new Map\(\[\[existing\.id, existing\]\]\)/);
+  assert.doesNotMatch(body, /listRecords\(/);
+  assert.match(body, /withOutputApprovalLock/);
+  assert.match(body, /Review_Status: "Skipped"/);
+  assert.match(body, /Scheduled_Post_Date: null/);
   assert.match(app, /outputStatus === "skipped" \|\| outputStatus === "cancelled" \|\| outputStatus === "rejected"/);
   assert.match(app, /if \(record\?\.do_not_publish\) return false/);
 });
