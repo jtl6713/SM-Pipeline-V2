@@ -690,7 +690,17 @@ def claim_next() -> tuple[str, str] | None:
                 consecutive_yields=consecutive_yields+1, available_at=?
             WHERE state='running' AND lease_until < ?""",
             (MAX_CONSECUTIVE_YIELDS, now + 60, now))
-        if (circuit_open(db) or smv1_maintenance_active(db) or _database_probe_active(db, now)
+        if smv1_maintenance_active(db):
+            # During a planned drain no new producer is admitted. Reclaim only
+            # positively exited local owners after the existing settling grace,
+            # even below resource capacity and even when no new calls arrive.
+            # Live, inaccessible, reused and ownerless leases remain fenced.
+            for scope in _DB_REQUEST_SCOPES:
+                _reap_dead_db_owners(db, scope, now)
+            _reap_dead_smv1_owners(db, now)
+            db.commit()
+            return None
+        if (circuit_open(db) or _database_probe_active(db, now)
                 or _exact_preparation_active(db, now)):
             db.commit()
             return None
@@ -1212,9 +1222,12 @@ def resource_slot(
                 elif scope == EXTERNAL_R3_SCOPE and (_exact_preparation_active(db, now) or _exact_preparation_waiter(db, now)):
                     reason = "preparation_owned_or_waiting"
                     allowed = False
-                # Freeze only new SMV1 roots; already admitted drains must be
-                # allowed to finish their child transfers during planned quiesce.
-                if scope == "smv1_drain" and smv1_maintenance_active(db):
+                # Freeze independent root admissions, not the child resources
+                # (including DB requests) needed by already admitted owners.
+                if scope in {
+                    "smv1_drain", EXTERNAL_R3_SCOPE, "parked_producer_scan",
+                    "recovery_media_stage", "recovery_idea_promotion",
+                } and smv1_maintenance_active(db):
                     allowed = False
                 reaped = 0
                 if allowed and scope in _SMV1_LOCAL_SCOPES:
@@ -1370,11 +1383,19 @@ def snapshot() -> dict[str, object]:
             "photo_group", "ratio", "transfer", "supabase_read",
             "supabase_write", "worker_heavy", "library_image_upload",
             "library_image_classify", "smv1_drain", EXACT_PREPARATION_SCOPE, EXTERNAL_R3_SCOPE,
+            "parked_producer_scan", "recovery_media_stage", "recovery_idea_promotion",
+            DATABASE_PROBE_SCOPE, WORKER_RECOVERY_SCOPE,
         )
+        # Reservations are not active work. All other current/future scopes
+        # contribute to the stop barrier; unknown names are never disclosed.
+        unclassified = sum(int(count) for scope, count in active_resources.items()
+                           if scope not in permitted_resource_names
+                           and scope not in {FANOUT_TURN_SCOPE, EXACT_PREPARATION_WAITER_SCOPE})
         active_resources = {
             scope: int(active_resources.get(scope, 0))
             for scope in permitted_resource_names
         }
+        active_resources["other_active_resources"] = unclassified
         circuit_row = db.execute("""SELECT until_at FROM governor_control
             WHERE name='database'""").fetchone()
         circuit_phase = (
