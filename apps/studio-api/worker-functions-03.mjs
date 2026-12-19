@@ -10592,26 +10592,12 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
   // Supabase is the SoR for Submitted stamp recovery. Airtable listRecords
   // cooldown/retirement left ordinary autonomous stamp-waits unscanned forever.
   const pending = await (guardedSelectedPhotoOnly
-    ? Promise.all([supabaseRest(env, "production_requests?request_status=eq.Submitted&publish_status->>Active=eq.true"
-      + "&or=(publish_status->>Test_Run_ID.is.null,publish_status->>Test_Run_ID.eq.)"
-      + "&production_job->>step=eq.stamp&production_job->selected_photo_identity=not.is.null"
-      + "&select=airtable_record_id,request_status,production_notes,production_job,publish_status,created_at,updated_at"
-      + "&order=publish_status->>Studio_Approval_Recovery_Last_Attempt_At.asc.nullsfirst,updated_at.desc.nullslast&limit=8")
-        ,supabaseRest(env, "production_requests?request_status=eq.Submitted&publish_status->>Active=eq.true"
-          + "&or=(publish_status->>Test_Run_ID.is.null,publish_status->>Test_Run_ID.eq.)"
-          + "&production_job->>step=eq.stamp&production_job->>route=eq.uploaded%3Aphoto_sequence"
-          + "&production_notes=like."+encodeURIComponent("origin=autonomous cited_trend=library*")
-          + "&select=airtable_record_id,request_status,production_notes,production_job,publish_status,created_at,updated_at,idea_candidates(airtable_record_id)"
-          + "&order=publish_status->>Studio_Approval_Recovery_Last_Attempt_At.asc.nullsfirst,updated_at.desc.nullslast&limit=8")
-        ,supabaseRest(env, "production_requests?request_status=eq.Submitted&publish_status->>Active=eq.true"
-          + "&or=(publish_status->>Test_Run_ID.is.null,publish_status->>Test_Run_ID.eq.)"
-          + "&production_job->>step=eq.stamp&production_job->>route=eq.uploaded%3Aphoto_sequence"
-          + "&production_notes=eq."+encodeURIComponent("origin=autonomous")
-          + "&select=airtable_record_id,request_status,production_notes,production_job,publish_status,created_at,updated_at,idea_candidates(airtable_record_id)"
-          + "&order=publish_status->>Studio_Approval_Recovery_Last_Attempt_At.asc.nullsfirst,updated_at.desc.nullslast&limit=8")
-        ]).then(groups => {
-          if (groups.some(rows=>!Array.isArray(rows))) throw new Error("Guarded production recovery scan unverified");
-          return [...new Map(groups.flat().map(row=>[row.airtable_record_id,row])).values()].map(airtableShapedProductionRequestFromSupabase);
+    ? supabaseRest(env, "rpc/studio_guarded_production_discovery", {method:"POST",body:{}}).then(rows => {
+          if (!Array.isArray(rows)||rows.length>24||
+              rows.some(row=>!/^rec[A-Za-z0-9]{14}$/.test(row?.airtable_record_id||""))||
+              new Set(rows.map(row=>row.airtable_record_id)).size!==rows.length)
+            throw new Error("Guarded production recovery scan unverified");
+          return rows.map(airtableShapedProductionRequestFromSupabase);
         })
     : supabaseRest(env, "production_requests?request_status=eq.Submitted&publish_status->>Active=eq.true"
       + "&or=(publish_status->>Test_Run_ID.is.null,publish_status->>Test_Run_ID.eq.)"
