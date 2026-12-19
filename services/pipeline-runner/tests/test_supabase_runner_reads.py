@@ -1021,3 +1021,42 @@ def test_r5_discovery_missing_fence_alias_fails_closed(monkeypatch):
     monkeypatch.setattr(requests, "request", lambda *_a, **_k: Response([{"airtable_record_id": "recR5"}]))
     with pytest.raises(RuntimeError, match="Supabase list query"):
         _client().list_records(PLATFORM_OUTPUTS_TABLE, fields=list(R5_DISCOVERY_FIELDS))
+
+
+def test_r5_exact_preliminary_read_preserves_test_identity_and_receipts(monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+    from supabase_reads import _R5_EXACT_DISCOVERY_FIELDS, _record_from_row
+    legacy = {"Output_ID": 7, "Remotion_Job_ID": "legacy", "Remotion_Status_URL": "https://render/status/j",
+              "Selected_Assets_JSON": '{"selected_photo_render_identity":{"rev":1}}',
+              "Remotion_Props_JSON": {"selected_photo_render_identity": {"rev":1}},
+              "Studio_Scoped_Mix_4324": {"state":"attached"}, "Test_Run_ID": "legacy-test"}
+    raw = {"airtable_record_id": "recExact", "output_number": 9, "remotion_job_id": "new",
+           "selected_assets": None, "remotion_props": {}, "test_run_id": None, "error_messages": legacy}
+    projected = {key: raw[key] for key in raw if key != "error_messages"}
+    projected.update({f"compat_explicit_{i}": legacy[name] for i, name in enumerate(_R5_EXACT_DISCOVERY_FIELDS)})
+    calls = []
+    def fake_request(method, url, *, headers, json, timeout):
+        calls.append(url)
+        params = parse_qs(urlparse(url).query)
+        assert params["airtable_record_id"] == ["eq.recExact"] and params["limit"] == ["1"]
+        assert "*" not in params["select"][0] and "content_items(" not in params["select"][0]
+        return Response([projected])
+    monkeypatch.setattr(requests, "request", fake_request)
+    expected = _record_from_row(raw, PLATFORM_OUTPUTS_TABLE)["fields"]
+    actual = _client().get_r5_discovery_record("recExact")
+    assert actual["fields"] == {name: expected[name] for name in _R5_EXACT_DISCOVERY_FIELDS}
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("payload", [[{"airtable_record_id":"wrong"}], [{"airtable_record_id":"recExact"}], {}])
+def test_r5_exact_preliminary_read_rejects_malformed_or_wrong_shape(monkeypatch, payload):
+    monkeypatch.setattr(requests, "request", lambda *_a, **_k: Response(payload))
+    with pytest.raises(RuntimeError, match="R5 discovery authority"):
+        _client().get_r5_discovery_record("recExact")
+
+
+def test_r5_exact_preliminary_missing_record_is_404(monkeypatch):
+    monkeypatch.setattr(requests, "request", lambda *_a, **_k: Response([]))
+    with pytest.raises(requests.HTTPError) as exc:
+        _client().get_r5_discovery_record("recExact")
+    assert exc.value.response.status_code == 404
