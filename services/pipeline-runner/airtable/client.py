@@ -96,6 +96,20 @@ class AirtableClient:
             f"Supabase record lookup unsupported or unavailable for {table_id}/{record_id}; no Airtable fallback"
         )
 
+    def get_ttd2_poll_record(self, record_id: str) -> dict:
+        """Stage-specific fresh, bounded polling authority; never read a full output."""
+        import requests
+        from supabase_reads import SupabaseRecordMiss, read_ttd2_poll_record
+
+        try:
+            return read_ttd2_poll_record(self._settings, record_id)
+        except SupabaseRecordMiss:
+            err = requests.HTTPError(
+                f"404 Client Error: Not Found for Supabase record {record_id}"
+            )
+            err.response = type("R", (), {"status_code": 404, "reason": "Not Found", "ok": False})()
+            raise err from None
+
     def commit_ttd1_success_receipt(self, record_id: str, fields: dict, *,
                                     expected_lock_at: str, expected_prior_publish_id: str) -> dict:
         """Commit accepted provider receipt once; no generic mutation fallback."""
