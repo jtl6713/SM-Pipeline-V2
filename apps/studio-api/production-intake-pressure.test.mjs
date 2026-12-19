@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {productionPressureConfig,evaluateProductionPressure,readProductionPressure,ordinaryDraftPressureCandidate,evaluateCommittedPressure,committedPressureObservation,exactReadyDraftReservation} from "./production-intake-pressure.mjs";
+const asPressureRow=({output_plan,...rest})=>({...rest,pressure_plan_items:output_plan?.items??null});
 const rows=(a,b=0)=>[...Array.from({length:a},()=>({content_profile_id:"p1"})),...Array.from({length:b},()=>({content_profile_id:"p2"}))];
 const enforce=productionPressureConfig({STUDIO_4632_BACKPRESSURE_MODE:"enforce"});
 test("pressure is configurable and enforces by default",()=>{
@@ -62,7 +63,7 @@ test("only untouched scheduled ordinary drafts require new promotion admission",
 });
 test("unlinked submitted census uses bounded canonical reads and reopens after drain",async()=>{
   let pending=[{id:"a"},{id:"b"},{id:"c"}],paths=[];
-  const read=async path=>{paths.push(path);return path.startsWith("content_profiles?")?[{id:"p1"}]:path.startsWith("production_requests?")?pending:[];};
+  const read=async path=>{paths.push(path);return path.startsWith("content_profiles?")?[{id:"p1"}]:path.startsWith("production_requests?")?pending.map(asPressureRow):[];};
   assert.equal((await readProductionPressure({},"recProfile",read)).reason,"committed_production_pressure");
   assert.match(paths[2],/request_status=eq.Submitted/);
   assert.match(paths[2],/promoted_content_item_id=is.null/);
@@ -126,7 +127,7 @@ test("stale, partial, duplicate, unknown or already linked plans never reduce th
 test("existing pressure receipt uses identical query paths and decision, no new scan or admission change",async()=>{
  const uuid=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0'),primary=uuid(99);
  const plan={id:uuid(1),idea_candidates:{content_profile_id:primary},output_plan_status:'Ready',output_plan:{items:[{platform:'YouTube',output_type:'Short'}]},production_request_outputs:[{id:uuid(2),platform:'YouTube',output_type:'Short',enabled:true,platform_output_id:null}]};
- const calls=[];const read=async path=>{calls.push(path);return path.startsWith('content_profiles?')?[{id:primary}]:path.startsWith('production_requests?')?[plan]:[]};
+ const calls=[];const read=async path=>{calls.push(path);return path.startsWith('content_profiles?')?[{id:primary}]:path.startsWith('production_requests?')?[asPressureRow(plan)]:[]};
  const before=await readProductionPressure({},'recProfile',read);let observed;const first=calls.splice(0);
  const after=await readProductionPressure({},'recProfile',read,{observePending:r=>{observed=r;}});
  assert.deepEqual(before,after);assert.deepEqual(first,calls);assert.equal(calls.length,3);
@@ -146,7 +147,7 @@ test("exact existing ready drafts use actual destinations, preserving global/pro
   const pending=[committed("submitted","p2",[igReel,igStory,ttVideo,ytShort])];
   let inventory=rows(2,10),returned=draft;const paths=[];
   const read=async path=>{paths.push(path);return path.startsWith("content_profiles?")?[{id:"p1"}]:
-    path.includes("airtable_record_id=eq."+ref)?[returned]:path.startsWith("production_requests?")?pending:inventory;};
+    path.includes("airtable_record_id=eq."+ref)?[asPressureRow(returned)]:path.startsWith("production_requests?")?pending.map(asPressureRow):inventory;};
   // Actual live shape: 12 unfinished + 4 committed + 4 exact draft = 20.
   // Speculative six-output reserve would unnecessarily defer it at 22.
   const normal=await readProductionPressure({},"recProfile",read);
@@ -175,4 +176,25 @@ test("exact existing ready drafts use actual destinations, preserving global/pro
   assert.deepEqual(exactReadyDraftReservation(big,"p1",{...expected,expectedPlan:big.output_plan.items},enforce),{count:7,verified:true});
   const missing=await readProductionPressure({},"recProfile",async p=>p.startsWith("content_profiles?")?[{id:"p1"}]:[],{readyDraft:expected});
   assert.equal(missing.known,false);assert.equal(missing.defer,true);
+});
+
+test("#5098 pressure transfers only plan items, preserves exact receipt and rejects omitted alias",async()=>{
+ const uuid=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0'),profile=uuid(9);
+ const row={...committed(uuid(1),profile,[igCarousel]),output_plan:{items:[igCarousel],unrelated:"x".repeat(131072)}};
+ const projected=asPressureRow(row);
+ const calls=[];let wire=projected,observed;
+ const read=async path=>{calls.push(path);return path.startsWith("content_profiles?")?[{id:profile}]:path.startsWith("production_requests?")?[wire]:[]};
+ const result=await readProductionPressure({},'recProfile',read,{observePending:r=>{observed=r;}});
+ assert.equal(calls.length,3);assert.match(calls[2],/pressure_plan_items:output_plan->items/);
+ assert.doesNotMatch(calls[2],/,output_plan,/);
+ assert.equal(result.defer,false);assert.equal(result.committedBudget,1);
+ assert.equal(observed.families[0].verifiedPlan,true);
+ assert.ok(JSON.stringify(row).length-JSON.stringify(projected).length>130000);
+ // Unknown/missing projection cannot be mistaken for a real empty plan.
+ wire={id:row.id,idea_candidates:row.idea_candidates};
+ const missing=await readProductionPressure({},'recProfile',read);
+ assert.equal(missing.known,false);assert.equal(missing.defer,true);
+ wire={...projected,pressure_plan_items:null};
+ const malformed=await readProductionPressure({},'recProfile',read);
+ assert.equal(malformed.committedBudget,6);assert.equal(malformed.verifiedCommittedFamilies,0);
 });
