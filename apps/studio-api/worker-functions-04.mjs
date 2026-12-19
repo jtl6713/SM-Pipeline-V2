@@ -127,7 +127,7 @@ import {
   factoryBatchQualitySignals, factoryBatchNeedsAttention, factoryBatchReconcile, factoryBatchCronScan,
   factoryBatchReadProfileClaim,
   factoryBatchCronSelectJobs, factoryBatchCronReceiptCandidates, factoryBatchTerminalRecoveryCandidates, factoryBatchFailureRouted, factoryBatchFailure,
-  factoryBatchMarkRemoved, factoryBatchMarkAlreadySatisfied, factoryBatchMarkDiscarded,
+  factoryBatchMarkRemoved, factoryBatchMarkAlreadySatisfied, factoryBatchRecoverExactRetirement,
   factoryBatchMarkExceptionRouted, factoryBatchRetryTransientOnce, factoryBatchRetryOriginalIntentOnce,
   factoryBatchRetrySupabaseOutageOnce,
   factoryBatchReconcileSupabaseApprovalReceipts,
@@ -15654,6 +15654,17 @@ async function factoryBatchRecoverTerminalFailure(env, profileId, requestId, sna
     // Legacy failure handling would query/write Airtable Exception Messages.
     // In Supabase SoR mode it must not touch the archived source. Preserve a
     // retriable explicit failure unless exact Supabase state proves success.
+    if (!missingNumber) {
+      const outcome = await factoryBatchRecoverExactRetirement(env.STUDIO_MEDIA, {
+        profileId, requestId, recordId:item.id, outputId:item.output_id,
+        loadCanonical: async (recordId, outputId) => {
+          const fields = "id,airtable_record_id,output_number,content_profile_id,content_item_id,output_status,review_status,publish_status,do_not_publish,auto_publish_enabled,publish_retry_eligible,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,retirement:error_messages->Studio_Factory_Exact_Retirement_2959,profile:content_profiles!platform_outputs_content_profile_id_fkey(airtable_record_id),content:content_items!platform_outputs_content_item_id_fkey(content_profile_id)";
+          return supabaseRest(env, "platform_outputs?airtable_record_id=eq." + encodeURIComponent(recordId)
+            + "&output_number=eq." + encodeURIComponent(outputId) + "&select=" + fields + "&limit=2");
+        },
+      });
+      if (outcome !== "ordinary") return outcome;
+    }
     let entry;
     try { entry = (await factorySupabaseApprovalRows(env, [item.id])).get(item.id); }
     catch { return "supabase_failure_evidence_unavailable"; }
@@ -15670,26 +15681,6 @@ async function factoryBatchRecoverTerminalFailure(env, profileId, requestId, sna
        ["Approved for Publishing","Scheduled"].includes(value.row.output_status) &&
        value.row.do_not_publish === false && Number.isFinite(Date.parse(value.row.scheduled_post_date || "")));
     if (missingNumber && !verifiedLegacySuccess(entry)) return "supabase_legacy_failure_identity_unverified";
-    if (entry.row.error_messages?.Studio_Factory_Exact_Retirement_2959 && !missingNumber) {
-      // Existing terminal-recovery owner only; one minimal exact read on a positive
-      // marker, no new discovery, retry, approval, provider or schedule operations.
-      const owner = "factory-exact-retirement-" + crypto.randomUUID();
-      if (!await factoryBatchLock(env.STUDIO_MEDIA, profileId, owner, Date.now())) return "profile_busy";
-      try {
-        await factoryBatchMarkDiscarded(env.STUDIO_MEDIA, {
-          profileId, requestId, recordId:item.id, outputId,
-          verifyDiscarded: async () => {
-            const fields = "id,airtable_record_id,output_number,content_profile_id,content_item_id,output_status,review_status,publish_status,do_not_publish,auto_publish_enabled,publish_retry_eligible,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,retirement:error_messages->Studio_Factory_Exact_Retirement_2959";
-            const rows = await supabaseRest(env, "platform_outputs?airtable_record_id=eq." + encodeURIComponent(item.id)
-              + "&id=eq." + encodeURIComponent(entry.row.id) + "&select=" + fields + "&limit=2");
-            if (!Array.isArray(rows) || rows.length !== 1 || rows[0].content_profile_id !== entry.row.content_profile_id) return null;
-            return rows[0];
-          },
-        });
-        return "authoritative_output_removed";
-      } catch { return "supabase_retirement_readback_unverified"; }
-      finally { await factoryBatchUnlock(env.STUDIO_MEDIA, profileId, owner); }
-    }
     const status = factorySupabaseApprovalDisposition(entry);
     if (!status.already_satisfied) {
       if (status.eligible && factoryBatchFailure(new Error(item.error || "")).supabaseOutage) {
