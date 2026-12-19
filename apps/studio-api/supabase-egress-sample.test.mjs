@@ -83,3 +83,34 @@ test("fixed agent labels isolate concurrent requests and aggregate unsampled com
  assert.equal(tagged[0].lane,"ideas_agent");
  assert.equal(Object.getOwnPropertySymbols(shared).length,0);
 });
+
+test("complete shared-helper summary includes unsampled untagged and tagged responses",()=>{
+ let clock=0;const summaries=[],samples=[];
+ const observe=makeSupabaseEgressSampler({random:()=>.99,now:()=>clock,log:x=>samples.push(x),summaryLog:x=>summaries.push(x),laneLog:()=>{}});
+ const tagged=withSupabaseEgressLane({}, "ready_idea_discovery");
+ observe({},input);observe({},input);observe(tagged,input);
+ observe({}, {...input,response:new Response(null,{status:503}),parsed:null,text:"é"});
+ assert.equal(samples.length,0);assert.equal(summaries.length,0);
+ clock=60000;observe({},input);
+ assert.equal(summaries.length,1);
+ const s=summaries[0];assert.equal(s.provider_billed_bytes,null);assert.equal(s.minute_slot,0);
+ const untagged=s.groups.find(g=>g.lane==="unattributed"&&g.status==="2xx");
+ assert.equal(untagged.completed_responses,2);assert.equal(untagged.returned_array_rows,2);
+ assert.equal(untagged.decoded_utf8_lower_bound,input.text.length*2);assert.equal(untagged.reported_content_length_bytes,6);
+ assert.equal(untagged.unknown_content_length,0);
+ const fail=s.groups.find(g=>g.status==="5xx");assert.equal(fail.unknown_row_count,1);assert.equal(fail.unknown_content_length,1);
+ assert.equal(s.groups.find(g=>g.lane==="ready_idea_discovery").completed_responses,1);
+ for(const value of ["secret-value","private.example","error_messages","é"])assert.ok(!JSON.stringify(s).includes(value));
+});
+test("summary caps projection cardinality without dropping response totals, resets and honors opt-out",()=>{
+ let clock=0;const summaries=[];
+ const observe=makeSupabaseEgressSampler({random:()=>.99,now:()=>clock,summaryLog:x=>summaries.push(x)});
+ for(let i=0;i<100;i++)observe({}, {...input,url:"https://private.example/rest/v1/platform_outputs?select=field"+i});
+ observe({STUDIO_SUPABASE_EGRESS_SAMPLE_ENABLED:"false"},input);
+ clock=60000;observe({},input);
+ assert.equal(summaries[0].groups.length,32);
+ assert.equal(summaries[0].groups.reduce((a,g)=>a+g.completed_responses,0),100);
+ assert.equal(summaries[0].groups.find(g=>g.lane==="overflow").completed_responses,69);
+ clock=120000;observe({},input);assert.equal(summaries[1].groups.length,1);
+ assert.doesNotThrow(()=>makeSupabaseEgressSampler({now:()=>clock,summaryLog:()=>{throw Error("offline")}})({},input));
+});
