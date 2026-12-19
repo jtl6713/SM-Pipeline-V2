@@ -5777,6 +5777,45 @@ export function projectHomeFactoryReviewInventory(record,inventory) {
   return evidence ? {...record,fields:{...record.fields,SM_Factory_Native_Gallery_Inventory_2890:evidence}} : record;
 }
 
+// Factory's waiting-photo subview only consumes these two small inventories.
+// Share the exact existing queries/shaping with the full operations pack,
+// but never scan unrelated outputs, review parents, content or requests.
+async function readFactoryIdeaProfileRows(env) {
+  return Promise.all([
+    supabaseRest(
+      env,
+      `idea_candidates?select=${IDEA_SELECT}&order=created_at.desc.nullslast&limit=80`,
+    ).catch(() => []),
+    supabaseRest(
+      env,
+      `content_profiles?active=eq.true&select=id,airtable_record_id,profile_name,brand_name,market_name,active&limit=50`,
+    ).catch(() => []),
+  ]);
+}
+function shapeFactoryIdeaProfileRows(ideaRows, profileRows) {
+  const ideas = (ideaRows || []).map(flattenIdeaRow).map(airtableShapedIdeaFromSupabase);
+  const photoWaitIdeas = ideas.filter((row) => {
+    const wait = String(row.fields?.Studio_Photo_Wait_Status || "");
+    const status = String(row.fields?.Candidate_Status || "");
+    const promoted = String(row.fields?.Promoted_Content_Record_ID || "").trim();
+    return wait === "Waiting" && !promoted && status !== "On Hold";
+  }).slice(0, 40);
+  const profiles = (profileRows || []).map((row) => ({
+    id: row.airtable_record_id,
+    fields: {
+      Profile_Name: row.profile_name,
+      Brand_Name: row.brand_name,
+      Market_Name: row.market_name,
+      Active: Boolean(row.active),
+    },
+  })).filter((row) => row.id);
+  return { ideas, photoWaitIdeas, profiles };
+}
+export async function listSupabaseFactoryIdeaCandidatesPack(env) {
+  const [ideaRows, profileRows] = await readFactoryIdeaProfileRows(env);
+  return shapeFactoryIdeaProfileRows(ideaRows, profileRows);
+}
+
 export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requestLimit = 120 } = {}) {
   const outCap = Math.max(50, Math.min(2000, Number(outputLimit) || 800));
   const reqCap = Math.max(20, Math.min(300, Number(requestLimit) || 120));
@@ -5790,7 +5829,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
   // Changes Requested. Without this, protected recovery media vanishes from
   // Factory even when its source images have been restored.
   let mediaReworkScanWarning = null;
-  const [outputRows, reviewReadyRows, originalHeldReworkRows, newHeldReworkRows, metaHeldRows, creativeQaHeldRows, correctiveInspectionRows, requestRows, ideaRows, profileRows] = await Promise.all([
+  const [outputRows, reviewReadyRows, originalHeldReworkRows, newHeldReworkRows, metaHeldRows, creativeQaHeldRows, correctiveInspectionRows, requestRows, [ideaRows, profileRows]] = await Promise.all([
     supabaseRest(
       env,
       `platform_outputs?do_not_publish=eq.false&output_status=neq.Published&output_status=neq.Cancelled`
@@ -5887,14 +5926,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
       `production_requests?request_status=neq.Cancelled&select=${REQUEST_SELECT}`
         + `&order=updated_at.desc.nullslast&limit=${reqCap}`,
     ).catch(() => []),
-    supabaseRest(
-      env,
-      `idea_candidates?select=${IDEA_SELECT}&order=created_at.desc.nullslast&limit=80`,
-    ).catch(() => []),
-    supabaseRest(
-      env,
-      `content_profiles?active=eq.true&select=id,airtable_record_id,profile_name,brand_name,market_name,active&limit=50`,
-    ).catch(() => []),
+    readFactoryIdeaProfileRows(env),
   ]);
 
   // #2294: unapproved, publication-held native source candidates must be
@@ -6051,13 +6083,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
     .map(airtableShapedProductionRequestFromSupabase)
     .filter((row) => matchesOpsQueueRequestFormula(row.fields));
 
-  const ideas = (ideaRows || []).map(flattenIdeaRow).map(airtableShapedIdeaFromSupabase);
-  const photoWaitIdeas = ideas.filter((row) => {
-    const wait = String(row.fields?.Studio_Photo_Wait_Status || "");
-    const status = String(row.fields?.Candidate_Status || "");
-    const promoted = String(row.fields?.Promoted_Content_Record_ID || "").trim();
-    return wait === "Waiting" && !promoted && status !== "On Hold";
-  }).slice(0, 40);
+  const { ideas, photoWaitIdeas, profiles } = shapeFactoryIdeaProfileRows(ideaRows, profileRows);
 
   const contentIds = [...new Set([
     ...shapedOutputs.map((row) => firstLink(row.fields?.Content_Item)),
@@ -6094,15 +6120,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
   stampProfileFromContent(renderLaneOutputs);
   stampProfileFromContent(reviewOutputs);
 
-  const profiles = (profileRows || []).map((row) => ({
-    id: row.airtable_record_id,
-    fields: {
-      Profile_Name: row.profile_name,
-      Brand_Name: row.brand_name,
-      Market_Name: row.market_name,
-      Active: Boolean(row.active),
-    },
-  })).filter((row) => row.id);
+
 
   return {
     profiles,
