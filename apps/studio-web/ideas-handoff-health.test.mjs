@@ -8,7 +8,7 @@ test("#2574 Ideas displays truthful saved autonomous handoff failures separately
   assert.match(page, /id="ideasHandoffHealth"/);
   assert.match(page, /assets\/autonomous-handoff-health-1201\.js/);
   assert.match(page, /id="ideasNextPullCountdown"/);
-  // #4632: Ideas must poll the authorized profile projection, not the
+  // #4632: Ideas must read the authorized profile projection, not the
   // organization-wide historical Operations counter. Keep the countdown
   // independent and do not treat an unverified response as healthy.
   assert.match(ui, /\/api\/operations\?handoff_profile_id=/);
@@ -19,7 +19,8 @@ test("#2574 Ideas displays truthful saved autonomous handoff failures separately
   assert.match(ui, /No enabled platform destinations were found/);
   assert.match(ui, /Supabase read unavailable/);
   assert.match(ui, /no user action is required/);
-  assert.match(ui, /setInterval\(\(\)=>refresh\(\), 60000\)/);
+  assert.doesNotMatch(ui, /setInterval\([^\n]*refresh/);
+  assert.match(ui, /setInterval\(paintAge, 60000\)/);
   assert.doesNotMatch(ui, /fetch\([^)]*method:\s*["']POST/);
 });
 

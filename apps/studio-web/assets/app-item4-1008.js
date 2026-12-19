@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1211-quality-census-cadence-5098";
+  const BUILD_ID = "item4-0.6.1212-demand-refresh-5098";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -31622,7 +31622,10 @@ function timedScriptAssetLabel(asset, index) {
     }
     if (page !== "ideas") stopIdeasPoll();
     if (page === "home" || page === "dashboard") return loadDashboard();
-    if (page === "ideas") return loadIdeas();
+    if (page === "ideas") {
+      window.studioRefreshAutonomousHandoff?.("entry");
+      return loadIdeas();
+    }
     if (page === "content") return loadContent();
     if (page === "outputs") return loadOutputs();
     if (page === "insights") return window.ChicagoShiningInsights?.load?.(false);

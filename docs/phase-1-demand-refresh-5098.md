@@ -1,0 +1,12 @@
+# #5098 Phase 1 browser demand refresh (work in progress)
+
+Draft only. Base 1900ddbd4f42a097ae5a7f4c0a8735a8e2395efe; prior verified Pages release 0.6.1211. Do not merge until the remaining Phase 1 lanes, currentness, tests and protected deployment ownership are reconciled. Phase 2 is excluded.
+
+First increment:
+- Lane 14, Ideas autonomous handoff banner: remove one 60-second GET loop; use accepted Ideas page load (entry/re-entry, manual refresh and accepted profile reload). One exact profile request per demand, single flight and stale-scope discard; no retry. The server can return a 15-second coalesced last-run view, so the UI labels last checked time and explicitly does NOT certify its currentness. A server freshness contract remains outstanding; never treat clear as live proof.
+- Lane 15, AI provider footer: remove global 60-second GET loop; one per boot or explicit footer Refresh, with 6-second timeout, single flight and no retry; keep PATCH and confirmed preference handling, 15-second timeout. Distinguish cached/failed/partial status and confirmed preference from runner status. Existing stale session cache remains display-only; verify actor/organization isolation before release.
+- Common controller denies passive trigger reasons, coalesces concurrent same-scope requests, invalidates obsolete results, and never performs timed reads. Local age timer is text only; no data acquisition.
+
+Budget: each isolated lane formerly 60 scheduled browser GETs per hour of continuously visible operation; after 0 scheduled GETs/hour, plus one successful or failed bounded response for each intentional demand. No row/column/selector widening and no changes to backend/indexes/permissions. Both responses are existing scoped JSON projections; byte and underlying row counts remain unmeasured, not zero. No claim of 120 Supabase queries/hour saved: worker coalescing and provider metering differ from browser counts. No new scanner or live database test. Measure fixture response bytes and provider billing separately before acceptance under #2670.
+
+Remaining: lanes 1–13, conditional status exceptions A–I, server freshness evidence, complete browser/mobile and workload regression, current version/serialized release verification and three comparable days of billed reduction. Revert protected Pages release to restore previous behavior if required; never restore an unbounded hidden polling mode.

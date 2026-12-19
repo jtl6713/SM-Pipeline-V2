@@ -14,7 +14,8 @@ test("AI API footer keeps last known preference when status fetch fails", () => 
   assert.match(footer, /stale: true/);
   assert.match(footer, /· cached/);
   assert.doesNotMatch(footer, /innerHTML = .*status unavailable/);
-  assert.match(footer, /preferred_provider: current \|\| "OpenAI"/);
+  assert.match(footer, /Refresh AI API/);
+  assert.doesNotMatch(footer, /window\.setInterval\(load/);
 });
 
 test("Worker AI API status soft-fails Airtable and uses preference cache", () => {
