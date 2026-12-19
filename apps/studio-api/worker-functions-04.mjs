@@ -151,7 +151,7 @@ import {
 } from "./ready-production-queue.mjs";
 import { factoryGlobalPolicy, factoryGlobalAcceptsOutput } from "./factory-batch-global-policy.mjs";
 import {
-  factorySupabaseApprovalRows, factorySupabaseApprovalDisposition,
+  factorySupabaseApprovalRows, factorySupabaseApprovalReceiptRows, factorySupabaseApprovalDisposition,
   factorySupabaseGroupPreflight, factorySupabaseApproveOutput,
 } from "./factory-supabase-approval.mjs";
 import { factoryHeldReviewDecision } from "./factory-held-review.mjs";
@@ -15901,7 +15901,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
         try {
           const repaired = await factoryBatchReconcileSupabaseApprovalReceipts(env.STUDIO_MEDIA, {
             profileId: candidate.profileId, requestId: candidate.requestId,
-            loadRecords: ids => factorySupabaseApprovalRows(env, ids),
+            loadRecords: ids => factorySupabaseApprovalReceiptRows(env, ids),
           });
           if (repaired) candidate.job = repaired;
         } catch (error) {
@@ -16000,7 +16000,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
       try {
         const repaired = await factoryBatchReconcileSupabaseApprovalReceipts(env.STUDIO_MEDIA, {
           profileId: candidate.profileId, requestId: candidate.requestId,
-          loadRecords: ids => factorySupabaseApprovalRows(env, ids),
+          loadRecords: ids => factorySupabaseApprovalReceiptRows(env, ids),
         });
         if (repaired) candidate.job = repaired;
       } catch (error) {
