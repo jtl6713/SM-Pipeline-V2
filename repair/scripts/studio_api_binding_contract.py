@@ -112,6 +112,10 @@ OPTIONAL_BINDINGS = {
     "RENDERING_REVIEW_RENDER_JOB_SHARED_SECRET": "secret_text",
     "RENDERING_REVIEW_RENDER_OUTBOX_VERIFIED": "secret_text",
     "RENDERING_REVIEW_SCHEDULER_VACATE_VERIFIED": "secret_text",
+    # Issue #5217: R5 render-done callback secret, plus the previous value
+    # accepted only during a rotation overlap. Values are never read here.
+    "R5_CALLBACK_SECRET": "secret_text",
+    "R5_CALLBACK_SECRET_PREVIOUS": "secret_text",
     "ELEVENLABS_API_KEY": "secret_text",
     # Dedicated budget-capped video key. Preserve without replacing TTS secret.
     "ELEVENLABS_VIDEO_API_KEY": "secret_text",
