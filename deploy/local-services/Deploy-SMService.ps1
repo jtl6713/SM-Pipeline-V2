@@ -909,6 +909,41 @@ function Test-RunnerProvenPreStopDeferral {
     return $true
 }
 
+# Ops launches its own ordinary deploy worker. Never kill a listener's
+# descendant tree (or parent shell): it may include the installer itself.
+function Stop-VerifiedOpsDashboardListener {
+    param([object[]]$Listeners)
+    $owners=@($Listeners|Select-Object -ExpandProperty OwningProcess -Unique)
+    if($owners.Count -eq 0){return}
+    if($owners.Count -ne 1){throw 'Ops dashboard listener ownership unverified'}
+    $listenerPid=[int]$owners[0]
+    if($listenerPid -le 0){throw 'Ops dashboard listener PID invalid'}
+    $proc=Get-CimInstance Win32_Process -Filter "ProcessId=$listenerPid" -ErrorAction Stop
+    $node=(Get-Command node.exe -ErrorAction Stop).Source
+    $health=Invoke-RestMethod -Uri 'http://127.0.0.1:3361/health' -TimeoutSec 5
+    if(-not $proc -or $proc.Name -ine 'node.exe' -or -not $proc.CreationDate -or -not $proc.ExecutablePath -or
+       $proc.ExecutablePath -ine $node -or ([string]$proc.CommandLine -notmatch '(?i)(^|[\\/\s"])server\.js([\s"]|$)') -or
+       $health.ok -ne $true -or $health.service -cne 'ops-dashboard'){throw 'Ops dashboard listener identity not verified; no stop'}
+    $target=Get-Process -Id $listenerPid -ErrorAction Stop
+    try {
+        $null=$target.Handle
+        $current=Get-CimInstance Win32_Process -Filter "ProcessId=$listenerPid" -ErrorAction Stop
+        $ownersNow=@(Get-NetTCPConnection -LocalPort 3361 -State Listen -ErrorAction Stop|Select-Object -ExpandProperty OwningProcess -Unique)
+        if(-not $current -or $current.CreationDate -ne $proc.CreationDate -or $current.ExecutablePath -ine $proc.ExecutablePath -or
+           $current.CommandLine -cne $proc.CommandLine -or $current.ParentProcessId -ne $proc.ParentProcessId -or
+           $ownersNow.Count -ne 1 -or $ownersNow[0] -ne $listenerPid){throw 'Ops dashboard listener identity changed; no stop'}
+        # Process.Kill() targets the verified listener handle, not its installer
+        # descendants. Preserve the independent deployment/rollback executor.
+        $target.Kill()
+        if(-not $target.WaitForExit(15000)){throw 'Ops dashboard exact listener exit unverified'}
+        $remaining=@()
+        try{$remaining=@(Get-NetTCPConnection -LocalPort 3361 -State Listen -ErrorAction Stop)}
+        catch{if($_.Exception.Message -notmatch 'No matching'){throw}}
+        if($remaining.Count -ne 0){throw 'Ops dashboard port still occupied; no further stop'}
+    }finally{$target.Dispose()}
+    Write-Host 'OPS5172_EXACT_LISTENER_STOP_PASS'
+}
+
 function Stop-LocalService {
     param([hashtable]$Config)
 
@@ -955,6 +990,10 @@ function Stop-LocalService {
         $listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop)
     } catch {
         if ($_.Exception.Message -notmatch 'No matching') { throw }
+    }
+    if ($Service -eq 'ops-dashboard') {
+        Stop-VerifiedOpsDashboardListener -Listeners $listeners
+        return
     }
     if ($Service -eq 'remotion-renderer') {
         if ($RemotionOwnerAssistedStop -and -not $script:RemotionOwnerStopConsumed) {
@@ -1187,6 +1226,37 @@ function Invoke-BoundedRunnerLauncher {
     } finally { $wrapper.Dispose() }
 }
 
+# Ops must not inherit the caller's native stdout/stderr pipes (including ISE).
+# Keep the same safety model as the Runner without coupling their admission.
+$script:OpsLaunchUncertain=$false
+function Invoke-BoundedOpsLauncher {
+    param([string]$Launcher,[string]$LogDirectory,[int]$TimeoutMilliseconds=120000)
+    $script:OpsLaunchUncertain=$true
+    New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null
+    $prefix=Join-Path $LogDirectory ('ops-launch-wrapper-'+[guid]::NewGuid().ToString('N'))
+    $args=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"' + $Launcher + '"'),'-Service','ops-dashboard')
+    $wrapper=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $args -WindowStyle Hidden -RedirectStandardOutput ($prefix+'.out.log') -RedirectStandardError ($prefix+'.err.log') -PassThru
+    try {
+        $null=$wrapper.Handle
+        if(-not $wrapper.WaitForExit($TimeoutMilliseconds)){
+            # Never stop the listener, its parent, or any descendant tree.
+            try {
+                if(-not $wrapper.HasExited){
+                    $wrapper.Kill()
+                    $null=$wrapper.WaitForExit(5000)
+                }
+            } catch {}
+            throw "Ops launcher exceeded bounded wait; runtime may be healthy. Reconcile receipt without restarting. Wrapper logs: $prefix"
+        }
+        $exitCode=$wrapper.ExitCode
+        if($null -eq $exitCode -or $exitCode -ne 0){
+            throw "Ops launcher completion unverified (exit $exitCode); runtime may be healthy. Wrapper logs: $prefix"
+        }
+        $script:OpsLaunchUncertain=$false
+        Write-Host "PASS Ops launcher returned; checking local/public health. Wrapper logs: $prefix"
+    } finally { $wrapper.Dispose() }
+}
+
 function Start-LocalService {
     param(
         [string]$ServiceName,
@@ -1199,6 +1269,10 @@ function Start-LocalService {
         throw "Missing hidden launcher: $hidden"
     }
     Write-Host "Starting $($Config.DisplayName) hidden (no extra console window)." -ForegroundColor Yellow
+    if($ServiceName -eq 'ops-dashboard'){
+        Invoke-BoundedOpsLauncher -Launcher $hidden -LogDirectory $LogBase
+        return
+    }
     if($ServiceName -eq 'pipeline-runner'){
         if ($script:RunnerSupervisorEnabled) {
             if (-not $script:RunnerSupervisorLease -or $script:RunnerSupervisorTarget -cnotmatch '^[a-f0-9]{40}$') {
@@ -1852,6 +1926,13 @@ try {
 
         if ($Service -eq 'pipeline-runner' -and $script:RunnerLaunchUncertain) {
             Write-Warning 'Runner launch completion uncertain; preserving installed runtime and prior deployment receipt. Use owner-local reconciliation after verifying service identity, source and health. Maintenance release still runs.'
+            Write-DeploymentHistory -Record @{
+                action='deployment_launch_unconfirmed';service=$Service;completed_at_utc=(Get-Date).ToUniversalTime().ToString('o');target_commit=$ResolvedCommit;prior_commit=$PriorCommit;backup=$BackupRoot;result='UNCONFIRMED'
+            }
+            throw $deploymentFailure
+        }
+        if ($Service -eq 'ops-dashboard' -and $script:OpsLaunchUncertain) {
+            Write-Warning 'Ops launch completion uncertain; preserving installed runtime and prior deployment receipt. Verify exact source and health before reconciling; no automatic rollback.'
             Write-DeploymentHistory -Record @{
                 action='deployment_launch_unconfirmed';service=$Service;completed_at_utc=(Get-Date).ToUniversalTime().ToString('o');target_commit=$ResolvedCommit;prior_commit=$PriorCommit;backup=$BackupRoot;result='UNCONFIRMED'
             }
