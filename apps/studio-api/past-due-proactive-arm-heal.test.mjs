@@ -27,6 +27,8 @@ import {
   pastDueIgReelMediaIdPollArmCandidate,
   pastDueYoutubePackageReadyYt0ArmCandidate,
   pastDueIgCarouselAp0cRearmCandidate,
+  pastDueIgCarouselExpiredChildrenCandidate,
+  pastDueIgCarouselStaleLockCandidate,
   pastDueFbStoryCountedNoMediaCandidate,
   pastDueSafetyHoldManualCandidate,
   pastDueUnverifiedRetryFenceCandidate,
@@ -934,6 +936,92 @@ test("YouTube Short package without video id forces YT0", () => {
     publish_status: "Ready to Publish",
     publish_asset_url: URL,
     error_messages: { YouTube_Stage: "YT1", YouTube_Upload_Job_ID: "c57edc6b-ba15-4bb7-8c08" },
+  }), NOW), false);
+});
+
+test("IG Carousel Children Ready with month-old children rearms AP1C and clears the stale lock", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Carousel",
+    publish_status: "Ready to Publish",
+    auto_publish_enabled: true,
+    ig_carousel_status: "Children Ready",
+    ig_carousel_children_ready_count: 4,
+    scheduled_post_date: "2026-12-08T00:29:39.000Z",
+    error_messages: {
+      IG_Carousel_Status: "Children Ready",
+      IG_Carousel_Parent_Status: "Not Created",
+      IG_Carousel_Children_JSON: "{\"created_count\":4,\"verified_at\":\"2026-11-22T03:02:36Z\"}",
+      Publish_Locked_At: "2026-11-22T03:02:37Z",
+      Publish_Started_At: "2026-11-22T03:02:37Z",
+    },
+  });
+  assert.equal(pastDueIgCarouselExpiredChildrenCandidate(r, NOW), true);
+  assert.equal(pastDueIgCarouselStaleLockCandidate(r, NOW), false);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_CAROUSEL_EXPIRED_CHILDREN");
+  assert.equal(patch.body.ig_carousel_status, "Assets Ready");
+  assert.equal(patch.body.ig_carousel_children_ready_count, 0);
+  assert.equal(patch.body.error_messages.IG_Carousel_Error_Stage, "AP4C Parent Publishing");
+  assert.match(patch.body.error_messages.IG_Carousel_Error_Message, /expired media/);
+  assert.equal(patch.body.error_messages.Publish_Locked_At, null);
+  assert.equal(patch.body.error_messages.Platform_Post_ID, undefined);
+});
+
+test("IG Carousel Children Ready with fresh children only clears a stale lock", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Carousel",
+    publish_status: "Ready to Publish",
+    auto_publish_enabled: true,
+    ig_carousel_status: "Children Ready",
+    ig_carousel_children_ready_count: 4,
+    error_messages: {
+      IG_Carousel_Status: "Children Ready",
+      IG_Carousel_Children_JSON: "{\"created_count\":4,\"verified_at\":\"2026-12-08T01:30:00.000Z\"}",
+      Publish_Locked_At: "2026-12-08T01:30:00.000Z",
+    },
+  });
+  assert.equal(pastDueIgCarouselExpiredChildrenCandidate(r, NOW), false);
+  assert.equal(pastDueIgCarouselStaleLockCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_CAROUSEL_STALE_LOCK");
+  assert.equal(patch.body.ig_carousel_status, undefined);
+  assert.equal(patch.body.error_messages.Publish_Locked_At, null);
+});
+
+test("IG Carousel expired-children arm refuses a saved parent, a hold, and a fresh lock", () => {
+  const base = {
+    platform: "Instagram",
+    platform_output_type: "Instagram Carousel",
+    publish_status: "Ready to Publish",
+    auto_publish_enabled: true,
+    ig_carousel_status: "Children Ready",
+    ig_carousel_children_ready_count: 4,
+    error_messages: {
+      IG_Carousel_Children_JSON: "{\"created_count\":4,\"verified_at\":\"2026-11-22T03:02:36Z\"}",
+      Publish_Locked_At: "2026-11-22T03:02:37Z",
+    },
+  };
+  assert.equal(pastDueIgCarouselExpiredChildrenCandidate(row({
+    ...base,
+    error_messages: { ...base.error_messages, IG_Carousel_Parent_Container_ID: "1789" },
+  }), NOW), false);
+  assert.equal(pastDueIgCarouselExpiredChildrenCandidate(row({
+    ...base,
+    publish_hold_reason: "QA hold",
+  }), NOW), false);
+  assert.equal(pastDueIgCarouselStaleLockCandidate(row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Carousel",
+    publish_status: "Ready to Publish",
+    auto_publish_enabled: true,
+    ig_carousel_status: "Children Ready",
+    ig_carousel_children_ready_count: 4,
+    error_messages: {
+      IG_Carousel_Children_JSON: "{\"created_count\":4,\"verified_at\":\"2026-12-08T01:55:00.000Z\"}",
+      Publish_Locked_At: "2026-12-08T01:55:00.000Z",
+    },
   }), NOW), false);
 });
 
