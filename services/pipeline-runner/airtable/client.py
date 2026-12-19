@@ -105,6 +105,14 @@ class AirtableClient:
                                    expected_prior_publish_id=expected_prior_publish_id)
         return {"id": record_id, "fields": fields}
 
+    def commit_ttd2_poll_receipt(self, record_id: str, fields: dict, *,
+                                 expected_lock_at: str, expected_publish_id: str) -> dict:
+        from supabase_pipeline import commit_ttd2_atomic_receipt
+        commit_ttd2_atomic_receipt(self._settings, record_id, fields,
+                                   expected_lock_at=expected_lock_at,
+                                   expected_publish_id=expected_publish_id)
+        return {"id": record_id, "fields": fields}
+
     def update_record(self, table_id: str, record_id: str, fields: dict, *, typecast: bool = False) -> dict:
         from settings_store import commit_setting
 

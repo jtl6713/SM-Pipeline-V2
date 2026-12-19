@@ -111,6 +111,11 @@ def process_request(
         },
     )
 
+    def commit_poll_receipt(fields: dict) -> None:
+        client.commit_ttd2_poll_receipt(record_id, fields,
+                                        expected_lock_at=now,
+                                        expected_publish_id=publish_id)
+
     settings = PipelineSettings(client)
     delay = parse_int(settings.get("TIKTOK_DRAFT_POLL_DELAY_MINUTES"), DEFAULT_POLL_DELAY_MINUTES) or DEFAULT_POLL_DELAY_MINUTES
     max_attempts = parse_int(settings.get("TIKTOK_DRAFT_MAX_POLL_ATTEMPTS"), DEFAULT_MAX_POLL_ATTEMPTS) or DEFAULT_MAX_POLL_ATTEMPTS
@@ -122,10 +127,7 @@ def process_request(
         worker = load_tiktok_settings(settings, output, client=client)
         status_code, body = TikTokDraftClient(base_url=worker["url"], secret=worker["secret"]).draft_status(publish_id)
     except TikTokDraftError as exc:
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
-            record_id,
-            {
+        commit_poll_receipt({
                 **unlock_fields(),
                 "Output_Notes": append_note(output, f"TTD2_STATUS runtime failure at {stamp_minutes()}. {exc}"),
                 "Publish_Status": PUBLISH_STATUS_FAILED,
@@ -135,8 +137,7 @@ def process_request(
                 "Publish_Next_Retry_At": retry_at(VIDEO_RETRY_MINUTES),
                 "Publish_Retry_Eligible": True,
                 "TikTok_Draft_Response_JSON": response_json({"runtime_error_message": str(exc)}),
-            },
-        )
+            })
         return {"processed": True, "retry": True, **result}
 
     status = draft_status_from(body).upper()
@@ -170,10 +171,7 @@ def process_request(
             last_attempt_at=field_str(output, "Last_Publish_Attempt_At"),
         )
     if recovery == "reinit":
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
-            record_id,
-            {
+        commit_poll_receipt({
                 **unlock_fields(),
                 "Output_Notes": append_note(output, f"TTD2 automatically rearming photo draft after TikTok {status} at {stamp_minutes()}."),
                 "Publish_Status": PUBLISH_STATUS_READY,
@@ -187,15 +185,11 @@ def process_request(
                 "TikTok_Draft_Response_JSON": response_json(body),
                 "TikTok_Draft_Poll_Attempt_Count": 0,
                 "TikTok_Draft_Last_Checked_At": now,
-            },
-        )
+            })
         return {"processed": True, "auto_reinit": True, "retry": True, **result}
     if recovery in {"slow_poll", "provider_hold"}:
         provider_hold = recovery == "provider_hold"
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
-            record_id,
-            {
+        commit_poll_receipt({
                 **unlock_fields(),
                 "Publish_Status": PUBLISH_STATUS_FAILED if provider_hold else PUBLISH_STATUS_PUBLISHING,
                 "Publish_Error_Stage": "TTD2_PROVIDER_HOLD" if provider_hold else "TTD2_SLOW_DOWNLOAD",
@@ -211,15 +205,11 @@ def process_request(
                 "TikTok_Draft_Response_JSON": response_json(body),
                 "TikTok_Draft_Last_Checked_At": now,
                 "TikTok_Draft_Poll_Attempt_Count": attempts,
-            },
-        )
+            })
         return {"processed": True, "retry": True, "provider_hold": provider_hold, **result}
 
     if status == INBOX_STATUS:
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
-            record_id,
-            {
+        commit_poll_receipt({
                 **unlock_fields(),
                 "Music_Status": MUSIC_MANUAL,
                 "Output_Notes": append_note(
@@ -246,17 +236,13 @@ def process_request(
                 "TikTok_Manual_Completion_Token": token,
                 "TikTok_Draft_Poll_Attempt_Count": attempts,
                 "TikTok_Draft_Public_Post_IDs_JSON": json_text(public_ids) if public_ids else "",
-            },
-        )
+            })
         result["needs_email"] = True
         result["tiktok_draft_status"] = STATUS_DELIVERED
         return {"processed": True, **result}
 
     if status == COMPLETE_STATUS:
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
-            record_id,
-            {
+        commit_poll_receipt({
                 **unlock_fields(),
                 "Publish_Status": PUBLISH_STATUS_READY,
                 "Platform_Post_ID": public_ids[0] if public_ids else "",
@@ -273,17 +259,13 @@ def process_request(
                 "TikTok_Manual_Completion_Token": token,
                 "TikTok_Draft_Poll_Attempt_Count": attempts,
                 "TikTok_Draft_Public_Post_IDs_JSON": json_text(public_ids) if public_ids else "",
-            },
-        )
+            })
         result["needs_email"] = True
         result["tiktok_draft_status"] = STATUS_MANUAL_RECEIVED
         return {"processed": True, **result}
 
     if status == FAILED_STATUS:
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
-            record_id,
-            {
+        commit_poll_receipt({
                 **unlock_fields(),
                 "Publish_Status": PUBLISH_STATUS_FAILED,
                 "Publish_Error_Stage": "TTD2_FAILED",
@@ -295,15 +277,11 @@ def process_request(
                 "TikTok_Draft_Response_JSON": response_json(body),
                 "TikTok_Draft_Last_Checked_At": now,
                 "TikTok_Draft_Poll_Attempt_Count": attempts,
-            },
-        )
+            })
         result["terminal"] = timed_out
         return {"processed": True, "retry": not timed_out, **result}
 
-    client.update_record(
-        PLATFORM_OUTPUTS_TABLE,
-        record_id,
-        {
+    commit_poll_receipt({
             **unlock_fields(),
             "Publish_Status": PUBLISH_STATUS_FAILED if timed_out else PUBLISH_STATUS_PUBLISHING,
             "Publish_Error_Stage": "TTD2_TIMEOUT" if timed_out else "",
@@ -319,8 +297,7 @@ def process_request(
             "TikTok_Draft_Response_JSON": response_json(body),
             "TikTok_Draft_Last_Checked_At": now,
             "TikTok_Draft_Poll_Attempt_Count": attempts,
-        },
-    )
+        })
     result["still_processing"] = not timed_out
     result["terminal"] = timed_out
     return {"processed": True, **result}
