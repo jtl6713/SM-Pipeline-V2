@@ -21,6 +21,7 @@ from audio.voiceover_duration import (
 )
 from r4.render_request import choose_render_request, studio_visual_integrity_error, timing_blocks_render, voiceover_is_required, voiceover_url
 from render.fields import field, field_str, first_linked_id
+from render.isolated_narration_4891 import MARKER as ISOLATED_NARRATION_MARKER, owns_staged_output
 from render.remotion_client import RemotionClient
 from render.settings import get_render_server_url, get_render_volumes
 from render.studio_revision import manifest_studio_revision, render_package_revision_error, studio_revision_error
@@ -188,6 +189,7 @@ def render_snapshot_identity(output: dict[str, Any]) -> tuple[str, ...]:
         "Voiceover_URL",
         "Studio_Story_Voiceover_Receipt_JSON",
         "Studio_Little_Tokyo_Narration_Revision_4632",
+        ISOLATED_NARRATION_MARKER,
         "Voiceover_Render_Volume",
         "Music_Volume",
         "Music_Ducked_Volume",
@@ -248,6 +250,12 @@ def process_one(
             "reason": "no_eligible_platform_output",
             "make_scenario_id": MAKE_SCENARIO_ID,
         }
+
+    # A staged correction has no launch authority; do not touch the parent,
+    # run Story TTS, or adopt an old claim through any ordinary R4 branch.
+    if owns_staged_output(output):
+        return {"processed": False, "reason": "isolated_narration_pending_governed_execution_4891",
+                "output_record_id": output["id"]}
 
     from studio_produce import queued_governors_recovery as governors
     if output.get("id") in governors.TARGETS:

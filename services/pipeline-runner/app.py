@@ -52,6 +52,10 @@ settings = load_settings()
 
 app = Flask(__name__)
 
+# Protected dispatch proves the actual loaded revision, not a static version label.
+from render.isolated_narration_scope_4891 import source_identity as _source_identity_4891
+_FACTORY_4891_SOURCE = _source_identity_4891()
+
 
 def _verify_secret() -> tuple[dict | None, int | None]:
     expected = settings.get("pipeline_runner_shared_secret", "").strip()
@@ -498,6 +502,73 @@ def workload_diagnostics():
     return jsonify({"ok": True, **snapshot}), 200
 
 
+@app.post("/admin/factory/narration-4891")
+def exact_factory_narration_4891():
+    """Disabled-by-default, loopback authenticated exact nine-output recovery.
+    The request cannot submit a script, URL, revision, claim, or arbitrary ID.
+    No stage, scheduler or general recovery selector calls this endpoint.
+    """
+    if not settings.get("pipeline_runner_shared_secret","").strip():
+        return jsonify(ok=False,error="runner_auth_unconfigured"),503
+    denied,code=_require_loopback()
+    if denied is not None:
+        return denied,code
+    # For this paid and render-capable route, do not use the optional
+    # Docker-private-network exception of the general loopback helper.
+    try:
+        if not ipaddress.ip_address(request.remote_addr or "").is_loopback:
+            return jsonify(ok=False,error="direct_loopback_required"),403
+    except ValueError:
+        return jsonify(ok=False,error="direct_loopback_required"),403
+    denied,code=_verify_secret()
+    if denied is not None:
+        return denied,code
+    if (recovery_read_only() or not workload_governor.enabled()
+            or not _FACTORY_4891_SOURCE or request.headers.get("X-Studio-4891-Source")!=_FACTORY_4891_SOURCE
+            or _source_identity_4891()!=_FACTORY_4891_SOURCE):
+        return jsonify(ok=False,error="exact_correction_not_activated"),503
+    if request.content_length is None or not 1<=request.content_length<=1024:
+        return jsonify(ok=False,error="invalid_exact_request"),422
+    from render.isolated_narration_scope_4891 import exact_request,PROFILE,VOICE
+    from render.isolated_narration_render_4891 import governed_audio_and_launch,governed_exact_render
+    from supabase_pipeline import _rest,supabase_configured,studio_write_source
+    try:
+        operation,scope=exact_request(request.get_json(silent=True))
+    except (ValueError,TypeError,KeyError):
+        return jsonify(ok=False,error="invalid_exact_request"),422
+    if not supabase_configured(settings) or studio_write_source(settings)!="supabase":
+        return jsonify(ok=False,error="canonical_write_source_unverified"),503
+    if operation!="source_preflight" and os.environ.get("STUDIO_4891_EXACT_CORRECTION_ENABLED","").strip().lower()!="true":
+        return jsonify(ok=False,error="exact_correction_not_activated"),503
+    try:
+        if operation=="source_preflight":
+            with workload_governor.exact_preparation_slot(wait_seconds=0) as owned:
+                owned()
+                rows=_rest(settings,"rpc/studio_4891_source_review_preflight","POST",{"p_outputs":scope["output_ids"]},prefer="return=representation")
+                if not isinstance(rows,list) or len(rows)!=9 or {v.get("output_id") for v in rows}!=set(scope["output_ids"]):
+                    return jsonify(ok=False,error="exact_source_preflight_unverified"),409
+                return jsonify(ok=True,result={"status":"source_preflight","reviews":rows,"publishing_authorized":False})
+        if operation=="stage_group":
+            with workload_governor.exact_preparation_slot(wait_seconds=0) as owned:
+                owned()
+                result=_rest(settings,"rpc/studio_4891_stage_exact_group","POST",
+                    {"p_members":scope["members"],"p_actor":"protected-runner:4891"},prefer="return=representation")
+                if not isinstance(result,dict) or result.get("accepted") is not True or result.get("publishing_authorized") is not False:
+                    return jsonify(ok=False,error="exact_group_admission_unverified"),409
+                return jsonify(ok=True,result=result)
+        client=AirtableClient() # canonical Supabase-only compatibility adapter
+        if operation=="audio_launch_group":
+            result=governed_audio_and_launch(client=client,settings=settings,claim_id=scope["claim_id"],
+                outputs=[{"record_id":v["record_id"],"revision_id":v["revision_id"]} for v in scope["members"]],
+                profile_id=PROFILE,content_item_id=scope["content_item_id"],voice_id=VOICE,narration=scope["narration"])
+        else:
+            result=governed_exact_render(client=client,settings=settings,**scope,
+                phase="launch" if operation=="launch_output" else "harvest")
+        return jsonify(ok=result.get("status")!="deferred",result=result),200 if result.get("status")!="deferred" else 409
+    except Exception:
+        return jsonify(ok=False,error="exact_correction_unconfirmed"),409
+
+
 @app.post("/admin/workload/smv1-maintenance")
 def smv1_maintenance():
     if not settings.get("pipeline_runner_shared_secret","").strip():
@@ -547,6 +618,8 @@ def health():
             "version": settings["service_version"],
             "studio_concurrent_render_trial": trial_enabled(),
             "studio_concurrent_render_claim_protocol": 1,
+            "factory_narration_4891_source": _FACTORY_4891_SOURCE,
+            "factory_narration_4891_enabled": os.environ.get("STUDIO_4891_EXACT_CORRECTION_ENABLED","").strip().lower()=="true",
             "studio_native_gallery_companion_2873": True,
             "studio_native_gallery_distinct_recovery_2873": True,
             "studio_native_gallery_fanout_release_4522": True,

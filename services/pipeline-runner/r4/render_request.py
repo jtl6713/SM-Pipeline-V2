@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from render.fields import field, field_str, parse_json_field
+from render.isolated_narration_4891 import require_ordinary_render_allowed
 from render.youtube_first_frame import youtube_first_frame_enabled_for_output
 from audio.voiceover_duration import voiceover_is_disabled
 
@@ -214,6 +215,7 @@ def studio_visual_integrity_error(output: dict[str, Any], payload: dict[str, Any
 
 
 def voiceover_url(output: dict[str, Any], content_item: dict[str, Any] | None = None) -> str:
+    require_ordinary_render_allowed(output)
     from studio_produce.story_voiceover import is_story
     if is_story(output):
         return field_str(output, "Voiceover_URL")
@@ -273,6 +275,7 @@ def _little_tokyo_corrected_text(output: dict[str, Any], content_item: dict[str,
 
 
 def render_voiceover_text(output: dict[str, Any], content_item: dict[str, Any] | None = None) -> str:
+    require_ordinary_render_allowed(output)
     revised = _little_tokyo_corrected_text(output, content_item)
     if revised is not None:
         return revised

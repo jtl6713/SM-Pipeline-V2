@@ -1,0 +1,71 @@
+name: Isolated Factory narration admission 4891
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-api/isolated-narration-admission-4891*'
+      - 'apps/studio-api/tests/isolated-narration-admission-4891.sql'
+      - 'repair/sql/issue4891-review-narration-admission-candidate.sql'
+      - 'repair/sql/issue4891-shared-audio-candidate.sql'
+      - 'repair/sql/issue4891-held-caption-candidate.sql'
+      - 'apps/studio-api/tests/isolated-held-caption-4891.sql'
+      - 'apps/studio-api/tests/isolated-narration-audio-4891.sql'
+      - 'services/pipeline-runner/render/isolated_narration_audio_4891.py'
+      - 'services/pipeline-runner/render/isolated_narration_runtime_4891.py'
+      - 'services/pipeline-runner/tests/test_isolated_narration_audio_4891.py'
+      - 'services/pipeline-runner/render/isolated_narration_4891.py'
+      - 'services/pipeline-runner/r4/processor.py'
+      - 'services/pipeline-runner/r4/render_request.py'
+      - 'services/pipeline-runner/tests/test_isolated_narration_4891.py'
+      - 'repair/sql/issue4891-isolated-render-candidate.sql'
+      - 'repair/sql/issue4891-protected-source-review-candidate.sql'
+      - 'apps/studio-api/tests/isolated-narration-source-review-4891.sql'
+      - 'apps/studio-api/tests/isolated-narration-render-4891.sql'
+      - 'apps/studio-api/quality-narration-4891*'
+      - 'services/pipeline-runner/render/isolated_narration_render_4891.py'
+      - 'services/pipeline-runner/render/isolated_narration_scope_4891.py'
+      - 'services/pipeline-runner/app.py'
+      - 'repair/scripts/issue4891-exact-protected-render.py'
+      - '.github/workflows/issue4891-exact-protected-render.yml'
+      - 'services/pipeline-runner/tests/test_isolated_narration_render_4891.py'
+      - 'apps/studio-api/qa-agent-auth.mjs'
+      - 'scripts/studio*qa*'
+      - '.github/workflows/issue4891-isolated-narration-admission-ci.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-ci-only
+          POSTGRES_DB: narration_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d narration_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test apps/studio-api/isolated-copy-correction-4891.test.mjs apps/studio-api/isolated-narration-admission-4891.test.mjs apps/studio-api/quality-narration-4891.test.mjs
+      - name: Disposable PostgreSQL admission and sibling isolation
+        env:
+          PGPASSWORD: synthetic-ci-only
+        run: psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/isolated-narration-admission-4891.sql -f apps/studio-api/tests/isolated-narration-audio-4891.sql -f apps/studio-api/tests/isolated-held-caption-4891.sql -f apps/studio-api/tests/isolated-narration-render-4891.sql -f apps/studio-api/tests/isolated-narration-source-review-4891.sql
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install requests==2.32.3
+      - run: python -m py_compile scripts/studio_narration_qa_4891.py scripts/studio_qa_agent.py repair/scripts/issue4891-exact-protected-render.py services/pipeline-runner/app.py
+      - name: Ordinary Runner fallback and late-marker fence
+        env:
+          PYTHONPATH: services/pipeline-runner
+        run: python -m unittest discover -s services/pipeline-runner/tests -p 'test_isolated_narration*_4891.py' -v
