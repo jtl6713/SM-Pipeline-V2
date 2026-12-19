@@ -44,7 +44,7 @@ CREATE TRIGGER stamp_platform_output_publish_hold BEFORE UPDATE OF do_not_publis
  FOR EACH ROW EXECUTE FUNCTION public.fixture_stamp_platform_output_publish_hold();
 -- Production #2563 parity: Meta Changes Requested without actual human
 -- decision is rewritten to held In Production (do not fabricate a receipt).
-CREATE FUNCTION public.fixture_meta_rework_provenance() RETURNS trigger LANGUAGE plpgsql AS $
+CREATE FUNCTION public.fixture_meta_rework_provenance() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.platform IN ('Instagram','Facebook')
    AND (NEW.output_status='Changes Requested' OR NEW.review_status='Changes Requested')
@@ -55,7 +55,7 @@ BEGIN
   NEW.error_messages:=coalesce(NEW.error_messages,'{}')||'{"SM_False_Changes_Requested_Recurrence_2563":{"publishing_authorized":false}}';
  END IF;
  RETURN NEW;
-END $;
+END $$;
 CREATE TRIGGER zz_fixture_meta_rework_provenance BEFORE UPDATE ON public.platform_outputs
  FOR EACH ROW EXECUTE FUNCTION public.fixture_meta_rework_provenance();
 INSERT INTO public.content_items VALUES('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
