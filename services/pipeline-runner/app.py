@@ -53,7 +53,7 @@ settings = load_settings()
 app = Flask(__name__)
 
 # Protected dispatch proves the actual loaded revision, not a static version label.
-from render.isolated_narration_scope_4891 import source_identity as _source_identity_4891
+from render.isolated_narration_scope_4891 import source_identity as _source_identity_4891, activation_lease_valid as _activation_lease_4891
 _FACTORY_4891_SOURCE = _source_identity_4891()
 
 
@@ -538,7 +538,7 @@ def exact_factory_narration_4891():
         return jsonify(ok=False,error="invalid_exact_request"),422
     if not supabase_configured(settings) or studio_write_source(settings)!="supabase":
         return jsonify(ok=False,error="canonical_write_source_unverified"),503
-    if operation!="source_preflight" and os.environ.get("STUDIO_4891_EXACT_CORRECTION_ENABLED","").strip().lower()!="true":
+    if operation!="source_preflight" and not _activation_lease_4891(_FACTORY_4891_SOURCE):
         return jsonify(ok=False,error="exact_correction_not_activated"),503
     try:
         if operation=="source_preflight":
@@ -619,7 +619,7 @@ def health():
             "studio_concurrent_render_trial": trial_enabled(),
             "studio_concurrent_render_claim_protocol": 1,
             "factory_narration_4891_source": _FACTORY_4891_SOURCE,
-            "factory_narration_4891_enabled": os.environ.get("STUDIO_4891_EXACT_CORRECTION_ENABLED","").strip().lower()=="true",
+            "factory_narration_4891_enabled": _activation_lease_4891(_FACTORY_4891_SOURCE),
             "studio_native_gallery_companion_2873": True,
             "studio_native_gallery_distinct_recovery_2873": True,
             "studio_native_gallery_fanout_release_4522": True,

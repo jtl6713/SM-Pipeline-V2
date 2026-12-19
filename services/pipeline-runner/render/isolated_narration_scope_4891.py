@@ -1,7 +1,10 @@
 """Deployment-pinned, owner-authorized #4891 exact cohort. No callers can
 supply arbitrary IDs, scripts, URLs, timestamps or claim identifiers."""
 import hashlib
+import json
+import re
 import uuid
+from datetime import datetime,timezone,timedelta
 from pathlib import Path
 
 SOURCE_FILES=("app.py","render/isolated_narration_scope_4891.py","render/isolated_narration_render_4891.py",
@@ -16,6 +19,50 @@ def source_identity(root=None):
         return h.hexdigest()
     except OSError:
         return None
+
+# Explicit protected host activation, scoped to the nine immutable identities.
+# The prior persistent environment flag cannot authorize paid or render work.
+ACTIVATION_LEASE_FILE="issue4891-active-lease.json"
+ACTIVATION_SCHEMA="studio.4891-execution-lease.1"
+ACTIVATION_SCOPE="exact-la-nine"
+ACTIVATION_FIELDS={"schema","scope","source_sha256","manifest_sha256","review_run_id","issued_at","expires_at","enabled","publishing_authorized"}
+
+def activation_lease_valid(source,root=None,now=None):
+    """Read a maximum of 4097 local bytes; no database or provider access.
+    A lease is valid only for the current source, for at most two hours.
+    Any missing, stale, malformed or wrong-scope gate fails closed.
+    """
+    if not isinstance(source,str) or not re.fullmatch(r"[a-f0-9]{64}",source):
+        return False
+    root=Path(root) if root else Path(__file__).resolve().parent.parent
+    try:
+        path=root/"logs"/ACTIVATION_LEASE_FILE
+        if path.is_symlink():
+            return False
+        with path.open("rb") as f:
+            body=f.read(4097)
+        if len(body)>4096:
+            return False
+        lease=json.loads(body)
+        if (not isinstance(lease,dict) or set(lease)!=ACTIVATION_FIELDS
+            or lease["schema"]!=ACTIVATION_SCHEMA or lease["scope"]!=ACTIVATION_SCOPE
+            or lease["source_sha256"]!=source or lease["enabled"] is not True
+            or lease["publishing_authorized"] is not False
+            or not isinstance(lease["manifest_sha256"],str)
+            or not re.fullmatch(r"[a-f0-9]{64}",lease["manifest_sha256"])
+            or not isinstance(lease["review_run_id"],str)
+            or not re.fullmatch(r"[0-9]{1,20}",lease["review_run_id"])):
+            return False
+        issued=datetime.fromisoformat(lease["issued_at"])
+        expiry=datetime.fromisoformat(lease["expires_at"])
+        current=now if now is not None else datetime.now(timezone.utc)
+        return (issued.utcoffset()==timedelta(0) and expiry.utcoffset()==timedelta(0)
+                and current.utcoffset()==timedelta(0)
+                and timedelta(0)<expiry-issued<=timedelta(hours=2)
+                and issued<=current<expiry)
+    except (OSError,ValueError,TypeError,KeyError,OverflowError,AttributeError):
+        return False
+
 
 PROFILE="aa4b857d-e588-46aa-97ba-77cdd3c25dff"
 VOICE="hv8WzBOrsvuSUeIQGOCM"

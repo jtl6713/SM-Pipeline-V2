@@ -7,6 +7,8 @@ import argparse
 import json
 import os
 import re
+import uuid
+from datetime import datetime,timezone,timedelta
 from pathlib import Path
 import requests
 from dotenv import dotenv_values
@@ -16,10 +18,45 @@ GROUPS={"ktown-feed","ktown-story","little-tokyo-feed"}
 OUTPUTS={12977,13154,13155,13156,13188,13189,13190,13191,13192}
 
 def target_for(operation,target):
-    if operation=="source_preflight" and target=="all-nine": return target
+    if operation in ("source_preflight","activate_lease","deactivate_lease") and target=="all-nine": return target
     if operation in ("stage_group","audio_launch_group") and target in GROUPS: return target
     if operation in ("launch_output","harvest_output") and re.fullmatch(r"[0-9]{5}",target) and int(target) in OUTPUTS: return int(target)
     raise ValueError("exact_operation_outside_scope")
+
+def write_lease(args,enabled):
+    folder=Path.cwd()/"Services"/"pipeline-runner"/"service"/"logs"
+    if not folder.is_dir() or folder.is_symlink(): raise RuntimeError("activation_lease_directory_invalid")
+    now=datetime.now(timezone.utc)
+    lease={"schema":"studio.4891-execution-lease.1","scope":"exact-la-nine","source_sha256":args.source,
+        "manifest_sha256":args.manifest_sha if enabled else "0"*64,"review_run_id":args.run_id,
+        "issued_at":now.isoformat(),"expires_at":(now+timedelta(hours=2) if enabled else now).isoformat(),
+        "enabled":enabled,"publishing_authorized":False}
+    # History is unique per approved workflow run; a lost ACK is reconciled
+    # using this receipt, never by creating a second lease implicitly.
+    audit=folder/("issue4891-execution-lease-"+args.run_id+".json")
+    with audit.open("x",encoding="utf-8") as out:
+        json.dump(lease,out,separators=(",",":"))
+        out.flush();os.fsync(out.fileno())
+    active=folder/"issue4891-active-lease.json"
+    tmp=folder/("issue4891-lease-"+uuid.uuid4().hex+".tmp")
+    try:
+        with tmp.open("x",encoding="utf-8") as out:
+            json.dump(lease,out,separators=(",",":"))
+            out.flush();os.fsync(out.fileno())
+        os.replace(tmp,active)
+    finally:
+        if tmp.exists(): tmp.unlink()
+    return lease
+
+def verify_lease(session,args,lease):
+    verified=session.get(LOCAL+"/health",timeout=15,allow_redirects=False)
+    verified.raise_for_status()
+    check=verified.json()
+    if check.get("factory_narration_4891_enabled") is not lease["enabled"] or check.get("factory_narration_4891_source")!=args.source:
+        raise RuntimeError("activation_health_readback_unverified")
+    print("NARRATION_4891="+json.dumps({"operation":args.operation,"target":"all-nine",
+        "status":"activated" if lease["enabled"] else "deactivated","expires_at":lease["expires_at"],
+        "publishing_authorized":False},separators=(",",":")),flush=True)
 
 def main():
     parser=argparse.ArgumentParser()
@@ -27,10 +64,14 @@ def main():
     parser.add_argument("--target",required=True)
     parser.add_argument("--source",required=True)
     parser.add_argument("--run-id",required=True)
+    parser.add_argument("--manifest-sha",default="")
     args=parser.parse_args()
     target=target_for(args.operation,args.target)
     if not re.fullmatch(r"[0-9]{1,20}",args.run_id): raise ValueError("run_identity_invalid")
     if not re.fullmatch(r"[a-f0-9]{64}",args.source): raise ValueError("source_identity_invalid")
+    if args.operation=="activate_lease":
+        if not re.fullmatch(r"[a-f0-9]{64}",args.manifest_sha): raise ValueError("reviewed_manifest_sha_invalid")
+    elif args.manifest_sha: raise ValueError("unexpected_manifest_sha")
     env=dotenv_values(Path.cwd()/"Services"/"pipeline-runner"/"service"/".env")
     secret=env.get("PIPELINE_RUNNER_SHARED_SECRET") or os.environ.get("PIPELINE_RUNNER_SHARED_SECRET")
     if not secret: raise RuntimeError("protected_runner_credential_unavailable")
@@ -40,7 +81,14 @@ def main():
         h.raise_for_status();health=h.json()
         if health.get("factory_narration_4891_source")!=args.source:
             raise RuntimeError("protected_runner_source_mismatch")
-        if args.operation!="source_preflight" and health.get("factory_narration_4891_enabled") is not True:
+        if args.operation=="deactivate_lease":
+            # Cleanup does not require healthy database/governor admission.
+            verify_lease(session,args,write_lease(args,False))
+            return
+        if args.operation=="activate_lease":
+            if health.get("factory_narration_4891_enabled") is not False:
+                raise RuntimeError("exact_activation_already_active_or_unknown")
+        elif args.operation!="source_preflight" and health.get("factory_narration_4891_enabled") is not True:
             raise RuntimeError("exact_correction_not_activated")
         if (health.get("studio_write_source")!="supabase" or health.get("supabase_pipeline_writes") is not True
                 or health.get("recovery_read_only") is not False or health.get("workload_governor_enabled") is not True
@@ -52,6 +100,9 @@ def main():
         if (state.get("enabled") is not True or state.get("database_circuit_phase")!="closed"
                 or state.get("admission_paused") is not False or state.get("smv1_maintenance_active") is not False):
             raise RuntimeError("protected_governor_unavailable")
+        if args.operation=="activate_lease":
+            verify_lease(session,args,write_lease(args,True))
+            return
         # Exactly one authorized operation. Never resend after timeout.
         response=session.post(LOCAL+"/admin/factory/narration-4891",headers=headers,json={"operation":args.operation,"target":target},
             timeout=480,allow_redirects=False)
