@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
+from urllib.error import HTTPError
 
 PHASES = {"inspect", "reserve", "crop", "preview", "rebind"}
 ALIAS = "rec4874Bryant0001"
@@ -77,6 +78,19 @@ if __name__=="__main__":
         if len(sys.argv)!=3:raise ValueError("phase_scope_unverified")
         phase=sys.argv[1];state=run(phase,sys.argv[2],Path.cwd())
         print("BRYANT4874_PHASE="+json.dumps({"phase":phase,"state":state,"publishing_authorized":False},separators=(",",":")),flush=True)
+    except HTTPError as exc:
+        # Report only fixed local endpoint safety classifications, never bodies.
+        error="phase_or_transport_unverified_no_retry"
+        try:
+            raw=exc.read(8193)
+            response=json.loads(raw) if len(raw)<=8192 else {}
+            code=response.get("error") if isinstance(response,dict) else None
+            if code in {"replacement_admission_deferred","replacement_runtime_identity_unverified","replacement_unconfirmed_readback_required","runner_auth_unconfigured","invalid_replacement_request"}:
+                error=code
+        except Exception:
+            pass
+        print("BRYANT4874_BLOCKED="+error,flush=True)
+        sys.exit(1)
     except Exception:
         # No response/body/credentials emitted. Inspect separate exact durable state before any later mutation.
         print("BRYANT4874_BLOCKED=phase_or_transport_unverified_no_retry",flush=True)
