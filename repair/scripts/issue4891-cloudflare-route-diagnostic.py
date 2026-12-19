@@ -67,6 +67,13 @@ def main():
     if not config["success"] or config["http"] != 200:
         probe("tunnel_detail", tunnel_url, token)
         probe("tunnel_config_http1", tunnel_url + "/configurations", token, http1=True)
+    # If a separately authorized token is present, prove that route independently.
+    # Never use it for Worker administration or silently fall back to it.
+    dedicated = os.environ.get("CLOUDFLARE_TUNNEL_API_TOKEN", "")
+    if dedicated:
+        if dedicated != dedicated.strip() or any(c in dedicated for c in "\r\n"):
+            raise SystemExit("dedicated token environment is malformed (no secret logged)")
+        probe("dedicated_tunnel_config", tunnel_url + "/configurations", dedicated)
     # Completion means only the diagnosis ran. It never authorizes a deployment.
 
 class SummaryTests(unittest.TestCase):
