@@ -450,6 +450,14 @@ def try_list_supabase_records(
                    "compat_replace_fingerprint:error_messages->Replace_Fingerprint")
     elif output_promote_only:
         select += ",compat_output_notes:error_messages->Output_Notes"
+    # Explicit small field lists must constrain the wire projection, not just
+    # filter the result after downloading entire receipt bags and joins.
+    # Retain the older three proof-specific shapes unchanged.
+    field_projection = None
+    if not (output_identity_only or output_dispatch_only or output_promote_only):
+        field_projection = _explicit_field_projection(table_id, fields)
+        if field_projection:
+            select = field_projection[0]
     if "->>" in order_column:
         order_clause = f"{order_column}.{direction}.nullslast"
     else:
@@ -465,6 +473,8 @@ def try_list_supabase_records(
         logger.warning("supabase runner read failed for %s; using Airtable: %s", table_id, error)
         return None
     stopped = table_id in FALLBACK_STOPPED_TABLES
+    if field_projection and not isinstance(payload, list):
+        return None
     if not isinstance(payload, list) or not payload:
         return [] if stopped else None
     records = []
@@ -485,6 +495,12 @@ def try_list_supabase_records(
                     value = row.get(aliases[name])
                     if name not in shaped["fields"] and value is not None:
                         shaped["fields"][name] = value
+        elif field_projection:
+            # An incomplete response is unavailable, never an empty match
+            # or permission to retry with a full payload.
+            if any(key not in row for key in field_projection[2]):
+                return None
+            shaped = _shape_explicit_fields(row, columns, field_projection[1])
         else:
             shaped = _record_from_row(row, table_id)
         # Unmarked rows are still valid when Supabase is the runner read
@@ -514,6 +530,80 @@ _CONTENT_ITEM_REQUEST_EMBED = (
     "content_profile_id,production_requests!content_items_production_request_id_fkey("
     "id,production_notes,selected_photo_identity:production_job->selected_photo_identity))"
 )
+
+
+# Maps exactly the compatibility bags used by _record_from_row. The output
+# management projection only excludes historical audit/preflight keys, none
+# of which are in _OUTPUT_FIELDS; individual mapped-key reads preserve its
+# typed-first/legacy-fallback semantics without transferring the full bag.
+_EXPLICIT_FIELD_BAGS = {
+    PLATFORM_OUTPUTS_TABLE: "error_messages",
+    CONTENT_ITEMS_TABLE: "extras",
+    PRODUCTION_REQUESTS_TABLE: "publish_status",
+    MEDIA_ASSETS_TABLE: "metadata",
+}
+# These two output values may be derived from additional data in the full
+# shaper. Keep their existing complete read until a dependency-specific
+# projection is audited. Linked/synthetic/unmapped fields likewise stay on
+# their existing path, and exact get_record/transaction reads never use this.
+_OUTPUT_PROJECTION_EXCLUDED = frozenset({"Output_Title", "FB_Resolved_Publish_Mode"})
+
+
+def _explicit_field_projection(
+    table_id: str, fields: list[str] | None,
+) -> tuple[str, list[tuple[str, str, str | None]], set[str]] | None:
+    """Build a bounded typed + legacy JSON-key SELECT for explicit flat fields.
+
+    JSON (not text) arrows preserve booleans, numbers, arrays and objects.
+    Only known server-side mappings are allowed; no caller-supplied SQL/path.
+    A null typed value retains the legacy key exactly as full shaping does.
+    """
+    bag = _EXPLICIT_FIELD_BAGS.get(table_id)
+    columns = _columns_for(table_id)
+    if not bag or not fields or len(fields) > 12 or any(name not in columns for name in fields):
+        return None
+    if table_id == PLATFORM_OUTPUTS_TABLE and _OUTPUT_PROJECTION_EXCLUDED.intersection(fields):
+        return None
+    selected = ["airtable_record_id"]
+    required = {"airtable_record_id"}
+    aliases: list[tuple[str, str, str | None]] = []
+    for index, name in enumerate(dict.fromkeys(fields)):
+        column = columns[name]
+        if column not in required:
+            selected.append(column)
+            required.add(column)
+        alias = f"compat_explicit_{index}"
+        # The known Media Asset mappings contain spaces; PostgREST's quoted
+        # JSON path names preserve those exact legacy keys.
+        key = f'"{name}"' if " " in name else name
+        selected.append(f"{alias}:{bag}->{key}")
+        required.add(alias)
+        secondary = None
+        if table_id == MEDIA_ASSETS_TABLE and name == "Google Drive URL":
+            # The full media shaper additionally supports this lower-case key.
+            secondary = f"{alias}_secondary"
+            selected.append(f"{secondary}:metadata->google_drive_url")
+            required.add(secondary)
+        aliases.append((name, alias, secondary))
+    return ",".join(selected), aliases, required
+
+
+def _shape_explicit_fields(
+    row: dict, columns: dict[str, str], aliases: list[tuple[str, str, str | None]],
+) -> dict | None:
+    shaped = _shaped(row, columns, [name for name, _, _ in aliases])
+    if not shaped:
+        return None
+    values = shaped["fields"]
+    for name, alias, secondary in aliases:
+        if name in values:
+            continue  # Non-null typed value wins, including False/0/"".
+        value = row[alias]
+        if value is not None:
+            values[name] = value
+        elif secondary and row[secondary]:
+            values[name] = row[secondary]
+    return shaped
 
 
 def _list_select(table_id: str) -> str:

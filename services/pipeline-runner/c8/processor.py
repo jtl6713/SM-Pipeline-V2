@@ -95,6 +95,7 @@ def _find_existing(
         ),
         view=C8_EXISTING_OUTPUTS_VIEW,
         max_records=5,
+        fields=["Publish_Status"],  # Existing output ID + C9 eligibility only.
     )
     return rows[0] if rows else None
 
