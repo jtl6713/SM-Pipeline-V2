@@ -59,6 +59,10 @@ export function readyDiscoveryDecision({scope, feed, checkpoint, timeCoverageCom
     return {action:"discover", reason:"head_regressed"};
   if (feed.head > checkpoint.acknowledged_head)
     return {action:"discover", reason:"material_change"};
+  // An observation from before the completed scan cannot prove that no
+  // material event arrived during that scan, even inside the maximum age.
+  if (feed.observed_at_ms < checkpoint.completed_at_ms)
+    return {action:"discover", reason:"pre_checkpoint_observation"};
   if (nowMs >= checkpoint.next_reconcile_ms)
     return {action:"discover", reason:"reconciliation_due"};
   return {action:"skip_discovery_only", reason:"covered_unchanged"};
