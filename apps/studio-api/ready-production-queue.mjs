@@ -557,6 +557,7 @@ export async function readyProductionClaim(bucket, ideaId, owner, nowMs = Date.n
       stage: "claimed",
       prior_stage: value.stage || null,
       ...(value.pressure_change_witness!==undefined ? {pressure_change_witness:null} : {}),
+      ...(value.pressure_denial_witness!==undefined ? {pressure_denial_witness:null} : {}),
       attempts: Number(value.attempts || 0) + 1,
       consecutive_admission_deferrals: 0,
       owner,
@@ -604,6 +605,7 @@ export function readyProductionFailure(error) {
 export async function readyProductionFinishClaim(bucket, lease, outcome = {}, nowMs = Date.now()) {
   if (!lease?.key || !lease?.owner) return null;
   const status = String(outcome.status || "retry_wait");
+  const {pressure_denial_observation: denialObservation, ...safeOutcome}=outcome;
   // A late ordinary pressure denial is not a completion by a current owner.
   // Return an explicit unconfirmed result instead of echoing newer R2 state.
   const ordinaryPressureOutcome = status==="retry_wait" && outcome.stage==="production_backpressure"
@@ -637,9 +639,11 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
       : status === "awaiting_review"
         ? Math.max(60 * 1000, Math.min(5 * 60 * 1000, Number(outcome.review_poll_delay_ms) || 3 * 60 * 1000))
         : 0;
-    return {
+    const next = {
       ...value,
-      ...outcome,
+      ...safeOutcome,
+      pressure_change_witness:null,
+      pressure_denial_witness:null,
       ...(pressureDeferral ? {
         attempts: value.attempts - 1,
         consecutive_pressure_deferrals: Number(value.consecutive_pressure_deferrals || 0) + 1,
@@ -652,6 +656,18 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
       updated_at: new Date(nowMs).toISOString(),
       last_error: outcome.last_error == null ? null : String(outcome.last_error).slice(0, 500),
     };
+    // The future trusted adapter must capture generation WITH the actual
+    // denial, not reconstruct it from a later change-feed observation.
+    if (pressureDeferral && denialObservation?.denial_kind==="capacity" &&
+        denialObservation.denial_owner===value.owner &&
+        denialObservation.denial_attempt===value.attempts &&
+        denialObservation.denial_reason===outcome.pressure_reason &&
+        ["global_production_pressure","profile_production_pressure",
+         "committed_production_pressure","committed_profile_production_pressure"].includes(outcome.pressure_reason) &&
+        denialObservation.observed_at_ms>=Date.parse(value.updated_at)) {
+      next.pressure_denial_witness=pressureWitnessFingerprint(next,denialObservation,nowMs);
+    }
+    return next;
   });
   return stalePressure ? null : completed;
 }
@@ -685,16 +701,22 @@ function pressureWitnessFingerprint(job, proof, nowMs) {
   return {epoch:proof.epoch,...Object.fromEntries(PRESSURE_WITNESS_FIELDS.map(k=>[k,proof[k]]))};
 }
 
+function samePressureFingerprint(a,b) {
+  return !!a && !!b && a.epoch===b.epoch &&
+    PRESSURE_WITNESS_FIELDS.every(k=>Number.isSafeInteger(a[k]) && a[k]===b[k]);
+}
+
 // Any missing, stale, discontinuous or regressed generation falls through
 // to the existing governed path. A change is a wake, NEVER permission to
 // admit, skip canonical eligibility, create requests or retire an owner.
 export function readyProductionPressureWitnessDecision(job, proof, nowMs=Date.now()) {
   const current=pressureWitnessFingerprint(job,proof,nowMs);
-  const prior=job?.pressure_change_witness;
+  const prior=job?.pressure_denial_witness;
   if (!current || !prior || prior.epoch!==current.epoch ||
       PRESSURE_WITNESS_FIELDS.some(k=>!Number.isSafeInteger(prior[k])||prior[k]<0||current[k]<prior[k]))
     return "normal";
-  return PRESSURE_WITNESS_FIELDS.every(k=>current[k]===prior[k]) ? "unchanged" : "wake";
+  if (!samePressureFingerprint(current,prior)) return "wake";
+  return samePressureFingerprint(job.pressure_change_witness,prior) ? "unchanged" : "normal";
 }
 
 // Attach only to the exact ordinary denial snapshot after the source
@@ -702,7 +724,9 @@ export function readyProductionPressureWitnessDecision(job, proof, nowMs=Date.no
 // replay a stale record or overwrite a newer claim.
 export async function readyProductionRecordPressureWitness(bucket,snapshot,proof,nowMs=Date.now()) {
   const fingerprint=pressureWitnessFingerprint(snapshot,proof,nowMs);
-  if (!fingerprint) return {recorded:false,reason:"unverified"};
+  if (!fingerprint || !snapshot.pressure_denial_witness) return {recorded:false,reason:"unverified"};
+  if (!samePressureFingerprint(fingerprint,snapshot.pressure_denial_witness))
+    return {recorded:false,reason:"denial_generation_changed"};
   const key=readyProductionJobKey(snapshot.idea_id);
   const old=await read(bucket,key);
   if (!old || JSON.stringify(old.value)!==JSON.stringify(snapshot))
@@ -724,7 +748,7 @@ export async function readyProductionWakePressureWitness(bucket,snapshot,proof,n
   const old=await read(bucket,key);
   if (!old || JSON.stringify(old.value)!==JSON.stringify(snapshot))
     return {woke:false,reason:"snapshot_changed"};
-  const next={...old.value,next_attempt_ms:0,pressure_change_witness:null,
+  const next={...old.value,next_attempt_ms:0,pressure_change_witness:null,pressure_denial_witness:null,
     updated_at:new Date(nowMs).toISOString()};
   return await putMatch(bucket,key,next,old.etag)
     ? {woke:true,job:next} : {woke:false,reason:"snapshot_changed"};
