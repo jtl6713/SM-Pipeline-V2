@@ -4,7 +4,6 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { normalizedOutputState } from "./worker-functions-01.mjs";
-import { readStudioWorkerSource } from "./worker-source-reader.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const app = readFileSync(join(root, "../studio-web/assets/app-item4-1008.js"), "utf8");
@@ -36,7 +35,7 @@ test("a live URL still wins over a skipped status", () => {
 });
 
 test("factory delete removes only the selected unpublished output and preserves siblings", () => {
-  const worker = readStudioWorkerSource();
+  const worker = readFileSync(join(root, "worker-functions-04.mjs"), "utf8");
   const start = worker.indexOf("export async function factoryDeleteDeskItem");
   assert.ok(start >= 0);
   const body = worker.slice(start, worker.indexOf("/*__STUDIO_WORKER_END:factoryDeleteDeskItem__*/", start));
