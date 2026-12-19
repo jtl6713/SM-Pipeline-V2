@@ -596,7 +596,6 @@ import {
   PHASE6_R3_SCENARIO_ID,
   PHASE6_R4_SCENARIO_ID,
   PHASE6_R5_SCENARIO_ID,
-  STUDIO_R5_DONE_HOOK_TOKEN,
   STUDIO_R2_WORK_FORMULA,
   STUDIO_R3_WORK_FORMULA,
   STUDIO_T1_WORK_FORMULA,
@@ -12357,23 +12356,33 @@ export function timingSafeSecretEqual(left, right) {
 }
 /*__STUDIO_WORKER_END:timingSafeSecretEqual__*/
 
-export async function r5DoneCallbackSecret(env) {
-  const fromEnv = String(env.R5_CALLBACK_SECRET || "").trim();
-  if (fromEnv) return fromEnv;
-  const row = await studioSettingsByName(env, "STUDIO_R5_CALLBACK_SECRET").catch(() => null);
-  const fromSettings = String(f(row, "Setting_Value") || "").trim();
-  return fromSettings || STUDIO_R5_DONE_HOOK_TOKEN;
+export function r5DoneCallbackSecret(env) {
+  // Issue #5217: the callback secret lives only in Worker secrets. No
+  // settings-table read and no source fallback, so an unconfigured Worker
+  // rejects before any datastore call.
+  const current = String(env?.R5_CALLBACK_SECRET || "").trim();
+  const previous = String(env?.R5_CALLBACK_SECRET_PREVIOUS || "").trim();
+  return [current, previous].filter(Boolean);
 }
 /*__STUDIO_WORKER_END:r5DoneCallbackSecret__*/
 
 export async function handleR5DoneCallback(request, env, ctx) {
   if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
   const header = String(request.headers.get("Authorization") || "");
-  const bearer = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
-  const queryToken = String(new URL(request.url).searchParams.get("k") || "").trim();
-  const presented = bearer || queryToken;
-  const expected = await r5DoneCallbackSecret(env);
-  if (!expected || !timingSafeSecretEqual(presented, expected)) throw new HttpError(401, "Invalid R5 callback secret");
+  const presented = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
+  const accepted = r5DoneCallbackSecret(env);
+  if (!accepted.length) {
+    if (!globalThis.__studioR5CallbackSecretMissingLogged) {
+      globalThis.__studioR5CallbackSecretMissingLogged = true;
+      console.error("R5 done callback rejected: R5_CALLBACK_SECRET is not configured");
+    }
+    throw new HttpError(503, "R5 callback secret not configured");
+  }
+  let matched = false;
+  for (const expected of accepted) {
+    if (timingSafeSecretEqual(presented, expected)) matched = true;
+  }
+  if (!presented || !matched) throw new HttpError(401, "Invalid R5 callback secret");
   const body = await request.json().catch(() => ({}));
   const jobId = String(body?.jobId || "").trim().replace(/"/g, "");
   const byJob = jobId
