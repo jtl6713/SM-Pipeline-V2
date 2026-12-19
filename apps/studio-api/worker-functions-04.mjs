@@ -1,7 +1,7 @@
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import { ordinaryPhotoReadyDraft, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof } from "./photo-ready-auto-route.mjs";
 import { scopedAutonomousHandoffHealth } from "./autonomous-handoff-health-4632.mjs";
-import { readProductionPressure } from "./production-intake-pressure.mjs";
+import { readProductionPressure, createProductionPressureReadCoalescer } from "./production-intake-pressure.mjs";
 import { recordCommittedFamilyObservation } from "./recovery-shadow-family-observation.mjs";
 import { recordIdeaQualificationObservations } from "./recovery-shadow-idea-qualification.mjs";
 import { automaticSelectedIdeaAdmission, automaticSelectedDraftCandidate, automaticSelectedDraftAdmission, verifyEmptySelectedDraftRequest, qualifyAutomaticSelection, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
@@ -11933,7 +11933,7 @@ async function reconcileAutonomousPlanOutputSpillover(env, requestRecord) {
   return reconcileAutonomousPlanOutputSpilloverImpl(env,requestRecord,{f,productionNotesRevisionOpen,outputRowsForProductionRequest,airtableFetch,PRODUCTION_REQUEST_TABLE,linkedRecordIds,autonomousPlanOutputSpilloverRepair,item4ParseJson,PRODUCTION_REQUEST_OUTPUT_TABLE,HttpError});
 }
 
-async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false } = {}) {
+async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false, pressureRead = path=>supabaseRest(env,path) } = {}) {
   if (productionModeRoutingEnabled(env)) assertManualListSchemaReady(env);
   const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, lease.job.idea_id);
   const delivery = await verifyReadyProductionDelivery(env,idea,lease,{f,firstLinkedRecordId,readyProductionRequestForIdea,timedScriptFromNotes,item4AssetManifest});
@@ -12060,7 +12060,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
         && f(idea,"Studio_Production_Source")==="idea" && !manualAssetSelection && !acceptedEz) {
       let familyObservation=null;
       const pressure=await readProductionPressure(env,firstLinkedRecordId(f(idea,"Content_Profile")),
-        path=>supabaseRest(env,path),{observePending:receipt=>{familyObservation=receipt;}});
+        pressureRead,{observePending:receipt=>{familyObservation=receipt;}});
       if(familyObservation&&ctx?.waitUntil)try{ctx.waitUntil(recordCommittedFamilyObservation(env.STUDIO_MEDIA,familyObservation).catch(()=>console.warn("RECOVERY_FAMILY_OBSERVATION_4874 unavailable")));}catch{/* observation cannot block ready claim */}
       console.info("4632 automatic intake pressure",JSON.stringify(pressure));
       if(pressure.defer)return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
@@ -12428,6 +12428,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     }
   }
   stage = "process";
+  const pressureRead = createProductionPressureReadCoalescer(path=>supabaseRest(env,path));
   const settled = await Promise.all(claims.map(async ({ lease, owner, globalClaim }, index) => {
     const heartbeat = startRunnerWorkerLeaseHeartbeat(env, lease.job.idea_id, owner);
     let globalHeartbeat = null;
@@ -12443,6 +12444,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
         // Only one new heavy produce enqueue per pass; existing render queue
         // and later ticks advance the other durable R2 jobs safely.
         deferProduce: index > 0,
+        pressureRead,
       });
       heartbeat.assertOwned();
       globalHeartbeat?.assertOwned();
@@ -12549,6 +12551,8 @@ export async function getStudioReadyProductionDiagnostic(request, env, url) {
         idea_id: id, found: true, status: job.status || null, stage: job.stage || null,
         attempts: Number(job.attempts || 0),
         consecutive_admission_deferrals: Number(job.consecutive_admission_deferrals || 0),
+        consecutive_pressure_deferrals: Number(job.consecutive_pressure_deferrals || 0),
+        last_pressure_deferral_at: job.last_pressure_deferral_at || null,
         last_admission_denial: job.last_admission_denial || null,
         last_admission_denied_at: job.last_admission_denied_at || null,
         last_error: String(job.last_error || "").slice(0, 220) || null,

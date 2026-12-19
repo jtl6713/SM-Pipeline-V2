@@ -814,3 +814,51 @@ test("#3334 oldest due attempt wins within priority lane instead of repeatedly s
   assert.equal(tiffany.next_attempt_ms,Date.parse("2026-12-17T00:22:18Z"));
   assert.equal(older.attempts,208);
 });
+
+test("#5098 repeated pressure deferrals preserve durable job but do not charge production attempts", async()=>{
+  const bucket=new FakeR2(),id="recPressureIdea5098",profile="recProfile5098";
+  const now=Date.parse("2026-12-19T03:00:00Z");
+  await readyProductionEnqueue(bucket,{ideaId:id,profileId:profile,now:new Date(now).toISOString()});
+  let tick=now;
+  for(let i=0;i<3;i++){
+    const lease=await readyProductionClaim(bucket,id,"owner-"+i,tick);
+    assert.ok(lease);
+    assert.equal(lease.job.attempts,1);
+    const outcome=await readyProductionFinishClaim(bucket,lease,{
+      status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000,
+      pressure_reason:"global_production_pressure",last_error:null
+    },tick+100);
+    assert.equal(outcome.attempts,0);
+    assert.equal(outcome.consecutive_pressure_deferrals,i+1);
+    assert.equal(outcome.owner,null);
+    assert.equal(outcome.production_request_id,null);
+    assert.equal(await readyProductionClaim(bucket,id,"early",tick+299999),null);
+    tick=outcome.next_attempt_ms;
+  }
+  const eligible=await readyProductionClaim(bucket,id,"eligible",tick);
+  const done=await readyProductionFinishClaim(bucket,eligible,{
+    status:"awaiting_review",stage:"production_render_qa",production_request_id:"recAcceptedRequest5098"
+  },tick+100);
+  assert.equal(done.attempts,1);
+  assert.equal(done.consecutive_pressure_deferrals,0);
+  assert.equal(done.production_request_id,"recAcceptedRequest5098");
+});
+
+test("#5098 pressure accounting cannot undo an existing request or a different claim owner",async()=>{
+  const bucket=new FakeR2(),id="recExisting5098";
+  const now=Date.parse("2026-12-19T03:00:00Z");
+  await readyProductionEnqueue(bucket,{ideaId:id,profileId:"recProfile5098",now:new Date(now).toISOString()});
+  const first=await readyProductionClaim(bucket,id,"first",now);
+  await readyProductionFinishClaim(bucket,first,{status:"retry_wait",stage:"retry",retry_delay_ms:1000,
+    production_request_id:"recExistingRequest5098"},now+100);
+  const existing=await readyProductionClaim(bucket,id,"second",now+1200);
+  const wrong=await readyProductionFinishClaim(bucket,{...existing,owner:"other"},{
+    status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000},now+1300);
+  assert.equal(wrong.owner,"second");
+  assert.equal(wrong.attempts,2);
+  const result=await readyProductionFinishClaim(bucket,existing,{
+    status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000},now+1400);
+  assert.equal(result.attempts,2);
+  assert.equal(result.production_request_id,"recExistingRequest5098");
+  assert.equal(result.consecutive_pressure_deferrals,0);
+});
