@@ -11,6 +11,8 @@
  * 6) missing_video_pointer / approved_caption_missing — recover from bag only; else desk
  * 7) ready_to_schedule_unarmed — 2h window + media still Ready to Schedule → Ready to Publish
  * 8) ig_carousel_ap0c_scratch — AP0C "no C9" scratch with recoverable slides/preview → clear + Asset Prep
+ * 9) ig_carousel_native_identity_incomplete — lettered IG carousel missing Drive/4:5 identity
+ *    or a non-array render list → restamp from canonical slides (no Graph)
  */
 import { TIKTOK_EMAILED_DRAFT_STATUSES } from "./tiktok-emailed-handoff.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
@@ -39,6 +41,7 @@ export const PRE_DUE_WEED_REASONS = Object.freeze([
   "approved_caption_missing",
   "ready_to_schedule_unarmed",
   "ig_carousel_ap0c_scratch",
+  "ig_carousel_native_identity_incomplete",
 ]);
 
 /** Hard Graph / FBS3 finish classes safe to clear when no live post evidence. */
@@ -50,6 +53,9 @@ const PREDUE_WEED_CURSOR_KEY = "quality/predue-weed-attempt-cursor-v1.json";
 const PREDUE_WEED_ADMISSION_MS = 30_000;
 const PREDUE_WEED_PRESSURE_BACKOFF_MS = 120_000;
 const RECORD = /^rec[A-Za-z0-9]{14}$/;
+const DRIVE_ID = /^[A-Za-z0-9_-]+$/;
+const PUBLIC_STILL = /^https:\/\/media\.chicagoshining\.com\/studio\/previews\/.+\.(?:jpe?g|png|webp)$/i;
+const DRIVE_FILE = /^https:\/\/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]+)(?:\/|$)/;
 const GALLERY = new Set(["Instagram Carousel", "Facebook Photo Set", "TikTok Slideshow"]);
 const FB_READY = new Set([
   "Video Ready", "Uploading", "Processing", "Reel Processing", "Published", "Publishing",
@@ -152,9 +158,113 @@ export async function predueClipsFromCarouselSlideIds(slideIds, {
         || sources.has(source)) return [];
     seen.add(url);
     sources.add(source);
-    clips.push({ order, url, src: url, slide_id: id });
+    const family = String(fields.Asset_Family_Key || "").trim() || source;
+    clips.push({
+      order, url, src: url, slide_id: id,
+      aspect_ratio: "4:5",
+      google_drive_file_id: source,
+      googleDriveFileId: source,
+      google_drive_url: file || `https://drive.google.com/file/d/${source}/view`,
+      media_asset_record_id: family,
+      mediaAssetRecordId: family,
+    });
   }
   return clips;
+}
+
+function selectedClipList(row) {
+  const assets = row?.selected_assets;
+  const parsed = typeof assets === "string" ? (() => { try { return JSON.parse(assets); } catch { return null; } })() : assets;
+  const clips = parsed && typeof parsed === "object" ? parsed.selected_clips : null;
+  return Array.isArray(clips) ? clips : [];
+}
+
+function clipDriveId(clip) {
+  return String(clip?.google_drive_file_id || clip?.googleDriveFileId || "").trim();
+}
+
+/** IG native preflight needs Drive/4:5 identity and a bare render-clip array. */
+export function predueIgCarouselNativeIdentityIncomplete(row) {
+  if (String(row?.platform || "") !== "Instagram") return false;
+  if (String(row?.platform_output_type || "") !== "Instagram Carousel") return false;
+  const clips = selectedClipList(row);
+  if (clips.length < 2) return false;
+  if (!Array.isArray(row?.render_clip_list)) return true;
+  if (row.render_clip_list.length !== clips.length) return true;
+  return clips.some((clip) => String(clip?.aspect_ratio || "").trim() !== "4:5" || !DRIVE_ID.test(clipDriveId(clip)));
+}
+
+function slideOutputNumber(fields) {
+  const raw = fields?.PO_Output_ID;
+  if (Array.isArray(raw)) return Number(raw[0]);
+  return Number(raw);
+}
+
+/**
+ * Prove each linked slide's public URL, order, approval and Drive source.
+ * Returns clip identity plus the slide field stamps still missing on SoR.
+ */
+export async function predueNativeCarouselIdentity(slideIds, {
+  rest = null, outputRecordId = "", outputNumber = 0, expectedCount = 0,
+} = {}) {
+  const clips = await predueClipsFromCarouselSlideIds(slideIds, { rest, outputRecordId, expectedCount });
+  if (clips.length < 2) return { ok: false, reason: "gallery_carousel_slides_unresolved", clips: [], slidePatches: [] };
+  const rows = await rest(
+    "carousel_slides?airtable_record_id=in.(" + slideIds.map(encodeURIComponent).join(",") + ")"
+    + "&deleted_from_carousel=eq.false"
+    + "&select=airtable_record_id,current_order,updated_at,fields&limit=40",
+  );
+  if (!Array.isArray(rows) || rows.length !== clips.length) {
+    return { ok: false, reason: "gallery_carousel_slides_unresolved", clips: [], slidePatches: [] };
+  }
+  const byId = new Map(rows.map((row) => [String(row.airtable_record_id || ""), row]));
+  const slidePatches = [];
+  for (const clip of clips) {
+    const row = byId.get(clip.slide_id);
+    const fields = row?.fields && typeof row.fields === "object" ? row.fields : null;
+    if (!fields) return { ok: false, reason: "gallery_carousel_slides_unresolved", clips: [], slidePatches: [] };
+    const publicUrl = String(fields.Asset_4x5_Public_URL || "").trim();
+    const igUrl = String(fields.IG_Public_Asset_URL || "").trim();
+    const outputId = slideOutputNumber(fields);
+    if (!PUBLIC_STILL.test(clip.url) || publicUrl !== clip.url
+        || String(fields.Asset_4x5_Public_Status || "").trim().toLowerCase() !== "ready"
+        || String(fields.IG_Public_Asset_Status || "").trim().toLowerCase() !== "ready"
+        || (igUrl && igUrl !== clip.url)
+        || (Number.isFinite(outputId) && outputId > 0 && outputId !== Number(outputNumber))
+        || fields.Shared_Asset_Approved !== true
+        || String(fields["Review Status"] || "").trim() !== "Final Approved") {
+      return { ok: false, reason: "gallery_carousel_identity_unproven", clips: [], slidePatches: [] };
+    }
+    const next = { ...fields };
+    let changed = false;
+    if (String(fields["Google Drive File ID"] || "").trim() !== clip.google_drive_file_id) {
+      if (String(fields["Google Drive File ID"] || "").trim()) {
+        return { ok: false, reason: "gallery_carousel_identity_unproven", clips: [], slidePatches: [] };
+      }
+      next["Google Drive File ID"] = clip.google_drive_file_id;
+      changed = true;
+    }
+    if (!String(fields.Asset_Family_Key || "").trim()) {
+      next.Asset_Family_Key = clip.media_asset_record_id;
+      changed = true;
+    }
+    if (fields["Approved For Final"] !== true) {
+      next["Approved For Final"] = true;
+      changed = true;
+    }
+    if (!igUrl) {
+      next.IG_Public_Asset_URL = clip.url;
+      changed = true;
+    }
+    if (changed) {
+      slidePatches.push({
+        id: clip.slide_id,
+        updated_at: row.updated_at || null,
+        fields: next,
+      });
+    }
+  }
+  return { ok: true, clips, slidePatches };
 }
 
 /** Extra classify reasons for the weed arms (mutates reasons array). */
@@ -196,6 +306,11 @@ export function appendPreDueWeedReasons(row, reasons) {
       && /no C9 final slides/i.test(igErr)
       && (media || nonempty(row.selected_assets) || ["Retry Pending", "Preparing Assets", "Ready for Asset Prep", ""].includes(igStatus))) {
     reasons.push("ig_carousel_ap0c_scratch");
+  }
+  if (predueIgCarouselNativeIdentityIncomplete(row)
+      || (platform === "Instagram" && type === "Instagram Carousel"
+        && /RETRY-FENCED|native_ig_gallery_manifest_incomplete|native_ig_gallery_original_source_mismatch/i.test(igErr))) {
+    reasons.push("ig_carousel_native_identity_incomplete");
   }
   return reasons;
 }
@@ -269,6 +384,18 @@ export function preDueWeedRepairable(entry, item, nowMs = Date.now()) {
       return { ok: false, reason: "yt_has_remote_evidence" };
     }
     actions.push("clear_yt_wrong_stage");
+  }
+  if (reasons.includes("ig_carousel_native_identity_incomplete")) {
+    if (String(row.platform || "") !== "Instagram"
+        || String(row.platform_output_type || "") !== "Instagram Carousel") {
+      return { ok: false, reason: "not_ig_carousel" };
+    }
+    const slideIds = predueCarouselSlideIds(bag);
+    const clipIds = selectedClipList(row).map((clip) => String(clip?.slide_id || "").trim()).filter((id) => RECORD.test(id));
+    if (slideIds.length < 2 && clipIds.length < 2) {
+      return { ok: false, reason: "gallery_carousel_slides_unresolved" };
+    }
+    actions.push("restore_ig_carousel_native_identity");
   }
   if (reasons.includes("missing_gallery_manifest")) {
     if (!GALLERY.has(String(row.platform_output_type || ""))) return { ok: false, reason: "not_gallery" };
@@ -386,8 +513,10 @@ export function buildPreDueWeedPatch(entry, item, nowMs = Date.now()) {
     for (let i = 0; i < clips.length; i += 1) {
       nextBag[`Selected_Clip_${i + 1}_URL`] = clips[i].url;
     }
-    if (!nonempty(row.render_clip_list)) {
-      body.render_clip_list = { clips, source, version: 1 };
+    if (!nonempty(row.render_clip_list) || String(row.platform_output_type || "") === "Instagram Carousel") {
+      body.render_clip_list = String(row.platform_output_type || "") === "Instagram Carousel"
+        ? clips
+        : { clips, source, version: 1 };
     }
     // Admit FB0 / AP0C asset staging at due without pulsing from this lease.
     if (String(row.platform || "") === "Facebook") {
@@ -395,6 +524,27 @@ export function buildPreDueWeedPatch(entry, item, nowMs = Date.now()) {
     }
     body.publish_status = "Ready to Publish";
     body.publish_retry_eligible = true;
+  }
+  if (actions.includes("restore_ig_carousel_native_identity")) {
+    const clips = Array.isArray(entry._predueNativeClips) ? entry._predueNativeClips : [];
+    if (clips.length < 2) return null;
+    const manifest = { selected_clips: clips, source: "predue_weed_native_identity", version: 1 };
+    body.selected_assets = manifest;
+    body.render_clip_list = clips;
+    body.selected_clip_count = clips.length;
+    body.ig_carousel_status = "Ready for Asset Prep";
+    body.publish_retry_eligible = true;
+    body.publish_next_retry_at = null;
+    nextBag.Selected_Assets_JSON = JSON.stringify(manifest);
+    nextBag.Selected_Clip_Count = String(clips.length);
+    nextBag.IG_Carousel_Status = "Ready for Asset Prep";
+    nextBag.IG_Carousel_Error_Stage = "";
+    nextBag.IG_Carousel_Error_Message = "";
+    nextBag.IG_Carousel_Next_Retry_At = "";
+    nextBag.Publish_Retry_Eligible = true;
+    for (let i = 0; i < clips.length; i += 1) {
+      nextBag[`Selected_Clip_${i + 1}_URL`] = clips[i].url;
+    }
   }
   if (actions.includes("stamp_tiktok_typed_status")) {
     body.tiktok_draft_status = DELIVERED;
@@ -434,6 +584,40 @@ export function buildPreDueWeedPatch(entry, item, nowMs = Date.now()) {
 
 async function applyWeedPatch(entry, item, { nowMs, rest }) {
   const gate = preDueWeedRepairable(entry, item, nowMs);
+  if (gate.ok && gate.actions.includes("restore_ig_carousel_native_identity")) {
+    const bag = bagOf(entry);
+    const slideIds = predueCarouselSlideIds(bag);
+    const clipIds = selectedClipList(entry.row).map((clip) => String(clip?.slide_id || "").trim()).filter((id) => RECORD.test(id));
+    const ids = slideIds.length >= 2 ? slideIds : clipIds;
+    const typedCount = Number(entry.row.selected_clip_count || 0);
+    const expectedCount = ids.length;
+    if ((typedCount && typedCount !== expectedCount) || expectedCount < 2) {
+      return { ok: false, reason: "gallery_carousel_slides_unresolved", provider_calls: 0, writes: 0 };
+    }
+    const identity = await predueNativeCarouselIdentity(ids, {
+      rest, outputRecordId: entry.row.airtable_record_id,
+      outputNumber: entry.row.output_number, expectedCount,
+    });
+    if (!identity.ok) {
+      return { ok: false, reason: identity.reason, provider_calls: 0, writes: 0 };
+    }
+    let slideWrites = 0;
+    for (const patch of identity.slidePatches) {
+      const selector = "carousel_slides?airtable_record_id=eq." + encodeURIComponent(patch.id)
+        + (patch.updated_at ? "&updated_at=eq." + encodeURIComponent(patch.updated_at) : "");
+      const updated = await rest(selector, {
+        method: "PATCH",
+        body: { fields: patch.fields, updated_at: new Date(nowMs).toISOString() },
+        headers: { Prefer: "return=representation" },
+      });
+      if (!Array.isArray(updated) || updated.length !== 1) {
+        return { ok: false, reason: "gallery_carousel_slide_cas_miss", provider_calls: 0, writes: slideWrites };
+      }
+      slideWrites += 1;
+    }
+    entry._predueNativeClips = identity.clips;
+    entry._predueSlideWrites = slideWrites;
+  }
   if (gate.ok && gate.actions.includes("rebuild_gallery_from_carousel_slides")) {
     const slideIds = predueCarouselSlideIds(bagOf(entry));
     const typedCount = Number(entry.row.selected_clip_count || 0);
@@ -474,7 +658,7 @@ async function applyWeedPatch(entry, item, { nowMs, rest }) {
     ok: true,
     actions: built.actions,
     provider_calls: 0,
-    writes: 1,
+    writes: 1 + Number(entry._predueSlideWrites || 0),
     kind: "predue_weed_repair",
     action: built.actions.join("+"),
     scheduled_for: row.scheduled_post_date,

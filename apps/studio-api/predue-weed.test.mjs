@@ -10,6 +10,8 @@ import {
   predueClipUrlsFromBag,
   predueCarouselSlideIds,
   predueClipsFromCarouselSlideIds,
+  predueIgCarouselNativeIdentityIncomplete,
+  predueNativeCarouselIdentity,
   preDueWeedEligible,
   preDueWeedRepairable,
   buildPreDueWeedPatch,
@@ -96,6 +98,7 @@ test("weed reason constants and ticket handoff", () => {
     "wrong_fb_video_stage", "wrong_yt_stage", "missing_gallery_manifest", "tiktok_handoff_typed_status",
     "stale_graph_failed", "missing_video_pointer", "approved_caption_missing",
     "ready_to_schedule_unarmed", "ig_carousel_ap0c_scratch",
+    "ig_carousel_native_identity_incomplete",
   ]);
   assert.equal(PREDUE_WEED_LIMIT, 6);
   assert.equal(PRE_DUE_TICKET_REASONS.includes("missing_gallery_manifest"), false);
@@ -501,4 +504,108 @@ test("#5073 idle weed lane has zero canonical reads; pressure stops and persists
   assert.equal(second.reason, "predue_weed_pressure_backoff");
   assert.equal(reads, 1);
   assert.equal(second.output_writes, 0);
+});
+
+test("native IG carousel identity repair restamps Drive/4:5 clips and slide Drive ids", async () => {
+  const slides = ["recSlide000000001", "recSlide000000002"];
+  const urls = [
+    "https://media.chicagoshining.com/studio/previews/lettered/recWeedFbStage001/0.jpg",
+    "https://media.chicagoshining.com/studio/previews/lettered/recWeedFbStage001/1.jpg",
+  ];
+  const drives = ["driveSourceA", "driveSourceB"];
+  const slideRow = (i) => ({
+    airtable_record_id: slides[i - 1],
+    current_order: i,
+    updated_at: "2026-12-06T18:00:00.000Z",
+    fields: {
+      "Slide Number": i,
+      "Current Order": i,
+      "Platform Output": [OUTPUT],
+      PO_Output_ID: [9101],
+      Asset_4x5_File_URL: `https://drive.google.com/file/d/${drives[i - 1]}/view`,
+      Asset_4x5_Public_URL: urls[i - 1],
+      Asset_4x5_Public_Status: "Ready",
+      IG_Public_Asset_URL: urls[i - 1],
+      IG_Public_Asset_Status: "Ready",
+      "Review Status": "Final Approved",
+      Shared_Asset_Approved: true,
+    },
+  });
+  const thin = {
+    platform: "Instagram",
+    platform_output_type: "Instagram Carousel",
+    selected_clip_count: 2,
+    selected_assets: {
+      source: "predue_weed_carousel_slides",
+      selected_clips: urls.map((url, i) => ({ order: i + 1, url, src: url, slide_id: slides[i] })),
+    },
+    render_clip_list: { clips: urls.map((url, i) => ({ order: i + 1, url })), version: 1 },
+    ig_carousel_error: "QA-IG-AP1C-NATIVE-PREFLIGHT: native_ig_gallery_manifest_incomplete QA-IG-AP1C-RETRY-FENCED: inspect exact slide identities before rearming.",
+  };
+  assert.equal(predueIgCarouselNativeIdentityIncomplete(thin), true);
+  const reasons = [];
+  appendPreDueWeedReasons(thin, reasons);
+  assert.ok(reasons.includes("ig_carousel_native_identity_incomplete"));
+
+  const rest = async (query) => {
+    if (String(query).startsWith("carousel_slides?airtable_record_id=in.")) return [slideRow(1), slideRow(2)];
+    throw new Error("unexpected " + query);
+  };
+  const identity = await predueNativeCarouselIdentity(slides, {
+    rest, outputRecordId: OUTPUT, outputNumber: 9101, expectedCount: 2,
+  });
+  assert.equal(identity.ok, true);
+  assert.equal(identity.clips[0].google_drive_file_id, "driveSourceA");
+  assert.equal(identity.clips[0].aspect_ratio, "4:5");
+  assert.equal(identity.slidePatches.length, 2);
+  assert.equal(identity.slidePatches[0].fields["Google Drive File ID"], "driveSourceA");
+  assert.equal(identity.slidePatches[0].fields["Approved For Final"], true);
+
+  const e = entry({
+    platform: "Instagram",
+    type: "Instagram Carousel",
+    bag: { "Carousel Slides": slides, IG_Carousel_Error_Message: thin.ig_carousel_error },
+    row: thin,
+  });
+  e._predueNativeClips = identity.clips;
+  const built = buildPreDueWeedPatch(e, item({
+    reasons: ["ig_carousel_native_identity_incomplete"], platform: "Instagram",
+  }), NOW);
+  assert.equal(built.body.selected_assets.selected_clips[1].google_drive_file_id, "driveSourceB");
+  assert.equal(Array.isArray(built.body.render_clip_list), true);
+  assert.equal(built.body.ig_carousel_status, "Ready for Asset Prep");
+  assert.equal(built.body.error_messages.IG_Carousel_Error_Message, "");
+  assert.equal(built.body.scheduled_post_date, undefined);
+});
+
+test("native IG carousel identity repair refuses a Drive mismatch", async () => {
+  const identity = await predueNativeCarouselIdentity(["recSlide000000001", "recSlide000000002"], {
+    outputRecordId: OUTPUT,
+    outputNumber: 9101,
+    expectedCount: 2,
+    rest: async () => ([
+      {
+        airtable_record_id: "recSlide000000001", current_order: 1, updated_at: "2026-12-06T18:00:00.000Z",
+        fields: {
+          "Slide Number": 1, "Current Order": 1, "Platform Output": [OUTPUT], PO_Output_ID: [9101],
+          "Google Drive File ID": "driveSourceA",
+          Asset_4x5_File_URL: "https://drive.google.com/file/d/otherSource/view",
+          Asset_4x5_Public_URL: "https://media.chicagoshining.com/studio/previews/lettered/recWeedFbStage001/0.jpg",
+          Asset_4x5_Public_Status: "Ready", IG_Public_Asset_Status: "Ready",
+          "Review Status": "Final Approved", Shared_Asset_Approved: true,
+        },
+      },
+      {
+        airtable_record_id: "recSlide000000002", current_order: 2, updated_at: "2026-12-06T18:00:00.000Z",
+        fields: {
+          "Slide Number": 2, "Current Order": 2, "Platform Output": [OUTPUT], PO_Output_ID: [9101],
+          Asset_4x5_File_URL: "https://drive.google.com/file/d/driveSourceB/view",
+          Asset_4x5_Public_URL: "https://media.chicagoshining.com/studio/previews/lettered/recWeedFbStage001/1.jpg",
+          Asset_4x5_Public_Status: "Ready", IG_Public_Asset_Status: "Ready",
+          "Review Status": "Final Approved", Shared_Asset_Approved: true,
+        },
+      },
+    ]),
+  });
+  assert.equal(identity.ok, false);
 });
