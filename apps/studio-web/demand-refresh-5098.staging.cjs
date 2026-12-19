@@ -37,7 +37,7 @@ const browser=async()=>{
  await page.waitForTimeout(500);await page.clock.runFor(1500);
  const count=(p,needle='')=>calls.filter(x=>x.path===p&&x.query.includes(needle)).length;
  const clicknav=async(name)=>{await page.locator('[data-page="'+name+'"]').evaluate(el=>el.click());await page.waitForTimeout(300);await page.clock.runFor(1000);};
- const assertIdle=async(paths)=>{const before=paths.map(p=>count(p));await page.clock.fastForward(10*60*1000);await page.waitForTimeout(100);await page.evaluate(()=>{window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});await page.waitForTimeout(100);assert.deepEqual(paths.map(p=>count(p)),before,'idle/focus/visibility '+paths.join(','));};
+ const assertIdle=async(paths)=>{const before=paths.map(p=>count(p)), start=calls.length;await page.clock.fastForward(10*60*1000);await page.waitForTimeout(100);await page.evaluate(()=>{window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});await page.waitForTimeout(100);assert.deepEqual(paths.map(p=>count(p)),before,'idle/focus/visibility '+paths.join(',')+'; new reads '+JSON.stringify(calls.slice(start)));};
  await assertIdle(['/api/profiles/overview','/api/profiles/overview/v2','/api/outputs','/api/ideas','/api/ai-api']);
  await clicknav('ideas');const initial=count('/api/ideas','unpromoted=1');assert(initial>0,'initial Ideas demand');
  await assertIdle(['/api/ideas','/api/ai-api','/api/operations']);

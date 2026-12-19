@@ -106,3 +106,16 @@ test("conditional lanes do not poll oversized inventory or the full classificati
  assert.match(poll,/fetchLibraryClassificationRecords\(watched\)/);
  assert.doesNotMatch(poll,/await api\(/);
 });
+
+test("storyboard boot is gated to accepted Ideas navigation; manual generation has a single exact status owner",()=>{
+ const app=fs.readFileSync(new URL("./assets/app-item4-1008.js",import.meta.url),"utf8");
+ const story=fs.readFileSync(new URL("./assets/story-first-workspace.js",import.meta.url),"utf8");
+ const config=fs.readFileSync(new URL("./assets/config-0621.js",import.meta.url),"utf8");
+ assert.doesNotMatch(story,/setInterval\(switchProfile/);
+ assert.match(story,/window.StudioEnterStoryFirst = \(\) => \{\s*if \(!document.getElementById\("page-ideas"\)\?\.classList.contains\("active"\)\) return;/);
+ assert.match(story,/generation !== storyScopeGeneration \|\| profileId\(\) !== id/);
+ assert.match(app,/window.StudioStoryFirstProfileChanged\?\.\(\)/);
+ assert.match(app,/window.StudioEnterStoryFirst\?\.\(\)/);
+ assert.doesNotMatch(config,/\/api\/ideas\/generate|pollBatch\(/);
+ assert.match(app,/async function pollIdeaGenerationBatch\(/);
+});

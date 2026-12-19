@@ -812,6 +812,7 @@
       if (select && select.value !== profile.id) select.value = profile.id;
     });
     syncOperationsProfileContext(profile);
+    window.StudioStoryFirstProfileChanged?.();
     if (reload) {
       const page = activeNavPage();
       if (page) loadPage(page);
@@ -31643,6 +31644,7 @@ function timedScriptAssetLabel(asset, index) {
     }
     if (page === "ideas") {
       window.studioRefreshAutonomousHandoff?.("entry");
+      window.StudioEnterStoryFirst?.();
       return loadIdeas();
     }
     if (page === "content") return loadContent();
