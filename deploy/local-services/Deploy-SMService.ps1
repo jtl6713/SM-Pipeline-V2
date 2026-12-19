@@ -1473,7 +1473,23 @@ if ($RollbackLatest) {
     try {
         if ($script:RunnerSupervisorEnabled) { $script:RunnerSupervisorTarget=[string]$backupManifest.prior_deployed_commit }
         if ($Service -eq 'pipeline-runner') { Enter-Smv1DeploymentMaintenance $RuntimeRoot }
-        if ($Service -eq 'remotion-renderer') { Assert-RemotionDeploymentDrain }
+        if ($Service -eq 'remotion-renderer') {
+            Assert-RemotionDeploymentDrain
+            # The dedicated maintenance execution envelope is independent of
+            # resource admission. Mark the irreversible boundary only here.
+            if ($RemotionTerminalHandoffScript -and $env:SMV2_PROTECTED_MAINTENANCE_JOB) {
+                $phase=$env:SMV2_PROTECTED_PHASE_FILE
+                if($env:SMV2_PROTECTED_DEADLINE_MS -cnotmatch '^[0-9]{13}$' -or
+                   ([long]$env:SMV2_PROTECTED_DEADLINE_MS-[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) -lt 360000 -or
+                   (Get-Content -LiteralPath $phase -Raw).Trim() -cne 'preflight'){throw 'protected maintenance deadline or phase unverified'}
+                $fresh=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 10
+                if($fresh.ok -ne $true -or $fresh.admissionFence.admissionClosed -ne $true -or
+                   $fresh.admissionFence.admittedOperationsDrained -ne $true -or
+                   $fresh.admissionFence.activeAcceptedOperations -ne 0 -or
+                   $fresh.admissionFence.remainingMs -lt 65000){throw 'protected maintenance live fence unverified'}
+                Add-Content -LiteralPath $phase -Value 'installing' -Encoding ASCII
+            }
+        }
         Stop-LocalService -Config $Config
         Restore-SourceBackup -RuntimeRoot $RuntimeRoot -Config $Config -BackupRoot $latest
         Install-Dependencies -Config $Config -RuntimeRoot $RuntimeRoot -ForceInstall
@@ -1876,6 +1892,14 @@ try {
                     result = 'PASS'
                 }
 
+                if($Service -eq 'remotion-renderer' -and $RemotionTerminalHandoffScript -and $env:SMV2_PROTECTED_MAINTENANCE_JOB){
+                    $phase=$env:SMV2_PROTECTED_PHASE_FILE
+                    $manifest=Get-Content -LiteralPath (Join-Path $RuntimeRoot '.smv2-deployment.json') -Raw|ConvertFrom-Json
+                    if($manifest.deployed_commit -cne $PriorCommit -or $manifest.deployed_commit -cne $env:SMV2_PROTECTED_EXPECTED_COMMIT){throw 'protected rollback manifest unverified'}
+                    $phaseLines=@(Get-Content -LiteralPath $phase)
+                    if($phaseLines.Count -ne 2 -or $phaseLines[0] -cne 'preflight' -or $phaseLines[1] -cne 'installing'){throw 'protected rollback phase unverified'}
+                    Add-Content -LiteralPath $phase -Value 'rolled-back' -Encoding ASCII
+                }
                 Write-Host 'PASS - previous source restored and service health re-verified.' -ForegroundColor Green
             }
             catch {
