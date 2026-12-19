@@ -38,7 +38,8 @@ const TOKEN = String(process.env.DASHBOARD_TOKEN || '').trim();
 const PIPELINE_ROOT = process.env.PIPELINE_ROOT || 'D:\\Content Creation\\ChicagoShining Pipeline';
 const REPO_ROOT = process.env.REPO_ROOT || path.resolve(ROOT, '..', '..');
 const ACTION_PS1 = path.join(REPO_ROOT, 'deploy', 'local-services', 'Invoke-OpsDashboardAction.ps1');
-const OPS_DASHBOARD_VERSION = '2026-12-09-render-capacity-observation-4403';
+const OPS_DASHBOARD_VERSION = '2026-12-19-protected-renderer-timeout-4891';
+const protectedRenderer = require('./protected-renderer-4891.cjs');
 const SHELL_MAX_CHARS = 8000;
 const SHELL_TIMEOUT_MS = 5 * 60 * 1000;
 const SHELL_BLOCKED = [
@@ -57,6 +58,10 @@ const servicesById = new Map(catalog.services.map((s) => [s.id, s]));
 
 const jobs = new Map();
 let activeJobId = null;
+// Persist an unresolved operation across Ops restarts. Only an owner-verified
+// out-of-band recovery may remove this marker after an ambiguous termination.
+const protectedMarker = path.join(PIPELINE_ROOT, 'Deployment Logs', 'Local Services', 'protected-renderer-4891.pending.json');
+function protectedPending() { return fs.existsSync(protectedMarker); }
 
 function json(res, status, body) {
   const payload = JSON.stringify(body);
@@ -415,9 +420,12 @@ function validateShellCommand(raw) {
 }
 
 function startShellJob(command, meta = {}) {
+  const scoped = meta.protectedRenderer === true;
+  const timeoutMs = scoped ? protectedRenderer.TIMEOUT_MS : SHELL_TIMEOUT_MS;
+  let timedOut = false;
   const job = {
     id: randomUUID(),
-    action: 'shell',
+    action: scoped ? protectedRenderer.PROTOCOL : 'shell',
     service: null,
     command,
     status: 'running',
@@ -426,6 +434,10 @@ function startShellJob(command, meta = {}) {
     exitCode: null,
     log: `PowerShell console on ${os.hostname()}\ncwd=${PIPELINE_ROOT}\n$ ${command}\n\n`,
   };
+  if (scoped) {
+    fs.mkdirSync(path.dirname(protectedMarker), {recursive:true});
+    fs.writeFileSync(protectedMarker, JSON.stringify({jobId:job.id,commit:meta.commit,startedAt:job.startedAt,protocol:protectedRenderer.PROTOCOL}), {flag:'wx'});
+  }
   jobs.set(job.id, job);
   activeJobId = job.id;
   appendShellAudit({
@@ -465,7 +477,17 @@ function startShellJob(command, meta = {}) {
     if (pump) clearInterval(pump);
     if (timeoutTimer) clearTimeout(timeoutTimer);
     if (errText) appendLog(job, `\n${errText}\n`);
-    job.exitCode = code == null ? 1 : code;
+    job.exitCode = timedOut || code == null ? 1 : code;
+    if (scoped && job.exitCode === 0) {
+      // Only a complete successful receipt clears the durable interlock.
+      const lines=job.log.split(/\r?\n/);
+      if (lines.includes('REMOTION2846_RUNNER_RELEASE_PASS') &&
+          lines.includes('REMOTION2846_LOCAL_AUTH_GATE_PASS') &&
+          lines.some(x=>x.startsWith('REMOTION2846_DEPLOY_PASS=')) &&
+          lines.some(x=>x.startsWith('REMOTION2846_HANDOFF_READBACK='))) {
+        try { fs.unlinkSync(protectedMarker); } catch { job.exitCode=1; }
+      } else job.exitCode=1;
+    }
     job.status = job.exitCode === 0 ? 'ok' : 'failed';
     job.endedAt = new Date().toISOString();
     job.child = null;
@@ -478,20 +500,22 @@ function startShellJob(command, meta = {}) {
     });
   };
   pump = setInterval(() => {
-    if (child.exitCode !== null) finish(child.exitCode);
+    if (!scoped && child.exitCode !== null) finish(child.exitCode);
   }, 800);
   timeoutTimer = setTimeout(() => {
     if (job.endedAt) return;
+    timedOut = true;
     try {
       if (child && !child.killed) child.kill();
     } catch { /* ignore */ }
-    finish(1, `ERROR shell timed out after ${Math.round(SHELL_TIMEOUT_MS / 1000)} seconds`);
-  }, SHELL_TIMEOUT_MS);
+    if (scoped) appendLog(job, '\nERROR protected renderer deadline exceeded; durable interlock retained\n');
+    else finish(1, `ERROR shell timed out after ${Math.round(timeoutMs / 1000)} seconds`);
+  }, timeoutMs);
 
   child.stdout.on('data', (buf) => appendLog(job, buf.toString('utf8')));
   child.stderr.on('data', (buf) => appendLog(job, buf.toString('utf8')));
   child.on('error', (err) => finish(1, `ERROR ${err.message}`));
-  child.on('exit', (code) => finish(code));
+  child.on('exit', (code) => { if (!scoped) finish(code); });
   child.on('close', (code) => finish(code));
   return job;
 }
@@ -537,6 +561,8 @@ const server = http.createServer(async (req, res) => {
         bind: BIND,
         port: PORT,
         catalog,
+        protectedRendererProtocol: protectedRenderer.PROTOCOL,
+        protectedRendererPending: protectedPending(),
       });
       return;
     }
@@ -586,6 +612,23 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       json(res, 200, { ok: true, job: publicSafeJob(job) });
+      return;
+    }
+
+    if (req.method === 'POST' && ['/api/jobs/unlock','/api/run','/api/shell','/api/protected-renderer-4891'].includes(url.pathname) && protectedPending()) {
+      json(res, 409, {ok:false,error:'Protected renderer operation pending exact owner reconciliation.'});
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/protected-renderer-4891') {
+      const body=JSON.parse((await readBody(req)) || '{}');
+      let command;
+      try { command=protectedRenderer.buildCommand(body); } catch(err) { json(res,400,{ok:false,error:err.message}); return; }
+      // Recheck after awaiting body: a concurrent request may have acquired the lock.
+      if (activeJobId || protectedPending()) { json(res,409,{ok:false,error:'Protected renderer operation or Ops job already active.'}); return; }
+      const checked=validateShellCommand(command);
+      if (!checked.ok) { json(res,400,{ok:false,error:checked.error}); return; }
+      const job=startShellJob(checked.command,{ip:clientIp(req),protectedRenderer:true,commit:body.commit});
+      json(res,202,{ok:true,job:publicSafeJob(job)});
       return;
     }
 
@@ -642,6 +685,7 @@ const server = http.createServer(async (req, res) => {
         json(res, 400, { ok: false, error: 'This action needs an explicit confirm: true.' });
         return;
       }
+      if (activeJobId || protectedPending()) { json(res,409,{ok:false,error:'Ops lock acquired during request.'}); return; }
       const job = startJob(actionId, service);
       json(res, 202, { ok: true, job: publicSafeJob(job) });
       return;
@@ -671,6 +715,7 @@ const server = http.createServer(async (req, res) => {
         json(res, 400, { ok: false, error: checked.error });
         return;
       }
+      if (activeJobId || protectedPending()) { json(res,409,{ok:false,error:'Ops lock acquired during request.'}); return; }
       const job = startShellJob(checked.command, { ip: clientIp(req) });
       json(res, 202, { ok: true, job: publicSafeJob(job) });
       return;
