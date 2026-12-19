@@ -38,7 +38,7 @@ function makeSources(dir) {
     '-t', '4', path.join(dir, 'music.wav')]);
 }
 
-async function renderCase(dir, {label, compositionId, landscape = false, mixed = false}) {
+async function renderCase(dir, {label, compositionId, landscape = false, mixed = false, firstVisual = false}) {
   const name = landscape ? 'landscape' : 'vertical';
   const width = landscape ? 320 : 180;
   const height = landscape ? 180 : 320;
@@ -62,7 +62,9 @@ async function renderCase(dir, {label, compositionId, landscape = false, mixed =
     brandText: 'CHICAGO SHINING',
     voiceover: {enabled: true, src: 'voice.wav', volume: 1},
     music: {enabled: true, src: 'music.wav', volume: 0.15},
-    youtubeFirstFrame: {enabled: true, src: name + '-cover.jpg', holdFrames: 21, fadeFrames: 4},
+    ...(firstVisual
+      ? {initialFramePolicy: 'first_visual_frame'}
+      : {youtubeFirstFrame: {enabled: true, src: name + '-cover.jpg', holdFrames: 21, fadeFrames: 4}}),
   };
   const propsPath = path.join(dir, label + '.json');
   const video = path.join(dir, label + '.mp4');
@@ -70,10 +72,40 @@ async function renderCase(dir, {label, compositionId, landscape = false, mixed =
   run('npx', ['remotion', 'render', 'src/index.ts', compositionId, video,
     '--overwrite', '--concurrency=2', `--props=${propsPath}`,
     `--public-dir=${dir}`], {timeout: 300000});
-  const verification = await verifyFirstFrame({
-    videoPath: video, coverPath: path.join(dir, name + '-cover.jpg'),
-    previewPath: path.join(dir, label + '-opening.jpg'),
-  });
+  let verification;
+  if (firstVisual) {
+    // The first visual is the blue scene, not a baked cover. Animated title
+    // overlays legitimately differ from the source (unlike the YouTube
+    // cover contract). Test a source-only upper-middle region; black frame 0
+    // or any fade-in that obscures it must fail. Do not weaken the existing
+    // full-frame covers' verifyFirstFrame threshold.
+    const samples = [0, 0.25, 0.5].map(seconds => {
+      const result = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error',
+        '-ss', String(seconds), '-i', video,
+        '-vf', 'crop=iw/3:ih/4:iw/3:ih/12,scale=1:1,format=rgb24',
+        '-frames:v', '1', '-f', 'rawvideo', 'pipe:1'],
+        {cwd: __dirname, timeout: 15000, maxBuffer: 1024 * 1024});
+      assert.equal(result.status, 0, 'first visual decode failed');
+      assert.equal(result.stdout.length, 3, 'missing first visual sample');
+      const [r,g,b] = result.stdout;
+      const dominance = b - Math.max(r,g);
+      // At frame zero the original source must be visible at substantive
+      // brightness. Once the animated title is drawn the fixture can become
+      // dimmer, but it must remain visibly blue and non-black.
+      const visible = seconds === 0
+        ? b > 150 && dominance > 90
+        : b > 80 && dominance > 30;
+      assert.ok(visible,
+        'first visual obscured at '+seconds+'s: '+[r,g,b].join(','));
+      return {seconds, rgb: [r,g,b]};
+    });
+    verification = {passed: true, firstVisualSamples: samples};
+  } else {
+    verification = await verifyFirstFrame({
+      videoPath: video, coverPath: path.join(dir, name + '-cover.jpg'),
+      previewPath: path.join(dir, label + '-opening.jpg'),
+    });
+  }
   assert.equal(verification.passed, true);
   const probe = JSON.parse(run('ffprobe', ['-v', 'error', '-show_entries',
     'stream=codec_type:format=duration', '-of', 'json', video]));
@@ -99,6 +131,13 @@ async function main() {
     }));
     results.push(await renderCase(dir, {
       label: 'standard-16x9', compositionId: 'ChicagoShiningPhotoSequence', landscape: true,
+    }));
+    // Production Story uses explicit first_visual_frame with a first-photo
+    // fade transition and no YouTube cover. Actual decoded frame 0 must show
+    // the first source rather than black, while preserving music/narration.
+    results.push(await renderCase(dir, {
+      label: 'story-first-visual', compositionId: 'ChicagoShiningPhotoSequence',
+      firstVisual: true,
     }));
     console.log(JSON.stringify({passed: true, cases: results}, null, 2));
   } finally {

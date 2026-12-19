@@ -166,5 +166,5 @@ def exact_request(body):
                          "narration":GROUPS[target]["narration"]}
     if operation in ("launch_output","harvest_output") and isinstance(target,int) and not isinstance(target,bool) and str(target) in OUTPUTS:
         o=OUTPUTS[str(target)]
-        return operation,{"record_id":o["record_id"],"revision_id":fixed_id("revision",str(target)),"claim_id":fixed_id("audio",o["group"])}
+        return operation,{"record_id":o["record_id"],"revision":fixed_id("revision",str(target)),"claim_id":fixed_id("audio",o["group"])}
     raise ValueError("operation or target outside exact approved cohort")

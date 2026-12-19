@@ -179,6 +179,8 @@ export type ChicagoShiningPhotoClip = {
 export type ChicagoShiningPhotoSequenceProps = {
   clips: ChicagoShiningPhotoClip[];
   transitionFrames?: number;
+  /** Explicit Studio request: begin on the first visual, not a black fade. */
+  initialFramePolicy?: string;
   endHoldFrames?: number;
   targetAspectRatio?: PhotoSequenceAspectRatio;
   width?: number;
@@ -1325,6 +1327,7 @@ export const ChicagoShiningPhotoSequence:
 React.FC<ChicagoShiningPhotoSequenceProps> = ({
   clips,
   transitionFrames = 12,
+  initialFramePolicy,
   endHoldFrames = 0,
   targetAspectRatio,
   width,
@@ -1449,7 +1452,9 @@ React.FC<ChicagoShiningPhotoSequenceProps> = ({
           durationInFrames={contentDuration}
           entryTransitionType={incomingTransition?.type}
           exitTransitionType={outgoingTransition?.type}
-          introTransitionType={index === 0 ? (clip.transition?.type ?? "fade") : undefined}
+          introTransitionType={index === 0
+            ? (initialFramePolicy === "first_visual_frame" ? "none" : (clip.transition?.type ?? "fade"))
+            : undefined}
           introTransitionFrames={
             index === 0
               ? Math.max(

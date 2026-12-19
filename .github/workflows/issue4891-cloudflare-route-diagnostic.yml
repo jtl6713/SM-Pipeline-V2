@@ -1,0 +1,33 @@
+name: Issue 4891 read-only Cloudflare route diagnosis
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/issue4891-cloudflare-route-diagnostic.yml'
+      - 'repair/scripts/issue4891-cloudflare-route-diagnostic.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 repair/scripts/issue4891-cloudflare-route-diagnostic.py --self-test
+  diagnose:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Read only the previously used Worker and tunnel endpoints
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_TUNNEL_API_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: python3 repair/scripts/issue4891-cloudflare-route-diagnostic.py

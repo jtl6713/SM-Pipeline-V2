@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       same_cap_three:
-        description: 'Release the exact #4756 renderer source while preserving adaptive cap three; existing drain and terminal inventory checks remain mandatory'
+        description: 'Release the exact #4756 plus #5137 reviewed renderer source while preserving adaptive cap three; existing drain and terminal inventory checks remain mandatory'
         required: false
         type: boolean
         default: false
@@ -45,12 +45,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require exact two-file delta from the prior reviewed same-cap pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --name-only 83404b4b9499e0c2272b8fca71c177108d0e8d61 78faa27ec9f2f703eff42ff974e3b804f6316f72 -- services/remotion-renderer | sort > /tmp/renderer-delta.txt
+          printf '%s\n' services/remotion-renderer/first-frame-remotion.integration.js services/remotion-renderer/src/ChicagoShiningPhotoSequence.tsx | sort > /tmp/expected-delta.txt
+          diff -u /tmp/expected-delta.txt /tmp/renderer-delta.txt
       - run: python3 -m py_compile repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-terminal-handoff.py
       - run: python3 repair/scripts/issue2846-remotion-terminal-handoff.py --self-test
       - run: |
           python3 - <<'PY'
           import runpy
           m=runpy.run_path('repair/scripts/issue2846-remotion-retry-cutover.py')
+          token=m['tunnel_api_token']
+          assert token({'CLOUDFLARE_TUNNEL_API_TOKEN':'fake-tunnel','CLOUDFLARE_API_TOKEN':'fake-worker'})=='fake-tunnel'
+          for bad in ({'CLOUDFLARE_API_TOKEN':'fake-worker'}, {'CLOUDFLARE_TUNNEL_API_TOKEN':' fake'}, {'CLOUDFLARE_TUNNEL_API_TOKEN':'fake\n'}):
+              try: token(bad)
+              except RuntimeError: pass
+              else: raise AssertionError('absent or malformed dedicated token accepted')
           f=m['release_mode']
           assert f(same_cap_three=True)==(True,m['NEW'],3,3,True)
           assert f(adaptive_three=True)==(True,m['NEW'],2,3,True)
@@ -77,7 +93,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 22
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      # Separate least-privilege account tunnel token; leave Worker token untouched.
+      CLOUDFLARE_TUNNEL_API_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
       OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
@@ -96,7 +113,7 @@ jobs:
         run: git diff --exit-code 107ad3bae4af918f1269f2888d2233cb25f1da63 "$GITHUB_SHA" -- services/remotion-renderer
       - name: Require exact tested renderer source for same-cap release
         if: inputs.same_cap_three == true
-        run: git diff --exit-code 83404b4b9499e0c2272b8fca71c177108d0e8d61 "$GITHUB_SHA" -- services/remotion-renderer
+        run: git diff --exit-code 78faa27ec9f2f703eff42ff974e3b804f6316f72 "$GITHUB_SHA" -- services/remotion-renderer
       - name: Require existing verified Runner health for same-cap release
         if: inputs.same_cap_three == true
         run: |
