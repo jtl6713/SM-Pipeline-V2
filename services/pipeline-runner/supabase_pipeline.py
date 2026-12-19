@@ -827,6 +827,28 @@ def commit_fb2_atomic_receipt(settings: dict, record_id: str, fields: dict, *,
         raise RuntimeError("FB2 exact atomic receipt not confirmed")
 
 
+def commit_fb_followup_atomic_receipt(settings: dict, record_id: str, fields: dict, *,
+                                      stage: str, expected_lock_at: str,
+                                      expected_post_id: str, expected_fingerprint: str,
+                                      expected_fb_state: str, expected_publish_status: str) -> None:
+    """Commit exact FB2R/FB3 result once; no full bag GET, fallback or replay."""
+    import re
+    if not re.fullmatch(r"rec[A-Za-z0-9]{14}", record_id or "") or stage not in ("FB2R", "FB3") or not expected_lock_at:
+        raise ValueError("Missing exact Facebook followup identity")
+    record = {"id": record_id, "fields": fields}
+    bag, json_columns = _partial_output_delta(record)
+    payload = {
+        "p_record_id": record_id, "p_stage": stage, "p_expected_lock_at": expected_lock_at,
+        "p_expected_post_id": expected_post_id, "p_expected_fingerprint": expected_fingerprint,
+        "p_expected_fb_state": expected_fb_state, "p_expected_publish_status": expected_publish_status,
+        "p_typed": {**_partial_patch(record, "output"), **json_columns}, "p_delta": bag,
+    }
+    receipt = _rest(settings, "rpc/studio_commit_fb_followup_5098", "POST", payload,
+                    prefer="return=representation")
+    if receipt != {"committed": True}:
+        raise RuntimeError("Facebook exact followup receipt not confirmed")
+
+
 def _partial_content_extras(settings: dict, record: dict) -> dict:
     fields = record.get("fields") or {}
     extras = _pack(fields, TYPED_CONTENT)
