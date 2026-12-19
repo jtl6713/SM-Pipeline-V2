@@ -38,7 +38,8 @@ permissions:
   contents: read
   statuses: read
 concurrency:
-  group: production-pipeline-runner
+  # Pull requests execute read-only fixtures on hosted Linux; only real releases share the protected Runner lock.
+  group: ${{ github.event_name == 'pull_request' && format('issue4403-owner-validation-{0}', github.ref) || 'production-pipeline-runner' }}
   cancel-in-progress: false
 jobs:
   check:
