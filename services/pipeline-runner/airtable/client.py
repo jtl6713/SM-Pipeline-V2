@@ -96,6 +96,15 @@ class AirtableClient:
             f"Supabase record lookup unsupported or unavailable for {table_id}/{record_id}; no Airtable fallback"
         )
 
+    def commit_ttd1_success_receipt(self, record_id: str, fields: dict, *,
+                                    expected_lock_at: str, expected_prior_publish_id: str) -> dict:
+        """Commit accepted provider receipt once; no generic mutation fallback."""
+        from supabase_pipeline import commit_ttd1_atomic_receipt
+        commit_ttd1_atomic_receipt(self._settings, record_id, fields,
+                                   expected_lock_at=expected_lock_at,
+                                   expected_prior_publish_id=expected_prior_publish_id)
+        return {"id": record_id, "fields": fields}
+
     def update_record(self, table_id: str, record_id: str, fields: dict, *, typecast: bool = False) -> dict:
         from settings_store import commit_setting
 
