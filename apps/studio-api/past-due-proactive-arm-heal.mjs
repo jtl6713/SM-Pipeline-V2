@@ -754,6 +754,76 @@ export function pastDueYoutubePackageReadyYt0ArmCandidate(row, nowMs = Date.now(
   return Boolean(pub || preview || finalUrl);
 }
 
+export const PAST_DUE_IG_CAROUSEL_STALE_CHILDREN_RECEIPT = "Studio_Past_Due_IG_Carousel_Stale_Children_v1";
+const IG_CAROUSEL_CHILD_TTL_MS = 24 * 60 * 60 * 1000;
+const IG_CAROUSEL_LOCK_STALE_MS = 10 * 60 * 1000;
+
+function carouselChildrenVerifiedMs(bag) {
+  const raw = bag?.IG_Carousel_Children_JSON;
+  let verified = "";
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) verified = raw.verified_at || "";
+  else {
+    try { verified = JSON.parse(String(raw || "{}")).verified_at || ""; } catch { verified = ""; }
+  }
+  const parsed = Date.parse(String(verified || ""));
+  return Number.isFinite(parsed) ? parsed : NaN;
+}
+
+function carouselHasRemoteIdentity(bag) {
+  return Boolean(String(
+    bag.Platform_Post_ID || bag.Platform_Media_ID || bag.IG_Carousel_Published_Media_ID
+    || bag.IG_Carousel_Parent_Container_ID || "",
+  ).trim());
+}
+
+/**
+ * Past-due Instagram carousel still Children Ready, with no parent or post,
+ * whose saved child containers are older than Meta's 24-hour container life.
+ * AP3C would create a parent from those expired children and park an ambiguous
+ * failure. Return the row to Assets Ready and stamp the existing AP4C expired-
+ * media authority so AP1C recreates children from the staged public images.
+ * A stale publish lock is cleared in the same write. No Graph call here.
+ */
+export function pastDueIgCarouselExpiredChildrenCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (String(row.publish_hold_reason || "").trim()) return false;
+  if (row.platform !== "Instagram") return false;
+  if (!/Carousel/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""} ${row.format || ""}`)) return false;
+  if (row.auto_publish_enabled === false) return false;
+  const bag = bagOf(row);
+  if (bag[PAST_DUE_IG_CAROUSEL_STALE_CHILDREN_RECEIPT]) return false;
+  if (carouselHasRemoteIdentity(bag)) return false;
+  const status = String(row.ig_carousel_status || bag.IG_Carousel_Status || "").trim();
+  if (status !== "Children Ready") return false;
+  const ready = Number(row.ig_carousel_children_ready_count ?? bag.IG_Carousel_Children_Ready_Count ?? 0);
+  if (!Number.isFinite(ready) || ready < 2) return false;
+  const verified = carouselChildrenVerifiedMs(bag);
+  return Number.isFinite(verified) && verified <= nowMs - IG_CAROUSEL_CHILD_TTL_MS;
+}
+
+/**
+ * Past-due Instagram carousel Children Ready with no parent, blocked because
+ * AP3C rejects any Publish_Locked_At. A lock older than 10 minutes is stale.
+ * Fresh child containers stay in place; only the lock is cleared.
+ */
+export function pastDueIgCarouselStaleLockCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (String(row.publish_hold_reason || "").trim()) return false;
+  if (row.platform !== "Instagram") return false;
+  if (!/Carousel/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""} ${row.format || ""}`)) return false;
+  if (row.auto_publish_enabled === false) return false;
+  if (pastDueIgCarouselExpiredChildrenCandidate(row, nowMs)) return false;
+  const bag = bagOf(row);
+  if (carouselHasRemoteIdentity(bag)) return false;
+  const status = String(row.ig_carousel_status || bag.IG_Carousel_Status || "").trim();
+  if (status !== "Children Ready") return false;
+  const lockAt = Date.parse(String(bag.Publish_Locked_At || ""));
+  const startedAt = Date.parse(String(bag.Publish_Started_At || ""));
+  const stamp = Math.max(Number.isFinite(lockAt) ? lockAt : 0, Number.isFinite(startedAt) ? startedAt : 0);
+  if (!stamp) return false;
+  return stamp <= nowMs - IG_CAROUSEL_LOCK_STALE_MS;
+}
+
 /** IG Carousel stuck pre-AP0C (Retry Pending / Not Created, children_ready=0). */
 export function pastDueIgCarouselAp0cRearmCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
@@ -2064,6 +2134,76 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
         updated_at: new Date(nowMs).toISOString(),
       },
       key: "PAST_DUE_YOUTUBE_PACKAGE_READY_YT0_ARM",
+    };
+  }
+  if (pastDueIgCarouselExpiredChildrenCandidate(row, nowMs)) {
+    const nextBag = {
+      ...bag,
+      IG_Carousel_Status: "Assets Ready",
+      IG_Carousel_Parent_Status: "Not Created",
+      IG_Carousel_Children_Ready_Count: 0,
+      IG_Carousel_Error_Stage: "AP4C Parent Publishing",
+      IG_Carousel_Error_Message: "expired media: Instagram carousel child containers are older than 24 hours; recreate from staged public assets",
+      IG_Carousel_Next_Retry_At: null,
+      Publish_Next_Retry_At: null,
+      Publish_Locked_At: null,
+      Publish_Locked_By: "",
+      Publish_Started_At: null,
+      Publish_Retry_Eligible: true,
+      Studio_Publish_Dispatch_Note: "past-due-arm: expired IG carousel children → Assets Ready for AP1C recreate",
+      [PAST_DUE_IG_CAROUSEL_STALE_CHILDREN_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+        children_verified_at: bag.IG_Carousel_Children_JSON || null,
+      },
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "ig_carousel_expired_children",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    delete nextBag.IG_Carousel_Next_Retry_At;
+    delete nextBag.Publish_Next_Retry_At;
+    return {
+      body: {
+        ig_carousel_status: "Assets Ready",
+        ig_carousel_children_ready_count: 0,
+        ig_carousel_next_retry_at: null,
+        publish_next_retry_at: null,
+        publish_status: "Ready to Publish",
+        publish_retry_eligible: true,
+        auto_publish_enabled: true,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_IG_CAROUSEL_EXPIRED_CHILDREN",
+    };
+  }
+  if (pastDueIgCarouselStaleLockCandidate(row, nowMs)) {
+    const nextBag = {
+      ...bag,
+      Publish_Locked_At: null,
+      Publish_Locked_By: "",
+      Publish_Started_At: null,
+      Publish_Retry_Eligible: true,
+      Studio_Publish_Dispatch_Note: "past-due-arm: stale IG carousel lock cleared for AP3C",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "ig_carousel_stale_lock",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        publish_status: "Ready to Publish",
+        publish_retry_eligible: true,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_IG_CAROUSEL_STALE_LOCK",
     };
   }
   if (pastDueIgCarouselAp0cRearmCandidate(row, nowMs)) {
