@@ -94,3 +94,15 @@ test("legacy Home, Production, Pipeline, Operations intake/queue/desk passive sc
   }
   assert.equal(timers,0);assert.equal(calls,0);
 });
+
+test("conditional lanes do not poll oversized inventory or the full classification page when idle",()=>{
+ const app=fs.readFileSync(new URL("./assets/app-item4-1008.js",import.meta.url),"utf8");
+ const compression=app.slice(app.indexOf("function renderOperationsOversized("),app.indexOf("function renderOperationsOversized(")+2200);
+ assert.match(compression,/syncCompressionPoll\(activeJobs.length > 0\)/);
+ assert.doesNotMatch(compression,/syncCompressionPoll\([^)]*operationsOversizedCache/);
+ const poll=app.slice(app.indexOf("async function pollLibraryClassification("),app.indexOf("function markLibraryCardsClassifying("));
+ assert.match(poll,/watchIds.length \? watchIds : libraryVisibleClassifyingIds\(\)/);
+ assert.match(poll,/if \(!watched.length\) return/);
+ assert.match(poll,/fetchLibraryClassificationRecords\(watched\)/);
+ assert.doesNotMatch(poll,/await api\(/);
+});

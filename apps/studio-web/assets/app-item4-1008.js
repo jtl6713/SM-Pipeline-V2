@@ -755,7 +755,7 @@
       pipelineDemandFlight = null;
       ideasCache = [];
       for (const id of ["ideasList","productionRequestList","operationsQueueSummary"]) {
-        const node = $(id); if(node) node.replaceChildren();
+        const node = $(id); if(node) { node.removeAttribute("inert"); node.replaceChildren(); }
       }
       operationsQualityDeskSnapshot = null;
       operationsQualityActivitySnapshot = null;
@@ -1561,7 +1561,7 @@
           return !finished && !/_compressed/i.test(String(row?.name || ""));
         });
       renderOperationsOversized(oversized, operationsCanCompress, jobs);
-      syncCompressionPoll(jobs.length > 0 || operationsOversizedCache.length > 0);
+      syncCompressionPoll(jobs.length > 0);
     } catch {
       /* keep the last banner until the next refresh */
     }
@@ -28132,10 +28132,13 @@ function timedScriptAssetLabel(asset, index) {
     }
   }
 
-  function libraryVisibleClassifying() {
-    return [...document.querySelectorAll("#libraryList [data-library-classification]")]
-      .some((node) => /Classifying/i.test(node.textContent || ""));
+  function libraryVisibleClassifyingIds() {
+    return [...new Set([...document.querySelectorAll("#libraryList [data-library-classification]")]
+      .filter(node => /Classifying/i.test(node.textContent || ""))
+      .map(node => node.closest("[data-library-id]")?.dataset.libraryId)
+      .filter(id => /^rec[A-Za-z0-9]+$/.test(id || "")))];
   }
+  function libraryVisibleClassifying() { return libraryVisibleClassifyingIds().length > 0; }
 
   function libraryClassifyWatchActive() {
     return libraryClassifyWatch.ids.size > 0;
@@ -28236,9 +28239,9 @@ function timedScriptAssetLabel(asset, index) {
     libraryClassifyPollInFlight = true;
     try {
       const watchIds = [...libraryClassifyWatch.ids];
-      const data = watchIds.length
-        ? { records: await fetchLibraryClassificationRecords(watchIds) }
-        : await api(`/api/library?${query.params.toString()}`);
+      const watched = watchIds.length ? watchIds : libraryVisibleClassifyingIds();
+      if (!watched.length) return;
+      const data = { records: await fetchLibraryClassificationRecords(watched) };
       const records = data.records || [];
       for (const record of records) {
         if (String(record.record_type || "") === "platform_output") continue;
@@ -31157,7 +31160,7 @@ function timedScriptAssetLabel(asset, index) {
     }));
     const activeJobs = [...jobsById.values()];
     renderCompressionStatus(activeJobs, operationsOversizedCache.length);
-    syncCompressionPoll(activeJobs.length > 0 || operationsOversizedCache.length > 0);
+    syncCompressionPoll(activeJobs.length > 0);
     const totalCount = operationsOversizedCache.length;
     if (compressAll) {
       compressAll.hidden = totalCount < 1;
