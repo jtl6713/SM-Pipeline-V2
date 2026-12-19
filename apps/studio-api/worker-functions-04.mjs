@@ -11838,6 +11838,7 @@ function readyProductionIdeaEligible(idea, requestRecord = null, env = null) {
 }
 
 async function discoverReadyProductionIdeas(env, { limit = 100 } = {}) {
+  env=withSupabaseEgressLane(env,"ready_idea_discovery");
   const cap = Math.max(1, Math.min(200, Number(limit) || 100));
   if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
     const rows = await listSupabaseIdeaLane(env, { lane: "ready_production", limit: cap }).catch(() => null);
@@ -11895,10 +11896,12 @@ async function discoverReadyProductionIdeas(env, { limit = 100 } = {}) {
  * library ideas, even though their linked PR has Studio_Master_Asset_Status=Ready.
  */
 async function discoverAssetReadyProductionDrafts(env, options = {}) {
+  env=withSupabaseEgressLane(env,"ready_draft_discovery");
   return discoverAssetReadyProductionDraftsImpl(env,options,{studioSupabaseConfigured,studioWriteSource,listSupabaseReadyAutomaticLibraryDrafts,listRecords,PRODUCTION_REQUEST_TABLE});
 }
 
 async function discoverReadyVibeProductionDrafts(env, { limit = 25 } = {}) {
+  env=withSupabaseEgressLane(env,"ready_vibe_discovery");
   // Prioritize verified uploads alongside oldest-first backfill; require reciprocal Idea and verified original before claims.
   return listRecords(env, PRODUCTION_REQUEST_TABLE, {
     limit: Math.max(1, Math.min(25, Number(limit) || 25)),
