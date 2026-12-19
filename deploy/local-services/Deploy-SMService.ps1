@@ -16,6 +16,7 @@
     [switch]$RemotionSameCapThreeRelease,
     [switch]$RemotionInitialCredentialBootstrap,
     [string]$RemotionTerminalHandoffScript = '',
+    [string]$RemotionDeploymentSafetyScript = '',
 
     [string]$PipelineRoot = 'D:\Content Creation\ChicagoShining Pipeline',
 
@@ -27,6 +28,8 @@ $ProgressPreference = 'SilentlyContinue'
 $script:RemotionAdaptiveTwoLaunch=$false
 if($RemotionSameCapThreeRelease){
     if($RemotionAdaptiveTwoTrial -or $RemotionAdaptiveThreeTrial -or $RemotionOwnerAssistedStop -or $Service -ne 'remotion-renderer' -or -not $RemotionControlledBootstrap -or $RollbackLatest -or $RemotionInitialCredentialBootstrap){throw 'same-cap release requires exclusive protected renderer stop mode'}
+    if(-not $RemotionDeploymentSafetyScript -or -not (Test-Path -LiteralPath $RemotionDeploymentSafetyScript -PathType Leaf)){throw 'remotion_deployment_policy_unavailable'}
+    . $RemotionDeploymentSafetyScript
     $RemotionAdaptiveTwoTrial=$true
 }
 if($RemotionAdaptiveThreeTrial){
@@ -690,6 +693,26 @@ function Enter-Smv1DeploymentMaintenance([string]$Root) {
     }
 }
 
+# Recheck immediately before the actual listener stop, using the same
+# SHA-pinned installation policy as the outer cutover. This does not admit work.
+function Assert-RemotionProtectedHostResource {
+    if(-not ($RemotionAdaptiveThreeTrial -or $RemotionSameCapThreeRelease)){return}
+    $cred=Get-Content -LiteralPath (Join-Path $PipelineRoot 'Services\pipeline-runner\service\.env.remotion-housekeeping') -Raw|ConvertFrom-Json
+    if($cred.version -ne 1 -or $cred.admission -cnotmatch '\A[a-f0-9]{64}\z'){throw 'adaptive three credential identity unverified'}
+    $capacity=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/internal/render-capacity' -Headers @{Authorization=('Bearer '+$cred.admission)} -TimeoutSec 10
+    if($RemotionSameCapThreeRelease){
+        $media=@(Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe' OR Name='ffprobe.exe'" -ErrorAction Stop)
+        $receipt=Assert-RemotionSameCapacityInstallHeadroom -Capacity $capacity -MediaProcessCount $media.Count
+        Write-Output ('REMOTION2846_INSTALL_PRESTOP='+($receipt|ConvertTo-Json -Compress))
+        return
+    }
+    # Actual three-slot activation retains the original 10-GiB floor.
+    $sample=$capacity.sample
+    if($capacity.ok -ne $true -or $null -eq $sample -or $null -eq $sample.sampledAtUtc -or $null -eq $sample.cpuBusy -or $null -eq $sample.freeMemory -or $null -eq $sample.freeDisk -or $capacity.memory.cooldownActive -ne $false){throw 'adaptive three telemetry unverified'}
+    $age=([DateTimeOffset]::UtcNow-([DateTimeOffset]$sample.sampledAtUtc).ToUniversalTime()).TotalSeconds
+    if($age -lt 0 -or $age -gt 15 -or $sample.logicalCpu -lt 6 -or $sample.cpuBusy -lt 0 -or $sample.cpuBusy -ge 0.8 -or $sample.freeMemory -lt 10GB -or $sample.freeDisk -lt 35GB -or @(Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe' OR Name='ffprobe.exe'" -ErrorAction Stop).Count -ne 0){throw 'adaptive three resource floor unverified'}
+}
+
 function Assert-RemotionDeploymentDrain {
     if (-not $RemotionControlledBootstrap) { throw 'Remotion deployment requires controlled admission and consumer checks' }
     if ($RemotionAdaptiveTwoTrial -and (-not $RemotionTerminalHandoffScript -or $RollbackLatest -or $RemotionInitialCredentialBootstrap)) { throw 'adaptive trial requires exact protected handoff' }
@@ -734,15 +757,7 @@ function Assert-RemotionDeploymentDrain {
     if($RemotionAdaptiveTwoTrial){
         $priorManifest=Get-Content -LiteralPath (Join-Path (Join-Path $PipelineRoot $Config.RuntimePath) '.smv2-deployment.json') -Raw|ConvertFrom-Json
         if($priorManifest.deployed_commit -cne $adaptivePriorCommit){throw 'adaptive prior manifest unverified'}
-        if($RemotionAdaptiveThreeTrial -or $RemotionSameCapThreeRelease){
-            $cred=Get-Content -LiteralPath (Join-Path $PipelineRoot 'Services\pipeline-runner\service\.env.remotion-housekeeping') -Raw|ConvertFrom-Json
-            if($cred.version -ne 1 -or $cred.admission -cnotmatch '\A[a-f0-9]{64}\z'){throw 'adaptive three credential identity unverified'}
-            $capacity=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/internal/render-capacity' -Headers @{Authorization=('Bearer '+$cred.admission)} -TimeoutSec 10
-            $sample=$capacity.sample
-            if($capacity.ok -ne $true -or $null -eq $sample -or $null -eq $sample.sampledAtUtc -or $null -eq $sample.cpuBusy -or $null -eq $sample.freeMemory -or $null -eq $sample.freeDisk -or $capacity.memory.cooldownActive -ne $false){throw 'adaptive three telemetry unverified'}
-            $age=([DateTimeOffset]::UtcNow-([DateTimeOffset]$sample.sampledAtUtc).ToUniversalTime()).TotalSeconds
-            if($age -lt 0 -or $age -gt 15 -or $sample.logicalCpu -lt 6 -or $sample.cpuBusy -lt 0 -or $sample.cpuBusy -ge 0.8 -or $sample.freeMemory -lt 10GB -or $sample.freeDisk -lt 35GB -or @(Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe' OR Name='ffprobe.exe'" -ErrorAction Stop).Count -ne 0){throw 'adaptive three resource floor unverified'}
-        }
+        Assert-RemotionProtectedHostResource
     }
     if ($RemotionTerminalHandoffScript) {
         if ($RollbackLatest -or $RemotionInitialCredentialBootstrap -or (-not $allowedCurrent -and $h.version -notin @('2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1','2026-12-06-4090-terminal-journal-v1','2026-12-06-4090-terminal-proof-v1','2026-12-06-4090-interrupted-recovery-v1')) -or -not (Test-Path -LiteralPath $RemotionTerminalHandoffScript -PathType Leaf)) { throw 'terminal handoff scope invalid' }
