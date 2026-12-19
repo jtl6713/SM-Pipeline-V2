@@ -6,6 +6,8 @@ on:
       - 'apps/studio-api/tests/ttd1-atomic-receipt-5098.sql'
       - '.github/workflows/ttd1-atomic-receipt-5098.yml'
       - 'services/pipeline-runner/supabase_pipeline.py'
+      - 'services/pipeline-runner/ttd/ttd1.py'
+      - 'services/pipeline-runner/airtable/client.py'
       - 'services/pipeline-runner/tests/test_ttd1_atomic_receipt_5098.py'
 permissions:
   contents: read
@@ -33,3 +35,17 @@ jobs:
         env:
           PGPASSWORD: synthetic-ci-only
         run: psql -h 127.0.0.1 -U postgres -d ttd_receipt_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/ttd1-atomic-receipt-5098.sql
+
+  runner-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify actual TTD1 stage and client contract without production access
+        working-directory: services/pipeline-runner
+        run: |
+          python -m pip install -r requirements.txt
+          python -m unittest discover -s tests -p test_ttd1_atomic_receipt_5098.py
