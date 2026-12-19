@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
+const helper=readFileSync(new URL("./assets/demand-refresh-5098.js",import.meta.url),"utf8");
 const code=readFileSync(new URL("./assets/autonomous-handoff-health-1201.js",import.meta.url),"utf8");
 function harness(){
  const events={},pending=[];
@@ -10,7 +11,7 @@ function harness(){
  const select={id:"studioProfileSelect",value:"rec00000000000001"};
  const document={readyState:"loading",getElementById:id=>({"ideasHandoffHealth":target,"page-ideas":{classList:{contains:()=>true}},"studioProfileSelect":select})[id],addEventListener:(name,fn)=>events[name]=fn};
  const window={location:{origin:"https://example.test"}};
- runInNewContext(code,{window,document,AbortSignal,setTimeout:fn=>fn(),setInterval:()=>{},fetch:url=>new Promise(resolve=>pending.push({url,resolve}))});
+ runInNewContext(helper+"\n"+code,{window,document,AbortSignal,setTimeout:fn=>fn(),setInterval:()=>{},fetch:url=>new Promise(resolve=>pending.push({url,resolve}))});
  return {window,events,pending,target,select,classes};
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
@@ -18,7 +19,7 @@ const reply=(p,profile,state)=>p.resolve({ok:true,json:async()=>({ok:true,profil
 test("scope requests to selected profile and discard stale profile response",async()=>{
  const h=harness();h.events.DOMContentLoaded();
  const old=h.select.value;assert.match(h.pending[0].url,/handoff_profile_id=rec00000000000001/);
- h.select.value="rec00000000000002";h.events.change({target:h.select});
+ h.select.value="rec00000000000002";h.window.studioRefreshAutonomousHandoff("scope");
  reply(h.pending[1],h.select.value,{state:"clear"});await flush();
  reply(h.pending[0],old,{state:"unresolved",unresolved:4});await flush();
  assert.equal(h.target.hidden,true);

@@ -14,18 +14,18 @@ test("All Profiles overview uses one lean /api/profiles/overview call", () => {
   assert.match(overview, /\/api\/profiles\/overview/);
   assert.doesNotMatch(overview, /\/api\/dashboard\?profile=/);
   assert.doesNotMatch(overview, /mapPool\(profiles/);
-  assert.match(overview, /POLL_MS = 12000/);
+  assert.doesNotMatch(overview, /POLL_MS = 12000|setInterval|visibilitychange/);
   assert.match(overview, /overviewViewActive/);
   assert.match(overview, /document\.hidden/);
   assert.match(overview, /\n  start\(\);/);
-  assert.doesNotMatch(overview, /120000/);
+  assert.match(overview, /state\.refreshDeadline = Date\.now\(\) \+ 120000/);
   assert.doesNotMatch(overview, /timeout: 4500/);
   assert.doesNotMatch(overview, /setTimeout\(start, 3200\)/);
   assert.match(overview, /sessionStorage/);
   assert.match(overview, /localStorage/);
   assert.match(overview, /Showing last good overview/);
-  assert.match(overview, /Automatic polling remains a read-only snapshot GET/);
-  assert.match(overview, /\/api\/profiles\/overview\?_=/);
+  assert.match(overview, /Intentional navigation reads the existing bounded snapshot/);
+  assert.match(overview, /\/api\/profiles\/overview\?/);
   assert.match(html, /all-profiles-overview-1007\.js\?v=/);
 });
 

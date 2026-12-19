@@ -1544,11 +1544,12 @@
     }
     const ageSeconds = Math.floor((Date.now() - state.lastBatchSuccessMs) / 1000);
     const ageLabel = ageSeconds < 5 ? "just now" : ageSeconds + "s ago";
-    if (state.batchActivityError || state.batchActivityPartialError || ageSeconds > 15) {
+    const tracking = factoryHasActiveReceiptWork();
+    if (state.batchActivityError || state.batchActivityPartialError || (tracking && ageSeconds > 15)) {
       updated.textContent = "Status delayed · last updated " + ageLabel +
-        (state.batchActivityError ? " · retrying" : state.batchActivityPartialError ? " · partial update" : "");
+        (state.batchActivityError ? (tracking ? " · retrying exact status" : " · use Refresh") : state.batchActivityPartialError ? " · partial update" : "");
     } else {
-      updated.textContent = "Updated " + ageLabel + " · auto-refreshing";
+      updated.textContent = "Updated " + ageLabel + (tracking ? " · tracking active receipts" : " · Refresh on demand");
     }
   }
 
@@ -2692,11 +2693,20 @@
     }
   }
 
-  async function refreshFactoryBatchActivity(force = false) {
+  function factoryHasActiveReceiptWork() {
+    const scope = factoryProfileId();
+    const terminal = new Set((state.batch?.batches || []).filter(row=>!factoryBatchActiveRow(row)).map(row=>row.request_id));
+    return (state.batch?.batches || []).some(row => factoryBatchActiveRow(row)) ||
+      factoryPendingExactCandidates(pendingFactoryApproval(), factoryRecoveryEntries()).some(row => !scope || row.profiles.includes(scope)) ||
+      recentFactoryGroupRequests().some(row => !terminal.has(row.request_id) && (!scope || row.profiles.includes(scope)));
+  }
+
+  async function refreshFactoryBatchActivity(force = false, exactOnly = false) {
     if (state.batchActivityLoading) {
       if (force) state.batchRefreshRequested = true;
       return state.batch;
     }
+    if (exactOnly && !factoryHasActiveReceiptWork()) return state.batch;
     const now = Date.now();
     const hasPendingWork = ["bounded-partial", "saved-requests-only"]
       .includes(state.batch?.activity_confidence) ||
@@ -2719,7 +2729,7 @@
       const knownGroups = state.batch?.filter_profile_id === filterId
         ? (state.batch?.batches || []).filter(row => row.request_id &&
             (row.group || row.profile_id) &&
-              (factoryBatchActiveRow(row) || Number(row.failed_count || 0) > 0)) : [];
+              (factoryBatchActiveRow(row) || (!exactOnly && Number(row.failed_count || 0) > 0))) : [];
       const knownIds = new Set(knownGroups.map(row => row.request_id));
       // After reload there may be no state.batch yet. An accepted group is
       // recoverable from the same original R2 request without re-submitting.
@@ -2727,10 +2737,11 @@
       // even if the submission POST timed out before an accepted receipt.
       const pendingExact = factoryPendingExactCandidates(
         pendingFactoryApproval(), factoryRecoveryEntries());
+      const terminalIds = new Set((state.batch?.batches || []).filter(row=>!factoryBatchActiveRow(row)).map(row=>row.request_id));
       const remembered = [...new Map([
         ...pendingExact, ...recentFactoryGroupRequests(),
       ].filter(row => (!filterId || row.profiles.includes(filterId)) &&
-        !knownIds.has(row.request_id)).map(row => [row.request_id, row])).values()]
+        !knownIds.has(row.request_id) && (!exactOnly || row.unconfirmed || !terminalIds.has(row.request_id))).map(row => [row.request_id, row])).values()]
         .map(row => ({ group: row.group !== false, request_id: row.request_id,
           profile_id: row.profile_id || row.profiles[0] || null,
           unconfirmed: row.unconfirmed === true,
@@ -2742,6 +2753,7 @@
       // A just-accepted group has not had a successful global discovery yet.
       // Exact original-request polling must work immediately and during full
       // active-history timeouts. It is always GET-only and identity checked.
+      if (exactOnly && !fastGroups.length) return state.batch;
       const preferExact = factoryBatchPreferExactProgress(fastGroups.length,
         state.lastBatchFullFetchMs, now, force);
       const readExact = async () => {
@@ -2910,7 +2922,7 @@
         state.lastBatchFullFetchMs || 0, state.batchDiscoveryStartedMs || 0);
       const discoveryIncomplete = ["bounded-partial", "saved-requests-only"]
         .includes(state.batch?.activity_confidence);
-      if (fastGroups.length && (discoveryIncomplete
+      if (!exactOnly && fastGroups.length && (discoveryIncomplete
             ? discoveryAge >= 3000 : discoveryAge >= 60000) &&
           !state.batchDiscoveryLoading) {
         // Throttle attempts, not just successes: a failed R2 global scan must
@@ -5349,6 +5361,13 @@
     return desk;
   }
 
+  function factoryDemandStatusTick() {
+    if (document.hidden || !$("page-factory")?.classList.contains("active")) return;
+    updateFactoryBatchFreshness();
+    if (factoryRecoveryEntries().length || pendingFactoryApproval()) reconcilePersistedFactoryPending().catch(() => {});
+    if (factoryHasActiveReceiptWork()) refreshFactoryBatchActivity(false, true).catch(() => {});
+  }
+
   async function loadFactoryDesk(force = false) {
     // Producer progress lives in its own durable panel, not the disposable
     // Factory Desk status line. Refresh both independently.
@@ -5361,21 +5380,17 @@
     setStatus("Loading Factory Desk…");
     try {
       // Fetch independently of the expensive Factory queue; activity remains visible during a slow desk refresh.
-      refreshFactoryBatchActivity().catch(() => {});
-      if (!state.batchTimer) state.batchTimer = setInterval(() => {
-        if (!document.hidden && $("page-factory")?.classList.contains("active")) {
-          updateFactoryBatchFreshness();
-          reconcilePersistedFactoryPending().catch(() => {});
-          refreshFactoryBatchActivity().catch(() => {});
-        }
-      }, 3000);
+      refreshFactoryBatchActivity(true).catch(() => {});
+      if (!state.batchTimer) state.batchTimer = setInterval(factoryDemandStatusTick, 3000);
       const desk = await fetchJson("/api/factory/desk", { cache: "no-store" });
       renderDesk(desk);
       if (state.batchSubmissionError) setStatus(state.batchSubmissionError, true);
-      else setStatus(desk.warning || "Factory Desk ready.");
+      else setStatus(desk.warning || "Factory Desk ready · refresh on demand.");
+      window.StudioDemandRefresh?.note("factoryDeskFreshness", "global", desk.warning ? "unverified" : "checked");
       reconcilePersistedFactoryPending(true).catch(() => {});
       return desk;
     } catch (error) {
+      window.StudioDemandRefresh?.note("factoryDeskFreshness", "global", "failed");
       setStatus((error.message || String(error)) + " · Factory queue not verified; refresh to recover.", true);
       setCount("factoryCountNeedsEyes", "—");
       if (!state.desk) renderLane("factoryLaneNeedsEyes", [], "Review queue verification unavailable; no all-clear.", { lane: "needs_eyes", groupContent: true });
@@ -5466,23 +5481,6 @@
     state.batchDetailsOpen = !state.batchDetailsOpen;
     renderFactoryBatchActivity(state.batch);
   });
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && $("page-factory")?.classList.contains("active")) {
-      refreshFactoryBatchActivity(true).catch(() => {});
-      loadFactoryDesk(true).catch(() => {});
-    }
-  });
-  // #5098: a full Desk snapshot is expensive; keep autonomous arrival
-  // discovery bounded to one check per three minutes per visible tab. Manual
-  // refresh, visibility return, mutation and batch-completion paths stay immediate.
-  // Never launch an automatic full scan while another reconciliation is reading.
-  const FACTORY_BACKGROUND_DESK_REFRESH_MS = 180000;
-  setInterval(() => {
-    if (!document.hidden && $("page-factory")?.classList.contains("active")
-        && !state.loading && !state.reconcilingBatchDesk) {
-      loadFactoryDesk(true).catch(() => {});
-    }
-  }, FACTORY_BACKGROUND_DESK_REFRESH_MS);
   // Populate the Factory filter as soon as this lightweight page module loads.
   // Waiting for /api/factory/desk makes an already-available profile list
   // appear empty while the much more expensive queue request is in flight.
@@ -5504,7 +5502,7 @@
     state.inspectedBatchKey = "";
     if (state.desk) renderDesk(state.desk);
     else renderFactoryProfileFilterNotice();
-    refreshFactoryBatchActivity(true).catch(() => {});
+    void loadFactoryDesk(true);
     window.StudioFactoryBatchQuality?.refresh?.(true);
   }
   $("factoryProfileFilter")?.addEventListener("change", () => {

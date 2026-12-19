@@ -1,3 +1,5 @@
+import {checkHomeVisibilityFence,readHomeVisibilityFence} from './home-visibility-fence-5098.mjs';
+import {supabaseRest} from './supabase-pipeline-reads.mjs';
 import {readDashboardMaeCapacity} from './home-dashboard-mae-capacity.mjs';
 import {readDashboardHead,dashboardCachedAggregate,dashboardCachedRecords,refreshDashboardCache,FRESH_MS} from './home-dashboard-cache.mjs';
 const pending=new Map();
@@ -9,7 +11,7 @@ function enqueue(env,profiles,ctx,force,refresh){
  const task=Promise.resolve().then(()=>refresh(env,profiles,{force})).catch(e=>console.warn('Home cache refresh deferred',String(e?.message||e).slice(0,160))).finally(()=>pending.delete(key));
  pending.set(key,task);ctx.waitUntil(task);
 }
-export async function dashboardV2Request(env,url,profiles,{readCapacity=readDashboardMaeCapacity,clock=Date.now,ctx,refresh=refreshDashboardCache}={}){
+export async function dashboardV2Request(env,url,profiles,{readCapacity=readDashboardMaeCapacity,clock=Date.now,ctx,refresh=refreshDashboardCache,readFence=()=>readHomeVisibilityFence(env,(path,options)=>supabaseRest(env,path,options))}={}){
  if(!Array.isArray(profiles)||!profiles.length||profiles.some(p=>!p.id)||new Set(profiles.map(p=>p.id)).size!==profiles.length)return reply({ok:false,error:'No authorized dashboard profiles'},403);
  const now=clock(),q=url.searchParams,bucket=env.STUDIO_MEDIA;
  if(url.pathname.endsWith('/capacity')){
@@ -35,7 +37,11 @@ export async function dashboardV2Request(env,url,profiles,{readCapacity=readDash
   if(!head)return reply({ok:false,pending:true,retryAfterMs:10000,error:'Preparing the first dashboard snapshot; Table View is available'},202);
   const data=await dashboardCachedAggregate(bucket,profiles,head,{profileId,platform,outputType,mode,days},now);
   if(!data){enqueue(env,profiles,ctx,true,refresh);return reply({ok:false,pending:true,retryAfterMs:10000,error:'Dashboard snapshot is being refreshed'},202);}
-  return reply({ok:true,source:'supabase',...data,cached:true,stale,refreshRequested:force,snapshotAgeMs:now-head.observedAt});
+  // Compare only the immutable generation returned by this request. Profiles
+  // (including presentation/timezone metadata) must match the authorized scope.
+  const sameProfiles=JSON.stringify([...profiles].sort((a,b)=>a.id.localeCompare(b.id)))===JSON.stringify([...(data.profiles||[])].sort((a,b)=>a.id.localeCompare(b.id)));
+  const evidence=sameProfiles?await checkHomeVisibilityFence(head.visibilityFence,head.scope,head.observedAt,readFence,{clock}):{sourceCurrentness:'unknown',sourceVerifiedAt:null};
+  return reply({ok:true,...evidence,source:'supabase',...data,cached:true,stale,refreshRequested:force,snapshotAgeMs:now-head.observedAt});
  }catch(error){
   console.warn('Home dashboard cache unavailable',String(error?.message||error).slice(0,160));
   return reply({ok:false,error:'Dashboard cache unavailable; use Table View or retry'},503);

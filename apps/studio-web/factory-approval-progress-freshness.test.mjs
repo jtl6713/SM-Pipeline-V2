@@ -12,7 +12,7 @@ test("Factory active approval progress refresh is bounded, transparent, and uses
   assert.match(factory, /Status delayed · last updated/);
   assert.match(factory, /lastBatchSuccessMs = Date\.now\(\)/);
   assert.match(factory, /timeoutMs: 12000/);
-  assert.match(factory, /\}, 3000\);/);
+  assert.match(factory, /setInterval\(factoryDemandStatusTick, 3000\)/);
   assert.match(factory, /if \(state\.batchActivityLoading\) \{/);
   assert.match(factory, /batchRefreshRequested = true/);
   assert.match(factory, /Promise\.allSettled\(fastGroups/);
@@ -104,27 +104,22 @@ test("Factory keeps exact last verified receipt counts when a later read fails",
   assert.match(source,/Review queue verification incomplete; no all-clear/);
 });
 
-test("#5098 full Factory desk refresh has a three-minute cadence and no overlapping automatic reconciliation", async () => {
-  const source = await readFile(path.join(here,"assets/factory-desk.js"),"utf8");
-  const html = await readFile(path.join(here,"index.html"),"utf8");
-  const start=source.indexOf("  const FACTORY_BACKGROUND_DESK_REFRESH_MS = ");
-  const end=source.indexOf("FACTORY_BACKGROUND_DESK_REFRESH_MS);",start)+"FACTORY_BACKGROUND_DESK_REFRESH_MS);".length;
-  assert.ok(start>=0 && end>start);
-  const setup=new Function("setInterval","document","$","state","loadFactoryDesk",source.slice(start,end));
-  let timer,interval,reads=0,active=true;
-  const doc={hidden:false},state={loading:false,reconcilingBatchDesk:false};
-  setup((fn,ms)=>{timer=fn;interval=ms;},doc,()=>({classList:{contains:()=>active}}),state,async force=>{assert.equal(force,true);reads++;});
-  assert.equal(interval,180000);
-  timer(); assert.equal(reads,1);
-  for(const [object,key,blocked] of [[doc,"hidden",true],[state,"loading",true],[state,"reconcilingBatchDesk",true]]) {
-    object[key]=blocked;timer();assert.equal(reads,1);object[key]=false;
-  }
-  active=false;timer();assert.equal(reads,1);
-  active=true;timer();assert.equal(reads,2);
-  assert.match(source,/document\.addEventListener\("visibilitychange",[\s\S]{0,200}loadFactoryDesk\(true\)/);
+test("#5098 Factory idle tick performs local age only; exact active and unresolved saved receipts still advance", async () => {
+  const source=await readFile(path.join(here,"assets/factory-desk.js"),"utf8");
+  const html=await readFile(path.join(here,"index.html"),"utf8");
+  assert.doesNotMatch(source,/FACTORY_BACKGROUND_DESK_REFRESH_MS|addEventListener\("visibilitychange"/);
+  const start=source.indexOf("  function factoryDemandStatusTick()");
+  const end=source.indexOf("  async function loadFactoryDesk",start);
+  let active=false,saved=false,visible=true,reads=0,reconciles=0,ages=0;
+  const doc={hidden:false};
+  const tick=new Function("document","$","updateFactoryBatchFreshness","factoryRecoveryEntries","pendingFactoryApproval","reconcilePersistedFactoryPending","factoryHasActiveReceiptWork","refreshFactoryBatchActivity",source.slice(start,end)+"; return factoryDemandStatusTick;")(
+    doc,()=>({classList:{contains:()=>visible}}),()=>ages++,()=>saved?[{}]:[],()=>null,async()=>reconciles++,()=>active,async(force,exact)=>{assert.equal(force,false);assert.equal(exact,true);reads++;});
+  for(let i=0;i<200;i++)tick();
+  assert.equal(ages,200);assert.equal(reads,0);assert.equal(reconciles,0);
+  active=true;saved=true;tick();assert.equal(reads,1);assert.equal(reconciles,1);
+  doc.hidden=true;tick();assert.equal(reads,1);doc.hidden=false;visible=false;tick();assert.equal(reads,1);
   assert.match(source,/async function reconcileFinishedBatchDesk[\s\S]{0,1500}fetchJson\("\/api\/factory\/desk"/);
-  assert.match(source,/\}, 3000\);/);
-  const version = html.match(/app-item4-1008\.js\?v=([^"&]+)/)?.[1];
-  assert.ok(version, "current shared UI release version is required");
-  assert.ok(html.includes("factory-desk.js?v="+version), "Factory desk keeps current shared cache key");
+  assert.match(source,/setInterval\(factoryDemandStatusTick, 3000\)/);
+  const version=html.match(/app-item4-1008\.js\?v=([^"&]+)/)?.[1];
+  assert.ok(version);assert.ok(html.includes("factory-desk.js?v="+version));
 });

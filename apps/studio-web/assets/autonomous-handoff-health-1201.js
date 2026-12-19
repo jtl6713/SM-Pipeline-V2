@@ -59,7 +59,13 @@
     return {message:"Production handoff status for this profile could not be verified. See Operations for the last-run history.",error:false};
   }
 
-  let busy = false, generation=0;
+  const reads = window.StudioDemandRefresh?.create();
+  let shownProfile = "", checkedAt = 0, failed = false;
+  function paintAge() {
+    const target = document.getElementById("ideasHandoffFreshness");
+    if (target) target.textContent = window.StudioDemandRefresh.age(checkedAt) +
+      (failed ? " · refresh failed" : " · last saved run; currentness not certified");
+  }
   const paint=({message,error})=>{
     const target=node();
     if(!target)return;
@@ -67,13 +73,16 @@
     target.textContent=message;
     target.classList.toggle("error-text",Boolean(error));
   };
-  async function refresh(force=false) {
-    if ((busy&&!force) || !visible() || !node()) return;
+  function refresh(reason = "entry") {
+    if (!reads || !visible() || !node()) return Promise.resolve();
     const profile=profileId();
-    if(!profile){paint({message:"",error:false});return;}
-    const token=++generation;
-    busy=true;
-    try {
+    if (!profile) return Promise.resolve();
+    if (shownProfile !== profile) {
+      reads.invalidate();
+      shownProfile = profile; checkedAt = 0; failed = false;
+      paint(scopedMessage(null)); paintAge();
+    }
+    return reads.run(profile, reason, async () => {
       const response = await fetch(base+"/api/operations?handoff_profile_id="+encodeURIComponent(profile), {
         credentials: "same-origin", cache: "no-store",
         signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined,
@@ -81,28 +90,31 @@
       if (!response.ok) throw Error("HTTP "+response.status);
       const result = await response.json();
       if (result?.ok !== true || result.profile_id!==profile || !result.handoff) throw Error("Scoped status unavailable");
-      if(token===generation&&profileId()===profile&&visible())paint(scopedMessage(result.handoff));
-    } catch {
-      if(token===generation&&profileId()===profile&&visible())paint(scopedMessage(null));
-    } finally {
-      if(token===generation)busy=false;
-    }
+      if (!["clear", "unresolved"].includes(result.handoff.state)) throw Error("Unverified handoff");
+      return result.handoff;
+    }, health => {
+      if (profileId() !== profile || !visible()) return;
+      failed = false; checkedAt = Date.now();
+      paint(scopedMessage(health)); paintAge();
+    }, () => {
+      if (profileId() !== profile || !visible()) return;
+      failed = true;
+      paint(scopedMessage(null)); paintAge();
+    });
   }
 
-  document.addEventListener("change",event=>{
-    if(event.target?.id!=="studioProfileSelect")return;
-    generation++;busy=false;paint({message:"",error:false});
-    void refresh(true);
-  });
-  document.addEventListener("click", (event) => {
-    if (event.target?.closest?.('[data-page="ideas"]')) setTimeout(()=>refresh(), 0);
-  });
-  setInterval(()=>refresh(), 60000);
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", refresh, { once: true });
-  } else {
-    void refresh();
+  // The main app calls this only from accepted Ideas navigation, profile
+  // change or the existing Ideas Refresh button; no independent click/focus
+  // listeners that could bypass a rejected profile change.
+  window.studioRefreshAutonomousHandoff = refresh;
+  function boot() {
+    if (!reads) return;
+    void refresh("reload");
+    setInterval(paintAge, 60000);
   }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot, { once: true });
+  } else boot();
   window.studioAutonomousHandoffSummary = summary;
   window.studioScopedAutonomousHandoffMessage = scopedMessage;
 })();

@@ -2,132 +2,48 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-
-const app = readFileSync(new URL("./assets/app-item4-1008.js", import.meta.url), "utf8");
-const start = app.indexOf("  const IDEAS_POLL_MS = 20000;");
-const end = app.indexOf("  function productionPageActive()", start);
-assert.ok(start >= 0 && end > start, "ideas count poll is present");
-const source = app.slice(start, end);
-
-test("Ideas counts poll on the Production interval and leave the page alone", () => {
-  assert.match(source, /const IDEAS_POLL_MS = 20000;/);
-  assert.match(source, /\/api\/ideas\?limit=100&unpromoted=1&fresh=1/);
-  assert.match(source, /retries: 0/);
-  assert.doesNotMatch(source, /Loading ideas/);
-  assert.match(app, /if \(profile === selectedProfileId && ideasPageActive\(\)\) scheduleIdeasPoll\(\)/);
-  assert.match(app, /if \(page !== "ideas"\) stopIdeasPoll\(\)/);
-  assert.match(app, /stopIdeasPoll\(\);\n      if \(pipelinePageActive\(\)\)/);
-  assert.match(app, /if \(ideasPageActive\(\)\) refreshIdeasCounts\(\)\.finally\(scheduleIdeasPoll\)/);
-  assert.match(source, /library_asset_ids/);
-  assert.match(source, /candidate_media_watch/);
-  assert.match(source, /window\.scrollTo\(0, windowY\)/);
-});
-
-function harness({ records, next, hidden = false, busy = false, menu = false, profile = "nyc" } = {}) {
-  const renders = [];
-  const selects = [];
-  const timers = [];
-  const body = { scrollTop: 40 };
-  const list = {
-    innerHTML: "<div>Current ideas</div>",
-    scrollTop: 0,
-    body,
-    menu,
-    held: null,
-    querySelector(sel) {
-      if (sel === ".idea-window-body") return this.body;
-      if (sel === ".idea-more-actions[open]") return this.menu ? { open: true } : null;
-      return null;
-    },
-    contains(node) { return node === this.held; },
-  };
-  const page = { classList: { contains: (name) => name === "active" } };
-  const ctx = {
-    activeIdea: null,
-    candidateMediaBusy: busy,
-    ideaRowWatchInFlight: new Set(),
-    ideaRowDeletesInFlight: new Set(),
-    ideaModeInFlight: new Set(),
-    selectedProfileId: profile,
-    ideasCache: records,
-    document: { hidden, body: { id: "body" }, activeElement: { id: "body" } },
-    window: { scrollY: 180, scrollTo(x, y) { this.scrolled = [x, y]; } },
-    $(id) { return id === "ideasList" ? list : id === "page-ideas" ? page : null; },
-    api: async () => next,
-    populateIdeaExistingSelect(rows) { selects.push(rows); },
-    renderIdeasTable(target, rows) {
-      renders.push(rows);
-      target.body = { scrollTop: 0 };
-    },
-    setTimeout(fn, ms) {
-      const id = { fn, ms, cleared: false };
-      timers.push(id);
-      return id;
-    },
-    clearTimeout(id) { if (id) id.cleared = true; },
-  };
-  vm.createContext(ctx);
-  vm.runInContext(`${source}\nglobalThis.__ideasPoll = { refreshIdeasCounts, scheduleIdeasPoll, stopIdeasPoll, ideaCountFingerprint, ideasCountsBusy, IDEAS_POLL_MS };`, ctx);
-  return { ctx, list, renders, selects, timers, poll: ctx.__ideasPoll };
+const app=readFileSync(new URL("./assets/app-item4-1008.js",import.meta.url),"utf8");
+const source=app.slice(app.indexOf("  let ideasLoadFlight ="),app.indexOf("  function productionPageActive()"));
+function harness({hidden=false, menu=false, active=null}={}){
+ const calls=[],renders=[],timers=[],notes=[];
+ const list={innerHTML:"last verified",body:{scrollTop:40},hasAttribute(){return !!this.inert;},setAttribute(){this.inert=true;},removeAttribute(){this.inert=false;},querySelector(sel){if(sel==="table")return {};if(sel===".idea-window-body")return this.body;if(sel===".idea-more-actions[open]"&&menu)return {};return null;},contains:()=>false};
+ const ctx={activeIdea:active,selectedProfileId:"nyc",ideasCache:[],candidateMediaBusy:false,ideaRowWatchInFlight:new Set(),ideaRowDeletesInFlight:new Set(),ideaModeInFlight:new Set(),selectedVoInFlight:new Set(),prepareReviewInFlight:new Set(),existingIdeaModeChoiceAvailable:false,ordinaryEditorGuardActive:false,
+  document:{hidden,body:{},activeElement:null},window:{},Date,
+  $(id){return id==="ideasList"?list:id==="page-ideas"||id==="ideaManageDrawer"?{classList:{contains:()=>true}}:null;},
+  api:async path=>{calls.push(path);if(path.includes("capabilities"))return {ok:true,ordinary_editor_boundary_enabled:true};return {live:true,observed_at:"2026-12-19T20:00:00Z",records:[{id:"rec1",library_asset_ids:["A","B"]}]};},
+  noteInventoryCheck(...args){notes.push(args)},populateIdeaExistingSelect(){},renderIdeasTable(_,rows){renders.push(rows);list.body={scrollTop:0};},escapeHtml:x=>x,
+  ideaHasProductionRequest:()=>true,managedIdeaDraftDirty:()=>false,managedIdeaProductionDirty:()=>false,managedCandidateMediaDirty:()=>false,updateIdeaDrawer(record){ctx.activeIdea=record;},
+  setTimeout(fn,ms){const timer={fn,ms,cleared:false};timers.push(timer);return timer;},clearTimeout(timer){timer.cleared=true;}
+ };
+ vm.createContext(ctx);vm.runInContext(source+";globalThis.ops={loadIdeas,scheduleIdeasPoll,stopIdeasPoll};",ctx);
+ return {ctx,ops:ctx.ops,calls,renders,timers,notes,list};
 }
-
-const waiting = [{
-  id: "rec2553", status: "Generated", photo_wait_status: "Not Needed", asset_readiness: "Needs new media",
-  required_new_image_count: 8, library_asset_ids: [], library_asset_kinds: {},
-  candidate_media_watch: { enabled: true, status: "waiting", last_scan_at: "2026-12-11T20:01:52.070Z", match_ids: [] },
-}];
-const attached = [{
-  ...waiting[0],
-  library_asset_ids: ["rec2", "rec3", "rec4", "rec6", "rec7", "rec8", "rec9", "rec10"],
-  library_asset_kinds: { rec2: "photo", rec3: "photo", rec4: "photo", rec6: "photo", rec7: "photo", rec8: "photo", rec9: "photo", rec10: "photo" },
-  candidate_media_watch: { enabled: true, status: "matches", last_scan_at: "2026-12-11T20:18:52.182Z", match_ids: ["rec2"] },
-}];
-
-test("a changed photo count repaints and keeps the scroll position", async () => {
-  const h = harness({ records: waiting, next: { live: true, records: attached } });
-  await h.poll.refreshIdeasCounts();
-  assert.equal(h.renders.length, 1);
-  assert.equal(h.renders[0][0].library_asset_ids.length, 8);
-  assert.deepEqual(h.ctx.window.scrolled, [0, 180]);
-  assert.equal(h.list.body.scrollTop, 40);
-  assert.equal(h.list.innerHTML, "<div>Current ideas</div>");
+test("Ideas idle (visible or hidden) never starts a list request, entry/re-entry fetches and coalesces",async()=>{
+ const h=harness();
+ for(let i=0;i<30;i++)h.ops.scheduleIdeasPoll();
+ h.ctx.document.hidden=true;for(let i=0;i<30;i++)h.ops.scheduleIdeasPoll();
+ assert.equal(h.calls.length,0);assert.equal(h.timers.length,0);
+ h.ctx.document.hidden=false;
+ const a=h.ops.loadIdeas(),b=h.ops.loadIdeas();assert.equal(a,b);await a;
+ assert.equal(h.calls.filter(x=>x.includes("limit=100")).length,1);
+ assert.equal(h.renders.length,1);assert.equal(h.list.body.scrollTop,40);
+ await h.ops.loadIdeas();assert.equal(h.calls.filter(x=>x.includes("limit=100")).length,2);assert.equal(h.renders.length,1);
+ assert.equal(h.notes.at(-1)[2],"verified");
 });
-
-test("an unchanged count does not rebuild the list", async () => {
-  const h = harness({ records: attached, next: { live: true, records: attached } });
-  await h.poll.refreshIdeasCounts();
-  assert.equal(h.renders.length, 0);
-  assert.equal(h.selects.length, 1);
+test("failed/partial Ideas reads keep last verified rows and still permit intentional retry",async()=>{
+ const h=harness();await h.ops.loadIdeas();h.ctx.api=async path=>path.includes("capabilities")?{ok:true}:{live:false,records:[]};
+ await h.ops.loadIdeas();assert.equal(h.renders.length,1);assert.equal(h.ctx.ideasCache.length,1);assert.equal(h.notes.at(-1)[2],"failed");
 });
-
-test("an open menu, a failed read, and a hidden tab keep the current counts", async () => {
-  const open = harness({ records: waiting, next: { live: true, records: attached }, menu: true });
-  await open.poll.refreshIdeasCounts();
-  assert.equal(open.renders.length, 0);
-  assert.deepEqual(open.ctx.ideasCache, waiting);
-
-  const failed = harness({ records: waiting, next: null });
-  failed.ctx.api = async () => { throw new Error("offline"); };
-  await failed.poll.refreshIdeasCounts();
-  assert.equal(failed.renders.length, 0);
-  assert.equal(failed.list.innerHTML, "<div>Current ideas</div>");
-
-  const hidden = harness({ records: waiting, next: { live: true, records: attached }, hidden: true });
-  await hidden.poll.refreshIdeasCounts();
-  hidden.poll.scheduleIdeasPoll();
-  assert.equal(hidden.renders.length, 0);
-  assert.equal(hidden.timers.length, 0);
+test("active Manage progress checks exact ID only and stops at terminal",async()=>{
+ const h=harness({active:{id:"rec1",production_mode:"automatic",automatic_progress:{status:"running"}}});
+ h.ctx.api=async path=>{h.calls.push(path);return {record:{id:"rec1",production_mode:"automatic",automatic_progress:{status:"completed"}}};};
+ h.ops.scheduleIdeasPoll();assert.equal(h.timers.length,1);assert.equal(h.timers[0].ms,20000);
+ h.timers[0].fn();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(h.calls,["/api/ideas/rec1"]);assert.equal(h.timers.length,1);
 });
-
-test("the poll waits twenty seconds and chains another refresh", async () => {
-  const h = harness({ records: waiting, next: { live: true, records: attached } });
-  h.poll.scheduleIdeasPoll();
-  assert.equal(h.timers.length, 1);
-  assert.equal(h.timers[0].ms, 20000);
-  assert.equal(h.timers[0].cleared, false);
-  h.timers[0].fn();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(h.renders.length, 1);
-  assert.equal(h.timers.length, 2);
-  assert.equal(h.timers[1].ms, 20000);
+test("Ideas list keeps fresh-status authority, and hidden timer/focus never reloads inventory",()=>{
+ assert.match(source,/result\?\.live !== true/);
+ assert.match(source,/ideasCountsBusy\(\)/);
+ assert.match(source,/candidate_media_watch/);
+ assert.doesNotMatch(source,/refreshIdeasCounts\(\)\.finally/);
+ assert.match(app,/stopIdeasPoll\(\);\s*else scheduleIdeasPoll\(\)/);
 });

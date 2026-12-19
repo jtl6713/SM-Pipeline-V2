@@ -20,7 +20,7 @@ test("promoted requests only reappear in Production when explicitly opened for r
 
 test("reopened promoted revision is selectable without creating a new draft", () => {
   const start = web.indexOf("function productionRequestIsOpenDraft(");
-  const end = web.indexOf("async function loadProductionRequests(", start);
+  const end = web.indexOf("async function loadProductionRequestsOnce(", start);
   const block = web.slice(start, end);
   assert.match(block, /\["promoted", "draft", "ready"\]\.includes\(status\)/);
   assert.match(block, /record\.revision_open === true/);
@@ -48,7 +48,7 @@ test("reopened revisions survive ordinary draft errors and missing Idea metadata
 });
 
 test("Production list paints reopened revisions without waiting for Ideas cache", () => {
-  const start = web.indexOf("async function loadProductionRequests(");
+  const start = web.indexOf("async function loadProductionRequestsOnce(");
   const end = web.indexOf("function ideaStructureLabel(", start);
   const listBlock = web.slice(start, end);
   assert.match(listBlock, /void ensureIdeasCache\(\)\.catch/);

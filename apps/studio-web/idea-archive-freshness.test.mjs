@@ -46,7 +46,7 @@ test("Ideas shows only current intake and uses the empty state after all ideas a
 });
 
 test("opening Ideas requires an authoritative live listing, never a stale snapshot", () => {
-  const start = src.indexOf("async function loadIdeas() {");
+  const start = src.indexOf("async function loadIdeasOnce(");
   const end = src.indexOf("function productionPageActive()", start);
   const body = src.slice(start, end);
   assert.ok(start >= 0 && end > start);

@@ -7,11 +7,11 @@ const html=read("./index.html");
 const worker=read("../studio-api/worker-functions-03.mjs");
 const requests=read("../studio-api/worker-functions-02.mjs");
 const between=(s,a,b)=>{const x=s.indexOf(a),y=s.indexOf(b,x+1);assert.ok(x>=0&&y>x);return s.slice(x,y);};
-test("ordinary Production polls only the authoritative manual request list",()=>{
+test("ordinary Production demand-loads only the authoritative manual request list",()=>{
   const route=between(ui,"async function refreshProductionPage(","async function loadContent(");
   assert.match(route,/await loadProductionRequests\(\{ silent \}\)/);
   assert.doesNotMatch(route,/refreshProductionContent|\/api\/content/);
-  const list=between(ui,"async function loadProductionRequests(","function productionPageActive(");
+  const list=between(ui,"async function loadProductionRequestsOnce(","function productionPageActive(");
   assert.match(list,/result\?\.production_mode_scope !== "manual"/);
   assert.match(list,/record\.production_mode === "manual" && record\.production_source === "idea"/);
 });
@@ -32,7 +32,7 @@ test("read-only operational inventory is visible without opening the manual edit
   assert.match(production,/data-production-inventory-filter="all"/);
   const operations=between(html,'id="pipelineProductionDiagnostics"','id="pipelineContentListPanel"');
   assert.match(operations,/id="contentList"/);
-  const table=between(ui,"function renderContentItemsTable(","async function loadIdeas(");
+  const table=between(ui,"function renderContentItemsTable(","let ideasLoadFlight =");
   assert.match(table,/data-content-pipeline/);
   assert.doesNotMatch(table,/data-content-request|populateProductionRequestForm|loadItem4Workspace/);
   const refresh=between(ui,"async function refreshProductionContent(","async function refreshProductionPage(");

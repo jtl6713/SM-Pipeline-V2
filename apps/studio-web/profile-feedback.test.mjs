@@ -98,7 +98,7 @@ test("Profile switch clears old Pipeline rows and does not display stale output 
   assert.match(apply, /activeCreativeOutputId = null;/);
   const clear = block("function clearProfileScopedFeedback(", "function profileActionIsCurrent(");
   assert.match(clear, /outputList\.innerHTML = ""/);
-  const refresh = block("async function refreshPipelineOutputs(", "async function loadOutputs(");
+  const refresh = block("async function refreshPipelineOutputsOnce(", "async function loadOutputs(");
   assert.match(refresh, /catch \(e\) \{[\s\S]{0,350}if \(profileAtRequest !== selectedProfileId\) return;/);
   const open = block("async function openCreativeEditor(", "function collectCreativePayload(");
   assert.match(open, /await api\(.*?\/creative\x60(?:,\s*\{[^}]*\})?\);\s*if \(!profileActionIsCurrent\(profileAtRequest, revisionAtRequest, recordId\)\) return;/s);

@@ -180,7 +180,9 @@ test("canonical Home profile authorization succeeds before durable refresh claim
   const route=functions04.slice(start,end);
   assert.ok(route.indexOf("canonicalHome:true") < route.indexOf("const claim = await claimProfilesOverviewRefresh"));
   assert.match(route,/Canonical Supabase Home profile resolution unavailable; previous inventory retained and no refresh claimed/);
-  assert.match(route,/claim.state,\{auditObservation,resolvedProfiles\}/);
+  assert.match(route,/claim.state,\{auditObservation,resolvedProfiles,initialVisibilityFence\}/);
+  assert.ok(route.indexOf("initialVisibilityFence=await readHomeVisibilityFence") < route.indexOf("resolvedProfiles = await resolveAuthorizedContentProfiles"));
+  assert.match(route,/homeVisibilityFenceEnabled\(env\).*audit_observation/);
   const resolver=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
   assert.match(resolver,/options.canonicalHome === true\s*\? await listSupabaseContentProfiles\(env,\{limit:100,strict:true,signal:options.signal\}\)/);
 });

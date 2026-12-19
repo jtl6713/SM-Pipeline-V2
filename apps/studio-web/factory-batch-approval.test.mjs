@@ -23,8 +23,9 @@ test("Factory batch UI has selection, activity, refresh, inspect and failed-only
   assert.match(js, /record_ids: ready\.map/);
   assert.match(js, /request_id: requestId/);
   assert.match(js, /already_running && !batch\.already_submitted/);
-  assert.match(js, /refreshFactoryBatchActivity\(\)\.catch/);
-  assert.match(js, /visibilitychange/);
+  assert.match(js, /refreshFactoryBatchActivity\(true\)\.catch/);
+  assert.match(js, /factoryHasActiveReceiptWork\(\)\) refreshFactoryBatchActivity\(false, true\)/);
+  assert.doesNotMatch(js, /addEventListener\("visibilitychange"/);
   assert.match(js, /action: batch.group \? "retry_group" : "retry"/);
   assert.match(css, /position:sticky/);
   assert.match(css, /@media\(max-width:560px\)/);
@@ -161,12 +162,12 @@ test("Ambiguous global POST responses reconcile only an exact durable Activity m
   assert.match(js,/Recovered a confirmed server submission after a connection error/);
 });
 
-test("A rejected submission stays visible across the automatic Desk refresh", () => {
+test("A rejected submission stays visible across the intentional Desk refresh", () => {
   assert.match(js, /batchSubmissionError: null/);
   assert.match(js, /FACTORY_SUBMISSION_ERROR_KEY = "studio\.factory\.submission-error\.v1"/);
   assert.match(js, /sessionStorage\.setItem\(FACTORY_SUBMISSION_ERROR_KEY/);
   assert.match(js, /setBatchSubmissionError\(`Confirmed \$\{acceptedOutputs\} of \$\{ready\.length\} outputs accepted/);
-  assert.match(js, /if \(state\.batchSubmissionError\) setStatus\(state\.batchSubmissionError, true\);\s*else setStatus\(desk\.warning \|\| "Factory Desk ready\."\);/);
+  assert.match(js, /if \(state\.batchSubmissionError\) setStatus\(state\.batchSubmissionError, true\);\s*else setStatus\(desk\.warning \|\| "Factory Desk ready · refresh on demand\."\);/);
   assert.match(js, /submitFactoryBatchApprovals\(\)[\s\S]{0,100}\.catch\(\(error\) => setBatchSubmissionError/);
 });
 

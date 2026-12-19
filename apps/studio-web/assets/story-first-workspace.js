@@ -134,7 +134,16 @@
     return story;
   }
   function clock(t) { return String(t || "").replace(/-/g, "–") + "s"; }
-  async function refresh(keep = false) {
+  let storyRefreshFlight = null, storyScopeGeneration = 0;
+  function refresh(keep = false) {
+    const profile = profileId();
+    if (storyRefreshFlight?.profile === profile) return storyRefreshFlight.promise;
+    const flight = {profile, promise: refreshOnce(keep, storyScopeGeneration)};
+    storyRefreshFlight = flight;
+    flight.promise.finally(()=>{if(storyRefreshFlight===flight)storyRefreshFlight=null;}).catch(()=>{});
+    return flight.promise;
+  }
+  async function refreshOnce(keep = false, generation) {
     const id = profileId();
     if (!isId(id)) { report("Select a profile to load saved storyboards."); return; }
     let result;
@@ -148,6 +157,7 @@
         lastError = error;
       }
     }
+    if (generation !== storyScopeGeneration || profileId() !== id || !document.getElementById("page-ideas")?.classList.contains("active")) return;
     if (lastError) throw lastError;
     if (result.live !== true || !Array.isArray(result.records)) throw new Error("Saved Ideas could not be verified in Studio.");
     current.ideaRecords = result.records.filter(row =>
@@ -168,6 +178,7 @@
     }
     const story = storyNotesFromRecord(record);
     if (!story?.scenes?.length || story.profile_id !== id) throw new Error("This Idea has no valid story-first storyboard for the selected city.");
+    storyScopeGeneration++; storyRefreshFlight=null;
     current.planRevision += 1;
     current.proposing = false;
     if ($("scriptedShortPropose")) $("scriptedShortPropose").disabled = false;
@@ -1980,6 +1991,7 @@
   const switchProfile = () => {
     const id = profileId();
     if (!isId(id) || current.profile === id) return;
+    storyScopeGeneration++; storyRefreshFlight=null;
     current.planRevision += 1;
     current.proposing = false;
     if ($("scriptedShortPropose")) $("scriptedShortPropose").disabled = false;
@@ -1993,16 +2005,17 @@
     current.expandedScenes.clear();
     $("storyFirstWorkspace").hidden = true;
     $("storyFirstSaved").replaceChildren(new Option("Choose a saved storyboard…", ""));
-    refresh().catch(e => report(e.message, true));
   };
-  select?.addEventListener("change", switchProfile);
-  document.querySelector('[data-page="ideas"]')?.addEventListener("click", () => {
+  window.StudioStoryFirstProfileChanged = switchProfile;
+  window.StudioEnterStoryFirst = () => {
+    if (!document.getElementById("page-ideas")?.classList.contains("active")) return;
+    switchProfile();
     refresh().then(() => {
       const resume = localStorage.getItem("studio.story_first_resume." + profileId());
       const record = current.ideaRecords.find(row => row.id === resume);
       if (record && current.record?.id !== record.id) openRecord(record);
     }).catch(error => report(error.message, true));
-  });
+  };
   $("storyFirstProduction")?.addEventListener("click", async () => {
     if (storyboardHandoffBusy || current.busy) return;
     storyboardHandoffBusy = true;
@@ -2132,6 +2145,6 @@
   $("storyFirstNewForm").hidden = true;
   if ($("scriptedShortStoryFirstJump")) $("scriptedShortStoryFirstJump").hidden = true;
   if ($("scriptedShortPropose")) $("scriptedShortPropose").textContent = "Generate Script & Storyboard";
-  setInterval(switchProfile, 2500);
   switchProfile();
+  window.StudioEnterStoryFirst();
 })();

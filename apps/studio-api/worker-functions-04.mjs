@@ -1,3 +1,4 @@
+import {readHomeVisibilityFence,sealHomeVisibilityFence,checkHomeVisibilityFence,homeVisibilityFenceEnabled} from "./home-visibility-fence-5098.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import { ordinaryPhotoReadyDraft, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof } from "./photo-ready-auto-route.mjs";
 import { scopedAutonomousHandoffHealth } from "./autonomous-handoff-health-4632.mjs";
@@ -94,7 +95,7 @@ import {
 } from "./profiles-overview-refresh.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import {notifyStudioProfileSummary} from "./profile-summary-controller.mjs";
-import {studioInvalidateHotReads} from "./worker-functions-01.mjs";
+import {studioInvalidateHotReads,membershipAllowsBrand} from "./worker-functions-01.mjs";
 import { reconcileCreativeMasterAtFactoryApproval } from "./creative-master-factory-guard.mjs";
 import { creativeSettingName, parseCreativeGuidance, resolveCreativeGuidance, validateCreativeGuidancePatch } from "./profile-creative-guidance.mjs";
 import { ownerGenerationSettingName, parseOwnerGenerationGuidance, validateOwnerGenerationPrompt, effectiveGenerationLayers, effectiveGenerationPrompt } from "./owner-generation-guidance.mjs";
@@ -6003,7 +6004,7 @@ export function isAirtableCoolingError(error) {
 }
 /*__STUDIO_WORKER_END:isAirtableCoolingError__*/
 
-export function respondProfilesOverviewSoft(request, env, { records = [], cached = false, stale = false, cooling = false, refreshing = false, snapshot = false } = {}) {
+export function respondProfilesOverviewSoft(request, env, { records = [], cached = false, stale = false, cooling = false, refreshing = false, snapshot = false, sourceEvidence = null } = {}) {
   // Never HTTP 429 the home overview — cold isolates + Airtable cooldown used to
   // paint a red banner on every Studio open even when the selected-profile feed
   // could still recover. Soft 200 keeps the shell usable.
@@ -6016,6 +6017,8 @@ export function respondProfilesOverviewSoft(request, env, { records = [], cached
     refreshing: Boolean(refreshing),
     snapshot: Boolean(snapshot),
     snapshot_at: Number(meta.at || 0) || null,
+    sourceCurrentness: sourceEvidence?.sourceCurrentness || "unknown",
+    sourceVerifiedAt: sourceEvidence?.sourceVerifiedAt || null,
     snapshot_generation: meta.generation || null,
     observation_id: meta.observation_id || null,
     ideas_at: Number(meta.ideasAt || 0) || null,
@@ -6072,6 +6075,7 @@ function profilesOverviewSnapshotView() {
     schemaVersion: cache.schemaVersion || 0,
     generation: String(cache.generation || ""),
     observation_id: cache.observation_id || null,
+    visibilityFence: cache.visibilityFence || null,
     ideasAt: Number(cache.ideasAt || 0),
     ideasSource: String(cache.ideasSource || cache.rows?.[0]?.ideas_source || ""),
     readSource: String(cache.readSource || cache.rows?.[0]?.read_source || ""),
@@ -6094,6 +6098,7 @@ export function rememberProfilesOverviewSnapshot(snapshot) {
   studioProfilesOverviewCache.schemaVersion = Number(snapshot.schemaVersion || 0);
   studioProfilesOverviewCache.generation = String(snapshot.generation || "");
   studioProfilesOverviewCache.observation_id = snapshot.observation_id || null;
+  studioProfilesOverviewCache.visibilityFence = snapshot.visibilityFence || null;
   if (snapshot.ideasAt != null) studioProfilesOverviewCache.ideasAt = Number(snapshot.ideasAt) || 0;
   const readSource = String(snapshot.readSource || rows[0]?.read_source || studioProfilesOverviewCache.readSource || "");
   if (readSource) studioProfilesOverviewCache.readSource = readSource;
@@ -6194,6 +6199,7 @@ export async function writeStudioProfilesOverviewSnapshot(env, rows, authKey, ex
     schemaVersion: 6,
     generation,
     ...(extra.observation_id ? {observation_id: extra.observation_id} : {}),
+    visibilityFence: extra.visibilityFence || null,
     ideasAt,
     readSource,
     ideasSource: String(extra.ideasSource || studioProfilesOverviewCache.ideasSource || merged?.[0]?.ideas_source || ""),
@@ -6422,6 +6428,7 @@ export async function profilesOverview(request, env, authorization, ctx) {
           .catch(error => { console.warn('Home Ideas count reconciliation failed', String(error?.message || error)); return summary.records; });
         return respond(request, env, {
           ok: true, cached: true, stale: false, snapshot: true,
+          sourceCurrentness: "unknown", sourceVerifiedAt: null,
           summary_version: summary.version,
           last_authoritative_event_at: summary.last_authoritative_event_at,
           last_reconciled_at: summary.last_reconciled_at,
@@ -6455,12 +6462,34 @@ export async function profilesOverview(request, env, authorization, ctx) {
     snapshot:snapshot?.complete===true,
   });
   if (snapshot?.rows?.length && snapshot.complete === true && snapshot.schemaVersion === 6 && age < freshMs && (!homeSupabase || snapshotSupabase)) {
+    // Scope is independently canonical; a legacy summary or a mixed-generation
+    // Ideas patch cannot be certified by a prior source witness.
+    let sourceEvidence=null;
+    if (snapshotSupabase && snapshot.visibilityFence && authorization?.authorized && homeVisibilityFenceEnabled(env)) {
+      try {
+        const scopeRows=await supabaseRest(env,"content_profiles?active=eq.true&select=airtable_record_id,org:platform_setup->Organization,brand:platform_setup->Brand&limit=21",
+          {signal:AbortSignal.timeout(1500),headers:{Prefer:"count=none"}});
+        // Use the same canonical organization/brand policy as the full
+        // resolver, without transferring the platform setup document.
+        const org=authorization?.organization?.record_id;
+        const profiles=Array.isArray(scopeRows)&&scopeRows.length<21&&org&&authorization?.authorized
+          &&scopeRows.every(row=>/^rec[A-Za-z0-9]{14}$/.test(row?.airtable_record_id||"")&&(row.org==null||Array.isArray(row.org))&&(row.brand==null||Array.isArray(row.brand)))
+          ?scopeRows.filter(row=>(!row.org?.length||row.org.includes(org))&&membershipAllowsBrand(authorization,row.brand||[])).map(row=>({id:row.airtable_record_id})):[];
+        const scope=studioProfilesOverviewAuthKey(profiles);
+        if (scope===snapshot.authKey && scope===studioProfilesOverviewAuthKey(snapshot.rows)) {
+          sourceEvidence=await checkHomeVisibilityFence(snapshot.visibilityFence,scope,snapshot.at,
+            ()=>readHomeVisibilityFence(env,(path,options)=>supabaseRest(env,path,options)));
+          if (profilesOverviewSnapshotView().generation!==snapshot.generation) sourceEvidence=null;
+        }
+      } catch { /* unchanged is never inferred from an unavailable witness */ }
+    }
     if (!manualRefreshing) scheduleStudioProfilesOverviewIdeasRefresh(ctx, env, authorization);
     return respondProfilesOverviewSoft(request, env, {
       records: snapshot.rows,
       cached: true,
       snapshot: true,
       refreshing: manualRefreshing,
+      sourceEvidence,
     });
   }
   if (snapshot?.rows?.length) {
@@ -6628,7 +6657,7 @@ function profilesOverviewRefreshFailureComponents(error) {
   return { outputs: "failed", ideas: "failed" };
 }
 
-export async function runStudioProfilesOverviewForceRefresh(env, authorization, refreshState, {auditObservation=false,resolvedProfiles=null}={}) {
+export async function runStudioProfilesOverviewForceRefresh(env, authorization, refreshState, {auditObservation=false,resolvedProfiles=null,initialVisibilityFence=null}={}) {
   const operationId = String(refreshState?.operation_id || "");
   const startedMs = Date.now();
   try {
@@ -6648,6 +6677,9 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       }
     }
     const canonicalHome = studioHomeReadSource(env)==="supabase";
+    const readFence=()=>readHomeVisibilityFence(env,(path,options)=>supabaseRest(env,path,options));
+    const beforeFence=canonicalHome&&!auditObservation&&homeVisibilityFenceEnabled(env)
+      ?(resolvedProfiles?initialVisibilityFence:await readFence()):null;
     const scopeOptions = canonicalHome ? {canonicalHome:true,signal:AbortSignal.timeout(5000)} : {};
     const profiles = resolvedProfiles || await raceStudioOverviewBudget(
       authorization ? resolveAuthorizedContentProfiles(env, authorization, scopeOptions)
@@ -6677,6 +6709,9 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
     validateStudioProfilesOverviewRows(rows, profiles);
     const snapshotAt = observation ? Date.parse(observation.observed_at)
       : manualObservedAt;
+    const afterFence=beforeFence?await readFence():null;
+    const visibilityFence=beforeFence&&afterFence&&rows.every(row=>row.read_source==="supabase"&&row.ideas_source==="supabase")
+      ?sealHomeVisibilityFence(beforeFence,afterFence,studioProfilesOverviewAuthKey(profiles),snapshotAt):null;
     if(snapshotAt<=Number(refreshState?.baseline_snapshot_at||0))
       throw new Error("Frozen observation is not newer than previous Home generation");
     const owner = await readProfilesOverviewRefreshStateRecord(env);
@@ -6689,6 +6724,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       {
         at: snapshotAt,
         generation,
+        visibilityFence,
         ...(observation?{observation_id:observation.id}:{}),
         durableRequired: true,
         preserveRowIdeas: true,
@@ -6769,8 +6805,10 @@ export async function startProfilesOverviewForceRefresh(request, env, authorizat
 
   // Resolve and authorize canonical Home scope while the HTTP request is
   // still live. A failed lookup must not leave a durable operation refreshing.
-  let resolvedProfiles = null;
+  let resolvedProfiles = null,initialVisibilityFence=null;
   if (studioHomeReadSource(env) === "supabase") {
+    if(homeVisibilityFenceEnabled(env)&&new URL(request.url).searchParams.get("audit_observation")!=="1")
+      initialVisibilityFence=await readHomeVisibilityFence(env,(path,options)=>supabaseRest(env,path,options));
     try {
       resolvedProfiles = await resolveAuthorizedContentProfiles(env, authorization, {
         canonicalHome:true,signal:AbortSignal.timeout(5000),
@@ -6806,7 +6844,7 @@ export async function startProfilesOverviewForceRefresh(request, env, authorizat
   }
 
   const auditObservation = new URL(request.url).searchParams.get("audit_observation")==="1";
-  const run = runStudioProfilesOverviewForceRefresh(env, authorization, claim.state,{auditObservation,resolvedProfiles});
+  const run = runStudioProfilesOverviewForceRefresh(env, authorization, claim.state,{auditObservation,resolvedProfiles,initialVisibilityFence});
   if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null));
   else await run;
   return respond(request, env, {

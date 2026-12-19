@@ -17,11 +17,12 @@ test("Pipeline open-pack uses the stored Studio_Pipeline_Open index", async () =
   assert.match(worker, /version: "0\.10\.\d+(?:-[\w.-]+)?"/);
 });
 
-test("Home polls the snapshot without triggering an Airtable rebuild", async () => {
+test("Home reads the existing bounded snapshot route on demand without timed rebuilds", async () => {
   const app = await readFile(path.join(here, "../studio-web/assets/app-item4-1008.js"), "utf8");
   assert.match(app, /BUILD_ID = "item4-0[.]6[.][0-9]+[-a-zA-Z0-9.]*"/);
-  assert.match(app, /const DASHBOARD_POLL_MS = 60000/);
-  assert.match(app, /loadDashboard\(true, \{ snapshotOnly: true \}\)/);
-  assert.match(app, /api\(`\/api\/outputs\?limit=250\$\{snapshotOnly \? "&refresh=0" : ""\}/);
+  const schedule = app.slice(app.indexOf("function scheduleDashboardPoll("), app.indexOf("function ensureDashboardPoll("));
+  assert.match(schedule, /stopDashboardPoll\(\)/);
+  assert.doesNotMatch(schedule, /setTimeout|setInterval|loadDashboard\(/);
+  assert.match(app, /api\(`\/api\/outputs\?limit=250`/);
   assert.match(app, /async function loadDashboard\(force = false, \{ snapshotOnly = false \} = \{\}\)/);
 });

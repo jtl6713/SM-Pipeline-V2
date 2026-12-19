@@ -1611,7 +1611,7 @@ export default {
           // Previous release: 0.10.1353-pressure-family-identity-5098
           // Previous release: 0.10.1354-pastdue-ig-reel-publishing-lock-975a
           // Previous release: 0.10.1355-pastdue-carousel-expired-children-975a
-          version: "0.10.1359-management-quality-attribution-5098",
+          version: "0.10.1360-home-visibility-fence-5098",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
