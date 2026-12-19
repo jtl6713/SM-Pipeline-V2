@@ -63,12 +63,13 @@ def process_request(
     if dry_run:
         return {"processed": False, "dry_run": True, **result}
 
+    now = iso_utc()
     attempt = (parse_int(field(output, "FB_Reconcile_Attempt_Count"), 0) or 0) + 1
     client.update_record(
         PLATFORM_OUTPUTS_TABLE,
         record_id,
         {
-            "Publish_Locked_At": iso_utc(),
+            "Publish_Locked_At": now,
             "Publish_Locked_By": STAGE_FB2R,
             "FB_Last_Checked_At": iso_utc(),
             "Publish_Retry_Eligible": False,
@@ -76,6 +77,13 @@ def process_request(
         },
         typecast=True,
     )
+
+    def commit_receipt(fields: dict) -> None:
+        client.commit_fb_followup_receipt(record_id, fields, stage=STAGE_FB2R,
+            expected_lock_at=now, expected_post_id=field_str(output, "Platform_Post_ID"),
+            expected_fingerprint=field_str(output, "FB_Post_Fingerprint"),
+            expected_fb_state=field_str(output, "FB_Publish_Status"),
+            expected_publish_status=field_str(output, "Publish_Status"))
 
     settings = PipelineSettings(client)
     max_attempts = parse_int(settings.get("FB_PUBLISH_RECONCILE_MAX_ATTEMPTS"), DEFAULT_RECONCILE_MAX_ATTEMPTS) or DEFAULT_RECONCILE_MAX_ATTEMPTS
@@ -101,10 +109,7 @@ def process_request(
     if len(matches) == 1:
         post = matches[0]
         post_id = str(post.get("id") or "").strip()
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
-            record_id,
-            {
+        commit_receipt({
                 **unlock_fields(),
                 "Platform_Post_ID": post_id,
                 "FB_Publish_Status": STATUS_PENDING_FINALIZE,
@@ -115,18 +120,13 @@ def process_request(
                 "Publish_Next_Retry_At": None,
                 "Publish_Retry_Eligible": False,
                 "FB_Reconcile_Response_JSON": response_json(payload),
-            },
-            typecast=True,
-        )
+            })
         result["needs_finalize"] = True
         result["platform_post_id"] = post_id
         return {"processed": True, **result}
 
     if len(matches) > 1:
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
-            record_id,
-            {
+        commit_receipt({
                 **unlock_fields(),
                 "Publish_Status": PUBLISH_STATUS_FAILED,
                 "FB_Publish_Status": STATUS_MANUAL_FALLBACK,
@@ -136,17 +136,12 @@ def process_request(
                 "Publish_Retry_Eligible": False,
                 "Manual_Fallback_Required": True,
                 "FB_Reconcile_Response_JSON": response_json(payload),
-            },
-            typecast=True,
-        )
+            })
         result["manual_fallback"] = True
         return {"processed": True, **result}
 
     if attempt < max_attempts:
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
-            record_id,
-            {
+        commit_receipt({
                 **unlock_fields(),
                 "Publish_Status": PUBLISH_STATUS_PUBLISHING,
                 "FB_Publish_Status": STATUS_RECONCILE,
@@ -155,16 +150,11 @@ def process_request(
                 "Publish_Next_Retry_At": retry_at(RECONCILE_RETRY_MINUTES),
                 "Publish_Retry_Eligible": True,
                 "FB_Reconcile_Response_JSON": response_json(payload),
-            },
-            typecast=True,
-        )
+            })
         result["needs_reconcile"] = True
         return {"processed": True, "retry": True, **result}
 
-    client.update_record(
-        PLATFORM_OUTPUTS_TABLE,
-        record_id,
-        {
+    commit_receipt({
             **unlock_fields(),
             "Publish_Status": PUBLISH_STATUS_FAILED,
             "FB_Publish_Status": STATUS_MANUAL_FALLBACK,
@@ -174,8 +164,6 @@ def process_request(
             "Publish_Retry_Eligible": False,
             "Manual_Fallback_Required": True,
             "FB_Reconcile_Response_JSON": response_json(payload),
-        },
-        typecast=True,
-    )
+        })
     result["manual_fallback"] = True
     return {"processed": True, **result}
