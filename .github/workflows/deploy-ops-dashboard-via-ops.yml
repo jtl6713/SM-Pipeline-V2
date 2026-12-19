@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'services/ops-dashboard/**'
+      - 'deploy/local-services/Deploy-SMService.ps1'
+      - 'deploy/local-services/test-ops-dashboard-owned-stop.ps1'
       - '.github/workflows/deploy-ops-dashboard-via-ops.yml'
   push:
     branches: [main]
@@ -37,7 +39,11 @@ jobs:
           assert 'git diff --exit-code "$GITHUB_SHA" "$installed" -- services/ops-dashboard' in scripts[-1]
           assert '/api/protected-maintenance/capability' in scripts[-1]
           assert 'protected_maintenance_recovery_required' in scripts[0]
+          assert '"action":"sync"' in scripts[0] and 'test "$synced" = "1"' in scripts[0]
+          assert scripts[0].index('"action":"sync"') < scripts[0].index('"action":"deploy"')
           PY
+      - shell: pwsh
+        run: ./deploy/local-services/test-ops-dashboard-owned-stop.ps1
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -73,6 +79,28 @@ jobs:
             fi
           done
           test -n "$selected"
+
+          # A deployed source can be newer than the host Git checkout. The
+          # installer itself must be fast-forwarded before it stops Ops.
+          sync_code=$(curl -sS --max-time 30 -o /tmp/sync.json -w '%{http_code}' \
+            -X POST "$BASE/api/run" -H "Authorization: Bearer $selected" \
+            -H 'Content-Type: application/json' --data '{"action":"sync","confirm":true}' || true)
+          test "$sync_code" = "202"
+          sync_job=$(jq -er 'select(.ok==true) | .job.id | select(test("^[a-f0-9-]{36}$"))' /tmp/sync.json)
+          synced=0
+          for attempt in $(seq 1 60); do
+            sync_status=$(curl -sS --max-time 15 -o /tmp/sync-status.json -w '%{http_code}' \
+              -H "Authorization: Bearer $selected" "$BASE/api/jobs/$sync_job" || true)
+            if [[ "$sync_status" = "200" ]] && jq -e --arg id "$sync_job" '.ok==true and .job.id==$id and .job.action=="sync" and .job.status=="ok" and .job.exitCode==0 and (.job.endedAt|type=="string")' /tmp/sync-status.json >/dev/null; then
+              synced=1; break
+            fi
+            if [[ "$sync_status" = "200" ]] && jq -e '.job.status=="failed"' /tmp/sync-status.json >/dev/null; then
+              echo "Host checkout fast-forward failed; refusing to stop Ops."
+              exit 6
+            fi
+            sleep 4
+          done
+          test "$synced" = "1"
 
           started=0
           for attempt in $(seq 1 12); do
