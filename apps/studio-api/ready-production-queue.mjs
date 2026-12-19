@@ -561,6 +561,9 @@ export async function readyProductionClaim(bucket, ideaId, owner, nowMs = Date.n
       attempts: Number(value.attempts || 0) + 1,
       consecutive_admission_deferrals: 0,
       owner,
+      // A pressure deferral refunds the attempt number; owner may be reused.
+      // A distinct claim nonce fences every lease, including same-owner reclaims.
+      claim_id: crypto.randomUUID(),
       lease_expires_ms: nowMs + leaseMs,
       updated_at: new Date(nowMs).toISOString(),
     };
@@ -571,11 +574,17 @@ export async function readyProductionClaim(bucket, ideaId, owner, nowMs = Date.n
 
 // Bind a preexisting unversioned delivery only after the caller has verified
 // the canonical accepted revision and exact request, while this claim owns it.
+function sameReadyProductionClaim(value, lease) {
+  // Older in-flight leases without a nonce remain compatible only until the
+  // next newly claimed job installs a nonce. Never match across that boundary.
+  return value.owner === lease.owner && (value.claim_id ?? null) === (lease.job?.claim_id ?? null);
+}
+
 export async function readyProductionBindSelectedPhotoClaim(bucket,lease,identity,profileId,nowMs=Date.now()) {
   if (!lease?.key || !lease?.owner || !validSelectedPhotoIdentity(identity) || !ID.test(String(profileId||"")))
     throw Error("Selected-photo claim identity is unverified");
   const bound=await cas(bucket,lease.key,value=>{
-    if (value.owner!==lease.owner || value.status!=="running" || Number(value.lease_expires_ms||0)<=nowMs ||
+    if (!sameReadyProductionClaim(value,lease) || value.status!=="running" || Number(value.lease_expires_ms||0)<=nowMs ||
         (value.profile_id&&value.profile_id!==profileId) ||
         (value.production_request_id&&value.production_request_id!==identity.production_request_id) ||
         (value.selected_photo_revision!==undefined&&value.selected_photo_revision!==identity.selection_revision)) return null;
@@ -583,7 +592,7 @@ export async function readyProductionBindSelectedPhotoClaim(bucket,lease,identit
     return {...value,profile_id:profileId,production_request_id:identity.production_request_id,
       selected_photo_revision:identity.selection_revision,updated_at:new Date(nowMs).toISOString()};
   });
-  if (bound.owner!==lease.owner || bound.status!=="running" || Number(bound.lease_expires_ms||0)<=nowMs || !selectedPhotoJobMatches(bound,identity,profileId))
+  if (!sameReadyProductionClaim(bound,lease) || bound.status!=="running" || Number(bound.lease_expires_ms||0)<=nowMs || !selectedPhotoJobMatches(bound,identity,profileId))
     throw Error("Selected-photo claim owner or revision changed");
   return bound;
 }
@@ -612,13 +621,13 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
     && !lease.job?.production_request_id && !lease.job?.selected_photo_revision && !outcome.production_request_id;
   let stalePressure = false;
   const completed = await cas(bucket, lease.key, (value) => {
-    if (ordinaryPressureOutcome && (value.owner!==lease.owner || value.status!=="running" ||
+    if (ordinaryPressureOutcome && (!sameReadyProductionClaim(value,lease) || value.status!=="running" ||
         Number(value.lease_expires_ms||0)<=nowMs || value.production_request_id || value.selected_photo_revision ||
         !Number.isSafeInteger(value.attempts) || value.attempts<=0 || value.attempts!==lease.job?.attempts)) {
       stalePressure = true;
       return null;
     }
-    if (value.owner !== lease.owner) return null;
+    if (!sameReadyProductionClaim(value,lease)) return null;
     if (value.selected_photo_revision!==undefined &&
         ((outcome.production_request_id!==undefined && outcome.production_request_id!==value.production_request_id) ||
          (outcome.selected_photo_revision!==undefined && outcome.selected_photo_revision!==value.selected_photo_revision) ||
@@ -651,6 +660,7 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
       } : {consecutive_pressure_deferrals: 0}),
       status,
       owner: null,
+      claim_id: null,
       lease_expires_ms: 0,
       next_attempt_ms: retryDelay > 0 ? nowMs + retryDelay : 0,
       updated_at: new Date(nowMs).toISOString(),
@@ -660,6 +670,7 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
     // denial, not reconstruct it from a later change-feed observation.
     if (pressureDeferral && denialObservation?.denial_kind==="capacity" &&
         denialObservation.denial_owner===value.owner &&
+        typeof value.claim_id==="string" && denialObservation.denial_claim_id===value.claim_id &&
         denialObservation.denial_attempt===value.attempts &&
         denialObservation.denial_reason===outcome.pressure_reason &&
         ["global_production_pressure","profile_production_pressure",
