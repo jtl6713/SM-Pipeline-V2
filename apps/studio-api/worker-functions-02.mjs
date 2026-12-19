@@ -68,7 +68,7 @@ import {
   listSupabaseContentItems,
   listSupabaseContentPlatformOutputs,
   listSupabaseOverviewPack,
-  listSupabaseFactoryDeskPack,
+  listSupabaseFactoryIdeaCandidatesPack,
   listSupabasePlanScheduleRows,
   listSupabaseDeskHealOutputs,
   listSupabaseIdeaLane,
@@ -1249,7 +1249,7 @@ export async function loadFactoryIdeaCandidates(env) {
   }
   if (studioFactoryOpsReadSource(env) === "supabase") {
     try {
-      const pack = await listSupabaseFactoryDeskPack(env, { outputLimit: 50, requestLimit: 20 });
+      const pack = await listSupabaseFactoryIdeaCandidatesPack(env);
       const profileMap = new Map((pack.profiles || []).map((row) => [row.id, row]));
       return (pack.photoWaitIdeas || []).map((record) => {
         const profile = mapOpsQueueProfileName(profileMap, f(record, "Content_Profile"));
