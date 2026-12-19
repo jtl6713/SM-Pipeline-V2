@@ -138,9 +138,7 @@ test("handler source: no settings lookup, no query token, auth before listRecord
   assert.doesNotMatch(source, /STUDIO_R5_DONE_HOOK_TOKEN/);
 });
 
-// Part 1 of 2 (#5217): scoped to the Studio API. The renderer still carries
-// its literal until part 2, which widens this check to the whole repository.
-test("no hardcoded R5 callback token literal remains in tracked Studio API source", (t) => {
+test("no hardcoded R5 callback token literal remains in tracked source", (t) => {
   let tracked;
   try {
     execFileSync("git", ["rev-parse", "--is-inside-work-tree"], { stdio: "ignore" });
@@ -155,7 +153,7 @@ test("no hardcoded R5 callback token literal remains in tracked Studio API sourc
   const needle = ["r5", "done_"].join("");
   let output = "";
   try {
-    output = execFileSync("git", ["grep", "-n", "-I", "-F", needle, "--", "apps/studio-api"], {
+    output = execFileSync("git", ["grep", "-n", "-I", "-F", needle, "--", "."], {
       cwd: new URL("../..", import.meta.url),
       encoding: "utf8",
     });

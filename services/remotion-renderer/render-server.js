@@ -13,6 +13,9 @@ const {createAdmissionFence,authorized:authorizeDrain} = require('./remotion-adm
 const { authoritativeRenderPlan } = require('./authoritative-duration');
 const { verifyFirstFrame } = require('./first-frame-verify');
 const { classifyRenderFailure, runRenderAttempts, isMemoryFailure } = require('./render-retry-policy');
+const { buildR5DoneCallbackRequest, loadR5CallbackSecretFromEnvFile } = require('./r5-done-callback');
+// #5217: process env wins; otherwise read the secret from this folder's .env. Only the source is logged.
+console.log(`R5 callback secret source: ${loadR5CallbackSecretFromEnvFile(__dirname)}`);
 
 const housekeepingConfigured = require('./housekeeping-config').configureRenderer(__dirname);
 const app = express();
@@ -331,38 +334,20 @@ function appendLog(job, message) {
     }
 }
 
-const DEFAULT_R5_DONE_CALLBACK_URL = "https://studio.chicagoshining.com/api/hooks/r5-done";
-const DEFAULT_R5_DONE_CALLBACK_TOKEN = "r5done_7kqp2nvm4w8x1c9h3z";
-
 function notifyStudioR5Done(job) {
     if(keyedTerminal.isPending(job.jobId))return;
     if(RESOURCE_CAPACITY_TRIAL){
         if(!job.capacityCallbackReady||job.capacityCallbackSent)return;
         job.capacityCallbackSent=true;
     }
-    const url = String(process.env.STUDIO_R5_CALLBACK_URL || DEFAULT_R5_DONE_CALLBACK_URL).trim();
-    const secret = String(process.env.STUDIO_R5_CALLBACK_SECRET || DEFAULT_R5_DONE_CALLBACK_TOKEN).trim();
-    const target = `${url}${url.includes("?") ? "&" : "?"}k=${encodeURIComponent(secret)}`;
-
-    const payload = JSON.stringify({
-        source: "remotion-render-server",
-        jobId: job.jobId,
-        status: job.status,
-        renderUrl: job.renderUrl || null,
-        completedAt: job.completedAt || null,
-        error: job.error || null,
-    });
+    const callback = buildR5DoneCallbackRequest(job);
+    if (!callback) {
+        appendLog(job, 'Studio R5 ping skipped: STUDIO_R5_CALLBACK_SECRET is not set; the scheduled R5 poll will collect this render');
+        return;
+    }
 
     appendLog(job, `Telling Studio the render finished (${job.status})`);
-    fetch(target, {
-        method: "POST",
-        headers: {
-            Authorization: `Bearer ${secret}`,
-            "Content-Type": "application/json",
-            Accept: "application/json",
-        },
-        body: payload,
-    }).then((response) => {
+    fetch(callback.url, callback.init).then((response) => {
         appendLog(job, `Studio R5 ping HTTP ${response.status}`);
     }).catch((error) => {
         appendLog(job, `Studio R5 ping failed: ${error.message}`);
