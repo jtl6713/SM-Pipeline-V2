@@ -878,8 +878,11 @@ async function pressureFixture() {
   const bucket=new FakeR2();
   await readyProductionEnqueue(bucket,{ideaId:"recReadyIdea000001",profileId:"recReadyProfile001"});
   const lease=await readyProductionClaim(bucket,"recReadyIdea000001","owner-a",1000,10000);
+  const denial=proofFor(lease.job,1500,{denial_kind:"capacity",denial_owner:lease.owner,
+    denial_attempt:lease.job.attempts,denial_reason:"global_production_pressure"});
   const denied=await readyProductionFinishClaim(bucket,lease,{
-    status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000},2000);
+    status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000,
+    pressure_reason:"global_production_pressure",pressure_denial_observation:denial},2000);
   const recorded=await readyProductionRecordPressureWitness(bucket,denied,proofFor(denied,2000),2000);
   assert.equal(recorded.recorded,true);
   return {bucket,denied:recorded.job};
@@ -948,4 +951,43 @@ test("#5098 pressure witness stale late finish and duplicate ack leave state unt
   const after=bucket.version;
   assert.equal(await readyProductionFinishClaim(bucket,current,outcome,2300),null);
   assert.equal(bucket.version,after);
+});
+
+test("#5098 G1 denial followed by G2 before record cannot suppress newly eligible work",async()=>{
+  const bucket=new FakeR2();
+  const ideaId="recReadyIdea000001",profileId="recReadyProfile001";
+  await readyProductionEnqueue(bucket,{ideaId,profileId});
+  const lease=await readyProductionClaim(bucket,ideaId,"owner-a",1000,10000);
+  const observation=proofFor(lease.job,1500,{denial_kind:"capacity",denial_owner:lease.owner,
+    denial_attempt:lease.job.attempts,denial_reason:"global_production_pressure"});
+  const denied=await readyProductionFinishClaim(bucket,lease,{
+    status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000,
+    pressure_reason:"global_production_pressure",pressure_denial_observation:observation},2000);
+  assert.equal(denied.pressure_denial_observation,undefined);
+  assert.equal(readyProductionPressureWitnessDecision(denied,proofFor(denied,3000),3000),"normal");
+  const newer=proofFor(denied,3000,{physical_global_generation:2});
+  assert.equal((await readyProductionRecordPressureWitness(bucket,denied,newer,3000)).reason,"denial_generation_changed");
+  assert.equal(readyProductionPressureWitnessDecision(denied,newer,3000),"wake");
+  const wake=await readyProductionWakePressureWitness(bucket,denied,newer,3000);
+  assert.equal(wake.woke,true);
+  assert.equal(wake.job.pressure_denial_witness,null);
+  assert.ok(await readyProductionClaim(bucket,ideaId,"next-owner",3000,10000));
+});
+test("#5098 unproven denial cannot establish a suppression baseline",async()=>{
+  for (const scenario of ["missing","wrong-owner","stale","unavailable"]) {
+    const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001";
+    await readyProductionEnqueue(bucket,{ideaId,profileId});
+    const lease=await readyProductionClaim(bucket,ideaId,"owner-a",1000,10000);
+    const reason=scenario==="unavailable"?"inventory_unavailable":"global_production_pressure";
+    const proof=proofFor(lease.job,scenario==="stale"?999:1500,{
+      denial_kind:"capacity",denial_owner:scenario==="wrong-owner"?"other":lease.owner,
+      denial_attempt:lease.job.attempts,denial_reason:reason});
+    const denied=await readyProductionFinishClaim(bucket,lease,{
+      status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000,
+      pressure_reason:reason,pressure_denial_observation:scenario==="missing"?undefined:proof},2000);
+    assert.equal(denied.pressure_denial_witness,null);
+    const late=proofFor(denied,3000);
+    assert.equal((await readyProductionRecordPressureWitness(bucket,denied,late,3000)).reason,"unverified");
+    assert.equal(readyProductionPressureWitnessDecision({...denied,pressure_change_witness:late},late,3000),"normal");
+  }
 });
