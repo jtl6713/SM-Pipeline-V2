@@ -29,6 +29,7 @@ on:
       - 'services/pipeline-runner/app.py'
       - 'repair/scripts/issue4891-exact-protected-render.py'
       - 'repair/scripts/issue4891-build-protected-request.py'
+      - 'repair/evidence/issue4891-la-protected-source-receipts.json'
       - '.github/workflows/issue4891-exact-protected-render.yml'
       - 'services/pipeline-runner/tests/test_isolated_narration_render_4891.py'
       - 'apps/studio-api/qa-agent-auth.mjs'
@@ -127,5 +128,13 @@ jobs:
               assert launch('deactivate_lease','DEACTIVATE-EXACT-LA-NINE').returncode==0
               assert '--manifest-sha ' not in json.loads(path.read_text())['command']
               path.unlink()
-          print('protected request builder: ordinary actions and exact lease activation/deactivation PASS')
+          # Validate the actual committed manifest with the same production
+          # request builder, without executing the resulting command.
+          manifest=root/'repair/evidence/issue4891-la-protected-source-receipts.json'
+          assert manifest.is_file()
+          subprocess.run([sys.executable,script],env={**os.environ,'OPERATION':'activate_lease',
+              'TARGET':'all-nine','LEASE_CONFIRMATION':'ACTIVATE-EXACT-LA-NINE'},check=True)
+          assert '--manifest-sha '+hashlib.sha256(manifest.read_bytes()).hexdigest() in json.loads(path.read_text())['command']
+          path.unlink()
+          print('protected request builder: ordinary actions, lease, committed evidence PASS')
           PY
