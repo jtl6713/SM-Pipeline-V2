@@ -40,7 +40,7 @@ ALTER TABLE public.platform_outputs
  ADD COLUMN publish_hold_actor text, ADD COLUMN publish_hold_set_at timestamptz,
  ADD COLUMN publish_hold_released_at timestamptz, ADD COLUMN publish_hold_release_note text, ADD COLUMN publish_hold_release_actor text;
 -- Reproduce the production trigger's new-hold stamp. Existing holds must not change.
-CREATE FUNCTION public.fixture_stamp_hold() RETURNS trigger LANGUAGE plpgsql AS $
+CREATE FUNCTION public.fixture_stamp_hold() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.do_not_publish IS TRUE AND OLD.do_not_publish IS DISTINCT FROM true THEN
   NEW.publish_hold_reason:='Output was cancelled or skipped';
@@ -49,7 +49,7 @@ BEGIN
   NEW.publish_hold_released_at:=NULL; NEW.publish_hold_release_note:=NULL; NEW.publish_hold_release_actor:=NULL;
  END IF;
  RETURN NEW;
-END $;
+END $$;
 CREATE TRIGGER stamp_platform_output_publish_hold BEFORE UPDATE OF do_not_publish ON public.platform_outputs
  FOR EACH ROW EXECUTE FUNCTION public.fixture_stamp_hold();
 \ir ../migrations/20261219_factory_exact_retirement_2959.sql
