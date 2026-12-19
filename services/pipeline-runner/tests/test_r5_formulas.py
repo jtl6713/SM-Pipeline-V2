@@ -27,3 +27,48 @@ def test_successful_render_leaves_other_review_statuses_alone():
     assert review_fields_after_successful_render({"fields": {"Review_Status": "Review Sent"}}) == {}
     assert review_fields_after_successful_render({"fields": {"Review_Status": "Approved"}}) == {}
     assert review_fields_after_successful_render({"fields": {}}) == {}
+
+
+def test_batch_and_exact_poll_receive_only_initial_fence_fields():
+    from supabase_reads import R5_DISCOVERY_FIELDS
+    from r5.processor import select_outputs
+
+    class Client:
+        def __init__(self):
+            self.calls = []
+        def list_records(self, table, **kwargs):
+            self.calls.append(kwargs)
+            return []
+
+    client = Client()
+    select_outputs(client, max_records=2)
+    assert client.calls[0]["fields"] == list(R5_DISCOVERY_FIELDS)
+    client.calls.clear()
+    select_outputs(client, max_records=2, after_output_number=55)
+    assert len(client.calls) == 2
+    assert all(call["fields"] == list(R5_DISCOVERY_FIELDS) for call in client.calls)
+    assert "{Output_ID}>55" in client.calls[0]["formula"]
+    assert "{Output_ID}>0" in client.calls[1]["formula"]
+    client.calls.clear()
+    select_outputs(client, output_record_id="recExact", test_run_id="T")
+    assert client.calls[0]["fields"] == list(R5_DISCOVERY_FIELDS)
+    assert 'RECORD_ID()="recExact"' in client.calls[0]["formula"]
+    assert '{Test_Run_ID}="T"' in client.calls[0]["formula"]
+    assert client.calls[0]["max_records"] == 1
+
+
+def test_r5_targeted_entry_preserves_test_run_fence(monkeypatch):
+    import r5.processor as processor
+    seen = []
+
+    class Client:
+        def get_r5_discovery_record(self, record_id):
+            seen.append(record_id)
+            return {"id": record_id, "fields": {"Test_Run_ID": "T"}}
+
+    monkeypatch.setattr(processor, "AirtableClient", Client)
+    monkeypatch.setattr(processor, "process_one_output", lambda client, output, **kwargs: {"processed": True})
+    assert processor.process_one(output_record_id="recExact")["processed"] is False
+    assert processor.process_one(output_record_id="recExact", test_run_id="wrong")["processed"] is False
+    assert processor.process_one(output_record_id="recExact", test_run_id="T")["processed"] is True
+    assert seen == ["recExact"] * 3
