@@ -712,6 +712,10 @@ def _find_persistent_variant(client: AirtableClient, row: dict, drive: GoogleDri
     and resolved brand profile to prevent stale or cross-brand watermarks.
     """
     fields = row.get("fields") or {}
+    # A reviewed immutable repair must create its own reserved artifact,
+    # not bind another transfer's cached physical receipt.
+    if fields.get("Transfer_ID") == "ITEM4-VARIANT-fill-crop-v2-recaiCRhEnpQKD04a-394d44116a4f4e16a3-4x5-r4874-bryant-geometry-v1":
+        return None
     source = str(fields.get("Source_Drive_File_ID") or "").strip()
     ratio = str(fields.get("Aspect_Ratio") or "").strip()
     identity = str(fields.get("Source_Asset_ID") or "").strip()

@@ -1128,6 +1128,32 @@ def ttd4_completion_hook():
     return html, status_code, {"Content-Type": "text/html; charset=utf-8"}
 
 
+@app.post("/admin/workload/bryant-replacement-4874")
+def bryant_replacement_4874():
+    """Fixed local operator action, exact phase only; no public trigger."""
+    if not settings.get("pipeline_runner_shared_secret", "").strip():
+        return jsonify(ok=False,error="runner_auth_unconfigured"),503
+    denied,code = _require_loopback()
+    if denied is not None:
+        return denied,code
+    denied,code = _verify_secret()
+    if denied is not None:
+        return denied,code
+    if request.content_length is None or request.content_length > 1024:
+        return jsonify(ok=False,error="invalid_replacement_request"),422
+    body=request.get_json(silent=True)
+    from item4.bryant_replacement_4874 import PHASES,run
+    if not isinstance(body,dict) or set(body)!={"phase"} or not isinstance(body["phase"],str) or body["phase"] not in PHASES:
+        return jsonify(ok=False,error="invalid_replacement_request"),422
+    try:
+        return jsonify(ok=True,result=run(body["phase"])),200
+    except workload_governor.AdmissionDeferred:
+        return jsonify(ok=False,error="replacement_admission_deferred"),409
+    except Exception as error:
+        logger.warning("Bryant replacement phase=%s unconfirmed: %s",body["phase"],type(error).__name__)
+        return jsonify(ok=False,error="replacement_unconfirmed_readback_required"),409
+
+
 @app.post("/stages/smv1/drain")
 def run_smv1_drain():
     error_response, status = _verify_secret()
