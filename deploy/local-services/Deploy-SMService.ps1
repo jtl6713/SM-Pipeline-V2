@@ -1602,10 +1602,8 @@ if ($RollbackLatest) {
     try {
         if ($script:RunnerSupervisorEnabled) { $script:RunnerSupervisorTarget=[string]$backupManifest.prior_deployed_commit }
         if ($Service -eq 'pipeline-runner') { Enter-Smv1DeploymentMaintenance $RuntimeRoot }
-        if ($Service -eq 'remotion-renderer') {
-            Assert-RemotionDeploymentDrain
-            Enter-RemotionProtectedInstallPhase
-        }
+        if ($Service -eq 'remotion-renderer') { Assert-RemotionDeploymentDrain }
+        if ($Service -eq 'remotion-renderer') { Enter-RemotionProtectedInstallPhase }
         Stop-LocalService -Config $Config
         Restore-SourceBackup -RuntimeRoot $RuntimeRoot -Config $Config -BackupRoot $latest
         Install-Dependencies -Config $Config -RuntimeRoot $RuntimeRoot -ForceInstall
@@ -1846,10 +1844,8 @@ try {
         Write-Step '5/8  Stop only the selected service'
         if ($script:RunnerSupervisorEnabled) { $script:RunnerSupervisorTarget=$ResolvedCommit }
         if ($Service -eq 'pipeline-runner' -and -not $script:RunnerSupervisorEnabled) { Enter-Smv1DeploymentMaintenance $RuntimeRoot }
-        if ($Service -eq 'remotion-renderer') {
-            Assert-RemotionDeploymentDrain
-            Enter-RemotionProtectedInstallPhase
-        }
+        if ($Service -eq 'remotion-renderer') { Assert-RemotionDeploymentDrain }
+        if ($Service -eq 'remotion-renderer') { Enter-RemotionProtectedInstallPhase }
         Stop-LocalService -Config $Config
         $Stopped = $true
 
