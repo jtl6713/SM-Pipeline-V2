@@ -61,7 +61,7 @@ $script:passed+=2
 # Controlled pure mocks for exactly the two host read paths.
 $local='http://127.0.0.1:3333'
 $rendererHeaders=@{}
-$PipelineRoot='TestDrive:'
+$PipelineRoot=$PSScriptRoot
 $priorVersion='2026-12-09-4403-concurrent-memory-v1'
 $priorCap=3;$priorEnabled=$true
 $script:mediaCount=0
