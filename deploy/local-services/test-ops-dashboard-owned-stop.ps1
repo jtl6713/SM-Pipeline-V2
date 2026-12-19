@@ -56,3 +56,42 @@ Fixture 'changed-owner' $false $false $one
 Fixture 'exit-unconfirmed' $true $false $one
 Fixture 'replaced-listener' $true $false $one
 Write-Output 'OPS_DASHBOARD_EXACT_STOP_8_PASS'
+
+# Start wrapper contract: isolated mock process, no actual listener or network.
+$launcherFn=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-BoundedOpsLauncher'},$true)
+if(-not $launcherFn){throw 'bounded Ops launcher missing'}
+. ([scriptblock]::Create($launcherFn.Extent.Text))
+$start=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Start-LocalService'},$true).Extent.Text
+if($start -notmatch "(?s)if\(\x24ServiceName -eq 'ops-dashboard'\)\{\s*Invoke-BoundedOpsLauncher -Launcher \x24hidden -LogDirectory \x24LogBase\s*return"){throw 'Ops start can fall through to unbounded native path'}
+$source=Get-Content -LiteralPath $file -Raw
+if($source.IndexOf("if ("+'$Service'+" -eq 'ops-dashboard' -and "+'$script:OpsLaunchUncertain'+")") -lt 0 -or $source.IndexOf("if ("+'$Service'+" -eq 'ops-dashboard' -and "+'$script:OpsLaunchUncertain'+")") -gt $source.IndexOf("Write-Host 'Automatic rollback starting...'")){throw 'Ops uncertain launch can trigger rollback'}
+function New-Item {param($ItemType,[switch]$Force,$Path)}
+function Start-Process {
+    param($FilePath,$ArgumentList,$WindowStyle,$RedirectStandardOutput,$RedirectStandardError,[switch]$PassThru)
+    if($ArgumentList -notcontains '-NonInteractive' -or $ArgumentList[-1] -cne 'ops-dashboard' -or
+        $WindowStyle -ne 'Hidden' -or -not $RedirectStandardOutput.EndsWith('.out.log') -or
+        -not $RedirectStandardError.EndsWith('.err.log') -or -not $PassThru){throw 'unsafe launcher process contract'}
+    if($global:OpsLaunchMode -eq 'start-failure'){throw 'simulated start failure'}
+    $o=[pscustomobject]@{Handle=123;HasExited=$false;ExitCode=if($global:OpsLaunchMode -eq 'nonzero'){37}elseif($global:OpsLaunchMode -eq 'null-exit'){$null}else{0}}
+    $o|Add-Member ScriptMethod WaitForExit {param($ms)
+        if($ms -eq 5000){return $true}
+        if($ms -ne 120000){throw 'unexpected wait bound'}
+        return ($global:OpsLaunchMode -ne 'timeout')
+    }
+    $o|Add-Member ScriptMethod Kill {$global:OpsLaunchKilled=$true}
+    $o|Add-Member ScriptMethod Dispose {$global:OpsLaunchDisposed=$true}
+    return $o
+}
+function LauncherFixture($Mode,$ExpectedSuccess,$ExpectedKill,$ExpectedDispose){
+    $global:OpsLaunchMode=$Mode;$global:OpsLaunchKilled=$false;$global:OpsLaunchDisposed=$false
+    $ok=$true
+    try{Invoke-BoundedOpsLauncher -Launcher 'fixture launcher.ps1' -LogDirectory $PSScriptRoot}catch{$ok=$false}
+    if($ok -ne $ExpectedSuccess -or $script:OpsLaunchUncertain -eq $ExpectedSuccess -or
+       $global:OpsLaunchKilled -ne $ExpectedKill -or $global:OpsLaunchDisposed -ne $ExpectedDispose){throw ('unexpected launcher fixture result: '+$Mode)}
+}
+LauncherFixture 'success' $true $false $true
+LauncherFixture 'nonzero' $false $false $true
+LauncherFixture 'null-exit' $false $false $true
+LauncherFixture 'timeout' $false $true $true
+LauncherFixture 'start-failure' $false $false $false
+Write-Output 'OPS_DASHBOARD_BOUNDED_LAUNCH_5_PASS'
