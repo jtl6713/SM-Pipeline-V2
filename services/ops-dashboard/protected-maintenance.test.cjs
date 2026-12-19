@@ -90,3 +90,20 @@ test('new capability is unavailable until installer records the managed source m
  receipt.managed_files.push('protected-maintenance.cjs','protected-maintenance-cleanup.ps1');fs.writeFileSync(manifest,JSON.stringify(receipt));assert.equal(M.installedCommit(root),receipt.deployed_commit);
  receipt.deployed_commit='invalid';fs.writeFileSync(manifest,JSON.stringify(receipt));assert.equal(M.installedCommit(root),null);
 });
+
+test('Windows PowerShell UTF-8 BOM receipt preserves exact validation',()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'maint-bom-fixture-'));
+ const manifest=path.join(root,'.smv2-deployment.json');
+ const receipt={service:'ops-dashboard',deployed_commit:'c'.repeat(40),
+   managed_files:['server.js','protected-maintenance.cjs','protected-maintenance-cleanup.ps1']};
+ try{
+  const write=(r,prefix='\uFEFF')=>fs.writeFileSync(manifest,prefix+JSON.stringify(r),'utf8');
+  write(receipt);assert.equal(M.installedCommit(root),receipt.deployed_commit);
+  write(receipt,'');assert.equal(M.installedCommit(root),receipt.deployed_commit);
+  write(receipt,'\uFEFF\uFEFF');assert.equal(M.installedCommit(root),null);
+  write({...receipt,service:'other'});assert.equal(M.installedCommit(root),null);
+  write({...receipt,deployed_commit:'not-a-commit'});assert.equal(M.installedCommit(root),null);
+  write({...receipt,managed_files:['server.js']});assert.equal(M.installedCommit(root),null);
+  fs.writeFileSync(manifest,'\uFEFF{malformed','utf8');assert.equal(M.installedCommit(root),null);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
