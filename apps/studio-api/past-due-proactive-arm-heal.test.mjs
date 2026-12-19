@@ -462,6 +462,35 @@ test("a stale IG Reel Publish_Started_At is cleared for AP1-IG create", () => {
   }, NOW), false);
 });
 
+test("a past-due IG Reel left Publishing with a stale lock returns to Ready to Publish", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Reel",
+    studio_output_type: "Reel",
+    publish_status: "Publishing",
+    publish_asset_url: URL,
+    error_messages: {
+      Publish_Started_At: "2026-10-29T23:55:09.000Z",
+      Publish_Locked_At: "2026-10-29T23:55:09.000Z",
+      Publish_Locked_By: "AP1-IG",
+    },
+  });
+  assert.equal(pastDueIgReelStaleLockCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_REEL_STALE_LOCK");
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+  assert.equal(patch.body.error_messages.Publish_Locked_By, "");
+  assert.equal(patch.body.error_messages.Publish_Started_At, null);
+  assert.equal(patch.body.published_at, undefined);
+  assert.equal(pastDueIgReelStaleLockCandidate({
+    ...r,
+    error_messages: {
+      ...r.error_messages,
+      Platform_Media_ID: "18132625594917943",
+    },
+  }, NOW), false);
+});
+
 test("Graph-PUBLISHED Story without a public id is not re-armed and restores the stage", () => {
   const r = row({
     platform: "Instagram",

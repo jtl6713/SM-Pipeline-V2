@@ -815,10 +815,12 @@ export function pastDueIgReelCdnPreviewArmCandidate(row, nowMs = Date.now()) {
 }
 
 /**
- * Past-due Instagram Reel still Ready to Publish with no media id, but a stale
- * Publish_Started_At / Publish_Locked_* from a prior AP1-IG attempt. Prelock
- * verify then returns publication_lock_already_owned and the create pulse
- * skips forever (NYC 11095).
+ * Past-due Instagram Reel still Ready to Publish or Publishing with no media
+ * id, but a stale Publish_Started_At / Publish_Locked_* from a prior AP1-IG
+ * attempt. Prelock verify then returns publication_lock_already_owned and the
+ * create pulse skips forever (NYC 11095). Publishing with no media id is the
+ * same stall: guarded create only admits Ready to Publish / Ready to Schedule
+ * (5612).
  */
 export function pastDueIgReelStaleLockCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
@@ -828,7 +830,7 @@ export function pastDueIgReelStaleLockCandidate(row, nowMs = Date.now()) {
   const bag = bagOf(row);
   if (String(bag.Platform_Media_ID || bag.Platform_Post_ID || "").trim()) return false;
   const pub = String(row.publish_status || "").trim();
-  if (!/^Ready to Publish$/i.test(pub)) return false;
+  if (!/^(Ready to Publish|Publishing)$/i.test(pub)) return false;
   const startedAt = Date.parse(String(bag.Publish_Started_At || ""));
   const lockAt = Date.parse(String(bag.Publish_Locked_At || ""));
   const lockedBy = String(bag.Publish_Locked_By || "").trim();
