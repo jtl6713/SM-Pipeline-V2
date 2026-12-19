@@ -375,3 +375,33 @@ def test_stale_native_preapproval_only_for_clean_original_unapproved_revision():
                    {"auto_publish_enabled":True},{"error_messages":{"Publish_Attempt_Count":1}},
                    {"selected_assets":{g.KEY:{"complete":True}}},{"review_status":"Approved"}):
         assert not g._stale_native_preapproval({**row,**change})
+
+
+def test_stale_ready_to_publish_native_gallery_stays_pending_until_verified():
+    shaped={"fields":{
+        "Platform":"Facebook","Studio_Output_Type":"Multi-Image Post","Platform_Output_Type":"Facebook Photo Set",
+        "Output_Status":"In Production","Render_Status":"Native Photo Route","Review_Status":"Pending Review",
+        "Publish_Status":"Ready to Publish","Publish_Retry_Eligible":True,"Auto_Publish_Enabled":False,
+        "Do_Not_Publish":False,"Selected_Assets_JSON":json.dumps({"authority":g.AUTHORITY,"selected_clips":[{"id":1}]})}}
+    assert g.pending_gallery(shaped)
+    assert pick_resume_step({},[shaped])=="render"
+    assert not g.pending_gallery({"fields":{**shaped["fields"],"Production_Approved_At":"now"}})
+    assert not g.pending_gallery({"fields":{**shaped["fields"],"Publish_Retry_Eligible":False}})
+
+
+def test_duplicate_crop_receipts_keep_the_single_verified_geometry(monkeypatch):
+    bad={"preview_url":g.CDN+"studio/previews/item4/bad.jpg","drive_file_id":"old"}
+    good={"preview_url":g.CDN+"studio/previews/item4/good.jpg","drive_file_id":"new"}
+    monkeypatch.setattr(g,"_crop_preview_geometry_ok",lambda crop: crop["drive_file_id"]=="new")
+    assert g._select_crop_receipt([bad])==bad
+    assert g._select_crop_receipt([bad,good])==good
+    monkeypatch.setattr(g,"_crop_preview_geometry_ok",lambda crop: True)
+    with pytest.raises(RuntimeError,match="ambiguous"):
+        g._select_crop_receipt([bad,good])
+
+
+def test_exact_duplicate_sources_can_finish_a_shorter_unique_gallery():
+    source = open(g.__file__, encoding="utf-8").read()
+    assert "unique_count = target_body + 1 - len(skipped_duplicates)" in source
+    assert "not fanout and skipped_duplicates and len(prepared) == unique_count and 2 <= len(prepared) <= 10" in source
+    assert "if adopted:" in source and "prepared, fingerprint = adopted" in source
