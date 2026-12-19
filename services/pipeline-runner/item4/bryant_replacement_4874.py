@@ -134,7 +134,7 @@ def run(phase):
                     raise ValueError("replacement_queue_identity_changed")
                 owned()
                 from item4.processor import process_queue_row
-                return process_queue_row(client,row)
+                return process_queue_row(client,row,bryant_phase=phase)
             if state.get("phase") != "ready_uncommitted" or (state.get("status"),state.get("preview_status")) != ("Ready","Ready"):
                 raise ValueError("replacement_not_ready")
             ident = state.get("drive_id")
@@ -159,3 +159,22 @@ def run(phase):
             if committed.get("phase") != "committed":
                 raise RuntimeError("replacement_committed_readback_unverified")
             return {"receipt": receipt, "readback": committed}
+
+
+def admit_media(client, row, phase):
+    """Called only inside exact transfer governor slot, before media I/O."""
+    from datetime import datetime, timezone
+    from item4 import restart_recovery
+    f=row.get("fields") or {}
+    if (phase not in {"crop","preview"} or row.get("id")!=ALIAS or f.get("Transfer_ID")!=KEY or
+        f.get("Production_Request_Record_ID")!=REQUEST or f.get("Source_Drive_File_ID")!=SOURCE or
+        f.get("Aspect_Ratio")!="4:5" or f.get("Asset_Kind")!="Platform Variant" or
+        (f.get("Transfer_Status"),f.get("Preview_Status"))!= (("Pending","Pending") if phase=="crop" else ("Ready","Pending"))):
+        raise governor.AdmissionDeferred("replacement_phase_drift")
+    stamp=datetime.now(timezone.utc).isoformat()
+    if phase=="crop":
+        restart_recovery.register_claim(ALIAS,KEY,stamp)
+    receipt=_rpc(client,"admit_"+phase,{"claim_at":stamp,"drive_id":f.get("Drive_File_ID")})
+    if receipt.get("claim_at")!=stamp:
+        raise governor.AdmissionDeferred("replacement_admission_unverified")
+    return stamp
