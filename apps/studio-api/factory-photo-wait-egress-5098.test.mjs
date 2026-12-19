@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {listSupabaseFactoryDeskPack,listSupabaseFactoryIdeaCandidatesPack,shapeFactoryContentDisplayRow,airtableShapedContentFromSupabase,resetSupabaseCircuitForTests} from "./supabase-pipeline-reads.mjs";
+import {listSupabaseFactoryDeskPack,listSupabaseFactoryIdeaCandidatesPack,shapeFactoryContentDisplayRow,airtableShapedContentFromSupabase,airtableShapedProductionRequestFromSupabase,resetSupabaseCircuitForTests} from "./supabase-pipeline-reads.mjs";
 
 test("Factory photo-wait subview only reads Ideas and Profiles; exact old pack parity", async () => {
   resetSupabaseCircuitForTests();
@@ -78,6 +78,54 @@ test("Factory content display reads only typed title/number plus legacy profile 
     const contentCalls=calls.filter(s=>new URL(s).pathname.endsWith("/content_items"));
     assert.equal(contentCalls.length,1);
     assert.equal(new URL(contentCalls[0]).searchParams.get("select"),"airtable_record_id,content_number,content_title,content_profiles(airtable_record_id),factory_profile_legacy:extras->Content_Profile");
+  } finally {
+    globalThis.fetch=original;
+    resetSupabaseCircuitForTests();
+  }
+});
+
+test("Factory request projections preserve active job and review parent fields without media manifests", async () => {
+  resetSupabaseCircuitForTests();
+  const content="recCONTENT0000001",request="recREQUEST0000001",older="recREQUEST0000002";
+  const raw={airtable_record_id:request,production_request_id:17,request_status:"Submitted",
+    requested_title:"Active request",production_job:{step:"rendering",percent:40,paused:true},
+    variant_status:"Ready",output_plan_status:"Ready",production_notes:"keep",
+    updated_at:"2026-12-19T17:00:00Z",idea_candidates:{airtable_record_id:"recIDEA0000000001"},
+    publish_status:{promoted_content_airtable_id:content,Target_Platforms:["YouTube"],Master_Content_Type:"Video"},
+    master_assets:[{asset:"x".repeat(100000)}],output_plan:{x:"x".repeat(100000)},variant_manifest:{x:"x".repeat(100000)}};
+  const olderRaw={...raw,airtable_record_id:older,production_request_id:null,requested_title:null,
+    publish_status:{promoted_content_airtable_id:content,Production_Request_ID:18,Requested_Title:"Legacy parent"}};
+  const calls=[];
+  const original=globalThis.fetch;
+  globalThis.fetch=async url=>{
+    const u=new URL(String(url)),endpoint=u.pathname.split("/").at(-1);
+    calls.push(u);
+    let rows=[];
+    if(endpoint==="platform_outputs" && u.searchParams.get("or")?.includes("Ready for Review"))
+      rows=[{airtable_record_id:"recOUTPUT00000001",output_number:101,platform:"YouTube",output_status:"Ready for Review",content_items:{airtable_record_id:content},error_messages:{}}];
+    if(endpoint==="production_requests"){
+      const row=u.searchParams.has("publish_status->>promoted_content_airtable_id")?olderRaw:raw;
+      const selection=u.searchParams.get("select").split(",");
+      rows=[Object.fromEntries(Object.entries(row).filter(([key])=>selection.includes(key)||selection.some(x=>x.startsWith(key+"("))))];
+    }
+    return new Response(JSON.stringify(rows),{status:200});
+  };
+  try {
+    const p=await listSupabaseFactoryDeskPack({SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"synthetic-test"});
+    assert.equal(p.requests.length,1);
+    assert.equal(p.reviewParentRequests.length,1);
+    const activeFields=["Production_Request_ID","Request_Status","Production_Notes","Studio_Production_Job_JSON","Studio_Variant_Status","Studio_Output_Plan_Status","Requested_Title","Idea_Candidate","Promoted_Content_Item","Master_Content_Type","Target_Platforms","Updated_At","Test_Run_ID"];
+    const parentFields=["Production_Request_ID","Requested_Title","Promoted_Content_Item"];
+    for(const [actual,source,keys] of [[p.requests[0],raw,activeFields],[p.reviewParentRequests[0],olderRaw,parentFields]]){
+      const full=airtableShapedProductionRequestFromSupabase(source);
+      assert.equal(actual.id,full.id);
+      for(const key of keys)assert.deepEqual(actual.fields[key],full.fields[key],key);
+    }
+    const requests=calls.filter(u=>u.pathname.endsWith("/production_requests"));
+    assert.equal(requests.length,2);
+    for(const u of requests)for(const heavy of ["master_assets","output_plan","variant_manifest"])
+      assert.ok(!u.searchParams.get("select").split(",").includes(heavy));
+    assert.equal(requests[1].searchParams.get("select"),"airtable_record_id,production_request_id,requested_title,publish_status");
   } finally {
     globalThis.fetch=original;
     resetSupabaseCircuitForTests();
