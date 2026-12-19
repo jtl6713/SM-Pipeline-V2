@@ -587,7 +587,11 @@
     }
   });
 
-  function refreshSoon() { window.setTimeout(() => { refresh(true).catch(() => {}); }, 0); }
+  // #5098: navigation/focus/startup are passive discovery, not an explicit census.
+  // Coalesce repeated browser events and never load a hidden Quality panel.
+  function refreshSoon(force = false) { window.setTimeout(() => {
+    if (!document.hidden && panelIds.some(isVisible)) refresh(force === true).catch(() => {});
+  }, 0); }
   function refreshCensusSoon() { window.setTimeout(() => { refresh(true, true).catch(() => {}); }, 0); }
   $("factoryBatchQualityRefresh")?.addEventListener("click", refreshCensusSoon);
   $("operationsFactoryBatchQualityRefresh")?.addEventListener("click", refreshCensusSoon);
@@ -595,7 +599,7 @@
   $("factoryProfileFilter")?.addEventListener("change", refreshSoon);
   document.addEventListener("click", (event) => {
     if (event.target.closest?.("#operationsViewAgent, #navFactory, #navOperations, [data-ops-tab]")) refreshSoon();
-    if (event.target.closest?.("#factoryBatchRefresh, #factoryBatchRetry, #factoryBatchSubmit")) refreshSoon();
+    if (event.target.closest?.("#factoryBatchRefresh, #factoryBatchRetry, #factoryBatchSubmit")) refreshSoon(true);
   });
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && panelIds.some(isVisible)) refreshSoon();
@@ -603,9 +607,11 @@
   window.addEventListener("focus", () => {
     if (panelIds.some(isVisible)) refreshSoon();
   });
+  // Automatic display-only census; manual refresh and governed recovery remain immediate.
+  const QUALITY_BACKGROUND_CENSUS_MS = 180000;
   window.setInterval(() => {
     if (!document.hidden && panelIds.some(isVisible)) refresh().catch(() => {});
-  }, 30000);
+  }, QUALITY_BACKGROUND_CENSUS_MS);
   refreshSoon();
   window.StudioFactoryBatchQuality = Object.freeze({ refresh });
 })();
