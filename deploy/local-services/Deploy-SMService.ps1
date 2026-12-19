@@ -765,6 +765,7 @@ function Assert-RemotionDeploymentDrain {
         $handoffRunner=Join-Path $PipelineRoot 'Services\pipeline-runner\service'
         $handoffArgs=@('verify','--renderer',$rendererRoot,'--runner',$handoffRunner)
         if($RemotionAdaptiveTwoTrial){$handoffArgs+='--current-release'}
+        if($RemotionSameCapThreeRelease){$handoffArgs+='--durable-same-capacity'}
         & python $RemotionTerminalHandoffScript @handoffArgs
         if ($LASTEXITCODE -ne 0) { throw 'durable terminal handoff not verified before stop' }
     } elseif (@($h.remotionJobs).Count -ne 0) { throw 'legacy in-memory consumer jobs remain; preserve listener' }
@@ -1780,6 +1781,7 @@ try {
                     if($h.ok -ne $true -or $h.version -ne '2026-12-09-4403-concurrent-memory-v1' -or $h.remotionMaxConcurrent -ne $adaptiveNextCap -or $h.remotionExecutionCapacity.configured -ne $adaptiveNextCap -or $h.remotionExecutionCapacity.enabled -ne $true -or $h.admissionFence.admissionClosed -ne $true -or $h.admissionFence.activeAcceptedOperations -ne 0){throw 'adaptive two first boot unverified'}
                 }
             }
+            if($RemotionSameCapThreeRelease){$handoffArgs+='--durable-same-capacity'}
             & python $RemotionTerminalHandoffScript @handoffArgs
             if ($LASTEXITCODE -ne 0) { throw 'new runtime terminal status handoff not verified' }
         }
