@@ -566,7 +566,15 @@ const server = http.createServer(async (req, res) => {
       if (!TOKEN) {json(res,503,{ok:false,error:'protected_maintenance_auth_required'});return;}
       if (req.method === 'GET' && url.pathname === '/api/protected-maintenance/capability') {
         if (!maintenance.available()) {json(res,503,{ok:false,error:'protected_maintenance_unavailable'});return;}
-        json(res,200,{ok:true,...protectedMaintenance.capability(),blocked:maintenance.blocked()});return;
+        // The installer writes the deployment manifest after health succeeds.
+        // A capability receipt requires the installed source identity as well.
+        let deployedCommit=null;
+        try {
+          const manifest=JSON.parse(fs.readFileSync(path.join(ROOT,'.smv2-deployment.json'),'utf8'));
+          if (manifest.service==='ops-dashboard'&&/^[a-f0-9]{40}$/.test(manifest.deployed_commit)) deployedCommit=manifest.deployed_commit;
+        } catch {}
+        if (!deployedCommit) {json(res,503,{ok:false,error:'protected_maintenance_manifest_unverified'});return;}
+        json(res,200,{ok:true,...protectedMaintenance.capability(),deployed_commit:deployedCommit,blocked:maintenance.blocked()});return;
       }
       if (req.method === 'POST' && url.pathname === '/api/protected-maintenance/remotion-cutover') {
         if (refuseProtectedBusy(res) || refuseOrdinaryBusy(res)) return;
