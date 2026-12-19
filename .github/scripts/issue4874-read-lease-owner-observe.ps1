@@ -102,3 +102,5 @@ if($Fixture){
     $code | & $py - $db
 }
 if($LASTEXITCODE -ne 0){throw 'Lease ownership observation unavailable'}
+
+# Dec 19 09:43 CT: fresh observation after previously measured natural lease expiry. No replay or mutation.
