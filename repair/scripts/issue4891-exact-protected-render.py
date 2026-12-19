@@ -38,11 +38,14 @@ def main():
         session.trust_env=False
         h=session.get(LOCAL+"/health",timeout=15,allow_redirects=False)
         h.raise_for_status();health=h.json()
-        if (health.get("factory_narration_4891_source")!=args.source or (args.operation!="source_preflight" and health.get("factory_narration_4891_enabled") is not True)
-                or health.get("studio_write_source")!="supabase" or health.get("supabase_pipeline_writes") is not True
+        if health.get("factory_narration_4891_source")!=args.source:
+            raise RuntimeError("protected_runner_source_mismatch")
+        if args.operation!="source_preflight" and health.get("factory_narration_4891_enabled") is not True:
+            raise RuntimeError("exact_correction_not_activated")
+        if (health.get("studio_write_source")!="supabase" or health.get("supabase_pipeline_writes") is not True
                 or health.get("recovery_read_only") is not False or health.get("workload_governor_enabled") is not True
                 or health.get("airtable_activity",{}).get("any_activity") is not False):
-            raise RuntimeError("protected_runner_identity_or_health_unverified")
+            raise RuntimeError("protected_runner_health_unverified")
         headers={"X-Pipeline-Secret":secret,"X-Studio-4891-Source":args.source}
         w=session.get(LOCAL+"/admin/workload",headers=headers,timeout=15,allow_redirects=False)
         w.raise_for_status();state=w.json()
