@@ -523,8 +523,7 @@ def exact_factory_narration_4891():
     denied,code=_verify_secret()
     if denied is not None:
         return denied,code
-    if (os.environ.get("STUDIO_4891_EXACT_CORRECTION_ENABLED","").strip().lower()!="true"
-            or recovery_read_only() or not workload_governor.enabled()
+    if (recovery_read_only() or not workload_governor.enabled()
             or not _FACTORY_4891_SOURCE or request.headers.get("X-Studio-4891-Source")!=_FACTORY_4891_SOURCE
             or _source_identity_4891()!=_FACTORY_4891_SOURCE):
         return jsonify(ok=False,error="exact_correction_not_activated"),503
@@ -539,7 +538,16 @@ def exact_factory_narration_4891():
         return jsonify(ok=False,error="invalid_exact_request"),422
     if not supabase_configured(settings) or studio_write_source(settings)!="supabase":
         return jsonify(ok=False,error="canonical_write_source_unverified"),503
+    if operation!="source_preflight" and os.environ.get("STUDIO_4891_EXACT_CORRECTION_ENABLED","").strip().lower()!="true":
+        return jsonify(ok=False,error="exact_correction_not_activated"),503
     try:
+        if operation=="source_preflight":
+            with workload_governor.exact_preparation_slot(wait_seconds=0) as owned:
+                owned()
+                rows=_rest(settings,"rpc/studio_4891_source_review_preflight","POST",{"p_outputs":scope["output_ids"]},prefer="return=representation")
+                if not isinstance(rows,list) or len(rows)!=9 or {v.get("output_id") for v in rows}!=set(scope["output_ids"]):
+                    return jsonify(ok=False,error="exact_source_preflight_unverified"),409
+                return jsonify(ok=True,result={"status":"source_preflight","reviews":rows,"publishing_authorized":False})
         if operation=="stage_group":
             with workload_governor.exact_preparation_slot(wait_seconds=0) as owned:
                 owned()

@@ -65,6 +65,8 @@ class ScopeTest(unittest.TestCase):
         cohorts=[exact_request({"operation":"audio_launch_group","target":g})[1] for g in ("ktown-feed","ktown-story","little-tokyo-feed")]
         self.assertEqual([len(c["members"]) for c in cohorts],[3,2,4])
         self.assertEqual(len({c["claim_id"] for c in cohorts}),3)
+        _,preflight=exact_request({"operation":"source_preflight","target":"all-nine"})
+        self.assertEqual(len(set(preflight["output_ids"])),9)
         for n in OUTPUTS:
             op,scope=exact_request({"operation":"harvest_output","target":int(n)})
             self.assertEqual(scope["record_id"],OUTPUTS[n]["record_id"])
