@@ -990,6 +990,28 @@ export function pastDueTikTokInboxIdProcessingCandidate(row, nowMs = Date.now())
   return /^Ready for Assets$/i.test(draft) || draft === "";
 }
 
+export const PAST_DUE_UNVERIFIED_RETRY_FENCE_HOLD =
+  "Prior provider dispatch is unverified; automatic retry is not authorized.";
+
+/**
+ * A 2099 retry stamp parks the publisher. Home still counts the overdue row
+ * unless a typed hold is present. Fence only an unverified prior dispatch
+ * with no saved remote id. Do not clear the retry stamp or call the provider.
+ */
+export function pastDueUnverifiedRetryFenceCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (String(row.publish_hold_reason || "").trim()) return false;
+  const retry = Date.parse(String(row.publish_next_retry_at || ""));
+  if (!Number.isFinite(retry) || retry < Date.parse("2099-01-01T00:00:00.000Z")) return false;
+  const bag = bagOf(row);
+  if (String(bag.Platform_Post_ID || bag.Platform_Media_ID || "").trim()) return false;
+  const attempts = Number(bag.Studio_Publish_Dispatch_Count || 0);
+  const audit = bag.Studio_Overdue_Evidence_Audit_20261120;
+  const retryUnauthorized = Boolean(audit && typeof audit === "object"
+    && audit.automatic_provider_retry_authorized === false);
+  return attempts > 0 || retryUnauthorized;
+}
+
 export function pastDueSafetyHoldManualCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
   if (!String(row.publish_hold_reason || "").trim()) return false;
@@ -1039,6 +1061,32 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
         updated_at: new Date(nowMs).toISOString(),
       },
       key: "PAST_DUE_IG_REEL_AMBIGUOUS_ERROR_REQUEUE",
+    };
+  }
+  if (pastDueUnverifiedRetryFenceCandidate(row, nowMs)) {
+    const nextBag = {
+      ...bag,
+      Auto_Publish_Enabled: false,
+      Publish_Retry_Eligible: false,
+      Publish_Hold_Reason: PAST_DUE_UNVERIFIED_RETRY_FENCE_HOLD,
+      Studio_Publish_Dispatch_Note: "past-due-arm: unverified prior dispatch stays fenced",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "unverified_retry_fence",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        publish_hold_reason: PAST_DUE_UNVERIFIED_RETRY_FENCE_HOLD,
+        publish_hold_source: "pipeline",
+        auto_publish_enabled: false,
+        publish_retry_eligible: false,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_UNVERIFIED_RETRY_FENCE",
     };
   }
   // A safety hold is not a late job. Stop auto-publish and keep the hold text.

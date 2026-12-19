@@ -1605,7 +1605,8 @@ export default {
           // Previous release: 0.10.1342-agent-lean-discovery-5098
           // Previous release: 0.10.1345-pastdue-carousel-recreate-fence-975a
           // Previous release: 0.10.1347-recovery-agent-egress-5098
-          version: "0.10.1349-ready-pressure-coalescing-5098",
+          // Previous release: 0.10.1349-ready-pressure-coalescing-5098
+          version: "0.10.1350-pastdue-2099-retry-fence-975a",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,

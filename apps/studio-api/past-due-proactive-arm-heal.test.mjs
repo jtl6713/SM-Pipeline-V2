@@ -29,6 +29,8 @@ import {
   pastDueIgCarouselAp0cRearmCandidate,
   pastDueFbStoryCountedNoMediaCandidate,
   pastDueSafetyHoldManualCandidate,
+  pastDueUnverifiedRetryFenceCandidate,
+  PAST_DUE_UNVERIFIED_RETRY_FENCE_HOLD,
   pastDueIgReelStaleLockCandidate,
   pastDueFbPhotoStaleLockCandidate,
   pastDueFbPhotoIdsReadyCandidate,
@@ -367,6 +369,41 @@ test("counted FB Story with no media id is parked Failed and is not replayed", (
     error_messages: { Studio_Publish_Dispatch_Count: 0 },
   });
   assert.equal(pastDueFbStoryCountedNoMediaCandidate(firstSend, NOW), false);
+});
+
+test("an unverified 2099 retry fence becomes a Home hold and is not republished", () => {
+  const r = row({
+    output_number: 4999,
+    platform: "Facebook",
+    platform_output_type: "Facebook Reel",
+    publish_status: "Ready to Publish",
+    auto_publish_enabled: true,
+    publish_next_retry_at: "2099-01-01T00:00:00.000Z",
+    error_messages: {
+      Studio_Publish_Dispatch_Count: 2,
+      FB_Slideshow_Status: "Video Ready",
+      Studio_Overdue_Evidence_Audit_20261120: {
+        automatic_provider_retry_authorized: false,
+        provider_verification: "NOT VERIFIED",
+      },
+    },
+  });
+  assert.equal(pastDueUnverifiedRetryFenceCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_UNVERIFIED_RETRY_FENCE");
+  assert.equal(patch.body.publish_hold_reason, PAST_DUE_UNVERIFIED_RETRY_FENCE_HOLD);
+  assert.equal(patch.body.auto_publish_enabled, false);
+  assert.equal(patch.body.publish_retry_eligible, false);
+  assert.equal(patch.body.publish_next_retry_at, undefined);
+  assert.equal(patch.body.publish_status, undefined);
+  assert.equal(patch.body.published_at, undefined);
+  assert.equal(patch.body.scheduled_post_date, undefined);
+  assert.equal(pastDueUnverifiedRetryFenceCandidate({ ...r, publish_hold_reason: PAST_DUE_UNVERIFIED_RETRY_FENCE_HOLD }, NOW), false);
+  assert.equal(pastDueUnverifiedRetryFenceCandidate({ ...r, publish_next_retry_at: null }, NOW), false);
+  assert.equal(pastDueUnverifiedRetryFenceCandidate({
+    ...r,
+    error_messages: { ...r.error_messages, Platform_Media_ID: "123" },
+  }, NOW), false);
 });
 
 test("a safety hold turns auto publish off and is not stamped Published", () => {
