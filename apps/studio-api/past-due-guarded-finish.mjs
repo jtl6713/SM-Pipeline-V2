@@ -211,28 +211,48 @@ async function clearDeadInstagramStoryContainer(env, row) {
  * leaves Failed on the bag, so the minute create pulse keeps skipping while the
  * arm rewrites the same CDN note (11214).
  */
-/** Drop a stale Publish_Started_At so AP1-IG prelock verify can admit the Reel. */
+function igReelCdnVideoUrl(value) {
+  const url = String(value || "").trim();
+  return cdnVideo(url) ? url : "";
+}
+
+/** Drop a stale Publish_Started_At so AP1-IG prelock verify can admit the Reel.
+ * Also copy an existing CDN preview onto Publish_Asset_URL. AP1-IG skips a
+ * blank asset even when the guarded lane already saw the preview (12873). */
 async function preparePastDueInstagramReelCreate(env, row) {
   const bag = bagOf(row);
   if (String(bag.Platform_Media_ID || bag.Platform_Post_ID || "").trim()) return false;
+  const asset = igReelCdnVideoUrl(row.publish_asset_url || bag.Publish_Asset_URL);
+  const preview = igReelCdnVideoUrl(row.studio_preview_url || bag.Studio_Preview_URL);
+  const needsAsset = !asset && Boolean(preview);
   const started = String(bag.Publish_Started_At || "").trim();
   const lockedBy = String(bag.Publish_Locked_By || "").trim();
   const lockedAt = String(bag.Publish_Locked_At || "").trim();
-  if (!started && !lockedBy && !lockedAt) return false;
   const nowMs = Date.now();
   const stamp = Math.max(
     Date.parse(started) || 0,
     Date.parse(lockedAt) || 0,
   );
-  if (stamp && stamp <= nowMs && stamp > nowMs - 10 * 60 * 1000) return false;
+  const staleLock = Boolean(started || lockedBy || lockedAt)
+    && !(stamp && stamp <= nowMs && stamp > nowMs - 10 * 60 * 1000);
+  if (!needsAsset && !staleLock) return false;
   const nextBag = {
     ...bag,
-    Publish_Locked_By: "",
-    Publish_Locked_At: null,
-    Publish_Started_At: null,
-    Studio_Publish_Dispatch_Note: "past-due-create:ig_reel_create:cleared stale start/lock",
+    ...(needsAsset ? {
+      Publish_Asset_URL: preview,
+      Studio_Preview_URL: bag.Studio_Preview_URL || preview,
+    } : {}),
+    ...(staleLock ? {
+      Publish_Locked_By: "",
+      Publish_Locked_At: null,
+      Publish_Started_At: null,
+    } : {}),
+    Studio_Publish_Dispatch_Note: needsAsset
+      ? "past-due-create:ig_reel_create:CDN preview copied to Publish_Asset_URL"
+      : "past-due-create:ig_reel_create:cleared stale start/lock",
   };
   await writePastDueLeanPatch(env, row.airtable_record_id, bag, {
+    ...(needsAsset ? { publish_asset_url: preview } : {}),
     publish_status: "Ready to Publish",
     error_messages: nextBag,
     updated_at: new Date().toISOString(),

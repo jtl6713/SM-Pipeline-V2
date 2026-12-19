@@ -247,6 +247,7 @@ test("past-due inventory quotes spaced publish statuses", () => {
   assert.match(finish, /preparePastDueInstagramReelCreate/);
   assert.match(finish, /IG Story Failed\/empty create reset/);
   assert.match(finish, /cleared stale start\/lock/);
+  assert.match(finish, /CDN preview copied to Publish_Asset_URL/);
   assert.match(finish, /studioClearDeadInstagramStoryContainers/);
   assert.match(finish, /studioAlignPastDueClocks/);
   assert.match(finish, /error_messages:studio_home_overview_error_messages/);
