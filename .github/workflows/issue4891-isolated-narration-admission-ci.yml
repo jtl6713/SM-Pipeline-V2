@@ -24,6 +24,7 @@ on:
       - 'apps/studio-api/quality-narration-4891*'
       - 'services/pipeline-runner/render/isolated_narration_render_4891.py'
       - 'services/pipeline-runner/render/isolated_narration_scope_4891.py'
+      - 'services/pipeline-runner/tests/test_isolated_narration_scope_4891.py'
       - 'services/pipeline-runner/app.py'
       - 'repair/scripts/issue4891-exact-protected-render.py'
       - 'repair/scripts/issue4891-build-protected-request.py'

@@ -46,9 +46,10 @@ jobs:
             code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
             if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
           done
-          test -n "$selected"
+          if [[ -z "$selected" ]]; then echo 'exact_ops_catalog_access_unverified'; exit 1; fi
           # Never retry a POST with an ambiguous acknowledgement.
           code=$(curl -sS --max-time 25 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/issue4891-request.json || true)
+          echo "exact_ops_admission_http=$code"
           [[ "$code" == 202 ]]
           job=$(jq -er '.job.id' /tmp/start.json)
           echo "exact_ops_job=$job"

@@ -12,7 +12,7 @@ def source_identity(root=None):
     try:
         h=hashlib.sha256()
         for name in SOURCE_FILES:
-            h.update(name.encode()+b"\\0"+(root/name).read_bytes().replace(b"\\r\\n",b"\\n")+b"\\0")
+            h.update(name.encode()+b"\x00"+(root/name).read_bytes().replace(b"\r\n",b"\n")+b"\x00")
         return h.hexdigest()
     except OSError:
         return None
