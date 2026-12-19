@@ -19,6 +19,7 @@ def select_outputs(
     output_record_id: str | None = None,
     test_run_id: str | None = None,
     max_records: int = MAX_RECORDS,
+    identities_only: bool = False,
 ) -> list[dict[str, Any]]:
     if output_record_id:
         # Exact stage calls already own a record identity. The list adapter
@@ -31,6 +32,7 @@ def select_outputs(
         PLATFORM_OUTPUTS_TABLE,
         formula=r3_production_formula(),
         max_records=max_records,
+        **({"fields": ["Output_ID"]} if identities_only else {}),
     )
 
 
@@ -157,6 +159,8 @@ def process_batch(
         output_record_id=output_record_id,
         test_run_id=test_run_id,
         max_records=max_runs,
+        # Each batch member is re-read and checked by process_one before use.
+        identities_only=True,
     )
     if not outputs:
         return [
