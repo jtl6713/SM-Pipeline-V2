@@ -24,7 +24,7 @@ jobs:
   exact:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 14
+    timeout-minutes: 21
     env:
       OPERATION: ${{ inputs.operation }}
       TARGET: ${{ inputs.target }}
@@ -53,11 +53,9 @@ jobs:
             if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
           done
           if [[ -z "$selected" ]]; then echo 'exact_ops_catalog_access_unverified'; exit 1; fi
-          # Never retry a POST with an ambiguous acknowledgement.
-          code=$(curl -sS --max-time 25 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/issue4891-request.json || true)
-          echo "exact_ops_admission_http=$code"
-          [[ "$code" == 202 ]]
-          job=$(jq -er '.job.id' /tmp/start.json)
+          # Wait only for the live server's explicit *not accepted* busy response.
+          source repair/scripts/issue4891-ops-admission.sh
+          job=$(issue4891_admit_once_when_available "$BASE" "$selected" /tmp/start.json)
           echo "exact_ops_job=$job"
           for attempt in $(seq 1 100); do
             curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
