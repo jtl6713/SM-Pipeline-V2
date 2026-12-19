@@ -15877,6 +15877,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
   // Preserve the existing cap of at most five profiles per cron event.
   const indexedCandidates = [];
   const dispatchedProfiles = new Set();
+  const receiptCheckedThisTick = new Set();
   try {
     const { profileIds, complete } = await factoryBatchActiveIndexProfiles(env.STUDIO_MEDIA);
     if (!complete) console.warn("Factory active profile index truncated; historical recovery remains enabled");
@@ -15904,6 +15905,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
             loadRecords: ids => factorySupabaseApprovalReceiptRows(env, ids),
           });
           if (repaired) candidate.job = repaired;
+          receiptCheckedThisTick.add(candidate.profileId + "/" + candidate.requestId);
         } catch (error) {
           console.warn("Factory active Supabase receipt reconciliation deferred", candidate.requestId, String(error?.message || error).slice(0,140));
         }
@@ -15997,6 +15999,9 @@ export async function factoryBatchCronResume(env, ctx = null) {
   if (studioSupabaseConfigured(env)) {
     const receiptCandidates = factoryBatchCronReceiptCandidates(distinct.filter(row => !dispatchedProfiles.has(row.profileId)));
     for (const candidate of receiptCandidates) {
+      // Both R2 indexes can surface the same child within one cron tick.
+      // Never repeat a successful negative/positive receipt observation in that tick.
+      if (receiptCheckedThisTick.has(candidate.profileId + "/" + candidate.requestId)) continue;
       try {
         const repaired = await factoryBatchReconcileSupabaseApprovalReceipts(env.STUDIO_MEDIA, {
           profileId: candidate.profileId, requestId: candidate.requestId,
