@@ -22,6 +22,9 @@ BEGIN
  IF has_function_privilege('anon','public.studio_4891_reserve_audio(uuid,uuid[],text,text,jsonb)','EXECUTE')
  OR has_function_privilege('authenticated','public.studio_4891_advance_audio(uuid,uuid[],text,jsonb)','EXECUTE')
  OR has_table_privilege('authenticated','public.factory_narration_audio_4891','SELECT')
+ OR has_table_privilege('service_role','public.factory_narration_source_review_4891','INSERT')
+ OR has_table_privilege('service_role','public.factory_narration_source_review_4891','UPDATE')
+ OR has_table_privilege('service_role','public.factory_narration_source_review_4891','DELETE')
  THEN RAISE EXCEPTION 'unsafe audio grants'; END IF;
  FOR i IN 2..4 LOOP
   SELECT * INTO rr FROM public.platform_outputs WHERE output_number=13188;
@@ -43,6 +46,18 @@ BEGIN
  INTO all_proofs FROM public.factory_narration_correction_4891;
  SELECT jsonb_agg(x) INTO proof FROM jsonb_array_elements(all_proofs) x WHERE (x->>'revision_id')::uuid=ANY(revs);
  SET LOCAL ROLE service_role;
+ res:=public.studio_4891_reserve_audio(claim,revs,voice,script,proof);
+ IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'self-attested source accepted without trusted receipt'; END IF;
+ RESET ROLE;
+ -- Only disposable test owner can create synthetic review receipts.
+ INSERT INTO public.factory_narration_source_review_4891
+ (review_receipt_id,output_id,source_sha256,profile_id,content_item_id,market_name,intent,evidence_sha256,max_audio_seconds,reviewed_by,reviewed_at)
+ SELECT 'review_'||r.revision_id,r.output_id,public.studio_4891_source_digest(r.output_id),r.profile_id,r.content_item_id,
+ 'Los Angeles',r.intent,repeat('e',64),CASE WHEN r.revision_id=third_rev THEN 10 ELSE 20 END,'synthetic_review_owner',clock_timestamp()
+ FROM public.factory_narration_correction_4891 r;
+ SET LOCAL ROLE service_role;
+ res:=public.studio_4891_reserve_audio(claim,revs,voice,script,jsonb_set(proof,'{0,review_receipt_id}','"fake_receipt_123"'));
+ IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'untrusted receipt ID accepted'; END IF;
  res:=public.studio_4891_reserve_audio(claim,revs,'wrong_voice_1',script,proof);
  IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'wrong voice accepted'; END IF;
  res:=public.studio_4891_reserve_audio(claim,revs,voice,script,jsonb_set(proof,'{0,location_verified}','false'));
@@ -59,6 +74,8 @@ BEGIN
  res:=public.studio_4891_advance_audio(claim,revs,'provider_received',provider||'{"request_id":"wrong_request"}');
  IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'changed provider receipt accepted'; END IF;
  upload:=jsonb_build_object('file_id','reserved_drive_file_001','history_sha256',repeat('c',64),'audio_sha256',repeat('d',64),'duration_seconds',12.3,'bytes',100,'normalizer_policy','eleven_multilingual_v2/mp3_44100_128/speed1/-16lufs/-1.5dbtp/lra7/v1');
+ res:=public.studio_4891_advance_audio(claim,revs,'upload_reserved',upload||'{"duration_seconds":21}');
+ IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'overlong audio reserved'; END IF;
  res:=public.studio_4891_advance_audio(claim,revs,'upload_reserved',upload);
  IF res->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'upload reservation refused %',res; END IF;
  committed:=jsonb_build_object('file_id','reserved_drive_file_001','audio_sha256',repeat('d',64),'drive_verified',true,'permission_verified',true);
@@ -67,6 +84,11 @@ BEGIN
  res:=public.studio_4891_advance_audio(claim,revs,'committed',committed);
  IF res->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'commit refused %',res; END IF;
  SELECT jsonb_agg(x) INTO proof FROM jsonb_array_elements(all_proofs) x WHERE x->>'revision_id'=third_rev::text;
+ res:=public.studio_4891_reserve_audio(new_claim,ARRAY[third_rev],voice,script,proof);
+ IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'overlong committed audio reused'; END IF;
+ RESET ROLE;
+ UPDATE public.factory_narration_source_review_4891 SET max_audio_seconds=20 WHERE review_receipt_id='review_'||third_rev;
+ SET LOCAL ROLE service_role;
  res:=public.studio_4891_reserve_audio(new_claim,ARRAY[third_rev],voice,script,proof);
  IF res->>'accepted' IS DISTINCT FROM 'true' OR res->>'new_paid_reservation' IS DISTINCT FROM 'false' OR res->>'claim_id' IS DISTINCT FROM claim::text
  THEN RAISE EXCEPTION 'committed compatible reuse refused %',res; END IF;

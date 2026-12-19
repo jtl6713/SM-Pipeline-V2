@@ -11,6 +11,22 @@ ALTER TABLE public.factory_held_caption_4891 ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.factory_held_caption_4891 FROM PUBLIC,anon,authenticated,service_role;
 GRANT SELECT,INSERT ON public.factory_held_caption_4891 TO service_role;
 CREATE POLICY held_caption_service_4891 ON public.factory_held_caption_4891 FOR ALL TO service_role USING(true) WITH CHECK(true);
+-- Same source-review trust boundary as narration: only the protected release
+-- authority may install an independently reviewed immutable receipt.
+CREATE TABLE public.factory_held_caption_review_4891 (
+ review_receipt_id text PRIMARY KEY CHECK(review_receipt_id ~ '^[A-Za-z0-9_-]{8,128}$'),
+ output_id uuid NOT NULL REFERENCES public.platform_outputs(id),
+ profile_id uuid NOT NULL, content_item_id uuid NOT NULL, market_name text NOT NULL,
+ caption_sha256 text NOT NULL CHECK(caption_sha256 ~ '^[a-f0-9]{64}$'),
+ artifact_sha256 text NOT NULL CHECK(artifact_sha256 ~ '^[a-f0-9]{64}$'),
+ evidence_sha256 text NOT NULL CHECK(evidence_sha256 ~ '^[a-f0-9]{64}$'),
+ reviewed_by text NOT NULL CHECK(length(btrim(reviewed_by)) BETWEEN 1 AND 300),
+ reviewed_at timestamptz NOT NULL
+);
+ALTER TABLE public.factory_held_caption_review_4891 ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.factory_held_caption_review_4891 FROM PUBLIC,anon,authenticated,service_role;
+GRANT SELECT ON public.factory_held_caption_review_4891 TO service_role;
+CREATE POLICY held_caption_review_read_4891 ON public.factory_held_caption_review_4891 FOR SELECT TO service_role USING(true);
 CREATE FUNCTION public.studio_4891_held_caption_artifact(p_output uuid)
 RETURNS text LANGUAGE sql SECURITY INVOKER SET search_path='' STABLE AS $$
  SELECT encode(sha256(convert_to(jsonb_build_object('id',o.id,'profile',o.content_profile_id,'content',o.content_item_id,
@@ -26,6 +42,9 @@ RETURNS jsonb LANGUAGE sql SECURITY INVOKER SET search_path='' STABLE AS $$
  o.output_number=r.output_number AND o.content_item_id=r.content_item_id AND o.content_profile_id=r.profile_id
  AND encode(sha256(convert_to(o.output_caption,'UTF8')),'hex')=r.caption_sha256
  AND public.studio_4891_held_caption_artifact(o.id)=r.artifact_sha256
+ AND EXISTS(SELECT 1 FROM public.factory_held_caption_review_4891 q WHERE q.review_receipt_id=r.review_receipt_id
+ AND q.output_id=r.output_id AND q.profile_id=r.profile_id AND q.content_item_id=r.content_item_id
+ AND q.caption_sha256=r.caption_sha256 AND q.artifact_sha256=r.artifact_sha256)
  AND o.do_not_publish AND o.auto_publish_enabled IS FALSE AND o.publish_status='Not Ready'
  AND o.output_status='Ready for Review' AND o.render_status='Rendered' AND o.review_status IS NULL
  AND r.original_hold=jsonb_build_object('source',o.publish_hold_source,'reason',o.publish_hold_reason)
@@ -72,6 +91,11 @@ BEGIN
  artifact_hash:=public.studio_4891_held_caption_artifact(o.id);
  IF caption_hash IS DISTINCT FROM p_proof->>'caption_sha256' OR artifact_hash IS DISTINCT FROM p_proof->>'artifact_sha256'
  THEN RETURN jsonb_build_object('accepted',false,'reason','reviewed_copy_or_artifact_changed'); END IF;
+ IF NOT EXISTS(SELECT 1 FROM public.factory_held_caption_review_4891 q
+ WHERE q.review_receipt_id=p_proof->>'review_receipt_id' AND q.output_id=p_output
+ AND q.profile_id=p_profile AND q.content_item_id=p_content AND q.market_name=market
+ AND q.caption_sha256=caption_hash AND q.artifact_sha256=artifact_hash)
+ THEN RETURN jsonb_build_object('accepted',false,'reason','trusted_review_missing_or_changed'); END IF;
  bag:=coalesce(o.error_messages,'{}'::jsonb);
  IF o.updated_at IS DISTINCT FROM p_expected_updated_at OR coalesce(btrim(o.output_caption),'')<>''
  OR o.output_status IS DISTINCT FROM 'Ready for Review' OR o.render_status IS DISTINCT FROM 'Rendered' OR o.review_status IS NOT NULL

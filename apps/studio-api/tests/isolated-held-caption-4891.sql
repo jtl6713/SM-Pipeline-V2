@@ -12,6 +12,9 @@ DECLARE profile uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; content uuid:='bbb
 BEGIN
  IF has_function_privilege('authenticated','public.studio_4891_fill_held_caption(uuid,int,uuid,uuid,uuid,timestamptz,jsonb)','EXECUTE')
  OR has_table_privilege('anon','public.factory_held_caption_4891','SELECT')
+ OR has_table_privilege('service_role','public.factory_held_caption_review_4891','INSERT')
+ OR has_table_privilege('service_role','public.factory_held_caption_review_4891','UPDATE')
+ OR has_table_privilege('service_role','public.factory_held_caption_review_4891','DELETE')
  THEN RAISE EXCEPTION 'unsafe held caption ACL'; END IF;
  SELECT * INTO rr FROM public.platform_outputs WHERE output_number=13188;
  rr.id:=target_id; rr.output_number:=12914; rr.airtable_record_id:='recB1111111111111';
@@ -28,6 +31,16 @@ BEGIN
  'caption_verified',true,'visuals_verified',true,'narration_verified',true,'rights_verified',true,'branding_verified',true,
  'location_verified',true,'provider_outcome','confirmed_no_external_post');
  SET LOCAL ROLE service_role;
+ res:=public.studio_4891_fill_held_caption(operation,12914,target_id,profile,content,stamp,proof);
+ IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'self-attested held review accepted'; END IF;
+ RESET ROLE;
+ INSERT INTO public.factory_held_caption_review_4891
+ (review_receipt_id,output_id,profile_id,content_item_id,market_name,caption_sha256,artifact_sha256,evidence_sha256,reviewed_by,reviewed_at)
+ VALUES('held_edit_review_1',target_id,profile,content,'Los Angeles',proof->>'caption_sha256',proof->>'artifact_sha256',
+ repeat('f',64),'synthetic_review_owner',clock_timestamp());
+ SET LOCAL ROLE service_role;
+ res:=public.studio_4891_fill_held_caption(operation,12914,target_id,profile,content,stamp,proof||'{"review_receipt_id":"fake_review_receipt"}');
+ IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'unknown held review receipt accepted'; END IF;
  res:=public.studio_4891_fill_held_caption(operation,12913,other_id,profile,content,stamp,proof);
  IF res->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'non-cohort output accepted'; END IF;
  res:=public.studio_4891_fill_held_caption(operation,12914,target_id,profile,content,stamp,proof||'{"market":"Chicago"}');

@@ -44,6 +44,25 @@ RETURNS text LANGUAGE sql SECURITY INVOKER SET search_path='' STABLE AS $$
  AND jsonb_array_length(o.render_clip_list)>0
 $$;
 
+-- Independent evidence is installed only by the protected release authority.
+-- Service role is read-only: callers cannot self-certify source reviews.
+-- This candidate contains no production receipt writer or evidence seed.
+CREATE TABLE public.factory_narration_source_review_4891 (
+ review_receipt_id text PRIMARY KEY CHECK(review_receipt_id ~ '^[A-Za-z0-9_-]{8,128}$'),
+ output_id uuid NOT NULL REFERENCES public.platform_outputs(id),
+ source_sha256 text NOT NULL CHECK(source_sha256 ~ '^[a-f0-9]{64}$'),
+ profile_id uuid NOT NULL, content_item_id uuid NOT NULL, market_name text NOT NULL,
+ intent jsonb NOT NULL CHECK(jsonb_typeof(intent)='object'),
+ evidence_sha256 text NOT NULL CHECK(evidence_sha256 ~ '^[a-f0-9]{64}$'),
+ max_audio_seconds numeric NOT NULL CHECK(max_audio_seconds BETWEEN 1 AND 120),
+ reviewed_by text NOT NULL CHECK(length(btrim(reviewed_by)) BETWEEN 1 AND 300),
+ reviewed_at timestamptz NOT NULL
+);
+ALTER TABLE public.factory_narration_source_review_4891 ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.factory_narration_source_review_4891 FROM PUBLIC,anon,authenticated,service_role;
+GRANT SELECT ON public.factory_narration_source_review_4891 TO service_role;
+CREATE POLICY narration_source_review_read_4891 ON public.factory_narration_source_review_4891 FOR SELECT TO service_role USING(true);
+
 -- No rows are selected by status, market, or script. Only supplied revision
 -- UUIDs (1..9); immutable unique identity arbitrates concurrent reservations.
 CREATE FUNCTION public.studio_4891_reserve_audio(p_claim uuid,p_revisions uuid[],p_voice text,p_script_sha256 text,p_proofs jsonb)
@@ -85,7 +104,10 @@ BEGIN
   OR digest IS NULL OR proof->>'source_sha256' IS DISTINCT FROM digest
   OR proof->>'market' IS DISTINCT FROM market OR proof->'location_verified' IS DISTINCT FROM 'true'::jsonb
   OR proof->'branding_verified' IS DISTINCT FROM 'true'::jsonb OR proof->'rights_verified' IS DISTINCT FROM 'true'::jsonb
-  OR coalesce(proof->>'review_receipt_id','') !~ '^[A-Za-z0-9_-]{8,128}$'
+  OR NOT EXISTS(SELECT 1 FROM public.factory_narration_source_review_4891 q
+    WHERE q.review_receipt_id=proof->>'review_receipt_id' AND q.output_id=r.output_id
+    AND q.source_sha256=digest AND q.profile_id=r.profile_id AND q.content_item_id=r.content_item_id
+    AND q.market_name=market AND q.intent=r.intent)
   THEN RETURN jsonb_build_object('accepted',false,'reason','source_review_unverified'); END IF;
  END LOOP;
  -- One identity, ever. Reservation that loses its acknowledgement or never
@@ -103,6 +125,12 @@ BEGIN
   WHERE content_item_id=content AND profile_id=profile AND voice_id=p_voice AND script_sha256=p_script_sha256 AND policy=policy_id FOR UPDATE;
   IF NOT FOUND OR a.market_name IS DISTINCT FROM market THEN RETURN jsonb_build_object('accepted',false,'reason','claim_identity_conflict'); END IF;
  END IF;
+ -- Committed reuse must fit every newly attached exact output duration.
+ IF a.upload_receipt IS NOT NULL AND EXISTS(
+ SELECT 1 FROM jsonb_array_elements(p_proofs) proof_row
+ JOIN public.factory_narration_source_review_4891 q ON q.review_receipt_id=proof_row->>'review_receipt_id'
+ WHERE (a.upload_receipt->>'duration_seconds')::numeric>q.max_audio_seconds
+ ) THEN RETURN jsonb_build_object('accepted',false,'reason','audio_exceeds_reviewed_duration'); END IF;
  -- Do not grow a pending cohort after provider acceptance. A committed audio
  -- can be reused by another exact compatible, independently reviewed member.
  FOR v IN SELECT x FROM unnest(p_revisions) AS x ORDER BY x LOOP
@@ -142,6 +170,11 @@ BEGIN
   IF m.claim_id IS DISTINCT FROM p_claim OR r.content_item_id IS DISTINCT FROM a.content_item_id
   OR r.profile_id IS DISTINCT FROM a.profile_id OR public.studio_4891_review_narration_receipt(v)->>'verified' IS DISTINCT FROM 'true'
   OR m.source_sha256 IS DISTINCT FROM public.studio_4891_source_digest(r.output_id)
+  OR NOT EXISTS(SELECT 1 FROM public.factory_narration_source_review_4891 q
+    WHERE q.review_receipt_id=m.review_receipt_id AND q.output_id=r.output_id
+    AND q.source_sha256=m.source_sha256 AND q.profile_id=r.profile_id AND q.content_item_id=r.content_item_id
+    AND q.market_name=a.market_name AND q.intent=r.intent
+    AND (a.upload_receipt IS NULL OR (a.upload_receipt->>'duration_seconds')::numeric<=q.max_audio_seconds))
   THEN ok:=false; END IF;
  END LOOP;
  RETURN jsonb_build_object('claim_id',p_claim,'state',a.state,'verified',ok,'profile_id',a.profile_id,
@@ -190,6 +223,9 @@ BEGIN
   OR (p_payload->>'bytes')::numeric NOT BETWEEN 32 AND 16777216
   OR (p_payload->>'bytes')::numeric<>trunc((p_payload->>'bytes')::numeric)
   OR p_payload->>'normalizer_policy' IS DISTINCT FROM a.policy
+  OR EXISTS(SELECT 1 FROM public.factory_narration_audio_member_4891 m
+    JOIN public.factory_narration_source_review_4891 q ON q.review_receipt_id=m.review_receipt_id
+    WHERE m.claim_id=p_claim AND (p_payload->>'duration_seconds')::numeric>q.max_audio_seconds)
   THEN RETURN jsonb_build_object('accepted',false,'reason','normalized_receipt_invalid'); END IF;
   UPDATE public.factory_narration_audio_4891 SET state=p_phase,upload_receipt=p_payload,updated_at=clock_timestamp() WHERE claim_id=p_claim;
  ELSE
