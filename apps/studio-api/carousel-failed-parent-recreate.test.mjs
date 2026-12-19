@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import {
   carouselFailedParentRecreateCandidate,
   carouselFailedParentRecreatePatch,
   FAILED_PARENT_RECREATE_RECEIPT,
 } from "./carousel-failed-parent-recreate.mjs";
+import { leanReceiptExpectedTyped } from "./supabase-pipeline-reads.mjs";
 
 const NOW = Date.parse("2026-12-19T00:53:00Z");
 
@@ -24,6 +26,7 @@ function tip(overrides = {}) {
     scheduled_post_date: "2026-12-19T00:45:14.005Z",
     publish_status: "Ready to Publish",
     publish_hold_reason: null,
+    publish_retry_eligible: true,
     ig_carousel_status: "Parent Ready",
     ig_carousel_child_count: 4,
     ig_carousel_children_ready_count: 4,
@@ -66,4 +69,27 @@ test("failed parent recreate refuses a second attempt, unfinished children, and 
       IG_Carousel_Parent_Status: "FINISHED",
     },
   }), NOW), false);
+});
+
+test("failed parent recreate scan includes publish_retry_eligible so the lean receipt write can fence it", () => {
+  const source = readFileSync(new URL("./carousel-failed-parent-recreate.mjs", import.meta.url), "utf8");
+  assert.match(source, /"publish_retry_eligible"/);
+  const row = tip();
+  const patch = carouselFailedParentRecreatePatch(row, NOW);
+  const expected = leanReceiptExpectedTyped(
+    "platform_outputs?airtable_record_id=eq.recdQrSqwpeSKnlFa&published_at=is.null",
+    row,
+    { ...patch.body, error_messages: undefined },
+  );
+  assert.equal(expected.publish_retry_eligible, true);
+  const unscanned = { ...row };
+  delete unscanned.publish_retry_eligible;
+  assert.throws(
+    () => leanReceiptExpectedTyped(
+      "platform_outputs?airtable_record_id=eq.recdQrSqwpeSKnlFa&published_at=is.null",
+      unscanned,
+      { ...patch.body, error_messages: undefined },
+    ),
+    /missing expected publish_retry_eligible/,
+  );
 });

@@ -80,7 +80,7 @@ export async function studioHealIgCarouselFailedParentRecreate(env, options = {}
     "airtable_record_id", "output_number", "platform", "platform_output_type",
     "review_status", "output_status", "do_not_publish", "auto_publish_enabled",
     "test_run_id", "published_at", "platform_post_url", "scheduled_post_date",
-    "publish_status", "publish_hold_reason", "ig_carousel_status",
+    "publish_status", "publish_hold_reason", "publish_retry_eligible", "ig_carousel_status",
     "ig_carousel_child_count", "ig_carousel_children_ready_count",
     "error_messages:studio_home_overview_error_messages",
   ].join(",");
