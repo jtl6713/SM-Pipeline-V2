@@ -31,8 +31,24 @@ if($item.PSIsContainer -or $item.Length -gt 4096 -or ($item.Attributes -band [IO
 $cred=Get-Content -LiteralPath $credentialPath -Raw|ConvertFrom-Json
 if($cred.version -ne 1 -or $cred.admission -cnotmatch '\A[a-f0-9]{64}\z' -or $cred.cleanup -cnotmatch '\A[a-f0-9]{64}\z' -or $cred.admission -ceq $cred.cleanup){throw 'housekeeping_config_invalid'}
 $rendererHeaders=@{Authorization=('Bearer '+$cred.admission)}
-$owner=[guid]::NewGuid().ToString('N')
-$rendererOwner=[guid]::NewGuid().ToString('N')
+# Dedicated server-supervised maintenance only; never fall back to a generic
+# shell timer. Identifiers never appear in output or command arguments.
+$owner=$env:SMV2_PROTECTED_OWNER
+$rendererOwner=$env:SMV2_PROTECTED_RENDERER_OWNER
+$phaseFile=$env:SMV2_PROTECTED_PHASE_FILE
+$deadline=$env:SMV2_PROTECTED_DEADLINE_MS
+if($env:SMV2_PROTECTED_MAINTENANCE_JOB -cnotmatch '^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$' -or
+   $owner -cnotmatch '^[a-f0-9]{32}$' -or $rendererOwner -cnotmatch '^[a-f0-9]{32}$' -or
+   $deadline -cnotmatch '^[0-9]{13}$' -or -not (Test-Path -LiteralPath $phaseFile -PathType Leaf) -or
+   (Get-Content -LiteralPath $phaseFile -Raw).Trim() -cne 'preflight'){throw 'protected_maintenance_context_required'}
+function Assert-MaintenanceBudget([int]$Seconds){
+  if(([long]$deadline-[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) -lt ($Seconds*1000)){throw 'protected_maintenance_budget_exhausted'}
+}
+function Set-MaintenancePhase([string]$Phase){
+  $lines=@(Get-Content -LiteralPath $phaseFile)
+  if($Phase -cne 'verified' -or $lines.Count -ne 2 -or $lines[0] -cne 'preflight' -or $lines[1] -cne 'installing'){throw 'protected_maintenance_phase_invalid'}
+  Add-Content -LiteralPath $phaseFile -Value $Phase -Encoding ASCII
+}
 $runner='http://127.0.0.1:3350'
 $local='http://127.0.0.1:3333'
 $entered=$false
@@ -112,6 +128,7 @@ try{
     if($AdaptiveTwoTrial -and ($listener.SessionId -ne [System.Diagnostics.Process]::GetCurrentProcess().SessionId -or ($listenerOwner.Domain+'\'+$listenerOwner.User) -ine [Security.Principal.WindowsIdentity]::GetCurrent().Name)){throw 'dual_same_session_owner_unverified'}
     Write-Output 'REMOTION2846_STOP_PREFLIGHT_PASS'
   }
+  Assert-MaintenanceBudget 600
   $g=Invoke-RestMethod -Method POST -Uri "$runner/admin/workload/smv1-maintenance" -Headers $headers -ContentType 'application/json' -Body (@{action='begin';token=$owner}|ConvertTo-Json -Compress) -TimeoutSec 15
   if($g.ok -ne $true){throw 'runner_gate_not_acknowledged'}
   $entered=$true
@@ -137,6 +154,9 @@ try{
   if($LASTEXITCODE -ne 0){throw 'durable_terminal_handoff_prepare_failed'}
   if($AdaptiveTwoTrial){Assert-ReleaseReadiness $true}
   Write-Output 'REMOTION2846_DRAIN_PASS=runner_and_renderer_idle_terminal_handoff_verified'
+  # Preserve a separate cleanup reserve. The installer rechecks the existing
+  # local fence before stopping; this is an execution deadline, not an admission floor.
+  Assert-MaintenanceBudget 420
   # The new process starts with its local admission closed, before listen().
   [Environment]::SetEnvironmentVariable('REMOTION_BOOTSTRAP_ADMISSION_OWNER',$rendererOwner,'Process')
   & $DeployScript -Service remotion-renderer -Commit $Commit -Yes -RemotionControlledBootstrap -RemotionTerminalHandoffScript $HandoffScript -RemotionDeploymentSafetyScript $DeploymentSafetyScript -RemotionOwnerAssistedStop:$OwnerAssistedStop -RemotionAdaptiveTwoTrial:($AdaptiveTwoTrial -and -not $AdaptiveThreeTrial -and -not $SameCapThreeRelease) -RemotionAdaptiveThreeTrial:$AdaptiveThreeTrial -RemotionSameCapThreeRelease:$SameCapThreeRelease
@@ -154,10 +174,7 @@ try{
   if($LASTEXITCODE -ne 0){throw 'independent_terminal_handoff_readback_failed'}
   $manifest=Get-Content -LiteralPath (Join-Path $rendererRoot '.smv2-deployment.json') -Raw|ConvertFrom-Json
   if($manifest.deployed_commit -ne $Commit){throw 'exact_deploy_commit_unverified'}
-  $rg=RendererGate 'end'
-  if($rg.ok -ne $true -or $rg.admissionClosed -ne $false){throw 'new_renderer_gate_release_unverified'}
-  $rendererEntered=$false
-  Write-Output 'REMOTION2846_LOCAL_AUTH_GATE_PASS'
+  Set-MaintenancePhase 'verified'
   Write-Output ('REMOTION2846_DEPLOY_PASS='+(@{commit=$Commit;local=$true;public=$true;artifact_lifecycle=$true;admission_fence=$true;selected_photo_admission=$true;terminal_journal=$true;terminal_proof=$true;interrupted_recovery=$true;private_temp_enabled=$true;cleanup_auth=$true;historical_deleted=0}|ConvertTo-Json -Compress))
 }catch{
   # Log only an allowlisted error identifier, never exception text or credentials.
@@ -167,16 +184,7 @@ try{
   }else{Write-Output 'REMOTION2846_LOCAL_ERROR=unclassified_local_exception'}
   throw
 }finally{
+  # Cleanup is owned and independently verified by the dedicated supervisor,
+  # including when this process is killed. Never clear another owner's gates.
   [Environment]::SetEnvironmentVariable('REMOTION_BOOTSTRAP_ADMISSION_OWNER',$priorOwnerEnv,'Process')
-  try{
-    if($rendererEntered){
-      try{$null=RendererGate 'end'}catch{Write-Output 'REMOTION2846_LOCAL_RELEASE_UNCONFIRMED'}
-    }
-  }finally{
-    if($entered){
-      $end=Invoke-RestMethod -Method POST -Uri "$runner/admin/workload/smv1-maintenance" -Headers $headers -ContentType 'application/json' -Body (@{action='end';token=$owner}|ConvertTo-Json -Compress) -TimeoutSec 15
-      if($end.ok -ne $true){throw 'runner_gate_release_unverified'}
-      Write-Output 'REMOTION2846_RUNNER_RELEASE_PASS'
-    }
-  }
 }
