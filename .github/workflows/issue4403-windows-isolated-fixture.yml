@@ -1,0 +1,276 @@
+name: Issue 4403 guarded isolated Windows physical benchmark
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue4403-windows-isolated-fixture.yml']
+permissions:
+  contents: read
+concurrency:
+  group: production-pipeline-runner
+  cancel-in-progress: false
+jobs:
+  fixture:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'issue-4403-isolated-two-render-benchmark'
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - id: pin
+        name: Verify exact reviewed fixture source and one-shot workflow change
+        shell: bash
+        run: |
+          set -euo pipefail
+          script=.github/scripts/issue4403-windows-isolated-fixture.ps1
+          harness=.github/scripts/issue4403-isolated-dual-render.cjs
+          test "$(git rev-parse HEAD:$script)" = 8ce46e3fa82613611aafa43e6f4b830f9b123d06
+          test "$(git rev-parse HEAD:$harness)" = 91f7ad049b104d672cac7a38c093199976031779
+          node --check "$harness"
+          if git diff --name-only HEAD^ HEAD | grep -Fxq '.github/workflows/issue4403-windows-isolated-fixture.yml'; then
+            echo 'execute=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'execute=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Parse exact Windows script
+        shell: pwsh
+        run: |
+          $t=$null;$e=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue4403-windows-isolated-fixture.ps1'),[ref]$t,[ref]$e)
+          if($e.Count){$e|ForEach-Object {Write-Host $_.Message};throw 'parse_invalid'}
+      - name: Run one bounded Windows scratch fixture using existing protected Ops
+        if: ${{ false }} # completed physical triple; reconcile existing receipt, never rerun consumed fixture
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$base/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          # Both Ops admission and the existing production gates arbitrate conflicts.
+          for i in $(seq 1 12); do
+            curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$base/api/status" >/tmp/ops-status.json
+            if jq -e '.ok==true and has("activeJobId") and .activeJobId==null' /tmp/ops-status.json >/dev/null; then break; fi
+            sleep 5
+          done
+          jq -e '.ok==true and has("activeJobId") and .activeJobId==null' /tmp/ops-status.json >/dev/null
+          python3 - <<'PY'
+          import json,hashlib,subprocess
+          from pathlib import Path
+          sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+          paths=['.github/scripts/issue4403-windows-isolated-fixture.ps1','.github/scripts/issue4403-isolated-dual-render.cjs']
+          hashes=[hashlib.sha256(Path(p).read_bytes()).hexdigest().upper() for p in paths]
+          urls=['https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/'+sha+'/'+p for p in paths]
+          command=("$ErrorActionPreference='Stop';"
+            "$s=Join-Path $env:TEMP ('qa4403-'+[guid]::NewGuid().ToString('N')+'.ps1');"
+            "$h=Join-Path $env:TEMP ('qa4403-'+[guid]::NewGuid().ToString('N')+'.cjs');"
+            "try{"
+            f"Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 -Uri '{urls[0]}' -OutFile $s;"
+            f"Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 -Uri '{urls[1]}' -OutFile $h;"
+            f"if((Get-FileHash $s).Hash -cne '{hashes[0]}' -or (Get-FileHash $h).Hash -cne '{hashes[1]}'){{throw 'source_hash_mismatch'}};"
+            f"$once=Join-Path $env:TEMP 'qa4403-once-{hashes[0][:20]}-owner-20261211-after11781.json';"
+            "$fd=[IO.File]::Open($once,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None);"
+            "try{$bytes=[Text.Encoding]::UTF8.GetBytes([DateTime]::UtcNow.ToString('o'));$fd.Write($bytes,0,$bytes.Length);$fd.Flush()}finally{$fd.Dispose()};"
+            f"$env:QA4403_PINNED_HARNESS=$h;$env:QA4403_HARNESS_SHA256='{hashes[1]}';"
+            "& $s;if($LASTEXITCODE -ne 0){throw 'fixture_failed'}"
+            "}finally{Remove-Item -LiteralPath $s,$h -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/fixture-request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$base/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/fixture-request.json)
+          if [[ "$code" != 202 ]]; then echo "fixture_deferred_http=$code"; exit 1; fi
+          job=$(jq -er '.job.id' /tmp/start.json)
+          echo "WINDOWS4403_OPS_JOB=$job"
+          for i in $(seq 1 110); do
+            curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/job.json
+            state=$(jq -r '.job.status' /tmp/job.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python3 - <<'PY'
+          import json
+          job=json.load(open('/tmp/job.json'))['job']
+          lines=job.get('log','').splitlines()
+          prefixes=('4403_BATCH=','4403_MEDIA=','4403_HOST=','4403_CAPACITY_BLOCKED=','4403_ISOLATED_TRIPLE_PASS=','4403_ADAPTIVE_PARTIAL=','WINDOWS4403_POSTFLIGHT=','WINDOWS4403_FIXTURE_FAILED=','WINDOWS4403_STAGED_SOURCE_VERIFIED=')
+          for line in lines:
+              if line.startswith(prefixes): print(line)
+          import re
+          phases=sorted(set(re.findall(r'WINDOWS4403_FIXTURE_FAILED=([a-z_]+)',job.get('log',''))))
+          print('WINDOWS4403_ATTEMPT_PHASES='+json.dumps(phases))
+          post=[json.loads(x.split('=',1)[1]) for x in lines if x.startswith('WINDOWS4403_POSTFLIGHT=')]
+          triple=[json.loads(x.split('=',1)[1]) for x in lines if x.startswith('4403_ISOLATED_TRIPLE_PASS=')]
+          assert job['status']=='ok' and len(post)==1 and len(triple)==1, 'no complete isolated triple receipt; do not resubmit'
+          p=post[0];t=triple[0]
+          assert p['fixture_success'] and p['normal_admission'] and p['renderer_release'] and p['runner_release']
+          assert p['production_writes']==p['production_render_submissions']==p['production_restarts']==0
+          assert t['windowsHost'] is True and t['production'] is False and t['realSimultaneousJobs']==3
+          batches=[json.loads(x.split('=',1)[1]) for x in lines if x.startswith('4403_BATCH=')]
+          assert any(b['requested']==3 and b['accepted']==3 and b['peakPhysical']==3 and len({x['pid'] for x in b['physicalEvidence']})==3 for b in batches)
+          print('WINDOWS4403_PHYSICAL_TRIPLE_VERIFIED')
+          PY
+      - name: Reconcile exact original fixture receipt without another shell job
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$base/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          job=10ad94ef-9d0d-43d8-9aee-06658b7b6a3c
+          curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/original.json
+          python3 - <<'PY'
+          import json,re
+          j=json.load(open('/tmp/original.json'))['job']
+          assert j['id']=='10ad94ef-9d0d-43d8-9aee-06658b7b6a3c' and j['status'] in ('ok','failed')
+          log=j.get('log','')
+          phase=re.findall(r'WINDOWS4403_FIXTURE_FAILED=([a-z_]+)',log)
+          markers=['dependency_copy_timeout','fixture_timeout','fixture_not_accepted','source_hash_mismatch','unverified','Access is denied','Cannot find path','robocopy','git.exe','Expand-Archive','exit code']
+          result={'job_id':j['id'],'status':j['status'],'exit_code':j.get('exitCode'),'failure_phase':phase,'known_markers':[m for m in markers if m.lower() in log.lower()],'log_length':len(log),'postflight':[json.loads(m) for m in re.findall(r'WINDOWS4403_POSTFLIGHT=(\{[^\r\n]+\})',log)]}
+          print('WINDOWS4403_ORIGINAL_RECEIPT='+json.dumps(result))
+          assert len(result['postflight'])==1 and result['postflight'][0]['normal_admission'] is True
+          PY
+      - name: Verify Windows exit capture and exact full-length production journal inventory
+        if: steps.pin.outputs.execute == 'true' # read-only production evidence and benign process test
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.OPS_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$base/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          cat > /tmp/stage.ps1 <<'PS'
+          $ErrorActionPreference='Stop'
+          $node=(Get-Command node.exe -CommandType Application).Source
+          $exitTests=@()
+          foreach($expected in @(0,7)){
+           $p=Start-Process -FilePath $node -ArgumentList @('-e',('process.exit('+$expected+')')) -WindowStyle Hidden -PassThru
+           $handle=$p.Handle
+           if($handle -eq [IntPtr]::Zero -or !$p.WaitForExit(10000)){throw 'process_test_unverified'}
+           $p.Refresh()
+           $actual=$p.ExitCode
+           $exitTests+=@{expected=$expected;actual=$actual;has_exited=$p.HasExited}
+           if($null -eq $actual -or $actual -ne $expected){throw 'process_exit_capture_failed'}
+           $p.Dispose()
+          }
+          Write-Output ('WINDOWS4403_EXIT_CAPTURE='+($exitTests|ConvertTo-Json -Compress))
+          $rt='D:\Content Creation\ChicagoShining Pipeline\Services\Remotion_Renderer'
+          $code=@'
+          import hashlib,json,sys
+          from pathlib import Path
+          from datetime import datetime
+          root=Path(sys.argv[1])
+          targets={11776:'job-20261211221404-92c56c37-fa51ebce005de551c0c5d6773e0dada2',11777:'job-20261211221622-1d70e97d-0747db1be6dd6f36473ecad6b330ae78',11778:'job-20261211221832-54c814db-601d23ca5302eb87aff3f619250129ba',11779:'job-20261211221846-ebc5ec54-b8e9ea908609a7b5833beaaa7111be96',11780:'job-20261211221444-ac883cc2-7c6904e89900441493cadee56352401a',11781:'job-20261211221652-d90ac1a5-63ef42d7d1abf6b8851458794c1ecfdf'}
+          result=[]
+          for number,job in targets.items():
+              file=root/'selected-photo-terminal-journal-v1'/(hashlib.sha256(job.encode()).hexdigest()+'.json')
+              assert file.is_file() and not file.is_symlink()
+              r=json.loads(file.read_text(encoding='utf-8-sig'))
+              assert r['jobId']==job and r['status']=='completed'
+              start=datetime.fromisoformat(r['createdAt'].replace('Z','+00:00')); end=datetime.fromisoformat(r['completedAt'].replace('Z','+00:00'))
+              props=root/'render-props'/(job+'.json')
+              assets=root/'job-assets'/job
+              asset_count=sum(1 for p in assets.rglob('*') if p.is_file() and not p.is_symlink()) if assets.is_dir() and not assets.is_symlink() else 0
+              result.append(dict(output=number,job=job,created=r['createdAt'],completed=r['completedAt'],admission_to_terminal_seconds=(end-start).total_seconds(),bytes=r['artifact']['bytes'],sha256=r['artifact']['sha256'],localized_props=props.is_file() and not props.is_symlink(),localized_asset_count=asset_count))
+          print('WINDOWS4403_FULL_LENGTH_JOURNALS='+json.dumps(dict(rows=result,read_only=True)),flush=True)
+          '@
+          $code | & python - $rt
+          if($LASTEXITCODE -ne 0){throw 'production_journal_observation_failed'}
+          PS
+          jq -Rs '{command:.,confirm:true}' /tmp/stage.ps1 >/tmp/stage-request.json
+          job=''
+          for i in $(seq 1 8); do
+            if curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$base/api/status" | jq -e '.ok==true and has("activeJobId") and .activeJobId==null' >/dev/null; then
+              code=$(curl -sS --max-time 15 -o /tmp/start.json -w '%{http_code}' -X POST "$base/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/stage-request.json)
+              if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/start.json); break; fi
+              echo "RECONCILE4403_ADMISSION_HTTP=$code"
+              [[ "$code" == 409 ]] || exit 1
+            fi
+            sleep 5
+          done
+          test -n "$job"
+          echo "RECONCILE4403_OPS_JOB=$job"
+          for i in $(seq 1 105); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/stage-job.json
+            state=$(jq -r '.job.status' /tmp/stage-job.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python3 - <<'PY'
+          import json
+          j=json.load(open('/tmp/stage-job.json'))['job']
+          lines=[l for l in j.get('log','').splitlines() if l.startswith(('WINDOWS4403_EXIT_CAPTURE=','WINDOWS4403_FULL_LENGTH_JOURNALS='))]
+          print('RECONCILE4403_STATUS='+json.dumps({'id':j['id'],'status':j['status'],'exit_code':j.get('exitCode'),'proofs':len(lines)}))
+          for l in lines:print(l)
+          assert j['status']=='ok' and len(lines)==2
+          PY
+      - name: Resume exact partial dependency staging without maintenance
+        if: ${{ false }} # completed with exact read-only comparison; do not repeat
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          script=.github/scripts/issue4403-resume-scratch-stage.ps1
+          test "$(git rev-parse HEAD:$script)" = e082a37c0b662cc360145bc8d6569430c95d32bf
+          base=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$base/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          jq -Rs '{command:.,confirm:true}' "$script" >/tmp/stage-resume.json
+          job=''
+          for i in $(seq 1 12); do
+            if curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$base/api/status" | jq -e '.ok==true and has("activeJobId") and .activeJobId==null' >/dev/null; then
+              code=$(curl -sS --max-time 15 -o /tmp/start.json -w '%{http_code}' -X POST "$base/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/stage-resume.json)
+              if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/start.json); break; fi
+              [[ "$code" == 409 ]] || exit 1
+            fi
+            sleep 5
+          done
+          test -n "$job"
+          echo "WINDOWS4403_STAGE_OPS_JOB=$job"
+          for i in $(seq 1 105); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/resume-job.json
+            state=$(jq -r '.job.status' /tmp/resume-job.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python3 - <<'PY'
+          import json,re
+          j=json.load(open('/tmp/resume-job.json'))['job']
+          log=j.get('log','')
+          ready=[json.loads(x.split('=',1)[1]) for x in log.splitlines() if x.startswith('WINDOWS4403_STAGE_READY=')]
+          for phase in re.findall(r'WINDOWS4403_STAGE_FAILED=([a-z_]+);',log):
+              print('WINDOWS4403_STAGE_FAILED_PHASE='+phase)
+          for x in ready: print('WINDOWS4403_STAGE_READY='+json.dumps(x))
+          assert j['status']=='ok' and len(ready)==1 and ready[0]['normal_admission'] and ready[0]['readonly_compare_exit']==0
+          assert ready[0]['production_render_submissions']==ready[0]['production_writes']==ready[0]['production_restarts']==0 and ready[0]['maintenance_acquired'] is False
+          PY
