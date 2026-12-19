@@ -1,5 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+const uuidForLabel=value=>{
+  if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value))return value;
+  const x=createHash("sha256").update(value).digest("hex");
+  return [x.slice(0,8),x.slice(8,12),x.slice(12,16),x.slice(16,20),x.slice(20,32)].join("-");
+};
+const P1=uuidForLabel("p1"),P2=uuidForLabel("p2"),P3=uuidForLabel("p3");
+const pendingIdentity=(id,profile=P2)=>({id:uuidForLabel(id),idea_candidates:{content_profile_id:profile}});
 import {createProductionPressureReadCoalescer,productionPressureConfig,evaluateProductionPressure,readProductionPressure,ordinaryDraftPressureCandidate,evaluateCommittedPressure,committedPressureObservation,exactReadyDraftReservation} from "./production-intake-pressure.mjs";
 const asPressureRow=({output_plan,production_job,...rest})=>{
  const items=output_plan?.items, count=Array.isArray(items)?items.length:0;
@@ -8,27 +16,27 @@ const asPressureRow=({output_plan,production_job,...rest})=>{
   (!!production_job&&typeof production_job==="object"&&!Array.isArray(production_job)&&!Object.keys(production_job).length),
   items:Array.isArray(items)&&count<=32?items.map(i=>({platform:scalar(i?.platform),output_type:scalar(i?.output_type)})):null}};
 };
-const rows=(a,b=0)=>[...Array.from({length:a},()=>({content_profile_id:"p1"})),...Array.from({length:b},()=>({content_profile_id:"p2"}))];
+const rows=(a,b=0)=>[...Array.from({length:a},()=>({content_profile_id:P1})),...Array.from({length:b},()=>({content_profile_id:P2}))];
 const enforce=productionPressureConfig({STUDIO_4632_BACKPRESSURE_MODE:"enforce"});
 test("pressure is configurable and enforces by default",()=>{
   assert.equal(productionPressureConfig().mode,"enforce");
   assert.equal(productionPressureConfig({STUDIO_4632_BACKPRESSURE_MODE:"invalid"}).mode,"enforce");
-  assert.equal(evaluateProductionPressure(rows(21),"p1",productionPressureConfig({STUDIO_4632_BACKPRESSURE_MODE:"observe"})).defer,false);
-  assert.equal(evaluateProductionPressure(rows(5),"p1",enforce).reason,"profile_production_pressure");
-  assert.equal(evaluateProductionPressure(rows(21),"p1",enforce).defer,true);
-  assert.equal(evaluateProductionPressure(rows(21),"p2",enforce).defer,true);
-  assert.equal(evaluateProductionPressure(rows(20,20),"p1",enforce).defer,true);
-  assert.equal(evaluateProductionPressure(rows(20,21),"p1",enforce).reason,"global_production_pressure");
-  assert.equal(evaluateProductionPressure(rows(4,10),"p1",enforce).defer,false);
-  assert.equal(evaluateProductionPressure(rows(4,11),"p1",enforce).reason,"global_production_pressure");
-  assert.equal(evaluateProductionPressure(rows(5,9),"p1",enforce).reason,"profile_production_pressure");
-  assert.equal(evaluateProductionPressure(rows(0,0),"p1",enforce).defer,false);
-  assert.equal(evaluateProductionPressure(rows(4,10),"p1",enforce).projectedGlobal,20);
+  assert.equal(evaluateProductionPressure(rows(21),P1,productionPressureConfig({STUDIO_4632_BACKPRESSURE_MODE:"observe"})).defer,false);
+  assert.equal(evaluateProductionPressure(rows(5),P1,enforce).reason,"profile_production_pressure");
+  assert.equal(evaluateProductionPressure(rows(21),P1,enforce).defer,true);
+  assert.equal(evaluateProductionPressure(rows(21),P2,enforce).defer,true);
+  assert.equal(evaluateProductionPressure(rows(20,20),P1,enforce).defer,true);
+  assert.equal(evaluateProductionPressure(rows(20,21),P1,enforce).reason,"global_production_pressure");
+  assert.equal(evaluateProductionPressure(rows(4,10),P1,enforce).defer,false);
+  assert.equal(evaluateProductionPressure(rows(4,11),P1,enforce).reason,"global_production_pressure");
+  assert.equal(evaluateProductionPressure(rows(5,9),P1,enforce).reason,"profile_production_pressure");
+  assert.equal(evaluateProductionPressure(rows(0,0),P1,enforce).defer,false);
+  assert.equal(evaluateProductionPressure(rows(4,10),P1,enforce).projectedGlobal,20);
   assert.equal(productionPressureConfig({STUDIO_4632_GLOBAL_UNFINISHED_LIMIT:"55"}).globalLimit,55);
 });
 test("pressure is bounded and reopens when active inventory drains",async()=>{
   const queries=[];let n=21;
-  const read=async path=>{queries.push(path);return path.startsWith("content_profiles?")?[{id:"p1"}]:path.startsWith("production_requests?")?[]:rows(n);};
+  const read=async path=>{queries.push(path);return path.startsWith("content_profiles?")?[{id:P1}]:path.startsWith("production_requests?")?[]:rows(n);};
   const env={STUDIO_4632_BACKPRESSURE_MODE:"enforce"};
   assert.equal((await readProductionPressure(env,"recProfile",read)).defer,true);
   assert.match(queries[1],/limit=21/);
@@ -49,15 +57,15 @@ test("unknown inventory is never an all-clear, off avoids reads",async()=>{
 });
 
 test("submitted families consume headroom before physical fanout exists",()=>{
-  const pressure=evaluateProductionPressure(rows(0),"p1",enforce);
-  const pending=[{id:"a"},{id:"b"},{id:"c"}];
+  const pressure=evaluateProductionPressure(rows(0),P1,enforce);
+  const pending=[pendingIdentity("a"),pendingIdentity("b"),pendingIdentity("c")];
   const result=evaluateCommittedPressure(pressure,pending,enforce);
   assert.equal(result.reason,"committed_production_pressure");
   assert.equal(result.defer,true);
   assert.equal(result.committedBudget,18);
   assert.equal(evaluateCommittedPressure(pressure,pending.slice(0,2),enforce).defer,false);
   assert.equal(evaluateCommittedPressure(pressure,null,enforce).defer,true);
-  assert.equal(evaluateCommittedPressure(pressure,[{id:"a"},{id:"a"}],enforce).known,false);
+  assert.equal(evaluateCommittedPressure(pressure,[pendingIdentity("a"),pendingIdentity("a")],enforce).known,false);
 });
 test("only untouched scheduled ordinary drafts require new promotion admission",()=>{
   const draft={scheduled:true,status:"Draft",mode:"automatic",source:"idea",notes:"origin=autonomous"};
@@ -68,8 +76,8 @@ test("only untouched scheduled ordinary drafts require new promotion admission",
   }
 });
 test("unlinked submitted census uses bounded canonical reads and reopens after drain",async()=>{
-  let pending=[{id:"a"},{id:"b"},{id:"c"}],paths=[];
-  const read=async path=>{paths.push(path);return path.startsWith("content_profiles?")?[{id:"p1"}]:path.startsWith("production_requests?")?pending.map(asPressureRow):[];};
+  let pending=[pendingIdentity("a"),pendingIdentity("b"),pendingIdentity("c")],paths=[];
+  const read=async path=>{paths.push(path);return path.startsWith("content_profiles?")?[{id:P1}]:path.startsWith("production_requests?")?pending.map(asPressureRow):[];};
   assert.equal((await readProductionPressure({},"recProfile",read)).reason,"committed_production_pressure");
   assert.match(paths[2],/request_status=eq.Submitted/);
   assert.match(paths[2],/promoted_content_item_id=is.null/);
@@ -85,29 +93,29 @@ const igReel=destination("Instagram","Reel"),igStory=destination("Instagram","St
 const ttVideo=destination("TikTok","Video Draft"),ytShort=destination("YouTube","Short");
 const ttPhoto=destination("TikTok","Multi-Photo");
 function committed(id,profile,items){
-  return {id,output_plan_status:"Ready",output_plan:{items},idea_candidates:{content_profile_id:profile},
+  return {id:uuidForLabel(id),output_plan_status:"Ready",output_plan:{items},idea_candidates:{content_profile_id:profile},
     production_request_outputs:[...items.map((d,i)=>({...d,id:id+i,enabled:true,platform_output_id:null})),
       {...destination("Facebook","Story"),id:id+"off",enabled:false,platform_output_id:null}]};
 }
 test("three exact committed Ready families reserve their nine real destinations, not eighteen",()=>{
-  const pending=[committed("buckingham","p1",[igCarousel,fbGallery]),
-    committed("runyon","p2",[igReel,igStory,ttVideo,ytShort]),
-    committed("coney","p3",[igCarousel,fbGallery,ttPhoto])];
-  const pressure=evaluateProductionPressure(rows(0,1),"p1",enforce);
-  const result=evaluateCommittedPressure(pressure,pending,enforce,"p1");
+  const pending=[committed("buckingham",P1,[igCarousel,fbGallery]),
+    committed("runyon",P2,[igReel,igStory,ttVideo,ytShort]),
+    committed("coney",P3,[igCarousel,fbGallery,ttPhoto])];
+  const pressure=evaluateProductionPressure(rows(0,1),P1,enforce);
+  const result=evaluateCommittedPressure(pressure,pending,enforce,P1);
   assert.equal(result.verifiedCommittedFamilies,3);
   assert.equal(result.committedBudget,9);
   assert.equal(result.committedProfileBudget,2);
   assert.equal(result.effectiveGlobal,10);
   assert.equal(result.effectiveProfile,2);
   assert.equal(result.defer,false);
-  const more=[...pending,committed("another","p1",[igCarousel,fbGallery,ttPhoto])];
-  assert.equal(evaluateCommittedPressure(pressure,more,enforce,"p1").reason,"committed_profile_production_pressure");
-  assert.equal(evaluateCommittedPressure(evaluateProductionPressure(rows(0,6),"p1",enforce),pending,enforce,"p1").reason,"committed_production_pressure");
+  const more=[...pending,committed("another",P1,[igCarousel,fbGallery,ttPhoto])];
+  assert.equal(evaluateCommittedPressure(pressure,more,enforce,P1).reason,"committed_profile_production_pressure");
+  assert.equal(evaluateCommittedPressure(evaluateProductionPressure(rows(0,6),P1,enforce),pending,enforce,P1).reason,"committed_production_pressure");
 });
 test("stale, partial, duplicate, unknown or already linked plans never reduce the reserve",()=>{
-  const pressure=evaluateProductionPressure(rows(0),"p1",enforce);
-  const good=committed("a","p1",[igCarousel,fbGallery]);
+  const pressure=evaluateProductionPressure(rows(0),P1,enforce);
+  const good=committed("a",P1,[igCarousel,fbGallery]);
   const variants=[
     {...good,output_plan_status:"Draft"},
     {...good,output_plan:null},
@@ -120,13 +128,13 @@ test("stale, partial, duplicate, unknown or already linked plans never reduce th
     {...good,output_plan:{items:[igCarousel,ttPhoto]}},
   ];
   for(const row of variants){
-    const r=evaluateCommittedPressure(pressure,[row],enforce,"p1");
+    const r=evaluateCommittedPressure(pressure,[row],enforce,P1);
     assert.equal(r.verifiedCommittedFamilies,0);
     assert.equal(r.committedBudget,6);
   }
-  const larger=committed("big","p2",[igCarousel,fbGallery,igReel,igStory,ttVideo,ytShort,ttPhoto]);
-  assert.equal(evaluateCommittedPressure(pressure,[larger],enforce,"p1").committedBudget,7);
-  assert.equal(evaluateCommittedPressure(pressure,[{...larger,output_plan_status:"Draft"}],enforce,"p1").committedBudget,7);
+  const larger=committed("big",P2,[igCarousel,fbGallery,igReel,igStory,ttVideo,ytShort,ttPhoto]);
+  assert.equal(evaluateCommittedPressure(pressure,[larger],enforce,P1).committedBudget,7);
+  assert.equal(evaluateCommittedPressure(pressure,[{...larger,output_plan_status:"Draft"}],enforce,P1).committedBudget,7);
 });
 
 
@@ -146,13 +154,13 @@ test("existing pressure receipt uses identical query paths and decision, no new 
 test("exact existing ready drafts use actual destinations, preserving global/profile caps and submitted reservations",async()=>{
   const ref="rec00000000000001";
   const plan=[igReel,igStory,ttVideo,ytShort];
-  const draft={...committed("draft","p1",plan),airtable_record_id:ref,request_status:"Draft",production_notes:"origin=autonomous",
+  const draft={...committed("draft",P1,plan),airtable_record_id:ref,request_status:"Draft",production_notes:"origin=autonomous",
     production_job:{},promoted_content_item_id:null,master_asset_status:"Ready",variant_status:"Ready",
-    idea_candidates:{content_profile_id:"p1",production_mode:"automatic",production_source:"idea",status:"Generated"}};
+    idea_candidates:{content_profile_id:P1,production_mode:"automatic",production_source:"idea",status:"Generated"}};
   const expected={recordId:ref,expectedPlan:plan};
-  const pending=[committed("submitted","p2",[igReel,igStory,ttVideo,ytShort])];
+  const pending=[committed("submitted",P2,[igReel,igStory,ttVideo,ytShort])];
   let inventory=rows(2,10),returned=draft;const paths=[];
-  const read=async path=>{paths.push(path);return path.startsWith("content_profiles?")?[{id:"p1"}]:
+  const read=async path=>{paths.push(path);return path.startsWith("content_profiles?")?[{id:P1}]:
     path.includes("airtable_record_id=eq."+ref)?[asPressureRow(returned)]:path.startsWith("production_requests?")?pending.map(asPressureRow):inventory;};
   // Actual live shape: 12 unfinished + 4 committed + 4 exact draft = 20.
   // Speculative six-output reserve would unnecessarily defer it at 22.
@@ -170,7 +178,7 @@ test("exact existing ready drafts use actual destinations, preserving global/pro
   inventory=rows(2,10);
   for(const patch of [{request_status:"Submitted"},{promoted_content_item_id:"linked"},{production_job:{step:"stamp"}},
     {master_asset_status:"Waiting"},{variant_status:"Waiting"},{production_notes:"origin=prepare-to-review"},
-    {idea_candidates:{...draft.idea_candidates,production_mode:"manual"}},{idea_candidates:{...draft.idea_candidates,content_profile_id:"p2"}},
+    {idea_candidates:{...draft.idea_candidates,production_mode:"manual"}},{idea_candidates:{...draft.idea_candidates,content_profile_id:P2}},
     {idea_candidates:{...draft.idea_candidates,status:"On Hold"}},{output_plan_status:"Draft"},{production_request_outputs:[]},
     {production_request_outputs:draft.production_request_outputs.map(x=>({...x,platform_output_id:"linked"}))}]){
       returned={...draft,...patch};const result=await readProductionPressure({},"recProfile",read,{readyDraft:expected});
@@ -178,9 +186,9 @@ test("exact existing ready drafts use actual destinations, preserving global/pro
   }
   returned=draft;
   assert.equal((await readProductionPressure({},"recProfile",read,{readyDraft:{...expected,expectedPlan:[igReel]}})).defer,true);
-  const big={...draft,...committed("big","p1",[igCarousel,fbGallery,igReel,igStory,ttVideo,ytShort,ttPhoto]),idea_candidates:draft.idea_candidates};
-  assert.deepEqual(exactReadyDraftReservation(big,"p1",{...expected,expectedPlan:big.output_plan.items},enforce),{count:7,verified:true});
-  const missing=await readProductionPressure({},"recProfile",async p=>p.startsWith("content_profiles?")?[{id:"p1"}]:[],{readyDraft:expected});
+  const big={...draft,...committed("big",P1,[igCarousel,fbGallery,igReel,igStory,ttVideo,ytShort,ttPhoto]),idea_candidates:draft.idea_candidates};
+  assert.deepEqual(exactReadyDraftReservation(big,P1,{...expected,expectedPlan:big.output_plan.items},enforce),{count:7,verified:true});
+  const missing=await readProductionPressure({},"recProfile",async p=>p.startsWith("content_profiles?")?[{id:P1}]:[],{readyDraft:expected});
   assert.equal(missing.known,false);assert.equal(missing.defer,true);
 });
 
@@ -210,7 +218,7 @@ test("#5098 concurrent per-dispatch pressure calls share only identical in-fligh
   const read=createProductionPressureReadCoalescer(async path=>{
     calls.push(path);
     await new Promise(resolve=>setImmediate(resolve));
-    if(path.startsWith("content_profiles?"))return [{id:path.includes("recProfileA")?"p1":"p2"}];
+    if(path.startsWith("content_profiles?"))return [{id:path.includes("recProfileA")?P1:P2}];
     if(path.startsWith("platform_outputs?"))return rows(5,0);
     if(path.startsWith("production_requests?"))return [];
     throw Error("unexpected query");
@@ -236,7 +244,7 @@ test("#5098 shared inventory failure is not cached, widened, or retried", async(
 });
 
  test("#5098 compact pressure projection preserves over-limit counts and rejects forged partial summaries",async()=>{
- const profile="p1", huge=committed("overflow",profile,Array.from({length:33},(_,i)=>destination("x",String(i))));
+ const profile=P1, huge=committed("overflow",profile,Array.from({length:33},(_,i)=>destination("x",String(i))));
  let wire=asPressureRow(huge);
  const read=async p=>p.startsWith("content_profiles?")?[{id:profile}]:p.startsWith("production_requests?")?[wire]:[];
  const r=await readProductionPressure({},"recProfile",read);
@@ -244,4 +252,54 @@ test("#5098 shared inventory failure is not cached, widened, or retried", async(
  for(const p of [{schema:1,count:5,items:null,job_empty:true},{schema:1,count:2,items:[igCarousel],job_empty:true},{schema:1,count:1,items:[{...igCarousel,manifest:"extra"}],job_empty:true}]){
   wire={...wire,pressure_plan:p};const result=await readProductionPressure({},"recProfile",read);assert.equal(result.known,false);assert.equal(result.defer,true);
  }
+});
+
+
+test("#5098 missing or malformed canonical family identity cannot be miscounted as another profile",async()=>{
+  const six=[igCarousel,fbGallery,igReel,igStory,ttVideo,ytShort];
+  const same=committed("six",P1,six), different=committed("six",P2,six);
+  let pending=asPressureRow(same), physical=[], profile=P1, witnessed=0;
+  const calls=[];
+  const read=async path=>{
+    calls.push(path);
+    if(path.startsWith("content_profiles?"))return [{id:profile}];
+    if(path.startsWith("platform_outputs?"))return physical;
+    if(path.startsWith("production_requests?"))return [pending];
+    throw Error("unexpected query");
+  };
+  const decide=env=>readProductionPressure(env,"recProfile",read,{observePending:()=>{witnessed++;}});
+  assert.equal((await decide({})).reason,"committed_profile_production_pressure");
+  const selectorPaths=calls.splice(0);
+  assert.equal(selectorPaths.length,3);
+  pending=asPressureRow(different);
+  const other=await decide({});
+  assert.equal(other.known,true);assert.equal(other.defer,false);assert.equal(other.committedProfileBudget,0);
+  assert.deepEqual(calls.splice(0),selectorPaths);
+  const before=witnessed;
+  for(const bad of [
+    {...same,idea_candidates:null},{...same,idea_candidates:undefined},
+    {...same,idea_candidates:{}},{...same,idea_candidates:{content_profile_id:null}},
+    {...same,idea_candidates:{content_profile_id:"bad-profile"}},
+    {...same,idea_candidates:{content_profile_id:[P1]}},{...same,id:"bad-request"},
+  ]){
+    pending=asPressureRow(bad);
+    const denied=await decide({});
+    assert.equal(denied.known,false);assert.equal(denied.defer,true);
+    assert.equal(denied.reason,"production_inventory_unavailable");
+    assert.equal(committedPressureObservation([bad],enforce),null);
+    assert.deepEqual(calls.splice(0),selectorPaths);
+  }
+  assert.equal(witnessed,before);
+  const observed=await decide({STUDIO_4632_BACKPRESSURE_MODE:"observe"});
+  assert.equal(observed.known,false);assert.equal(observed.defer,false);
+  assert.deepEqual(calls.splice(0),selectorPaths);
+  // Fresh valid observations resume ordinary admission; no retained denial.
+  pending=asPressureRow(different);
+  assert.equal((await decide({})).defer,false);
+  assert.deepEqual(calls.splice(0),selectorPaths);
+  // Unknown physical inventory and candidate profile fail before more reads.
+  physical=[{content_profile_id:"bad-profile"}];
+  assert.equal((await decide({})).known,false);assert.equal(calls.splice(0).length,2);
+  physical=[];profile="bad-profile";
+  assert.equal((await decide({})).known,false);assert.equal(calls.splice(0).length,1);
 });
