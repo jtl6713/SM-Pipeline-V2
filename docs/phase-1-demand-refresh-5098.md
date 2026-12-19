@@ -36,3 +36,65 @@ Validation continuation:
 
 - First actual Chromium fixture run after runner pinning exposed one hidden Ideas GET during Home idle (storyboard prefetch). Story-first now resets state on accepted profile change and loads only on accepted Ideas entry/resume, with scope generation and single-flight fencing. Removed the duplicate config fetch interceptor: the existing primary I1 poll still paints generated counts and owns terminal status. Rendering Review has exact active-attempt/QA monitoring only, with explicit Check latest status on idle held reviews. No holds, creative approval, or render admission authority changed.
 - Expanded local tests 369/369 green, including real test harness for active/idle held review and retained publication-hold/Producer safeguards. Full exact-head CI and new full-page Chromium gate still required.
+
+### Home source currentness witness — staged follow-up
+
+The existing cache age is not an authority receipt. Legacy profile summary, a
+zero-parity witness, and max(updated_at) do not prove coverage of inserts,
+deletes, related rows, or in-flight commits. A conservative read-only
+PostgreSQL MVCC visibility witness is proposed here instead of introducing
+triggers/locks on production tables or a second inventory scanner.
+
+- Migration: `docs/supabase-migration/phase1-demand-refresh/001_home_visibility_fence.sql`.
+  It creates one stable, service-role-only scalar RPC on the primary. No
+  table query or operational write. Its hash includes database and postmaster
+  identity and the transaction visibility snapshot. Any different digest
+  (including unrelated transactions or a restart) means not certified, not
+  proof that a particular scoped record changed. The existing source builder
+  captures it before/after the ordinary canonical reads; only equal witnesses
+  with exact scope/observation persist privately alongside the generation.
+  Old heads, interrupted builds, missing RPC, timeout, changed digest, and
+  frozen audit / mixed legacy summaries are unknown, never verified.
+- V2 entry/filter/manual: at most one additional 64-byte scalar GET if an
+  eligible generation has a private witness; identical aggregate GETs retain
+  browser single-flight. Legacy fresh generation: at most one active-profile
+  compact authorization projection (21 rows, only ID and two ACL properties)
+  and one scalar GET. No verification on protected snapshot-only probes,
+  immutable drilldown pages, missing witness, idle, focus or visibility. Two
+  scalar GETs at most on an already-admitted existing source build, including
+  manual scope resolution; no new owner, no retries or additional rebuild
+  because of a mismatched witness. The existing guarded refresh policy stays
+  unchanged. Each additional request has a 1.5-second timeout and existing
+  Supabase circuit/telemetry. A legacy scope mismatch is not a certificate.
+- Per scalar response estimated 66 decoded bytes plus protocol overhead
+  (JSON scalar); legacy ACL response budget conservatively 16 KiB estimated
+  at the 21-row ceiling, not a measured cap or billable byte count.
+  At 100 eligible user checks/day the scalar lane adds about 0.2 MB/month
+  decoded; even 288 already-admitted builds/day add about 1.14 MB/month
+  decoded for two scalar replies, exclusive of headers/transport. Legacy
+  ACL 100 checks/day at 16 KiB is 49.2 MB/month hypothetical upper estimate.
+  Real source-check success rate, indexed plan for the compact active scope,
+  ACL byte distribution, provider billed bytes and impact on the quota are
+  pending protected acceptance. Do not use broad live queries to measure.
+- Scope verification is not a new authorization policy. Check exact actor
+  scope against the same canonical organization/brand membership policy; the
+  witness is not a substitute for canonical permission checks. Neither the
+  witness nor a fresh response authorizes approval, publishing or recovery.
+  Database visibility proof is **not a certificate of elapsed-time-driven
+  projections or external service health**. Keep the old observation time
+  visible; show a distinct source verification time. No TTL-based relabeling.
+  High write churn can conservatively invalidate unchanged Home data; measure
+  before activation. If the witness is too conservative, design a scoped
+  transactionally maintained revision receipt separately (Phase 2) with a
+  measured write-path budget; do not weaken the proof or add broad scans.
+- Local JS tests plus the isolated PostgreSQL CI job exercise stable snapshot,
+  insert/update/delete invalidation, service-role permission, disabled path,
+  scope mismatch and timeout. Live acceptance is **not** complete: the
+  migration has not been applied, no database query or log scan was run on
+  production, and the source-controlled activation is OFF. Validate the
+  primary RPC and read-only result in an approved migration, then enable
+  `HOME_VISIBILITY_FENCE_5098_ENABLED` in a reviewed versioned Worker release
+  after CI and bounded canary; verify source fence coverage, time-based display,
+  actual same-scope entry/re-entry/manual, role scope, and protected live
+  UI/Worker identity. Do not merge #5218 while the requested authoritative
+  freshness validation remains outstanding.

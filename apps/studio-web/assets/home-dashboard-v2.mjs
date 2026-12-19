@@ -97,7 +97,7 @@ function mount(){
    views.delete(key);views.set(key,snapshot);while(views.size>8)views.delete(views.keys().next().value);lastLoad=Date.now();
    setOptions(selects.profile,[['','All profiles'],...data.profiles.map(p=>[p.id,p.name])]);
    setOptions(selects.type,[['','All output types'],...data.outputTypes.map(x=>[x,x])]);
-   status.textContent=(data.stale?'Cached snapshot · update pending · ':'Supabase snapshot · ')+new Date(data.observedAt).toLocaleString()+' · saved generation; currentness not certified';
+   status.textContent=(data.stale?'Cached snapshot · update pending · ':'Supabase snapshot · ')+new Date(data.observedAt).toLocaleString()+(data.sourceCurrentness==='unchanged'&&Number.isFinite(data.sourceVerifiedAt)&&data.sourceVerifiedAt>=data.observedAt?' · Supabase source unchanged when checked '+new Date(data.sourceVerifiedAt).toLocaleTimeString()+' · time-based panels as observed':' · saved generation; currentness not certified');
   }catch(error){if(version===requestVersion)status.textContent=(snapshot?'Refresh failed; showing previous snapshot. ':'Dashboard unavailable. ')+String(error.message||error)+' · Table View remains available.';}
   finally{if(version===requestVersion){loading=false;refresh.disabled=false;}}
  }
@@ -183,7 +183,7 @@ function mount(){
    if(data.source!=='supabase'||!data.generation||!Number.isFinite(data.observedAt)||data.filters?.profileId!==''||data.filters?.platform||data.filters?.outputType||data.filters?.mode||total?.drilldown?.metricId!=='production.total'||total.drilldown.entity!=='output'||total.drilldown.snapshotGeneration!==data.generation||!Number.isSafeInteger(total.count)||total.count<0||total.count>10000)throw Error('Production inventory membership unavailable');
    const prior=window.StudioHomeProductionSnapshot;
    if(prior?.generation===data.generation){
-    window.StudioHomeProductionSnapshot=Object.freeze({...prior,stale:!!(data.stale||data.refreshRequested),error:''});
+    window.StudioHomeProductionSnapshot=Object.freeze({...prior,stale:!!(data.stale||data.refreshRequested),sourceCurrentness:data.sourceCurrentness||'unknown',sourceVerifiedAt:data.sourceVerifiedAt||null,error:''});
    }else{
     const records=[];
     let offset=0;
@@ -197,7 +197,7 @@ function mount(){
    }
   }catch(error){
    const prior=window.StudioHomeProductionSnapshot;
-   window.StudioHomeProductionSnapshot=Object.freeze({...prior,stale:true,error:String(error.message||error)});
+   window.StudioHomeProductionSnapshot=Object.freeze({...prior,stale:true,sourceCurrentness:"unknown",sourceVerifiedAt:null,error:String(error.message||error)});
   }finally{
    productionLoading=false;
    window.StudioHomeProductionChanged?.();
@@ -222,7 +222,7 @@ function mount(){
   const records=tableProductionMembers(inventory,productionProfile);
   const filtered=productionInventoryFilter(records,productionFilter);
   const scopeName=inventory.profiles.find(p=>p.id===productionProfile)?.name||'All authorized profiles';
-  productionStatus.textContent=scopeName+' · '+records.length+' unfinished outputs · '+(pinnedProduction?'Home snapshot pinned':inventory.stale?'Cached snapshot':'Verified snapshot')+' · '+new Date(inventory.observedAt).toLocaleString()+(inventory.error?' · refresh unavailable':'')+(pinnedProduction?' · Refresh for newer inventory.':'');
+  productionStatus.textContent=scopeName+' · '+records.length+' unfinished outputs · '+(pinnedProduction?'Home snapshot pinned':inventory.stale?'Cached snapshot':inventory.sourceCurrentness==='unchanged'?'Source unchanged when checked':'Saved snapshot · currentness not certified')+' · '+new Date(inventory.observedAt).toLocaleString()+(inventory.error?' · refresh unavailable':'')+(pinnedProduction?' · Refresh for newer inventory.':'');
   const labels={all:'All Production',automatic:'Automatic',manual:'Manual',unknown:'Unclassified',exceptions:'Exceptions'};
   for(const control of document.querySelectorAll('[data-production-inventory-filter]')){
    const key=control.dataset.productionInventoryFilter;
@@ -354,7 +354,7 @@ function mount(){
  // Validate membership before publishing a generation to the Home table.
  function makeTableProductionSnapshot(data,records,count){
   if(!Array.isArray(data.profiles)||!data.profiles.length||new Set(data.profiles.map(p=>p.id)).size!==data.profiles.length||!Array.isArray(records)||records.length!==count||new Set(records.map(r=>r.id)).size!==count||records.some(r=>!r.id||r.entity!=='output'||!data.profiles.some(p=>p.id===r.profileId)))throw Error('Invalid production member identity or scope');
-  return Object.freeze({generation:data.generation,observedAt:data.observedAt,stale:!!(data.stale||data.refreshRequested),error:'',profiles:Object.freeze(data.profiles.map(p=>Object.freeze({...p}))),records:Object.freeze(records.map(r=>Object.freeze({...r})))});
+  return Object.freeze({generation:data.generation,observedAt:data.observedAt,stale:!!(data.stale||data.refreshRequested),sourceCurrentness:data.sourceCurrentness||'unknown',sourceVerifiedAt:data.sourceVerifiedAt||null,error:'',profiles:Object.freeze(data.profiles.map(p=>Object.freeze({...p}))),records:Object.freeze(records.map(r=>Object.freeze({...r})))});
  }
  function tableProductionMembers(inventory,profileId){
   if(!inventory?.generation||!Array.isArray(inventory.records)||!Array.isArray(inventory.profiles)||profileId&&!inventory.profiles.some(p=>p.id===profileId))throw Error('Production inventory unavailable');

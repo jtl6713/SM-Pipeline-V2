@@ -304,12 +304,13 @@
 
   function refreshStatusText({ stale = false, error = "", cooling = false } = {}) {
     if (state.manualRefreshing) return "Refreshing…";
-    if (state.refreshTone === "ok" && state.cacheAt && !stale) return snapshotUpdateLabel();
+    const evidence=state.sourceVerifiedAt>=state.cacheAt&&state.sourceCurrentness==="unchanged" ? " · Supabase source unchanged when checked "+new Date(state.sourceVerifiedAt).toLocaleTimeString()+" · time-based counts as observed" : " · currentness not certified";
+    if (state.refreshTone === "ok" && state.cacheAt && !stale) return snapshotUpdateLabel()+evidence;
     if (state.refreshMessage) return state.refreshMessage;
     if (error) return `Showing last good overview (${cacheAgeLabel()}; ${error}).`;
     if (cooling) return `Showing previous data (${cacheAgeLabel()}).`;
     if (stale) return `Showing cached overview (${cacheAgeLabel()}).`;
-    return state.cacheAt ? snapshotUpdateLabel() + " · saved snapshot" : "Never verified · Refresh";
+    return state.cacheAt ? snapshotUpdateLabel() + " · saved snapshot"+evidence : "Never verified · Refresh";
   }
 
   function publicationHealthText() {
@@ -553,6 +554,8 @@
     // Match versions first; for versionless legacy snapshots use the timestamp.
     if (snapshotAt > 0 && state.cacheAt > 0 && snapshotAt < state.cacheAt
         && (nextVersion === 0 || nextVersion === state.summaryVersion)) return false;
+    state.sourceCurrentness=data?.sourceCurrentness==="unchanged"&&Number.isFinite(data?.sourceVerifiedAt)&&data.sourceVerifiedAt>=snapshotAt?"unchanged":"unknown";
+    state.sourceVerifiedAt=state.sourceCurrentness==="unchanged"?data.sourceVerifiedAt:null;
     state.summaryVersion = nextVersion;
     state.rows = mapRows(rows);
     state.publicationHealth=data?.publication_health||null;
@@ -738,6 +741,7 @@
     if (state.loading) return;
     if (!force && !overviewViewActive()) return;
     state.loading = true;
+    state.sourceCurrentness="unknown";state.sourceVerifiedAt=null;
 
     if (!state.rows.length) {
       const cached = readCache();
