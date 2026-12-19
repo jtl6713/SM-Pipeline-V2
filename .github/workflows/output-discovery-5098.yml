@@ -5,6 +5,8 @@ on:
       - 'services/pipeline-runner/r3/processor.py'
       - 'services/pipeline-runner/p3/processor.py'
       - 'services/pipeline-runner/r5/processor.py'
+      - 'services/pipeline-runner/t1/processor.py'
+      - 'services/pipeline-runner/lettering/processor.py'
       - 'services/pipeline-runner/tests/test_r5_formulas.py'
       - 'services/pipeline-runner/tests/test_supabase_runner_reads.py'
       - 'services/pipeline-runner/supabase_reads.py'
@@ -21,5 +23,5 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -q -r services/pipeline-runner/requirements.txt pytest
-      - run: python -m pytest -q tests/test_output_discovery_5098.py tests/test_4632_r3_exact_canonical.py tests/test_runner_routine_deploy_2876.py tests/test_r5_formulas.py tests/test_supabase_runner_reads.py
+      - run: python -m pytest -q tests/test_output_discovery_5098.py tests/test_4632_r3_exact_canonical.py tests/test_runner_routine_deploy_2876.py tests/test_r5_formulas.py tests/test_supabase_runner_reads.py tests/test_t1.py tests/test_lettering.py
         working-directory: services/pipeline-runner
