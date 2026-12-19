@@ -4741,6 +4741,31 @@ export function deskRequestFilter(kind) {
   throw new Error("Unknown desk inventory request list");
 }
 
+/** Same escalated candidate population/order/cap as the prior Quality formula,
+ * but only the five scalar hints consumed before the exact action reread.
+ * No plan, assets, variant manifest or whole job/status JSON crosses the wire.
+ * This is discovery only, never repair or publication authority. */
+export async function listSupabaseEscalatedRecoveryCandidateHints(env) {
+  if (!studioSupabaseConfigured(env) || studioPhase6WriteSource(env) !== "supabase")
+    throw new Error("Escalated recovery discovery unavailable");
+  const rows = await supabaseRest(env,
+    `production_requests?${deskRequestFilter("inventory_escalated")}`
+    + "&select=airtable_record_id,request_status,production_notes,job_step:production_job->>step,job_error:production_job->>error,test_run_id:publish_status->>Test_Run_ID"
+    + "&order=updated_at.desc.nullslast&limit=100");
+  if (!Array.isArray(rows) || rows.length > 100)
+    throw new Error("Escalated recovery discovery unavailable");
+  // Keep the legacy lightweight shape for the existing candidate classifiers.
+  // A malformed/mismatched response is not a successful empty observation.
+  if (rows.some(row => !/^rec[A-Za-z0-9]{14}$/.test(row?.airtable_record_id || "")
+    || row.job_step !== "escalated" || row.request_status === "Cancelled" || (row.test_run_id != null && row.test_run_id !== "")))
+    throw new Error("Escalated recovery discovery scope mismatch");
+  return rows.map(row => ({id:row.airtable_record_id,fields:{
+    Request_Status:row.request_status || null,Production_Notes:row.production_notes || null,
+    Studio_Production_Job_JSON:JSON.stringify({step:row.job_step,error:row.job_error}),
+    Test_Run_ID:row.test_run_id || null,
+  }}));
+}
+
 export async function listSupabaseDeskInventoryRequests(env, { kind, limit = 8 } = {}) {
   if (!studioSupabaseConfigured(env)) throw new Error("Supabase desk inventory read is not configured");
   const capped = Math.max(1, Math.min(40, Number(limit) || 8));
@@ -6337,15 +6362,22 @@ export async function listSupabaseRecoveryScopeIds(env, { strict = false } = {})
   }
 }
 
-export async function readSupabaseContentProfile(env, recordId) {
+export async function readSupabaseContentProfile(env, recordId, options = {}) {
   const id = String(recordId || "").trim();
   if (!/^rec[A-Za-z0-9]{14}$/.test(id) || !studioSupabaseConfigured(env)) return null;
+  // A candidate already carries its canonical FK. Verify the Airtable identity
+  // and FK in the same fresh profile read, not a separate identity request.
+  const expectedUuid = options?.expectedUuid;
+  const fenced = expectedUuid !== undefined;
+  if (fenced && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(expectedUuid || "")) return null;
   const rows = await supabaseRest(
     env,
     `content_profiles?airtable_record_id=eq.${encodeURIComponent(id)}`
-      + `&select=airtable_record_id,profile_name,brand_name,market_name,active,platform_setup&limit=1`,
+      + (fenced ? `&id=eq.${encodeURIComponent(expectedUuid)}` : "")
+      + `&select=${fenced ? "id," : ""}airtable_record_id,profile_name,brand_name,market_name,active,platform_setup&limit=1`,
   ).catch(() => null);
   if (!Array.isArray(rows) || !rows[0]) return null;
+  if (fenced && (rows.length !== 1 || rows[0].id !== expectedUuid || rows[0].airtable_record_id !== id)) return null;
   return airtableShapedContentProfileFromSupabase(rows[0]);
 }
 

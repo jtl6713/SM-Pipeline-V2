@@ -1,3 +1,4 @@
+import {withSupabaseEgressLane} from './supabase-egress-sample.mjs';
 // #4874: two fixed existing recovery adapters. Legacy and dedicated callers
 // must cross the same durable admission boundary; no new producer or provider.
 import {exactProductionAgentProfiles,PRODUCTION_AGENT_PROFILE_IDS,productionTransferProtocolAllowed,unarmedProductionDenial} from './recovery-priority-production-contract.mjs';
@@ -22,7 +23,7 @@ const exactAgentScope=async env=>{
 };
 const effective=env=>concurrentRenderReleaseEnv(productionModeReleaseEnv(env));
 export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legacy',candidateWatchHealthy=()=>true}={}){
- env=effective(env);
+ env=withSupabaseEgressLane(effective(env),actor==='agent'?'ideas_agent':'ideas_legacy');
  const healthy=()=>canonicalHealthy(env)&&env.STUDIO_CANDIDATE_MEDIA_WATCH_DISABLED!=='true'
   &&env.STUDIO_PRODUCTION_MODE_ROUTING==='true'&&candidateWatchHealthy()
   &&(actor!=='agent'||(windowsOutageGuardedScheduler()&&agentTick(scheduledAt)));
@@ -59,7 +60,7 @@ export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legac
  },{healthy});
 }
 export async function runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor='legacy',guarded=true,limit=4,transferProtocol=null}={}){
- env=effective(env);
+ env=withSupabaseEgressLane(effective(env),actor==='agent'?'production_agent':'production_legacy');
  // Prior target canary requested Production only to prove denial. It must
  // not transfer while the source deployment is still under verification.
  if(actor==='agent'&&!productionTransferProtocolAllowed(transferProtocol))
