@@ -27,6 +27,9 @@ class FakeSettings:
     def get(self, key, default=None):
         return self.values.get(key, default)
 
+    def get_pair(self, first, second):
+        return self.get(first), self.get(second)
+
 
 def _ready_slides(count):
     return [

@@ -155,8 +155,9 @@ def process_request(
     )
 
     settings = PipelineSettings(client)
-    max_photos = parse_int(settings.get("FB_MAX_PHOTOS"), DEFAULT_MAX_PHOTOS) or DEFAULT_MAX_PHOTOS
-    max_retries = parse_int(settings.get("FB_IMAGE_STAGE_MAX_RETRIES"), DEFAULT_IMAGE_STAGE_MAX_RETRIES) or DEFAULT_IMAGE_STAGE_MAX_RETRIES
+    max_photos_setting, max_retries_setting = settings.get_pair("FB_MAX_PHOTOS", "FB_IMAGE_STAGE_MAX_RETRIES")
+    max_photos = parse_int(max_photos_setting, DEFAULT_MAX_PHOTOS) or DEFAULT_MAX_PHOTOS
+    max_retries = parse_int(max_retries_setting, DEFAULT_IMAGE_STAGE_MAX_RETRIES) or DEFAULT_IMAGE_STAGE_MAX_RETRIES
     requested = parse_int(field(output, "Image_Count"), None)
     expected = min(requested, max_photos) if requested is not None else None
     slideshow_route = is_slideshow_route(output)

@@ -54,6 +54,9 @@ def test_repeated_poll_keeps_completion_link_valid(monkeypatch, provider_status,
             pass
         def get(self, key):
             return "https://example.com/hooks/ttd4" if key == "TTD4_WEBHOOK_URL" else None
+
+        def get_pair(self, first, second):
+            return self.get(first), self.get(second)
     class TikTok:
         def __init__(self, **kwargs):
             pass
@@ -122,6 +125,9 @@ def test_pre_email_polls_converge_on_stable_token(monkeypatch, provider_status):
 
         def get(self, key):
             return "https://example.com/hooks/ttd4" if key == "TTD4_WEBHOOK_URL" else None
+
+        def get_pair(self, first, second):
+            return self.get(first), self.get(second)
 
     class TikTok:
         def __init__(self, **kwargs):
