@@ -105,6 +105,37 @@ export async function runIdeasNativeBusyRetry(scheduledAt,acquire,{
  }
  return last;
 }
+/** Read-only control-plane denial before spending canonical authorization reads.
+ * A positive result only denies this invocation; it never authorizes native
+ * work or transfers ownership. A changed/settled record is evaluated on the
+ * next natural slot. The admitted path still rereads and CASes after auth.
+ * No expiry, no cached authorization, no domain-state no-op claim. */
+export async function preflightPriorityAdmissionDenial(bucket,lane,actor,scheduledAt,{
+ policy=PRIORITY_OWNERS[lane],now=Date.now
+}={}){
+ if(!PRIORITY_LANES.includes(lane)||!owners.includes(actor)||!validPolicy(policy)||!bucket?.get||
+    !fresh(scheduledAt,now()))return status('unavailable');
+ const slot=minute(scheduledAt);
+ try{
+  const {state}=await read(bucket,lane);
+  if(!state)return actor==='legacy'&&policy.epoch===1&&policy.owner==='legacy'?null:status('ownership_uninitialized');
+  if(policy.epoch<state.epoch)return status('stale_release');
+  if(policy.epoch===state.epoch&&policy.owner!==state.owner)return status('policy_conflict');
+  if(policy.epoch>state.epoch){
+   if(policy.epoch!==state.epoch+1||policy.owner===state.owner)return status('transition_invalid');
+   if(policy.owner==='agent'&&actor==='legacy'){ /* old owner still eligible */ }
+   else {
+    if(actor!==policy.owner)return status('not_owner',{owner:state.owner,epoch:state.epoch});
+    if(state.inFlight)return status('draining',{owner:state.owner,epoch:state.epoch});
+    return null; // fresh authorization and live CAS are still mandatory
+   }
+  }
+  if(state.owner!==actor)return status('not_owner',{owner:state.owner,epoch:state.epoch});
+  if(state.inFlight)return status('unsettled',{owner:state.owner,epoch:state.epoch});
+  if(slot<=state.lastSlot)return status('duplicate_or_stale_slot');
+  return null;
+ }catch{return status('claim_unavailable');}
+}
 export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute,{
  policy=PRIORITY_OWNERS[lane],now=Date.now,uuid=()=>crypto.randomUUID(),healthy=()=>true
 }={}){

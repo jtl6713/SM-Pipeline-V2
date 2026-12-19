@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {reserveIdeasAgentWatchSlot,runIdeasNativeBusyRetry,runPriorityAdmission,readPriorityOwnership,PRIORITY_OWNERS,nativePriorityReceipt} from './recovery-priority-admission.mjs';
+import {reserveIdeasAgentWatchSlot,runIdeasNativeBusyRetry,runPriorityAdmission,readPriorityOwnership,PRIORITY_OWNERS,nativePriorityReceipt,preflightPriorityAdmissionDenial} from './recovery-priority-admission.mjs';
 const IDEAS='asset_ready_ideas',PROD='stuck_production',at=Date.parse('2026-12-17T15:00:00Z');
 const bucket=()=>{const data=new Map();let revision=0;return {
  get:async key=>{const v=data.get(key);return v?{etag:v.etag,json:async()=>JSON.parse(v.body)}:null;},
@@ -195,4 +195,24 @@ test('settlement readback with changed claim token does not retry or settle anot
  }};
  assert.equal((await run(b,PROD,'legacy',at,()=>{ran++;return {status:'adapter_returned'};})).status,'settlement_unconfirmed');
  assert.equal(writes,2);assert.equal(ran,1);assert.equal((await readPriorityOwnership(b,PROD)).inFlight,true);
+});
+
+test('durable denial before authorization: unsettled ownership does not generate work, changed state restores eligibility',async()=>{
+ const b=bucket(),p={epoch:2,owner:'agent'};let release;
+ const held=new Promise(r=>release=r),active=run(b,PROD,'legacy',at,()=>held);
+ await new Promise(r=>setImmediate(r));
+ const pre=(t)=>preflightPriorityAdmissionDenial(b,PROD,'agent',t,{policy:p,now:()=>t});
+ assert.equal((await pre(at+60000)).status,'draining');
+ assert.equal((await pre(at+300000)).status,'draining');
+ release();await active;
+ assert.equal(await pre(at+360000),null);
+ assert.equal((await run(b,PROD,'agent',at+360000,()=>{throw Error('transfer must not execute')},p)).status,'ownership_transferred');
+ assert.equal((await pre(at+360000)).status,'duplicate_or_stale_slot');
+ assert.equal(await pre(at+420000),null);
+});
+test('ambiguous or inaccessible control plane does not permit authorization spend or a claimed success',async()=>{
+ const b=bucket(),p={epoch:2,owner:'agent'};
+ assert.equal((await preflightPriorityAdmissionDenial(b,IDEAS,'agent',at,{policy:p,now:()=>at})).status,'ownership_uninitialized');
+ assert.equal((await preflightPriorityAdmissionDenial({get:async()=>{throw Error('unavailable')}},IDEAS,'agent',at,{policy:p,now:()=>at})).status,'claim_unavailable');
+ assert.equal((await preflightPriorityAdmissionDenial(b,IDEAS,'agent',at,{policy:p,now:()=>at+60000})).status,'unavailable');
 });
