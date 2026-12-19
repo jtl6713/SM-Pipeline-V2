@@ -55,6 +55,7 @@ def process_request(*, dry_run: bool = False) -> dict[str, Any]:
         PLATFORM_OUTPUTS_TABLE,
         formula=stale_render_formula(base_url),
         max_records=M1_MAX_RECORDS,
+        fields=["Output_ID"],
     )
     preview["matched_ids"] = [row["id"] for row in rows]
     preview["matched_count"] = len(rows)

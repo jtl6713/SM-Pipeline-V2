@@ -30,6 +30,45 @@ def req(url,method="GET",token=None,body=None):
  try:d=json.loads(raw)
  except ValueError:d={}
  return int(status),d
+def wait_ops_idle(ops,token,request=req,sleep=time.sleep,clock=time.monotonic,max_wait=180):
+ # The global status fan-out probes every service. Read it only to establish
+ # actual lock ownership; while occupied use that exact Ops job receipt.
+ # No unlock, shell, write, or retry of a dispatch is authorized here.
+ deadline=clock()+max_wait
+ settled=set()
+ def pause():
+  remaining=deadline-clock()
+  if remaining<=0:raise RuntimeError("ops_idle_busy_timeout")
+  sleep(min(15,remaining))
+ while True:
+  if clock()>=deadline:raise RuntimeError("ops_idle_busy_timeout")
+  code,status=request(ops+"/api/status",token=token)
+  verified=code==200 and isinstance(status,dict) and status.get("ok") is True and "activeJobId" in status
+  print("REMOTION2846_OPS_IDLE_HTTP="+str(code)+" verified="+str(verified).lower(),flush=True)
+  if not verified:raise RuntimeError("ops_idle_status_unverified_"+str(code))
+  active=status["activeJobId"]
+  if active is None:
+   print("REMOTION2846_OPS_IDLE_PASS",flush=True)
+   return
+  if not isinstance(active,str) or not re.fullmatch(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",active):
+   raise RuntimeError("ops_idle_lock_identity_invalid")
+  if active in settled:raise RuntimeError("ops_idle_lock_stale")
+  print("REMOTION2846_OPS_BUSY_JOB="+active,flush=True)
+  while True:
+   if clock()>=deadline:raise RuntimeError("ops_idle_busy_timeout")
+   code,body=request(ops+"/api/jobs/"+active,token=token)
+   j=body.get("job") if isinstance(body,dict) else None
+   if code!=200 or not isinstance(body,dict) or body.get("ok") is not True or not isinstance(j,dict) or j.get("id")!=active or j.get("status") not in ("running","ok","failed"):
+    raise RuntimeError("ops_idle_job_unverified_"+str(code))
+   state=j["status"]
+   print("REMOTION2846_OPS_BUSY_STATE="+state,flush=True)
+   if state in ("ok","failed"):
+    if not isinstance(j.get("endedAt"),str) or not j["endedAt"] or type(j.get("exitCode")) is not int or ((state=="ok")!=(j["exitCode"]==0)):
+     raise RuntimeError("ops_idle_job_terminal_unverified")
+    settled.add(active)
+    break
+   pause()
+
 def health():
  code,d=req(BASE+"/health?cutover="+str(time.time_ns()))
  if code!=200 or d.get("ok") is not True:raise RuntimeError("public_health_unverified")
@@ -83,14 +122,7 @@ def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, sa
  def put(cfg):
   code,d=req(endpoint,"PUT",cf,{"config":cfg})
   if code!=200 or d.get("success") is not True:raise RuntimeError("tunnel_update_unverified_"+str(code))
- # Ops has a global single-job lock, shared by unrelated deployments.
- # Wait before touching ingress; never unlock another owner's job.
- for _ in range(36):
-  code,status=req(ops+"/api/status",token=token)
-  if code==200 and status.get("ok") is True and "activeJobId" in status:
-   if status["activeJobId"] is None:break
-  time.sleep(5)
- else:raise RuntimeError("ops_idle_unverified")
+ wait_ops_idle(ops,token,request=req)
  before=health()
  if before.get("version")!=prior or before.get("cleanup",{}).get("privateRenderTempV1") is not True or before.get("cleanup",{}).get("cleanupAuthorizationConfigured") is not True:raise RuntimeError("prior_version_unverified")
  if adaptive and (before.get("remotionMaxConcurrent")!=prior_cap or before.get("remotionExecutionCapacity",{}).get("configured")!=prior_cap or before.get("remotionExecutionCapacity",{}).get("enabled") is not prior_enabled or before.get("admissionFence",{}).get("admissionClosed") is not False):raise RuntimeError("dual_prior_capacity_unverified")
