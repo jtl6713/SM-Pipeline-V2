@@ -59,7 +59,8 @@ permissions:
   statuses: write
 
 concurrency:
-  group: chicagoshining-studio-api-production-deploy
+  # Serialize Worker releases with protected Runner and Bryant phase admissions.
+  group: production-pipeline-runner
   cancel-in-progress: false
 
 jobs:

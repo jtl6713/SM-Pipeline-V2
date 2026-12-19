@@ -55,6 +55,8 @@ app = Flask(__name__)
 # Protected dispatch proves the actual loaded revision, not a static version label.
 from render.isolated_narration_scope_4891 import source_identity as _source_identity_4891, activation_lease_valid as _activation_lease_4891
 _FACTORY_4891_SOURCE = _source_identity_4891()
+from item4 import bryant_runtime_identity as _bryant_identity
+_BRYANT_BOOT_IDENTITY = _bryant_identity.boot_identity()
 
 
 def _verify_secret() -> tuple[dict | None, int | None]:
@@ -1143,8 +1145,10 @@ def bryant_replacement_4874():
         return jsonify(ok=False,error="invalid_replacement_request"),422
     body=request.get_json(silent=True)
     from item4.bryant_replacement_4874 import PHASES,run
-    if not isinstance(body,dict) or set(body)!={"phase"} or not isinstance(body["phase"],str) or body["phase"] not in PHASES:
+    if not isinstance(body,dict) or set(body)!={"phase","runtime_digest"} or not isinstance(body["phase"],str) or body["phase"] not in PHASES:
         return jsonify(ok=False,error="invalid_replacement_request"),422
+    if not _bryant_identity.matches(body["runtime_digest"], _BRYANT_BOOT_IDENTITY):
+        return jsonify(ok=False,error="replacement_runtime_identity_unverified"),409
     try:
         return jsonify(ok=True,result=run(body["phase"])),200
     except workload_governor.AdmissionDeferred:

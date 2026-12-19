@@ -1,6 +1,18 @@
 -- #4874 exact two-output native gallery transaction. Service-only, no arbitrary write-set.
 -- App migration convention (apps/studio-api/migrations); no production invocation from CI.
 BEGIN;
+-- Immutable phase admission ledger; unlike a transfer payload it cannot be overwritten
+-- by ordinary transfer settlement. No external role can read or write this table.
+CREATE TABLE IF NOT EXISTS public.studio_4874_bryant_media_admissions (
+ phase text PRIMARY KEY CHECK (phase IN ('admit_crop','admit_preview')),
+ claim_at timestamptz NOT NULL,
+ transfer_id uuid NOT NULL CHECK (transfer_id='a7d4874b-7a7c-4ce0-bbbb-487400000001'::uuid)
+);
+ALTER TABLE public.studio_4874_bryant_media_admissions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.studio_4874_bryant_media_admissions FROM PUBLIC,anon,authenticated,service_role;
+GRANT SELECT,INSERT ON public.studio_4874_bryant_media_admissions TO service_role;
+CREATE POLICY bryant_admission_service_read ON public.studio_4874_bryant_media_admissions FOR SELECT TO service_role USING (true);
+CREATE POLICY bryant_admission_service_insert ON public.studio_4874_bryant_media_admissions FOR INSERT TO service_role WITH CHECK (true);
 CREATE OR REPLACE FUNCTION public.studio_4874_bryant_replacement(p_phase text,p_proof jsonb DEFAULT '{}'::jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s' SET statement_timeout='15s' AS $fn$
 DECLARE
@@ -56,7 +68,7 @@ BEGIN
   PERFORM transfer_id FROM public.studio_media_transfer_targets WHERE transfer_id=newid FOR SHARE;
   IF (SELECT count(*) FROM public.studio_media_transfer_targets WHERE transfer_id=newid)<>2 OR (SELECT count(*) FROM public.studio_media_transfer_targets WHERE transfer_id=newid AND production_request_output_id=ANY(dests))<>2 THEN RAISE EXCEPTION 'bryant replacement targets changed'; END IF;
   ready:=(n.status='Ready' AND n.payload->>'preview_status'='Ready') IS TRUE;
-  IF p_phase='inspect' AND ((n.status='Pending' AND n.payload ? 'bryant_admit_crop') OR (n.status='Ready' AND n.payload->>'preview_status'='Pending' AND n.payload ? 'bryant_admit_preview')) THEN RAISE EXCEPTION 'bryant admitted phase unresolved; no replay'; END IF;
+  IF p_phase='inspect' AND ((n.status='Pending' AND EXISTS(SELECT 1 FROM public.studio_4874_bryant_media_admissions WHERE phase='admit_crop')) OR (n.status='Ready' AND n.payload->>'preview_status'='Pending' AND EXISTS(SELECT 1 FROM public.studio_4874_bryant_media_admissions WHERE phase='admit_preview'))) THEN RAISE EXCEPTION 'bryant admitted phase unresolved; no replay'; END IF;
  END IF;
  IF p_phase='reserve' OR (p_phase='inspect' AND NOT reserved) THEN
   IF m->'gallery_repair_revision' IS NOT NULL OR r.variant_status IS DISTINCT FROM 'Ready' OR (r.variant_manifest @> '{"complete":true,"plan_complete":true,"target_count":20,"ready_count":20,"plan_target_count":20,"plan_ready_count":20}'::jsonb) IS DISTINCT FROM true OR (v#>'{variants,4:5}' @> jsonb_build_object('google_drive_file_id',old_drive,'media_asset_record_id',source_alias,'preview_url',old_url)) IS DISTINCT FROM true OR (p_phase='reserve' AND (p_proof @> jsonb_build_object('source_drive_id',source_drive,'old_drive_id',old_drive,'source_sha256',old_sha,'old_sha256',old_sha,'full_decode',true,'format','JPEG','width',720,'height',900)) IS DISTINCT FROM true) THEN RAISE EXCEPTION 'bryant reservation proof changed'; END IF;
@@ -116,11 +128,12 @@ BEGIN
   -- An admitted phase may settle its in-flight work; a later hold denies every new phase.
   IF old_count<>2 OR (p_proof->>'claim_at') IS NULL OR
      (p_proof->>'claim_at')::timestamptz NOT BETWEEN clock_timestamp()-interval '30 seconds' AND clock_timestamp()+interval '5 seconds'
-     OR (n.payload->('bryant_'||p_phase)) IS NOT NULL
+     OR EXISTS(SELECT 1 FROM public.studio_4874_bryant_media_admissions WHERE phase=p_phase)
      OR (p_phase='admit_crop' AND (n.status,n.payload->>'preview_status') IS DISTINCT FROM ('Pending','Pending'))
      OR (p_phase='admit_preview' AND ((n.status,n.payload->>'preview_status') IS DISTINCT FROM ('Ready','Pending') OR
        n.payload->>'drive_file_id' IS DISTINCT FROM p_proof->>'drive_id' OR coalesce(n.payload->>'drive_file_id','')=''))
   THEN RAISE EXCEPTION 'bryant admission drift or prior admitted phase'; END IF;
+  INSERT INTO public.studio_4874_bryant_media_admissions(phase,claim_at,transfer_id) VALUES(p_phase,(p_proof->>'claim_at')::timestamptz,newid);
   IF p_phase='admit_crop' THEN
    UPDATE public.studio_media_transfer_queue SET status='Processing',attempt_count=coalesce(attempt_count,0)+1,error_message=NULL,
       last_attempt_at=(p_proof->>'claim_at')::timestamptz,payload=payload||jsonb_build_object('bryant_admit_crop',p_proof->>'claim_at') WHERE id=newid;

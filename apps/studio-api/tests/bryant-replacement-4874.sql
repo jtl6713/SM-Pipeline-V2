@@ -61,6 +61,10 @@ BEGIN
  IF result->>'applied' IS DISTINCT FROM 'true' OR (SELECT status FROM public.studio_media_transfer_queue WHERE id=newid)<>'Processing' THEN RAISE EXCEPTION 'atomic crop admit failed'; END IF;
  failed:=false; BEGIN PERFORM public.studio_4874_bryant_replacement('admit_crop',jsonb_build_object('claim_at',clock_timestamp())); EXCEPTION WHEN OTHERS THEN failed:=true; END;
  IF NOT failed THEN RAISE EXCEPTION 'duplicate crop admit'; END IF;
+ -- Simulate an ordinary payload rewrite/stale status reset; separate durable ledger denies replay.
+ UPDATE public.studio_media_transfer_queue SET status='Pending',payload=payload-'bryant_admit_crop' WHERE id=newid;
+ failed:=false; BEGIN PERFORM public.studio_4874_bryant_replacement('admit_crop',jsonb_build_object('claim_at',clock_timestamp())); EXCEPTION WHEN OTHERS THEN failed:=true; END;
+ IF NOT failed THEN RAISE EXCEPTION 'cropping reopened after payload loss'; END IF;
  UPDATE public.studio_media_transfer_queue SET status='Ready',generated_media_asset_id=mediaid,payload=payload||jsonb_build_object('drive_file_id',newdrive,'drive_url','https://drive.google.com/file/d/new-drive-id/view','generated_media_asset_id','recNewVariant','media_asset_record_id','recNewVariant','preview_status','Ready','preview_url',newurl,'preview_artifact_lifecycle_v1',jsonb_build_object('output_sha256',digest)) WHERE id=newid;
  UPDATE public.studio_media_transfer_queue SET payload=jsonb_set(payload,'{preview_status}','"Pending"') WHERE id=newid;
  UPDATE public.production_requests SET publish_status='{"Do_Not_Produce":true}'::jsonb;
@@ -71,6 +75,9 @@ BEGIN
  IF result->>'applied' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'atomic preview admit failed'; END IF;
  failed:=false; BEGIN PERFORM public.studio_4874_bryant_replacement('admit_preview',jsonb_build_object('claim_at',clock_timestamp(),'drive_id',newdrive)); EXCEPTION WHEN OTHERS THEN failed:=true; END;
  IF NOT failed THEN RAISE EXCEPTION 'duplicate preview admission'; END IF;
+ UPDATE public.studio_media_transfer_queue SET payload=payload-'bryant_admit_preview' WHERE id=newid;
+ failed:=false; BEGIN PERFORM public.studio_4874_bryant_replacement('admit_preview',jsonb_build_object('claim_at',clock_timestamp(),'drive_id',newdrive)); EXCEPTION WHEN OTHERS THEN failed:=true; END;
+ IF NOT failed THEN RAISE EXCEPTION 'preview reopened after payload loss'; END IF;
  UPDATE public.studio_media_transfer_queue SET payload=jsonb_set(payload,'{preview_status}','"Ready"') WHERE id=newid;
  UPDATE public.production_requests SET variant_status='Ready',variant_manifest=jsonb_set(variant_manifest,'{assets,6,variants,4:5}',jsonb_build_object('google_drive_file_id',newdrive,'media_asset_record_id','recNewVariant','preview_url',newurl))||'{"plan_complete":true,"complete":true,"ready_count":20,"plan_ready_count":20}'::jsonb;
  p:=jsonb_build_object('source_sha256',proof->>'source_sha256','drive_id',newdrive,'preview_url',newurl,'full_decode',true,'format','JPEG','width',1080,'height',1350,'output_sha256',digest,'preview_sha256',digest);

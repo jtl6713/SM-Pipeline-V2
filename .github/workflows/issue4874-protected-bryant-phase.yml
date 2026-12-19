@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 13
     env:
       GH_TOKEN: ${{ github.token }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
       OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
       OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
@@ -40,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import hashlib,json,os,re,subprocess
+          import hashlib,json,os,re,subprocess,sys,runpy
           from pathlib import Path
           m=json.loads(Path("deploy/issue4874-bryant-phase.json").read_text())
           assert set(m)=={"phase","runner_run","runner_sha","worker_run","worker_sha"}
@@ -55,10 +57,15 @@ jobs:
               assert isinstance(release,str) and re.fullmatch("[a-f0-9]{40}",release)
               result=json.loads(subprocess.check_output(["gh","api",f"repos/{repo}/actions/runs/{run}"]))
               assert result["name"]==name and result["head_sha"]==release and result["event"]=="push" and result["conclusion"]=="success"
-              subprocess.run(["git","diff","--exit-code",release,sha,"--",scope],check=True)
+              exclusions=["\u003a(exclude)apps/studio-api/migrations/**","\u003a(exclude)apps/studio-api/tests/**"] if key=="worker" else []
+              subprocess.run(["git","diff","--quiet",release,sha,"--",scope,*exclusions],check=True)
           p=Path("repair/scripts/issue4874-protected-bryant-phase.py")
           digest=hashlib.sha256(p.read_bytes()).hexdigest()
-          runner_digest=hashlib.sha256(Path("services/pipeline-runner/item4/bryant_replacement_4874.py").read_bytes()).hexdigest()
+          runner_digest=runpy.run_path("services/pipeline-runner/item4/bryant_runtime_identity.py")["fingerprint"](Path("services/pipeline-runner"))
+          worker_run=m["worker_run"]
+          subprocess.run(["gh","run","download",worker_run,"--repo",repo,"--name",f"studio-api-production-deploy-{worker_run}","--dir","/tmp/bryant-worker-receipt"],check=True)
+          receipt=json.loads(Path("/tmp/bryant-worker-receipt/postdeploy-contract-sanitized.json").read_text())
+          Path("/tmp/bryant-worker-version.json").write_text(json.dumps(receipt))
           url=f"https://raw.githubusercontent.com/{repo}/{sha}/{p.as_posix()}"
           cmd="$ErrorActionPreference='Stop';$tmp=Join-Path $env:TEMP ('4874-bryant-phase-'+[guid]::NewGuid()+'.py');"
           cmd+=f"Invoke-WebRequest -Uri '{url}' -UseBasicParsing -OutFile $tmp -TimeoutSec 30;"
@@ -80,6 +87,17 @@ jobs:
           done
           [[ -n "$selected" ]] || { echo 'protected_ops_unavailable'; exit 1; }
           test -s /tmp/issue4891-request.json
+          # Fresh active Worker check while the shared release concurrency fence is held.
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" == "$GITHUB_SHA" ]]
+          test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID"
+          curl -fsS --max-time 20 "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/chicagoshining-studio-api/deployments" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -o /tmp/bryant-worker-live.json
+          python3 - <<'PY'
+          import json,runpy
+          from pathlib import Path
+          verify=runpy.run_path("repair/scripts/issue4874-protected-bryant-phase.py")["verify_active_worker"]
+          verify(json.loads(Path("/tmp/bryant-worker-version.json").read_text()),json.loads(Path("/tmp/bryant-worker-live.json").read_text()))
+          print("BRYANT4874_ACTIVE_WORKER_VERIFIED=true")
+          PY
           source repair/scripts/issue4891-ops-admission.sh
           job=$(issue4891_admit_once_when_available "$BASE" "$selected" /tmp/start.json)
           echo "exact_bryant_phase_job=$job"

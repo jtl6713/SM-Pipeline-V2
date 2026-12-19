@@ -43,21 +43,28 @@ def validate(phase, response):
             return "committed"
     raise ValueError("phase_receipt_unverified")
 
+def verify_active_worker(receipt, deployments):
+    expected=receipt.get("version_id")
+    items=deployments.get("result",{}).get("deployments",[])
+    versions=items[0].get("versions",[]) if items else []
+    if (not isinstance(expected,str) or not expected or receipt.get("core_ok") is not True
+            or deployments.get("success") is not True or len(versions)!=1
+            or versions[0].get("version_id")!=expected or versions[0].get("percentage")!=100):
+        raise ValueError("active_worker_identity_unverified")
+    return expected
+
 def run(phase, expected_digest, root):
     from dotenv import dotenv_values
     if phase not in PHASES or len(expected_digest)!=64:
         raise ValueError("phase_scope_unverified")
     runner=root/"Services"/"pipeline-runner"/"service"
-    local_source=runner/"item4"/"bryant_replacement_4874.py"
-    if not local_source.is_file() or hashlib.sha256(local_source.read_bytes()).hexdigest()!=expected_digest:
-        raise ValueError("runner_source_unverified")
     secret=dotenv_values(runner/".env").get("PIPELINE_RUNNER_SHARED_SECRET") or ""
     if not secret:
         raise ValueError("runner_auth_unconfigured")
     opener=build_opener(ProxyHandler({}),NoRedirect)
     req=Request("http://127.0.0.1:3350/admin/workload/bryant-replacement-4874",
                 headers={"Accept":"application/json","Content-Type":"application/json","X-Pipeline-Secret":secret},
-                data=json.dumps({"phase":phase}).encode(),method="POST")
+                data=json.dumps({"phase":phase,"runtime_digest":expected_digest}).encode(),method="POST")
     # Exactly one local invocation. No automatic retry on timeout, failure or ambiguity.
     with opener.open(req,timeout=195) as res:
         raw=res.read(8193)

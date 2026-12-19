@@ -250,7 +250,7 @@ def requeue_stale_processing(
     test_run_id: str | None = None,
 ) -> int:
     """Return Processing rows older than 90s to Pending so the SMV1 selector can see them."""
-    clauses = ['{Transfer_Status}="Processing"']
+    clauses = ['{Transfer_Status}="Processing"', 'RECORD_ID()!="rec4874Bryant0001"']
     if production_request_record_id:
         clauses.append(
             f'{{Production_Request_Record_ID}}="{airtable_quote(production_request_record_id)}"'
@@ -264,6 +264,8 @@ def requeue_stale_processing(
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     requeued = 0
     for row in rows:
+        if str(row["id"]) == "rec4874Bryant0001":
+            continue
         if governor.resource_active("transfer", str(row["id"])):
             # An active worker may legitimately need more than the old 90s timeout.
             continue
@@ -892,6 +894,7 @@ def process_variant_group(
     airtable_lock: threading.Lock | None = None,
 ) -> list[dict[str, Any]]:
     """Download a master once, then crop and upload every pending ratio for that photo."""
+    rows = [row for row in rows if str(row.get("id")) != "rec4874Bryant0001"]
     if not rows:
         return []
     source_drive_id = str((rows[0].get("fields") or {}).get("Source_Drive_File_ID") or "").strip()

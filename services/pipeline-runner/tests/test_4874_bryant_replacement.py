@@ -113,6 +113,19 @@ class Contract(unittest.TestCase):
              "Transfer_Status":"Pending","Preview_Status":"Pending"}}
         with patch.dict(sys.modules,{"item4":pkg}):m.admit_media(object(),row,"crop")
         self.assertEqual(events,["claim","admit_crop"])
+    def test_boot_runtime_identity_denies_drift(self):
+        import tempfile,runpy
+        source=Path(__file__).parents[1]/"item4"/"bryant_runtime_identity.py"
+        identity=runpy.run_path(str(source))
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root)
+            for name in identity["FILES"]:
+                path=root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b"fixture")
+            boot=identity["fingerprint"](root)
+            self.assertTrue(identity["matches"](boot,boot,root))
+            self.assertFalse(identity["matches"]("0"*64,boot,root))
+            (root/"item4"/"processor.py").write_bytes(b"changed dependency")
+            self.assertFalse(identity["matches"](boot,boot,root))
     def test_decode_rejects_truncated_and_wrong_format(self):
         m=module([])
         with self.assertRaises(Exception):m._image(photo(1080,1350)[:-100])
