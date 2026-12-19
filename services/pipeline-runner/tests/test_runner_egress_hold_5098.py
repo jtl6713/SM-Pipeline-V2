@@ -120,3 +120,84 @@ def test_disabled_telemetry_does_not_accumulate_or_emit():
         pipeline._sample_egress("platform_outputs", "GET", SimpleNamespace(status_code=200), 1048576, None)
         log.assert_not_called()
         assert pipeline._egress_totals == {}
+
+
+def test_idea_batch_append_one_read_fenced_and_preserves_other_fields():
+    prior = {"Idea Candidates": ["recEarlier"], "Generated_Count": 1,
+             "Status": "In Progress", "Other_Historical": {"keep": True}}
+    revision = "2026-12-18T12:00:00+00:00"
+    with patch.object(pipeline, "side_table_export_enabled", return_value=True), patch.object(
+        pipeline, "_rest", side_effect=[
+            [{"fields": prior, "updated_at": revision}],
+            [{"airtable_record_id": "recBatch", "updated_at": "new"}],
+        ],
+    ) as rest:
+        pipeline._append_idea_to_batch({}, "recBatch", "recNew")
+    assert rest.call_count == 2
+    read, write = [call.args for call in rest.call_args_list]
+    assert "select=fields,updated_at" in read[1] and read[2] == "GET"
+    assert write[2] == "PATCH" and "updated_at=eq." in write[1]
+    assert "select=airtable_record_id,updated_at" in write[1]
+    assert write[3]["fields"]["Idea Candidates"] == ["recEarlier", "recNew"]
+    assert write[3]["fields"]["Other_Historical"] == {"keep": True}
+    assert write[3]["generated_count"] == 2
+    assert prior["Idea Candidates"] == ["recEarlier"]
+
+
+def test_idea_batch_append_conflict_and_malformed_inventory_fail_closed():
+    for responses, expected_calls in [
+        ([None], 1), ([{"bad": True}], 1),
+        ([[{"fields": {}, "updated_at": "old"}], []], 2),
+    ]:
+        with patch.object(pipeline, "side_table_export_enabled", return_value=True), patch.object(
+            pipeline, "_rest", side_effect=responses
+        ) as rest:
+            try:
+                pipeline._append_idea_to_batch({}, "recBatch", "recNew")
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("ambiguous batch authority must fail")
+            assert rest.call_count == expected_calls
+
+
+def test_idea_batch_insert_never_overwrites_concurrent_batch():
+    with patch.object(pipeline, "side_table_export_enabled", return_value=True), patch.object(
+        pipeline, "_rest", side_effect=[[], None]
+    ) as rest:
+        pipeline._append_idea_to_batch({}, "recBatch", "recNew")
+    assert rest.call_count == 2
+    assert rest.call_args.args[1:3] == ("idea_batches", "POST")
+    assert rest.call_args.kwargs["prefer"] == "return=minimal"
+
+
+def test_idea_capture_existing_identity_reads_no_payload_and_refuses_write():
+    record = {"id": "recIdea", "fields": {"Studio_Production_Mode": "automatic",
+              "Studio_Production_Source": "idea"}}
+    with patch.object(pipeline, "side_table_export_enabled", return_value=True), patch.object(
+        pipeline, "production_mode_capture_enabled", return_value=True
+    ), patch.object(pipeline, "_rest", return_value=[{"airtable_record_id": "recIdea"}]) as rest:
+        try:
+            pipeline.commit_idea_candidates({}, [record], creating=True)
+        except RuntimeError as exc:
+            assert "new Idea identity" in str(exc)
+        else:
+            raise AssertionError("existing identity must not be overwritten")
+        assert rest.call_count == 1
+        assert "select=airtable_record_id&limit=2" in rest.call_args.args[1]
+
+
+def test_idea_capture_new_identity_uses_lean_verified_receipt():
+    record = {"id": "recIdea", "fields": {"Studio_Production_Mode": "automatic",
+              "Studio_Production_Source": "idea", "Candidate_Title": "Synthetic"}}
+    receipt = {"airtable_record_id": "recIdea", "production_mode": "automatic",
+               "production_source": "idea"}
+    with patch.object(pipeline, "side_table_export_enabled", return_value=True), patch.object(
+        pipeline, "production_mode_capture_enabled", return_value=True
+    ), patch.object(pipeline, "_profile_uuid", return_value=None), patch.object(
+        pipeline, "_rest", side_effect=[[], [receipt]]
+    ) as rest:
+        assert pipeline.commit_idea_candidates({}, [record], creating=True)["ok"]
+    assert rest.call_count == 2
+    assert "select=airtable_record_id&limit=2" in rest.call_args_list[0].args[1]
+    assert rest.call_args.args[3][0]["payload"] == {"Candidate_Title": "Synthetic"}

@@ -1672,7 +1672,7 @@ def _first_record_link(value: Any) -> str | None:
     return None
 
 
-def commit_idea_batches(settings: dict | None, records: list[dict], *, partial: bool = True) -> dict:
+def commit_idea_batches(settings: dict | None, records: list[dict], *, partial: bool = True, _append_idea_id: str | None = None) -> dict:
     """Commit Idea Batch rows to Supabase. Airtable is not written."""
     if not side_table_export_enabled(settings, IDEA_BATCHES_TABLE):
         return {"ok": False, "reason": "disabled"}
@@ -1686,17 +1686,34 @@ def commit_idea_batches(settings: dict | None, records: list[dict], *, partial: 
         record_id = str(record["id"])
         patch_fields = dict(record.get("fields") or {})
         prior: dict[str, Any] = {}
+        row0 = None
         if partial:
+            projection = "fields,updated_at" if _append_idea_id else "fields"
             existing = _rest(
                 cfg,
-                f"idea_batches?airtable_record_id=eq.{record_id}&select=fields&limit=1",
+                f"idea_batches?airtable_record_id=eq.{record_id}&select={projection}&limit=1",
                 "GET",
                 prefer="return=representation",
-            ) or []
+            )
+            if _append_idea_id and (
+                not isinstance(existing, list) or len(existing) > 1
+                or (existing and (
+                    not isinstance(existing[0], dict)
+                    or not isinstance(existing[0].get("fields"), dict)
+                    or not existing[0].get("updated_at")
+                ))
+            ):
+                raise RuntimeError("Idea batch append inventory unavailable; refusing overwrite")
             row0 = existing[0] if isinstance(existing, list) and existing else None
             if isinstance(row0, dict) and isinstance(row0.get("fields"), dict):
                 prior = dict(row0["fields"])
         merged = {**prior, **patch_fields}
+        if _append_idea_id:
+            links = [item for item in (merged.get("Idea Candidates") or []) if isinstance(item, str)]
+            if _append_idea_id not in links:
+                links.append(_append_idea_id)
+            merged["Idea Candidates"] = links
+            merged["Generated_Count"] = len(links)
         profile_id = _first_record_link(merged.get("Content_Profile"))
         body = {
             "airtable_record_id": record_id,
@@ -1711,32 +1728,38 @@ def commit_idea_batches(settings: dict | None, records: list[dict], *, partial: 
             "completed_at": merged.get("Completed_At") or None,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
-        _rest(
-            cfg,
-            "idea_batches?on_conflict=airtable_record_id",
-            "POST",
-            [body],
-            prefer="resolution=merge-duplicates,return=minimal",
-        )
+        if _append_idea_id and row0:
+            receipt = _rest(
+                cfg,
+                f"idea_batches?airtable_record_id=eq.{quote(record_id, safe='')}"
+                f"&updated_at=eq.{quote(str(row0['updated_at']), safe='')}"
+                "&select=airtable_record_id,updated_at",
+                "PATCH", body, prefer="return=representation",
+            )
+            if (not isinstance(receipt, list) or len(receipt) != 1
+                    or not isinstance(receipt[0], dict)
+                    or receipt[0].get("airtable_record_id") != record_id
+                    or not receipt[0].get("updated_at")):
+                raise RuntimeError("Idea batch revision changed or append unverified; reload")
+        elif _append_idea_id:
+            # Do not merge-overwrite a concurrently created batch.
+            _rest(cfg, "idea_batches", "POST", [body], prefer="return=minimal")
+        else:
+            _rest(
+                cfg,
+                "idea_batches?on_conflict=airtable_record_id",
+                "POST",
+                [body],
+                prefer="resolution=merge-duplicates,return=minimal",
+            )
         saved += 1
     return {"ok": saved == len(records), "kind": "idea_batches", "count": saved}
 
 
 def _append_idea_to_batch(settings: dict, batch_id: str, idea_id: str) -> None:
-    existing = _rest(
-        settings,
-        f"idea_batches?airtable_record_id=eq.{batch_id}&select=fields&limit=1",
-        "GET",
-        prefer="return=representation",
-    ) or []
-    row0 = existing[0] if isinstance(existing, list) and existing else None
-    fields = dict(row0.get("fields") or {}) if isinstance(row0, dict) else {}
-    links = [item for item in (fields.get("Idea Candidates") or []) if isinstance(item, str)]
-    if idea_id not in links:
-        links.append(idea_id)
-    fields["Idea Candidates"] = links
-    fields["Generated_Count"] = len(links)
-    commit_idea_batches(settings, [{"id": batch_id, "fields": fields}], partial=True)
+    # One authoritative snapshot, not a full read followed by another full read.
+    commit_idea_batches(settings, [{"id": batch_id, "fields": {}}], partial=True,
+                        _append_idea_id=idea_id)
 
 
 def _new_candidate_photo_watch(fields: dict, *, source=None, creating=False, existing=None):
@@ -1781,9 +1804,11 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
         # Even a full snapshot must preserve the independently owned watch.
         # A missing inventory response is not evidence that an Idea is new.
         prior: dict[str, Any] = {}
+        # Capture rejects any existing identity; never download its full payload.
+        projection = "airtable_record_id" if capturing else "airtable_record_id,payload,updated_at"
         existing = _rest(
             cfg,
-            f"idea_candidates?airtable_record_id=eq.{record_id}&select=airtable_record_id,payload,updated_at&limit=2",
+            f"idea_candidates?airtable_record_id=eq.{record_id}&select={projection}&limit=2",
             "GET",
             prefer="return=representation",
         )
