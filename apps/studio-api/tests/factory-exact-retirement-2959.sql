@@ -36,7 +36,24 @@ UPDATE public.platform_outputs SET error_messages='{"Platform_Post_ID":"known"}'
 UPDATE public.platform_outputs SET youtube_stage='YT1' WHERE output_number=12977;
 INSERT INTO public.studio_render_claims_4403 SELECT id,'attached' FROM public.platform_outputs WHERE output_number=13191;
 INSERT INTO public.factory_narration_correction_4891 SELECT id FROM public.platform_outputs WHERE output_number=13192;
+ALTER TABLE public.platform_outputs
+ ADD COLUMN publish_hold_actor text, ADD COLUMN publish_hold_set_at timestamptz,
+ ADD COLUMN publish_hold_released_at timestamptz, ADD COLUMN publish_hold_release_note text, ADD COLUMN publish_hold_release_actor text;
+-- Reproduce the production trigger's new-hold stamp. Existing holds must not change.
+CREATE FUNCTION public.fixture_stamp_hold() RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+ IF NEW.do_not_publish IS TRUE AND OLD.do_not_publish IS DISTINCT FROM true THEN
+  NEW.publish_hold_reason:='Output was cancelled or skipped';
+  NEW.publish_hold_source:='pipeline'; NEW.publish_hold_actor:='system';
+  NEW.publish_hold_set_at:=clock_timestamp();
+  NEW.publish_hold_released_at:=NULL; NEW.publish_hold_release_note:=NULL; NEW.publish_hold_release_actor:=NULL;
+ END IF;
+ RETURN NEW;
+END $;
+CREATE TRIGGER stamp_platform_output_publish_hold BEFORE UPDATE OF do_not_publish ON public.platform_outputs
+ FOR EACH ROW EXECUTE FUNCTION public.fixture_stamp_hold();
 \ir ../migrations/20261219_factory_exact_retirement_2959.sql
+\ir ../migrations/20261219_factory_exact_retirement_hold_audit_2959.sql
 DO $$
 DECLARE inspected jsonb; applied jsonb; before_other jsonb; prior jsonb; target_id uuid; rid text; before_targets jsonb;
 BEGIN
@@ -65,4 +82,21 @@ BEGIN
  THEN RAISE EXCEPTION 'sibling or evidence changed'; END IF;
  applied:=public.studio_factory_exact_retire_2959(true,jsonb_build_object(rid,'2026-12-19T16:00:00Z'));
  IF applied->'outputs'->0->>'disposition'<>'already_retired' THEN RAISE EXCEPTION 'lost acknowledgement not recognized'; END IF;
+END $$;
+
+-- Regression: new hold must survive the canonical audit stamp, retaining all other data.
+DO $$
+DECLARE previous jsonb; after_row jsonb; applied jsonb; other_rows jsonb;
+ excluded text[]:=ARRAY['output_status','review_status','do_not_publish','auto_publish_enabled','publish_retry_eligible','error_messages','updated_at','publish_hold_reason','publish_hold_source','publish_hold_actor','publish_hold_set_at','publish_hold_released_at','publish_hold_release_note','publish_hold_release_actor'];
+BEGIN
+ SELECT to_jsonb(o) INTO previous FROM public.platform_outputs o WHERE output_number=13154;
+ SELECT jsonb_agg(to_jsonb(o) ORDER BY id) INTO other_rows FROM public.platform_outputs o WHERE output_number<>13154;
+ applied:=public.studio_factory_exact_retire_2959(true,'{"reclzyAJvjBppnBeQ":"2026-12-19T16:00:00Z"}');
+ IF applied->'outputs'->0->>'disposition'<>'retired' THEN RAISE EXCEPTION 'new hold retirement failed'; END IF;
+ SELECT to_jsonb(o) INTO after_row FROM public.platform_outputs o WHERE output_number=13154;
+ IF after_row->>'publish_hold_reason'<>'Output was cancelled or skipped' OR after_row->>'publish_hold_actor'<>'system'
+ OR after_row->>'publish_hold_set_at' IS NULL OR after_row->>'output_status'<>'Skipped'
+ OR after_row->>'do_not_publish'<>'true' OR previous-excluded IS DISTINCT FROM after_row-excluded
+ OR other_rows IS DISTINCT FROM (SELECT jsonb_agg(to_jsonb(o) ORDER BY id) FROM public.platform_outputs o WHERE output_number<>13154)
+ THEN RAISE EXCEPTION 'new hold audit or immutable data mismatch'; END IF;
 END $$;
