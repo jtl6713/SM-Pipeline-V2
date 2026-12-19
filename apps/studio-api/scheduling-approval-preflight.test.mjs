@@ -31,6 +31,21 @@ function output(overrides = {}) {
     ...overrides,
   };
 }
+// Hermetic PostgREST fixture projects only the requested JSON paths.
+function preflightResponse(uri, row) {
+  const select = uri.searchParams.get("select");
+  if (!select?.includes("preflight_clips:")) return Response.json([row]);
+  const projected = {};
+  for (const column of select.split(",")) {
+    const match = column.match(/^(\w+):(\w+)->(\w+)$/);
+    if (match) projected[match[1]] = row[match[2]]?.[match[3]] ?? null;
+    else projected[column] = row[column] ?? null;
+  }
+  assert.ok(!Object.hasOwn(projected, "selected_assets"));
+  assert.ok(!Object.hasOwn(projected, "error_messages"));
+  return Response.json([projected]);
+}
+
 function mediaFetch(url) {
   const mime = url.endsWith(".mp4") ? "video/mp4" : "image/png";
   return Promise.resolve(new Response(new Uint8Array([1,2,3,4]), {
@@ -129,7 +144,7 @@ test("#2618: live cron preparation writes only technical receipt; no approval, s
       assert.equal(uri.searchParams.get("content_profile_id"),"eq."+row.content_profile_id);
       return Response.json([{id:row.content_item_id,airtable_record_id:"recContent1234567"}]);
     }
-    if((init.method||"GET")==="GET") return Response.json([row]);
+    if((init.method||"GET")==="GET") return preflightResponse(uri,row);
     assert.equal(init.method,"PATCH");
     assert.equal(uri.pathname,"/rest/v1/platform_outputs");
     assert.equal(uri.searchParams.get("id"),"eq."+row.id);
@@ -233,8 +248,9 @@ test("#2618: provisional date stays unchanged after actual Supabase CAS PATCH an
     if((init.method||"GET")==="GET") {
       reads++;
       assert.equal(uri.pathname,"/rest/v1/platform_outputs");
-      assert.match(uri.searchParams.get("order")||"",/^created_at\.(asc|desc)\.nullslast$/);
-      return Response.json([row]);
+      if (uri.searchParams.has("id")) assert.equal(uri.searchParams.get("limit"),"1");
+      else assert.match(uri.searchParams.get("order")||"",/^created_at\.(asc|desc)\.nullslast$/);
+      return preflightResponse(uri,row);
     }
     patches++;
     assert.equal(uri.searchParams.get("scheduled_post_date"),"eq."+proposed);
@@ -256,7 +272,7 @@ test("#2618: provisional date stays unchanged after actual Supabase CAS PATCH an
   );
   assert.equal(result.verified,1);
   assert.equal(patches,1,"dual scan must not double-write the same record");
-  assert.equal(reads,2,"both FIFO and newest windows are sampled");
+  assert.equal(reads,3,"both discovery windows plus exactly one admitted hydration");
   assert.equal(row.scheduled_post_date,proposed,"provisional date is untouched");
   assert.equal(row.review_status,"Review Sent");
   assert.equal(row.publish_status,null);
@@ -320,7 +336,7 @@ test("#5098 fresh oversized eligible row is verified and compactly written by bo
     if(init.method==="GET" && uri.pathname.endsWith("/content_items")) {
       parents++; return Response.json([{id:row.content_item_id,airtable_record_id:"recContent1234567"}]);
     }
-    if(init.method==="GET") { reads++; assert.equal(uri.searchParams.get("limit"),"100"); return Response.json([row]); }
+    if(init.method==="GET") { reads++; assert.equal(uri.searchParams.get("limit"),uri.searchParams.has("id")?"1":"100"); return preflightResponse(uri,row); }
     assert.equal(init.method,"PATCH"); patches++;
     assert.equal(uri.searchParams.get("id"),"eq."+row.id);
     assert.equal(uri.searchParams.get("updated_at"),"eq."+stamp);
@@ -340,7 +356,7 @@ test("#5098 fresh oversized eligible row is verified and compactly written by bo
   assert.equal(await verifiedSchedulingPreflightCompact(row),true);
   const second=await sweepSchedulingApprovalPreflight(env,{limit:1,fetchImpl:mediaFetch});
   assert.equal(second.verified,0);
-  assert.equal(reads,4);assert.equal(parents,1);assert.equal(patches,1);
+  assert.equal(reads,5);assert.equal(parents,1);assert.equal(patches,1);
   assert.equal(row.review_status,null);assert.equal(row.auto_publish_enabled,false);
 });
 
@@ -355,4 +371,60 @@ test("#5098 SQL projection hashes legacy signature bytes without modifying canon
   assert.match(sql,/SECURITY INVOKER/);
   assert.match(sql,/TO service_role/);
   assert.doesNotMatch(sql,/\b(?:UPDATE|DELETE FROM|INSERT INTO)\s+public\.platform_outputs/i);
+});
+
+
+test("#5098 verified, held and malformed native candidates never hydrate; an eligible native output preserves the full receipt bag", async t => {
+  const native = output({render_status:"Native Photo Route", platform:"Facebook",
+    final_file_url:null, studio_preview_url:CDN+"photo.png", selected_clip_count:2,
+    selected_assets:{selected_clips:[{url:CDN+"a.png"},{url:CDN+"b.png"}], unused:"x".repeat(100000)},
+    error_messages:{Unrelated_Durable_Receipt:{identity:"keep",detail:"x".repeat(100000)}}});
+  const verified = {...native, id:"v", error_messages:{[PREFLIGHT_KEY]:{
+    status:"verified", signature:schedulingPreflightSignature(native),native_source_count:2,requires_human_approval:true}}};
+  const held = {...native,id:"h",error_messages:{Publish_Locked_At:stamp}};
+  const malformed = {...native,id:"m",selected_assets:{selected_clips:[{url:"bad"},{url:CDN+"b.png"}]}};
+  const rows=[verified,held,malformed,native];
+  let discoveries=0, hydrations=0, writes=0, parents=0, probes=0;
+  t.mock.method(globalThis,"fetch",async (raw,init={})=>{
+    const uri=new URL(raw);
+    if(uri.pathname.endsWith("/content_items")) {parents++;return Response.json([{id:native.content_item_id,airtable_record_id:"recContent1234567"}]);}
+    if(init.method==="PATCH") {
+      writes++;
+      assert.equal(uri.searchParams.get("select"),"id,airtable_record_id");
+      const patch=JSON.parse(init.body);
+      assert.deepEqual(patch.error_messages.Unrelated_Durable_Receipt,native.error_messages.Unrelated_Durable_Receipt);
+      assert.equal(patch.error_messages[PREFLIGHT_KEY].publishing_authorized,false);
+      return Response.json([{id:native.id,airtable_record_id:native.airtable_record_id}]);
+    }
+    if(uri.searchParams.has("id")) {
+      hydrations++;
+      assert.equal(uri.searchParams.get("id"),"eq."+native.id);
+      return Response.json([native]);
+    }
+    discoveries++;
+    const select=uri.searchParams.get("select");
+    assert.ok(!select.split(",").includes("error_messages"));
+    assert.ok(!select.split(",").includes("selected_assets"));
+    return Response.json(await Promise.all(rows.map(async row=>(await preflightResponse(uri,row).json())[0])));
+  });
+  const result=await sweepSchedulingApprovalPreflight({SUPABASE_URL:BASE,SUPABASE_SERVICE_ROLE_KEY:"test"},{
+    limit:1,fetchImpl:async url=>{probes++;return mediaFetch(url);}
+  });
+  assert.deepEqual([discoveries,hydrations,parents,writes,probes],[2,1,1,1,4]);
+  assert.equal(result.verified,1);
+  assert.equal(result.skipped,3);
+});
+
+test("#5098 stale admitted candidate has no media probes or writes", async t=>{
+  const row=output(); let reads=0;
+  t.mock.method(globalThis,"fetch",async(raw,init={})=>{
+    const uri=new URL(raw);
+    assert.equal(init.method,"GET");assert.ok(uri.pathname.endsWith("/platform_outputs"));
+    if(uri.searchParams.has("id")){reads++;return Response.json([{...row,updated_at:"changed",do_not_publish:true}]);}
+    return preflightResponse(uri,row);
+  });
+  const result=await sweepSchedulingApprovalPreflight({SUPABASE_URL:BASE,SUPABASE_SERVICE_ROLE_KEY:"test"},{
+    limit:1,fetchImpl:()=>assert.fail("must not probe stale candidate")
+  });
+  assert.equal(reads,1);assert.equal(result.races,1);assert.equal(result.verified,0);
 });
