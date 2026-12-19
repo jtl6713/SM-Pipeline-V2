@@ -972,3 +972,52 @@ def test_ttd3_sibling_display_incomplete_result_is_not_a_full_read_fallback(monk
             "Content_Item": ["rec0123456789ABCD"],
         }})
     assert len(seen) == 1
+
+
+@pytest.mark.parametrize("typed", [None, {}, False, '{"selected_photo_render_identity":{"rev":2}}'])
+def test_r5_discovery_preserves_initial_fences_and_omits_unrelated_payload(monkeypatch, typed):
+    from urllib.parse import parse_qs, urlparse
+    from supabase_reads import R5_DISCOVERY_FIELDS
+    from supabase_reads import _record_from_row
+    from studio_produce.selected_photo_render import source_receipt, render_receipt
+    from render.scoped_mix_4324 import marker
+    names = list(R5_DISCOVERY_FIELDS)
+    legacy = {"Output_ID": 39, "Remotion_Job_ID": "legacy-job",
+              "Remotion_Status_URL": "https://render/status/legacy-job",
+              "Selected_Assets_JSON": {"selected_photo_render_identity": {"rev": 1}},
+              "Remotion_Props_JSON": '{"selected_photo_render_identity":{"rev":1}}',
+              "Studio_Scoped_Mix_4324": '{"state":"attached","source_identity":{"rev":1}}',
+              "Unrelated": "x" * 300000}
+    full = {"airtable_record_id": "recR5", "output_number": None,
+            "remotion_job_id": "typed-job", "selected_assets": typed,
+            "remotion_props": typed, "error_messages": legacy,
+            "creative_render_manifest": {"large": "y" * 300000}}
+    expected = _record_from_row(full, PLATFORM_OUTPUTS_TABLE)
+    projected = {k: full[k] for k in ("airtable_record_id", "output_number",
+                 "remotion_job_id", "selected_assets", "remotion_props")}
+    projected.update({f"compat_explicit_{i}": legacy[name] for i, name in enumerate(names)})
+    urls = []
+    def fake_request(method, url, *, headers, json, timeout):
+        urls.append(url)
+        select = parse_qs(urlparse(url).query)["select"][0]
+        assert "creative_render_manifest" not in select and "content_items(" not in select
+        assert "error_messages:studio_management" not in select
+        assert "selected_assets" in select and "remotion_props" in select
+        assert "compat_explicit_5:error_messages->Studio_Scoped_Mix_4324" in select
+        return Response([projected])
+    monkeypatch.setattr(requests, "request", fake_request)
+    rows = _client().list_records(PLATFORM_OUTPUTS_TABLE, fields=names, max_records=5)
+    assert len(urls) == 1
+    actual = rows[0]
+    assert actual["fields"] == {key: expected["fields"][key] for key in names}
+    assert source_receipt(actual) == source_receipt(expected)
+    assert render_receipt(actual) == render_receipt(expected)
+    assert marker(actual) == marker(expected)
+    assert len(str(projected)) < len(str(full)) / 100
+
+
+def test_r5_discovery_missing_fence_alias_fails_closed(monkeypatch):
+    from supabase_reads import R5_DISCOVERY_FIELDS
+    monkeypatch.setattr(requests, "request", lambda *_a, **_k: Response([{"airtable_record_id": "recR5"}]))
+    with pytest.raises(RuntimeError, match="Supabase list query"):
+        _client().list_records(PLATFORM_OUTPUTS_TABLE, fields=list(R5_DISCOVERY_FIELDS))
