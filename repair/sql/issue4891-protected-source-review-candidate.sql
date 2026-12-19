@@ -45,7 +45,7 @@ GRANT EXECUTE ON FUNCTION public.studio_4891_exact_la_output(text,int),public.st
 CREATE FUNCTION public.studio_4891_install_reviewed_sources(p_reviews jsonb,p_review_run text,p_evidence_sha256 text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s' AS $$
 DECLARE x jsonb; o public.platform_outputs%ROWTYPE; p jsonb; a public.media_assets%ROWTYPE; pr public.content_profiles%ROWTYPE;
- q public.factory_narration_source_review_4891%ROWTYPE; clip jsonb; photo jsonb; n int; i int; area text; id text; music_id text; nrows int:=0;
+ q public.factory_narration_source_review_4891%ROWTYPE; clip jsonb; photo jsonb; n int; i int; area text; photo_id text; music_id text; nrows int:=0;
  duration numeric;
 BEGIN
  IF jsonb_typeof(p_reviews) IS DISTINCT FROM 'array' OR jsonb_array_length(p_reviews) NOT BETWEEN 1 AND 9
@@ -84,11 +84,11 @@ BEGIN
   n:=jsonb_array_length(p->'clips');duration:=(p->>'durationInFrames')::numeric/(p->>'fps')::numeric;
   IF duration NOT BETWEEN 1 AND 120 THEN RAISE EXCEPTION 'reviewed duration invalid'; END IF;
   FOR i IN 0..n-1 LOOP
-   clip:=p->'clips'->i;photo:=x->'ordered_photos'->i;id:=photo->>'asset';
-   IF coalesce(photo->>'sha','') !~ '^[a-f0-9]{64}$' OR coalesce(id,'') !~ '^rec[A-Za-z0-9]{14}$'
-   OR clip->>'mediaAssetRecordId' IS DISTINCT FROM id OR clip->>'mediaKind' IS DISTINCT FROM 'photo'
+   clip:=p->'clips'->i;photo:=x->'ordered_photos'->i;photo_id:=photo->>'asset';
+   IF coalesce(photo->>'sha','') !~ '^[a-f0-9]{64}$' OR coalesce(photo_id,'') !~ '^rec[A-Za-z0-9]{14}$'
+   OR clip->>'mediaAssetRecordId' IS DISTINCT FROM photo_id OR clip->>'mediaKind' IS DISTINCT FROM 'photo'
    THEN RAISE EXCEPTION 'reviewed ordered photo changed'; END IF;
-   SELECT * INTO a FROM public.media_assets WHERE airtable_record_id=id FOR SHARE;
+   SELECT * INTO a FROM public.media_assets WHERE airtable_record_id=photo_id FOR SHARE;
    IF NOT FOUND OR a.asset_role IS DISTINCT FROM 'Raw Photo' OR a.asset_status IS DISTINCT FROM 'Available'
    OR a.active IS DISTINCT FROM true OR a.do_not_use IS DISTINCT FROM false
    OR a.metadata->>'rights_status' IS DISTINCT FROM 'Owned' OR a.metadata->>'content_profile_airtable_id' IS DISTINCT FROM pr.airtable_record_id
