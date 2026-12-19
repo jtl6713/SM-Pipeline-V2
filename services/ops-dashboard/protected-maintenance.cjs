@@ -220,6 +220,6 @@ function createSupervisor({root,opsToken,appendLog,onTerminal,spawnChild=spawn,n
     }
     return {job,blocked:true};
   }
-  return {start,restore,blocked,lookup};
+  return {start,restore,blocked,lookup,available:()=>Boolean(opsToken)&&fs.existsSync(helper)};
 }
 module.exports={SCHEMA,EXECUTION_MS,CLEANUP_MS,EXIT_GRACE_MS,MODES,SOURCES,validate,capability,buildCommand,owner,cleanupEligible,outcomes,createSupervisor};
