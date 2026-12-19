@@ -604,7 +604,18 @@ export function readyProductionFailure(error) {
 export async function readyProductionFinishClaim(bucket, lease, outcome = {}, nowMs = Date.now()) {
   if (!lease?.key || !lease?.owner) return null;
   const status = String(outcome.status || "retry_wait");
-  return cas(bucket, lease.key, (value) => {
+  // A late ordinary pressure denial is not a completion by a current owner.
+  // Return an explicit unconfirmed result instead of echoing newer R2 state.
+  const ordinaryPressureOutcome = status==="retry_wait" && outcome.stage==="production_backpressure"
+    && !lease.job?.production_request_id && !lease.job?.selected_photo_revision && !outcome.production_request_id;
+  let stalePressure = false;
+  const completed = await cas(bucket, lease.key, (value) => {
+    if (ordinaryPressureOutcome && (value.owner!==lease.owner || value.status!=="running" ||
+        Number(value.lease_expires_ms||0)<=nowMs || value.production_request_id || value.selected_photo_revision ||
+        !Number.isSafeInteger(value.attempts) || value.attempts<=0 || value.attempts!==lease.job?.attempts)) {
+      stalePressure = true;
+      return null;
+    }
     if (value.owner !== lease.owner) return null;
     if (value.selected_photo_revision!==undefined &&
         ((outcome.production_request_id!==undefined && outcome.production_request_id!==value.production_request_id) ||
@@ -642,6 +653,7 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
       last_error: outcome.last_error == null ? null : String(outcome.last_error).slice(0, 500),
     };
   });
+  return stalePressure ? null : completed;
 }
 
 // #5098 contract for a future canonical change-feed adapter. NOT a polling

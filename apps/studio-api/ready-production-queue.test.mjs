@@ -929,3 +929,23 @@ test("#5098 pressure witness CAS loser never overwrites a newer claim",async()=>
   assert.equal(wake.woke,false);
   assert.equal((await readyProductionRead(bucket,denied.idea_id)).owner,"new-owner");
 });
+
+test("#5098 pressure witness stale late finish and duplicate ack leave state untouched",async()=>{
+  const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001";
+  await readyProductionEnqueue(bucket,{ideaId,profileId});
+  const outcome={status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000};
+  const expired=await readyProductionClaim(bucket,ideaId,"old",1000,500);
+  const before=bucket.version;
+  assert.equal(await readyProductionFinishClaim(bucket,expired,outcome,1501),null);
+  assert.equal(bucket.version,before);
+  const current=await readyProductionClaim(bucket,ideaId,"new",2000,2000);
+  assert.equal(await readyProductionFinishClaim(bucket,expired,outcome,2100),null);
+  assert.equal((await readyProductionRead(bucket,ideaId)).owner,"new");
+  assert.equal(await readyProductionFinishClaim(bucket,{...current,job:{...current.job,attempts:999}},outcome,2100),null);
+  assert.equal((await readyProductionRead(bucket,ideaId)).status,"running");
+  const finished=await readyProductionFinishClaim(bucket,current,outcome,2200);
+  assert.equal(finished.consecutive_pressure_deferrals,1);
+  const after=bucket.version;
+  assert.equal(await readyProductionFinishClaim(bucket,current,outcome,2300),null);
+  assert.equal(bucket.version,after);
+});
