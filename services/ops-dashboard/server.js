@@ -565,6 +565,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/protected-maintenance/')) {
       if (!TOKEN) {json(res,503,{ok:false,error:'protected_maintenance_auth_required'});return;}
       if (req.method === 'GET' && url.pathname === '/api/protected-maintenance/capability') {
+        if (!maintenance.available()) {json(res,503,{ok:false,error:'protected_maintenance_unavailable'});return;}
         json(res,200,{ok:true,...protectedMaintenance.capability(),blocked:maintenance.blocked()});return;
       }
       if (req.method === 'POST' && url.pathname === '/api/protected-maintenance/remotion-cutover') {
