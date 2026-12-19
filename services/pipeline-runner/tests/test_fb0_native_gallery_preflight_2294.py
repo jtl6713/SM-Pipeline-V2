@@ -93,6 +93,8 @@ def test_fb0_reads_guard_before_any_attempt_or_lock_writes():
     assert check < attempt
     assert 'if preflight_reason:' in src[check:attempt]
     assert '"native_gallery_preflight_only": True' in src[check:attempt]
+    assert "Publish_Error_Message" in src[check:attempt]
+    assert "Publish_Attempt_Count" not in src[check:attempt]
 
 
 def legacy_fixture():

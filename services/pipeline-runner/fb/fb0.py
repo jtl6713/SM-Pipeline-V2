@@ -98,6 +98,21 @@ def process_request(
                     )
                     preflight_reason = native_photo_preflight_reason(output, ready)
         if preflight_reason:
+            # The preflight stays non-publishing: no attempt, lock, or provider
+            # call. Stamp the reason so the past-due arm can rebook the hard
+            # asset hold. A silent mismatch leaves Home counting the overdue row
+            # (Facebook Photo Set 10459: 16 linked slides, approved count 8).
+            already = field_str(output, "Publish_Error_Message")
+            if already != preflight_reason:
+                client.update_record(
+                    PLATFORM_OUTPUTS_TABLE,
+                    record_id,
+                    {
+                        "Publish_Error_Stage": preflight_reason,
+                        "Publish_Error_Message": preflight_reason,
+                    },
+                    typecast=True,
+                )
             return {
                 "processed": False, "reason": preflight_reason,
                 "native_gallery_preflight_only": True, **result,
