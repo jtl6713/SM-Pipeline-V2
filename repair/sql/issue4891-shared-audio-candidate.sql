@@ -59,10 +59,12 @@ BEGIN
  OR jsonb_typeof(p_proofs) IS DISTINCT FROM 'array' OR jsonb_array_length(p_proofs) IS DISTINCT FROM cardinality(p_revisions)
  OR octet_length(p_proofs::text)>20000
  THEN RETURN jsonb_build_object('accepted',false,'reason','invalid_cohort'); END IF;
- -- Acquire revision rows in deterministic UUID order, verify exact output
+ -- Acquire exact held output locks in deterministic revision UUID order; staged
+ -- receipts are immutable (service_role has SELECT/INSERT only). Verify exact output
  -- receipt and unchanged source. Claim state is independent of original parent.
  FOR v IN SELECT x FROM unnest(p_revisions) AS x ORDER BY x LOOP
-  SELECT * INTO r FROM public.factory_narration_correction_4891 WHERE revision_id=v FOR UPDATE;
+  SELECT * INTO r FROM public.factory_narration_correction_4891 WHERE revision_id=v;
+  IF FOUND THEN PERFORM 1 FROM public.platform_outputs WHERE id=r.output_id FOR UPDATE; END IF;
   IF NOT FOUND OR r.state IS DISTINCT FROM 'held_pending_narration'
   OR public.studio_4891_review_narration_receipt(v)->>'verified' IS DISTINCT FROM 'true'
   OR encode(sha256(convert_to(r.intent->>'narration','UTF8')),'hex') IS DISTINCT FROM p_script_sha256

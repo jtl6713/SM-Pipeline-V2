@@ -6,6 +6,8 @@ on:
       - 'apps/studio-api/tests/isolated-narration-admission-4891.sql'
       - 'repair/sql/issue4891-review-narration-admission-candidate.sql'
       - 'repair/sql/issue4891-shared-audio-candidate.sql'
+      - 'repair/sql/issue4891-held-caption-candidate.sql'
+      - 'apps/studio-api/tests/isolated-held-caption-4891.sql'
       - 'apps/studio-api/tests/isolated-narration-audio-4891.sql'
       - 'services/pipeline-runner/render/isolated_narration_audio_4891.py'
       - 'services/pipeline-runner/render/isolated_narration_runtime_4891.py'
@@ -44,7 +46,7 @@ jobs:
       - name: Disposable PostgreSQL admission and sibling isolation
         env:
           PGPASSWORD: synthetic-ci-only
-        run: psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/isolated-narration-admission-4891.sql -f apps/studio-api/tests/isolated-narration-audio-4891.sql
+        run: psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/isolated-narration-admission-4891.sql -f apps/studio-api/tests/isolated-narration-audio-4891.sql -f apps/studio-api/tests/isolated-held-caption-4891.sql
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
