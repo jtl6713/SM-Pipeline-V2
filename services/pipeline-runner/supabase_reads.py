@@ -564,6 +564,7 @@ R5_DISCOVERY_FIELDS = (
     "Output_ID", "Remotion_Job_ID", "Remotion_Status_URL",
     "Selected_Assets_JSON", "Remotion_Props_JSON", "Studio_Scoped_Mix_4324",
 )
+_R5_EXACT_DISCOVERY_FIELDS = (*R5_DISCOVERY_FIELDS, "Test_Run_ID")
 
 # TTD3 finished-video email only: status labels, schedule and permalink.
 # Recommended_Publication_At is a legacy bag key, not a typed output column.
@@ -590,7 +591,9 @@ def _explicit_field_projection(
         table_id == PLATFORM_OUTPUTS_TABLE
         and tuple(fields or ()) == _TTD_SIBLING_DISPLAY_FIELDS
     )
-    r5_discovery = table_id == PLATFORM_OUTPUTS_TABLE and tuple(fields or ()) == R5_DISCOVERY_FIELDS
+    r5_discovery = table_id == PLATFORM_OUTPUTS_TABLE and tuple(fields or ()) in (
+        R5_DISCOVERY_FIELDS, _R5_EXACT_DISCOVERY_FIELDS,
+    )
     if not bag or not fields or len(fields) > 12 or any(
         name not in columns and not (sibling_display and name == "Recommended_Publication_At")
         and not r5_discovery
@@ -978,6 +981,35 @@ def _ttd2_poll_projection() -> tuple[str, list[tuple[str, str, str | None]], set
         aliases.append((name, alias, None))
     selected.extend(("content_items(airtable_record_id)", "content_profiles(airtable_record_id)"))
     return ",".join(selected), aliases, required
+
+
+def read_r5_discovery_record(settings: dict | None, record_id: str) -> dict:
+    """One indexed preliminary R5 read; the existing full canonical fence is separate.
+
+    Preserve exact record/test-run ownership and complete legacy/typed receipt
+    envelopes. Missing fields are unavailable, never permission to poll.
+    """
+    record_id = str(record_id or "").strip()
+    if not record_id or runner_table_read_source(settings, PLATFORM_OUTPUTS_TABLE) != "supabase":
+        raise RuntimeError("R5 discovery authority unavailable")
+    select, aliases, required = _explicit_field_projection(
+        PLATFORM_OUTPUTS_TABLE, list(_R5_EXACT_DISCOVERY_FIELDS))
+    path = (
+        "platform_outputs?airtable_record_id=eq." + quote(record_id, safe="")
+        + "&select=" + quote(select, safe="(),") + "&limit=1"
+    )
+    payload = _rest(settings or {}, path, "GET")
+    if isinstance(payload, list) and not payload:
+        raise SupabaseRecordMiss(PLATFORM_OUTPUTS_TABLE, record_id)
+    if not isinstance(payload, list) or len(payload) != 1 or not isinstance(payload[0], dict):
+        raise RuntimeError("R5 discovery authority response unavailable")
+    row = payload[0]
+    if row.get("airtable_record_id") != record_id or not required.issubset(row):
+        raise RuntimeError("R5 discovery authority identity or projection unavailable")
+    record = _shape_explicit_fields(row, {**_OUTPUT_FIELDS, **OUTPUT_JSON_COLUMNS}, aliases)
+    if record is None:
+        raise RuntimeError("R5 discovery authority shaping unavailable")
+    return record
 
 
 def read_ttd2_poll_record(settings: dict | None, record_id: str) -> dict:
