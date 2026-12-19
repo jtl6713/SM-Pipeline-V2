@@ -1,4 +1,6 @@
-2026-12-18 CT — Worker 0.10.1342-pastdue-carousel-identity-975a: Pre-due weed restores Instagram carousel native identity from canonical slides when lettered clips lack Drive/4:5 fields or the render list is not an array. Slide stamps fill only a missing Drive id, family key, and Final Approved flag already supported by Review Status. No Graph call, schedule change, or hold release. Serialized after 0.10.1341 compact preflight digest.
+2026-12-18 CT — Worker 0.10.1343-pastdue-carousel-identity-975a: Pre-due weed restores Instagram carousel native identity from canonical slides when lettered clips lack Drive/4:5 fields or the render list is not an array. Slide stamps fill only a missing Drive id, family key, and Final Approved flag already supported by Review Status. No Graph call, schedule change, or hold release. Serialized after 0.10.1342 agent lean discovery.
+
+2026-12-18 CT — #5098 Worker 0.10.1342: scalar-only Quality escalated discovery, combined exact Ideas profile lookup and ID-only owner discovery; fixed internal agent response attribution and bounded completed-response summaries. Preserve all existing action-time checks, cadence and recovery ownership; no DB schema, provider or billing change.
 
 2026-12-18 CT — #5098 protected Worker 0.10.1341: compact UTF-8 SHA-256 scheduling preflight signatures, preserve oversized legacy readiness with read-only canonical digest, installed and synthetically verified; no row rewrites, provider/hold/approval/cadence/billing changes. Serialized after 0.10.1340 gallery release.
 

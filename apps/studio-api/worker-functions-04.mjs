@@ -1,3 +1,4 @@
+import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import { ordinaryPhotoReadyDraft, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof } from "./photo-ready-auto-route.mjs";
 import { scopedAutonomousHandoffHealth } from "./autonomous-handoff-health-4632.mjs";
 import { readProductionPressure } from "./production-intake-pressure.mjs";
@@ -6122,6 +6123,7 @@ export async function readStudioProfilesOverviewSnapshotFromR2(env) {
 // Protected scheduled Quality Agent uses the same read-only witness as the
 // Home guard, but examines the existing generation without a user request.
 export async function runHomeInventoryQualityAudit(env) {
+  env=withSupabaseEgressLane(env,'quality_home_witness');
   if(studioHomeReadSource(env)!=="supabase"||!studioSupabaseConfigured(env))
     return {signature:"QA-HOME-PROFILE-ZERO",status:"unavailable",reason:"canonical_source_unavailable",findings:[]};
   try{
@@ -7826,6 +7828,7 @@ export function deskOutputsForRequest(outputs, requestId) {
 /*__STUDIO_WORKER_END:deskOutputsForRequest__*/
 
 async function loadStudioFailedOutputSnapshot(env, { fresh = false, observation = null } = {}) {
+  env=withSupabaseEgressLane(env,'failed_quality_census');
   // Force a fresh census only after an explicit user recovery or refresh.
   // Ordinary polling still uses a 60-second coalesced Airtable read.
   return studioReadCoalesce(observation ? "quality-agent-frozen:"+observation.id : fresh ? "quality-agent-census-fresh:" + Date.now()

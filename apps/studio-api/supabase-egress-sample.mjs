@@ -4,6 +4,14 @@ const ENDPOINTS=new Set(["platform_outputs","production_requests","content_items
  "idea_candidates","media_assets","engagement_settings","production_request_outputs",
  "studio_media_transfer_queue","studio_media_transfer_targets","studio_users","studio_memberships",
  "organizations","brands","idea_batches","quality_agent_recovery_events","rpc"]);
+// Fixed internal attribution only. Never derive a label from request data.
+const AGENT_LANES=new Set(["shared_recovery_scope","ideas_agent","ideas_legacy","production_agent","production_legacy","past_due_legacy","failed_quality_census","quality_home_witness","quality_empty_output"]);
+const AGENT_LANE=Symbol("supabase-agent-egress-lane");
+export function withSupabaseEgressLane(env,lane){
+ if(!AGENT_LANES.has(lane))throw Error("unknown internal egress lane");
+ // Keep concurrent invocations independent; never mutate the shared binding.
+ return {...env,[AGENT_LANE]:lane};
+}
 const MAX_UTF8_SAMPLE_CHARS=1024*1024;
 const FRACTION=0.01,MAX_PER_ISOLATE_MINUTE=20,MAX_RANDOM_PER_MINUTE=16;
 // Decoded payload, NOT provider-billed bytes. Warn on per-isolate/route
@@ -34,18 +42,31 @@ export function buildSupabaseEgressSample({url,method,response,text,parsed}){
   sample_fraction:FRACTION,per_isolate_minute_cap:MAX_PER_ISOLATE_MINUTE};
 }
 export function makeSupabaseEgressSampler({random=Math.random,now=Date.now,log=entry=>console.info("SUPABASE_EGRESS_SAMPLE_2670",JSON.stringify(entry)),
- burstLog=entry=>console.warn("SUPABASE_EGRESS_BURST_2670",JSON.stringify(entry))}={}){
+ burstLog=entry=>console.warn("SUPABASE_EGRESS_BURST_2670",JSON.stringify(entry)),
+ laneLog=entry=>console.info("SUPABASE_AGENT_EGRESS_5098",JSON.stringify(entry))}={}){
  let minute=-1,emitted=0,randomEmitted=0;
- const bursts=new Map();
+ const bursts=new Map(),lanes=new Map();
  return (env,input)=>{
   try{
    if(env?.STUDIO_SUPABASE_EGRESS_SAMPLE_ENABLED==="false")return;
    if(typeof input?.text!=="string")return;
    const slot=Math.floor(now()/60000);
-   if(slot!==minute){minute=slot;emitted=0;randomEmitted=0;bursts.clear();}
+   if(slot!==minute){
+    // Flush only completed prior-minute response observations in this isolate.
+    // A vanished isolate or failed transport is unknown, never zero usage.
+    for(const [lane,counts] of lanes)try{laneLog({schema:1,runtime:"studio-worker",lane,minute_slot:minute,
+      ...counts,scope:"completed_responses_one_isolate_observed_minute",provider_billed_bytes:null});}catch{}
+    minute=slot;emitted=0;randomEmitted=0;bursts.clear();lanes.clear();
+   }
    const route=new URL(input.url).pathname.match(/^\/rest\/v1\/([a-zA-Z0-9_]+)(?:\/|$)/)?.[1];
    if(!route)return;
    const endpoint=ENDPOINTS.has(route)?route:"other";
+   const lane=AGENT_LANES.has(env?.[AGENT_LANE])?env[AGENT_LANE]:null;
+   if(lane){
+    const c=lanes.get(lane)||{completed_responses:0,returned_array_rows:0,decoded_utf8_lower_bound:0};
+    c.completed_responses++;c.returned_array_rows+=Array.isArray(input.parsed)?input.parsed.length:0;
+    c.decoded_utf8_lower_bound+=input.text.length;lanes.set(lane,c);
+   }
    const previous=bursts.get(endpoint)||{bytes:0,requests:0};
    const next={bytes:previous.bytes+input.text.length,requests:previous.requests+1};
    bursts.set(endpoint,next);
@@ -59,7 +80,7 @@ export function makeSupabaseEgressSampler({random=Math.random,now=Date.now,log=e
    const entry=buildSupabaseEgressSample(input);
    if(!entry)return;
    emitted++;if(!large)randomEmitted++;
-   log({...entry,sample_reason:large?'large':'random'});
+   log({...entry,...(lane?{lane}:{}),sample_reason:large?'large':'random'});
   }catch{/* telemetry must never alter canonical result or failure behavior */}
  };
 }

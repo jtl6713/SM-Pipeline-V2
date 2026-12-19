@@ -4,7 +4,7 @@ import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWai
 import {selectedVoCandidate,SELECTED_VO_MAX,SELECTED_VO_MIN} from "./selected-voiceover-intake.mjs";
 import {buildSelectedVoIntent,PENDING_SELECT} from "./selected-voiceover-pending.mjs";
 import {autonomousItem4Platforms} from "./autonomous-produce.mjs";
-import {supabaseRest,airtableShapedIdeaFromSupabase,resolveSupabaseProfileId,readSupabaseContentProfile,listSupabaseOpenProductionRequestsForIdea,studioSideTableRead} from "./supabase-pipeline-reads.mjs";
+import {supabaseRest,airtableShapedIdeaFromSupabase,readSupabaseContentProfile,listSupabaseOpenProductionRequestIdsForIdea,studioSideTableRead} from "./supabase-pipeline-reads.mjs";
 
 const list=v=>Array.isArray(v)?v:[];
 const text=v=>String(v??"").trim();
@@ -114,8 +114,8 @@ export function automaticNarratedSubset(ids,qualified,required,maximum=SELECTED_
 // mutation claim, and revision CAS at execution time.
 export async function qualifyAutomaticNarratedSelection(env,row,idea,{
   authorizedProfiles,rejectReason,healthy=()=>true,now=Date.now,
-  resolveProfile=resolveSupabaseProfileId,readProfile=readSupabaseContentProfile,
-  openRequests=listSupabaseOpenProductionRequestsForIdea,
+  resolveProfile=undefined,readProfile=readSupabaseContentProfile,
+  openRequests=listSupabaseOpenProductionRequestIdsForIdea,
   readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),
 }={}){
   const result=(status,extra={})=>({status,...extra});
@@ -125,8 +125,11 @@ export async function qualifyAutomaticNarratedSelection(env,row,idea,{
   if(!row?.updated_at||!identity.test(idea?.id||"")||row.airtable_record_id!==idea.id)return result("identity_unverified");
   const links=list(fields.Content_Profile),profileId=links[0];
   const allowed=new Set(authorizedProfiles.map(p=>p.id));
-  if(links.length!==1||!allowed.has(profileId)||await resolveProfile(env,profileId)!==row.content_profile_id)return result("identity_unverified");
-  const profile=await readProfile(env,profileId),route=automaticNarratedRoute(fields,profile);
+  if(links.length!==1||!allowed.has(profileId)||!row.content_profile_id)return result("identity_unverified");
+  // Default production path validates both profile identities in one fresh
+  // read. The optional old resolver is retained for injected contract tests.
+  if(resolveProfile&&await resolveProfile(env,profileId)!==row.content_profile_id)return result("identity_unverified");
+  const profile=await readProfile(env,profileId,{expectedUuid:row.content_profile_id}),route=automaticNarratedRoute(fields,profile);
   if(profile?.id!==profileId||!route)return result("route_unavailable");
   const requests=await openRequests(env,idea.id);
   if(!Array.isArray(requests))return result("request_scope_unavailable");
@@ -140,12 +143,12 @@ export async function qualifyAutomaticNarratedSelection(env,row,idea,{
   if(!healthy())return result("unavailable");
   const chosen=automaticNarratedSubset(ready.ids,qualified,ready.required,ready.maximum??SELECTED_VO_MAX);
   if(!chosen)return result("insufficient_qualified_assets");
-  const freshProfile=await readProfile(env,profileId);
+  const freshProfile=await readProfile(env,profileId,{expectedUuid:row.content_profile_id});
   if(freshProfile?.id!==profileId||!equal(automaticNarratedRoute(fields,freshProfile),route))return result("route_changed");
   return result("ready",{ideaId:idea.id,profileId,sourceRevision:row.updated_at,route,originalIds:ready.ids,chosen,required:ready.required});
 }
 
-export async function reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason,healthy=()=>true,now=Date.now,uuid=()=>crypto.randomUUID(),rest=supabaseRest,shape=airtableShapedIdeaFromSupabase,resolveProfile=resolveSupabaseProfileId,readProfile=readSupabaseContentProfile,openRequests=listSupabaseOpenProductionRequestsForIdea,readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),commit=commitCandidateMedia,limit=3,observeQualification}={}){
+export async function reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason,healthy=()=>true,now=Date.now,uuid=()=>crypto.randomUUID(),rest=supabaseRest,shape=airtableShapedIdeaFromSupabase,resolveProfile=undefined,readProfile=readSupabaseContentProfile,openRequests=listSupabaseOpenProductionRequestIdsForIdea,readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),commit=commitCandidateMedia,limit=3,observeQualification}={}){
   if(!healthy()||!authorization?.authorized||!authorization.permissions?.ideas_promote||
       !authorization.permissions?.production_configure||!Array.isArray(authorizedProfiles)||
       typeof rejectReason!=="function")return {examined:0,queued:0,errors:0};

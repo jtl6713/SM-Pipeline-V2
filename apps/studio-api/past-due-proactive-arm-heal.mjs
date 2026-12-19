@@ -1,3 +1,4 @@
+import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 /**
  * Past-due schedule-only arming for shapes predue weed could not finish before tip.
  *
@@ -2028,6 +2029,7 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
 }
 
 export async function studioHealPastDueProactiveArm(env, options = {}) {
+  env=withSupabaseEgressLane(env,'past_due_legacy');
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
     return { healed: [], dirtyIds: [], scanned: 0, matched: 0, failed: [] };
   }

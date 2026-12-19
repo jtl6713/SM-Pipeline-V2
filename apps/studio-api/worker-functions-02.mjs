@@ -1,3 +1,4 @@
+import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { recoverMiamiPartialFanout20261213, MIAMI_FANOUT_TARGET_20261213 } from "./miami-partial-fanout-recovery-20261213.mjs";
 import { ownerPhotoPreparePromotionConflict } from "./owner-photo-set-plan-4522.mjs";
@@ -72,6 +73,7 @@ import {
   listSupabaseDeskHealOutputs,
   listSupabaseIdeaLane,
   listSupabaseOpenProductionRequestsForIdea,
+  listSupabaseEscalatedRecoveryCandidateHints,
   listSupabaseOpenProductionRequestIdsForIdea,
   listSupabaseRevisionOpenProductionRequests,
   listSupabaseManualProductionRequests,
@@ -12710,6 +12712,7 @@ async function studioRecoverStalledStoryboardFanout(env,ctx) {
 }
 
 export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
+  env=withSupabaseEgressLane(env,'quality_empty_output');
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env) || !env.STUDIO_MEDIA)
     return { skipped:"authority_unavailable" };
   // Once per 5-minute guarded window. A durable R2 first-claim protects
@@ -12729,12 +12732,9 @@ export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
       if(!storyboard?.skipped)console.info("STORYBOARD_FANOUT_3094",JSON.stringify(storyboard));
     }catch(error){console.warn("STORYBOARD_FANOUT_3094 deferred",String(error?.message||error).slice(0,160));}
   }
-  const formula = "AND({Test_Run_ID}=BLANK(),{Request_Status}!=\"Cancelled\",{Studio_Production_Job_JSON}!=\"\",OR(FIND('\"step\":\"escalated\"',{Studio_Production_Job_JSON}),FIND('\"step\": \"escalated\"',{Studio_Production_Job_JSON})))";
   let candidates;
   try {
-    candidates = await listRecords(env, PRODUCTION_REQUEST_TABLE, {
-      limit:100,sortField:"Updated_At",sortDirection:"desc",filterFormula:formula,
-    });
+    candidates = await listSupabaseEscalatedRecoveryCandidateHints(env);
   } catch(error) {
     return {skipped:"candidate_query_unavailable",error:String(error?.message||error).slice(0,120)};
   }

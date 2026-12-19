@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {buildSupabaseEgressSample,makeSupabaseEgressSampler} from "./supabase-egress-sample.mjs";
+import {buildSupabaseEgressSample,makeSupabaseEgressSampler,withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 const input={url:"https://private.example/rest/v1/platform_outputs?select=id,error_messages&output_title=eq.secret-value&limit=2",
  method:"GET",response:new Response(null,{status:200,headers:{"content-length":"3"}}),
  text:"[\"é\"]",parsed:["é"]};
@@ -66,4 +66,20 @@ test("route burst warnings account for unsampled responses and reset each minute
  for(let i=0;i<16;i++)observe({},payload);
  assert.equal(alerts.length,3);
  assert.equal(alerts[2].minute_slot,1);
+});
+
+test("fixed agent labels isolate concurrent requests and aggregate unsampled completed responses",()=>{
+ let clock=0;const samples=[],summaries=[];
+ const observe=makeSupabaseEgressSampler({random:()=>.99,now:()=>clock,log:e=>samples.push(e),laneLog:e=>summaries.push(e)});
+ const shared={};const ideas=withSupabaseEgressLane(shared,"ideas_agent"),failed=withSupabaseEgressLane(shared,"failed_quality_census");
+ observe(ideas,input);observe(failed,input);observe(ideas,input);observe(shared,input);
+ assert.equal(samples.length,0);assert.equal(summaries.length,0);
+ clock=60000;observe(shared,input);
+ assert.equal(summaries.length,2);
+ assert.deepEqual(summaries.map(x=>[x.lane,x.completed_responses,x.returned_array_rows,x.decoded_utf8_lower_bound]),[["ideas_agent",2,2,input.text.length*2],["failed_quality_census",1,1,input.text.length]]);
+ assert.ok(summaries.every(x=>x.provider_billed_bytes===null&&x.minute_slot===0));
+ assert.throws(()=>withSupabaseEgressLane(shared,"user-supplied-value"),/unknown internal/);
+ const tagged=[];makeSupabaseEgressSampler({random:()=>0,log:e=>tagged.push(e)})(ideas,input);
+ assert.equal(tagged[0].lane,"ideas_agent");
+ assert.equal(Object.getOwnPropertySymbols(shared).length,0);
 });
