@@ -1,0 +1,72 @@
+name: 5098 Bounded Runner egress attribution
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue5098-runner-egress-tail.ps1'
+      - 'repair/scripts/issue5098-runner-egress-tail.test.ps1'
+      - '.github/workflows/issue5098-runner-egress-tail.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: ./repair/scripts/issue5098-runner-egress-tail.test.ps1
+  exact:
+    needs: synthetic
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read two fixed local streams once through protected Ops
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=""
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == "200" ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          command=Path('repair/scripts/issue5098-runner-egress-tail.ps1').read_text()
+          assert 500 < len(command) < 8000
+          Path('/tmp/egress-command.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          code=$(curl -sS --max-time 20 -o /tmp/egress-job.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/egress-command.json)
+          [[ "$code" == "202" ]] || { echo "diagnostic_admission_http=$code"; exit 1; }
+          job=$(jq -r '.job.id // empty' /tmp/egress-job.json)
+          test -n "$job"
+          for _ in $(seq 1 25); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" > /tmp/egress-result.json
+            state=$(jq -r '.job.status // empty' /tmp/egress-result.json)
+            [[ "$state" == "ok" || "$state" == "failed" ]] && break
+            sleep 3
+          done
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          job=json.loads(Path('/tmp/egress-result.json').read_text())['job']
+          assert job['status']=='ok'
+          reports=[]
+          for line in job.get('log','').splitlines():
+              if line.startswith('RUNNER_EGRESS_5098='):
+                  reports.append(json.loads(line.split('=',1)[1]))
+          assert len(reports)==2 and {r['stream'] for r in reports}=={'out','err'}
+          for report in reports:
+              assert report['coverage'] in ('partial_local_stream_not_billed_egress','unknown')
+              print('RUNNER_EGRESS_5098='+json.dumps(report,separators=(',',':')))
+          PY
