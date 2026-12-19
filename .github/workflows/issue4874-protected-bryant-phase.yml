@@ -1,0 +1,103 @@
+name: Issue 4874 protected exact Bryant phase
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/issue4874-protected-bryant-phase.yml'
+      - 'repair/scripts/issue4874-protected-bryant-phase*.py'
+      - 'deploy/issue4874-bryant-phase.json'
+  push:
+    branches: [main]
+    paths: ['deploy/issue4874-bryant-phase.json']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('bryant-phase-ci-{0}', github.ref) || 'production-pipeline-runner' }}
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 repair/scripts/issue4874-protected-bryant-phase-test.py
+  phase:
+    if: github.event_name == 'push' && github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify pinned successful releases; construct one fixed local phase
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,re,subprocess
+          from pathlib import Path
+          m=json.loads(Path("deploy/issue4874-bryant-phase.json").read_text())
+          assert set(m)=={"phase","runner_run","runner_sha","worker_run","worker_sha"}
+          phase=m["phase"];assert phase in {"inspect","reserve","crop","preview","rebind"}
+          repo=os.environ["GITHUB_REPOSITORY"];sha=os.environ["GITHUB_SHA"]
+          assert re.fullmatch("[a-f0-9]{40}",sha)
+          for key,name,scope in (
+              ("runner","Deploy Pipeline Runner via Ops Dashboard","services/pipeline-runner"),
+              ("worker","Deploy Studio API Worker Production","apps/studio-api")):
+              run=m[key+"_run"];release=m[key+"_sha"]
+              assert isinstance(run,str) and re.fullmatch("[0-9]{1,15}",run)
+              assert isinstance(release,str) and re.fullmatch("[a-f0-9]{40}",release)
+              result=json.loads(subprocess.check_output(["gh","api",f"repos/{repo}/actions/runs/{run}"]))
+              assert result["name"]==name and result["head_sha"]==release and result["event"]=="push" and result["conclusion"]=="success"
+              subprocess.run(["git","diff","--exit-code",release,sha,"--",scope],check=True)
+          p=Path("repair/scripts/issue4874-protected-bryant-phase.py")
+          digest=hashlib.sha256(p.read_bytes()).hexdigest()
+          runner_digest=hashlib.sha256(Path("services/pipeline-runner/item4/bryant_replacement_4874.py").read_bytes()).hexdigest()
+          url=f"https://raw.githubusercontent.com/{repo}/{sha}/{p.as_posix()}"
+          cmd="$ErrorActionPreference='Stop';$tmp=Join-Path $env:TEMP ('4874-bryant-phase-'+[guid]::NewGuid()+'.py');"
+          cmd+=f"Invoke-WebRequest -Uri '{url}' -UseBasicParsing -OutFile $tmp -TimeoutSec 30;"
+          cmd+=f"if((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};"
+          cmd+=f"try{{& python $tmp '{phase}' '{runner_digest}';if($LASTEXITCODE -ne 0){{throw 'exact_phase_failed'}}}}finally{{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}"
+          # Existing protected Ops admission helper consumes this exact request path.
+          Path("/tmp/issue4891-request.json").write_text(json.dumps({"command":cmd,"confirm":True}))
+          PY
+      - name: Admit one protected phase, verify one exact terminal receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          [[ -n "$selected" ]] || { echo 'protected_ops_unavailable'; exit 1; }
+          test -s /tmp/issue4891-request.json
+          source repair/scripts/issue4891-ops-admission.sh
+          job=$(issue4891_admit_once_when_available "$BASE" "$selected" /tmp/start.json)
+          echo "exact_bryant_phase_job=$job"
+          for attempt in $(seq 1 48); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 5
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          import json,re
+          phase=json.loads(Path("deploy/issue4874-bryant-phase.json").read_text())["phase"]
+          job=json.loads(Path("/tmp/status.json").read_text())["job"]
+          result=[]
+          for line in job.get("log","").splitlines():
+              if re.fullmatch(r"BRYANT4874_PHASE=\{.*\}|BRYANT4874_BLOCKED=[a-z_]+",line):
+                  print(line)
+                  if line.startswith("BRYANT4874_PHASE="):result.append(json.loads(line.split("=",1)[1]))
+          assert job["status"]=="ok" and len(result)==1 and result[0]["phase"]==phase and result[0]["publishing_authorized"] is False
+          PY
