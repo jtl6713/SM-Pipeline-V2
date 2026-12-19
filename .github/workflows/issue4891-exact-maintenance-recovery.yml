@@ -16,9 +16,9 @@ jobs:
       - run: python3 repair/scripts/issue4891-recover-abandoned-renderer-fence-test.py
       - name: Require established exact request file distinct from response
         run: |
-          grep -F 'Path("/tmp/issue4891-request.json").write_text' .github/workflows/issue4891-exact-maintenance-recovery.yml
+          grep '^          Path' .github/workflows/issue4891-exact-maintenance-recovery.yml | grep -F 'Path("/tmp/issue4891-request.json").write_text'
           grep -F -- '--data-binary @/tmp/issue4891-request.json' repair/scripts/issue4891-ops-admission.sh
-          grep -F 'issue4891_admit_once_when_available "$BASE" "$selected" /tmp/start.json' .github/workflows/issue4891-exact-maintenance-recovery.yml
+          grep '^          job=' .github/workflows/issue4891-exact-maintenance-recovery.yml | grep -F 'issue4891_admit_once_when_available "$BASE" "$selected" /tmp/start.json'
   recover:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: check
