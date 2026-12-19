@@ -38,7 +38,7 @@ function makeSources(dir) {
     '-t', '4', path.join(dir, 'music.wav')]);
 }
 
-async function renderCase(dir, {label, compositionId, landscape = false, mixed = false}) {
+async function renderCase(dir, {label, compositionId, landscape = false, mixed = false, firstVisual = false}) {
   const name = landscape ? 'landscape' : 'vertical';
   const width = landscape ? 320 : 180;
   const height = landscape ? 180 : 320;
@@ -62,7 +62,9 @@ async function renderCase(dir, {label, compositionId, landscape = false, mixed =
     brandText: 'CHICAGO SHINING',
     voiceover: {enabled: true, src: 'voice.wav', volume: 1},
     music: {enabled: true, src: 'music.wav', volume: 0.15},
-    youtubeFirstFrame: {enabled: true, src: name + '-cover.jpg', holdFrames: 21, fadeFrames: 4},
+    ...(firstVisual
+      ? {initialFramePolicy: 'first_visual_frame'}
+      : {youtubeFirstFrame: {enabled: true, src: name + '-cover.jpg', holdFrames: 21, fadeFrames: 4}}),
   };
   const propsPath = path.join(dir, label + '.json');
   const video = path.join(dir, label + '.mp4');
@@ -71,7 +73,7 @@ async function renderCase(dir, {label, compositionId, landscape = false, mixed =
     '--overwrite', '--concurrency=2', `--props=${propsPath}`,
     `--public-dir=${dir}`], {timeout: 300000});
   const verification = await verifyFirstFrame({
-    videoPath: video, coverPath: path.join(dir, name + '-cover.jpg'),
+    videoPath: video, coverPath: path.join(dir, name + (firstVisual ? '-scene.jpg' : '-cover.jpg')),
     previewPath: path.join(dir, label + '-opening.jpg'),
   });
   assert.equal(verification.passed, true);
@@ -99,6 +101,13 @@ async function main() {
     }));
     results.push(await renderCase(dir, {
       label: 'standard-16x9', compositionId: 'ChicagoShiningPhotoSequence', landscape: true,
+    }));
+    // Production Story uses explicit first_visual_frame with a first-photo
+    // fade transition and no YouTube cover. Actual decoded frame 0 must show
+    // the first source rather than black, while preserving music/narration.
+    results.push(await renderCase(dir, {
+      label: 'story-first-visual', compositionId: 'ChicagoShiningPhotoSequence',
+      firstVisual: true,
     }));
     console.log(JSON.stringify({passed: true, cases: results}, null, 2));
   } finally {
