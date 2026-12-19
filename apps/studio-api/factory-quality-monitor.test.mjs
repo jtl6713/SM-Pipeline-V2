@@ -21,8 +21,8 @@ test("Quality Agent is separately bounded from expensive global Factory activity
   assert.match(lowCost, /factoryBatchCounts\(job\)/);
   assert.doesNotMatch(lowCost, /factoryBatchSummary\(job\)/);
   assert.match(qualityUI, /query\.set\("quality_only", "1"\)/);
-  assert.match(qualityUI, /const QUALITY_BACKGROUND_CENSUS_MS = 180000/);
-  assert.match(qualityUI, /}, QUALITY_BACKGROUND_CENSUS_MS\)/);
+  assert.doesNotMatch(qualityUI, /QUALITY_BACKGROUND_CENSUS_MS|setInterval|addEventListener\("focus"|addEventListener\("visibilitychange"/);
+  assert.match(qualityUI, /refreshCensusSoon/);
   assert.match(qualityUI, /!document\.hidden && panelIds\.some\(isVisible\)/);
 });
 

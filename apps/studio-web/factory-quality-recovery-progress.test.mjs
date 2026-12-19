@@ -161,26 +161,22 @@ test("a 200 without persisted approval or future date is never presented as succ
 });
 
 
-test("#5098 passive quality refresh is visible-only, coalesced, and every three minutes; explicit refresh remains fresh", async () => {
-  const start=script.indexOf("  function refreshSoon(force = false)");
+test("#5098 Quality census has no idle or focus reads; manual census and explicit action remain available", async () => {
+  const start=script.indexOf("  function refreshSoon()");
   const end=script.indexOf("  window.StudioFactoryBatchQuality",start);
   assert.ok(start>=0 && end>start);
-  let interval, timer, visible=false, active=true;
+  let visible=false;
   const calls=[],eventHandlers={},nodeHandlers={};
   const doc={hidden:false,addEventListener:(name,fn)=>eventHandlers[name]=fn};
-  const win={setTimeout:fn=>fn(),setInterval:(fn,ms)=>{timer=fn;interval=ms;},addEventListener:(name,fn)=>eventHandlers[name]=fn};
+  const win={setTimeout:fn=>fn(),setInterval:()=>assert.fail("no idle network timer"),addEventListener:(name,fn)=>eventHandlers[name]=fn};
   const node=id=>({addEventListener:(event,fn)=>nodeHandlers[id]=fn});
-  const setup=new Function("window","document","panelIds","isVisible","$","isFactoryView","refresh",script.slice(start,end));
-  setup(win,doc,["panel"],()=>visible,node,()=>active,(...args)=>{calls.push(args);return Promise.resolve();});
-  assert.equal(interval,180000);
-  assert.equal(calls.length,0,"hidden initial panel must not query");
-  timer();eventHandlers.focus();assert.equal(calls.length,0);
-  visible=true;timer();assert.deepEqual(calls.at(-1),[]);
-  eventHandlers.focus();assert.deepEqual(calls.at(-1),[false],"focus uses non-force 12-second/inflight dedupe");
-  eventHandlers.click({target:{closest:q=>q.includes("#navFactory")?{}:null}});assert.deepEqual(calls.at(-1),[false]);
+  new Function("window","document","panelIds","isVisible","$","refresh",script.slice(start,end))(win,doc,["panel"],()=>visible,node,(...args)=>{calls.push(args);return Promise.resolve();});
+  assert.equal(calls.length,0);
+  assert.equal(eventHandlers.focus,undefined);assert.equal(eventHandlers.visibilitychange,undefined);
+  visible=true;eventHandlers.click({target:{closest:q=>q.includes("#navFactory")?{}:null}});assert.equal(calls.length,0);
   eventHandlers.click({target:{closest:q=>q.includes("#factoryBatchSubmit")?{}:null}});assert.deepEqual(calls.at(-1),[true]);
   nodeHandlers.factoryBatchQualityRefresh();assert.deepEqual(calls.at(-1),[true,true]);
-  const before=calls.length;doc.hidden=true;timer();eventHandlers.focus();eventHandlers.visibilitychange();assert.equal(calls.length,before);
-  assert.match(script,/!force && state.inFlight && state.profile === scopeKey/);
-  assert.match(script,/!force && state.profile === scopeKey && now - state.lastRequest < 12000/);
+  doc.hidden=true;eventHandlers.click({target:{closest:()=>({})}});assert.equal(calls.length,2);
+  assert.match(script,/state.inFlight && state.profile === scopeKey/);
+  assert.doesNotMatch(script,/now - state.lastRequest < 12000|setInterval/);
 });

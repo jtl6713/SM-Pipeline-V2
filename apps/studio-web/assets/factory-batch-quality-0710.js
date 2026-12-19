@@ -141,7 +141,7 @@
     const node = $(id);
     if (!node) return false;
     if (id === "factoryBatchQualitySignals") return $("page-factory")?.classList.contains("active") || false;
-    return $("operationsAgentView")?.hidden === false
+    return $("operationsAgentRecapPanel")?.hidden === false && $("operationsAgentView")?.hidden === false
       && ($("page-operations")?.classList.contains("active") || false);
   }
   function failureCategory(item) {
@@ -385,14 +385,17 @@
     const global = isFactoryView();
     const now = Date.now();
     const scopeKey = (global ? "all:" : "profile:") + profileId;
-    if (!force && state.inFlight && state.profile === scopeKey) return;
-    if (!force && state.profile === scopeKey && now - state.lastRequest < 12000) return;
-    if (!force && !panelIds.some(isVisible)) return;
+    if (state.inFlight && state.profile === scopeKey) {
+      if (freshCensus && !state.freshCensusInFlight) state.requestedFreshScope = scopeKey;
+      return;
+    }
+    if (!panelIds.some(isVisible)) return;
     const sequence = ++state.sequence;
     state.profile = (global ? "all:" : "profile:") + profileId;
     state.lastRequest = now;
     if (!global && !/^rec[A-Za-z0-9]+$/.test(profileId)) { render(profileId, null); return; }
     state.inFlight = true;
+    state.freshCensusInFlight = freshCensus;
     try {
       const query = global ? new URLSearchParams({ scope: "all" }) : new URLSearchParams({ profile: profileId });
       if (global && profileId) query.set("factory_profile", profileId);
@@ -406,11 +409,17 @@
       const data = await response.json();
       if (sequence !== state.sequence || selectedProfile() !== profileId || isFactoryView() !== global) return;
       render(profileId, data);
+      window.StudioDemandRefresh?.note(global ? "factoryQualityFreshness" : "operationsFactoryQualityFreshness", scopeKey, data.quality_status === "ok" ? "checked" : "unverified");
     } catch (error) {
       if (sequence !== state.sequence || selectedProfile() !== profileId || isFactoryView() !== global) return;
-      render(profileId, null, error?.message || String(error));
+      const prior=state.lastView;
+      render(profileId, prior?.profileId===profileId && prior.global===global ? prior.data : null, error?.message || String(error));
+      window.StudioDemandRefresh?.note(global ? "factoryQualityFreshness" : "operationsFactoryQualityFreshness", scopeKey, "failed");
     } finally {
-      if (sequence === state.sequence) state.inFlight = false;
+      if (sequence === state.sequence) {
+        state.inFlight = false; state.freshCensusInFlight = false;
+        if (state.requestedFreshScope === scopeKey) { state.requestedFreshScope = ""; void refresh(true,true); }
+      }
     }
   }
 
@@ -587,31 +596,17 @@
     }
   });
 
-  // #5098: navigation/focus/startup are passive discovery, not an explicit census.
-  // Coalesce repeated browser events and never load a hidden Quality panel.
-  function refreshSoon(force = false) { window.setTimeout(() => {
-    if (!document.hidden && panelIds.some(isVisible)) refresh(force === true).catch(() => {});
+  function refreshSoon() { window.setTimeout(() => {
+    if (!document.hidden && panelIds.some(isVisible)) refresh(true).catch(() => {});
   }, 0); }
   function refreshCensusSoon() { window.setTimeout(() => { refresh(true, true).catch(() => {}); }, 0); }
   $("factoryBatchQualityRefresh")?.addEventListener("click", refreshCensusSoon);
   $("operationsFactoryBatchQualityRefresh")?.addEventListener("click", refreshCensusSoon);
-  $("studioProfileSelect")?.addEventListener("change", () => { if (!isFactoryView()) refreshSoon(); });
-  $("factoryProfileFilter")?.addEventListener("change", refreshSoon);
+  // Accepted navigation and scope changes are driven by the main app/Factory.
+  // Independent visibility/focus/idle timers must never start a census.
   document.addEventListener("click", (event) => {
-    if (event.target.closest?.("#operationsViewAgent, #navFactory, #navOperations, [data-ops-tab]")) refreshSoon();
-    if (event.target.closest?.("#factoryBatchRefresh, #factoryBatchRetry, #factoryBatchSubmit")) refreshSoon(true);
+    if (event.target.closest?.("#factoryBatchRefresh, #factoryBatchRetry, #factoryBatchSubmit")) refreshSoon();
   });
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && panelIds.some(isVisible)) refreshSoon();
-  });
-  window.addEventListener("focus", () => {
-    if (panelIds.some(isVisible)) refreshSoon();
-  });
-  // Automatic display-only census; manual refresh and governed recovery remain immediate.
-  const QUALITY_BACKGROUND_CENSUS_MS = 180000;
-  window.setInterval(() => {
-    if (!document.hidden && panelIds.some(isVisible)) refresh().catch(() => {});
-  }, QUALITY_BACKGROUND_CENSUS_MS);
-  refreshSoon();
+  refreshSoon(); // only if module arrives after an already-visible panel
   window.StudioFactoryBatchQuality = Object.freeze({ refresh });
 })();

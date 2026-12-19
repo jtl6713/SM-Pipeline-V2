@@ -22,7 +22,7 @@ test("Operations copy uses Quality Agent as the operator-facing umbrella", () =>
   assert.match(html, /id="operationsAgentRecapTo"/);
   assert.match(html, /id="operationsAgentRecapPlatform"/);
   assert.match(html, /id="operationsAgentProfileName"/);
-  assert.match(app, /OPERATIONS_QUALITY_POLL_MS = 60000/);
+  assert.match(app, /function startOperationsQualityPoll\(\) \{ stopOperationsQualityPoll\(\); \}/);
   assert.match(app, /Content Item ID .*Content Item Name .*Platform Output ID .*Platform Output Name/);
   assert.match(app, /<details class="ops-recap-card">/);
   assert.match(html, /Quality Agent — service lane/);

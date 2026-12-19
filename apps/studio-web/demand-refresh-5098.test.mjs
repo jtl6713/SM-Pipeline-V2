@@ -54,3 +54,43 @@ test("Ideas handoff: entry, re-entry, scope and manual each load once; idle/focu
   assert.equal(h.calls.length,4);assert.match(h.calls[2].url,/handoff_profile_id=b/);
   assert.match(h.node("ideasHandoffFreshness").textContent,/currentness not certified/);
 });
+
+test("age uses server observation time, preserves last successful time after failure, resets for new scope; tick makes no reads",()=>{
+  let now=180001, tick, reads=0;
+  const node={textContent:""};
+  class Clock extends Date {static now(){return now;}}
+  const window={setInterval(fn){tick=fn;return 1;}};
+  vm.runInNewContext(helper,{window,Date:Clock,document:{getElementById:()=>node},fetch(){reads++;}});
+  const {note}=window.StudioDemandRefresh;
+  note("age","a","verified",60001);
+  assert.equal(node.textContent,"Updated 2 min ago");
+  now+=60000;tick();assert.equal(node.textContent,"Updated 3 min ago");
+  note("age","a","failed");assert.match(node.textContent,/Updated 3 min ago · refresh failed/);
+  note("age","b","loading");assert.match(node.textContent,/Never checked/);
+  note("age","b","checked");assert.match(node.textContent,/currentness not certified/);
+  for(let i=0;i<10;i++){now+=60000;tick();}
+  assert.equal(reads,0);assert.match(node.textContent,/Checked 10 min ago/);
+});
+
+test("legacy Home, Production, Pipeline, Operations intake/queue/desk passive schedulers do not arm acquisition",()=>{
+  const app=fs.readFileSync(new URL("./assets/app-item4-1008.js",import.meta.url),"utf8");
+  const names=["stopDashboardPoll","scheduleDashboardPoll","ensureDashboardPoll","stopProductionPoll","scheduleProductionPoll","stopPipelinePoll","schedulePipelinePoll","stopIntakeFormRefresh","startIntakeFormRefresh","stopOperationsQualityPoll","startOperationsQualityPoll","stopOperationsQueuePoll","startOperationsQueuePoll"];
+  const chunks=names.map(name=>{
+    const start=app.indexOf("  function "+name+"(");
+    assert.notEqual(start,-1,name);
+    const end=app.indexOf("\n  }",start);
+    const line=app.slice(start,app.indexOf("\n",start));
+    return line.endsWith("}")?line:app.slice(start,end+4);
+  });
+  let timers=0, calls=0;
+  const ctx={document:{hidden:false},homePageActive:()=>true,$:()=>null,productionPageActive:()=>true,pipelinePageActive:()=>true,
+    dashboardPollTimer:null,productionPollTimer:null,pipelinePollTimer:null,pipelineCountdownTimer:null,pipelineNextRefreshAt:0,intakeFormRefreshTimer:null,operationsQualityPollTimer:null,operationsQueueTimer:0,
+    setTimeout(){timers++;},setInterval(){timers++;},clearTimeout(){},clearInterval(){},api(){calls++;}};
+  vm.createContext(ctx);
+  vm.runInContext(chunks.join("\n"),ctx);
+  for(const hidden of [false,true]){
+    ctx.document.hidden=hidden;
+    for(let i=0;i<60;i++)for(const name of names.filter(n=>/^(schedule|start|ensure)/.test(n)))ctx[name]();
+  }
+  assert.equal(timers,0);assert.equal(calls,0);
+});

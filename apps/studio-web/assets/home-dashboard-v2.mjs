@@ -8,7 +8,7 @@ function mount(){
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
  const button=(label,fn,cls)=>{const b=node('button',label,cls);b.type='button';b.addEventListener('click',fn);return b;};
  let snapshot=null,requestVersion=0,drawerVersion=0,loading=false,selected=null,lastLoad=0,retryTimer=0;
- let productionLoading=false;
+ let productionLoading=false, loadingKey="";
  let pinnedProduction=null,productionProfile='',productionFilter='all',productionOffset=0;
  const productionHost=document.getElementById('productionInventoryList');
  const productionScope=document.getElementById('productionInventoryProfile');
@@ -26,7 +26,7 @@ function mount(){
  const compareBtn=button('Compare Views',()=>setView('compare'));
  const chartBtn=button('Chart View',()=>setView('chart'));
  const tableBtn=button('Table View',()=>setView('table'));
- const refresh=button('Refresh',()=>{if(view!=='table')load(true);if(view!=='chart'){refreshTableProduction(true);document.getElementById('allProfilesRefresh')?.click();}});
+ const refresh=button('Refresh',()=>{if(view!=='table')load(true);if(view!=='chart'){document.getElementById('allProfilesRefresh')?.click();refreshTableProduction(true);}});
  controls.append(compareBtn,chartBtn,tableBtn,refresh);toolbar.append(heading,controls);
  const filters=node('div',undefined,'home-v2-filters');
  const selects={};
@@ -59,18 +59,31 @@ function mount(){
   view=next;try{localStorage.setItem(storageKey,view);}catch{}
   compareBtn.setAttribute('aria-pressed',String(view==='compare'));chartBtn.setAttribute('aria-pressed',String(view==='chart'));tableBtn.setAttribute('aria-pressed',String(view==='table'));
   legacy.hidden=view==='chart';comparisonNote.hidden=view!=='compare';filters.hidden=view==='table';status.hidden=view==='table';grid.hidden=view==='table';
-  if(view!=='table'&&(!snapshot||Date.now()-lastLoad>=30000)&&!loading)load(false);
-  if(view!=='chart')refreshTableProduction(false);
+  if(document.getElementById('page-dashboard')?.classList.contains('active')) enterHome();
  }
- async function get(path,params){
-  const q=new URLSearchParams(params);
-  const response=await fetch(path+'?'+q.toString(),{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
-  const data=await response.json();if(response.status===202&&data.pending===true)return data;if(!response.ok||data.ok!==true)throw Error(data.error||'Dashboard request unavailable');return data;
+ const pendingReads=new Map();
+ function get(path,params){
+  const q=new URLSearchParams(params);q.sort();
+  const key=path+'?'+q.toString();
+  if(pendingReads.has(key))return pendingReads.get(key);
+  const promise=(async()=>{
+   const response=await fetch(key,{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'},signal:AbortSignal.timeout(20000)});
+   const data=await response.json();if(response.status===202&&data.pending===true)return data;if(!response.ok||data.ok!==true)throw Error(data.error||'Dashboard request unavailable');return data;
+  })();
+  pendingReads.set(key,promise);
+  promise.finally(()=>{if(pendingReads.get(key)===promise)pendingReads.delete(key);}).catch(()=>{});
+  return promise;
  }
+ function enterHome(){
+  if(!document.getElementById('page-dashboard')?.classList.contains('active'))return;
+  if(view!=='table')void load(false);
+  if(view!=='chart'){window.StudioEnterLegacyHomeOverview?.();void refreshTableProduction(false);}
+ }
+ window.StudioEnterHomeDashboard=enterHome;
  async function load(force){
   if(view==='table')return;
-  if(retryTimer){window.clearTimeout(retryTimer);retryTimer=0;}
-  const version=++requestVersion,key=viewKey();loading=true;refresh.disabled=true;
+  const key=viewKey();if(loading&&loadingKey===key)return;
+  const version=++requestVersion;loadingKey=key;loading=true;refresh.disabled=true;
   const previous=views.get(key);
   if(previous&&snapshot!==previous){snapshot=previous;grid.replaceChildren(render(previous));}
   if(!previous&&snapshot){snapshot=null;grid.replaceChildren();}
@@ -78,14 +91,13 @@ function mount(){
   try{
    const data=await get('/api/profiles/overview/v2',{...filter,...(force?{refresh:'1'}:{})});
    if(version!==requestVersion)return;
-   if(data.pending===true){status.textContent=snapshot?'Showing previous snapshot · refresh pending':'First snapshot is preparing · Table View is available now';retryTimer=window.setTimeout(()=>{retryTimer=0;if(view!=='table')load(false);},10000);return;}
+   if(data.pending===true){status.textContent=snapshot?'Showing previous snapshot · refresh pending':'First snapshot is preparing · Table View is available now';return;}
    if(data.source!=='supabase'||!data.generation||!Array.isArray(data.panels))throw Error('Unverified dashboard source');
    if(!snapshot||snapshot.generation!==data.generation){const rendered=render(data);snapshot=data;grid.replaceChildren(rendered);}else snapshot=data;
    views.delete(key);views.set(key,snapshot);while(views.size>8)views.delete(views.keys().next().value);lastLoad=Date.now();
    setOptions(selects.profile,[['','All profiles'],...data.profiles.map(p=>[p.id,p.name])]);
    setOptions(selects.type,[['','All output types'],...data.outputTypes.map(x=>[x,x])]);
-   status.textContent=(data.stale?'Cached snapshot · update pending · ':'Supabase snapshot · ')+new Date(data.observedAt).toLocaleString()+' · Counts open matching records';
-   if(data.stale||data.refreshRequested){retryTimer=window.setTimeout(()=>{retryTimer=0;if(view!=='table'&&!drawer.open)load(false);},10000);}
+   status.textContent=(data.stale?'Cached snapshot · update pending · ':'Supabase snapshot · ')+new Date(data.observedAt).toLocaleString()+' · saved generation; currentness not certified';
   }catch(error){if(version===requestVersion)status.textContent=(snapshot?'Refresh failed; showing previous snapshot. ':'Dashboard unavailable. ')+String(error.message||error)+' · Table View remains available.';}
   finally{if(version===requestVersion){loading=false;refresh.disabled=false;}}
  }
@@ -251,8 +263,8 @@ function mount(){
    tableProductionMembers(inventory,profileId);
    pinnedProduction=inventory;productionProfile=profileId;productionFilter='all';productionOffset=0;renderProductionInventory();
   };
-  productionScope.addEventListener('change',()=>{productionProfile=productionScope.value;productionOffset=0;renderProductionInventory();});
-  for(const control of document.querySelectorAll('[data-production-inventory-filter]'))control.addEventListener('click',()=>{productionFilter=control.dataset.productionInventoryFilter;productionOffset=0;renderProductionInventory();});
+  productionScope.addEventListener('change',()=>{productionProfile=productionScope.value;productionOffset=0;renderProductionInventory();if(!pinnedProduction)void refreshTableProduction(false);});
+  for(const control of document.querySelectorAll('[data-production-inventory-filter]'))control.addEventListener('click',()=>{productionFilter=control.dataset.productionInventoryFilter;productionOffset=0;renderProductionInventory();if(!pinnedProduction)void refreshTableProduction(false);});
   document.getElementById('refreshProductionInventory')?.addEventListener('click',refreshProductionInventory);
   document.querySelector('#page-content [data-refresh="content"]')?.addEventListener('click',refreshProductionInventory);
   if(document.getElementById('page-content')?.classList.contains('active'))window.StudioEnterProductionInventory();
@@ -336,8 +348,7 @@ function mount(){
  }
  // Keep the original table mounted, with its existing refresh/actions intact.
  setView(view);
- // Refresh at a bounded interval only while Home and charts are visible (including comparison).
- window.setInterval(()=>{if(document.hidden)return;if(document.getElementById('page-dashboard')?.classList.contains('active')){if(view!=='table'&&!loading&&!drawer.open&&Date.now()-lastLoad>=30000)load(false);if(view!=='chart')refreshTableProduction(false);}else if(productionHost&&!pinnedProduction&&document.getElementById('page-content')?.classList.contains('active'))refreshTableProduction(false);},30000);
+
 }
 
  // Validate membership before publishing a generation to the Home table.

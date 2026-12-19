@@ -45,8 +45,9 @@ test("action counts and refresh are delegated once and point to exact Factory re
   assert.match(source, /if \(kind === "production"\)/);
 });
 
-test("cached authoritative snapshots and 12-second polling remain intact", () => {
-  assert.match(source, /POLL_MS = 12000/);
+test("cached authoritative snapshots and intentional navigation remain intact", () => {
+  assert.doesNotMatch(source, /POLL_MS = 12000|setInterval|visibilitychange/);
+  assert.match(source,/StudioEnterLegacyHomeOverview/);
   assert.match(source, /validOverviewRows\(rows\)/);
   assert.match(source, /function refreshMatchesSnapshot/);
   assert.match(source, /function overviewViewActive/);

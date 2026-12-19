@@ -210,7 +210,7 @@
  <article class="studio-hub-hello">
  <div class="studio-hub-hello-head">
  <p class="studio-hub-kicker" id="studioHubDate"></p>
- <p class="studio-hub-live" id="studioHubLive" aria-live="polite" hidden></p>
+ <span id="homeLegacyFreshness" class="subtle" role="status">Never checked</span> <p class="studio-hub-live" id="studioHubLive" aria-live="polite" hidden></p>
  </div>
  <h1>Scheduled content</h1>
  <ul class="studio-hub-scheduled" id="studioHubScheduled" aria-label="Scheduled content by platform">
@@ -326,14 +326,14 @@
  <div class="form-actions"><button type="button" class="secondary-button" id="cancelIdeaButton">Cancel</button><button type="submit" class="primary-button" id="createIdeaButton">Continue with selected idea</button></div>
  </form>
  </section>
- <section class="panel"><p id="ideasNextPullCountdown" class="idea-next-pull" role="status" aria-live="off">Next Idea Pull will be at — CT</p><div id="ideasList" class="table-wrap"></div></section>
+ <section class="panel"><span id="ideasInventoryFreshness" class="subtle" role="status">Never checked</span><p id="ideasNextPullCountdown" class="idea-next-pull" role="status" aria-live="off">Next Idea Pull will be at — CT</p><div id="ideasList" class="table-wrap"></div></section>
  </section>
 
  <section id="page-content" class="page production-page">
  <div class="page-heading ez-busy-panel production-page-heading" id="productionPageHeading">
  <h1>Production</h1>
  <div class="production-heading-actions">
- <span class="subtle" id="productionLiveHint">Checking for updates…</span>
+ <span id="productionDraftFreshness" class="subtle" role="status">Never checked</span> <span class="subtle" id="productionLiveHint">Refresh on demand</span>
  <button class="secondary-button production-refresh" data-refresh="content" title="Reload drafts and promoted items without interrupting photo uploads.">Refresh</button>
  </div>
  </div>
@@ -1295,7 +1295,7 @@
  </section>
 
  <section id="page-outputs" class="page" data-pipeline-workspace="list">
- <div class="page-heading pipeline-page-heading"><div><span class="eyebrow">Execution + creative review</span><h1>Pipeline</h1><p>Manage, review, schedule, and publish every platform output from one compact workspace.</p></div><div class="heading-actions pipeline-heading-actions"><span class="subtle" id="pipelineLiveHint">Checking for updates…</span><button class="secondary-button" data-refresh="outputs">Refresh</button><button type="button" class="primary-button" id="pipelineApproveAll" disabled>Approve All</button></div></div>
+ <div class="page-heading pipeline-page-heading"><div><span class="eyebrow">Execution + creative review</span><h1>Pipeline</h1><p>Manage, review, schedule, and publish every platform output from one compact workspace.</p></div><div class="heading-actions pipeline-heading-actions"><span id="pipelineInventoryFreshness" class="subtle" role="status">Never checked</span> <span class="subtle" id="pipelineLiveHint">Refresh on demand</span><button class="secondary-button" data-refresh="outputs">Refresh</button><button type="button" class="primary-button" id="pipelineApproveAll" disabled>Approve All</button></div></div>
 
  <div class="pipeline-workspace-selector" role="group" aria-label="Pipeline workspace">
    <button type="button" class="secondary-button" data-pipeline-workspace-view="list" aria-pressed="true">Content List</button>
@@ -2048,7 +2048,7 @@
  <button type="button" class="ops-card-tab" role="tab" id="operationsTabOversized" data-ops-tab="oversized" aria-controls="operationsOversizedPanel" aria-selected="false" tabindex="-1">Oversized videos</button>
  <button type="button" class="ops-card-tab" role="tab" id="operationsTabRepair" data-ops-tab="repair" aria-controls="operationsRepairPanel" aria-selected="false" tabindex="-1">Render repair</button>
  </nav>
- <div class="ops-tab-panel" id="operationsDeskPanel" data-ops-tab-panel="desk" role="tabpanel" aria-labelledby="operationsTabDesk">
+ <div class="ops-tab-panel" id="operationsDeskPanel" data-ops-tab-panel="desk" role="tabpanel" aria-labelledby="operationsTabDesk"><span id="operationsDeskFreshness" class="subtle" role="status">Never checked</span>
  <div class="panel-heading"><div><h2>Service desk</h2><p>Quality Agent — service lane. Stuck produce, render, crop, autonomous, and public /health. Worker cron still self-heals transients. Mode is the desk kill switch.</p></div>
  <label class="form-field" style="max-width:14rem"><span>Desk mode</span>
  <select id="operationsDeskMode" aria-label="Quality Agent desk mode">
@@ -2075,7 +2075,7 @@
  <button type="button" class="secondary-button" id="operationsQueueRefresh">Refresh queue</button>
  </div>
  <div class="ops-queue-summary" id="operationsQueueSummary" aria-live="polite"></div>
- <p class="subtle" id="operationsQueueMeta">Loading queue…</p>
+ <span id="operationsQueueFreshness" class="subtle" role="status">Never checked</span> <p class="subtle" id="operationsQueueMeta">Loading queue…</p>
  <div class="ops-multi-queues" id="operationsQueueList">
  <section class="ops-queue-block" aria-labelledby="opsRenderQueueHeading">
  <div class="ops-queue-block-head"><h3 id="opsRenderQueueHeading">Rendering Queue</h3><span class="ops-queue-count" id="opsRenderQueueCount">0</span></div>
@@ -2214,6 +2214,7 @@
  <div class="ops-tab-panel" id="operationsIntakePanel" data-ops-tab-panel="intake" role="tabpanel" aria-labelledby="operationsTabIntake" hidden>
  <div class="panel-heading"><div><h2>Library intake</h2><p>Studio scans the Drive ingestion folder every 10 minutes. If files remain after the first batch, intake keeps going until every file is compressed if needed, recorded, and moved out of the folder. Process intake if you want that drain to start now.</p></div>
  <div class="ops-inline-form" style="margin-top:0">
+ <button type="button" class="secondary-button" id="operationsIntakeRefresh">Refresh intake</button>
  <button type="button" class="secondary-button" id="operationsRunIntake">Process intake folder</button>
  <button type="button" class="secondary-button" id="operationsCapAudioSilence">Cap music leading silence</button>
  </div>
@@ -2228,7 +2229,7 @@
  <p id="operationsIntakeProgressLabel">Waiting to start…</p>
  <ol id="operationsIntakeStages" class="ops-intake-stages"></ol>
  </div>
- <p class="subtle" id="operationsIntakeMeta"></p>
+ <span id="operationsIntakeFreshness" class="subtle" role="status">Never checked</span> <p class="subtle" id="operationsIntakeMeta"></p>
  </div>
  <div class="ops-tab-panel ops-analytics-panel" id="operationsAnalyticsPanel" data-ops-tab-panel="analytics" role="tabpanel" aria-labelledby="operationsTabAnalytics" hidden>
  <div class="panel-heading"><div><h2>Analytics</h2><p>Seasonal posting-time and caption guidance from similar accounts. The grid counts their public posts by weekday and Chicago time. Gold marks your upcoming scheduled posts.</p></div></div>
@@ -2330,12 +2331,12 @@
  <option value="YouTube">YouTube</option>
  </select></label>
  <button type="button" class="secondary-button" id="operationsAgentRecapPastHour">Past hour</button>
- <span class="subtle ops-recap-refresh-meta" id="operationsAgentRefreshMeta">Auto-refreshes every minute.</span>
+ <span class="subtle ops-recap-refresh-meta" id="operationsAgentRefreshMeta">Never checked.</span>
  </div>
  <section class="factory-batch-quality-panel" id="operationsFactoryBatchQuality" aria-labelledby="operationsFactoryBatchQualityHeading">
   <div class="factory-batch-quality-head">
     <h3 id="operationsFactoryBatchQualityHeading">Factory batch health · selected profile</h3>
-    <button type="button" class="secondary-button" id="operationsFactoryBatchQualityRefresh">Refresh Factory health</button>
+    <span id="operationsFactoryQualityFreshness" class="subtle" role="status">Never checked</span> <button type="button" class="secondary-button" id="operationsFactoryBatchQualityRefresh">Refresh Factory health</button>
   </div>
   <div id="operationsFactoryBatchQualitySignals" aria-live="polite">
     <p class="subtle">Checking the latest Factory batch in R2…</p>
@@ -2516,7 +2517,7 @@
   <button class="secondary-button" id="factoryDeskRefresh" data-refresh="factory">Refresh</button>
  </div>
  </div>
- <div class="form-message" id="factoryDeskStatus" aria-live="polite">Open Factory to load lanes.</div>
+ <span id="factoryDeskFreshness" class="subtle" role="status">Never checked</span> <div class="form-message" id="factoryDeskStatus" aria-live="polite">Open Factory to load lanes.</div>
  <section id="factoryProducerProgress" class="factory-producer-progress" aria-label="Producer change request activity" hidden>
   <div class="factory-producer-progress-head">
    <div><h2>Producer change request progress</h2><p>Saved requests remain visible after a refresh. Status is checked from the Production Request every 10 seconds while Factory is open. No automatic publishing.</p></div>
@@ -2560,7 +2561,7 @@
     </summary>
     <div class="factory-batch-quality-body">
       <div class="factory-batch-quality-actions">
-        <button type="button" class="secondary-button" id="factoryBatchQualityRefresh">Refresh findings</button>
+        <span id="factoryQualityFreshness" class="subtle" role="status">Never checked</span> <button type="button" class="secondary-button" id="factoryBatchQualityRefresh">Refresh findings</button>
       </div>
       <div id="factoryBatchQualitySignals" aria-live="polite"><p class="subtle">Checking findings…</p></div>
     </div>

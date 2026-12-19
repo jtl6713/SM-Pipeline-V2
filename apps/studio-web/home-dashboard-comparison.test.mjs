@@ -17,8 +17,8 @@ function harness(saved){
  let legacyRefreshes=0,requests=0;
  oldRefresh.handlers.click=()=>legacyRefreshes++;
  const storage=new Map(saved?[['studio.home.dashboard.view.v3',saved]]:[]);
- const document={getElementById:id=>({homeDashboardV2:root,allProfilesOverview:legacy,allProfilesRefresh:oldRefresh}[id]),createElement:t=>new El(t)};
- vm.runInNewContext(source,{chartPalette,colorSwatch,document,window:{setInterval(){}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},URLSearchParams,Date,fetch:()=>{requests++;return new Promise(()=>{});}});
+ const document={getElementById:id=>({homeDashboardV2:root,allProfilesOverview:legacy,allProfilesRefresh:oldRefresh,'page-dashboard':{classList:{contains:()=>true}}}[id]),createElement:t=>new El(t)};
+ vm.runInNewContext(source,{chartPalette,colorSwatch,document,window:{setInterval(){}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},URLSearchParams,AbortSignal,Date,fetch:()=>{requests++;return new Promise(()=>{});}});
  const byLabel=label=>elements.find(e=>e.tag==='button'&&e.textContent===label);
  const charts=elements.find(e=>e.className==='home-v2-grid');
  return {legacy,charts,byLabel,storage,requests:()=>requests,legacyRefreshes:()=>legacyRefreshes};
@@ -27,8 +27,8 @@ test('comparison defaults to both mounted views; independent modes and compariso
  const h=harness();
  assert.equal(h.legacy.hidden,false);assert.equal(h.charts.hidden,false);
  assert.equal(h.byLabel('Compare Views').attrs['aria-pressed'],'true');
- assert.equal(h.requests(),2); // chart aggregate plus independent production inventory
- h.byLabel('Refresh').click();assert.equal(h.legacyRefreshes(),1);assert.equal(h.requests(),3);
+ assert.equal(h.requests(),1); // both use the same concurrent aggregate response
+ h.byLabel('Refresh').click();assert.equal(h.legacyRefreshes(),1);assert.equal(h.requests(),1);
  h.byLabel('Chart View').click();assert.equal(h.legacy.hidden,true);assert.equal(h.charts.hidden,false);
  h.byLabel('Table View').click();assert.equal(h.legacy.hidden,false);assert.equal(h.charts.hidden,true);
  h.byLabel('Compare Views').click();assert.equal(h.legacy.hidden,false);assert.equal(h.charts.hidden,false);

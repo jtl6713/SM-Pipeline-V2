@@ -141,7 +141,7 @@ test("Home dashboard exposes only actionable counts and filtered destinations", 
   assert.doesNotMatch(app, /if \(filter === "approval"\) return creativeCanApproveForPublishing\(record\) && !pipelineRecordIsAzAutoQueue\(record\)/);
 });
 
-test("Home metric cards use count tones and Airtable-safe polling", () => {
+test("Home metric cards use count tones and demand-only reads", () => {
   assert.match(app, /function dashboardCardTone\(view, number\)/);
   assert.match(app, /if \(view === "manual" \|\| view === "failed"\)/);
   assert.match(app, /if \(count <= 2\) return "warn"/);
@@ -155,12 +155,12 @@ test("Home metric cards use count tones and Airtable-safe polling", () => {
   assert.match(app, /let dashboardPollDelayMs = DASHBOARD_POLL_MS/);
   assert.match(app, /function scheduleDashboardPoll\(/);
   assert.match(app, /function ensureDashboardPoll\(/);
-  assert.match(app, /Promise\.resolve\(tick\)\.finally\(scheduleDashboardPoll\)/);
-  assert.match(app, /const tick = dashboardInflight \? Promise\.resolve\(\) : loadDashboard\(true, \{ snapshotOnly: true \}\)/);
-  assert.match(app, /if \(!force && dashboardInflight && dashboardInflightKey === key\)/);
+  assert.doesNotMatch(app, /Promise\.resolve\(tick\)\.finally\(scheduleDashboardPoll\)/);
+  assert.match(app, /function scheduleDashboardPoll\(\) \{\s*stopDashboardPoll\(\)/);
+  assert.match(app, /if \(dashboardInflight && dashboardInflightKey === key\)/);
   assert.match(app, /dashboardInflight = run;/);
   assert.doesNotMatch(app, /dashboardInflight = run\.finally/);
-  assert.match(app, /api\(`\/api\/outputs\?limit=250\$\{snapshotOnly \? "&refresh=0" : ""\}&_=\$\{stamp\}`, \{ timeoutMs: 8000, retries: 0 \}/);
+  assert.match(app, /api\(`\/api\/outputs\?limit=250`, \{ timeoutMs: 8000, retries: 0 \}/);
   assert.doesNotMatch(app, /Pipeline data is waiting on Airtable/);
   assert.doesNotMatch(html, /id="recentOutputs"/);
   assert.match(app, /showStudioPage\("outputs", \{ pipelineFilter: nextFilter \}\)/);

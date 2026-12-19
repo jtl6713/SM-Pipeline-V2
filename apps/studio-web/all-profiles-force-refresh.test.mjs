@@ -40,19 +40,21 @@ test("failure and cooldown retain old data with compact age messaging", () => {
   assert.match(source, /cacheAgeLabel\(\)/);
 });
 
-test("normal twelve-second polling never calls the force-refresh POST", () => {
+test("intentional overview loads never call force-refresh POST", () => {
   const loadStart = source.indexOf("async function load(");
   const loadEnd = source.indexOf("const cachedNow", loadStart);
   const loadBody = source.slice(loadStart, loadEnd);
-  assert.match(loadBody, /\/api\/profiles\/overview\?_=/);
+  assert.match(loadBody, /\/api\/profiles\/overview\?/);
   assert.doesNotMatch(loadBody, /profiles\/overview\/refresh"/);
-  assert.match(source, /POLL_MS = 12000/);
+  assert.doesNotMatch(source, /setInterval|visibilitychange|retrySoon/);
+  assert.match(source, /StudioEnterLegacyHomeOverview = \(\) => load/);
 });
 
 test("durable refresh status continues independently of Home visibility", () => {
-  assert.match(source, /Durable refresh[\s\S]*leaving Home does not cancel a refresh/);
+  assert.match(source, /state\.refreshDeadline && Date\.now\(\) >= state\.refreshDeadline/);
+  assert.match(source, /if \(!state\.refreshOperationId\) return/);
   assert.match(source, /scheduleRefreshStatusPoll/);
-  assert.match(source, /syncRefreshStatus\(\{ quiet: true \}\)/);
+  assert.match(source, /if \(state\.refreshOperationId\)[\s\S]*syncRefreshStatus/);
 });
 
 

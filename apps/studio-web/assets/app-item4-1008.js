@@ -747,6 +747,13 @@
       return;
     }
     if (selectedProfileId !== profile.id) {
+      dashboardCache = {metrics:{},ideas:[],content:[],outputs:[]};
+      ideasCache = [];
+      operationsQualityDeskSnapshot = null;
+      operationsQualityActivitySnapshot = null;
+      operationsQueueRows = [];
+      operationsQueueBundles = {rendering:[],publishing:[],end_to_end:[]};
+      dashboardLoadGeneration++;
       pipelineManualAllProfiles = false;
       pipelineOwnerActionRequestGeneration += 1;
       profileFeedbackRevision += 1;
@@ -1077,7 +1084,7 @@
     }
     if (next === "operations") {
       const parsed = parseOperationsLocation();
-      showOperationsView(parsed.view, parsed.tab);
+      showOperationsView(parsed.view, parsed.tab, {skipLoad:true});
     }
     loadPage(isHubPage(next) ? "home" : next);
     scrollStudioToTop();
@@ -1326,6 +1333,7 @@
   });
 
   $("operationsProfilesRefresh")?.addEventListener("click", () => { loadOperationsProfilesPanel().catch(() => {}); });
+  $("operationsIntakeRefresh")?.addEventListener("click", () => refreshLibraryIntakeForm().catch(()=>{}));
   $("operationsQueueRefresh")?.addEventListener("click", () => {
     loadOperationsQueue().catch(() => {});
   });
@@ -1440,42 +1448,26 @@
       intakeFormRefreshTimer = null;
     }
   }
-  function startIntakeFormRefresh() {
-    if (intakeFormRefreshTimer) return;
-    intakeFormRefreshTimer = setInterval(() => {
-      refreshLibraryIntakeForm().catch(() => {});
-    }, INTAKE_FORM_REFRESH_MS);
-  }
+  function startIntakeFormRefresh() { stopIntakeFormRefresh(); }
   async function refreshLibraryIntakeForm() {
     if (activeNavPage() !== "operations" || document.hidden) return;
     if (intakeFormRefreshInFlight || intakePollTimer) return;
     intakeFormRefreshInFlight = true;
+    const scope = selectedProfileId;
     try {
       const qs = intakePollStartedAt
         ? `?started_at=${encodeURIComponent(intakePollStartedAt)}`
         : "";
       const status = await api(`/api/operations/intake${qs}`);
-      if (status.library_intake) renderLibraryIntakeNotice(status.library_intake);
+      if (scope !== selectedProfileId || activeNavPage() !== "operations") return;
+      if (status.library_intake) { renderLibraryIntakeNotice(status.library_intake); noteInventoryCheck("operationsIntakeFreshness", selectedProfileId, "checked"); }
       if (intakePollStartedAt && !intakeIsFinished(status)) showIntakeProgress(status);
     } catch {
-      /* keep the last successful intake snapshot */
+      noteInventoryCheck("operationsIntakeFreshness", selectedProfileId, "failed"); // keep the last successful intake snapshot
     } finally {
       intakeFormRefreshInFlight = false;
     }
   }
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      stopIntakeFormRefresh();
-      stopOperationsQualityPoll();
-      return;
-    }
-    if (activeNavPage() === "operations") {
-      startIntakeFormRefresh();
-      startOperationsQualityPoll();
-      refreshLibraryIntakeForm().catch(() => {});
-      refreshOperationsQualityAgent({ silent: true }).catch(() => {});
-    }
-  });
   function intakeIsFinished(status) {
     return Boolean(status?.complete || status?.failed || status?.a2?.result === "empty");
   }
@@ -2420,6 +2412,10 @@
     return isHubPage(studioPage);
   }
 
+  function noteInventoryCheck(id, scope, state, observedAt = null) {
+    window.StudioDemandRefresh?.note(id, String(scope || ""), state, observedAt);
+  }
+
   function stopDashboardPoll() {
     if (dashboardPollTimer) {
       clearTimeout(dashboardPollTimer);
@@ -2435,23 +2431,7 @@
   }
 
   function scheduleDashboardPoll() {
-    if (dashboardPollTimer) {
-      clearTimeout(dashboardPollTimer);
-      dashboardPollTimer = null;
-    }
-    if (!homePageActive() || document.hidden) {
-      stopDashboardPoll();
-      return;
-    }
-    // Wall-clock cadence: tick even when Airtable is slow. Snapshot polls skip rebuilds.
-    // Skip overlapping fetches so polls cannot stack and starve the loop.
-    dashboardPollTimer = setTimeout(() => {
-      dashboardPollTimer = null;
-      if (!homePageActive() || document.hidden) return;
-      const tick = dashboardInflight ? Promise.resolve() : loadDashboard(true, { snapshotOnly: true });
-      Promise.resolve(tick).finally(scheduleDashboardPoll);
-    }, dashboardPollDelayMs);
-    updateDashboardLiveHint();
+    stopDashboardPoll(); // display inventory is demand-only
   }
 
   function ensureDashboardPoll() {
@@ -2553,33 +2533,35 @@
   async function loadDashboard(force = false, { snapshotOnly = false } = {}) {
     const key = selectedProfileId || "default";
     // Background polls coalesce. Refresh / force always starts a new read.
-    if (!force && dashboardInflight && dashboardInflightKey === key) {
+    if (!homePageActive()) return;
+    if (dashboardInflight && dashboardInflightKey === key) {
       ensureDashboardPoll();
       updateDashboardLiveHint();
       return dashboardInflight;
     }
     const generation = ++dashboardLoadGeneration;
     const run = (async () => {
+      noteInventoryCheck("homeLegacyFreshness", key, "loading");
       updateDashboardLiveHint();
       try {
         // Lean Pipeline outputs feed powers Scheduled counts + metric cards only.
         // The old Home "Recent platform outputs" table was removed — Joseph never used it.
-        const stamp = Date.now();
         const [outputsSettled, ideasSettled] = await Promise.all([
           // Fail soft fast on home — long retries left cards stuck on stale zeros.
-          api(`/api/outputs?limit=250${snapshotOnly ? "&refresh=0" : ""}&_=${stamp}`, { timeoutMs: 8000, retries: 0 }).then(
+          api(`/api/outputs?limit=250`, { timeoutMs: 8000, retries: 0 }).then(
             (value) => ({ ok: true, value }),
             (error) => ({ ok: false, error }),
           ),
-          api(`/api/ideas?limit=100${snapshotOnly ? "&refresh=0" : ""}&_=${stamp}`, { timeoutMs: 8000, retries: 0 }).then(
+          api(`/api/ideas?limit=100`, { timeoutMs: 8000, retries: 0 }).then(
             (value) => ({ ok: true, value }),
             (error) => ({ ok: false, error }),
           ),
         ]);
-        if (generation !== dashboardLoadGeneration) return;
-        if (!outputsSettled.ok) throw outputsSettled.error || new Error("Outputs unavailable");
+        if (generation !== dashboardLoadGeneration || key !== (selectedProfileId || "default")) return;
+        if (!outputsSettled.ok || !Array.isArray(outputsSettled.value?.records)) throw outputsSettled.error || new Error("Outputs unavailable");
         const outputs = Array.isArray(outputsSettled.value?.records) ? outputsSettled.value.records : [];
         if (outputsSettled.value?.refreshing && !outputs.length) {
+          noteInventoryCheck("homeLegacyFreshness", key, "unverified");
           renderScheduledContentOverview(dashboardCache.outputs || []);
           renderDashboardMetrics();
           updateDashboardLiveHint();
@@ -2599,12 +2581,14 @@
           outputs,
         };
         dashboardLastRefreshAt = Date.now();
+        noteInventoryCheck("homeLegacyFreshness", key, ideasSettled.ok && Array.isArray(ideasSettled.value?.records) && !ideasSettled.value?.stale && !outputsSettled.value?.stale && !outputsSettled.value?.refreshing ? "checked" : "unverified");
         dashboardPollDelayMs = DASHBOARD_POLL_MS;
         renderScheduledContentOverview(outputs);
         renderDashboardMetrics();
         updateDashboardLiveHint();
       } catch (e) {
         if (generation !== dashboardLoadGeneration) return;
+        noteInventoryCheck("homeLegacyFreshness", key, "failed");
         dashboardPollDelayMs = Math.min(
           DASHBOARD_POLL_MAX_MS,
           Math.max(DASHBOARD_POLL_MS, dashboardPollDelayMs * 2),
@@ -4611,6 +4595,8 @@
     $("ideaManageDrawer").classList.add("open");
     $("ideaManageDrawer").setAttribute("aria-hidden", "false");
     document.body.classList.add("drawer-open");
+    managedIdeaPollStartedAt = Date.now();
+    scheduleIdeasPoll();
     // Paint persisted asset IDs immediately; enrich labels/clip thumbnails without blocking Manage.
     hydrateIdeaAssignedAssets(idea).catch((error) => {
       console.warn("Manage Idea assigned media hydration failed", error);
@@ -4652,6 +4638,7 @@
     $("ideaDrawerBackdrop").hidden = true;
     document.body.classList.remove("drawer-open");
     activeIdea = null;
+    stopIdeasPoll();
     setManageMessage();
     return true;
   }
@@ -18951,19 +18938,32 @@ function timedScriptAssetLabel(asset, index) {
     return !new Set(["production", "review", "approved", "publishing", "complete"]).has(stage);
   }
 
-  async function loadProductionRequests({ silent = false } = {}) {
+  let productionDraftFlight = null, productionDraftVerifiedScope = "", productionDraftGeneration = 0;
+  function loadProductionRequests(options = {}) {
+    const scope=selectedProfileId;
+    if (productionDraftFlight?.scope===scope) return productionDraftFlight.promise;
+    const generation=++productionDraftGeneration;
+    const flight={scope,promise:loadProductionRequestsOnce(options,scope,generation)};
+    productionDraftFlight=flight;
+    flight.promise.finally(()=>{if(productionDraftFlight===flight)productionDraftFlight=null;}).catch(()=>{});
+    return flight.promise;
+  }
+  async function loadProductionRequestsOnce({ silent = false } = {}, scope, generation) {
     const target = $("productionRequestList");
+    noteInventoryCheck("productionDraftFreshness", scope, "loading");
     const listPanel = $("productionRequestListPanel");
     if (!target) return;
     if (silent && item4Uploading) return;
-    if (!silent) target.innerHTML = '<div class="empty production-empty"><strong>Loading drafts…</strong></div>';
+    const keep = productionDraftVerifiedScope === scope;
+    if (!silent && !keep) target.innerHTML = '<div class="empty production-empty"><strong>Loading drafts…</strong></div>';
     try {
-      const profile = selectedProfileId;
-      const result = await api("/api/production-requests?limit=100");
-      if (profile !== selectedProfileId) return;
+      const result = await api("/api/production-requests?limit=100", {retries:0});
+      if (scope !== selectedProfileId || generation!==productionDraftGeneration) return;
       if (result?.production_mode_scope !== "manual" || !Array.isArray(result.records)) {
         throw new Error("Manual Production authority could not be verified. No requests were opened.");
       }
+      productionDraftVerifiedScope=scope;
+      noteInventoryCheck("productionDraftFreshness", scope, "checked");
       const drafts = result.records.filter(record => record.production_mode === "manual" && record.production_source === "idea" && productionRequestIsOpenDraft(record));
       if (listPanel) listPanel.hidden = !drafts.length;
       if (!drafts.length) {
@@ -19060,8 +19060,12 @@ function timedScriptAssetLabel(asset, index) {
       });
       productionDecorateTooltips(target);
     } catch (e) {
+      if (scope !== selectedProfileId || generation!==productionDraftGeneration) return;
+      noteInventoryCheck("productionDraftFreshness", scope, "failed");
+      // Draft controls cannot remain actionable on unverified authority.
       if (listPanel) listPanel.hidden = false;
-      target.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`;
+      if (keep) target.querySelectorAll("[data-pr-id]").forEach(button=>{button.disabled=true;});
+      else target.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`;
     }
   }
 
@@ -19845,10 +19849,23 @@ function timedScriptAssetLabel(asset, index) {
     });
   }
 
-  async function loadIdeas() {
-    const target = $("ideasList"), profile=selectedProfileId;
+  let ideasLoadFlight = null, ideasVerifiedScope = "", ideasLoadGeneration = 0;
+  function loadIdeas() {
+    const scope = selectedProfileId;
+    if (ideasLoadFlight?.scope === scope) return ideasLoadFlight.promise;
+    const generation = ++ideasLoadGeneration;
+    const flight = { scope, promise: loadIdeasOnce(scope, generation) };
+    ideasLoadFlight = flight;
+    flight.promise.finally(() => { if (ideasLoadFlight === flight) ideasLoadFlight = null; });
+    return flight.promise;
+  }
+  async function loadIdeasOnce(profile, generation) {
+    const target = $("ideasList");
+    if (!target) return;
+    const keep = ideasVerifiedScope === profile && !!target.querySelector("table");
+    noteInventoryCheck("ideasInventoryFreshness", profile, "loading");
     existingIdeaModeChoiceAvailable=false;
-    target.innerHTML = '<div class="empty">Loading ideas…</div>';
+    if (!keep) target.innerHTML = '<div class="empty">Loading ideas…</div>';
     try {
       // The ordinary list route is intentionally stale-while-revalidate.
       // Intake is an administrative lifecycle screen: never classify a
@@ -19857,7 +19874,7 @@ function timedScriptAssetLabel(asset, index) {
         api("/api/ideas?limit=100&unpromoted=1&fresh=1", { timeoutMs: 20000, retries: 1 }),
         api("/api/production-mode/capabilities",{timeoutMs:8000,retries:0}).catch(()=>null),
       ]);
-      if(profile!==selectedProfileId)return;
+      if(profile!==selectedProfileId || generation!==ideasLoadGeneration)return;
       existingIdeaModeChoiceAvailable=caps?.existing_idea_mode_transition_enabled===true;
       // The list already fetches the same capabilities as Manage. Apply the
       // verified guard before rendering workflow labels, including first load.
@@ -19866,15 +19883,28 @@ function timedScriptAssetLabel(asset, index) {
         throw new Error("Could not verify live idea statuses. Reopen Ideas to retry; no stale list was shown.");
       }
       const records = result.records;
+      if (keep && ideasCountsBusy()) {
+        noteInventoryCheck("ideasInventoryFreshness", profile, "unverified");
+        return;
+      }
+      const unchanged = keep && JSON.stringify(ideasCache)===JSON.stringify(records);
       ideasCache = records;
+      ideasVerifiedScope = profile;
       populateIdeaExistingSelect(records);
-      renderIdeasTable(target, records);
+      const scrollTop = target.querySelector(".idea-window-body")?.scrollTop || 0;
+      if (!unchanged) renderIdeasTable(target, records);
+      const body = target.querySelector(".idea-window-body");
+      if (body) body.scrollTop = scrollTop;
+      noteInventoryCheck("ideasInventoryFreshness", profile, result.observed_at || result.snapshot_at ? "verified" : "checked", result.observed_at || result.snapshot_at);
     } catch (e) {
-      if(profile!==selectedProfileId)return;
+      if(profile!==selectedProfileId || generation!==ideasLoadGeneration)return;
       existingIdeaModeChoiceAvailable=false;
-      ideasCache = [];
-      populateIdeaExistingSelect([]);
-      target.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`;
+      noteInventoryCheck("ideasInventoryFreshness", profile, "failed");
+      if (!keep) {
+        ideasCache = [];
+        populateIdeaExistingSelect([]);
+        target.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`;
+      }
     } finally {
       if (profile === selectedProfileId && ideasPageActive()) scheduleIdeasPoll();
     }
@@ -19889,6 +19919,7 @@ function timedScriptAssetLabel(asset, index) {
   const IDEAS_POLL_MS = 20000;
   let ideasPollTimer = null;
   let ideasPollInFlight = false;
+  let managedIdeaPollStartedAt = 0;
 
   function ideasPageActive() {
     return Boolean($("page-ideas")?.classList.contains("active"));
@@ -19932,20 +19963,30 @@ function timedScriptAssetLabel(asset, index) {
     }
   }
 
+  function managedIdeaHasActiveProgress(idea = activeIdea) {
+    if (!idea?.id || !ideasPageActive() || document.hidden || !$("ideaManageDrawer")?.classList.contains("open")) return false;
+    const states = [idea.selected_vo_pending?.status, idea.automatic_progress?.status].map(x => String(x || "").toLowerCase());
+    return states.some(x => ["queued", "running", "processing", "pending", "preparing", "retry_wait"].includes(x));
+  }
+
   function scheduleIdeasPoll() {
     stopIdeasPoll();
-    if (!ideasPageActive() || document.hidden) return;
+    if (!managedIdeaHasActiveProgress()) return;
+    if (!managedIdeaPollStartedAt) managedIdeaPollStartedAt=Date.now();
+    if (Date.now()-managedIdeaPollStartedAt>10*60*1000) return;
     ideasPollTimer = setTimeout(() => {
       ideasPollTimer = null;
-      refreshIdeasCounts().finally(scheduleIdeasPoll);
+      refreshManagedAutomaticProgress(selectedProfileId).then(active=>{if(active!==false)scheduleIdeasPoll();});
     }, IDEAS_POLL_MS);
   }
 
   async function refreshManagedAutomaticProgress(profile) {
     const idea=activeIdea;
+    if (!managedIdeaHasActiveProgress(idea) || ideasPollInFlight) return;
     if (!idea?.id || (idea.production_mode!=="automatic" && !(idea.content_type==="Photo Set" && ideaHasProductionRequest(idea) && idea.production_mode!=="manual")) || !$("ideaManageDrawer")?.classList.contains("open") ||
         !(idea.selected_vo_pending || ideaHasProductionRequest(idea) || idea.automatic_progress) ||
         candidateMediaBusy || selectedVoInFlight.has(idea.id) || prepareReviewInFlight.has(idea.id)) return;
+    ideasPollInFlight = true;
     try {
       const {record}=await api("/api/ideas/"+encodeURIComponent(idea.id),{timeoutMs:8000,retries:0});
       if (!record || record.id!==idea.id || activeIdea?.id!==idea.id || selectedProfileId!==profile ||
@@ -19955,41 +19996,15 @@ function timedScriptAssetLabel(asset, index) {
       if (managedIdeaDraftDirty() || managedIdeaProductionDirty() || managedCandidateMediaDirty()) {
         const workflow=$("ideaWorkflowSummary");
         if (workflow) workflow.innerHTML=ideaWorkflowMarkup(record);
-        return;
+        return managedIdeaHasActiveProgress(record);
       }
       if (ideaCountFingerprint([activeIdea])!==ideaCountFingerprint([record])) updateIdeaDrawer(record);
-    } catch { /* Keep the last confirmed state; normal Ideas polling retries. */ }
+      return managedIdeaHasActiveProgress(record);
+    } catch { /* Retain last confirmed exact status. */ } finally { ideasPollInFlight = false; }
   }
 
-  async function refreshIdeasCounts() {
-    if (ideasPollInFlight || !ideasPageActive() || document.hidden) return;
-    ideasPollInFlight = true;
-    const profile = selectedProfileId;
-    const target = $("ideasList");
-    try {
-      const result = await api("/api/ideas?limit=100&unpromoted=1&fresh=1", { timeoutMs: 20000, retries: 0 });
-      if (profile !== selectedProfileId || !ideasPageActive() || document.hidden) return;
-      if (result?.live !== true || !Array.isArray(result.records)) return;
-      if (ideasCountsBusy()) return;
-      await refreshManagedAutomaticProgress(profile);
-      if (profile !== selectedProfileId || !ideasPageActive() || document.hidden) return;
-      const before = ideaCountFingerprint(ideasCache);
-      ideasCache = result.records;
-      populateIdeaExistingSelect(result.records);
-      if (before === ideaCountFingerprint(result.records) || !target) return;
-      const windowY = window.scrollY;
-      const body = target.querySelector(".idea-window-body");
-      const bodyTop = body ? body.scrollTop : 0;
-      renderIdeasTable(target, result.records);
-      window.scrollTo(0, windowY);
-      const nextBody = target.querySelector(".idea-window-body");
-      if (nextBody) nextBody.scrollTop = bodyTop;
-    } catch {
-      // Keep the last confirmed list. The next tick retries.
-    } finally {
-      ideasPollInFlight = false;
-    }
-  }
+  // Explicit list read (no scheduled callers).
+  async function refreshIdeasCounts() { return loadIdeas(); }
 
   function productionPageActive() {
     return Boolean($("page-content")?.classList.contains("active"));
@@ -20019,21 +20034,10 @@ function timedScriptAssetLabel(asset, index) {
       clearTimeout(productionPollTimer);
       productionPollTimer = null;
     }
-    if ($("productionLiveHint") && !productionPageActive()) setProductionLiveHint("Open Production to watch live updates");
+    if ($("productionLiveHint") && !productionPageActive()) setProductionLiveHint("Refresh on demand");
   }
 
-  function scheduleProductionPoll() {
-    stopProductionPoll();
-    if (!productionPageActive() || document.hidden) {
-      if (productionPageActive() && document.hidden) setProductionLiveHint("Paused while this tab is in the background");
-      return;
-    }
-    productionPollTimer = setTimeout(() => {
-      productionPollTimer = null;
-      setProductionLiveHint("Live · refreshing…");
-      refreshProductionPage({ silent: true }).finally(scheduleProductionPoll);
-    }, PRODUCTION_POLL_MS);
-  }
+  function scheduleProductionPoll() { stopProductionPoll(); }
 
   function productionContentNeedsWork(record) {
     if (!record) return false;
@@ -20117,18 +20121,18 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   async function refreshProductionPage({ silent = false } = {}) {
-    if (silent && productionPollInFlight) return;
+    if (productionPollInFlight) return;
     productionPollInFlight = true;
     if (!silent) setProductionLiveHint("Refreshing…");
     try {
       await loadProductionRequests({ silent });
-      if (productionPageActive() && !document.hidden) setProductionLiveHint("Live · refreshed just now");
+      if (productionPageActive() && !document.hidden) setProductionLiveHint("Refresh on demand");
     } catch (e) {
       if (!silent) {
         const target = $("contentList");
         if (target) target.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`;
       } else {
-        setProductionLiveHint("Live update failed · retrying");
+        setProductionLiveHint("Refresh failed · use Refresh");
       }
     } finally {
       productionPollInFlight = false;
@@ -26088,13 +26092,14 @@ function timedScriptAssetLabel(asset, index) {
       setPipelineScheduleGridMessage(message);
     }
     try {
-      const result = await api(pipelineScheduleGridApiPath({ fresh: Boolean(options?.fresh) }), { timeoutMs: 15000, retries: 1 });
+      const result = await api(pipelineScheduleGridApiPath({ fresh: true }), { timeoutMs: 15000, retries: 1 });
       if (!isCurrent()) return;
       if (result?.read_source !== "supabase" || !Array.isArray(result.records) || result.schedule_error) {
         throw new Error("Authoritative schedule unavailable. No schedule changes are enabled.");
       }
       pipelineScheduleGridRecords = result.records;
       pipelineScheduleGridVerified = true;
+      noteInventoryCheck("pipelineInventoryFreshness", profileAtRequest+"|calendar", result.observed_at ? "verified" : "checked", result.observed_at);
       renderPipelineScheduleGrid(pipelineScheduleGridRecords);
       const selectedCurrent = pipelineScheduleGridRecords.find((row) => row.id === pipelineScheduleSelectedOutputId);
       if (selectedCurrent) pipelineScheduleSelectedRecord = selectedCurrent;
@@ -26106,6 +26111,7 @@ function timedScriptAssetLabel(asset, index) {
       } else if (message) setPipelineScheduleGridMessage("");
     } catch (error) {
       if (!isCurrent()) return;
+      noteInventoryCheck("pipelineInventoryFreshness", profileAtRequest+"|calendar", "failed");
       pipelineScheduleGridVerified = false;
       pipelineScheduleGridRecords = [];
       pipelineScheduleSelectedRecord = null;
@@ -26926,7 +26932,7 @@ function timedScriptAssetLabel(asset, index) {
       pipelineCountdownTimer = null;
     }
     pipelineNextRefreshAt = 0;
-    if ($("pipelineLiveHint") && !pipelinePageActive()) setPipelineLiveHint("Open Pipeline to watch live updates");
+    if ($("pipelineLiveHint") && !pipelinePageActive()) setPipelineLiveHint("Refresh on demand");
   }
 
   function updatePipelineCountdownHint() {
@@ -26941,26 +26947,7 @@ function timedScriptAssetLabel(asset, index) {
     setPipelineLiveHint(`Live · refreshing in ${seconds} second${seconds === 1 ? "" : "s"}`);
   }
 
-  function schedulePipelinePoll() {
-    stopPipelinePoll();
-    if (!pipelinePageActive() || document.hidden) {
-      if (pipelinePageActive() && document.hidden) setPipelineLiveHint("Paused while this tab is in the background");
-      return;
-    }
-    pipelineNextRefreshAt = Date.now() + PIPELINE_POLL_MS;
-    updatePipelineCountdownHint();
-    pipelineCountdownTimer = setInterval(updatePipelineCountdownHint, 250);
-    pipelinePollTimer = setTimeout(() => {
-      pipelinePollTimer = null;
-      if (pipelineCountdownTimer) {
-        clearInterval(pipelineCountdownTimer);
-        pipelineCountdownTimer = null;
-      }
-      pipelineNextRefreshAt = 0;
-      setPipelineLiveHint("Live · refreshing…");
-      refreshPipelineOutputs({ silent: true }).finally(schedulePipelinePoll);
-    }, PIPELINE_POLL_MS);
-  }
+  function schedulePipelinePoll() { stopPipelinePoll(); }
 
   function pipelineOutputCacheKey() {
     return `studio.pipelineOutputs.v2:${selectedProfileId || "default"}:${pipelineViewFilter}:${pipelineContentPageOffset}:${pipelineContentPageSize}:${pipelineContentCreatedFrom}:${pipelineContentCreatedTo}`;
@@ -27087,10 +27074,19 @@ function timedScriptAssetLabel(asset, index) {
     setPipelineLiveHint("Authoritative all-profile manual action · " + rows.length + " matching outputs · refreshed");
   }
 
-  async function refreshPipelineOutputs({ silent = false, force = false } = {}) {
+  let pipelineDemandFlight = null;
+  function refreshPipelineOutputs(options = {}) {
+    const scope = pipelineContentPageScope() + "|" + pipelineManualAllProfiles + "|" + pipelineWorkspaceIsCalendar();
+    if (!options.silent && pipelineDemandFlight?.scope===scope) return pipelineDemandFlight.promise;
+    const flight={scope,promise:refreshPipelineOutputsOnce(options)};
+    pipelineDemandFlight=flight;
+    flight.promise.finally(()=>{if(pipelineDemandFlight===flight)pipelineDemandFlight=null;}).catch(()=>{});
+    return flight.promise;
+  }
+  async function refreshPipelineOutputsOnce({ silent = false, force = false } = {}) {
     if (pipelineWorkspaceIsCalendar()) {
       if (silent && !force && (pipelineScheduleDragOutputId || pipelineScheduleMovePending.size)) return;
-      await loadPipelineScheduleGridWindow(silent ? "" : "Loading scheduling calendar…", { fresh: force });
+      await loadPipelineScheduleGridWindow(silent ? "" : "Loading scheduling calendar…", { fresh: true });
       return;
     }
     const target = $("outputsList");
@@ -27107,15 +27103,18 @@ function timedScriptAssetLabel(asset, index) {
     const profileAtRequest = selectedProfileId;
     const pageScopeAtRequest = pipelineContentPageScope();
     const ownerActionGeneration = ++pipelineOwnerActionRequestGeneration;
+    noteInventoryCheck("pipelineInventoryFreshness", pageScopeAtRequest, "loading");
     if (pipelineManualAllProfiles) {
       try {
         if (!silent) target.innerHTML = '<div class="empty">Loading owner actions across all profiles…</div>';
         await refreshAllProfileOwnerActions(target, ownerActionGeneration);
+        if (ownerActionGeneration === pipelineOwnerActionRequestGeneration) noteInventoryCheck("pipelineInventoryFreshness", pageScopeAtRequest, "checked");
       } catch (error) {
         if (ownerActionGeneration === pipelineOwnerActionRequestGeneration && pipelineManualAllProfiles) {
           pipelineListUnverified = true;
-          target.innerHTML = '<div class="error" role="alert">Owner-action inventory unavailable. Retrying. ' + escapeHtml(error?.message || String(error)) + '</div>';
-          setPipelineLiveHint("Owner-action inventory unverified · retrying");
+          noteInventoryCheck("pipelineInventoryFreshness", pageScopeAtRequest, "failed");
+          target.innerHTML = '<div class="error" role="alert">Owner-action inventory unavailable. Use Refresh. ' + escapeHtml(error?.message || String(error)) + '</div>';
+          setPipelineLiveHint("Owner-action inventory unverified · use Refresh");
         }
       } finally {
         pipelinePollInFlight = false;
@@ -27162,6 +27161,7 @@ function timedScriptAssetLabel(asset, index) {
         pipelineListExceptionScope = true;
         pipelineContentRecords = [];
         pipelineListUnverified = focused.complete === false;
+        noteInventoryCheck("pipelineInventoryFreshness", pageScopeAtRequest, focused.complete === false ? "unverified" : "checked");
         updatePipelineContentControls();
         renderOutputsTable(target, focused.records);
         setPipelineLiveHint(focused.complete === false
@@ -27201,6 +27201,7 @@ function timedScriptAssetLabel(asset, index) {
         && pipelineContentFingerprint(contentRecords) === pipelineContentFingerprint(pipelineContentRecords);
       const historyStale = !outputsSettled.ok || Boolean(outputsResult.stale);
       pipelineListUnverified = historyStale;
+      noteInventoryCheck("pipelineInventoryFreshness", pageScopeAtRequest, historyStale ? "unverified" : "checked");
       pipelineOutputs = records;
       pipelineListExceptionScope = false;
       if (outputsSettled.ok) {
@@ -27224,7 +27225,7 @@ function timedScriptAssetLabel(asset, index) {
         note.setAttribute("role", "status");
         note.textContent = latestRows.length
           ? "Newest outputs checked live. Older Pipeline history is still refreshing."
-          : "Pipeline is showing an older snapshot. Live check failed; retrying.";
+          : "Pipeline is showing an older snapshot. Live check failed; use Refresh.";
         target.prepend(note);
       }
       if (!historyStale) {
@@ -27237,19 +27238,20 @@ function timedScriptAssetLabel(asset, index) {
         target.scrollTop = scrollTop;
       }
       maybeOpenFilteredPipelineOutput();
-      if (pipelinePageActive() && !document.hidden && !pipelineCountdownTimer) setPipelineLiveHint(historyStale ? (latestRows.length ? "Newest outputs live · older history refreshing" : "Older snapshot · retrying live") : "Live · refreshed just now");
+      if (pipelinePageActive() && !document.hidden && !pipelineCountdownTimer) setPipelineLiveHint(historyStale ? (latestRows.length ? "Newest outputs live · older history refreshing" : "Older snapshot · use Refresh") : "Live · refreshed just now");
     } catch (e) {
       // A short Airtable pause must not blank the list. Keep the last verified
       // Pipeline on screen and hold Approve All until the next successful fetch.
       if (profileAtRequest !== selectedProfileId) return;
       if (pageScopeAtRequest !== pipelineContentPageScope() || ownerActionGeneration !== pipelineOwnerActionRequestGeneration) return;
       const message = String(e?.message || "Refresh failed");
+      noteInventoryCheck("pipelineInventoryFreshness", pageScopeAtRequest, "failed");
       if (ownerActionView) {
         pipelineOutputs = [];
         pipelineContentRecords = [];
         pipelineListUnverified = true;
-        target.innerHTML = '<div class="error" role="alert">Owner-action inventory unavailable. Retrying. ' + escapeHtml(message) + '</div>';
-        setPipelineLiveHint("Owner-action inventory unverified · retrying");
+        target.innerHTML = '<div class="error" role="alert">Owner-action inventory unavailable. Use Refresh. ' + escapeHtml(message) + '</div>';
+        setPipelineLiveHint("Owner-action inventory unverified · use Refresh");
         updatePipelineApproveAllButton();
         return;
       }
@@ -27269,9 +27271,9 @@ function timedScriptAssetLabel(asset, index) {
           note.setAttribute("role", "status");
           target.prepend(note);
         }
-        note.textContent = `Showing the last verified Pipeline. Retrying automatically. ${message}`;
+        note.textContent = `Showing the last verified Pipeline. Use Refresh. ${message}`;
         updatePipelineApproveAllButton();
-        setPipelineLiveHint("Showing last Pipeline list · retrying");
+        setPipelineLiveHint("Showing last Pipeline list · use Refresh");
         return;
       }
       // Nothing verified yet. Do not invent rows from the Home snapshot.
@@ -27281,14 +27283,10 @@ function timedScriptAssetLabel(asset, index) {
       updatePipelineApproveAllButton();
       const stillLoading = /timed out|still loading|signal timed|abort/i.test(message);
       target.innerHTML = stillLoading
-        ? `<div class="empty">Pipeline is still loading. Retrying automatically.</div>`
-        : `<div class="error" role="alert">Pipeline data is unavailable or out of date. Previously loaded posts are hidden to prevent opening or approving deleted content. Retrying automatically. ${escapeHtml(message)}</div>`;
-      setPipelineLiveHint("Pipeline data unverified · retrying");
-      if (stillLoading) {
-        window.setTimeout(() => {
-          if (pipelinePageActive() && !pipelinePollInFlight) refreshPipelineOutputs({ silent: true });
-        }, 8000);
-      }
+        ? `<div class="empty">Pipeline is still loading. Use Refresh.</div>`
+        : `<div class="error" role="alert">Pipeline data is unavailable or out of date. Previously loaded posts are hidden to prevent opening or approving deleted content. Use Refresh. ${escapeHtml(message)}</div>`;
+      setPipelineLiveHint("Pipeline data unverified · use Refresh");
+
     } finally {
       pipelinePollInFlight = false;
     }
@@ -29430,13 +29428,17 @@ function timedScriptAssetLabel(asset, index) {
       if (OPS_AGENT_TABS.includes(tab)) operationsAgentTab = tab;
       applyOperationsTabs("operationsAgentView", operationsAgentTab);
       stopOperationsQueuePoll();
+      if (!options.skipLoad && operationsAgentTab !== "guide") { refreshOperationsQualityAgent({silent:false}).catch(()=>{}); if (operationsAgentTab === "recap") window.StudioFactoryBatchQuality?.refresh?.(true); }
     } else {
       if (OPS_CONTROL_TABS.includes(tab)) operationsControlTab = tab;
       applyOperationsTabs("operationsControlView", operationsControlTab);
-      if (operationsControlTab === "queue") loadOperationsQueue().catch(() => {});
+      if (!options.skipLoad && operationsControlTab === "queue") loadOperationsQueue().catch(() => {});
+      if (!options.skipLoad && operationsControlTab === "intake") { void loadOperations(); }
+      if (!options.skipLoad && operationsControlTab === "desk") refreshOperationsQualityAgent({silent:false}).catch(()=>{});
       else stopOperationsQueuePoll();
       if (operationsControlTab === "profiles") loadOperationsProfilesPanel().catch(() => {});
       if (operationsControlTab === "global") loadAdminMediaEligibility().catch(() => {});
+      if (!options.skipLoad && !["queue","intake","profiles","global"].includes(operationsControlTab)) void loadOperations();
     }
     if (!options.skipHash) {
       const nextHash = operationsHashFor(agent ? "agent" : "control", agent ? operationsAgentTab : operationsControlTab);
@@ -29772,41 +29774,35 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   async function refreshOperationsQualityAgent({ silent = true } = {}) {
-    if (operationsQualityRefreshInFlight || document.hidden || activeNavPage() !== "operations") return;
-    operationsQualityRefreshInFlight = true;
+    if (document.hidden || activeNavPage() !== "operations") return;
+    const scope = selectedProfileId;
+    if (operationsQualityRefreshInFlight?.scope === scope) return;
+    const request = {scope};
+    operationsQualityRefreshInFlight = request;
     try {
       const [desk, activity] = await Promise.all([
-        api("/api/ops/desk/inventory").catch(() => null),
-        api("/api/ops/desk/activity").catch(() => null),
+        api("/api/ops/desk/inventory", {retries:0}).catch(() => null),
+        api("/api/ops/desk/activity", {retries:0}).catch(() => null),
       ]);
+      if (operationsQualityRefreshInFlight !== request || scope !== selectedProfileId || activeNavPage() !== "operations") return;
       if (desk) {
         operationsQualityDeskSnapshot = desk;
-        renderOperationsDesk(desk, operationsCanEditProfiles);
+        renderOperationsDesk(desk, studioSession?.permissions?.tenant_admin === true || operationsCanEditProfiles);
       }
       if (activity) {
         operationsQualityActivitySnapshot = activity;
         renderOperationsAgentActivity(activity);
       }
-      const meta = $("operationsAgentRefreshMeta");
-      if (meta) {
-        const stamp = new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-        meta.textContent = `Auto-refreshes every minute · refreshed ${stamp}`;
-      }
+      noteInventoryCheck("operationsDeskFreshness", selectedProfileId, desk ? "checked" : "failed");
+      noteInventoryCheck("operationsAgentRefreshMeta", selectedProfileId, activity ? "checked" : "failed");
     } catch (error) {
       if (!silent) setOperationsMessage(error.message || "Could not refresh Quality Agent.", "error-text");
     } finally {
-      operationsQualityRefreshInFlight = false;
+      if (operationsQualityRefreshInFlight === request) operationsQualityRefreshInFlight = false;
     }
   }
 
-  function startOperationsQualityPoll() {
-    if (operationsQualityPollTimer) return;
-    syncOperationsQualityRollingRange();
-    operationsQualityPollTimer = setInterval(() => {
-      refreshOperationsQualityAgent({ silent: true }).catch(() => {});
-    }, OPERATIONS_QUALITY_POLL_MS);
-  }
-
+  function startOperationsQualityPoll() { stopOperationsQualityPoll(); }
   function stopOperationsQualityPoll() {
     if (!operationsQualityPollTimer) return;
     clearInterval(operationsQualityPollTimer);
@@ -30457,16 +30453,7 @@ function timedScriptAssetLabel(asset, index) {
     operationsQueueTimer = 0;
   }
 
-  function startOperationsQueuePoll() {
-    stopOperationsQueuePoll();
-    if (activeNavPage() !== "operations") return;
-    const parsed = typeof parseOperationsLocation === "function" ? parseOperationsLocation() : { tab: "" };
-    if (parsed.tab !== "queue") return;
-    operationsQueueTimer = setInterval(() => {
-      if (document.hidden) return;
-      loadOperationsQueue({ quiet: true }).catch(() => {});
-    }, 20000);
-  }
+  function startOperationsQueuePoll() { stopOperationsQueuePoll(); }
 
   function renderOperationsQueueSummary(summary = {}) {
     const host = $("operationsQueueSummary");
@@ -31020,12 +31007,24 @@ function timedScriptAssetLabel(asset, index) {
     }
   }
 
-  async function loadOperationsQueue(options = {}) {
+  let operationsQueueFlight = null;
+  function loadOperationsQueue(options = {}) {
+    const scope=selectedProfileId;
+    if (operationsQueueFlight?.scope===scope) return operationsQueueFlight.promise;
+    const flight={scope,promise:loadOperationsQueueOnce(options,scope)};
+    operationsQueueFlight=flight;
+    flight.promise.finally(()=>{if(operationsQueueFlight===flight)operationsQueueFlight=null;}).catch(()=>{});
+    return flight.promise;
+  }
+  async function loadOperationsQueueOnce(options = {}, scope) {
     const meta = $("operationsQueueMeta");
     if (!options.quiet && meta) meta.textContent = "Loading queue…";
     try {
       // Multi-Airtable fanout; default 25s AbortSignal often surfaces as "signal timed out".
-      const data = await api("/api/operations/queue", { timeoutMs: 60000, retries: 1 });
+      const data = await api("/api/operations/queue", { timeoutMs: 60000, retries: 0 });
+      if (scope !== selectedProfileId || operationsQueueFlight?.scope !== scope) return null;
+      if (!Array.isArray(data.rows) || !data.queues) throw new Error("Queue snapshot incomplete");
+      noteInventoryCheck("operationsQueueFreshness", scope, data.warning ? "unverified" : "checked");
       operationsQueueRows = Array.isArray(data.rows) ? data.rows : [];
       operationsQueueBundles = {
         rendering: Array.isArray(data.queues?.rendering) ? data.queues.rendering : [],
@@ -31048,7 +31047,9 @@ function timedScriptAssetLabel(asset, index) {
       startOperationsQueuePoll();
       return data;
     } catch (error) {
-      // Fail-open: keep last good rows painted; do not clear counts to empty on timeout.
+      if (scope !== selectedProfileId) return null;
+      noteInventoryCheck("operationsQueueFreshness", scope, "failed");
+      // Keep last good rows painted; do not clear counts to empty on timeout.
       const hasLastGood = Boolean(
         (operationsQueueBundles.rendering || []).length
         || (operationsQueueBundles.publishing || []).length
@@ -31379,8 +31380,7 @@ function timedScriptAssetLabel(asset, index) {
     const voicesPromise = api("/api/voices", { timeoutMs: 20000 }).catch(() => ({ voices: [] }));
     const musicPromise = api("/api/music?limit=100", { timeoutMs: 15000 }).catch(() => ({ records: [] }));
     const opsPromise = api("/api/operations", { timeoutMs: 20000 });
-    const deskPromise = api("/api/ops/desk/inventory").catch(() => null);
-    const activityPromise = api("/api/ops/desk/activity").catch(() => null);
+    // Desk and activity are fetched by the selected subtab, never by hidden panels.
     try {
       const [data, voicesResult] = await Promise.all([opsPromise, voicesPromise]);
       operationsVoiceOptions = phase6NormalizeVoices(voicesResult?.voices || voicesResult?.records || voicesResult?.items || []);
@@ -31406,18 +31406,15 @@ function timedScriptAssetLabel(asset, index) {
         meta.textContent = `Today: ${today}. Last daily ideas run: ${lastRun}. Times shown in ${studioTimezoneLabel(tz)}.`;
       }
 
-      const [musicResult, desk, activity] = await Promise.all([musicPromise, deskPromise, activityPromise]);
+      const musicResult = await musicPromise;
       operationsMusicOptions = sortClientMusic(
         (Array.isArray(musicResult?.records) ? musicResult.records : []).filter((record) => !record.do_not_use)
       );
       // Refresh cards once music pool options are available.
       renderOperationsProfiles(data.profiles || [], Boolean(data.can_edit_profiles));
-      operationsQualityDeskSnapshot = desk;
-      operationsQualityActivitySnapshot = activity;
-      renderOperationsDesk(desk, operationsCanEditProfiles);
+      if (operationsQualityDeskSnapshot) renderOperationsDesk(operationsQualityDeskSnapshot, operationsCanEditProfiles);
       renderLibraryCrossScopeToggle(Boolean(data.library_include_cross_scope), operationsCanEditProfiles);
-      renderOperationsAgentActivity(activity);
-      startOperationsQualityPoll();
+      if (operationsQualityActivitySnapshot) renderOperationsAgentActivity(operationsQualityActivitySnapshot);
       const autonomousMeta = $("operationsAutonomousMeta");
       if (autonomousMeta) {
         const lastAuto = data.last_autonomous_run || {};
@@ -31450,7 +31447,7 @@ function timedScriptAssetLabel(asset, index) {
       renderOperationsQueue($("operationsScheduleList"), data.ready_to_schedule || [], "schedule");
       renderOperationsQueue($("operationsPublishList"), data.ready_to_publish || [], "publish");
       renderOperationsOversized(data.oversized_media || [], Boolean(data.can_edit_profiles), data.compression_jobs || []);
-      renderLibraryIntakeNotice(data.library_intake || {});
+      if (data.library_intake) { renderLibraryIntakeNotice(data.library_intake); noteInventoryCheck("operationsIntakeFreshness", selectedProfileId, "checked"); }
       const run = $("operationsRunDailyIdeas");
       if (run) run.hidden = !data.can_edit_profiles;
       const runAuto = $("operationsRunAutonomous");
@@ -31621,7 +31618,10 @@ function timedScriptAssetLabel(asset, index) {
       startOperationsQualityPoll();
     }
     if (page !== "ideas") stopIdeasPoll();
-    if (page === "home" || page === "dashboard") return loadDashboard();
+    if (page === "home" || page === "dashboard") {
+      window.StudioEnterHomeDashboard?.();
+      return loadDashboard();
+    }
     if (page === "ideas") {
       window.studioRefreshAutonomousHandoff?.("entry");
       return loadIdeas();
@@ -31632,8 +31632,15 @@ function timedScriptAssetLabel(asset, index) {
     if (page === "engagement") return window.StudioEngagement?.load?.(false);
     if (page === "music") return loadMusic();
     if (page === "library") return loadLibrary();
-    if (page === "operations") return loadOperations();
-    if (page === "factory") return window.StudioFactoryDesk?.load?.(false);
+    if (page === "operations") {
+      const {view,tab}=parseOperationsLocation();
+      if (view==="agent") { if(tab==="guide")return; if(tab==="recap")window.StudioFactoryBatchQuality?.refresh?.(true); return refreshOperationsQualityAgent({silent:false}); }
+      if (tab==="queue") return loadOperationsQueue();
+      if (tab==="intake") return loadOperations(); // permission + intake settings and notice in the existing response
+      if (tab==="desk") void refreshOperationsQualityAgent({silent:false});
+      return loadOperations();
+    }
+    if (page === "factory") { window.StudioFactoryBatchQuality?.refresh?.(true); return window.StudioFactoryDesk?.load?.(true); }
     if (page === "support") return;
   }
 
@@ -32271,19 +32278,8 @@ function timedScriptAssetLabel(asset, index) {
   });
 
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      stopPipelinePoll();
-      stopProductionPoll();
-      stopDashboardPoll();
-      stopIdeasPoll();
-      if (pipelinePageActive()) setPipelineLiveHint("Paused while this tab is in the background");
-      if (productionPageActive()) setProductionLiveHint("Paused while this tab is in the background");
-      return;
-    }
-    if (pipelinePageActive()) refreshPipelineOutputs({ silent: true }).finally(schedulePipelinePoll);
-    if (productionPageActive()) refreshProductionPage({ silent: true }).finally(scheduleProductionPoll);
-    if (ideasPageActive()) refreshIdeasCounts().finally(scheduleIdeasPoll);
-    if (homePageActive()) loadDashboard(true);
+    if (document.hidden) stopIdeasPoll();
+    else scheduleIdeasPoll(); // exact active managed job only
   });
 
   phase6DecorateTooltips(document);
@@ -32307,8 +32303,8 @@ function timedScriptAssetLabel(asset, index) {
 
   applyPrivilegedNavFailOpen();
   // Start profiles before health/session or dashboard work. Neither gates navigation.
-  loadStudioProfiles({ quiet: true }).catch(() => {});
-  checkHealth().finally(() => loadDashboard());
+  const profilesOnBoot = loadStudioProfiles({ quiet: true }).catch(() => {});
+  Promise.allSettled([profilesOnBoot, checkHealth()]).then(() => { if (homePageActive() && selectedProfileId) loadDashboard(); });
   $("studioProfileSelect")?.addEventListener("change", (event) => {
     const profile = studioProfiles.find((item) => item.id === event.target.value);
     if (profile && profile.id !== selectedProfileId && creativeEditorDirty
