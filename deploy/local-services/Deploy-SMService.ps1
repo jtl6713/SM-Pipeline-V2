@@ -909,6 +909,41 @@ function Test-RunnerProvenPreStopDeferral {
     return $true
 }
 
+# Ops launches its own ordinary deploy worker. Never kill a listener's
+# descendant tree (or parent shell): it may include the installer itself.
+function Stop-VerifiedOpsDashboardListener {
+    param([object[]]$Listeners)
+    $owners=@($Listeners|Select-Object -ExpandProperty OwningProcess -Unique)
+    if($owners.Count -eq 0){return}
+    if($owners.Count -ne 1){throw 'Ops dashboard listener ownership unverified'}
+    $listenerPid=[int]$owners[0]
+    if($listenerPid -le 0){throw 'Ops dashboard listener PID invalid'}
+    $proc=Get-CimInstance Win32_Process -Filter "ProcessId=$listenerPid" -ErrorAction Stop
+    $node=(Get-Command node.exe -ErrorAction Stop).Source
+    $health=Invoke-RestMethod -Uri 'http://127.0.0.1:3361/health' -TimeoutSec 5
+    if(-not $proc -or $proc.Name -ine 'node.exe' -or -not $proc.CreationDate -or -not $proc.ExecutablePath -or
+       $proc.ExecutablePath -ine $node -or ([string]$proc.CommandLine -notmatch '(?i)(^|[\\/\s"])server\.js([\s"]|$)') -or
+       $health.ok -ne $true -or $health.service -cne 'ops-dashboard'){throw 'Ops dashboard listener identity not verified; no stop'}
+    $target=Get-Process -Id $listenerPid -ErrorAction Stop
+    try {
+        $null=$target.Handle
+        $current=Get-CimInstance Win32_Process -Filter "ProcessId=$listenerPid" -ErrorAction Stop
+        $ownersNow=@(Get-NetTCPConnection -LocalPort 3361 -State Listen -ErrorAction Stop|Select-Object -ExpandProperty OwningProcess -Unique)
+        if(-not $current -or $current.CreationDate -ne $proc.CreationDate -or $current.ExecutablePath -ine $proc.ExecutablePath -or
+           $current.CommandLine -cne $proc.CommandLine -or $current.ParentProcessId -ne $proc.ParentProcessId -or
+           $ownersNow.Count -ne 1 -or $ownersNow[0] -ne $listenerPid){throw 'Ops dashboard listener identity changed; no stop'}
+        # Process.Kill() targets the verified listener handle, not its installer
+        # descendants. Preserve the independent deployment/rollback executor.
+        $target.Kill()
+        if(-not $target.WaitForExit(15000)){throw 'Ops dashboard exact listener exit unverified'}
+        $remaining=@()
+        try{$remaining=@(Get-NetTCPConnection -LocalPort 3361 -State Listen -ErrorAction Stop)}
+        catch{if($_.Exception.Message -notmatch 'No matching'){throw}}
+        if($remaining.Count -ne 0){throw 'Ops dashboard port still occupied; no further stop'}
+    }finally{$target.Dispose()}
+    Write-Host 'OPS5172_EXACT_LISTENER_STOP_PASS'
+}
+
 function Stop-LocalService {
     param([hashtable]$Config)
 
@@ -955,6 +990,10 @@ function Stop-LocalService {
         $listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop)
     } catch {
         if ($_.Exception.Message -notmatch 'No matching') { throw }
+    }
+    if ($Service -eq 'ops-dashboard') {
+        Stop-VerifiedOpsDashboardListener -Listeners $listeners
+        return
     }
     if ($Service -eq 'remotion-renderer') {
         if ($RemotionOwnerAssistedStop -and -not $script:RemotionOwnerStopConsumed) {
