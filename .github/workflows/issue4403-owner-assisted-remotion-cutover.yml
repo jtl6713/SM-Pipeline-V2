@@ -6,7 +6,7 @@ name: Issue 4403 owner-assisted protected renderer release
 # Keep all existing checks, fenced terminal inventory, rollback and cap-one defaults.
 on:
   pull_request:
-    paths: ['.github/workflows/issue4403-owner-assisted-remotion-cutover.yml','deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1','deploy/local-services/test-remotion-owner-assisted-stop.ps1','deploy/local-services/Deploy-SMService.ps1','repair/scripts/issue2846-remotion-retry-cutover.py','repair/scripts/issue2846-remotion-retry-cutover.ps1']
+    paths: ['.github/workflows/issue4403-owner-assisted-remotion-cutover.yml','deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1','deploy/local-services/test-remotion-owner-assisted-stop.ps1','deploy/local-services/Deploy-SMService.ps1','repair/scripts/issue2846-remotion-retry-cutover.py','repair/scripts/issue2846-remotion-retry-cutover.ps1','deploy/local-services/RemotionDeploymentSafety.ps1','deploy/local-services/test-remotion-deployment-safety.ps1']
   workflow_dispatch:
     inputs:
       confirm_local_stop:
@@ -55,6 +55,8 @@ jobs:
           git diff --name-only 83404b4b9499e0c2272b8fca71c177108d0e8d61 78faa27ec9f2f703eff42ff974e3b804f6316f72 -- services/remotion-renderer | sort > /tmp/renderer-delta.txt
           printf '%s\n' services/remotion-renderer/first-frame-remotion.integration.js services/remotion-renderer/src/ChicagoShiningPhotoSequence.tsx | sort > /tmp/expected-delta.txt
           diff -u /tmp/expected-delta.txt /tmp/renderer-delta.txt
+          # Same-capacity installation is a source-only release; dependency changes require requalification.
+          git diff --exit-code 43abd5b7240f56ecda4e7118ace04458aa9a2c36 78faa27ec9f2f703eff42ff974e3b804f6316f72 -- services/remotion-renderer/package.json services/remotion-renderer/package-lock.json
       - run: python3 -m py_compile repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-terminal-handoff.py
       - run: python3 repair/scripts/issue2846-remotion-terminal-handoff.py --self-test
       - run: |
@@ -80,13 +82,15 @@ jobs:
         run: |
           $errors=$null
           $tokens=$null
-          foreach($path in @('repair/scripts/issue2846-remotion-retry-cutover.ps1','deploy/local-services/Deploy-SMService.ps1','deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1','deploy/local-services/test-remotion-owner-assisted-stop.ps1')){
+          foreach($path in @('repair/scripts/issue2846-remotion-retry-cutover.ps1','deploy/local-services/Deploy-SMService.ps1','deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1','deploy/local-services/test-remotion-owner-assisted-stop.ps1','deploy/local-services/RemotionDeploymentSafety.ps1','deploy/local-services/test-remotion-deployment-safety.ps1')){
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) $path),[ref]$tokens,[ref]$errors)
             if($errors.Count -gt 0){throw 'PowerShell parse failed'}
           }
       - run: node --test services/remotion-renderer/remotion-admission-fence.test.js services/remotion-renderer/remotion-cleanup.test.js services/remotion-renderer/housekeeping-config.test.js services/remotion-renderer/private-render-temp.test.js services/remotion-renderer/render-retry-policy.test.js services/remotion-renderer/terminal-status-handoff.test.js services/remotion-renderer/selected-photo-render-admission.test.js services/remotion-renderer/selected-photo-terminal-journal.test.js services/remotion-renderer/keyed-terminal-lifecycle.test.js services/remotion-renderer/selected-photo-terminal-proof.test.js services/remotion-renderer/selected-photo-execution.test.js services/remotion-renderer/render-capacity-observer.test.js services/remotion-renderer/render-execution-capacity.test.js
       - shell: pwsh
         run: ./deploy/local-services/test-remotion-owner-assisted-stop.ps1
+      - shell: pwsh
+        run: ./deploy/local-services/test-remotion-deployment-safety.ps1
   cutover:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'workflow_dispatch' && (inputs.confirm_local_stop == true || ((inputs.adaptive_two == true || inputs.adaptive_three == true || inputs.same_cap_three == true) && inputs.confirm_verified_ops_stop == true)) && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: check
@@ -107,7 +111,7 @@ jobs:
       - name: Verify renderer and deployment source unchanged on current main
         run: |
           git fetch --no-tags origin main
-          git diff --exit-code "$GITHUB_SHA" FETCH_HEAD -- services/remotion-renderer deploy/local-services/Deploy-SMService.ps1 repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-retry-cutover.ps1 repair/scripts/issue2846-remotion-terminal-handoff.py deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1 deploy/local-services/Start-ChicagoShiningHidden.ps1 .github/workflows/issue4403-owner-assisted-remotion-cutover.yml
+          git diff --exit-code "$GITHUB_SHA" FETCH_HEAD -- services/remotion-renderer deploy/local-services/Deploy-SMService.ps1 repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-retry-cutover.ps1 repair/scripts/issue2846-remotion-terminal-handoff.py deploy/local-services/RemotionDeploymentSafety.ps1 deploy/local-services/test-remotion-deployment-safety.ps1 deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1 deploy/local-services/Start-ChicagoShiningHidden.ps1 .github/workflows/issue4403-owner-assisted-remotion-cutover.yml
       - name: Require unchanged installed renderer for adaptive same-source release
         if: inputs.adaptive_two == true || inputs.adaptive_three == true
         run: git diff --exit-code 107ad3bae4af918f1269f2888d2233cb25f1da63 "$GITHUB_SHA" -- services/remotion-renderer

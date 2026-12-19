@@ -119,7 +119,7 @@ def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, sa
    time.sleep(3)
   if good<3:raise RuntimeError("public_fence_propagation_unverified")
   print("REMOTION2846_PUBLIC_FENCE_PASS",flush=True)
-  paths=["repair/scripts/issue2846-remotion-retry-cutover.ps1","deploy/local-services/Deploy-SMService.ps1","repair/scripts/issue2846-remotion-terminal-handoff.py"]
+  paths=["repair/scripts/issue2846-remotion-retry-cutover.ps1","deploy/local-services/Deploy-SMService.ps1","repair/scripts/issue2846-remotion-terminal-handoff.py","deploy/local-services/RemotionDeploymentSafety.ps1"]
   pieces=["$ErrorActionPreference='Stop';"]
   for i,path in enumerate(paths):
    digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -129,7 +129,7 @@ def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, sa
    pieces.append(f"Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{path}' -UseBasicParsing -OutFile {var} -TimeoutSec 55;")
    pieces.append(f"if((Get-FileHash -LiteralPath {var} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};")
   owner_flag=(" -OwnerAssistedStop" if owner_assisted_stop else "")+(" -AdaptiveTwoTrial" if adaptive_two else "")+(" -AdaptiveThreeTrial" if adaptive_three else "")+(" -SameCapThreeRelease" if same_cap_three else "")
-  pieces.append(f"try{{& $p0 -Commit '{sha}' -DeployScript $p1 -HandoffScript $p2{owner_flag}}}finally{{Remove-Item -LiteralPath $p0,$p1,$p2 -Force -ErrorAction SilentlyContinue}}")
+  pieces.append(f"try{{& $p0 -Commit '{sha}' -DeployScript $p1 -HandoffScript $p2 -DeploymentSafetyScript $p3{owner_flag}}}finally{{Remove-Item -LiteralPath $p0,$p1,$p2,$p3 -Force -ErrorAction SilentlyContinue}}")
   # Retry only explicit lock refusals (no command accepted). Bound the
   # interval with the public fence installed. Ambiguous responses stop.
   for _ in range(12):
