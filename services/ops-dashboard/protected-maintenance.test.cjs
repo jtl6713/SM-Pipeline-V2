@@ -74,11 +74,19 @@ test('generic timeout unchanged and protected unlock denied in Ops routing',()=>
  const s=fs.readFileSync(path.join(__dirname,'server.js'),'utf8');
  assert.match(s,/SHELL_TIMEOUT_MS = 5 \* 60 \* 1000/);assert.match(s,/30 \* 60 \* 1000/);
  for(const r of ['jobs/unlock','run','shell'])assert(s.includes("url.pathname === '/api/"+r+"') {\n      if (refuseProtectedBusy(res)) return;"));
- assert(s.includes("url.pathname === '/api/protected-maintenance/remotion-cutover'"));assert(!fs.readFileSync(path.join(__dirname,'protected-maintenance.cjs'),'utf8').includes('freeMemory'));
+ assert(s.includes("url.pathname === '/api/protected-maintenance/remotion-cutover'"));assert(s.includes('!installedMaintenanceCommit() || !maintenance.available()'));assert(!fs.readFileSync(path.join(__dirname,'protected-maintenance.cjs'),'utf8').includes('freeMemory'));
 });
 
 test('completed cleanup receipt survives restart and is inaccessible before marker retirement',()=>{
  const f=fixture();phase(f,'installing');phase(f,'verified');close(f,0,0);assert.equal(f.supervisor.lookup(f.job.id),null);proof(f);
  const restarted=M.createSupervisor({root:f.root,opsToken:'fixture-token-unique',appendLog:()=>{},onTerminal:()=>{}});
  assert.equal(restarted.lookup(f.job.id).status,'ok');assert.equal(restarted.lookup(f.job.id).cleanup,'verified');
+});
+test('new capability is unavailable until installer records the managed source manifest',()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'maint-manifest-fixture-'));const manifest=path.join(root,'.smv2-deployment.json');
+ assert.equal(M.installedCommit(root),null);
+ const receipt={service:'ops-dashboard',deployed_commit:'a'.repeat(40),managed_files:['server.js']};
+ fs.writeFileSync(manifest,JSON.stringify(receipt));assert.equal(M.installedCommit(root),null);
+ receipt.managed_files.push('protected-maintenance.cjs','protected-maintenance-cleanup.ps1');fs.writeFileSync(manifest,JSON.stringify(receipt));assert.equal(M.installedCommit(root),receipt.deployed_commit);
+ receipt.deployed_commit='invalid';fs.writeFileSync(manifest,JSON.stringify(receipt));assert.equal(M.installedCommit(root),null);
 });
