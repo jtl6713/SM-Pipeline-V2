@@ -110,6 +110,25 @@ function pressurePlanRow(row){
   const {pressure_plan_items,...rest}=row;
   return {...rest,output_plan:{items:pressure_plan_items}};
 }
+// Only share identical in-flight pressure inventory GETs within one dispatch.
+// No TTL, no cross-dispatch cache, no admission/authorization cache. An
+// overlapping waiter sees exactly the same bounded query result (or failure).
+// Once settled, the next call reads fresh canonical state again.
+export function createProductionPressureReadCoalescer(read){
+  const flights=new Map();
+  return path=>{
+    if(!path.startsWith("platform_outputs?select=content_profile_id&") &&
+       !path.startsWith("production_requests?select=id,output_plan_status,pressure_plan_items:output_plan->items,"))
+      return read(path);
+    if(flights.has(path))return flights.get(path);
+    const result=Promise.resolve().then(()=>read(path));
+    flights.set(path,result);
+    const clear=()=>{if(flights.get(path)===result)flights.delete(path);};
+    result.then(clear,clear);
+    return result;
+  };
+}
+
 export async function readProductionPressure(env,profileRecordId,read,{observePending,readyDraft}={}){
   const config=productionPressureConfig(env);
   if(config.mode==="off")return {mode:config.mode,known:false,defer:false,reason:null};

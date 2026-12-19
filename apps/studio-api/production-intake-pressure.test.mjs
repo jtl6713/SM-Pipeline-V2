@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {productionPressureConfig,evaluateProductionPressure,readProductionPressure,ordinaryDraftPressureCandidate,evaluateCommittedPressure,committedPressureObservation,exactReadyDraftReservation} from "./production-intake-pressure.mjs";
+import {createProductionPressureReadCoalescer,productionPressureConfig,evaluateProductionPressure,readProductionPressure,ordinaryDraftPressureCandidate,evaluateCommittedPressure,committedPressureObservation,exactReadyDraftReservation} from "./production-intake-pressure.mjs";
 const asPressureRow=({output_plan,...rest})=>({...rest,pressure_plan_items:output_plan?.items??null});
 const rows=(a,b=0)=>[...Array.from({length:a},()=>({content_profile_id:"p1"})),...Array.from({length:b},()=>({content_profile_id:"p2"}))];
 const enforce=productionPressureConfig({STUDIO_4632_BACKPRESSURE_MODE:"enforce"});
@@ -197,4 +197,34 @@ test("#5098 pressure transfers only plan items, preserves exact receipt and reje
  wire={...projected,pressure_plan_items:null};
  const malformed=await readProductionPressure({},'recProfile',read);
  assert.equal(malformed.committedBudget,6);assert.equal(malformed.verifiedCommittedFamilies,0);
+});
+
+test("#5098 concurrent per-dispatch pressure calls share only identical in-flight inventory GETs",async()=>{
+  const calls=[];
+  const read=createProductionPressureReadCoalescer(async path=>{
+    calls.push(path);
+    await new Promise(resolve=>setImmediate(resolve));
+    if(path.startsWith("content_profiles?"))return [{id:path.includes("recProfileA")?"p1":"p2"}];
+    if(path.startsWith("platform_outputs?"))return rows(5,0);
+    if(path.startsWith("production_requests?"))return [];
+    throw Error("unexpected query");
+  });
+  const [a,b]=await Promise.all([readProductionPressure({}, "recProfileA", read),readProductionPressure({}, "recProfileB", read)]);
+  assert.equal(a.reason,"profile_production_pressure");
+  assert.equal(b.defer,false);
+  assert.equal(calls.filter(x=>x.startsWith("content_profiles?")).length,2);
+  assert.equal(calls.filter(x=>x.startsWith("platform_outputs?")).length,1);
+  assert.equal(calls.filter(x=>x.startsWith("production_requests?")).length,1);
+  // Fresh sequential invocation, even with the same wrapper, cannot reuse stale data.
+  await readProductionPressure({}, "recProfileB",read);
+  assert.equal(calls.filter(x=>x.startsWith("platform_outputs?")).length,2);
+  assert.equal(calls.filter(x=>x.startsWith("production_requests?")).length,2);
+});
+test("#5098 shared inventory failure is not cached, widened, or retried", async()=>{
+  let calls=0;
+  const path="platform_outputs?select=content_profile_id&limit=21";
+  const read=createProductionPressureReadCoalescer(async()=>{calls++;throw Error("transient");});
+  const pair=await Promise.allSettled([read(path),read(path)]);
+  assert.equal(calls,1);assert.ok(pair.every(x=>x.status==="rejected"));
+  await assert.rejects(read(path),/transient/);assert.equal(calls,2);
 });
