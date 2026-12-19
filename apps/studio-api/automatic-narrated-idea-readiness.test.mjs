@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {automaticNarratedCandidate,automaticNarratedRoute,automaticNarratedAsset,automaticNarratedSubset,qualifyAutomaticNarratedSelection,reconcileAutomaticNarratedIdeas} from "./automatic-narrated-idea-readiness.mjs";
+import {automaticNarratedCandidate,automaticNarratedRoute,automaticNarratedAsset,automaticNarratedSubset,qualifyAutomaticNarratedSelection,reconcileAutomaticNarratedIdeas,narratedLocalRejectionFilter,narratedLocalRejectionWitness} from "./automatic-narrated-idea-readiness.mjs";
 import {commitCandidateMedia,candidateMediaIds} from "./idea-candidate-media.mjs";
 const rec=n=>"rec"+String(n).padStart(14,"0");
 const ideas=rec(100), ids=Array.from({length:11},(_,i)=>rec(i+1)), instant=Date.parse("2026-12-13T00:00:00Z");
@@ -140,4 +140,39 @@ test("ordinary manually selected classified raw originals accept complete detail
  // or a new-acquisition brief.
  assert.equal(automaticNarratedAsset({...f,Studio_Candidate_Auto_Assigned_Ids:[ids[0]]},asset(ids[0],profile,good),profile,reject),null);
  assert.equal(automaticNarratedAsset({...f,Required_New_Image_Count:8,Asset_Sourcing_Mode:"explore"},asset(ids[0],profile,good),profile,reject),null);
+});
+
+
+test("5098 only identical row revisions are excluded, changed and null revisions wake, expired leases disappear",()=>{
+ const receipt={id:ideas,revision:"2026-12-13T00:00:00+00:00",key:"Studio_Hold_At",value:revision,until:instant+600000};
+ const filter=decodeURIComponent(narratedLocalRejectionFilter([receipt],instant));
+ assert.equal(filter,"&and=(or(airtable_record_id.neq."+ideas+",updated_at.neq."+JSON.stringify(receipt.revision)+",updated_at.is.null,payload->>Studio_Hold_At.neq."+JSON.stringify(receipt.value)+",payload->>Studio_Hold_At.is.null))");
+ assert.equal(narratedLocalRejectionFilter([receipt],receipt.until),"");
+ assert.equal(narratedLocalRejectionFilter([{...receipt,revision:"invalid,filter"}],instant),"");
+ assert.equal(narratedLocalRejectionFilter([{...receipt,key:"Unsafe,filter",value:"x"}],instant),"");
+ assert.equal(narratedLocalRejectionFilter([{...receipt,key:undefined}],instant),"");
+ assert.equal(narratedLocalRejectionWitness({payload:{Studio_Hold_At:revision}},{Studio_Hold_At:revision}).key,"Studio_Hold_At");
+ assert.equal(narratedLocalRejectionWitness({payload:{Test_Run_ID:"false"}},{Test_Run_ID:"false"}),null);
+ assert.equal(narratedLocalRejectionWitness({payload:{Production_Content_Type:"Vertical Short Video"}},{Production_Content_Type:"Vertical Short Video"}),null);
+ assert.equal(narratedLocalRejectionWitness({payload:{Production_Include_Voiceover:"No"}},{Production_Include_Voiceover:"No"}).key,"Production_Include_Voiceover");
+ assert.equal((decodeURIComponent(narratedLocalRejectionFilter(Array.from({length:20},(_,n)=>({...receipt,id:rec(n)})),instant)).match(/or\(/g)||[]).length,16);
+});
+
+test("5098 persisted local rejection prevents unchanged record transfer, changed row and external denial are not cached",async()=>{
+ let saved=null,queries=[],clock=instant;
+ const bucket={get:async()=>saved?{etag:"v1",json:async()=>structuredClone(saved)}:null,put:async(_key,body)=>{saved=JSON.parse(body);return {etag:"v1"};}};
+ const profile=rec(200), row={airtable_record_id:ideas,updated_at:revision,content_profile_id:'fixture-profile-uuid',payload:{Studio_Hold_At:revision}}, f={...fields(profile),Studio_Hold_At:revision};
+ const shape=()=>({id:ideas,fields:f});
+ const opts={authorization:actor,authorizedProfiles:[{id:profile}],rejectReason:reject,now:()=>clock,shape,rest:async(_e,path)=>{queries.push(path);return row.payload.Studio_Hold_At&&path.includes(narratedLocalRejectionFilter([{id:ideas,revision:row.updated_at,key:"Studio_Hold_At",value:row.payload.Studio_Hold_At,until:clock+600000}],clock))&&path.includes("&and=")?[]:[row];}};
+ await reconcileAutomaticNarratedIdeas({...env,STUDIO_MEDIA:bucket},opts);
+ assert.equal(saved.rows.length,1);assert.equal(saved.rows[0].revision,revision);
+ await reconcileAutomaticNarratedIdeas({...env,STUDIO_MEDIA:bucket},opts);
+ assert.match(decodeURIComponent(queries[1]),/updated_at\.neq\./);
+ // Safety regression: a writer clears the hold *without* updating revision.
+ row.payload.Studio_Hold_At=null;f.Studio_Hold_At=null;
+ let reads=0;
+ await reconcileAutomaticNarratedIdeas({...env,STUDIO_MEDIA:bucket},{...opts,readProfile:async()=>{reads++;return null;}});
+ assert.equal(reads,1);assert.equal(saved.rows[0].revision,revision);
+ clock+=600001;
+ assert.equal(narratedLocalRejectionFilter(saved.rows,clock),"");
 });

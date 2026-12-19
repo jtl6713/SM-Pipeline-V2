@@ -148,23 +148,83 @@ export async function qualifyAutomaticNarratedSelection(env,row,idea,{
   return result("ready",{ideaId:idea.id,profileId,sourceRevision:row.updated_at,route,originalIds:ready.ids,chosen,required:ready.required});
 }
 
+
+// #5098: only a negative result derived entirely from this Idea row is
+// reusable. Never cache qualification outcomes involving assets, profiles,
+// existing requests or authorization. The canonical next revision (including
+// NULL) always remains visible. The short lease also wakes time-based pauses.
+const LOCAL_REJECTION_KEY="studio/state/recovery-admission/v2/narrated-local-rejections.json";
+const LOCAL_REJECTION_TTL=10*60*1000, LOCAL_REJECTION_CAP=16;
+const revisionToken=v=>typeof v==="string"&&/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}(?::?\d{2})?)$/.test(v)&&Number.isFinite(Date.parse(v));
+// updated_at alone is not sufficient: existing writers do not all share a
+// universal update trigger. Only exact, intrinsically rejecting scalar
+// witnesses are safe to compare in the *current* canonical row. Restrict
+// text values so JSON booleans/numbers cannot alias a rejection string.
+const LOCAL_NEGATIVE_FIELDS=Object.freeze({
+  Studio_Hold_At:revisionToken,
+  Test_Run_ID:v=>typeof v==="string"&&/^[A-Za-z][A-Za-z0-9_-]{3,79}$/.test(v)&&!["true","false","null"].includes(v.toLowerCase()),
+  Production_Include_Voiceover:v=>v==="No",
+  Production_Content_Type:v=>["Photo Set","Carousel","Feed Post","Story"].includes(v),
+});
+const validWitness=(key,value)=>Object.hasOwn(LOCAL_NEGATIVE_FIELDS,key)&&LOCAL_NEGATIVE_FIELDS[key](value);
+export function narratedLocalRejectionWitness(row,fields){
+  for(const key of Object.keys(LOCAL_NEGATIVE_FIELDS)){
+    const value=row?.payload?.[key];
+    if(validWitness(key,value)&&fields?.[key]===value)return {key,value};
+  }
+  return null; // unknown, time-only or external eligibility: never suppress
+}
+const localRejectionValid=(r,now)=>identity.test(r?.id||"")&&revisionToken(r.revision)&&validWitness(r.key,r.value)&&Number.isSafeInteger(r.until)&&r.until>now&&r.until<=now+LOCAL_REJECTION_TTL;
+export function narratedLocalRejectionFilter(receipts,now){
+  const active=list(receipts).filter(r=>localRejectionValid(r,now)).slice(0,LOCAL_REJECTION_CAP);
+  if(!active.length)return "";
+  // Exclude only while same ID, same revision AND exact intrinsic negative
+  // evidence remains true in the current row. The null branches preserve
+  // discovery after hold removal even without an updated_at advance.
+  return "&and="+encodeURIComponent("("+active.map(r=>"or(airtable_record_id.neq."+r.id+",updated_at.neq."+JSON.stringify(r.revision)+",updated_at.is.null,payload->>"+r.key+".neq."+JSON.stringify(r.value)+",payload->>"+r.key+".is.null)").join(",")+")");
+}
+async function readNarratedLocalRejections(bucket,now){
+  try{
+    const object=await bucket?.get?.(LOCAL_REJECTION_KEY),value=object&&await object.json();
+    return {etag:object?.etag||null,rows:value?.schema===2?list(value.rows).filter(r=>localRejectionValid(r,now)).slice(0,LOCAL_REJECTION_CAP):[]};
+  }catch{return {etag:null,rows:[]};}
+}
+async function saveNarratedLocalRejections(bucket,prior,observed,now){
+  if(!bucket?.put||!observed.length)return;
+  const unique=new Map();
+  for(const r of [...observed.reverse(),...prior.rows])if(localRejectionValid(r,now)&&!unique.has(r.id))unique.set(r.id,r);
+  try{await bucket.put(LOCAL_REJECTION_KEY,JSON.stringify({schema:2,rows:[...unique.values()].slice(0,LOCAL_REJECTION_CAP)}),
+    {httpMetadata:{contentType:"application/json",cacheControl:"private,no-store"},onlyIf:prior.etag?{etagMatches:prior.etag}:{etagDoesNotMatch:"*"}});}catch{/* advisory only; ordinary discovery remains authoritative */}
+}
+
 export async function reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason,healthy=()=>true,now=Date.now,uuid=()=>crypto.randomUUID(),rest=supabaseRest,shape=airtableShapedIdeaFromSupabase,resolveProfile=undefined,readProfile=readSupabaseContentProfile,openRequests=listSupabaseOpenProductionRequestIdsForIdea,readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),commit=commitCandidateMedia,limit=3,observeQualification}={}){
   if(!healthy()||!authorization?.authorized||!authorization.permissions?.ideas_promote||
       !authorization.permissions?.production_configure||!Array.isArray(authorizedProfiles)||
       typeof rejectReason!=="function")return {examined:0,queued:0,errors:0};
   const result={examined:0,queued:0,errors:0};
   let cursor="";
+  const priorLocalRejections=await readNarratedLocalRejections(env.STUDIO_MEDIA,now());
+  const observedLocalRejections=[];
   // Read the canonical candidates, including stopped/non-listening watches.
   // Keyset pagination avoids skipping rows when successful CAS removes them.
   for(let page=0;page<5&&result.queued<limit&&healthy();page++){
     const rows=await rest(env,"idea_candidates?status=eq.Generated&or=(production_mode.is.null,production_mode.eq.automatic)&or=(payload->>Required_New_Image_Count.not.is.null,and(production_mode.eq.automatic,production_source.eq.idea,payload->>Asset_Sourcing_Mode.eq.existing,payload->>Studio_Candidate_Manual_Selection.eq.true,payload->>Production_Content_Type.eq.Vertical%20Short%20Video))&payload->>Studio_Selected_VO_Pending=is.null&payload->>Studio_Selected_VO_Receipt=is.null&select="+PENDING_SELECT+
+      narratedLocalRejectionFilter(priorLocalRejections.rows,now())+
       (cursor?"&airtable_record_id=gt."+encodeURIComponent(cursor):"")+"&order=airtable_record_id.asc&limit=100");
     if(!Array.isArray(rows))throw Error("automatic_narrated_inventory_unavailable");
     if(!rows.length)break;
     for(const row of rows){
       if(result.queued>=limit||!healthy())break;
       const idea=shape(row),fields=idea.fields,ready=automaticNarratedCandidate(fields,now());
-      if(!ready||!row.updated_at||!identity.test(idea.id))continue;
+      if(!ready||!row.updated_at||!identity.test(idea.id)){
+        // Recheck at the expiry horizon: a time-only pause expiring during
+        // this lease is not a stable rejection. Never record external denials.
+        const at=now(),until=at+LOCAL_REJECTION_TTL;
+        const witness=narratedLocalRejectionWitness(row,fields);
+        if(!ready&&witness&&identity.test(idea.id)&&row.airtable_record_id===idea.id&&revisionToken(row.updated_at)&&
+            !automaticNarratedCandidate(fields,until))observedLocalRejections.push({id:idea.id,revision:row.updated_at,...witness,until});
+        continue;
+      }
       result.examined++;
       try{
         const qualification=await qualifyAutomaticNarratedSelection(env,row,idea,{authorizedProfiles,rejectReason,healthy,now,resolveProfile,readProfile,openRequests,readAsset});
@@ -190,5 +250,6 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
     cursor=rows.at(-1)?.airtable_record_id;
     if(rows.length<100||!cursor)break;
   }
+  await saveNarratedLocalRejections(env.STUDIO_MEDIA,priorLocalRejections,observedLocalRejections,now());
   return result;
 }
