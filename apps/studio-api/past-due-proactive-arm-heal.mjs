@@ -85,6 +85,10 @@ import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
  *     non-Ready FB status → Ready for Assets + Image_Output_Selected (10927).
  * 25) tiktok_draft_delivered_manual — Draft Delivered + inbox draft id even when
  *     TikTok_Draft_Email_Sent_At lagged → Manual Publish Required (11615).
+ * 29) ig_reel_cdn_preview_arm — IG Reel past due, Ready to Publish, no media id,
+ *     blank/non-CDN Publish_Asset_URL, but a CDN video preview → copy that
+ *     preview onto Publish_Asset_URL so AP1-IG create admits (12873). Never
+ *     invent a URL and never stamp Published.
  *
  * Asset-hold rebook also covers native_ig_gallery_manifest_incomplete and
  * approved_manifest_source_invalid (claimed rebook without schedule move).
@@ -785,6 +789,31 @@ function unwrapRenderClipList(row) {
   return null;
 }
 
+function igReelCdnVideoUrl(value) {
+  const url = String(value || "").trim();
+  if (!/^https:\/\/media\.chicagoshining\.com\//i.test(url)) return "";
+  if (/\.(jpe?g|png|webp)(\?|$)/i.test(url)) return "";
+  return url;
+}
+
+/**
+ * IG Reel past due with a CDN video preview but blank Publish_Asset_URL.
+ * Guarded create pulses AP1-IG, which skips missing_publish_asset_url and
+ * leaves Home Past Due (12873). Copy the existing preview; do not invent media.
+ */
+export function pastDueIgReelCdnPreviewArmCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (String(row.publish_hold_reason || "").trim()) return false;
+  if (row.platform !== "Instagram") return false;
+  if (!/Reel/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""}`)) return false;
+  const bag = bagOf(row);
+  if (String(bag.Platform_Media_ID || bag.Platform_Post_ID || row.platform_media_id || "").trim()) return false;
+  const pub = String(row.publish_status || "").trim();
+  if (!/^(Ready to Publish|Ready to Schedule)$/i.test(pub)) return false;
+  if (igReelCdnVideoUrl(row.publish_asset_url || bag.Publish_Asset_URL)) return false;
+  return Boolean(igReelCdnVideoUrl(row.studio_preview_url || bag.Studio_Preview_URL));
+}
+
 /**
  * Past-due Instagram Reel still Ready to Publish with no media id, but a stale
  * Publish_Started_At / Publish_Locked_* from a prior AP1-IG attempt. Prelock
@@ -1172,6 +1201,34 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
         updated_at: new Date(nowMs).toISOString(),
       },
       key: "PAST_DUE_IG_STORY_STILL_ONLY_HOLD",
+    };
+  }
+  if (pastDueIgReelCdnPreviewArmCandidate(row, nowMs)) {
+    const cdn = igReelCdnVideoUrl(row.studio_preview_url || bag.Studio_Preview_URL);
+    const nextBag = {
+      ...bag,
+      Publish_Asset_URL: cdn,
+      Studio_Preview_URL: bag.Studio_Preview_URL || cdn,
+      Publish_Retry_Eligible: true,
+      Studio_Publish_Dispatch_Note: "past-due-arm: IG Reel CDN preview → Publish_Asset_URL for AP1-IG",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "ig_reel_cdn_preview_arm",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        publish_asset_url: cdn,
+        publish_status: "Ready to Publish",
+        publish_retry_eligible: true,
+        publish_next_retry_at: null,
+        auto_publish_enabled: true,
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_IG_REEL_CDN_PREVIEW_ARM",
     };
   }
   if (pastDueIgReelStaleLockCandidate(row, nowMs)) {

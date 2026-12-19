@@ -32,6 +32,7 @@ import {
   pastDueUnverifiedRetryFenceCandidate,
   PAST_DUE_UNVERIFIED_RETRY_FENCE_HOLD,
   pastDueIgReelStaleLockCandidate,
+  pastDueIgReelCdnPreviewArmCandidate,
   pastDueFbPhotoStaleLockCandidate,
   pastDueFbPhotoIdsReadyCandidate,
   pastDueFbPhotoSavedSetIncomplete,
@@ -525,6 +526,36 @@ test("approved_manifest_source_invalid FB Photo rebooks +24h", () => {
   assert.equal(pastDueAssetHoldRebookCandidate(r, NOW), true);
   const patch = pastDueProactiveArmPatch(r, NOW);
   assert.equal(patch.key, "PAST_DUE_ASSET_HOLD_REBOOK");
+});
+
+test("IG Reel CDN preview with blank Publish_Asset_URL arms AP1-IG (12873)", () => {
+  const preview = "https://media.chicagoshining.com/studio/previews/rec1IOVNqGDAAQM5P/jobs/job.mp4";
+  const r = row({
+    output_number: 12873,
+    publish_status: "Ready to Publish",
+    publish_asset_url: null,
+    studio_preview_url: preview,
+    final_file_url: "https://drive.google.com/file/d/1R_P5gb73et_6ovdtRpjxQABMH0Zpp9bP/view",
+    error_messages: {},
+  });
+  assert.equal(pastDueIgReelCdnPreviewArmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_REEL_CDN_PREVIEW_ARM");
+  assert.equal(patch.body.publish_asset_url, preview);
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+  assert.equal(patch.body.error_messages.Publish_Asset_URL, preview);
+  assert.equal(pastDueIgReelCdnPreviewArmCandidate({
+    ...r,
+    publish_asset_url: preview,
+  }, NOW), false);
+  assert.equal(pastDueIgReelCdnPreviewArmCandidate({
+    ...r,
+    studio_preview_url: "https://drive.google.com/file/d/1R_P5gb73et_6ovdtRpjxQABMH0Zpp9bP/view",
+  }, NOW), false);
+  assert.equal(pastDueIgReelCdnPreviewArmCandidate({
+    ...r,
+    error_messages: { Platform_Media_ID: "17914677609575604" },
+  }, NOW), false);
 });
 
 test("IG Story Selected_Clip CDN arms AP1-IGS create when preview blank (9889)", () => {
