@@ -39,6 +39,10 @@ def test_repeated_poll_keeps_completion_link_valid(monkeypatch, provider_status,
         def update_record(self, table, record_id, fields):
             record["fields"].update(fields)
 
+        def get_ttd2_poll_record(self, record_id):
+            assert record_id == record["id"]
+            return record
+
         def commit_ttd2_poll_receipt(self, record_id, fields, *, expected_lock_at, expected_publish_id):
             assert record_id == record["id"]
             assert record["fields"]["Publish_Locked_By"] == "TTD2"
@@ -100,6 +104,10 @@ def test_pre_email_polls_converge_on_stable_token(monkeypatch, provider_status):
 
         def update_record(self, table, record_id, fields):
             record["fields"].update(fields)
+
+        def get_ttd2_poll_record(self, record_id):
+            assert record_id == record["id"]
+            return record
 
         def commit_ttd2_poll_receipt(self, record_id, fields, *, expected_lock_at, expected_publish_id):
             assert record_id == record["id"]
