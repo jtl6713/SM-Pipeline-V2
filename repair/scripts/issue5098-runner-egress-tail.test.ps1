@@ -37,4 +37,7 @@ $cfg=Get-RunnerEgressConfig5098 @('SUPABASE_SERVICE_ROLE_KEY=secret-never-emit',
 Assert-True ($cfg.file_info_suppressed -and $cfg.file_sample_disabled -and ($cfg|ConvertTo-Json) -notmatch 'secret-never-emit') 'file config privacy or classification failure'
 $cfg=Get-RunnerEgressConfig5098 @('LOG_LEVEL=INFO')
 Assert-True (-not $cfg.file_info_suppressed -and -not $cfg.file_sample_disabled) 'file config defaults'
+$sup=@(Get-RunnerEgressStreams5098 $true);$legacy=@(Get-RunnerEgressStreams5098 $false)
+Assert-True ($sup.Count -eq 1 -and $sup[0].stream -eq 'supervised' -and $sup[0].file -eq 'supervised-runner.log') 'supervised route must read combined stream only'
+Assert-True ($legacy.Count -eq 2 -and $legacy[0].file -eq 'hidden-pipeline-runner.out.log' -and $legacy[1].file -eq 'hidden-pipeline-runner.err.log') 'legacy route'
 Write-Output 'runner_egress_5098_synthetic=PASS'
