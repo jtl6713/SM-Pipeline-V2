@@ -98,7 +98,15 @@ def main():
         health()
         # One atomic exact-ID transaction. No blind retry on ambiguous acknowledgement.
         r=s.post(PROJECT+"/rest/v1/rpc/studio_4891_retire_held_bad_attempts",headers={"apikey":key,"Authorization":"Bearer "+key},json={"p_evidence":proofs},timeout=20,allow_redirects=False)
-        need(r.status_code==200,"retirement_not_confirmed")
+        if r.status_code!=200:
+            try: payload=r.json()
+            except ValueError: payload={}
+            code=payload.get("code")
+            message=payload.get("message")
+            # Static codes only; never emit raw database detail, tokens or rows.
+            reason=message if message in {"held_rejection_evidence_shape","held_rejection_evidence_changed","held_rejection_output_fenced","held_rejection_provider_fenced","held_rejection_claim_changed","held_rejection_readback_unverified","held_rejection_count"} else str(code) if re.fullmatch("[0-9A-Z]{5,8}",str(code)) else "unknown"
+            print("HELD_REJECTION_HTTP="+str(r.status_code)+"_"+reason,flush=True)
+            raise RuntimeError("retirement_not_confirmed")
         data=r.json()
         expected=[{"output":c[0],"claim":c[2],"provider_status":"completed","disposition":"rejected_encoded_frame_mismatch","hold_preserved":True} for c in CASES]
         need(data=={"accepted":True,"settled":expected},"retirement_receipt_unverified")
