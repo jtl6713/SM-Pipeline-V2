@@ -66,3 +66,49 @@ class AtomicReceiptContractTest(unittest.TestCase):
         self.assertEqual(body["error_messages"]["TikTok_Draft_Publish_ID"], "new")
         self.assertNotIn("Publish_Locked_At", body["error_messages"])
         self.assertNotIn("Publish_Status", body["error_messages"])
+
+    def test_existing_stage_success_uses_fenced_atomic_receipt_not_second_generic_write(self):
+        from unittest.mock import MagicMock
+        from ttd import ttd1
+        client = MagicMock()
+        client.get_record.return_value = {"id": RID, "fields": {
+            "Output_ID": 10, "Output_Title": "Synthetic", "TikTok_Draft_Type": "Video",
+            "TikTok_Draft_Publish_ID": "",
+        }}
+        api = MagicMock()
+        api.init_video.return_value = (200, {"data": {"publish_id": "new", "draft_type": "Video"}})
+        with patch.multiple(ttd1, AirtableClient=lambda: client, PipelineSettings=lambda _: {},
+             ttd1_eligibility_reason=lambda *a, **k: None, iso_utc=lambda: LOCK,
+             load_tiktok_settings=lambda *a, **k: {"url": "synthetic", "secret": "synthetic"},
+             TikTokDraftClient=lambda **k: api, resolve_publish_location=lambda *a, **k: None,
+             is_video_route=lambda _: True, video_source_url=lambda _: "synthetic://source"):
+            result = ttd1.process_request(output_record_id=RID)
+        self.assertTrue(result["processed"])
+        api.init_video.assert_called_once()
+        client.update_record.assert_called_once()  # only initial lock write
+        client.commit_ttd1_success_receipt.assert_called_once()
+        args, kwargs = client.commit_ttd1_success_receipt.call_args
+        self.assertEqual(args[0], RID)
+        self.assertEqual(args[1]["TikTok_Draft_Publish_ID"], "new")
+        self.assertEqual(kwargs, {"expected_lock_at": LOCK, "expected_prior_publish_id": ""})
+
+    def test_stage_lost_ack_propagates_without_second_init_or_generic_receipt_patch(self):
+        from unittest.mock import MagicMock
+        from ttd import ttd1
+        client = MagicMock()
+        client.get_record.return_value = {"id": RID, "fields": {
+            "Output_ID": 10, "Output_Title": "Synthetic", "TikTok_Draft_Type": "Video",
+        }}
+        client.commit_ttd1_success_receipt.side_effect = TimeoutError("receipt ack unknown")
+        api = MagicMock()
+        api.init_video.return_value = (200, {"data": {"publish_id": "new"}})
+        with patch.multiple(ttd1, AirtableClient=lambda: client, PipelineSettings=lambda _: {},
+             ttd1_eligibility_reason=lambda *a, **k: None, iso_utc=lambda: LOCK,
+             load_tiktok_settings=lambda *a, **k: {"url": "synthetic", "secret": "synthetic"},
+             TikTokDraftClient=lambda **k: api, resolve_publish_location=lambda *a, **k: None,
+             is_video_route=lambda _: True, video_source_url=lambda _: "synthetic://source"):
+            with self.assertRaises(TimeoutError):
+                ttd1.process_request(output_record_id=RID)
+        api.init_video.assert_called_once()
+        client.update_record.assert_called_once()
+        client.commit_ttd1_success_receipt.assert_called_once()
