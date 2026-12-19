@@ -116,3 +116,23 @@ BEGIN
  response:=public.studio_2959_discard_ktown_revisions(e);
  IF (SELECT count(*) FROM jsonb_array_elements(response->'outputs') q WHERE q->>'disposition'='already_retired')<>5 THEN RAISE EXCEPTION 'idempotence failed'; END IF;
 END $$;
+
+-- Little Tokyo was already skipped by the ordinary authorized Delete path.
+UPDATE public.platform_outputs SET output_status='Skipped',review_status='Skipped',do_not_publish=true
+ WHERE output_number=12977;
+CREATE TEMP TABLE prior_receipt_state AS
+ SELECT id,to_jsonb(p) row_json FROM public.platform_outputs p;
+\ir ../migrations/20261219_little_tokyo_existing_delete_receipt_2959.sql
+CREATE TEMP TABLE first_receipt_state AS SELECT id,to_jsonb(p) row_json FROM public.platform_outputs p;
+\ir ../migrations/20261219_little_tokyo_existing_delete_receipt_2959.sql
+DO $$
+BEGIN
+ IF EXISTS(SELECT 1 FROM public.platform_outputs p JOIN prior_receipt_state q USING(id)
+  WHERE CASE WHEN p.output_number=12977 THEN
+    to_jsonb(p)-ARRAY['error_messages','updated_at'] IS DISTINCT FROM q.row_json-ARRAY['error_messages','updated_at']
+    OR p.error_messages-'Studio_Factory_Exact_Retirement_2959' IS DISTINCT FROM q.row_json->'error_messages'
+    OR p.error_messages->'Studio_Factory_Exact_Retirement_2959'->>'source' IS DISTINCT FROM 'verified_existing_owner_delete'
+   ELSE to_jsonb(p) IS DISTINCT FROM q.row_json END)
+ OR EXISTS(SELECT 1 FROM public.platform_outputs p JOIN first_receipt_state q USING(id) WHERE to_jsonb(p) IS DISTINCT FROM q.row_json)
+ THEN RAISE EXCEPTION 'existing-delete receipt mutated output or was not idempotent'; END IF;
+END $$;
