@@ -7,6 +7,7 @@ CREATE OR REPLACE FUNCTION public.studio_commit_ttd1_receipt_5098(
   p_typed jsonb, p_delta jsonb
 ) RETURNS jsonb
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+SET lock_timeout = '5s'
 AS $$
 DECLARE
   current_row record;
