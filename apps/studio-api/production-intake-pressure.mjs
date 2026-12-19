@@ -36,7 +36,7 @@ function committedReservation(row,reserve){
   const plans=row?.output_plan?.items;
   const rows=row?.production_request_outputs;
   const enabled=Array.isArray(rows)?rows.filter(r=>r?.enabled===true):[];
-  const fallback=Math.max(reserve,Array.isArray(plans)?plans.length:0,enabled.length);
+  const fallback=Math.max(reserve,Array.isArray(plans)?plans.length:0,row?.pressure_plan_count??0,enabled.length);
   if(row?.output_plan_status!=="Ready"||!Array.isArray(plans)||!plans.length||
     !Array.isArray(rows)||!rows.length||
     rows.some(r=>!r?.id||typeof r.enabled!=="boolean"||!r.platform||!r.output_type)||
@@ -102,13 +102,18 @@ export function evaluateCommittedPressure(pressure,pending,config,profileId=null
   return {...pressure,unlinkedSubmittedFamilies:pending.length,committedBudget,committedProfileBudget,
     verifiedCommittedFamilies:reservations.filter(r=>r.verified).length,effectiveGlobal,effectiveProfile,reason,defer:config.mode==="enforce"&&Boolean(reason)};
 }
-// PostgREST projects just the plan's items array; the rest of the JSON plan
-// is not part of admission. An absent alias is an unverified projection,
-// distinct from an explicitly null/malformed plan (conservative reserve).
+// Computed field returns only bounded scalar destinations, exact array size,
+// and whether production_job was empty. Never fetch the full JSON as fallback.
 function pressurePlanRow(row){
-  if(!row||!Object.hasOwn(row,"pressure_plan_items"))throw Error("pressure plan projection unavailable");
-  const {pressure_plan_items,...rest}=row;
-  return {...rest,output_plan:{items:pressure_plan_items}};
+  const p=row?.pressure_plan;
+  if(p?.schema!==1 || !Number.isSafeInteger(p.count) || p.count<0 ||
+    typeof p.job_empty!=="boolean" || (p.items!==null && (!Array.isArray(p.items) ||
+      p.items.length!==p.count || p.count>32 || p.items.some(i=>i===null || typeof i!=="object" ||
+        Array.isArray(i) || Object.keys(i).some(k=>!["platform","output_type"].includes(k)) ||
+        [i.platform,i.output_type].some(v=>v!==null && typeof v!=="string")))) ||
+    (p.items===null && p.count>0 && p.count<=32))throw Error("pressure plan projection unavailable");
+  const {pressure_plan,...rest}=row;
+  return {...rest,output_plan:{items:p.items},pressure_plan_count:p.count,production_job:p.job_empty?null:{present:true}};
 }
 // Only share identical in-flight pressure inventory GETs within one dispatch.
 // No TTL, no cross-dispatch cache, no admission/authorization cache. An
@@ -118,7 +123,7 @@ export function createProductionPressureReadCoalescer(read){
   const flights=new Map();
   return path=>{
     if(!path.startsWith("platform_outputs?select=content_profile_id&") &&
-       !path.startsWith("production_requests?select=id,output_plan_status,pressure_plan_items:output_plan->items,"))
+       !path.startsWith("production_requests?select=id,output_plan_status,pressure_plan:studio_pressure_plan_5098,"))
       return read(path);
     if(flights.has(path))return flights.get(path);
     const result=Promise.resolve().then(()=>read(path));
@@ -148,13 +153,13 @@ export async function readProductionPressure(env,profileRecordId,read,{observePe
     if(readyDraft){
       if(!/^rec[A-Za-z0-9]{14}$/.test(String(readyDraft.recordId||"")))throw Error("draft identity unavailable");
       const draftRows=await read("production_requests?airtable_record_id=eq."+encodeURIComponent(readyDraft.recordId)
-        +"&select=id,airtable_record_id,request_status,production_notes,production_job,promoted_content_item_id,master_asset_status,variant_status,output_plan_status,pressure_plan_items:output_plan->items,idea_candidates(content_profile_id,production_mode,production_source,status),production_request_outputs(id,platform,output_type,enabled,platform_output_id)&limit=2");
+        +"&select=id,airtable_record_id,request_status,production_notes,promoted_content_item_id,master_asset_status,variant_status,output_plan_status,pressure_plan:studio_pressure_plan_5098,idea_candidates(content_profile_id,production_mode,production_source,status),production_request_outputs(id,platform,output_type,enabled,platform_output_id)&limit=2");
       if(!Array.isArray(draftRows)||draftRows.length!==1)throw Error("draft inventory unavailable");
       reservation=exactReadyDraftReservation(pressurePlanRow(draftRows[0]),profiles[0].id,readyDraft,config);
     }
     const pressure=evaluateProductionPressure(rows,profiles[0].id,config,reservation.count);
     if(!pressure.known)return {mode:config.mode,...pressure};
-    const pendingRows=await read("production_requests?select=id,output_plan_status,pressure_plan_items:output_plan->items,idea_candidates(content_profile_id),production_request_outputs(id,platform,output_type,enabled,platform_output_id)&request_status=eq.Submitted"
+    const pendingRows=await read("production_requests?select=id,output_plan_status,pressure_plan:studio_pressure_plan_5098,idea_candidates(content_profile_id),production_request_outputs(id,platform,output_type,enabled,platform_output_id)&request_status=eq.Submitted"
       +"&promoted_content_item_id=is.null&production_notes=eq.origin%3Dautonomous"
       // An exactly bounded plan might reserve only one output. One extra
       // family over the whole global limit is sufficient proof of pressure.
