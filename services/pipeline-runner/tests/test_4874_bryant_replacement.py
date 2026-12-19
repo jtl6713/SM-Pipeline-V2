@@ -47,13 +47,13 @@ class Contract(unittest.TestCase):
         self.assertEqual(m.run("inspect"),{"phase":"unreserved"})
         self.assertEqual(events,[("exact",{"wait_seconds":0}),("smv1_drain",{"limit":1,"wait_seconds":0}),"owned","inspect"])
     def test_reserve_bad_bytes_no_write(self):
-        events=[];m=module(events);m._drive_bytes=lambda *a:photo(720,900);m._rpc=lambda *a:events.append("rpc")
+        events=[];m=module(events);m._drive_bytes=lambda *a:photo(720,900);m._rpc=lambda client,phase,*a:{"phase":"unreserved","eligible":True} if phase=="inspect" else events.append("rpc")
         with self.assertRaises(ValueError):m.run("reserve")
         self.assertNotIn("rpc",events)
     def test_reserve_proof_derived_and_single_call(self):
         events=[];m=module(events);data=photo(720,900);m.SHA=m.hashlib.sha256(data).hexdigest()
         m._drive_bytes=lambda drive,ident:events.append(ident) or data
-        m._rpc=lambda client,phase,proof:events.append((phase,proof)) or {"applied":True}
+        m._rpc=lambda client,phase,proof=None:{"phase":"unreserved","eligible":True} if phase=="inspect" else events.append((phase,proof)) or {"applied":True}
         self.assertEqual(m.run("reserve"),{"applied":True})
         self.assertEqual(events[-1][0],"reserve");self.assertEqual(events[-1][1]["old_sha256"],m.SHA)
         self.assertEqual(events.count(m.SOURCE),1);self.assertEqual(events.count(m.OLD),1)
@@ -62,6 +62,38 @@ class Contract(unittest.TestCase):
         with self.assertRaises(ValueError):m.run("crop")
         m._rpc=lambda *a:{"alias":"wrong","transfer_id":m.KEY,"status":"Pending"}
         with self.assertRaises(ValueError):m.run("crop")
+    def test_actual_rpc_receipt_identity(self):
+        m=module([]);client=types.SimpleNamespace(_settings={})
+        valid={"phase":"reserve","applied":True,"alias":m.ALIAS,"transfer_id":m.KEY,
+               "revision":m.REVISION,"outputs":list(m.OUTPUT_IDS)}
+        for phase in ("reserve","rebind"):
+            base=dict(valid,phase=phase)
+            m._rest=lambda *a,**k:base
+            self.assertEqual(m._rpc(client,phase),base)
+            for bad in ({k:v for k,v in base.items() if k not in ("revision","outputs")},
+                        dict(base,revision="wrong"),dict(base,outputs=[next(iter(m.OUTPUT_IDS))]),
+                        dict(base,outputs=[next(iter(m.OUTPUT_IDS))]*2),dict(base,outputs=["wrong","wrong2"]),
+                        dict(base,outputs=[{},{}])):
+                m._rest=lambda *a,**k:bad
+                with self.assertRaises(RuntimeError):m._rpc(client,phase)
+    def test_committed_lost_ack_zero_media_io_or_second_mutation(self):
+        events=[];m=module(events)
+        state={"phase":"committed","eligible":False,"alias":m.ALIAS,"transfer_id":m.KEY,
+               "revision":m.REVISION,"outputs":list(m.OUTPUT_IDS)}
+        m.AirtableClient=lambda:types.SimpleNamespace(_settings={})
+        m._rest=lambda settings,path,method,body,**kw:events.append(body["p_phase"]) or state
+        def forbidden(*a,**kw):raise AssertionError("media I/O after commit")
+        m.GoogleDriveClient=m.R2UploadClient=m._drive_bytes=m._preview_bytes=forbidden
+        self.assertEqual(m.run("rebind"),state)
+        self.assertEqual(events.count("inspect"),1)
+        self.assertNotIn("rebind",events)
+    def test_legacy_or_conflict_inspection_no_media_io(self):
+        events=[];m=module(events)
+        m.AirtableClient=lambda:types.SimpleNamespace(_settings={})
+        m.GoogleDriveClient=lambda: self.fail("unexpected I/O")
+        m._rest=lambda *a,**kw:{"phase":"reserved","alias":m.ALIAS,"transfer_id":m.KEY}
+        for phase in ("reserve","crop","preview","rebind"):
+            with self.assertRaises(RuntimeError):m.run(phase)
     def test_decode_rejects_truncated_and_wrong_format(self):
         m=module([])
         with self.assertRaises(Exception):m._image(photo(1080,1350)[:-100])
@@ -69,3 +101,4 @@ class Contract(unittest.TestCase):
         with self.assertRaises(ValueError):m._image(b.getvalue())
 
 if __name__=="__main__":unittest.main()
+

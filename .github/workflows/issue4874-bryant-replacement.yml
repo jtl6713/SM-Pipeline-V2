@@ -6,6 +6,7 @@ on:
       - 'apps/studio-api/worker-functions-01.mjs'
       - 'apps/studio-api/worker-functions-02.mjs'
       - 'apps/studio-api/migrations/20261218_bryant_replacement_4874.sql'
+      - 'apps/studio-api/migrations/20261219_bryant_replacement_readback_4874.sql'
       - 'apps/studio-api/tests/bryant-replacement-4874.sql'
       - 'services/pipeline-runner/item4/**'
       - 'services/pipeline-runner/app.py'
@@ -51,3 +52,4 @@ jobs:
           python -m pip install --disable-pip-version-check -q -r services/pipeline-runner/requirements.txt
           python -m py_compile services/pipeline-runner/app.py services/pipeline-runner/item4/processor.py services/pipeline-runner/item4/bryant_replacement_4874.py
           python services/pipeline-runner/tests/test_4874_bryant_replacement.py
+
