@@ -808,6 +808,25 @@ def commit_ttd2_atomic_receipt(settings: dict, record_id: str, fields: dict, *,
         raise RuntimeError("TTD2 exact atomic receipt not confirmed")
 
 
+def commit_fb2_atomic_receipt(settings: dict, record_id: str, fields: dict, *,
+                             expected_lock_at: str, expected_fingerprint: str,
+                             operation: str) -> None:
+    """FB2 prepared/accepted exact receipt; no fallback or transport replay."""
+    import re
+    if (not re.fullmatch(r"rec[A-Za-z0-9]{14}", record_id or "") or not expected_lock_at
+            or operation not in ("prepare", "accepted") or expected_fingerprint is None):
+        raise ValueError("Missing exact FB2 receipt identity")
+    record = {"id": record_id, "fields": fields}
+    bag, json_columns = _partial_output_delta(record)
+    body = {"p_record_id":record_id,"p_expected_lock_at":expected_lock_at,
+            "p_expected_fingerprint":expected_fingerprint,"p_operation":operation,
+            "p_typed":{**_partial_patch(record,"output"),**json_columns},"p_delta":bag}
+    receipt = _rest(settings,"rpc/studio_commit_fb2_receipt_5098","POST",body,
+                    prefer="return=representation")
+    if receipt != {"committed":True}:
+        raise RuntimeError("FB2 exact atomic receipt not confirmed")
+
+
 def _partial_content_extras(settings: dict, record: dict) -> dict:
     fields = record.get("fields") or {}
     extras = _pack(fields, TYPED_CONTENT)

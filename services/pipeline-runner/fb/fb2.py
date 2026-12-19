@@ -138,8 +138,7 @@ def process_request(
         version=(page_settings or {}).get("version", "v25.0"),
     )
     result["location"] = location.as_dict() if location else None
-    client.update_record(
-        PLATFORM_OUTPUTS_TABLE,
+    client.commit_fb2_receipt(
         record_id,
         {
             "FB_Post_Fingerprint": fingerprint,
@@ -152,7 +151,9 @@ def process_request(
                 }
             ),
         },
-        typecast=True,
+        expected_lock_at=now,
+        expected_fingerprint=field_str(output, "FB_Post_Fingerprint"),
+        operation="prepare",
     )
     result["fingerprint"] = fingerprint
     single = _ci(field_str(output, "FB_Resolved_Publish_Mode")) == _ci(MODE_SINGLE)
@@ -186,8 +187,7 @@ def process_request(
     result["http_status"] = status_code
     result["graph_payload"] = data
     if 200 <= status_code <= 299 and post_id:
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
+        client.commit_fb2_receipt(
             record_id,
             {
                 **unlock_fields(),
@@ -200,7 +200,9 @@ def process_request(
                 "Publish_Retry_Eligible": False,
                 "Platform_Publish_Response_JSON": response_json(data),
             },
-            typecast=True,
+            expected_lock_at=now,
+            expected_fingerprint=fingerprint,
+            operation="accepted",
         )
         result["needs_finalize"] = True
         result["platform_post_id"] = post_id
