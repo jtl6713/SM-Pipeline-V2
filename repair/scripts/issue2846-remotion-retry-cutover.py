@@ -122,7 +122,7 @@ def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, sa
  def put(cfg):
   code,d=req(endpoint,"PUT",cf,{"config":cfg})
   if code!=200 or d.get("success") is not True:raise RuntimeError("tunnel_update_unverified_"+str(code))
- wait_ops_idle(ops,token)
+ wait_ops_idle(ops,token,request=req)
  before=health()
  if before.get("version")!=prior or before.get("cleanup",{}).get("privateRenderTempV1") is not True or before.get("cleanup",{}).get("cleanupAuthorizationConfigured") is not True:raise RuntimeError("prior_version_unverified")
  if adaptive and (before.get("remotionMaxConcurrent")!=prior_cap or before.get("remotionExecutionCapacity",{}).get("configured")!=prior_cap or before.get("remotionExecutionCapacity",{}).get("enabled") is not prior_enabled or before.get("admissionFence",{}).get("admissionClosed") is not False):raise RuntimeError("dual_prior_capacity_unverified")
