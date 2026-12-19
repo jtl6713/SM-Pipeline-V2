@@ -5,7 +5,7 @@ CREATE ROLE anon NOLOGIN;
 CREATE ROLE authenticated NOLOGIN;
 CREATE ROLE service_role NOLOGIN;
 CREATE TABLE public.platform_outputs(
- id bigint PRIMARY KEY, airtable_record_id text UNIQUE NOT NULL, platform text,
+ id uuid PRIMARY KEY, airtable_record_id text UNIQUE NOT NULL, platform text,
  publish_status text, tiktok_draft_type text, tiktok_draft_status text,
  publish_next_retry_at timestamptz, publish_retry_eligible boolean,
  platform_publish_response jsonb, error_messages jsonb,
@@ -13,11 +13,11 @@ CREATE TABLE public.platform_outputs(
 GRANT SELECT, UPDATE ON public.platform_outputs TO service_role;
 \ir ../migrations/20261219_ttd1_atomic_receipt_5098.sql
 INSERT INTO public.platform_outputs VALUES
-(1,'rec00000000000001','TikTok','Publishing','Photo','Initializing',NULL,true,NULL,
+('00000000-0000-0000-0000-000000000001','rec00000000000001','TikTok','Publishing','Photo','Initializing',NULL,true,NULL,
  jsonb_build_object('Publish_Locked_By','TTD1','Publish_Locked_At','2026-12-19T03:00:00Z',
  'TikTok_Draft_Publish_ID','prior','unrelated',repeat('x',131072),'Publish_Status','stale','Other_Provider_ID','keep'),
  true,'Held'),
-(2,'rec00000000000002','TikTok','Publishing','Photo','Initializing',NULL,true,NULL,
+('00000000-0000-0000-0000-000000000002','rec00000000000002','TikTok','Publishing','Photo','Initializing',NULL,true,NULL,
  '{"Publish_Locked_By":"TTD2","Publish_Locked_At":"2026-12-19T03:00:00Z"}',
  false,'Approved');
 DO $$
@@ -52,10 +52,10 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN rejected := true; END;
   IF NOT rejected THEN RAISE EXCEPTION 'hold mutation accepted'; END IF;
   -- Simulate a separate writer landing unrelated receipt after prior reads.
-  UPDATE public.platform_outputs SET error_messages=error_messages||'{"concurrent_receipt":"retained"}' WHERE id=1;
+  UPDATE public.platform_outputs SET error_messages=error_messages||'{"concurrent_receipt":"retained"}' WHERE id='00000000-0000-0000-0000-000000000001';
   r := public.studio_commit_ttd1_receipt_5098('rec00000000000001','2026-12-19T03:00:00Z','prior',typed,delta);
   IF r IS DISTINCT FROM '{"committed":true}'::jsonb THEN RAISE EXCEPTION 'noncompact acknowledgement'; END IF;
-  IF NOT EXISTS (SELECT 1 FROM public.platform_outputs WHERE id=1 AND do_not_publish
+  IF NOT EXISTS (SELECT 1 FROM public.platform_outputs WHERE id='00000000-0000-0000-0000-000000000001' AND do_not_publish
     AND review_status='Held' AND tiktok_draft_status='Processing' AND NOT publish_retry_eligible
     AND error_messages->>'TikTok_Draft_Publish_ID'='new'
     AND error_messages->>'Other_Provider_ID'='keep'
@@ -67,7 +67,7 @@ BEGIN
   BEGIN PERFORM public.studio_commit_ttd1_receipt_5098('rec00000000000001','2026-12-19T03:00:00Z','prior',typed,delta);
   EXCEPTION WHEN OTHERS THEN rejected := true; END;
   IF NOT rejected THEN RAISE EXCEPTION 'stale replay accepted'; END IF;
-  IF NOT EXISTS (SELECT 1 FROM public.platform_outputs WHERE id=2 AND error_messages->>'Publish_Locked_By'='TTD2'
+  IF NOT EXISTS (SELECT 1 FROM public.platform_outputs WHERE id='00000000-0000-0000-0000-000000000002' AND error_messages->>'Publish_Locked_By'='TTD2'
     AND tiktok_draft_status='Initializing') THEN RAISE EXCEPTION 'another output changed'; END IF;
 END $$;
 RESET ROLE;
