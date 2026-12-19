@@ -95,3 +95,32 @@ LauncherFixture 'null-exit' $false $false $true
 LauncherFixture 'timeout' $false $true $true
 LauncherFixture 'start-failure' $false $false $false
 Write-Output 'OPS_DASHBOARD_BOUNDED_LAUNCH_5_PASS'
+
+# Deployment ownership must cover the full install and final receipt.
+$lockFn=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Enter-OpsDeploymentLock'},$true)
+if(-not $lockFn){throw 'Ops deployment lock missing'}
+. ([scriptblock]::Create($lockFn.Extent.Text))
+$ownership=@($ast.EndBlock.Statements|Where-Object {$_ -is [System.Management.Automation.Language.TryStatementAst] -and $_.Body.Extent.Text -match 'Enter-OpsDeploymentLock -LogDirectory'})
+if($ownership.Count -ne 1 -or $ownership[0].Body.Extent.Text -notmatch '8/8  Record exact deployed Git commit' -or
+   $ownership[0].Body.Extent.Text -notmatch "'worktree','remove'" -or $ownership[0].Finally.Extent.Text -notmatch '\x24opsDeploymentLock\.Dispose\(\)' -or
+   $ownership[0].Body.Extent.Text -notmatch "if \(\x24Service -eq 'ops-dashboard'\) \{\s*\x24opsDeploymentLock=Enter-OpsDeploymentLock"){
+    throw 'Ops ownership does not enclose deployment, receipt and worktree cleanup'
+}
+$fixtureDir=Join-Path ([IO.Path]::GetTempPath()) ('ops-deployment-lock-fixture-'+[guid]::NewGuid().ToString('N'))
+$first=$null;$second=$null
+try {
+    $first=Enter-OpsDeploymentLock -LogDirectory $fixtureDir
+    $blocked=$false
+    try {$second=Enter-OpsDeploymentLock -LogDirectory $fixtureDir}catch{if($_.Exception.Message -match 'ownership unavailable'){$blocked=$true}else{throw}}
+    if(-not $blocked -or $second){throw 'overlapping deployment was not refused'}
+    $first.Dispose();$first=$null
+    $second=Enter-OpsDeploymentLock -LogDirectory $fixtureDir
+    if(-not $second){throw 'lock cannot be reacquired after release'}
+    if(-not [IO.File]::Exists((Join-Path $fixtureDir 'ops-dashboard-deployment.lock'))){throw 'lock file missing while handle held'}
+} finally {
+    if($first){$first.Dispose()}
+    if($second){$second.Dispose()}
+    [IO.File]::Delete((Join-Path $fixtureDir 'ops-dashboard-deployment.lock'))
+    [IO.Directory]::Delete($fixtureDir,$false)
+}
+Write-Output 'OPS_DASHBOARD_DEPLOYMENT_OWNERSHIP_PASS'
