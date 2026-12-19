@@ -43,8 +43,9 @@ jobs:
           assert '.stuck-native-gallery-resume-v3' in body
           assert '409' in body
           assert '$rows[0] -is [System.Array]' in body
-          assert 'return ,$rows' in body
-          assert '$rows = @(Read-Rows' in body
+          assert 'return $rows' in body
+          assert 'return ,$rows' not in body
+          assert '$outputs.Count -eq 1 -and $outputs[0] -is [System.Array]' in body
           PY
   resume:
     if: github.ref == 'refs/heads/main'
@@ -103,7 +104,7 @@ jobs:
           function Read-Rows($response) {
             $rows = @($response)
             if ($rows.Count -eq 1 -and $rows[0] -is [System.Array]) { $rows = @($rows[0]) }
-            return ,$rows
+            return $rows
           }
           $health = Invoke-RestMethod -Uri "http://127.0.0.1:3350/health" -TimeoutSec 15
           if ($health.ok -ne $true -or $health.version -ne "2026-12-19-stuck-native-gallery-recovery" -or $health.studio_write_source -ne "supabase") { throw "runner_source_not_verified" }
@@ -133,6 +134,7 @@ jobs:
           )
           function Assert-Scope($item) {
             $rows = @(Read-Rows (Invoke-RestMethod -Uri ($base + "/rest/v1/production_requests?airtable_record_id=eq." + $item.request + "&select=airtable_record_id,request_status,production_job&limit=2") -Headers $headers -TimeoutSec 20))
+            if ($rows.Count -eq 1 -and $rows[0] -is [System.Array]) { $rows = @($rows[0]) }
             if ($rows.Count -ne 1 -or $rows[0].request_status -ne "Promoted") { throw "exact_request_unverified $($item.request) rows=$($rows.Count)" }
             $job = $rows[0].production_job
             if ($job.job_id -ne $item.job -or $job.step -ne "escalated" -or $job.paused) { throw "exact_job_scope_changed $($item.request)" }
@@ -140,6 +142,7 @@ jobs:
             $wanted = ($wantedNums -join ",")
             $uri = $base + "/rest/v1/platform_outputs?select=output_number,output_status,render_status,review_status,publish_status,do_not_publish,auto_publish_enabled,published_at,platform_post_url,platform_publish_response&output_number=in.(" + $wanted + ")&order=output_number&limit=4"
             $outputs = @(Read-Rows (Invoke-RestMethod -Uri $uri -Headers $headers -TimeoutSec 20))
+            if ($outputs.Count -eq 1 -and $outputs[0] -is [System.Array]) { $outputs = @($outputs[0]) }
             $got = (@($outputs | ForEach-Object { [int]$_.output_number }) | Sort-Object) -join ","
             $expect = (@($wantedNums | ForEach-Object { [int]$_ }) | Sort-Object) -join ","
             if ($got -ne $expect) { throw "exact_output_family_changed $($item.request) got=$got" }
