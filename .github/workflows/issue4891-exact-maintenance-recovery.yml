@@ -14,6 +14,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: python3 repair/scripts/issue4891-recover-abandoned-renderer-fence-test.py
+      - name: Require established exact request file distinct from response
+        run: |
+          grep -F 'Path("/tmp/issue4891-request.json").write_text' .github/workflows/issue4891-exact-maintenance-recovery.yml
+          grep -F -- '--data-binary @/tmp/issue4891-request.json' repair/scripts/issue4891-ops-admission.sh
+          grep -F 'issue4891_admit_once_when_available "$BASE" "$selected" /tmp/start.json' .github/workflows/issue4891-exact-maintenance-recovery.yml
   recover:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: check
@@ -44,7 +49,7 @@ jobs:
           cmd+=f"Invoke-WebRequest -Uri '{url}' -UseBasicParsing -OutFile $tmp -TimeoutSec 55;"
           cmd+=f"if((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};"
           cmd+="try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'exact_recovery_failed'}}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}"
-          Path("/tmp/start.json").write_text(json.dumps({"command":cmd,"confirm":True}))
+          Path("/tmp/issue4891-request.json").write_text(json.dumps({"command":cmd,"confirm":True}))
           PY
       - name: Admit one protected exact recovery and verify result
         shell: bash
@@ -58,6 +63,7 @@ jobs:
             if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
           done
           [[ -n "$selected" ]] || { echo 'protected_ops_unavailable'; exit 1; }
+          test -s /tmp/issue4891-request.json
           source repair/scripts/issue4891-ops-admission.sh
           job=$(issue4891_admit_once_when_available "$BASE" "$selected" /tmp/start.json)
           echo "exact_recovery_job=$job"
