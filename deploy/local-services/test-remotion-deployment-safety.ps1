@@ -150,7 +150,7 @@ $installerText=$installerAst.Extent.Text
 $begin=$installerText.IndexOf("Write-Step '5/8  Stop only the selected service'")
 $end=$installerText.IndexOf("Write-Step '6/8  Apply approved source")
 $stopSequence=$installerText.Substring($begin,$end-$begin)
-if($stopSequence -notmatch 'Assert-RemotionDeploymentDrain\s+Enter-RemotionProtectedInstallPhase\s+\}\s+Stop-LocalService'){throw 'actual mutation boundary missing or misplaced'}
+if($stopSequence -notmatch 'Assert-RemotionDeploymentDrain\s+\}\s+if \(\x24Service -eq ''remotion-renderer''\) \{ Enter-RemotionProtectedInstallPhase \}\s+Stop-LocalService'){throw 'actual mutation boundary missing or misplaced'}
 $script:passed++
 . (Get-FunctionBody $installerAst 'Enter-RemotionProtectedInstallPhase')
 $phaseDir=Join-Path ([IO.Path]::GetTempPath()) ('remotion-phase-fixture-'+[guid]::NewGuid().ToString('N'))
