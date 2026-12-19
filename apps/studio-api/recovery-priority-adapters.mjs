@@ -2,7 +2,7 @@ import {withSupabaseEgressLane} from './supabase-egress-sample.mjs';
 // #4874: two fixed existing recovery adapters. Legacy and dedicated callers
 // must cross the same durable admission boundary; no new producer or provider.
 import {exactProductionAgentProfiles,PRODUCTION_AGENT_PROFILE_IDS,productionTransferProtocolAllowed,unarmedProductionDenial} from './recovery-priority-production-contract.mjs';
-import {runPriorityAdmission,readPriorityOwnership,runIdeasNativeBusyRetry} from './recovery-priority-admission.mjs';
+import {runPriorityAdmission,readPriorityOwnership,runIdeasNativeBusyRetry,preflightPriorityAdmissionDenial} from './recovery-priority-admission.mjs';
 import {runNormalCapacityMaintenance} from './normal-capacity-maintenance.mjs';
 import {reconcileAutomaticNarratedIdeas} from './automatic-narrated-idea-readiness.mjs';
 import {recordIdeaQualificationObservations} from './recovery-shadow-idea-qualification.mjs';
@@ -31,7 +31,10 @@ export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legac
  // can even initiate an epoch transfer. Native checks are repeated at action.
  if(actor==='agent'){
   try{
-   if(!healthy()||!await exactAgentScope(env))return {status:'unavailable'};
+   if(!healthy())return {status:'unavailable'};
+   const denial=await preflightPriorityAdmissionDenial(env.STUDIO_MEDIA,'asset_ready_ideas',actor,scheduledAt);
+   if(denial)return denial;
+   if(!await exactAgentScope(env))return {status:'unavailable'};
    const auth=await resolveStudioCronAuthorization(env);
    if(!auth?.authorized||!auth.permissions?.ideas_promote||!auth.permissions?.production_configure)return {status:'unavailable'};
   }catch{return {status:'unavailable'};}
@@ -75,7 +78,12 @@ export async function runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor='
  };
  // Scope/authorization must be proven before the dedicated caller may even
  // initiate durable ownership transfer. Recheck before native evaluation.
- if(actor==='agent')try{if(!await verifyAgentAuthorization())return {status:'unavailable'};}
+ if(actor==='agent')try{
+  if(!healthy())return {status:'unavailable'};
+  const denial=await preflightPriorityAdmissionDenial(env.STUDIO_MEDIA,'stuck_production',actor,scheduledAt);
+  if(denial)return denial;
+  if(!await verifyAgentAuthorization())return {status:'unavailable'};
+ }
  catch{return {status:'unavailable'};}
  return runPriorityAdmission(env.STUDIO_MEDIA,'stuck_production',actor,scheduledAt,async()=>{
   if(actor==='agent'){
