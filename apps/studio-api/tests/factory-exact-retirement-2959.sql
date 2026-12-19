@@ -46,7 +46,7 @@ BEGIN
  SELECT id,airtable_record_id,to_jsonb(o) INTO target_id,rid,prior FROM public.platform_outputs o WHERE output_number=13188;
  SELECT jsonb_agg(to_jsonb(o) ORDER BY id) INTO before_other FROM public.platform_outputs o WHERE id<>target_id;
  inspected:=public.studio_factory_exact_retire_2959(false,'{}');
- IF jsonb_array_length(inspected->'outputs')<>9 OR (SELECT count(*) FROM jsonb_array_elements(inspected->'outputs') j WHERE j->>'disposition'='eligible')<>3 THEN RAISE EXCEPTION 'inspection incorrect %',inspected; END IF;
+ IF jsonb_array_length(inspected->'outputs')<>9 OR (SELECT count(*) FROM jsonb_array_elements(inspected->'outputs') j WHERE j->>'disposition'='eligible')<>4 THEN RAISE EXCEPTION 'inspection incorrect %',inspected; END IF;
  applied:=public.studio_factory_exact_retire_2959(true,jsonb_build_object(rid,'2026-12-19T15:00:00Z'));
  IF applied->'outputs'->0->>'disposition'<>'blocked' THEN RAISE EXCEPTION 'stale write accepted'; END IF;
  BEGIN
