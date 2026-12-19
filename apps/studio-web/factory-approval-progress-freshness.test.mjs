@@ -103,3 +103,26 @@ test("Factory keeps exact last verified receipt counts when a later read fails",
   assert.match(source,/queueUnverified && !summary\.needs_eyes\) setCount\("factoryCountNeedsEyes", "—"\)/);
   assert.match(source,/Review queue verification incomplete; no all-clear/);
 });
+
+test("#5098 full Factory desk refresh has a three-minute cadence and no overlapping automatic reconciliation", async () => {
+  const source = await readFile(path.join(here,"assets/factory-desk.js"),"utf8");
+  const html = await readFile(path.join(here,"index.html"),"utf8");
+  const start=source.indexOf("  const FACTORY_BACKGROUND_DESK_REFRESH_MS = ");
+  const end=source.indexOf("FACTORY_BACKGROUND_DESK_REFRESH_MS);",start)+"FACTORY_BACKGROUND_DESK_REFRESH_MS);".length;
+  assert.ok(start>=0 && end>start);
+  const setup=new Function("setInterval","document","$","state","loadFactoryDesk",source.slice(start,end));
+  let timer,interval,reads=0,active=true;
+  const doc={hidden:false},state={loading:false,reconcilingBatchDesk:false};
+  setup((fn,ms)=>{timer=fn;interval=ms;},doc,()=>({classList:{contains:()=>active}}),state,async force=>{assert.equal(force,true);reads++;});
+  assert.equal(interval,180000);
+  timer(); assert.equal(reads,1);
+  for(const [object,key,blocked] of [[doc,"hidden",true],[state,"loading",true],[state,"reconcilingBatchDesk",true]]) {
+    object[key]=blocked;timer();assert.equal(reads,1);object[key]=false;
+  }
+  active=false;timer();assert.equal(reads,1);
+  active=true;timer();assert.equal(reads,2);
+  assert.match(source,/document\.addEventListener\("visibilitychange",[\s\S]{0,200}loadFactoryDesk\(true\)/);
+  assert.match(source,/async function reconcileFinishedBatchDesk[\s\S]{0,1500}fetchJson\("\/api\/factory\/desk"/);
+  assert.match(source,/\}, 3000\);/);
+  assert.match(html,/factory-desk\.js\?v=0\.6\.1210-factory-desk-cadence-5098/);
+});
