@@ -98,4 +98,89 @@ $AdaptiveThreeTrial=$false;$priorCap=1;$priorEnabled=$false;$floorCpu=4;$floorRa
 $script:health=New-Health 1 $false $true;$script:capacity.memory.cooldownActive=$false;$script:capacity.sample.freeMemory=8GB-1
 Expect-Block {Assert-ReleaseReadiness $true} 'dual_resource_floor'
 $script:capacity.sample.freeMemory=8GB;Expect-Pass {Assert-ReleaseReadiness $true}
+
+# Final drain must count every known auxiliary slot and any future additive
+# slot, before and after the durable handoff. The idle path reads only once.
+function New-ProtectedRunnerSnapshot {
+    $slots=[ordered]@{}
+    foreach($name in @('worker_heavy','smv1_drain','photo_group','transfer','ratio','supabase_read','supabase_write','library_image_upload','library_image_classify','exact_preparation','external_r3')){$slots[$name]=0}
+    [pscustomobject]@{ok=$true;enabled=$true;smv1_maintenance_active=$true;active_jobs=0;active_resource_slots=[pscustomobject]$slots}
+}
+$s=New-ProtectedRunnerSnapshot
+$counts=Get-RemotionProtectedRunnerDrainCounts $s
+if(@($counts.Values|Where-Object {$_ -ne 0}).Count -ne 0 -or $counts.Count -ne 13){throw 'full idle drain contract invalid'}
+$script:passed++
+foreach($scope in @('supabase_read','supabase_write','library_image_upload','library_image_classify','exact_preparation','external_r3')){
+    $s=New-ProtectedRunnerSnapshot;$s.active_resource_slots.$scope=1
+    if((Get-RemotionProtectedRunnerDrainCounts $s)[$scope] -ne 1){throw 'auxiliary active scope lost'}
+    $script:passed++
+}
+$s=New-ProtectedRunnerSnapshot;$s.active_resource_slots|Add-Member NoteProperty future_scope 2
+if((Get-RemotionProtectedRunnerDrainCounts $s).additional_nonzero_scopes -ne 1){throw 'future scope ignored'}
+$script:passed++
+$s=New-ProtectedRunnerSnapshot;$s.active_resource_slots.PSObject.Properties.Remove('external_r3')
+Expect-Block {Get-RemotionProtectedRunnerDrainCounts $s} 'runner_final_drain_counters_invalid'
+$s=New-ProtectedRunnerSnapshot;$s.active_resource_slots.supabase_read='0'
+Expect-Block {Get-RemotionProtectedRunnerDrainCounts $s} 'runner_final_drain_counters_invalid'
+$s=New-ProtectedRunnerSnapshot;$s.smv1_maintenance_active=$false
+Expect-Block {Get-RemotionProtectedRunnerDrainCounts $s} 'runner_final_drain_unverified'
+function Start-Sleep {param([int]$Seconds);if($Seconds -ne 3){throw 'unexpected drain wait'}}
+$script:reads=0
+Expect-Pass {Wait-RemotionProtectedFinalDrain -ReadSnapshot {$script:reads++;New-ProtectedRunnerSnapshot}}
+if($script:reads -ne 1){throw 'idle path makes extra local workload reads'}
+$script:reads=0
+Expect-Pass {Wait-RemotionProtectedFinalDrain -ReadSnapshot {
+    $script:reads++;$s=New-ProtectedRunnerSnapshot
+    if($script:reads -lt 3){$s.active_resource_slots.library_image_classify=1}
+    $s
+}}
+if($script:reads -ne 3){throw 'transient lease not waited out'}
+$script:reads=0
+Expect-Block {Wait-RemotionProtectedFinalDrain -ReadSnapshot {
+    $script:reads++;$s=New-ProtectedRunnerSnapshot;$s.active_resource_slots.external_r3=1;$s
+}} 'runner_final_drain_busy'
+if($script:reads -ne 5){throw 'busy drain read bound exceeded'}
+if($wrapperText -notmatch 'Get-RemotionProtectedRunnerDrainCounts \x24w' -or $inner.ToString() -notmatch 'Wait-RemotionProtectedFinalDrain -ReadSnapshot'){throw 'shared count contract not wired to both paths'}
+$script:passed++
+
+# Assert the actual normal deploy stop branch records installing only after
+# the full drain. A standalone preflight or rollback must not be mistaken for
+# verification of the normal deployment path.
+$installerText=$installerAst.Extent.Text
+$begin=$installerText.IndexOf("Write-Step '5/8  Stop only the selected service'")
+$end=$installerText.IndexOf("Write-Step '6/8  Apply approved source")
+$stopSequence=$installerText.Substring($begin,$end-$begin)
+if($stopSequence -notmatch 'Assert-RemotionDeploymentDrain\s+\}\s+if \(\x24Service -eq ''remotion-renderer''\) \{ Enter-RemotionProtectedInstallPhase \}\s+Stop-LocalService'){throw 'actual mutation boundary missing or misplaced'}
+$script:passed++
+. (Get-FunctionBody $installerAst 'Enter-RemotionProtectedInstallPhase')
+$phaseDir=Join-Path ([IO.Path]::GetTempPath()) ('remotion-phase-fixture-'+[guid]::NewGuid().ToString('N'))
+[IO.Directory]::CreateDirectory($phaseDir)|Out-Null
+$phaseFile=Join-Path $phaseDir 'owned.phase'
+$oldJob=$env:SMV2_PROTECTED_MAINTENANCE_JOB;$oldPhase=$env:SMV2_PROTECTED_PHASE_FILE;$oldDeadline=$env:SMV2_PROTECTED_DEADLINE_MS
+try{
+    $RemotionTerminalHandoffScript='fixture'
+    $env:SMV2_PROTECTED_MAINTENANCE_JOB='fixture'
+    $env:SMV2_PROTECTED_PHASE_FILE=$phaseFile
+    $env:SMV2_PROTECTED_DEADLINE_MS=[string][DateTimeOffset]::UtcNow.AddMinutes(10).ToUnixTimeMilliseconds()
+    [IO.File]::WriteAllText($phaseFile,"preflight"+[char]10)
+    $script:health=New-Health 3 $true $true
+    $script:health.admissionFence|Add-Member NoteProperty version 1
+    $script:health.admissionFence|Add-Member NoteProperty admittedOperationsDrained $true
+    $script:health.admissionFence|Add-Member NoteProperty remainingMs 100000
+    Expect-Pass {Enter-RemotionProtectedInstallPhase}
+    if(([IO.File]::ReadAllLines($phaseFile) -join ',') -cne 'preflight,installing'){throw 'durable install phase not recorded'}
+    Expect-Block {Enter-RemotionProtectedInstallPhase} 'protected_maintenance_phase_invalid'
+    [IO.File]::WriteAllText($phaseFile,"preflight"+[char]10)
+    $script:health.admissionFence.remainingMs=64999
+    Expect-Block {Enter-RemotionProtectedInstallPhase} 'protected_maintenance_live_fence_unverified'
+    if(([IO.File]::ReadAllLines($phaseFile) -join ',') -cne 'preflight'){throw 'invalid fence marked installing'}
+    $script:health.admissionFence.remainingMs=100000
+    $env:SMV2_PROTECTED_DEADLINE_MS=[string][DateTimeOffset]::UtcNow.AddMinutes(3).ToUnixTimeMilliseconds()
+    Expect-Block {Enter-RemotionProtectedInstallPhase} 'protected_maintenance_phase_invalid'
+    if(([IO.File]::ReadAllLines($phaseFile) -join ',') -cne 'preflight'){throw 'expired reserve marked installing'}
+}finally{
+    $env:SMV2_PROTECTED_MAINTENANCE_JOB=$oldJob;$env:SMV2_PROTECTED_PHASE_FILE=$oldPhase;$env:SMV2_PROTECTED_DEADLINE_MS=$oldDeadline
+    [IO.File]::Delete($phaseFile);[IO.Directory]::Delete($phaseDir,$false)
+}
+
 Write-Output "REMOTION_DEPLOYMENT_SAFETY_TESTS=${script:passed}_PASS"

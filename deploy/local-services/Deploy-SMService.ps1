@@ -713,6 +713,35 @@ function Assert-RemotionProtectedHostResource {
     if($age -lt 0 -or $age -gt 15 -or $sample.logicalCpu -lt 6 -or $sample.cpuBusy -lt 0 -or $sample.cpuBusy -ge 0.8 -or $sample.freeMemory -lt 10GB -or $sample.freeDisk -lt 35GB -or @(Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe' OR Name='ffprobe.exe'" -ErrorAction Stop).Count -ne 0){throw 'adaptive three resource floor unverified'}
 }
 
+# Record the irreversible boundary before ANY protected renderer stop.
+# Flush the exact phase file to disk; cleanup treats installing as uncertain.
+function Enter-RemotionProtectedInstallPhase {
+    if(-not ($RemotionTerminalHandoffScript -and $env:SMV2_PROTECTED_MAINTENANCE_JOB)){return}
+    $phase=$env:SMV2_PROTECTED_PHASE_FILE
+    if($env:SMV2_PROTECTED_DEADLINE_MS -cnotmatch '^[0-9]{13}$' -or
+       ([long]$env:SMV2_PROTECTED_DEADLINE_MS-[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) -lt 360000 -or
+       -not (Test-Path -LiteralPath $phase -PathType Leaf)){
+        throw 'protected_maintenance_phase_invalid'
+    }
+    $lines=[IO.File]::ReadAllLines($phase)
+    if($lines.Count -ne 1 -or $lines[0] -cne 'preflight'){throw 'protected_maintenance_phase_invalid'}
+    $fresh=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 10
+    if($fresh.ok -isnot [bool] -or -not $fresh.ok -or $fresh.admissionFence.version -ne 1 -or
+       $fresh.admissionFence.admissionClosed -isnot [bool] -or -not $fresh.admissionFence.admissionClosed -or
+       $fresh.admissionFence.admittedOperationsDrained -isnot [bool] -or -not $fresh.admissionFence.admittedOperationsDrained -or
+       ($fresh.admissionFence.activeAcceptedOperations -isnot [int] -and $fresh.admissionFence.activeAcceptedOperations -isnot [long]) -or
+       $fresh.admissionFence.activeAcceptedOperations -ne 0 -or
+       ($fresh.admissionFence.remainingMs -isnot [int] -and $fresh.admissionFence.remainingMs -isnot [long]) -or
+       $fresh.admissionFence.remainingMs -lt 65000){throw 'protected_maintenance_live_fence_unverified'}
+    $stream=[IO.File]::Open($phase,[IO.FileMode]::Append,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+    try {
+        $bytes=[Text.Encoding]::ASCII.GetBytes("installing"+[char]10)
+        $stream.Write($bytes,0,$bytes.Length)
+        $stream.Flush($true)
+    }finally{$stream.Dispose()}
+    Write-Output 'REMOTION2846_INSTALL_PHASE_PASS'
+}
+
 function Assert-RemotionDeploymentDrain {
     if (-not $RemotionControlledBootstrap) { throw 'Remotion deployment requires controlled admission and consumer checks' }
     if ($RemotionAdaptiveTwoTrial -and (-not $RemotionTerminalHandoffScript -or $RollbackLatest -or $RemotionInitialCredentialBootstrap)) { throw 'adaptive trial requires exact protected handoff' }
@@ -774,9 +803,15 @@ function Assert-RemotionDeploymentDrain {
     $lines=@(Get-Content -LiteralPath (Join-Path $runnerRoot '.env') | Where-Object {$_ -match '^\s*PIPELINE_RUNNER_SHARED_SECRET\s*='})
     if ($lines.Count -ne 1) { throw 'runner gate authentication unavailable' }
     $key=([string]($lines[0] -split '=',2)[1]).Trim().Trim('"').Trim([char]39)
-    $snapshot=Invoke-RestMethod -Uri 'http://127.0.0.1:3350/admin/workload' -Headers @{'X-Pipeline-Secret'=$key} -TimeoutSec 10
-    $counts=Get-RunnerDeploymentDrainCounts $snapshot $false
-    if (@($counts.Values | Where-Object {$_ -ne 0}).Count -ne 0) { throw 'runner workloads not drained' }
+    if($RemotionSameCapThreeRelease){
+        Wait-RemotionProtectedFinalDrain -ReadSnapshot {
+            Invoke-RestMethod -Uri 'http://127.0.0.1:3350/admin/workload' -Headers @{'X-Pipeline-Secret'=$key} -TimeoutSec 10
+        }
+    }else{
+        $snapshot=Invoke-RestMethod -Uri 'http://127.0.0.1:3350/admin/workload' -Headers @{'X-Pipeline-Secret'=$key} -TimeoutSec 10
+        $counts=Get-RunnerDeploymentDrainCounts $snapshot $false
+        if (@($counts.Values | Where-Object {$_ -ne 0}).Count -ne 0) { throw 'runner workloads not drained' }
+    }
     if ($RemotionTerminalHandoffScript) { Write-Host 'REMOTION2846_PRESTOP_PASS=terminal_handoff_verified' } else { Write-Host 'REMOTION3498_PRESTOP_PASS=public_admission_fenced_runner_drained_empty_job_map' }
 }
 
@@ -1568,22 +1603,7 @@ if ($RollbackLatest) {
         if ($script:RunnerSupervisorEnabled) { $script:RunnerSupervisorTarget=[string]$backupManifest.prior_deployed_commit }
         if ($Service -eq 'pipeline-runner') { Enter-Smv1DeploymentMaintenance $RuntimeRoot }
         if ($Service -eq 'remotion-renderer') { Assert-RemotionDeploymentDrain }
-        if ($Service -eq 'remotion-renderer') {
-            # The dedicated maintenance execution envelope is independent of
-            # resource admission. Mark the irreversible boundary only here.
-            if ($RemotionTerminalHandoffScript -and $env:SMV2_PROTECTED_MAINTENANCE_JOB) {
-                $phase=$env:SMV2_PROTECTED_PHASE_FILE
-                if($env:SMV2_PROTECTED_DEADLINE_MS -cnotmatch '^[0-9]{13}$' -or
-                   ([long]$env:SMV2_PROTECTED_DEADLINE_MS-[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) -lt 360000 -or
-                   (Get-Content -LiteralPath $phase -Raw).Trim() -cne 'preflight'){throw 'protected maintenance deadline or phase unverified'}
-                $fresh=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 10
-                if($fresh.ok -ne $true -or $fresh.admissionFence.admissionClosed -ne $true -or
-                   $fresh.admissionFence.admittedOperationsDrained -ne $true -or
-                   $fresh.admissionFence.activeAcceptedOperations -ne 0 -or
-                   $fresh.admissionFence.remainingMs -lt 65000){throw 'protected maintenance live fence unverified'}
-                Add-Content -LiteralPath $phase -Value 'installing' -Encoding ASCII
-            }
-        }
+        if ($Service -eq 'remotion-renderer') { Enter-RemotionProtectedInstallPhase }
         Stop-LocalService -Config $Config
         Restore-SourceBackup -RuntimeRoot $RuntimeRoot -Config $Config -BackupRoot $latest
         Install-Dependencies -Config $Config -RuntimeRoot $RuntimeRoot -ForceInstall
@@ -1825,6 +1845,7 @@ try {
         if ($script:RunnerSupervisorEnabled) { $script:RunnerSupervisorTarget=$ResolvedCommit }
         if ($Service -eq 'pipeline-runner' -and -not $script:RunnerSupervisorEnabled) { Enter-Smv1DeploymentMaintenance $RuntimeRoot }
         if ($Service -eq 'remotion-renderer') { Assert-RemotionDeploymentDrain }
+        if ($Service -eq 'remotion-renderer') { Enter-RemotionProtectedInstallPhase }
         Stop-LocalService -Config $Config
         $Stopped = $true
 

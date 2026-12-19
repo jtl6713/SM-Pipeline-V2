@@ -39,3 +39,52 @@ function Assert-RemotionSameCapacityInstallHeadroom {
         minimum_install_memory_bytes=4GB;minimum_install_disk_bytes=35GB
     }
 }
+
+# The same-capacity wrapper and final installer must inspect the identical
+# complete Runner lease contract. These are local count-only diagnostics;
+# never relax the runtime admission policy or expose raw diagnostic payloads.
+function Get-RemotionProtectedRunnerDrainCounts {
+    param($Snapshot)
+    if($null -eq $Snapshot -or $Snapshot.ok -isnot [bool] -or -not $Snapshot.ok -or
+       $Snapshot.enabled -isnot [bool] -or -not $Snapshot.enabled -or
+       $Snapshot.smv1_maintenance_active -isnot [bool] -or -not $Snapshot.smv1_maintenance_active){
+        throw 'runner_final_drain_unverified'
+    }
+    $scopes=@('worker_heavy','smv1_drain','photo_group','transfer','ratio','supabase_read','supabase_write','library_image_upload','library_image_classify','exact_preparation','external_r3')
+    $slots=$Snapshot.active_resource_slots
+    if($null -eq $slots){throw 'runner_final_drain_counters_invalid'}
+    $counts=[ordered]@{active_jobs=$Snapshot.active_jobs}
+    foreach($scope in $scopes){
+        $property=@($slots.PSObject.Properties|Where-Object {$_.Name -ceq $scope})
+        if($property.Count -ne 1){throw 'runner_final_drain_counters_invalid'}
+        $counts[$scope]=$property[0].Value
+    }
+    $additional=0
+    foreach($property in $slots.PSObject.Properties){
+        if($property.Name -eq 'active_jobs'){throw 'runner_final_drain_counters_invalid'}
+        if($scopes -ccontains $property.Name){continue}
+        $n=$property.Value
+        if(($n -isnot [int] -and $n -isnot [long]) -or $n -lt 0){throw 'runner_final_drain_counters_invalid'}
+        if($n -ne 0){$additional++}
+    }
+    $counts['additional_nonzero_scopes']=$additional
+    foreach($n in $counts.Values){
+        if(($n -isnot [int] -and $n -isnot [long]) -or $n -lt 0){throw 'runner_final_drain_counters_invalid'}
+    }
+    return $counts
+}
+
+# The durable handoff can take several minutes; a transient auxiliary lease
+# after that must be waited out under the existing maintenance gate. On the
+# normal idle path this reads a single local workload snapshot; at most five
+# reads, never a Supabase query, never cancellation or admission bypass.
+function Wait-RemotionProtectedFinalDrain {
+    param([Parameter(Mandatory=$true)][scriptblock]$ReadSnapshot)
+    for($attempt=1;$attempt -le 5;$attempt++){
+        $counts=Get-RemotionProtectedRunnerDrainCounts (& $ReadSnapshot)
+        Write-Output ('REMOTION2846_FINAL_DRAIN_COUNTS='+($counts|ConvertTo-Json -Compress))
+        if(@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0){return}
+        if($attempt -lt 5){Start-Sleep -Seconds 3}
+    }
+    throw 'runner_final_drain_busy'
+}
