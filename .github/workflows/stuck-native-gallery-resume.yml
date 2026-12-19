@@ -40,8 +40,9 @@ jobs:
           assert 'recyDxnP5JdfiPjVG' not in body
           assert '_adopt_existing_review_slides' in source
           assert '_select_crop_receipt' in source
-          assert '.stuck-native-gallery-resume-v2' in body
+          assert '.stuck-native-gallery-resume-v3' in body
           assert '409' in body
+          assert '$rows[0] -is [System.Array]' in body
           PY
   resume:
     if: github.ref == 'refs/heads/main'
@@ -96,6 +97,12 @@ jobs:
           set -euo pipefail
           cat >/tmp/stuck-gallery-resume.ps1 <<'PS1'
           $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          function Read-Rows($response) {
+            $rows = @($response)
+            if ($rows.Count -eq 1 -and $rows[0] -is [System.Array]) { $rows = @($rows[0]) }
+            return $rows
+          }
           $health = Invoke-RestMethod -Uri "http://127.0.0.1:3350/health" -TimeoutSec 15
           if ($health.ok -ne $true -or $health.version -ne "2026-12-19-stuck-native-gallery-recovery" -or $health.studio_write_source -ne "supabase") { throw "runner_source_not_verified" }
           $p = Join-Path (Get-Location) "Services\pipeline-runner\service\.env"
@@ -122,21 +129,30 @@ jobs:
             @{request="rec1wSpbYucf0yyNP"; job="spj-4e1758a1c58c"; outputs=@(13298)},
             @{request="recF1KmPU2sXMFTxe"; job="spj-47b4b9721330"; outputs=@(13311)}
           )
-          $marker = Join-Path (Split-Path $p) ".stuck-native-gallery-resume-v2"
-          $fs = [System.IO.File]::Open($marker,[System.IO.FileMode]::CreateNew,[System.IO.FileAccess]::Write)
-          $fs.Dispose()
-          foreach ($item in $scope) {
-            $rows = @(Invoke-RestMethod -Uri "$base/rest/v1/production_requests?airtable_record_id=eq.$($item.request)&select=airtable_record_id,request_status,production_job&limit=2" -Headers $headers -TimeoutSec 20)
+          function Assert-Scope($item) {
+            $rows = Read-Rows (Invoke-RestMethod -Uri ($base + "/rest/v1/production_requests?airtable_record_id=eq." + $item.request + "&select=airtable_record_id,request_status,production_job&limit=2") -Headers $headers -TimeoutSec 20)
             if ($rows.Count -ne 1 -or $rows[0].request_status -ne "Promoted") { throw "exact_request_unverified $($item.request)" }
             $job = $rows[0].production_job
             if ($job.job_id -ne $item.job -or $job.step -ne "escalated" -or $job.paused) { throw "exact_job_scope_changed $($item.request)" }
-            $wanted = ($item.outputs -join ",")
-            $outputs = @(Invoke-RestMethod -Uri "$base/rest/v1/platform_outputs?output_number=in.($wanted)&select=output_number,output_status,render_status,review_status,publish_status,do_not_publish,auto_publish_enabled,published_at,platform_post_url,platform_publish_response&order=output_number" -Headers $headers -TimeoutSec 20)
-            if ($outputs.Count -ne $item.outputs.Count) { throw "exact_output_family_changed $($item.request)" }
+            $wantedNums = @($item.outputs)
+            $wanted = ($wantedNums -join ",")
+            $uri = $base + "/rest/v1/platform_outputs?select=output_number,output_status,render_status,review_status,publish_status,do_not_publish,auto_publish_enabled,published_at,platform_post_url,platform_publish_response&output_number=in.(" + $wanted + ")&order=output_number&limit=4"
+            $outputs = Read-Rows (Invoke-RestMethod -Uri $uri -Headers $headers -TimeoutSec 20)
+            $got = (@($outputs | ForEach-Object { [int]$_.output_number }) | Sort-Object) -join ","
+            $expect = (@($wantedNums | ForEach-Object { [int]$_ }) | Sort-Object) -join ","
+            if ($got -ne $expect) { throw "exact_output_family_changed $($item.request) got=$got" }
             foreach ($o in $outputs) {
               if ($o.do_not_publish -ne $false -or $o.auto_publish_enabled -ne $false -or $o.published_at -or $o.platform_post_url -or $o.platform_publish_response) { throw "output_not_safe_to_resume $($o.output_number)" }
               if ($o.output_status -ne "In Production" -or $o.render_status -ne "Native Photo Route") { throw "output_left_production_scope $($o.output_number)" }
             }
+            Write-Output ("stuck_gallery_scope_ok=true request=" + $item.request + " outputs=" + $got)
+          }
+          foreach ($item in $scope) { Assert-Scope $item }
+          $marker = Join-Path (Split-Path $p) ".stuck-native-gallery-resume-v3"
+          $fs = [System.IO.File]::Open($marker,[System.IO.FileMode]::CreateNew,[System.IO.FileAccess]::Write)
+          $fs.Dispose()
+          foreach ($item in $scope) {
+            Assert-Scope $item
             $body = @{ production_request_record_id=$item.request; resume=$true } | ConvertTo-Json -Compress
             $reply = Invoke-RestMethod -Uri "http://127.0.0.1:3350/jobs/studio-produce/resume" -Method POST -Headers @{"X-Pipeline-Secret"=$secret} -Body $body -ContentType "application/json" -TimeoutSec 45
             if ($reply.ok -ne $true -or $reply.production_request_record_id -ne $item.request -or $reply.accepted -ne $true) { throw "exact_resume_not_accepted $($item.request)" }
