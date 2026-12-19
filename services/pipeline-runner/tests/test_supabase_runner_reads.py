@@ -896,3 +896,79 @@ def test_content_exact_get_projects_only_compatibility_fields(monkeypatch):
         "airtable_record_id,content_number,content_title,content_status,primary_location,voiceover_status,thumbnail_url,extras,content_profiles(airtable_record_id)"
     ]
     assert seen[0]["limit"] == ["1"]
+
+
+def test_ttd3_sibling_display_only_transfers_status_and_schedule(monkeypatch):
+    """A same-family display read cannot transfer or authorize provider receipts."""
+    import json
+    from urllib.parse import parse_qs, urlsplit
+    from supabase_reads import _record_from_row, _TTD_SIBLING_DISPLAY_FIELDS
+    from ttd.package import sibling_platform_outputs, sibling_status_text, sibling_status_line
+
+    seen = []
+    content_id = "rec0123456789ABCD"
+    current = {"id": "recCurrent", "fields": {"Content_Item": [content_id]}}
+    # Exact old management shaper semantics: typed values win when non-null;
+    # legacy fallback, format fallback, and recommended date remain intact.
+    fixtures = [
+        {"airtable_record_id": "recCurrent", "platform": "TikTok"},
+        {"airtable_record_id": "recLive", "platform": "YouTube", "studio_output_type": "Short",
+         "format": "Video", "platform_output_type": "Other", "platform_post_url": "https://example.com/live",
+         "publish_status": "Published privately", "error_messages": {"Platform": "stale", "Publish_Status": "Failed"}},
+        {"airtable_record_id": "recScheduled", "platform": None, "studio_output_type": None,
+         "format": "Carousel", "error_messages": {"Platform": "Instagram",
+         "Recommended_Publication_At": "2026-12-20T15:00:00Z", "Output_Status": "Ready for Review"}},
+        {"airtable_record_id": "recBlocked", "platform": "Facebook", "studio_output_type": "",
+         "format": None, "platform_output_type": "Photo", "publish_status": None,
+         "output_status": "Blocked", "error_messages": {}},
+    ]
+    from supabase_reads import _OUTPUT_FIELDS
+    projected = []
+    for fixture in fixtures:
+        fixture.setdefault("error_messages", {})["unneeded_provider_receipt"] = "x" * 32768
+        narrow = {"airtable_record_id": fixture["airtable_record_id"]}
+        for idx, name in enumerate(_TTD_SIBLING_DISPLAY_FIELDS):
+            column = _OUTPUT_FIELDS.get(name)
+            if column is not None:
+                narrow[column] = fixture.get(column)
+            narrow[f"compat_explicit_{idx}"] = fixture["error_messages"].get(name)
+        projected.append(narrow)
+    def fake_request(method, url, *, headers, json, timeout):
+        assert method == "GET"
+        seen.append(parse_qs(urlsplit(url).query))
+        return Response(projected)
+    monkeypatch.setattr(requests, "request", fake_request)
+    rows = sibling_platform_outputs(_client(), current)
+    expected = [_record_from_row(row, PLATFORM_OUTPUTS_TABLE) for row in fixtures[1:]]
+    assert [x["id"] for x in rows] == [x["id"] for x in expected]
+    assert [sibling_status_text(x) for x in rows] == [sibling_status_text(x) for x in expected]
+    assert [sibling_status_line(x) for x in rows] == [sibling_status_line(x) for x in expected]
+    assert all(set(row["fields"]) <= set(_TTD_SIBLING_DISPLAY_FIELDS) for row in rows)
+    assert len(seen) == 1
+    q = seen[0]
+    assert q["limit"] == ["20"]
+    assert q["order"] == ["airtable_record_id.asc"]
+    assert f"content_item_airtable_id.eq.{content_id}" in str(q)
+    select = q["select"][0]
+    assert "compat_explicit_7:error_messages->Recommended_Publication_At" in select
+    assert "content_items(" not in select and "content_profiles(" not in select
+    assert "studio_management_scan_error_messages" not in select and "*" not in select
+    assert "error_messages" not in select.split(",")
+    assert len(json.dumps(projected).encode()) < len(json.dumps(fixtures).encode()) / 10
+    # Idle/no linked parent: no request, even if a previous call had siblings.
+    assert sibling_platform_outputs(_client(), {"id": "recNoParent", "fields": {}}) == []
+    assert len(seen) == 1
+
+
+def test_ttd3_sibling_display_incomplete_result_is_not_a_full_read_fallback(monkeypatch):
+    from ttd.package import sibling_platform_outputs
+    seen = []
+    def fake_request(method, url, *, headers, json, timeout):
+        seen.append(url)
+        return Response([{"airtable_record_id": "recSibling", "platform": "Instagram"}])
+    monkeypatch.setattr(requests, "request", fake_request)
+    with pytest.raises(RuntimeError, match="Supabase list query"):
+        sibling_platform_outputs(_client(), {"id": "recCurrent", "fields": {
+            "Content_Item": ["rec0123456789ABCD"],
+        }})
+    assert len(seen) == 1
