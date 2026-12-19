@@ -1,0 +1,23 @@
+name: Studio demand refresh browser regression
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-web/**'
+      - '.github/workflows/studio-demand-refresh-5098.yml'
+permissions:
+  contents: read
+jobs:
+  fixture-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated headless Chromium
+        run: |
+          npm install --no-save playwright@1.58.2
+          npx playwright install --with-deps --only-shell chromium
+      - name: Exercise demand-only navigation and idle budgets at phone, tablet, desktop sizes
+        run: node apps/studio-web/demand-refresh-5098.staging.cjs

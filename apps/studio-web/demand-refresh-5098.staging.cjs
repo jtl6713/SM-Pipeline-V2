@@ -1,0 +1,64 @@
+const {chromium}=require('playwright');const fs=require('fs');const path=require('path');const assert=require('node:assert/strict');
+const root=__dirname;
+const profiles=[{id:'recChicago',name:'Chicago Shining',theme:'chicago',city_label:'Chicago'},{id:'recMiami',name:'Miami Shining',theme:'miami',city_label:'Miami'}];
+const mime={'.html':'text/html','.js':'application/javascript','.mjs':'application/javascript','.css':'text/css'};
+const browser=async()=>{
+ const b=await chromium.launch({headless:true,args:['--no-sandbox']});
+ try{
+ for(const width of [390,768,1440]){
+ const page=await b.newPage({viewport:{width,height:900}});const calls=[],errors=[];let badIdeas=false,denyAi=false;
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.route('**/*',async route=>{
+ const u=new URL(route.request().url()); const p=u.pathname;
+ if(p.startsWith('/api/')){
+ const method=route.request().method();calls.push({path:p,query:u.search,method});
+ if(method!=='GET') return route.fulfill({status:405,json:{ok:false,error:'fixture denies writes'}});
+ let json={ok:true,records:[]},status=200;
+ if(p==='/api/profiles')json={ok:true,records:profiles,default_profile_id:profiles[0].id};
+ if(p==='/api/session')json={ok:true,authenticated:true,authorized:true,user:{display_name:'Fixture'},permissions:{tenant_admin:true,publishing_control:true,production_configure:true,outputs_review:true}};
+ if(p==='/api/health')json={ok:true,build:'fixture'};
+ if(p==='/api/ai-api'){if(denyAi){status=403;json={ok:false};}else json={ok:true,preferred_provider:'Azure',runner_connected:true};}
+ if(p==='/api/ideas'){if(badIdeas){status=503;json={ok:false,error:'unavailable'};}else json={ok:true,live:true,observed_at:'2026-12-19T20:00:00Z',records:[]};}
+ if(p==='/api/production-mode/capabilities')json={ok:true,ordinary_editor_boundary_enabled:true};
+ if(p==='/api/production-requests')json={ok:true,production_mode_scope:'manual',records:[]};
+ if(p==='/api/outputs')json={ok:true,read_source:'supabase',records:[],content_groups:[],has_more:false,profile:profiles.find(x=>x.id===u.searchParams.get('profile'))||profiles[0]};
+ if(p==='/api/profiles/overview/v2')json={ok:true,source:'supabase',pending:true};
+ if(p==='/api/profiles/overview')json={ok:true,records:[],stale:true,snapshot:true};
+ if(p==='/api/operations'&&u.searchParams.has('handoff_profile_id'))json={ok:true,profile_id:u.searchParams.get('handoff_profile_id'),handoff:{state:'clear'}};
+ if(p==='/api/operations'&&!u.searchParams.has('handoff_profile_id'))json={ok:true,profiles,can_edit_profiles:true,ready_to_publish:[],ready_to_schedule:[]};
+ if(p==='/api/factory/desk')json={ok:true,lanes:{needs_eyes:[],auto_high:[],auto_low:[]},controls:{},counts:{}};
+ return route.fulfill({status,json});
+ }
+ if(u.hostname!=='studio-fixture.test')return route.abort();
+ const file=path.join(root,p==='/'?'index.html':p);if(fs.existsSync(file)&&fs.statSync(file).isFile())return route.fulfill({path:file,contentType:mime[path.extname(file)]||'application/octet-stream'});return route.fulfill({status:404,body:''});
+ });
+ await page.clock.install();await page.goto('http://studio-fixture.test/',{waitUntil:'domcontentloaded'});
+ await page.waitForFunction(()=>document.querySelector('#studioProfileSelect')?.value==='recChicago',null,{timeout:20000});
+ await page.waitForTimeout(500);await page.clock.runFor(1500);
+ const count=(p,needle='')=>calls.filter(x=>x.path===p&&x.query.includes(needle)).length;
+ const clicknav=async(name)=>{await page.locator('[data-page="'+name+'"]').evaluate(el=>el.click());await page.waitForTimeout(300);await page.clock.runFor(1000);};
+ const assertIdle=async(paths)=>{const before=paths.map(p=>count(p));await page.clock.fastForward(10*60*1000);await page.waitForTimeout(100);await page.evaluate(()=>{window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});await page.waitForTimeout(100);assert.deepEqual(paths.map(p=>count(p)),before,'idle/focus/visibility '+paths.join(','));};
+ await assertIdle(['/api/profiles/overview','/api/profiles/overview/v2','/api/outputs','/api/ideas','/api/ai-api']);
+ await clicknav('ideas');const initial=count('/api/ideas','unpromoted=1');assert(initial>0,'initial Ideas demand');
+ await assertIdle(['/api/ideas','/api/ai-api','/api/operations']);
+ await page.locator('[data-refresh="ideas"]').evaluate(e=>e.click());await page.waitForTimeout(250);assert(count('/api/ideas','unpromoted=1')>initial);
+ await page.selectOption('#studioProfileSelect','recMiami');await page.waitForTimeout(250);assert(calls.some(x=>x.path==='/api/ideas'&&x.query.includes('recMiami')&&x.query.includes('unpromoted=1')));
+ await clicknav('content');assert(count('/api/production-requests')>0);await assertIdle(['/api/production-requests']);
+ await clicknav('outputs');assert(count('/api/outputs','mode=content_page')>0);await assertIdle(['/api/outputs']);
+ await clicknav('factory');assert(count('/api/factory/desk')>0);await assertIdle(['/api/factory/desk','/api/factory/approval-batches']);
+ await clicknav('operations');
+ await page.locator('#operationsTabQueue').evaluate(el=>el.click());await page.waitForTimeout(300);assert(count('/api/operations/queue')>0);
+ await assertIdle(['/api/operations/queue']);
+ await page.locator('#operationsTabIntake').evaluate(el=>el.click());await page.waitForTimeout(300);
+ await page.locator('#operationsIntakeRefresh').evaluate(el=>el.click());await page.waitForTimeout(250);assert(count('/api/operations/intake')>0);
+ await assertIdle(['/api/operations/intake','/api/operations']);
+ await page.locator('#operationsViewAgent').evaluate(el=>el.click());await page.waitForTimeout(300);
+ assert(count('/api/ops/desk/inventory')>0);assert(count('/api/ops/desk/activity')>0);
+ await assertIdle(['/api/ops/desk/inventory','/api/ops/desk/activity','/api/factory/approval-batches']);
+ assert.equal(calls.filter(x=>x.method!=='GET').length,0,'no mutations');
+ assert.deepEqual(errors,[],'browser errors');
+ console.log(width+'px: demand entry, manual, scope change, 10m idle Home/Ideas/Production/Pipeline/Factory/Operations: PASS; GETs '+calls.length);
+ await page.close();
+ }
+ }finally{await b.close();}
+};browser().catch(e=>{console.error(e);process.exitCode=1;});
