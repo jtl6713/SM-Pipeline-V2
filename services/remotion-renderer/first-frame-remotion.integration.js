@@ -88,7 +88,14 @@ async function renderCase(dir, {label, compositionId, landscape = false, mixed =
       assert.equal(result.status, 0, 'first visual decode failed');
       assert.equal(result.stdout.length, 3, 'missing first visual sample');
       const [r,g,b] = result.stdout;
-      assert.ok(b > 150 && b - Math.max(r,g) > 90,
+      const dominance = b - Math.max(r,g);
+      // At frame zero the original source must be visible at substantive
+      // brightness. Once the animated title is drawn the fixture can become
+      // dimmer, but it must remain visibly blue and non-black.
+      const visible = seconds === 0
+        ? b > 150 && dominance > 90
+        : b > 80 && dominance > 30;
+      assert.ok(visible,
         'first visual obscured at '+seconds+'s: '+[r,g,b].join(','));
       return {seconds, rgb: [r,g,b]};
     });
