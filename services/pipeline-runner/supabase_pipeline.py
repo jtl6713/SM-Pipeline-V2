@@ -785,6 +785,29 @@ def commit_ttd1_atomic_receipt(settings: dict, record_id: str, fields: dict, *,
     if receipt != {"committed": True}:
         raise RuntimeError("TTD1 exact atomic receipt not confirmed")
 
+def commit_ttd2_atomic_receipt(settings: dict, record_id: str, fields: dict, *,
+                              expected_lock_at: str, expected_publish_id: str) -> None:
+    """Commit a single fenced poll receipt, never retry a lost acknowledgment."""
+    import re
+
+    if (not re.fullmatch(r"rec[A-Za-z0-9]{14}", record_id or "")
+            or not expected_lock_at or not expected_publish_id):
+        raise ValueError("Missing exact TTD2 receipt identity")
+    record = {"id": record_id, "fields": fields}
+    bag, json_columns = _partial_output_delta(record)
+    payload = {
+        "p_record_id": record_id,
+        "p_expected_lock_at": expected_lock_at,
+        "p_expected_publish_id": expected_publish_id,
+        "p_typed": {**_partial_patch(record, "output"), **json_columns},
+        "p_delta": bag,
+    }
+    receipt = _rest(settings, "rpc/studio_commit_ttd2_receipt_5098", "POST",
+                    payload, prefer="return=representation")
+    if receipt != {"committed": True}:
+        raise RuntimeError("TTD2 exact atomic receipt not confirmed")
+
+
 def _partial_content_extras(settings: dict, record: dict) -> dict:
     fields = record.get("fields") or {}
     extras = _pack(fields, TYPED_CONTENT)
