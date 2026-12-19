@@ -10197,12 +10197,10 @@ export async function getFactoryDesk(request, env, authorization) {
     readFactoryDeskControls(env),
     loadFactoryIdeaCandidates(env),
   ]);
-  let queue = {};
-  try {
-    queue = await queueResponse.clone().json();
-  } catch {
-    queue = {};
-  }
+  let queue;
+  try { queue = await queueResponse.clone().json(); } catch { queue = null; }
+  if (!queueResponse.ok || queue?.ok !== true || !Array.isArray(queue.rows))
+    throw new HttpError(503, "Factory queue verification unavailable; no empty queue inferred.");
   const part = partitionFactoryLanes(queue.rows || [], deskControls, { ideaCandidates });
   const handoffFindings = auditFactoryCardProjection(
     queue.rows || [], part.lanes.needs_eyes || []);
@@ -10226,16 +10224,29 @@ export async function getFactoryDesk(request, env, authorization) {
       || authorization?.permissions?.production_configure
     ),
     read_source: queue.read_source || studioFactoryOpsReadSource(env),
+    queue_verification: queue.warning ? "partial" : "verified",
     warning: warningBits.length ? warningBits.join(" · ") : null,
   });
 }
 /*__STUDIO_WORKER_END:getFactoryDesk__*/
 
 export async function factoryDeskRefreshPayload(request, env, authorization, controls, action, extra = {}) {
-  const queueResponse = await getStudioOperationsQueue(request, env, authorization);
-  let queue = {};
-  try { queue = await queueResponse.clone().json(); } catch { queue = {}; }
-  const ideaCandidates = await loadFactoryIdeaCandidates(env);
+  let queue, ideaCandidates;
+  try {
+    const queueResponse = await getStudioOperationsQueue(request, env, authorization);
+    queue = await queueResponse.clone().json();
+    if (!queueResponse.ok || queue?.ok !== true || !Array.isArray(queue.rows))
+      throw new Error("Queue verification unavailable");
+    ideaCandidates = await loadFactoryIdeaCandidates(env);
+  } catch {
+    // The preceding mutation already committed. Do not turn a failed refresh
+    // into a false Delete/approval failure or an empty successful queue.
+    return respond(request, env, {
+      ok: true, action, ...extra, refresh_required: true,
+      queue_verification: "unavailable",
+      warning: "Action saved; Factory queue verification unavailable. Refresh to verify the queue.",
+    });
+  }
   const part = partitionFactoryLanes(queue.rows || [], controls, { ideaCandidates });
   const handoffFindings = auditFactoryCardProjection(
     queue.rows || [], part.lanes.needs_eyes || []);
@@ -10252,6 +10263,8 @@ export async function factoryDeskRefreshPayload(request, env, authorization, con
       findings: handoffFindings.slice(0,25),
     },
     can_edit: true,
+    queue_verification: queue.warning ? "partial" : "verified",
+    warning: queue.warning || null,
     action,
     ...extra,
   });
@@ -14554,7 +14567,7 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
       // Read-only canonical receipts may be ahead of R2's asynchronously
       // reconciled child ledger. Keep both sets separate for GUI presentation.
       const observed = group && studioSupabaseConfigured(env)
-        ? await studioReadCoalesce("factory-progress:" + exactRequest, 10000,
+        ? await studioReadCoalesce("factory-progress:" + exactRequest, Number(group.pending_count || 0) > 0 ? 10000 : 60000,
           () => factoryObservedApprovalProgress(env, group))
         : null;
       return respond(request, env, {
@@ -14755,7 +14768,7 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
     const observedEntries = studioSupabaseConfigured(env)
       ? await Promise.all(observedGroups.map(async group => [
         group.request_id,
-        await studioReadCoalesce("factory-progress:" + group.request_id, 10000,
+        await studioReadCoalesce("factory-progress:" + group.request_id, Number(group.pending_count || 0) > 0 ? 10000 : 60000,
           () => factoryObservedApprovalProgress(env, group)),
       ]))
       : [];
