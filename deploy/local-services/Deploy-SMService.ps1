@@ -1226,6 +1226,37 @@ function Invoke-BoundedRunnerLauncher {
     } finally { $wrapper.Dispose() }
 }
 
+# Ops must not inherit the caller's native stdout/stderr pipes (including ISE).
+# Keep the same safety model as the Runner without coupling their admission.
+$script:OpsLaunchUncertain=$false
+function Invoke-BoundedOpsLauncher {
+    param([string]$Launcher,[string]$LogDirectory,[int]$TimeoutMilliseconds=120000)
+    $script:OpsLaunchUncertain=$true
+    New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null
+    $prefix=Join-Path $LogDirectory ('ops-launch-wrapper-'+[guid]::NewGuid().ToString('N'))
+    $args=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"' + $Launcher + '"'),'-Service','ops-dashboard')
+    $wrapper=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $args -WindowStyle Hidden -RedirectStandardOutput ($prefix+'.out.log') -RedirectStandardError ($prefix+'.err.log') -PassThru
+    try {
+        $null=$wrapper.Handle
+        if(-not $wrapper.WaitForExit($TimeoutMilliseconds)){
+            # Never stop the listener, its parent, or any descendant tree.
+            try {
+                if(-not $wrapper.HasExited){
+                    $wrapper.Kill()
+                    $null=$wrapper.WaitForExit(5000)
+                }
+            } catch {}
+            throw "Ops launcher exceeded bounded wait; runtime may be healthy. Reconcile receipt without restarting. Wrapper logs: $prefix"
+        }
+        $exitCode=$wrapper.ExitCode
+        if($null -eq $exitCode -or $exitCode -ne 0){
+            throw "Ops launcher completion unverified (exit $exitCode); runtime may be healthy. Wrapper logs: $prefix"
+        }
+        $script:OpsLaunchUncertain=$false
+        Write-Host "PASS Ops launcher returned; checking local/public health. Wrapper logs: $prefix"
+    } finally { $wrapper.Dispose() }
+}
+
 function Start-LocalService {
     param(
         [string]$ServiceName,
@@ -1238,6 +1269,10 @@ function Start-LocalService {
         throw "Missing hidden launcher: $hidden"
     }
     Write-Host "Starting $($Config.DisplayName) hidden (no extra console window)." -ForegroundColor Yellow
+    if($ServiceName -eq 'ops-dashboard'){
+        Invoke-BoundedOpsLauncher -Launcher $hidden -LogDirectory $LogBase
+        return
+    }
     if($ServiceName -eq 'pipeline-runner'){
         if ($script:RunnerSupervisorEnabled) {
             if (-not $script:RunnerSupervisorLease -or $script:RunnerSupervisorTarget -cnotmatch '^[a-f0-9]{40}$') {
@@ -1891,6 +1926,13 @@ try {
 
         if ($Service -eq 'pipeline-runner' -and $script:RunnerLaunchUncertain) {
             Write-Warning 'Runner launch completion uncertain; preserving installed runtime and prior deployment receipt. Use owner-local reconciliation after verifying service identity, source and health. Maintenance release still runs.'
+            Write-DeploymentHistory -Record @{
+                action='deployment_launch_unconfirmed';service=$Service;completed_at_utc=(Get-Date).ToUniversalTime().ToString('o');target_commit=$ResolvedCommit;prior_commit=$PriorCommit;backup=$BackupRoot;result='UNCONFIRMED'
+            }
+            throw $deploymentFailure
+        }
+        if ($Service -eq 'ops-dashboard' -and $script:OpsLaunchUncertain) {
+            Write-Warning 'Ops launch completion uncertain; preserving installed runtime and prior deployment receipt. Verify exact source and health before reconciling; no automatic rollback.'
             Write-DeploymentHistory -Record @{
                 action='deployment_launch_unconfirmed';service=$Service;completed_at_utc=(Get-Date).ToUniversalTime().ToString('o');target_commit=$ResolvedCommit;prior_commit=$PriorCommit;backup=$BackupRoot;result='UNCONFIRMED'
             }
