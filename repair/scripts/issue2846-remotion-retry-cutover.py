@@ -47,6 +47,13 @@ def release_mode(owner_assisted_stop=False, adaptive_two=False, adaptive_three=F
  return (adaptive, NEW if adaptive else LEGACY, 3 if same_cap_three else 2 if adaptive_three else 1,
          3 if same_cap_three or adaptive_three else 2 if adaptive_two else 1, adaptive_three or same_cap_three)
 
+def tunnel_api_token(env):
+ # Worker deployment credentials are intentionally not reused for tunnel writes.
+ token=env.get("CLOUDFLARE_TUNNEL_API_TOKEN","")
+ if not token or token!=token.strip() or any(c in token for c in "\r\n"):
+  raise RuntimeError("dedicated_tunnel_credential_unavailable")
+ return token
+
 def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, same_cap_three=False):
  adaptive,prior,prior_cap,expected_cap,prior_enabled=release_mode(owner_assisted_stop,adaptive_two,adaptive_three,same_cap_three)
  if (owner_assisted_stop or adaptive) and (os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"):
@@ -56,7 +63,7 @@ def main(owner_assisted_stop=False, adaptive_two=False, adaptive_three=False, sa
  mapping=json.loads(Path("deploy/cloud-vm/hostname-map.json").read_text())
  account=os.environ["CLOUDFLARE_ACCOUNT_ID"]
  if account!=mapping["account_id"]:raise RuntimeError("account_unverified")
- cf=os.environ["CLOUDFLARE_API_TOKEN"]
+ cf=tunnel_api_token(os.environ)
  endpoint="https://api.cloudflare.com/client/v4/accounts/"+account+"/cfd_tunnel/"+mapping["tunnel_id"]+"/configurations"
  ops="https://ops.chicagoshining.com"
  token=None

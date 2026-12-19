@@ -61,6 +61,12 @@ jobs:
           python3 - <<'PY'
           import runpy
           m=runpy.run_path('repair/scripts/issue2846-remotion-retry-cutover.py')
+          token=m['tunnel_api_token']
+          assert token({'CLOUDFLARE_TUNNEL_API_TOKEN':'fake-tunnel','CLOUDFLARE_API_TOKEN':'fake-worker'})=='fake-tunnel'
+          for bad in ({'CLOUDFLARE_API_TOKEN':'fake-worker'}, {'CLOUDFLARE_TUNNEL_API_TOKEN':' fake'}, {'CLOUDFLARE_TUNNEL_API_TOKEN':'fake\n'}):
+              try: token(bad)
+              except RuntimeError: pass
+              else: raise AssertionError('absent or malformed dedicated token accepted')
           f=m['release_mode']
           assert f(same_cap_three=True)==(True,m['NEW'],3,3,True)
           assert f(adaptive_three=True)==(True,m['NEW'],2,3,True)
@@ -87,7 +93,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 22
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      # Separate least-privilege account tunnel token; leave Worker token untouched.
+      CLOUDFLARE_TUNNEL_API_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
       OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
