@@ -36,7 +36,10 @@ function validate(body){
 }
 function installedCommit(root){
   try{
-    const m=JSON.parse(fs.readFileSync(path.join(root,'.smv2-deployment.json'),'utf8'));
+    // Windows PowerShell 5.1 Set-Content -Encoding UTF8 emits a BOM.
+    // Accept exactly one leading UTF-8 BOM without weakening receipt validation.
+    const raw=fs.readFileSync(path.join(root,'.smv2-deployment.json'),'utf8');
+    const m=JSON.parse(raw.replace(/^\uFEFF/,''));
     const managed=['server.js','protected-maintenance.cjs','protected-maintenance-cleanup.ps1'];
     if(m.service==='ops-dashboard'&&HEX40.test(m.deployed_commit)&&typeof m.deployed_commit==='string'&&
       Array.isArray(m.managed_files)&&managed.every(f=>m.managed_files.includes(f)))return m.deployed_commit;
