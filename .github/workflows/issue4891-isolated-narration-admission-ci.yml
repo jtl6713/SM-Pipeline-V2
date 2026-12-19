@@ -5,6 +5,10 @@ on:
       - 'apps/studio-api/isolated-narration-admission-4891*'
       - 'apps/studio-api/tests/isolated-narration-admission-4891.sql'
       - 'repair/sql/issue4891-review-narration-admission-candidate.sql'
+      - 'services/pipeline-runner/render/isolated_narration_4891.py'
+      - 'services/pipeline-runner/r4/processor.py'
+      - 'services/pipeline-runner/r4/render_request.py'
+      - 'services/pipeline-runner/tests/test_isolated_narration_4891.py'
       - '.github/workflows/issue4891-isolated-narration-admission-ci.yml'
 permissions:
   contents: read
@@ -36,3 +40,10 @@ jobs:
         env:
           PGPASSWORD: synthetic-ci-only
         run: psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/isolated-narration-admission-4891.sql
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Ordinary Runner fallback and late-marker fence
+        env:
+          PYTHONPATH: services/pipeline-runner
+        run: python -m unittest discover -s services/pipeline-runner/tests -p test_isolated_narration_4891.py -v

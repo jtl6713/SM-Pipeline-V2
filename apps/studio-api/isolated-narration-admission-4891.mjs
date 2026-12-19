@@ -12,7 +12,16 @@ const utcStamp=value=>{
  const m=String(value??"").match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(?:Z|\+00(?::00)?)$/);
  return m?m[1]+"T"+m[2]+"."+(m[3]||"").padEnd(6,"0")+"Z":null;
 };
-function sameIntent(a,b){
+async function intentDigests(intent){
+ const encoder=new TextEncoder();
+ const out={};
+ for(const k of ["caption","hashtags","narration"]){
+  const hash=await crypto.subtle.digest("SHA-256",encoder.encode(intent[k]));
+  out[k]=Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,"0")).join("");
+ }
+ return out;
+}
+function sameDigests(a,b){
  return ["caption","hashtags","narration"].every(k=>same(a?.[k],b[k]))&&Object.keys(a||{}).length===3;
 }
 function matchesProvider(e,expected){
@@ -30,6 +39,7 @@ export async function stageReviewNarrationCorrection({expected,revisionId,actor,
  for(const method of ["withOutputLock","resolveProviderOutcome","rest"])
    if(typeof ops?.[method]!=="function")throw Error("missing protected correction adapter");
  const stamp=utcStamp(expected.updated_at);
+ const digests=await intentDigests(intent);
  return ops.withOutputLock(expected.airtable_record_id,async()=>{
    let provider;
    try {provider=await ops.resolveProviderOutcome(expected);}
@@ -54,7 +64,7 @@ export async function stageReviewNarrationCorrection({expected,revisionId,actor,
       ||receipt.revision_id!==revisionId||receipt.output_record_id!==expected.airtable_record_id
       ||receipt.output_number!==expected.output_number||receipt.profile_id!==expected.content_profile_id
       ||receipt.content_item_id!==expected.content_item_id||receipt.actor!==actor
-      ||utcStamp(receipt.expected_updated_at)!==stamp||!sameIntent(receipt.intent,intent)
+      ||utcStamp(receipt.expected_updated_at)!==stamp||!sameDigests(receipt.intent_sha256,digests)
       ||!matchesProvider(receipt.provider_evidence,expected))
      return defer("admission_unconfirmed");
    return {status:"held_pending_narration",revision_id:revisionId,output_id:expected.airtable_record_id,

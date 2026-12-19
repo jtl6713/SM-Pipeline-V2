@@ -78,6 +78,7 @@ BEGIN
  THEN RAISE EXCEPTION 'eligible row refused: %',res; END IF;
  res:=public.studio_4891_review_narration_receipt(rev);
  IF res->>'verified' IS DISTINCT FROM 'true' OR res->>'publishing_authorized' IS DISTINCT FROM 'false'
+ OR res ? 'intent' OR res->'intent_sha256'->>'narration' IS DISTINCT FROM encode(sha256(convert_to(intent->>'narration','UTF8')),'hex')
  THEN RAISE EXCEPTION 'readback refused: %',res; END IF;
  res:=public.studio_4891_stage_review_narration(rev,'rec11111111111111',13188,profile,content,stamp,'operator',intent,evidence);
  IF res->>'replayed' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'lost ack not idempotent'; END IF;

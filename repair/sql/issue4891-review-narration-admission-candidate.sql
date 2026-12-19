@@ -20,6 +20,9 @@ CREATE TABLE public.factory_narration_correction_4891 (
  accepted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  state text NOT NULL DEFAULT 'held_pending_narration' CHECK(state='held_pending_narration')
 );
+-- Candidate fixture index; production rollout must confirm an existing equivalent
+-- or install it via the protected low-impact index migration before admission.
+CREATE INDEX IF NOT EXISTS studio_4891_tiktok_handoff_output_idx ON public.tiktok_handoff_claims(output_record_id);
 ALTER TABLE public.factory_narration_correction_4891 ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.factory_narration_correction_4891 FROM PUBLIC,anon,authenticated,service_role;
 GRANT SELECT,INSERT ON public.factory_narration_correction_4891 TO service_role;
@@ -133,7 +136,7 @@ BEGIN
  OR bag->'Studio_R4_Render_Claim_4403'->>'state' IN ('claimed','attached')
  OR bag->'Studio_Selected_Photo_Render_Claim'->>'state' IN ('claimed','attached')
  OR EXISTS(SELECT 1 FROM public.studio_render_claims_4403 c WHERE c.output_id=o.id AND c.state IN ('claimed','attached'))
- OR EXISTS(SELECT 1 FROM public.factory_scoped_mix_4324 m WHERE m.output_id=o.id AND m.state<>'completed')
+ OR EXISTS(SELECT 1 FROM public.factory_scoped_mix_4324 m WHERE m.output_id=o.id AND m.state IN ('accepted','claimed','attached','needs_attention'))
  OR EXISTS(SELECT 1 FROM public.factory_narration_correction_4891 c WHERE c.output_id=o.id)
  OR (o.platform='TikTok' AND EXISTS(SELECT 1 FROM public.tiktok_handoff_claims t WHERE t.output_record_id=p_record))
  OR NOT EXISTS(SELECT 1 FROM public.content_items c WHERE c.id=p_content AND c.content_profile_id=p_profile)
@@ -166,7 +169,11 @@ CREATE FUNCTION public.studio_4891_review_narration_receipt(p_revision uuid)
 RETURNS jsonb LANGUAGE sql SECURITY INVOKER SET search_path='' STABLE AS $$
  SELECT jsonb_build_object('revision_id',r.revision_id,'output_record_id',r.output_record_id,
    'output_number',r.output_number,'profile_id',r.profile_id,'content_item_id',r.content_item_id,
-   'actor',r.actor,'expected_updated_at',r.expected_updated_at,'intent',r.intent,'provider_evidence',r.provider_evidence,
+   'actor',r.actor,'expected_updated_at',r.expected_updated_at,
+   'intent_sha256',jsonb_build_object('caption',encode(sha256(convert_to(r.intent->>'caption','UTF8')),'hex'),
+      'hashtags',encode(sha256(convert_to(r.intent->>'hashtags','UTF8')),'hex'),
+      'narration',encode(sha256(convert_to(r.intent->>'narration','UTF8')),'hex')),
+   'provider_evidence',r.provider_evidence,
    'state',r.state,'publishing_authorized',false,'verified',
    o.airtable_record_id=r.output_record_id AND o.output_number=r.output_number AND o.content_item_id=r.content_item_id
    AND o.content_profile_id=r.profile_id AND o.do_not_publish AND o.auto_publish_enabled IS FALSE
