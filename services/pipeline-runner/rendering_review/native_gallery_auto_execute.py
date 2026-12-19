@@ -18,7 +18,8 @@ from integrations.google_drive import GoogleDriveClient
 from rendering_review.native_gallery_c5c6_executor import execute_one_native_gallery
 from rendering_review.native_gallery_rights_policy import build_approved_native_gallery_clearance
 from rendering_review.native_gallery_staging_settings import resolve_private_native_gallery_staging_folder
-from studio_produce.workload_governor import enabled as governor_enabled, resource_slot
+from studio_produce.workload_governor import AdmissionDeferred, enabled as governor_enabled, resource_slot
+from contextlib import ExitStack
 
 _LOG = logging.getLogger("pipeline-runner.native-gallery-dispatch")
 _LOCK = threading.Lock()
@@ -51,7 +52,13 @@ def sweep_once(settings, *, client=None, drive=None, executor=execute_one_native
             return {"ok": False, "status": "operator_reconciliation_required"}
     if not governor_enabled():
         raise RuntimeError("native_gallery_workload_governor_required")
-    with resource_slot("native_gallery_c5c6", limit=1):
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(resource_slot("native_gallery_c5c6", limit=1))
+        except AdmissionDeferred as exc:
+            if "maintenance isolation" not in str(exc):
+                raise
+            return {"ok": False, "status": "maintenance_deferred"}
         return _sweep_admitted(
             settings, client=client, drive=drive, executor=executor,
             rights_factory=rights_factory,
@@ -134,3 +141,4 @@ def start_consumer(settings):
                                   daemon=True, name="native-gallery-c5c6")
         thread.start()
         _STARTED = True
+

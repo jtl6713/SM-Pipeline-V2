@@ -414,26 +414,35 @@ def _work(job: dict) -> None:
 
 
 def _consume() -> None:
+    from studio_produce import workload_governor as governor
+
     while True:
         try:
-            job = _claim()
+            # Track the complete durable batch, not individual REST requests.
+            # Admission happens before claiming so maintenance cannot consume
+            # an attempt or mark a previously queued batch failed.
+            with governor.resource_slot("i1_durable_consumer", limit=1, wait_seconds=0):
+                job = _claim()
+                if job is not None:
+                    stop = threading.Event()
+                    beat = threading.Thread(target=_heartbeat, args=(job["batch_id"], job["run_token"], stop),
+                                            daemon=True, name="i1-heartbeat")
+                    beat.start()
+                    try:
+                        _work(job)
+                    except Exception as exc:
+                        _finish(job, "failed", f"{type(exc).__name__}: {exc}")
+                    else:
+                        _finish(job, "complete")
+                    finally:
+                        stop.set()
+                        beat.join(timeout=2)
             if job is None:
                 _WAKE.wait(5)
                 _WAKE.clear()
-                continue
-            stop = threading.Event()
-            beat = threading.Thread(target=_heartbeat, args=(job["batch_id"], job["run_token"], stop),
-                                    daemon=True, name="i1-heartbeat")
-            beat.start()
-            try:
-                _work(job)
-            except Exception as exc:
-                _finish(job, "failed", f"{type(exc).__name__}: {exc}")
-            else:
-                _finish(job, "complete")
-            finally:
-                stop.set()
-                beat.join(timeout=2)
+        except governor.AdmissionDeferred:
+            _WAKE.wait(5)
+            _WAKE.clear()
         except Exception:
             _LOG.exception("I1 durable consumer loop error")
             time.sleep(5)
@@ -451,3 +460,4 @@ def start_consumer() -> None:
         thread = threading.Thread(target=_consume, daemon=True, name="i1-durable-consumer")
         thread.start()
         _STARTED = True
+

@@ -1601,3 +1601,78 @@ def test_quiescence_counts_unknown_active_but_not_reservations(isolated_governor
     assert "future_private_scope" not in counts
     assert g.FANOUT_TURN_SCOPE not in counts
     assert g.EXACT_PREPARATION_WAITER_SCOPE not in counts
+
+
+
+@pytest.mark.parametrize("scope", ["supabase_read", "supabase_write", "photo_group",
+    "transfer", "ratio", "rendering_review_auto_dispatch", "native_gallery_c5c6",
+    "i1_durable_consumer", "qa_artifact_release", "future_independent_root"])
+def test_maintenance_idle_fence_blocks_reacquisition_without_touching_queue(isolated_governor, scope):
+    g = isolated_governor
+    assert g.enqueue("recWaiting")
+    assert g.set_smv1_maintenance("c"*32, begin=True)
+    with pytest.raises(g.AdmissionDeferred, match="maintenance isolation"):
+        with g.resource_slot(scope, allow_during_circuit=True, wait_seconds=0):
+            pytest.fail("new admission entered idle maintenance")
+    assert g.snapshot()["queued_jobs"] == 1
+    assert not g.set_smv1_maintenance("d"*32, begin=False)
+    with pytest.raises(g.AdmissionDeferred, match="maintenance isolation"):
+        with g.resource_slot(scope, wait_seconds=0):
+            pytest.fail("wrong token cleared maintenance")
+    assert g.set_smv1_maintenance("c"*32, begin=False)
+    with g.resource_slot(scope, wait_seconds=0):
+        pass
+
+
+def test_maintenance_read_leases_are_not_parent_work_and_settle_naturally(isolated_governor):
+    g = isolated_governor
+    with g.resource_slot("supabase_read", limit=3, wait_seconds=0):
+        assert g.set_smv1_maintenance("e"*32, begin=True)
+        assert g.snapshot()["active_resource_slots"]["supabase_read"] == 1
+        # Existing lease, even if live, does not authorize a new HTTP request.
+        for _ in range(5):
+            with pytest.raises(g.AdmissionDeferred, match="maintenance isolation"):
+                with g.resource_slot("supabase_read", limit=3, allow_during_circuit=True, wait_seconds=0):
+                    pytest.fail("new read admitted")
+        assert g.snapshot()["active_resource_slots"]["supabase_read"] == 1
+    assert g.snapshot()["active_resource_slots"]["supabase_read"] == 0
+    assert g.set_smv1_maintenance("e"*32, begin=False)
+    with g.resource_slot("supabase_read", wait_seconds=0):
+        pass
+
+
+def test_maintenance_active_producer_can_settle_children_then_quiet_stays_quiet(isolated_governor):
+    g = isolated_governor
+    g.enqueue("recDrain")
+    owner = g.claim_next()
+    assert owner
+    assert g.set_smv1_maintenance("f"*32, begin=True)
+    with g.resource_slot("photo_group", wait_seconds=0):
+        with g.resource_slot("supabase_read", wait_seconds=0):
+            pass
+        with pytest.raises(ValueError):
+            with g.resource_slot("supabase_write", wait_seconds=0):
+                raise ValueError("simulated failed operation")
+    g.finish_job(*owner, requeue=True, maintenance_yield=True)
+    for scope in ("supabase_read", "supabase_write", "photo_group"):
+        with pytest.raises(g.AdmissionDeferred, match="maintenance isolation"):
+            with g.resource_slot(scope, wait_seconds=0):
+                pytest.fail("root already drained")
+    assert g.snapshot()["active_jobs"] == 0
+    assert g.snapshot()["queued_jobs"] == 1
+    assert g.set_smv1_maintenance("f"*32, begin=False)
+
+
+def test_maintenance_reservations_and_expired_roots_cannot_authorize_read(isolated_governor):
+    g = isolated_governor
+    assert g.set_smv1_maintenance("1"*32, begin=True)
+    with g._connect() as db:
+        for scope, expiry in ((g.FANOUT_TURN_SCOPE, time.time()+60),
+                              (g.EXACT_PREPARATION_WAITER_SCOPE, time.time()+60),
+                              ("external_r3", time.time()-1)):
+            db.execute("INSERT INTO resource_leases(scope,lease_key,token,lease_until) VALUES(?,?,?,?)",
+                       (scope, "test", "test", expiry))
+    with pytest.raises(g.AdmissionDeferred, match="maintenance isolation"):
+        with g.resource_slot("supabase_read", wait_seconds=0):
+            pytest.fail("reservation authorized read")
+    assert g.set_smv1_maintenance("1"*32, begin=False)
