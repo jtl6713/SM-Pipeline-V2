@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  factorySupabaseApprovalRows, factorySupabaseReservationRows, factorySupabaseGroupPreflight,
+  factorySupabaseApprovalRows, factorySupabaseApprovalReceiptRows, factorySupabaseReservationRows, factorySupabaseGroupPreflight,
   factorySupabaseApprovalDisposition, factorySupabaseApproveOutput, encodedMediaReviewIssue, nativeGalleryInitialReadiness,
 } from "./factory-supabase-approval.mjs";
 import { factoryGlobalPolicy } from "./factory-batch-global-policy.mjs";
@@ -685,4 +685,52 @@ test("#2959 outage recovery cannot approve K-Town Chicago copy for LA when revie
     }),/output copy may conflict with its profile; fresh review required/);
   }
   assert.equal(mock.calls.filter(call=>call.method==="PATCH").length,0);
+});
+
+test("#5098 recurring receipt discovery reads no heavy package for still-pending outputs", async () => {
+  let reads=0,full=0;
+  const result = await factorySupabaseApprovalReceiptRows(env,IDS,{
+    rest: async query => {
+      reads++;
+      const u=new URL("https://example.supabase.co/rest/v1/"+query);
+      assert.equal(u.pathname,"/rest/v1/platform_outputs");
+      assert.equal(u.searchParams.get("select"),"airtable_record_id,output_number,review_status,output_status,receipt:error_messages->SM_Factory_Supabase_Approval_Receipt");
+      assert.equal(u.searchParams.get("limit"),"21");
+      assert.ok(IDS.every(id=>u.searchParams.get("airtable_record_id").includes(id)));
+      return [
+        {airtable_record_id:IDS[0],output_number:8946,review_status:"Review Sent",output_status:"Ready for Review",receipt:null},
+        {airtable_record_id:IDS[1],output_number:8947,review_status:"Approved",output_status:"Published",
+          receipt:{authority:"legacy",output_record_id:IDS[1],output_number:8947,approved_at:ISO}},
+      ];
+    },
+    readFull: async ()=>{full++;throw new Error("unexpected full approval read");}
+  });
+  assert.ok(result instanceof Map);
+  assert.equal(result.size,0);
+  assert.equal(reads,1);
+  assert.equal(full,0);
+});
+
+test("#5098 any possible receipt retains unchanged exact full-batch authority; ambiguity fails closed", async ()=>{
+  const positive={airtable_record_id:IDS[0],output_number:8946,review_status:"Approved",output_status:"Scheduled",
+    receipt:{authority:"supabase",output_record_id:IDS[0],output_number:"8946",approved_at:ISO}};
+  const negative={airtable_record_id:IDS[1],output_number:8947,review_status:"Review Sent",output_status:"Ready for Review",receipt:null};
+  const full=new Map([[IDS[0],{fixture:"original exact authority"}]]);
+  for(const status of ["Approved for Publishing","Scheduled","Published"]){
+    let called=0;
+    const result=await factorySupabaseApprovalReceiptRows(env,IDS,{
+      rest:async()=>[{...positive,output_status:status},negative],
+      readFull:async ids=>{called++;assert.deepEqual(ids,IDS);return full;}
+    });
+    assert.equal(result,full);
+    assert.equal(called,1);
+  }
+  for(const rows of [[positive],[positive,positive],[positive,{...negative,airtable_record_id:"recOTHER000000001"}]]) {
+    await assert.rejects(factorySupabaseApprovalReceiptRows(env,IDS,{
+      rest:async()=>rows,readFull:async()=>{throw new Error("must not reach authority");}
+    }),/identity missing or ambiguous/);
+  }
+  await assert.rejects(factorySupabaseApprovalReceiptRows(env,IDS,{
+    rest:async()=>[positive,negative],readFull:async()=>{throw new Error("family ownership gate denied");}
+  }),/family ownership gate denied/);
 });
