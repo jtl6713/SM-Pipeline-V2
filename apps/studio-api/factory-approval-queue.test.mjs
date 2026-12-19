@@ -5,7 +5,7 @@ import {
   factoryBatchSummary, factoryBatchCounts, factoryBatchDrain,
   factoryBatchRetry, factoryBatchLockKey, factoryBatchCronScan,
   factoryBatchCronSelectJobs, factoryBatchListGlobal, factoryBatchNeedsAttention,
-  factoryBatchBuild, factoryBatchQualitySignals, factoryBatchMarkRemoved, factoryBatchMarkDiscarded,
+  factoryBatchBuild, factoryBatchQualitySignals, factoryBatchMarkRemoved, factoryBatchMarkDiscarded, factoryBatchRecoverExactRetirement,
   factoryBatchMarkExceptionRouted, factoryBatchFailureRouted, factoryBatchRetryEligible,
   factoryBatchRetryTransientOnce, factoryBatchRetrySupabaseOutageOnce, factoryBatchMarkAlreadySatisfied, factoryBatchRetryOriginalIntentOnce,
   factoryBatchItemProgress, factoryBatchActiveIndexProfiles, factoryBatchActiveIndexCandidates, factoryBatchIndexRemember,
@@ -1262,7 +1262,20 @@ test("exact owner discard retains failed attempt, leaves sibling approval unchan
       {...canonical,retirement:{...canonical.retirement,output_number:999}}])
     await assert.rejects(factoryBatchMarkDiscarded(bucket,{...args,verifyDiscarded:async()=>bad}),/not confirmed/);
   assert.deepEqual(await factoryBatchRead(bucket,profileId,requestId),before);
-  const result=await factoryBatchMarkDiscarded(bucket,{...args,verifyDiscarded:async()=>canonical});
+  const joined={...canonical,profile:{airtable_record_id:profileId},content:{content_profile_id:canonical.content_profile_id}};
+  let projectedReads=0;
+  const recover=async rows=>factoryBatchRecoverExactRetirement(bucket,{...args,owner:"receipt-only-test",
+    loadCanonical:async(id,number)=>{projectedReads++;assert.equal(id,target.id);assert.equal(number,target.output_id);return rows;}});
+  assert.equal(await recover([{...joined,profile:{airtable_record_id:"different-profile"}}]),"supabase_retirement_readback_unverified");
+  assert.equal(await recover([{...joined,content:{content_profile_id:"different-parent-profile"}}]),"supabase_retirement_readback_unverified");
+  assert.equal(await recover([{...joined,retirement:null}]),"supabase_failure_requires_manual_review");
+  assert.equal(await recover([{...joined,retirement:null,output_status:"Ready for Review"}]),"ordinary");
+  assert.equal(await recover([joined,joined]),"supabase_retirement_readback_unverified");
+  assert.deepEqual(await factoryBatchRead(bucket,profileId,requestId),before);
+  projectedReads=0;
+  assert.equal(await recover([joined]),"authoritative_output_removed");
+  assert.equal(projectedReads,1);
+  const result=await factoryBatchRead(bucket,profileId,requestId);
   assert.equal(result.items[0].status,"skipped_removed");
   assert.match(result.items[0].removed_original_error,/wrong market/);
   assert.deepEqual(result.items[1],before.items[1]);
