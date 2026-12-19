@@ -228,3 +228,5 @@ Deploy 2026-11-15 runner 2026-11-15-zcloseout-slides-patch: Carousel Slides PATC
 2026-12-12: Recover a paid Story narration when the ElevenLabs history item, request, text, voice, and model match but the history MP3 container is not byte-identical to the original TTS response. Still refuse a non-MPEG body, a changed identity, and any new synthesis. No approval or publish.
 
 2026-12-17 CT: #4891 protected Runner deploy retry from current main after an obsolete-commit refusal. Includes the calibrated inherited-copy guard and explicit profile-market stage boundaries; no content rewrite or publishing.
+
+2026-12-18 CT — #5098 intentional protected current-main Runner redeploy of #5122 after run 50438180251 refused changed main before cutover (no deploy submitted). Exact SQL installed and catalog permissions verified. Preserve serialized deployment, health/version and exact-source receipt; no provider action, retry/reset, approval, schedule change or hold release authorized. Coordinate with #4891 and #5105; no duplicate deploy.
