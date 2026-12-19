@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   PREFLIGHT_KEY, assessSchedulingPreflight, schedulingPreflightSignature,
-  verifiedSchedulingPreflight, probeSchedulingMedia,
+  verifiedSchedulingPreflight, verifiedSchedulingPreflightCompact, compactSchedulingPreflightSignature, probeSchedulingMedia,
   sweepSchedulingApprovalPreflight,
 } from "./scheduling-approval-preflight.mjs";
 import { classifyFactoryLane, factoryCardFromRow } from "./factory-desk.mjs";
@@ -181,12 +181,12 @@ test("#2618: Worker five-minute cron and Factory projection wire technical prefl
   const worker=readFileSync(new URL("./worker.js",import.meta.url),"utf8");
   const factory=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
   assert.match(worker,/ctx\.waitUntil\(sweepSchedulingApprovalPreflight\(env, \{ limit: 4 \}\)/);
-  assert.match(factory,/verifiedSchedulingPreflight\(\{/);
+  assert.match(factory,/await verifiedSchedulingPreflightCompact\(\{/);
   assert.match(factory,/scheduling_approval_ready: schedulingTechnicalReady === true/);
   assert.match(factory,/Scheduling approval ready/);
   const scan=readFileSync(new URL("./scheduling-approval-preflight.mjs",import.meta.url),"utf8");
-  assert.match(scan,/PREFLIGHT_SIGNATURE_MAX_CHARS = 4096/);
-  assert.match(scan,/eligibility\.signature \|\| ""\)\.length > PREFLIGHT_SIGNATURE_MAX_CHARS/);
+  assert.match(scan,/PREFLIGHT_SIGNATURE_MAX_BYTES = 4096/);
+  assert.doesNotMatch(scan,/PREFLIGHT_SIGNATURE_MAX_CHARS/);
   assert.doesNotMatch(scan,/\b(?:auto_publish_enabled|scheduled_post_date|review_status|output_status|publish_status)\s*:\s*["'](?:Approved|Ready to Schedule|Scheduled|Published)/);
 });
 
@@ -262,4 +262,97 @@ test("#2618: provisional date stays unchanged after actual Supabase CAS PATCH an
   assert.equal(row.publish_status,null);
   assert.equal(row.auto_publish_enabled,null);
   assert.equal(verifiedSchedulingPreflight(row),true);
+});
+
+test("#5098 exact UTF-8 byte limit, including Unicode, without truncation", async () => {
+  const {createHash} = await import("node:crypto");
+  for (const [value,digested] of [
+    ["a".repeat(4096),false], ["a".repeat(4097),true],
+    ["é".repeat(2048),false], ["é".repeat(2049),true],
+    ["🌆".repeat(1024),false], ["🌆".repeat(1025),true],
+  ]) {
+    const receipt = await compactSchedulingPreflightSignature(value);
+    assert.equal(receipt, digested ? "sha256:"+createHash("sha256").update(value,"utf8").digest("hex") : value);
+  }
+});
+
+test("#5098 existing large legacy receipt projection preserves exact review readiness", async () => {
+  const {createHash} = await import("node:crypto");
+  const long=output({output_caption:"🌆".repeat(1100)});
+  const signature=schedulingPreflightSignature(long);
+  assert.ok(signature.length < 4096);
+  assert.ok(Buffer.byteLength(signature,"utf8") > 4096);
+  const receipt={status:"verified",signature,requires_human_approval:true,publishing_authorized:false,scheduling_authorized:false};
+  const full={...long,error_messages:{[PREFLIGHT_KEY]:receipt}};
+  assert.equal(verifiedSchedulingPreflight(full),true);
+  assert.equal(await verifiedSchedulingPreflightCompact(full),true);
+  const projected={...long,error_messages:{[PREFLIGHT_KEY]:{...receipt,signature:"sha256:"+createHash("sha256").update(signature,"utf8").digest("hex")}}};
+  assert.ok(Buffer.byteLength(JSON.stringify(projected.error_messages)) < 300);
+  assert.equal(await verifiedSchedulingPreflightCompact(projected),true);
+  for (const changes of [
+    {output_caption:long.output_caption+"changed"}, {studio_preview_url:CDN+"different.mp4"},
+    {do_not_publish:true}, {auto_publish_enabled:true}, {review_status:"Approved"},
+    {error_messages:{...projected.error_messages,Publish_Locked_At:stamp}},
+    {error_messages:{[PREFLIGHT_KEY]:{...projected.error_messages[PREFLIGHT_KEY],requires_human_approval:false}}},
+    {error_messages:{[PREFLIGHT_KEY]:{...projected.error_messages[PREFLIGHT_KEY],signature:"sha256:bad"}}},
+  ]) assert.equal(await verifiedSchedulingPreflightCompact({...projected,...changes}),false);
+  assert.equal(receipt.signature,signature,"canonical receipt is not mutated");
+});
+
+test("#5098 compact native proof still requires the existing verified exact fingerprint and source count", async () => {
+  const native=output({render_status:"Native Photo Route",studio_preview_url:CDN+"photo.png",
+    final_file_url:null,selected_clip_count:2,output_caption:"é".repeat(2400)});
+  assert.equal(assessSchedulingPreflight(native).ready,false);
+  const digest=await compactSchedulingPreflightSignature(schedulingPreflightSignature(native));
+  const receipt={status:"verified",signature:digest,native_source_count:2,requires_human_approval:true};
+  const row={...native,error_messages:{[PREFLIGHT_KEY]:receipt}};
+  assert.equal(assessSchedulingPreflight(row).ready,false,"compact row cannot mint evidence");
+  assert.equal(await verifiedSchedulingPreflightCompact(row),true);
+  assert.equal(await verifiedSchedulingPreflightCompact({...row,selected_clip_count:3}),false);
+  assert.equal(await verifiedSchedulingPreflightCompact({...row,selected_assets:{selected_clips:[{url:"bad"},{url:CDN+"b.png"}]}}),false);
+});
+
+test("#5098 fresh oversized eligible row is verified and compactly written by bounded sweep", async t => {
+  const row=output({output_caption:"🌆".repeat(1100)});
+  let patches=0,reads=0,parents=0;
+  t.mock.method(globalThis,"fetch",async (raw,init={})=>{
+    const uri=new URL(raw); assert.equal(uri.origin,BASE);
+    if(init.method==="GET" && uri.pathname.endsWith("/content_items")) {
+      parents++; return Response.json([{id:row.content_item_id,airtable_record_id:"recContent1234567"}]);
+    }
+    if(init.method==="GET") { reads++; assert.equal(uri.searchParams.get("limit"),"100"); return Response.json([row]); }
+    assert.equal(init.method,"PATCH"); patches++;
+    assert.equal(uri.searchParams.get("id"),"eq."+row.id);
+    assert.equal(uri.searchParams.get("updated_at"),"eq."+stamp);
+    const body=JSON.parse(init.body);
+    assert.deepEqual(Object.keys(body).sort(),["error_messages","updated_at"]);
+    const receipt=body.error_messages[PREFLIGHT_KEY];
+    assert.match(receipt.signature,/^sha256:[0-9a-f]{64}$/);
+    assert.equal(receipt.requires_human_approval,true);
+    assert.equal(receipt.publishing_authorized,false);
+    assert.equal(receipt.scheduling_authorized,false);
+    Object.assign(row,body);
+    return Response.json([row]);
+  });
+  const env={SUPABASE_URL:BASE,SUPABASE_SERVICE_ROLE_KEY:"test"};
+  const first=await sweepSchedulingApprovalPreflight(env,{limit:1,fetchImpl:mediaFetch,clock:()=>new Date("2026-11-22T04:10:00Z")});
+  assert.equal(first.verified,1);
+  assert.equal(await verifiedSchedulingPreflightCompact(row),true);
+  const second=await sweepSchedulingApprovalPreflight(env,{limit:1,fetchImpl:mediaFetch});
+  assert.equal(second.verified,0);
+  assert.equal(reads,4);assert.equal(parents,1);assert.equal(patches,1);
+  assert.equal(row.review_status,null);assert.equal(row.auto_publish_enabled,false);
+});
+
+test("#5098 SQL projection hashes legacy signature bytes without modifying canonical rows", async () => {
+  const {readFileSync}=await import("node:fs");
+  const sql=readFileSync(new URL("./migrations/20261218_management_preflight_digest.sql",import.meta.url),"utf8");
+  assert.match(sql,/CREATE OR REPLACE FUNCTION public\.studio_management_scan_error_messages/);
+  assert.match(sql,/pg_catalog\.octet_length\([^\n]+\) <= 4096/);
+  assert.match(sql,/pg_catalog\.sha256\(pg_catalog\.convert_to\(/);
+  assert.match(sql,/'UTF8'/);
+  assert.match(sql,/pg_catalog\.jsonb_set\(/);
+  assert.match(sql,/SECURITY INVOKER/);
+  assert.match(sql,/TO service_role/);
+  assert.doesNotMatch(sql,/\b(?:UPDATE|DELETE FROM|INSERT INTO)\s+public\.platform_outputs/i);
 });

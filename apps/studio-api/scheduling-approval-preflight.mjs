@@ -101,7 +101,43 @@ export function assessSchedulingPreflight(row, { allowVerifiedCompactNative = fa
   };
 }
 
-export const PREFLIGHT_SIGNATURE_MAX_CHARS = 4096;
+
+// Use the same UTF-8 bytes as PostgreSQL octet_length/sha256. Keep legacy
+// exact strings <= 4096 bytes; oversized signatures use a versioned digest
+// over the complete original equality fingerprint, not a truncated caption.
+export const PREFLIGHT_SIGNATURE_MAX_BYTES = 4096;
+const PREFLIGHT_DIGEST_PREFIX = "sha256:";
+async function preflightDigest(signature) {
+  const bytes = new TextEncoder().encode(signature);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return PREFLIGHT_DIGEST_PREFIX + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function compactSchedulingPreflightSignature(signature) {
+  return new TextEncoder().encode(signature).byteLength <= PREFLIGHT_SIGNATURE_MAX_BYTES
+    ? signature : preflightDigest(signature);
+}
+
+// Exact and compact receipts share all prior authorization and eligibility
+// predicates. Normalize a cryptographically matching digest only in memory;
+// never mint a receipt or turn a compact photo cover into a new media proof.
+export async function verifiedSchedulingPreflightCompact(row) {
+  const receipt = row?.error_messages?.[PREFLIGHT_KEY];
+  if (typeof receipt?.signature !== "string" ||
+      !receipt.signature.startsWith(PREFLIGHT_DIGEST_PREFIX)) {
+    return verifiedSchedulingPreflight(row);
+  }
+  if (!/^sha256:[0-9a-f]{64}$/.test(receipt.signature)) return false;
+  const exact = schedulingPreflightSignature(row);
+  if (receipt.signature !== await preflightDigest(exact)) return false;
+  return verifiedSchedulingPreflight({
+    ...row,
+    error_messages: {
+      ...row.error_messages,
+      [PREFLIGHT_KEY]: { ...receipt, signature: exact },
+    },
+  });
+}
 
 export function verifiedSchedulingPreflight(row) {
   const assess = assessSchedulingPreflight(row, { allowVerifiedCompactNative: true });
@@ -174,11 +210,7 @@ export async function sweepSchedulingApprovalPreflight(env, {
     if (report.eligible >= max) break;
     const eligibility = assessSchedulingPreflight(row);
     if (!eligibility.ready) { report.skipped++; continue; }
-    if (verifiedSchedulingPreflight(row)) { report.skipped++; continue; }
-    if (String(eligibility.signature || "").length > PREFLIGHT_SIGNATURE_MAX_CHARS) {
-      report.skipped++;
-      continue;
-    }
+    if (await verifiedSchedulingPreflightCompact(row)) { report.skipped++; continue; }
     report.eligible++;
     // Verify ownership at its authoritative linked Content Item. The output
     // UUIDs merely being present is not proof they refer to the same profile.
@@ -196,7 +228,7 @@ export async function sweepSchedulingApprovalPreflight(env, {
       version: 1,
       status: "verified",
       checked_at: stamp,
-      signature: eligibility.signature,
+      signature: await compactSchedulingPreflightSignature(eligibility.signature),
       evidence: media.reason,
       native_source_count: row.render_status === "Native Photo Route" ? Number(row.selected_clip_count) : null,
       scope: "technical_media_only",
