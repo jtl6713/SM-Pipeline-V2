@@ -13,7 +13,7 @@ CREATE TABLE public.factory_narration_render_4891 (
  source_sha256 text NOT NULL, render_props_sha256 text NOT NULL,
  payload jsonb NOT NULL, media_contract jsonb NOT NULL, state text NOT NULL CHECK(state IN ('bound','attached','artifact_reserved','awaiting_qa','technical_verified','creative_verified','completed')),
  binding jsonb, reservation jsonb, artifact jsonb, technical_qa jsonb, creative_qa jsonb,
- job_id text UNIQUE, drive_id text UNIQUE, updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
+ job_id text UNIQUE, drive_id text UNIQUE, preview_key text UNIQUE, updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 ALTER TABLE public.factory_narration_render_4891 ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.factory_narration_render_4891 FROM PUBLIC,anon,authenticated,service_role;
@@ -192,7 +192,7 @@ BEGIN
   OR coalesce(file,'') !~ ('^managed-v1-'||job||'-[a-f0-9]{32}[.]mp4$')
   OR p_evidence->>'render_url' IS DISTINCT FROM 'http://127.0.0.1:3333/out/'||file
   THEN RETURN jsonb_build_object('accepted',false,'reason','renderer_binding_invalid'); END IF;
-  UPDATE public.factory_narration_render_4891 SET binding=p_evidence,job_id=job,state=p_phase,updated_at=clock_timestamp() WHERE revision_id=p_revision;
+  UPDATE public.factory_narration_render_4891 SET binding=p_evidence,job_id=job,preview_key='studio/previews/'||r.output_record_id||'/jobs/'||job||'.mp4',state=p_phase,updated_at=clock_timestamp() WHERE revision_id=p_revision;
  ELSIF p_phase='artifact_reserved' THEN
   IF (SELECT count(*) FROM jsonb_object_keys(p_evidence))<>5 OR p_evidence->>'filename' IS DISTINCT FROM l.payload->>'filename'
   OR coalesce(p_evidence->>'drive_id','') !~ '^[A-Za-z0-9_-]{10,200}$'
@@ -202,7 +202,7 @@ BEGIN
   THEN RETURN jsonb_build_object('accepted',false,'reason','artifact_reservation_invalid'); END IF;
   UPDATE public.factory_narration_render_4891 SET reservation=p_evidence,drive_id=p_evidence->>'drive_id',state=p_phase,updated_at=clock_timestamp() WHERE revision_id=p_revision;
  ELSIF p_phase='awaiting_qa' THEN
-  terminal:=p_evidence->'terminal'; proof:=p_evidence->'r2'; a:=terminal->'artifact'; k:='studio/previews/'||r.output_record_id||'/jobs/'||l.job_id||'.mp4';
+  terminal:=p_evidence->'terminal'; proof:=p_evidence->'r2'; a:=terminal->'artifact'; k:=l.preview_key;
   IF (SELECT count(*) FROM jsonb_object_keys(p_evidence))<>5 OR p_evidence->>'drive_id' IS DISTINCT FROM l.drive_id
   OR p_evidence->'drive_verified' IS DISTINCT FROM 'true'::jsonb
   OR terminal->>'schema' IS DISTINCT FROM 'studio.selected-photo-terminal.1' OR terminal->'ok' IS DISTINCT FROM 'true'::jsonb

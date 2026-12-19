@@ -17,6 +17,8 @@ on:
       - 'services/pipeline-runner/r4/render_request.py'
       - 'services/pipeline-runner/tests/test_isolated_narration_4891.py'
       - 'repair/sql/issue4891-isolated-render-candidate.sql'
+      - 'repair/sql/issue4891-protected-source-review-candidate.sql'
+      - 'apps/studio-api/tests/isolated-narration-source-review-4891.sql'
       - 'apps/studio-api/tests/isolated-narration-render-4891.sql'
       - 'apps/studio-api/quality-narration-4891*'
       - 'services/pipeline-runner/render/isolated_narration_render_4891.py'
@@ -57,7 +59,7 @@ jobs:
       - name: Disposable PostgreSQL admission and sibling isolation
         env:
           PGPASSWORD: synthetic-ci-only
-        run: psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/isolated-narration-admission-4891.sql -f apps/studio-api/tests/isolated-narration-audio-4891.sql -f apps/studio-api/tests/isolated-held-caption-4891.sql -f apps/studio-api/tests/isolated-narration-render-4891.sql
+        run: psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/isolated-narration-admission-4891.sql -f apps/studio-api/tests/isolated-narration-audio-4891.sql -f apps/studio-api/tests/isolated-held-caption-4891.sql -f apps/studio-api/tests/isolated-narration-render-4891.sql -f apps/studio-api/tests/isolated-narration-source-review-4891.sql
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
