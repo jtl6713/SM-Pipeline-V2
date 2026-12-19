@@ -27,11 +27,17 @@ BEGIN
  'voiceover',jsonb_build_object('url','https://example.test/chicago.mp3','volume',1),'voiceoverUrl','https://example.test/chicago.mp3','voiceoverText','Chicago old',
  'music',jsonb_build_object('url','https://example.test/music.mp3','volume',0.15),'coverUrl','https://example.test/cover.png','watermarkUrl','https://example.test/watermark.png');
  INSERT INTO public.platform_outputs SELECT (o).*;
- res:=public.studio_4891_stage_review_narration(rev,o.airtable_record_id,o.output_number,profile,content,stamp,'operator',intent,
- jsonb_build_object('outcome','confirmed_no_external_post','source','canonical_never_dispatched','output_record_id',o.airtable_record_id,'observed_updated_at',stamp));
- IF res->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'stage refused %',res; END IF;
+ BEGIN
+  res:=public.studio_4891_stage_exact_group(jsonb_build_array(jsonb_build_object('record_id',o.airtable_record_id,'revision_id',rev,'expected_updated_at',stamp,'intent',intent)),'protected-runner:4891');
+  RAISE EXCEPTION 'missing source review accepted';
+ EXCEPTION WHEN OTHERS THEN
+  IF SQLERRM='missing source review accepted' THEN RAISE; END IF;
+ END;
+ IF (SELECT do_not_publish FROM public.platform_outputs WHERE id=target) IS DISTINCT FROM false THEN RAISE EXCEPTION 'unreviewed stage mutated row'; END IF;
  INSERT INTO public.factory_narration_source_review_4891(review_receipt_id,output_id,source_sha256,profile_id,content_item_id,market_name,intent,evidence_sha256,max_audio_seconds,reviewed_by,reviewed_at,render_props_sha256)
  VALUES('review_render_bridge',target,public.studio_4891_source_digest(target),profile,content,'Los Angeles',intent,repeat('e',64),10,'fixture_owner',clock_timestamp(),public.studio_4891_props_digest(o.remotion_props));
+ res:=public.studio_4891_stage_exact_group(jsonb_build_array(jsonb_build_object('record_id',o.airtable_record_id,'revision_id',rev,'expected_updated_at',stamp,'intent',intent)),'protected-runner:4891');
+ IF res->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'protected group stage refused %',res; END IF;
  proof:=public.studio_4891_source_proofs(ARRAY[rev]);
  SET LOCAL ROLE service_role;
  res:=public.studio_4891_reserve_audio(claim,ARRAY[rev],'canonical_voice_01',script,proof);

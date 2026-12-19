@@ -25,6 +25,52 @@ RETURNS text LANGUAGE sql IMMUTABLE SECURITY INVOKER SET search_path='' AS $$
  SELECT encode(sha256(convert_to(p_props::text,'UTF8')),'hex')
 $$;
 
+-- Protected exact group admission: the Runner supplies only the reviewed
+-- deployment-pinned IDs and CAS stamps. Intent is taken from trusted receipts,
+-- never from an HTTP request. All rows stage in the same transaction or none.
+CREATE FUNCTION public.studio_4891_stage_exact_group(p_members jsonb,p_actor text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' SET lock_timeout='2s' AS $$
+DECLARE x jsonb; o public.platform_outputs%ROWTYPE; q public.factory_narration_source_review_4891%ROWTYPE;
+ r public.factory_narration_correction_4891%ROWTYPE; res jsonb; done jsonb:='[]'; stamp timestamptz; rev uuid;
+BEGIN
+ IF jsonb_typeof(p_members) IS DISTINCT FROM 'array' OR jsonb_array_length(p_members) NOT BETWEEN 1 AND 4
+ OR octet_length(p_members::text)>5000 OR coalesce(p_actor,'')<>'protected-runner:4891'
+ OR (SELECT count(DISTINCT v->>'record_id') FROM jsonb_array_elements(p_members) v)<>jsonb_array_length(p_members)
+ OR (SELECT count(DISTINCT v->>'revision_id') FROM jsonb_array_elements(p_members) v)<>jsonb_array_length(p_members)
+ THEN RETURN jsonb_build_object('accepted',false,'reason','invalid_exact_group'); END IF;
+ FOR x IN SELECT value FROM jsonb_array_elements(p_members) ORDER BY value->>'record_id' LOOP
+  IF jsonb_typeof(x) IS DISTINCT FROM 'object' OR (SELECT count(*) FROM jsonb_object_keys(x))<>4
+  OR coalesce(x->>'record_id','') !~ '^rec[A-Za-z0-9]{14}$'
+  OR coalesce(x->>'revision_id','') !~ '^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$'
+  OR coalesce(x->>'expected_updated_at','')='' OR jsonb_typeof(x->'intent') IS DISTINCT FROM 'object'
+  THEN RAISE EXCEPTION 'invalid exact group member'; END IF;
+  rev:=(x->>'revision_id')::uuid; stamp:=(x->>'expected_updated_at')::timestamptz;
+  SELECT * INTO o FROM public.platform_outputs WHERE airtable_record_id=x->>'record_id' FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'exact output absent'; END IF;
+  SELECT * INTO r FROM public.factory_narration_correction_4891 WHERE revision_id=rev;
+  IF FOUND THEN
+   IF r.output_id IS DISTINCT FROM o.id OR r.actor IS DISTINCT FROM p_actor OR r.expected_updated_at IS DISTINCT FROM stamp OR r.intent IS DISTINCT FROM x->'intent'
+   OR public.studio_4891_review_narration_receipt(rev)->>'verified' IS DISTINCT FROM 'true'
+   THEN RAISE EXCEPTION 'staged group replay conflict'; END IF;
+  ELSE
+   SELECT * INTO q FROM public.factory_narration_source_review_4891 WHERE output_id=o.id
+   AND profile_id=o.content_profile_id AND content_item_id=o.content_item_id AND intent=x->'intent'
+   AND source_sha256=public.studio_4891_source_digest(o.id) AND render_props_sha256=public.studio_4891_props_digest(o.remotion_props);
+   IF NOT FOUND OR o.updated_at IS DISTINCT FROM stamp OR (SELECT count(*) FROM public.factory_narration_source_review_4891
+    WHERE output_id=o.id AND intent=x->'intent' AND source_sha256=q.source_sha256 AND render_props_sha256=q.render_props_sha256)<>1
+   THEN RAISE EXCEPTION 'protected source review missing or stale'; END IF;
+   res:=public.studio_4891_stage_review_narration(rev,o.airtable_record_id,o.output_number,o.content_profile_id,o.content_item_id,stamp,p_actor,q.intent,
+    jsonb_build_object('outcome','confirmed_no_external_post','source','canonical_never_dispatched','output_record_id',o.airtable_record_id,'observed_updated_at',stamp));
+   IF res->>'accepted' IS DISTINCT FROM 'true' OR public.studio_4891_review_narration_receipt(rev)->>'verified' IS DISTINCT FROM 'true'
+   THEN RAISE EXCEPTION 'protected group admission refused'; END IF;
+  END IF;
+  done:=done||jsonb_build_array(jsonb_build_object('record_id',o.airtable_record_id,'revision_id',rev));
+ END LOOP;
+ RETURN jsonb_build_object('accepted',true,'members',done,'publishing_authorized',false);
+END $$;
+REVOKE ALL ON FUNCTION public.studio_4891_stage_exact_group(jsonb,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_4891_stage_exact_group(jsonb,text) TO service_role;
+
 -- No source URL, script, filename or rendering payload is accepted from a caller.
 -- Canonical original props are cloned; only voiceover, text, duration metadata
 -- and the unique revision-specific filename are changed. No parent is rebuilt.

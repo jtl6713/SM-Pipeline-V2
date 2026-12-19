@@ -59,4 +59,17 @@ class ExactRenderTest(unittest.TestCase):
         self.assertEqual(f.run("launch","rec00000000000000")["status"],"deferred")
         self.assertEqual(f.launches,[])
 
+class ScopeTest(unittest.TestCase):
+    def test_only_fixed_three_groups_and_nine_output_numbers(self):
+        from render.isolated_narration_scope_4891 import exact_request,OUTPUTS
+        cohorts=[exact_request({"operation":"audio_launch_group","target":g})[1] for g in ("ktown-feed","ktown-story","little-tokyo-feed")]
+        self.assertEqual([len(c["members"]) for c in cohorts],[3,2,4])
+        self.assertEqual(len({c["claim_id"] for c in cohorts}),3)
+        for n in OUTPUTS:
+            op,scope=exact_request({"operation":"harvest_output","target":int(n)})
+            self.assertEqual(scope["record_id"],OUTPUTS[n]["record_id"])
+        for body in ({"operation":"harvest_output","target":12917},{"operation":"harvest_output","target":13157},
+                     {"operation":"audio_launch_group","target":"unknown"},{"operation":"audio_launch_group","target":"ktown-feed","narration":"arbitrary"}):
+            with self.assertRaises(ValueError): exact_request(body)
+
 if __name__=="__main__": unittest.main()
