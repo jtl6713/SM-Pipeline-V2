@@ -72,10 +72,12 @@ def select_outputs(
             formula=formula,
             max_records=max_records,
         )
+    from supabase_reads import R5_DISCOVERY_FIELDS
     if after_output_number is None:
         return client.list_records(
             PLATFORM_OUTPUTS_TABLE, view=R5_VIEW,
             formula=r5_production_formula(), max_records=max_records,
+            fields=list(R5_DISCOVERY_FIELDS),
         )
     # Bounded keyset rotation on the canonical numeric output identifier.
     # Do not fetch the whole queue or increase the maximum per tick.
@@ -86,6 +88,7 @@ def select_outputs(
             PLATFORM_OUTPUTS_TABLE, view=R5_VIEW,
             formula=f"AND({r5_production_formula()},{{Output_ID}}>{after})",
             sort_field="Output_ID", sort_direction="asc", max_records=limit,
+            fields=list(R5_DISCOVERY_FIELDS),
         )
     rows = page(after_output_number, max_records)
     if after_output_number and len(rows) < max_records:
