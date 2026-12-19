@@ -5816,6 +5816,20 @@ export async function listSupabaseFactoryIdeaCandidatesPack(env) {
   return shapeFactoryIdeaProfileRows(ideaRows, profileRows);
 }
 
+// Factory/Operations use linked Content only for display title, number and
+// profile association. The full extras document may contain large narration,
+// creative review or asset receipts. Preserve the legacy profile fallback and
+// typed-column precedence; exact Content reads for actions are unchanged.
+const FACTORY_CONTENT_DISPLAY_SELECT = "airtable_record_id,content_number,content_title,content_profiles(airtable_record_id),factory_profile_legacy:extras->Content_Profile";
+export function shapeFactoryContentDisplayRow(row) {
+  const profile = row?.content_profiles?.airtable_record_id || null;
+  return {id:row.airtable_record_id, fields:{
+    Content_ID:row.content_number,
+    Content_Title:row.content_title,
+    Content_Profile:profile ? [profile] : (Array.isArray(row.factory_profile_legacy) ? row.factory_profile_legacy : []),
+  }};
+}
+
 export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requestLimit = 120 } = {}) {
   const outCap = Math.max(50, Math.min(2000, Number(outputLimit) || 800));
   const reqCap = Math.max(20, Math.min(300, Number(requestLimit) || 120));
@@ -6096,11 +6110,11 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
     const orParts = batch.map((id) => `airtable_record_id.eq.${id}`).join(",");
     const rows = await supabaseRest(
       env,
-      `content_items?or=(${orParts})&select=${CONTENT_SELECT}&limit=${batch.length}`,
+      `content_items?or=(${orParts})&select=${FACTORY_CONTENT_DISPLAY_SELECT}&limit=${batch.length}`,
     ).catch(() => []);
     for (const row of rows || []) {
       if (!row?.airtable_record_id) continue;
-      contentById.set(row.airtable_record_id, airtableShapedContentFromSupabase(flattenContentRow(row)));
+      contentById.set(row.airtable_record_id, shapeFactoryContentDisplayRow(row));
     }
   }
 
