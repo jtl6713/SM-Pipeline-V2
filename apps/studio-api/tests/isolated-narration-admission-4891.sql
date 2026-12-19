@@ -21,6 +21,7 @@ GRANT SELECT,UPDATE ON public.platform_outputs TO service_role;
 GRANT SELECT ON public.content_items,public.studio_render_claims_4403,public.factory_scoped_mix_4324,public.tiktok_handoff_claims TO service_role;
 \ir ../../../repair/sql/issue4891-review-narration-admission-candidate.sql
 \ir ../../../repair/sql/issue4891-production-hold-provenance-candidate.sql
+\ir ../../../repair/sql/issue4891-automated-rework-state-candidate.sql
 -- Production parity for false-to-true hold acquisition (source/reason).
 -- Mimic stamp_platform_output_publish_hold: an unchanged previous typed reason
 -- is not considered newly supplied; the canonical error-bag provenance wins.
@@ -41,6 +42,22 @@ BEGIN
 END $$;
 CREATE TRIGGER stamp_platform_output_publish_hold BEFORE UPDATE OF do_not_publish ON public.platform_outputs
  FOR EACH ROW EXECUTE FUNCTION public.fixture_stamp_platform_output_publish_hold();
+-- Production #2563 parity: Meta Changes Requested without actual human
+-- decision is rewritten to held In Production (do not fabricate a receipt).
+CREATE FUNCTION public.fixture_meta_rework_provenance() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.platform IN ('Instagram','Facebook')
+   AND (NEW.output_status='Changes Requested' OR NEW.review_status='Changes Requested')
+   AND NOT coalesce(NEW.error_messages?'SM_Factory_Held_Review_Receipt',false) THEN
+  IF NEW.output_status='Changes Requested' THEN NEW.output_status:='In Production'; END IF;
+  IF NEW.review_status='Changes Requested' THEN NEW.review_status:=NULL; END IF;
+  NEW.do_not_publish:=true; NEW.auto_publish_enabled:=false; NEW.publish_retry_eligible:=false;
+  NEW.error_messages:=coalesce(NEW.error_messages,'{}')||'{"SM_False_Changes_Requested_Recurrence_2563":{"publishing_authorized":false}}';
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER zz_fixture_meta_rework_provenance BEFORE UPDATE ON public.platform_outputs
+ FOR EACH ROW EXECUTE FUNCTION public.fixture_meta_rework_provenance();
 INSERT INTO public.content_items VALUES('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
 INSERT INTO public.platform_outputs(id,airtable_record_id,output_number,content_item_id,content_profile_id,platform,format,output_title,
  output_status,review_status,render_status,publish_status,do_not_publish,auto_publish_enabled,publish_retry_eligible,
@@ -118,10 +135,16 @@ BEGIN
  OR r.final_file_url IS DISTINCT FROM prior->>'final_file_url' OR r.remotion_job_id IS DISTINCT FROM prior->>'remotion_job_id'
  OR r.publish_hold_reason IS DISTINCT FROM prior->>'publish_hold_reason' OR r.publish_hold_source IS DISTINCT FROM prior->>'publish_hold_source'
  OR r.error_messages->>'unrelated' IS DISTINCT FROM 'preserved' OR NOT r.do_not_publish
+ OR r.output_status IS DISTINCT FROM 'In Production' OR r.review_status IS NOT NULL
+ OR r.error_messages?'SM_False_Changes_Requested_Recurrence_2563' OR r.error_messages?'SM_Factory_Held_Review_Receipt'
  THEN RAISE EXCEPTION 'old artifact, copy, or hold not retained'; END IF;
  SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) INTO after_siblings FROM public.platform_outputs p WHERE output_number<>13188;
  IF before_siblings IS DISTINCT FROM after_siblings OR before_parent IS DISTINCT FROM (SELECT jsonb_agg(to_jsonb(c)) FROM public.content_items c)
  THEN RAISE EXCEPTION 'published or blocked sibling or parent mutated'; END IF;
+ BEGIN
+  UPDATE public.platform_outputs SET output_status='Ready for Review' WHERE output_number=13188;
+  RAISE EXCEPTION 'ordinary Factory return succeeded without independent review';
+ EXCEPTION WHEN check_violation THEN NULL; END;
  BEGIN
   UPDATE public.platform_outputs SET do_not_publish=false WHERE output_number=13188;
   RAISE EXCEPTION 'generic hold release succeeded';
