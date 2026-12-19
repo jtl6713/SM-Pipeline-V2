@@ -34,7 +34,7 @@ function fixture() {
   };
   return {bucket,calls,objects};
 }
-const decision=(s,h,f=feed(), nowMs=1200)=>s.decide(h,{scope,feed:f,timeCoverageComplete:true,nowMs});
+const decision=(s,h,f=feed(1,1150), nowMs=1200)=>s.decide(h,{scope,feed:f,timeCoverageComplete:true,nowMs});
 test("first complete pass saves one scoped conditional checkpoint; unchanged head skips only discovery",async()=>{
   const {bucket,calls}=fixture(), s=store(bucket);
   const h=await s.begin(scope);
@@ -112,5 +112,5 @@ test("new verified epoch requires ordinary discovery before it can replace older
   const h=await s.begin(scope), next=feed(0,1200,"e2");
   assert.equal(decision(s,h,next).action,"discover");
   assert.equal((await s.acknowledge(h,pass(next,1200,1250))).saved,true);
-  assert.equal(decision(s,await s.begin(scope),next,1300).action,"skip_discovery_only");
+  assert.equal(decision(s,await s.begin(scope),feed(0,1280,"e2"),1300).action,"skip_discovery_only");
 });
