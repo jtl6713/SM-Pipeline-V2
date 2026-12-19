@@ -1473,8 +1473,8 @@ if ($RollbackLatest) {
     try {
         if ($script:RunnerSupervisorEnabled) { $script:RunnerSupervisorTarget=[string]$backupManifest.prior_deployed_commit }
         if ($Service -eq 'pipeline-runner') { Enter-Smv1DeploymentMaintenance $RuntimeRoot }
+        if ($Service -eq 'remotion-renderer') { Assert-RemotionDeploymentDrain }
         if ($Service -eq 'remotion-renderer') {
-            Assert-RemotionDeploymentDrain
             # The dedicated maintenance execution envelope is independent of
             # resource admission. Mark the irreversible boundary only here.
             if ($RemotionTerminalHandoffScript -and $env:SMV2_PROTECTED_MAINTENANCE_JOB) {
