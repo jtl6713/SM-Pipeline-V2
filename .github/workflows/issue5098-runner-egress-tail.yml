@@ -27,7 +27,7 @@ jobs:
       OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - name: Read two fixed local streams once through protected Ops
+      - name: Read the active fixed local stream(s) once through protected Ops
         shell: bash
         run: |
           set -euo pipefail
@@ -70,12 +70,13 @@ jobs:
                   probes.append(json.loads(line.split('=',1)[1]))
           assert len(probes)==1
           probe=probes[0]
-          assert set(probe)=={'source_marker','file_sample_disabled','file_info_suppressed','listener_python','listener_count','config_scope'}
-          assert all(probe[k] is None or type(probe[k]) is bool for k in ('source_marker','file_sample_disabled','file_info_suppressed','listener_python'))
-          assert probe['listener_count'] is None or type(probe['listener_count']) is int
+          assert set(probe)=={'source_marker','file_sample_disabled','file_info_suppressed','config_scope','supervisor_active'}
+          assert all(probe[k] is None or type(probe[k]) is bool for k in ('source_marker','file_sample_disabled','file_info_suppressed'))
+          assert type(probe['supervisor_active']) is bool
           assert probe['config_scope']=='file_only_not_effective_process_environment'
           print('RUNNER_EGRESS_PROBE_5098='+json.dumps(probe,separators=(',',':')))
-          assert len(reports)==2 and {r['stream'] for r in reports}=={'out','err'}
+          expected={'supervised'} if probe['supervisor_active'] else {'out','err'}
+          assert len(reports)==len(expected) and {r['stream'] for r in reports}==expected
           for report in reports:
               assert report['coverage'] in ('partial_local_stream_not_billed_egress','unknown')
               print('RUNNER_EGRESS_5098='+json.dumps(report,separators=(',',':')))

@@ -1,6 +1,5 @@
 param([switch]$LibraryOnly)
 $ErrorActionPreference='Stop'
-# Fixed local streams only. No SQL, network, provider call, writes, restarts or raw log output.
 function Get-RunnerEgress5098([string]$Text,[long]$NowUnix) {
     $end=$NowUnix-($NowUnix%60)
     $start=$end-3600
@@ -77,10 +76,13 @@ function Get-RunnerEgressConfig5098($Lines){
     }
   return $probe
 }
+function Get-RunnerEgressStreams5098([bool]$SupervisorActive){
+  if($SupervisorActive){return @(@{stream='supervised';file='supervised-runner.log'})}
+  return @(@{stream='out';file='hidden-pipeline-runner.out.log'},@{stream='err';file='hidden-pipeline-runner.err.log'})
+}
 if($LibraryOnly){return}
-# Fixed local source/config metadata only, never print config or raw log lines.
 $runtime='D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service'
-$probe=[ordered]@{source_marker=$null;file_sample_disabled=$null;file_info_suppressed=$null;listener_python=$null;listener_count=$null;config_scope='file_only_not_effective_process_environment'}
+$probe=[ordered]@{source_marker=$null;file_sample_disabled=$null;file_info_suppressed=$null;config_scope='file_only_not_effective_process_environment'}
 try{
   $source=Join-Path $runtime 'supabase_pipeline.py'
   if((Test-Path $source) -and (Get-Item $source).Length -le 1048576){$probe.source_marker=[IO.File]::ReadAllText($source).Contains('SUPABASE_EGRESS_LANE_SUMMARY_5098 ')}
@@ -90,16 +92,14 @@ try{
     $probe.file_sample_disabled=$cfg.file_sample_disabled;$probe.file_info_suppressed=$cfg.file_info_suppressed
   }
 }catch{}
-try{
-  $ids=@(Get-NetTCPConnection -LocalPort 3350 -State Listen -ErrorAction Stop|Select-Object -ExpandProperty OwningProcess -Unique)
-  $probe.listener_count=$ids.Count
-  if($ids.Count -eq 1){$probe.listener_python=(Get-Process -Id $ids[0] -ErrorAction Stop).ProcessName -in @('python','pythonw')}
-}catch{}
+$marker=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'SM-Pipeline-V2-Runner-Supervisor\active.json'
+$probe['supervisor_active']=Test-Path -LiteralPath $marker -ErrorAction Stop
 Write-Output ('RUNNER_EGRESS_PROBE_5098='+($probe|ConvertTo-Json -Compress))
 $root='D:\Content Creation\ChicagoShining Pipeline\Deployment Logs\Local Services'
 $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-foreach($stream in @('out','err')){
-  $path=Join-Path $root ('hidden-pipeline-runner.'+$stream+'.log')
+foreach($entry in (Get-RunnerEgressStreams5098 $probe.supervisor_active)){
+  $stream=$entry.stream
+  $path=Join-Path $root $entry.file
   try{
     $tail=Read-RunnerEgressTail5098 $path
     $report=Get-RunnerEgress5098 $tail.text $now
