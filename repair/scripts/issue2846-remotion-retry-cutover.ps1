@@ -142,7 +142,14 @@ try{
     $h=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
     if($w.ok -ne $true -or $w.enabled -ne $true -or $w.smv1_maintenance_active -ne $true -or $h.ok -ne $true -or $h.version -ne $priorVersion -or $h.admissionFence.version -ne 1){throw 'drain_unverified'}
     if($h.admissionFence.admissionClosed -ne $true){throw 'unexpected_admission_state'}
-    $counts=@($w.active_jobs,$w.active_resource_slots.worker_heavy,$w.active_resource_slots.smv1_drain,$w.active_resource_slots.photo_group,$w.active_resource_slots.transfer,$w.active_resource_slots.ratio,$h.remotionActiveRenders,$h.remotionInFlightJobs,$h.remotionPreparingJobs,$h.remotionQueuedRenders,$h.admissionFence.activeAcceptedOperations)
+    $rendererCounts=@($h.remotionActiveRenders,$h.remotionInFlightJobs,$h.remotionPreparingJobs,$h.remotionQueuedRenders,$h.admissionFence.activeAcceptedOperations)
+    if($SameCapThreeRelease){
+      $runnerCounts=Get-RemotionProtectedRunnerDrainCounts $w
+      $counts=@($runnerCounts.Values)+$rendererCounts
+      Write-Output ('REMOTION2846_DRAIN_COUNTS='+($runnerCounts|ConvertTo-Json -Compress))
+    }else{
+      $counts=@($w.active_jobs,$w.active_resource_slots.worker_heavy,$w.active_resource_slots.smv1_drain,$w.active_resource_slots.photo_group,$w.active_resource_slots.transfer,$w.active_resource_slots.ratio)+$rendererCounts
+    }
     foreach($n in $counts){if(($n -isnot [int] -and $n -isnot [long]) -or $n -lt 0){throw 'drain_counter_unverified'}}
     if(@($counts|Where-Object{$_ -ne 0}).Count -eq 0){$stable++}else{$stable=0}
     if($stable -ge 3){break}
@@ -178,8 +185,8 @@ try{
   Write-Output ('REMOTION2846_DEPLOY_PASS='+(@{commit=$Commit;local=$true;public=$true;artifact_lifecycle=$true;admission_fence=$true;selected_photo_admission=$true;terminal_journal=$true;terminal_proof=$true;interrupted_recovery=$true;private_temp_enabled=$true;cleanup_auth=$true;historical_deleted=0}|ConvertTo-Json -Compress))
 }catch{
   # Log only an allowlisted error identifier, never exception text or credentials.
-  $reason=[string]$_.FullyQualifiedErrorId
-  if($reason -match '\A(?:dual_[a-z_]+|remotion_deployment_[a-z_]+|expected_prior_renderer_unverified|remotion_listener_[a-z_]+|drain_[a-z_]+|active_jobs_not_drained|durable_terminal_handoff_prepare_failed|new_runtime_unverified|inactive_4403_capacity_unverified|exact_deploy_commit_unverified|runner_gate_not_acknowledged|renderer_gate_not_acknowledged|independent_terminal_handoff_readback_failed|new_renderer_gate_release_unverified)\z'){
+  $reason=[string]$_.Exception.Message
+  if($reason -match '\A(?:dual_[a-z_]+|remotion_deployment_[a-z_]+|expected_prior_renderer_unverified|remotion_listener_[a-z_]+|drain_[a-z_]+|active_jobs_not_drained|durable_terminal_handoff_prepare_failed|new_runtime_unverified|inactive_4403_capacity_unverified|exact_deploy_commit_unverified|runner_gate_not_acknowledged|renderer_gate_not_acknowledged|independent_terminal_handoff_readback_failed|new_renderer_gate_release_unverified|runner_final_drain_(?:unverified|counters_invalid|busy)|protected_maintenance_(?:budget_exhausted|phase_invalid|live_fence_unverified))\z'){
     Write-Output ('REMOTION2846_LOCAL_ERROR='+$reason)
   }else{Write-Output 'REMOTION2846_LOCAL_ERROR=unclassified_local_exception'}
   throw
