@@ -879,7 +879,7 @@ async function pressureFixture() {
   await readyProductionEnqueue(bucket,{ideaId:"recReadyIdea000001",profileId:"recReadyProfile001"});
   const lease=await readyProductionClaim(bucket,"recReadyIdea000001","owner-a",1000,10000);
   const denial=proofFor(lease.job,1500,{denial_kind:"capacity",denial_owner:lease.owner,
-    denial_attempt:lease.job.attempts,denial_reason:"global_production_pressure"});
+    denial_claim_id:lease.job.claim_id,denial_attempt:lease.job.attempts,denial_reason:"global_production_pressure"});
   const denied=await readyProductionFinishClaim(bucket,lease,{
     status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000,
     pressure_reason:"global_production_pressure",pressure_denial_observation:denial},2000);
@@ -959,7 +959,7 @@ test("#5098 G1 denial followed by G2 before record cannot suppress newly eligibl
   await readyProductionEnqueue(bucket,{ideaId,profileId});
   const lease=await readyProductionClaim(bucket,ideaId,"owner-a",1000,10000);
   const observation=proofFor(lease.job,1500,{denial_kind:"capacity",denial_owner:lease.owner,
-    denial_attempt:lease.job.attempts,denial_reason:"global_production_pressure"});
+    denial_claim_id:lease.job.claim_id,denial_attempt:lease.job.attempts,denial_reason:"global_production_pressure"});
   const denied=await readyProductionFinishClaim(bucket,lease,{
     status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000,
     pressure_reason:"global_production_pressure",pressure_denial_observation:observation},2000);
@@ -981,7 +981,7 @@ test("#5098 unproven denial cannot establish a suppression baseline",async()=>{
     const reason=scenario==="unavailable"?"production_inventory_unavailable":"global_production_pressure";
     const proof=proofFor(lease.job,scenario==="stale"?999:1500,{
       denial_kind:"capacity",denial_owner:scenario==="wrong-owner"?"other":lease.owner,
-      denial_attempt:lease.job.attempts,denial_reason:reason});
+      denial_claim_id:lease.job.claim_id,denial_attempt:lease.job.attempts,denial_reason:reason});
     const denied=await readyProductionFinishClaim(bucket,lease,{
       status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000,
       pressure_reason:reason,pressure_denial_observation:scenario==="missing"?undefined:proof},2000);
@@ -999,7 +999,7 @@ test("#5098 complete denial contract covers both physical inventory and submitte
     await readyProductionEnqueue(bucket,{ideaId,profileId});
     const lease=await readyProductionClaim(bucket,ideaId,"owner-a",1000,10000);
     const proof=proofFor(lease.job,1500,{denial_kind:"capacity",denial_owner:lease.owner,
-      denial_attempt:lease.job.attempts,denial_reason:reason});
+      denial_claim_id:lease.job.claim_id,denial_attempt:lease.job.attempts,denial_reason:reason});
     const denied=await readyProductionFinishClaim(bucket,lease,{
       status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000,
       pressure_reason:reason,pressure_denial_observation:proof},2000);
@@ -1007,4 +1007,26 @@ test("#5098 complete denial contract covers both physical inventory and submitte
     assert.equal(settled.recorded,true);
     assert.equal(readyProductionPressureWitnessDecision(settled.job,proofFor(denied,3000),3000),"unchanged");
   }
+});
+
+
+test("#5098 same owner and refunded attempt cannot finish or establish witness on new claim",async()=>{
+  const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001";
+  await readyProductionEnqueue(bucket,{ideaId,profileId});
+  const first=await readyProductionClaim(bucket,ideaId,"reused",1000,10000);
+  const outcome={status:"retry_wait",stage:"production_backpressure",retry_delay_ms:1000,pressure_reason:"global_production_pressure"};
+  const priorProof=proofFor(first.job,1200,{denial_kind:"capacity",denial_owner:first.owner,denial_claim_id:first.job.claim_id,denial_attempt:first.job.attempts,denial_reason:outcome.pressure_reason});
+  const denied=await readyProductionFinishClaim(bucket,first,outcome,1500);
+  const second=await readyProductionClaim(bucket,ideaId,"reused",denied.next_attempt_ms,10000);
+  assert.equal(first.job.attempts,second.job.attempts);
+  assert.notEqual(first.job.claim_id,second.job.claim_id);
+  const before=bucket.version;
+  assert.equal(await readyProductionFinishClaim(bucket,first,outcome,2600),null);
+  await readyProductionFinishClaim(bucket,first,{status:"completed",stage:"stale_success"},2600);
+  assert.equal(bucket.version,before);
+  assert.equal((await readyProductionRead(bucket,ideaId)).claim_id,second.job.claim_id);
+  const staleProof={...priorProof,observed_at_ms:2600,valid_until_ms:6000};
+  const final=await readyProductionFinishClaim(bucket,second,{...outcome,pressure_denial_observation:staleProof},2700);
+  assert.equal(final.pressure_denial_witness,null);
+  assert.equal(final.attempts,0);
 });
