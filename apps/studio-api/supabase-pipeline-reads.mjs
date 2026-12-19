@@ -1,4 +1,4 @@
-import {recordSupabaseEgressSample} from "./supabase-egress-sample.mjs";
+import {recordSupabaseEgressSample,withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import {FACTORY_2593_IDS,factory2593InspectionSourceRow} from "./factory-creative-qa-2593.mjs";
 import {historicalTikTokCatchupIds} from "./historical-backlog-mae.mjs";
 import { newCandidatePhotoWatch } from "./candidate-photo-watch-default.mjs";
@@ -5077,7 +5077,7 @@ export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 
   }
   // QA census pages already request the lean Home receipt. Exact action
   // preflights stay on the full error_messages column.
-  const rows = await supabaseRest(env, path);
+  const rows = await supabaseRest(homePastDueCandidatesOnly ? withSupabaseEgressLane(env, "failed_quality_due") : env, path);
   const batch = Array.isArray(rows) ? rows : [];
   let records = batch.filter((row) => row?.airtable_record_id).map(shapeDeskHealRecord);
   // Translated / past-due paths already bound rows. Keep the independently
@@ -5839,6 +5839,7 @@ export function shapeFactoryContentDisplayRow(row) {
 }
 
 export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requestLimit = 120 } = {}) {
+  const managementEnv = withSupabaseEgressLane(env, "factory_desk_management");
   const outCap = Math.max(50, Math.min(2000, Number(outputLimit) || 800));
   const reqCap = Math.max(20, Math.min(300, Number(requestLimit) || 120));
   // The global newest-output sample is NOT authoritative for Needs eyes.
@@ -5853,12 +5854,12 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
   let mediaReworkScanWarning = null;
   const [outputRows, reviewReadyRows, originalHeldReworkRows, newHeldReworkRows, metaHeldRows, creativeQaHeldRows, correctiveInspectionRows, requestRows, [ideaRows, profileRows]] = await Promise.all([
     supabaseRest(
-      env,
+      managementEnv,
       `platform_outputs?do_not_publish=eq.false&output_status=neq.Published&output_status=neq.Cancelled`
         + `&select=${MANAGEMENT_OUTPUT_SELECT}&order=output_number.desc.nullslast&limit=${outCap}`,
     ).catch(() => []),
     supabaseRestAll(
-      env,
+      managementEnv,
       `platform_outputs?or=(output_status.eq.Ready%20for%20Review,review_status.eq.Review%20Sent)`
         + `&select=${MANAGEMENT_OUTPUT_SELECT}&order=output_number.desc.nullslast`,
       { pageSize: 500, maxRows: 10000 },
@@ -5867,7 +5868,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
       return rows;
     }),
     supabaseRestAll(
-      env,
+      managementEnv,
       `platform_outputs?do_not_publish=eq.true&review_status=eq.Changes%20Requested`
         + `&output_status=eq.Changes%20Requested`
         + `&error_messages->>Studio_Overdue_Preflight_Repair_20261120=not.is.null`
@@ -5881,7 +5882,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
       return [];
     }),
     supabaseRestAll(
-      env,
+      managementEnv,
       `platform_outputs?do_not_publish=eq.true&review_status=eq.Changes%20Requested`
         + `&output_status=eq.Changes%20Requested`
         + `&error_messages->>Studio_Overdue_UnsafeGallery_Hold_20261121=not.is.null`
@@ -5895,7 +5896,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
     // #2563: independent marker-scoped recovery lane. Do NOT use the old
     // "Changes Requested" review status or DNP=false as a discovery filter.
     supabaseRestAll(
-      env,
+      managementEnv,
       `platform_outputs?do_not_publish=eq.true&or=(platform.eq.Facebook,platform.eq.Instagram)`
         + `&error_messages->>SM_False_Changes_Requested_Recovery_2563=not.is.null`
         + `&select=${MANAGEMENT_OUTPUT_SELECT}&order=output_number.desc.nullslast`,
@@ -5912,7 +5913,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
     // including already-approved/scheduled items omitted from normal output
     // and Ready-for-Review inventories. A correction hold is NOT approval.
     supabaseRestAll(
-      env,
+      managementEnv,
       `platform_outputs?do_not_publish=eq.true`
         + `&error_messages->>SM_2618_Creative_QA_Hold=not.is.null`
         + `&select=${MANAGEMENT_OUTPUT_SELECT}&order=output_number.desc.nullslast`,
@@ -5931,7 +5932,7 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
     }),
     // Exact incident discovery must not depend on the capped newest-output
     // sample or exclude an existing approved output solely because it is held.
-    supabaseRest(env,
+    supabaseRest(managementEnv,
       "platform_outputs?airtable_record_id=in.("+FACTORY_2593_IDS.join(",")+")"
       +"&select="+MANAGEMENT_OUTPUT_SELECT+",publish_hold_source&limit=4"
     ).then(rows=>{
@@ -11115,7 +11116,7 @@ async function readOutputContentListRows(env, kind, formula, limit, offset, view
     // Formula lists are discovery scans for Pipeline, Failure, Past Due, and
     // In Production recovery. Exact record reads keep the full receipt.
     const rows = await supabaseRest(
-      env,
+      withSupabaseEgressLane(env, "management_formula"),
       `platform_outputs?select=${MANAGEMENT_OUTPUT_SELECT}`
         + `&order=${outputOrder}&limit=${limit}&offset=${offset}`
         + `&and=(${andClause})`,
