@@ -5954,7 +5954,25 @@ export function shapeFactoryContentDisplayRow(row) {
   }};
 }
 
-export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requestLimit = 120 } = {}) {
+// #5098: the Factory desk / Operations queue reread hundreds of ~13 KB
+// management rows on every load and after every desk action. Reuse unchanged
+// rows by studio_row_version (narrow id+version+embed read each load, full
+// rows only for changed outputs, hourly full rescan); any doubt -> null and the
+// caller makes its original read. Identical rows and order.
+const FACTORY_DESK_OWNER_PART = "content_items(airtable_record_id,content_number,content_title),content_profiles(airtable_record_id)";
+async function factoryDeskDeltaRows(env, { namespace, basePath, scan, cache = makeDashboardRowCache(env, namespace) }) {
+  if (!cache) return null;
+  try {
+    const { rows } = await scanDashboardOutputs({
+      get: (path) => supabaseRest(env, path),
+      scan, basePath, select: MANAGEMENT_OUTPUT_SELECT, ownerPart: FACTORY_DESK_OWNER_PART,
+      identity: "airtable_record_id", profileUuid: null, cacheKey: "all", cache,
+    });
+    return Array.isArray(rows) ? rows : null;
+  } catch { return null; }
+}
+
+export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requestLimit = 120, outputCache, reviewCache } = {}) {
   const managementEnv = withSupabaseEgressLane(env, "factory_desk_management");
   const outCap = Math.max(50, Math.min(2000, Number(outputLimit) || 800));
   const reqCap = Math.max(20, Math.min(300, Number(requestLimit) || 120));
@@ -5969,20 +5987,32 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
   // Factory even when its source images have been restored.
   let mediaReworkScanWarning = null;
   const [outputRows, reviewReadyRows, originalHeldReworkRows, newHeldReworkRows, metaHeldRows, creativeQaHeldRows, correctiveInspectionRows, requestRows, [ideaRows, profileRows]] = await Promise.all([
-    supabaseRest(
-      managementEnv,
-      `platform_outputs?do_not_publish=eq.false&output_status=neq.Published&output_status=neq.Cancelled`
-        + `&select=${MANAGEMENT_OUTPUT_SELECT}&order=output_number.desc.nullslast&limit=${outCap}`,
-    ).catch(() => []),
-    supabaseRestAll(
-      managementEnv,
-      `platform_outputs?or=(output_status.eq.Ready%20for%20Review,review_status.eq.Review%20Sent)`
-        + `&select=${MANAGEMENT_OUTPUT_SELECT}&order=output_number.desc.nullslast`,
-      { pageSize: 500, maxRows: 10000 },
-    ).then((rows) => {
+    (async () => {
+      const basePath = "platform_outputs?do_not_publish=eq.false&output_status=neq.Published&output_status=neq.Cancelled";
+      const order = `&order=output_number.desc.nullslast&limit=${outCap}`;
+      const delta = await factoryDeskDeltaRows(managementEnv, {
+        namespace: "factory-desk-outputs", basePath, ...(outputCache !== undefined ? { cache: outputCache } : {}),
+        scan: async (get, path) => {
+          const page = await get(path + order);
+          if (!Array.isArray(page) || page.length > outCap) throw new Error("Invalid Factory desk output page");
+          return page;
+        },
+      });
+      if (delta) return delta;
+      return supabaseRest(managementEnv, `${basePath}&select=${MANAGEMENT_OUTPUT_SELECT}${order}`).catch(() => []);
+    })(),
+    (async () => {
+      const basePath = "platform_outputs?or=(output_status.eq.Ready%20for%20Review,review_status.eq.Review%20Sent)";
+      const order = "&order=output_number.desc.nullslast";
+      const all = (path) => supabaseRestAll(managementEnv, path, { pageSize: 500, maxRows: 10000 });
+      const delta = await factoryDeskDeltaRows(managementEnv, {
+        namespace: "factory-desk-review", basePath, ...(reviewCache !== undefined ? { cache: reviewCache } : {}),
+        scan: async (get, path) => all(path + order),
+      });
+      const rows = delta || await all(`${basePath}&select=${MANAGEMENT_OUTPUT_SELECT}${order}`);
       if (rows.length >= 10000) throw new Error("Factory review-ready output scan exceeded safety ceiling");
       return rows;
-    }),
+    })(),
     supabaseRestAll(
       managementEnv,
       `platform_outputs?do_not_publish=eq.true&review_status=eq.Changes%20Requested`
