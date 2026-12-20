@@ -1,0 +1,91 @@
+name: Harvest original completed Story 13399
+on:
+  pull_request:
+    branches: [main]
+    paths: ['repair/scripts/harvest-13399.py', '.github/workflows/harvest-13399.yml', '.github/scripts/harvest-13399-command.py']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/harvest-13399.py']
+permissions:
+  contents: read
+concurrency:
+  group: chicagoshining-studio-api-production-deploy
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          bash -n .github/scripts/issue4615-ops-admit.sh
+          bash .github/scripts/issue4615-ops-admit.test.sh
+          python -m py_compile repair/scripts/harvest-13399.py
+          python repair/scripts/harvest-13399.py --self-test
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          t=ast.parse(Path('repair/scripts/harvest-13399.py').read_text())
+          calls=[n.func.attr for n in ast.walk(t) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)]
+          assert calls.count('post')==1 and not set(calls)&{'put','patch','delete','request','execute','popen'}
+          s=Path('repair/scripts/harvest-13399.py').read_text()
+          assert 'LOCAL+"/stages/r5"' in s and 'expected_existing_job_id' in s
+          assert 'no_prior_reservation(before,claim)' in s and 'no_prior_reservation(current,current_claim)' in s
+          assert 'marker.open("x"' in s and 'verify_rendered_media(exact,media,job_id=JOB)' in s
+          assert 'dry=stage(True)' in s and 'result=stage(False)' in s
+          assert 'fields(after)==fields(before)' in s
+          for token in ('/stages/r4','/publish','/jobs/studio-produce/resume'):
+              assert token not in s
+          PY
+          python .github/scripts/harvest-13399-command.py --check
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Protected governed exact R5 continuation
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          python .github/scripts/harvest-13399-command.py
+          BASE="$BASE" OPS_TOKEN="$selected" REQUEST_FILE=/tmp/request.json RESPONSE_FILE=/tmp/start.json bash .github/scripts/issue4615-ops-admit.sh
+          job=$(jq -er '.job.id' /tmp/start.json)
+          echo "audit_job_id=$job"
+          for attempt in $(seq 1 145); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 4
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          lines=job.get('log','').splitlines()
+          rows=[json.loads(line.split('=',1)[1]) for line in lines if re.fullmatch(r'EXACT_R5_4632=\{.*\}',line)]
+          for row in rows:
+              print('EXACT_R5_4632='+json.dumps(row,separators=(',',':')))
+          for line in lines:
+              if re.fullmatch(r'STORY_R5_TRANSPORT=[A-Za-z_]+',line):
+                  print(line)
+          assert job['status']=='ok', 'protected_harvest_failed'
+          assert rows and all(x.get('output')==13399 for x in rows)
+          assert rows[-1].get('status') in ('harvested','already_harvested')
+          PY
