@@ -4,11 +4,11 @@
   "phase": "ideas_active",
   "required_cycles": 1,
   "expected_worker_version": "acfffe0d-6444-4273-8a1f-6c9f84032b9a",
-  "expected_source_version": "5931131d-13c3-429f-af23-0a9310b84f90",
-  "source_release_run": "50676740934",
-  "source_release_sha": "7a9adbe2df643b3e736fe6eb90ea741b22ba3bcd",
-  "source_artifact_id": "17385544393",
-  "source_artifact_digest": "sha256:e3e06bbb2815530cde1b433ade290ca606f724b2307886d4e1df4132f5f7648e",
-  "source_min_observed_at": "2026-12-20T20:36:59Z",
-  "previous_idea_slot": 29963316
+  "expected_source_version": "682203ce-66df-41e3-a734-10f8cb1dfcef",
+  "source_release_run": "50682837508",
+  "source_release_sha": "c7e018f31d015e401428c6a413d52ecc8ae81474",
+  "source_artifact_id": "17388693584",
+  "source_artifact_digest": "sha256:2586646c400c8ec169f674b18b943d88f096995cb806f30d721d754fc9789dc8",
+  "source_min_observed_at": "2026-12-20T21:35:00Z",
+  "previous_idea_slot": 29963375
 }
