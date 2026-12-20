@@ -1,1 +1,1 @@
-2026-12-20 CT — #5272 0.6.1220-photo-swap-5272 Replace a flagged photo inside Manage.
+2026-12-20 CT — 0.6.1223-work-activity Admin live queue and renderer metrics.
