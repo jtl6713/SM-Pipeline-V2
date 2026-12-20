@@ -3730,7 +3730,8 @@ test("Ops A3 classify, oversized media, and idea lanes read from Supabase", asyn
       const href = String(url);
       urls.push(href);
       if (href.includes("/media_assets?")) {
-        if (href.includes("classification_status")) {
+        // Match the A3 filter, not the projected metadata select key (#5098).
+        if (decodeURIComponent(href).includes("metadata->>classification_status")) {
           return new Response(JSON.stringify([{
             airtable_record_id: "recMedia000000001",
             asset_name: "Pier",
