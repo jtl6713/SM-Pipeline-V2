@@ -539,6 +539,7 @@ export function readyProductionSelectJobs(jobs, {
   maxConcurrency = READY_PRODUCTION_MAX_CONCURRENCY,
   maxPerProfile = READY_PRODUCTION_MAX_PER_PROFILE,
   priorityIdeaIds = [],
+  selectedReadyIds = [],
   preparedLibraryIdeaIds = [],
 } = {}) {
   const selected = [];
@@ -547,7 +548,7 @@ export function readyProductionSelectJobs(jobs, {
   // A newly verified user-uploaded Vibe must not wait indefinitely behind
   // older photo-ready planning claims. Priority changes scheduling order only:
   // the same lease, eligibility, media, revision and human-approval gates apply.
-  const priority = new Set(priorityIdeaIds || []);
+  const priority = new Set([...(priorityIdeaIds || []), ...(selectedReadyIds || [])]);
   const preparedLibrary = new Set(preparedLibraryIdeaIds || []);
   // A due I4 commitment has already consumed the intake reservation.
   // Drain it before admitting another draft; exact request/owner checks

@@ -519,7 +519,7 @@ test("#2574 obsolete missing destination retry is revived exactly once", async (
 test("#2574 overdue photo-ready priority does not bypass backoff or monitoring", async () => {
   const src = await readFile(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
   assert.match(src, /const overdueReadyIds = enqueued/);
-  assert.match(src, /priorityIdeaIds: \[\.\.\.new Set\(\[\.\.\.priorityVibeIdeaIds, \.\.\.overdueReadyIds, \.\.\.selectedReadyIds\]\)\]/);
+  assert.match(src, /priorityIdeaIds: \[\.\.\.new Set\(\[\.\.\.priorityVibeIdeaIds, \.\.\.overdueReadyIds\]\)\]/);
   const now = Date.parse("2026-11-22T01:00:00Z");
   const jobs = [
     { idea_id:"older", profile_id:"nyc", status:"queued", next_attempt_ms:0, created_at:"2026-11-01T00:00:00Z" },
@@ -1195,4 +1195,12 @@ test("#4874 accepted narrated first turn survives discovery rotation and preserv
  for(const patch of [{selected_photo_revision:"bad"},{production_request_id:null},{next_attempt_ms:nowMs+1},
    {next_attempt_ms:100,consecutive_admission_deferrals:1},{status:"blocked"}])
    assert.deepEqual(pick({...selected,...patch}),["older"]);
+});
+
+test("#4874 newly selected native package joins due planning before unprioritized retries only",()=>{
+ const job={idea_id:"selected",profile_id:"ny",status:"queued",stage:"discovered",next_attempt_ms:0};
+ const old={idea_id:"retry",profile_id:"ny",status:"retry_wait",next_attempt_ms:1};
+ const pick=j=>readyProductionSelectJobs([old,j],{nowMs:10,selectedReadyIds:new Set(["selected"])}).map(x=>x.idea_id);
+ assert.deepEqual(pick(job),["selected"]);
+ assert.deepEqual(pick({...job,next_attempt_ms:11}),["retry"]);
 });

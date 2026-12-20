@@ -12517,7 +12517,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   const selected = readyProductionSelectJobs(jobs, {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
-    priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds, ...selectedReadyIds])],
+    priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds])],
+    selectedReadyIds,
     preparedLibraryIdeaIds: [...new Set(priorityLibraryIdeaIds)],
   });
   stage = "claim";
