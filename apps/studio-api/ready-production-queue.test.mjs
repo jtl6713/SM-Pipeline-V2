@@ -1167,3 +1167,20 @@ test("precise governor reasons survive deferral without spending a production at
     assert.equal(result.next_attempt_ms,190_000);
   }
 });
+
+test("#4874 overdue retries outside new-Idea discovery share the oldest-due lane without extra slots",()=>{
+ const now=Date.parse("2026-12-20T17:38:00Z");
+ const fresh={idea_id:"fresh",profile_id:"A",status:"queued",created_at:new Date(now-60000).toISOString()};
+ const old={idea_id:"old",profile_id:"A",status:"retry_wait",stage:"retry",attempts:1,
+   next_attempt_ms:now-30*60000,lease_expires_ms:0};
+ const monitor={idea_id:"review",profile_id:"B",status:"awaiting_review"};
+ const select=(row,extra=[])=>readyProductionSelectJobs([fresh,row,monitor,...extra],{
+   nowMs:now,maxConcurrency:2,maxPerProfile:1,priorityIdeaIds:["fresh"]}).map(j=>j.idea_id);
+ assert.deepEqual(select(old),["old","review"]);
+ for(const patch of [{next_attempt_ms:now-29*60000},{next_attempt_ms:now+1},{next_attempt_ms:0},
+  {lease_expires_ms:now+1},{lease_expires_ms:now-1},{status:"blocked"},{attempts:0},
+  {stage:"production_backpressure"},{stage:"waiting_assets"},{stage:"awaiting_i4_parent"}])
+    assert.deepEqual(select({...old,...patch}),["fresh","review"]);
+ const committed={...old,idea_id:"bound",stage:"awaiting_i4",production_request_id:"recBound",next_attempt_ms:now-1};
+ assert.deepEqual(select(old,[committed]),["bound","review"]);
+});
