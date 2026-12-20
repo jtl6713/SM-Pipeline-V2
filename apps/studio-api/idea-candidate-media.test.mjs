@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {assertCandidateSelectionWrite} from "./idea-photo-wait.mjs";
-import {enrichIdeaAssignedMediaKinds,candidateMediaEligible,candidateRequiresNewMedia,candidateAssetIsNew,candidateMediaPatch,candidateMediaIds,validateCandidateSelection,candidateWatchState,candidateUploadEligible,commitCandidateMedia,setCandidateMediaWatch,scanCandidateMediaWatches,shouldRunCandidateMediaWatchCron,CANDIDATE_WATCH_MINUTE_RANK_LIMIT,CANDIDATE_WATCH_RESCAN_MS} from "./idea-candidate-media.mjs";
+import {verifiedExistingPhotoAttributes,enrichIdeaAssignedMediaKinds,candidateMediaEligible,candidateRequiresNewMedia,candidateAssetIsNew,candidateMediaPatch,candidateMediaIds,validateCandidateSelection,candidateWatchState,candidateUploadEligible,commitCandidateMedia,setCandidateMediaWatch,scanCandidateMediaWatches,shouldRunCandidateMediaWatchCron,CANDIDATE_WATCH_MINUTE_RANK_LIMIT,CANDIDATE_WATCH_RESCAN_MS} from "./idea-candidate-media.mjs";
 for(const profile of ["recChicago","recLA","recMiami","recNewYork"]) {
   for(const mode of ["manual","automatic"]) test(profile+" "+mode+" held candidate media is independent of lifecycle",()=>{
     const fields={Candidate_Status:"On Hold",Studio_Production_Source:"idea",Studio_Production_Mode:mode,Content_Profile:[profile],Studio_Photo_Wait_Status:"Not Needed",Production_Config_Notes:"owner brief"};
@@ -375,4 +375,15 @@ test("#5098 watched Ideas are re-ranked every 25 minutes, inside the 30-minute s
     await scanCandidateMediaWatches(env,{now,limit:12,minuteCadence,rank:async idea=>{calls.push(idea.id);return [];}},base(rows));
     assert.deepEqual(calls,["recA0000000000002"]);
   }
+});
+
+test("verified existing photo attributes are exact and revoked when the committed selection changes",()=>{
+ const photo="rec12345678901234",other="rec22345678901234";
+ const ready=verifiedExistingPhotoAttributes([photo,other]);
+ assert.deepEqual(ready,{Asset_Readiness:"Library candidates",Verified_Library_Asset_IDs:[photo,other]});
+ const f={Candidate_Status:"Generated",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Production_Config_Notes:"media_asset_ids="+photo+","+other,Studio_Matched_Media_Assets:[photo,other],...ready};
+ const changed=candidateMediaPatch(f,[photo]);
+ assert.equal(changed.Asset_Readiness,"Partial");
+ assert.deepEqual(changed.Verified_Library_Asset_IDs,[]);
+ assert.equal(candidateMediaPatch(f,[photo,other]).Verified_Library_Asset_IDs,undefined);
 });
