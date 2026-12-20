@@ -8559,7 +8559,8 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
     || item4HasVideoMasters(existing)
     || item4IsClipInputKind(payload?.origin_kind);
   // Only an explicit operator request can waive the Low Quality warning.
-  // Internal autonomous attachments never send this flag.
+  // The governed native handoff may carry the exact committed human selection
+  // waiver; machine-selected or legacy unverified attachments do not.
   const allowLowQuality = payload?.allow_low_quality === true;
   const already = new Set(existing.map((asset) => String(asset?.media_asset_record_id || "").trim()).filter(Boolean));
   const incoming = ids.filter((id) => !already.has(id));
@@ -8666,12 +8667,12 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
 }
 /*__STUDIO_WORKER_END:attachItem4LibraryAssets__*/
 
-export async function attachItem4LibraryAssetIds(env, recordId, mediaAssetIds, authorization) {
+export async function attachItem4LibraryAssetIds(env, recordId, mediaAssetIds, authorization, { allowLowQuality = false } = {}) {
   const url = new URL(`https://studio.chicagoshining.com/api/production-requests/${recordId}/assets/library`);
   const request = new Request(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ media_asset_ids: mediaAssetIds }),
+    body: JSON.stringify({ media_asset_ids: mediaAssetIds, ...(allowLowQuality === true ? {allow_low_quality:true} : {}) }),
   });
   return attachItem4LibraryAssets(request, env, url, authorization);
 }
