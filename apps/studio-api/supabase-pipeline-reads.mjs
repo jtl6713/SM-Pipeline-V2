@@ -4189,6 +4189,7 @@ export function deskHealOutputFilter(kind, options = {}) {
     return `${quiet}&auto_publish_enabled=eq.true&review_status=eq.Approved&published_at=is.null`
       + `&output_status=eq.${encodeDeskFilterValue("Approved for Publishing")}`
       + `&publish_status=in.(${["Ready to Publish", "Ready to Schedule"].map(encodeDeskFilterValue).join(",")})`
+      + `&or=(publish_hold_reason.is.null,publish_hold_reason.eq.)`
       + `&${neverDispatched}&${retryDue}&${scheduled}`;
   }
   if (kind === "overdue_scheduled") {
@@ -4557,7 +4558,7 @@ export function deskHealOutputFilter(kind, options = {}) {
     const statuses = ["Not Selected", "Ready for Asset Prep"]
       .map((s) => `ig_carousel_status.eq.${encodeDeskLogicValue(s)}`).join(",");
     const retry = `and(ig_carousel_status.eq.${encodeDeskLogicValue("Retry Pending")},publish_retry_eligible.eq.true)`;
-    return `${quiet}&platform=eq.Instagram`
+    return `${quiet}&or=(publish_hold_reason.is.null,publish_hold_reason.eq.)&platform=eq.Instagram`
       + `&platform_output_type=eq.${encodeDeskFilterValue("Instagram Carousel")}`
       + `&review_status=eq.Approved&output_status=eq.${encodeDeskFilterValue("Approved for Publishing")}`
       + `&publish_status=in.(${pub})&auto_publish_enabled=eq.true&published_at=is.null`
@@ -4574,7 +4575,7 @@ export function deskHealOutputFilter(kind, options = {}) {
     // "unexpected e expecting logic operator"). Use `column.not.ilike` instead.
     // Broken form emptied the entire AP1C desk after 1150 → Home Past Due stuck.
     const imageUrlStickyExclude = `error_messages->>IG_Carousel_Error_Message.not.ilike.${encodeDeskLogicValue("*image_url is required*")}`;
-    return `${quiet}&platform=eq.Instagram&published_at=is.null&platform_post_url=is.null`
+    return `${quiet}&or=(publish_hold_reason.is.null,publish_hold_reason.eq.)&platform=eq.Instagram&published_at=is.null&platform_post_url=is.null`
       + `&ig_carousel_status=eq.${encodeDeskFilterValue("Assets Ready")}`
       + `&scheduled_post_date=lte.now()`
       + `&or=(error_messages->>IG_Carousel_Error_Message.is.null,error_messages->>IG_Carousel_Error_Message.eq.,${imageUrlStickyExclude})`;

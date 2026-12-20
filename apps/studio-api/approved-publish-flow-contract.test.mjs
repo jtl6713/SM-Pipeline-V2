@@ -117,9 +117,10 @@ test("#3094 preapproval outputs never arm or dispatch, including unscheduled Sto
     return s.slice(start,end).trim();
   };
   const current=row("In Production","Review Sent",{Publish_Status:"Not Ready"});
-  const canDispatch=new Function("isUnapprovedProductionOutput","return ("+extract(a,"studioPublishCanDispatchNow")+")")(isUnapprovedProductionOutput);
-  const promote=new Function("isUnapprovedProductionOutput","return (async "+extract(a,"studioPromoteDuePublishStatus")+")")(isUnapprovedProductionOutput);
-  const dispatch=new Function("isUnapprovedProductionOutput","return (async "+extract(b,"studioDispatchApprovedPublishNow")+")")(isUnapprovedProductionOutput);
+  const f=(record,key)=>record?.fields?.[key];
+  const canDispatch=new Function("f","isUnapprovedProductionOutput","return ("+extract(a,"studioPublishCanDispatchNow")+")")(f,isUnapprovedProductionOutput);
+  const promote=new Function("f","isUnapprovedProductionOutput","return (async "+extract(a,"studioPromoteDuePublishStatus")+")")(f,isUnapprovedProductionOutput);
+  const dispatch=new Function("f","isUnapprovedProductionOutput","return (async "+extract(b,"studioDispatchApprovedPublishNow")+")")(f,isUnapprovedProductionOutput);
   assert.equal(canDispatch(current),false);
   assert.equal(await promote({},current),current);
   assert.equal((await dispatch({},current)).reason,"final_approval_required");

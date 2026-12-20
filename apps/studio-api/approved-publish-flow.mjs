@@ -84,6 +84,12 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
   if (!Number.isFinite(nowMs)) return block("invalid_clock");
   if (present(read("Test_Run_ID", "test_run_id"))) return block("test_output");
   if (checked(read("Do_Not_Publish", "do_not_publish"))) return block("do_not_publish");
+  // Typed null is authoritative over a stale compatibility receipt; do not
+  // let an old bag revive a genuinely released hold.
+  const retainedHold = Object.hasOwn(row, "publish_hold_reason") ? row.publish_hold_reason
+    : Object.hasOwn(row?.fields || {}, "Publish_Hold_Reason") ? row.fields.Publish_Hold_Reason
+    : read("Publish_Hold_Reason", "publish_hold_reason");
+  if (present(retainedHold)) return block("retained_publish_hold");
   if (!checked(read("Auto_Publish_Enabled", "auto_publish_enabled"))) return block("auto_publish_disabled");
   if (str(read("Review_Status", "review_status")) !== "Approved" ||
       str(read("Output_Status", "output_status")) !== "Approved for Publishing") return block("not_final_approved");

@@ -3523,8 +3523,8 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
       currentOutput === "Approved for Publishing" || currentReview === "Approved") {
     return { ...current, __already_approved: true };
   }
-  if (Boolean(f(current, "Do_Not_Publish"))) {
-    throw new HttpError(409, "Do_Not_Publish outputs cannot be approved for live publishing");
+  if (Boolean(f(current, "Do_Not_Publish")) || String(f(current, "Publish_Hold_Reason") || "").trim()) {
+    throw new HttpError(409, "An active publishing hold must be resolved by its owning workflow before live approval");
   }
   if (!studioOutputReadyForPublishApproval(current)) {
     throw new HttpError(409, "This output is not ready for publishing approval");
@@ -5373,6 +5373,7 @@ export async function reviewOutputCreative(request, env, url, authorization, ctx
   const doNotPublish = Boolean(f(existing, "Do_Not_Publish"));
   const productionPublishApprove = action === "approve_for_publishing" || ((action === "approve" || action === "approved") && !doNotPublish);
   if (productionPublishApprove) {
+    if (String(f(existing, "Publish_Hold_Reason") || "").trim()) throw new HttpError(409, "An active publishing hold must be resolved before live approval");
     const publishStatus = String(f(existing, "Publish_Status") || "").trim();
     const outputStatus = String(f(existing, "Output_Status") || "").trim();
     if (publishStatus === "Published" || outputStatus === "Published") {
@@ -10338,6 +10339,7 @@ export async function factoryApproveOutput(env, id, actor, note, ctx = null, sch
   if (/^(?:Waiting in Render Queue|Ready for Render|Rendering|Queued)$/i.test(renderStatus)) {
     throw new HttpError(409, `Cannot approve yet: rendering is incomplete (${renderStatus}). The output will return to Needs Eyes after rendering finishes.`);
   }
+  if (String(f(existing, "Publish_Hold_Reason") || "").trim()) throw new HttpError(409, "An active publishing hold must be resolved before live approval");
   if (!studioOutputReadyForPublishApproval(existing)) {
     const readiness = evaluateReviewPackage(existing);
     throw new HttpError(409, "Cannot approve: " + (readiness.missing_requirements.join(", ") || readiness.reason || "review package incomplete"));

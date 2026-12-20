@@ -9304,6 +9304,7 @@ export function studioPublishIsDue(record, graceMs = 120000) {
 /*__STUDIO_WORKER_END:studioPublishIsDue__*/
 
 export function studioPublishCanDispatchNow(record) {
+  if (String(f(record, "Publish_Hold_Reason") || "").trim()) return false;
   // #3094: a missing schedule is not authority to arm unapproved production.
   if (isUnapprovedProductionOutput(record)) return false;
   // A Completed Video Publish Now destination must have its own committed
@@ -9327,6 +9328,7 @@ export function studioPublishCanDispatchNow(record) {
 /*__STUDIO_WORKER_END:studioPublishCanDispatchNow__*/
 
 export async function studioPromoteDuePublishStatus(env, record) {
+  if (String(f(record, "Publish_Hold_Reason") || "").trim()) return record;
   if (isUnapprovedProductionOutput(record)) return record;
   const id = String(record?.id || "").trim();
   if (!id) return record;
