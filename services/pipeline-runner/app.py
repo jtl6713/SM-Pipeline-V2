@@ -390,7 +390,7 @@ def worker_shared_workload_lease():
         if action == "claim":
             granted = workload_governor.claim_worker_heavy(idea_id, token, denial=denial)
         elif action == "claim_autonomous_library_fanout":
-            granted = workload_governor.claim_worker_fanout_heavy(idea_id, token)
+            granted = workload_governor.claim_worker_fanout_heavy(idea_id, token, denial=denial)
         elif action in {"claim_selected_vo", "claim_selected_photo_fanout"}:
             # Same single SQLite probe slot, same cap, Python priority and epoch.
             granted, recovery_probe = workload_governor.claim_selected_vo_heavy(idea_id, token)
