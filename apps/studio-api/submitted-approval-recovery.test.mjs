@@ -766,6 +766,33 @@ test("native manually-selected photo review recovers only the missing committed 
   payload:{Studio_Candidate_Manual_Selection:true,Studio_Photo_Wait_Status:"Not Needed",Studio_Matched_Media_Assets:assets,Production_Target_Platforms:targets,
    Promoted_Content_Record_ID:cid,"Content Items":[cid],"Production Requests":[rid]}};
  const parent={id:"parent",airtable_record_id:cid,production_request_id:request.id,content_profile_id:"profile",extras:{Source_Candidate:[iid]}};
+ // An exact approved one-photo feed pair has one Drive master and two
+ // independently ready variants, including the non-destination preview.
+ {
+  const single=structuredClone({request,idea,parent});
+  const r=single.request,f=single.idea.payload;
+  r.master_assets.length=1;r.variant_manifest.assets.length=1;
+  r.variant_manifest.plan_target_count=r.variant_manifest.plan_ready_count=2;
+  r.publish_status.Master_Content_Type=f.Production_Content_Type="Feed Post";
+  r.publish_status.Target_Platforms=["Instagram","Facebook"];
+  f.Production_Target_Platforms=["Instagram","Facebook"];
+  f.Studio_Matched_Media_Assets=[assets[0]];
+  f.Production_Config_Notes="Approved via I2 production config button. Content type=Feed Post; platforms=Instagram,Facebook; image mode=;";
+  r.output_plan.source_asset_count=1;r.output_plan.photo_count_kind="single-photo";
+  r.output_plan.items=r.publish_status.Target_Platforms.map(platform=>({platform,output_type:"Single Image",aspect_ratio:"4:5",source_asset_count:1,requires_variant_review:false}));
+  assert.equal(guardedAutonomousLibraryRecoveryEligible(single),true);
+  const plans=r.output_plan.items.map((p,n)=>({...p,id:"plan"+n,airtable_record_id:assets[n],production_request_id:r.id,enabled:true}));
+  assert.equal(planAutonomousLibraryFanout({request:r,parent,plans,outputs:[]}).missing.length,2);
+  for(const change of [
+   x=>x.idea.payload.Studio_Hold_At="held",x=>x.idea.payload.Production_Config_Notes="",
+   x=>x.request.variant_manifest.assets[0].variants["9:16"].preview_status="Pending",
+   x=>x.request.master_assets[0].google_drive_file_id="",x=>x.request.output_plan.items[0].output_type="Carousel",
+   x=>x.request.output_plan.items[1].platform="Instagram",x=>x.request.production_job.error="stop",
+   x=>x.request.output_plan.items[1].aspect_ratio="9:16",x=>x.request.variant_manifest.plan_target_count=1,
+   x=>x.request.promoted_content_item_id=null,x=>x.idea.payload.Studio_Candidate_Manual_Selection=false,
+   x=>x.request.output_plan.photo_count_kind="multiple-photos",x=>x.idea.payload.Production_Target_Platforms.pop()
+  ]){const bad=structuredClone(single);change(bad);assert.equal(guardedAutonomousLibraryRecoveryEligible(bad),false,String(change));}
+ }
  const fixture={request,idea,parent};
  assert.equal(guardedAutonomousLibraryRecoveryEligible(fixture),true);
  for(const alter of [
