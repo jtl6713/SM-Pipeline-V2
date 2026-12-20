@@ -256,16 +256,25 @@ def batch_status(raw, expected):
     if not isinstance(raw,dict) or raw.get("idea_id") != expected:
         return {"state":"unverified"}
     out = {}
-    for k in ("status","stage","pressure_reason","last_admission_denial","completed_reason"):
+    for k in ("status","stage","pressure_reason","last_admission_denial","completed_reason","plan_check_reason","produce_step"):
         value = raw.get(k)
         if isinstance(value,str) and re.fullmatch(r"[a-z_]{1,64}",value):
             out[k] = value
-    for k in ("attempts","pressure_global","pressure_profile","next_attempt_ms","lease_expires_ms"):
+    for k in ("attempts","pressure_global","pressure_profile","next_attempt_ms","lease_expires_ms","output_count","expected_output_count"):
         if integer(raw.get(k)):
             out[k] = raw[k]
     return out
 
 class BatchTests(unittest.TestCase):
+    def test_monitor_progress_without_raw_payloads(self):
+        row=dict(idea_id="x",plan_check_reason="planned_output_not_factory_ready",produce_step="stamp",
+                 output_count=4,expected_output_count=4,last_error="private",owner="private",active=True)
+        self.assertEqual(batch_status(row,"x"),dict(plan_check_reason="planned_output_not_factory_ready",
+            produce_step="stamp",output_count=4,expected_output_count=4))
+        row.update(idea_id="y")
+        self.assertEqual(batch_status(row,"x"),{"state":"unverified"})
+
+
     def test_exact_non_sensitive(self):
         self.assertEqual(len(set(BATCH.values())),33)
         self.assertEqual(len(set(PENDING_5274.values())),9)
@@ -315,7 +324,7 @@ def main():
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
     scope = {"50642305842": BATCH, "50657503412": PENDING_5274}.get(m["source_release_run"])
-    if scope:
+    def queue_snapshot(scope):
         batch = {}
         for number, key in scope.items():
             try:
@@ -327,6 +336,8 @@ def main():
                 batch[number]={"state":"missing"}
         pins()
         print("BATCH_4874="+json.dumps(batch,separators=(",",":")),flush=True)
+    if scope:
+        queue_snapshot(scope)
     end=now_ms()+720000
     observations=[];last_slot=min_slot;cycles=[]
     while now_ms()<end:
@@ -344,7 +355,13 @@ def main():
         verified=len(cycles)>=m["required_cycles"]
         with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as out:
             json.dump({"schema":1,"status":"verified" if verified else "awaiting_native_receipts","sourceVersion":expected_source,"targetVersion":expected_target,"phase":phase,"cycles":cycles,"observations":observations},out,indent=2)
-        if verified: return
+        if verified:
+            # Exactly once, after two distinct scheduled cycles under the same
+            # deployed release. This is queue progress, never approval proof.
+            if m["source_release_run"] == "50659044804":
+                pins()
+                queue_snapshot(PENDING_5274)
+            return
         time.sleep(15)
     raise ValueError("fresh_distinct_native_receipts_unverified")
 
