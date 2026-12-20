@@ -268,6 +268,10 @@ def batch_status(raw, expected):
     return out
 
 class BatchTests(unittest.TestCase):
+    def test_denials_do_not_count_as_attempts(self):
+        row=dict(idea_id="x",attempts=1,consecutive_admission_deferrals=4,owner="private")
+        self.assertEqual(batch_status(row,"x"),dict(attempts=1,consecutive_admission_deferrals=4))
+
     def test_monitor_progress_without_raw_payloads(self):
         row=dict(idea_id="x",plan_check_reason="planned_output_not_factory_ready",produce_step="stamp",
                  output_count=4,expected_output_count=4,last_error="private",owner="private",active=True)
