@@ -218,7 +218,7 @@ export function nativeSelectedReviewOrigin(notes) {
 const NATIVE_SELECTED_RATIOS={"Instagram::Carousel":"4:5","Facebook::Multi-Image Post":"4:5","TikTok::Multi-Photo":"9:16"};
 function singleSelectedFeed(request){
   const plan=request?.output_plan,targets=request?.publish_status?.Target_Platforms;
-  return request?.publish_status?.Master_Content_Type==="Feed Post"&&
+  return ["Feed Post","Vertical Short Video"].includes(request?.publish_status?.Master_Content_Type)&&
     request.master_assets?.length===1&&plan?.source_asset_count===1&&plan.photo_count_kind==="single-photo"&&
     Array.isArray(targets)&&targets.length===2&&targets.includes("Facebook")&&targets.includes("Instagram")&&
     Array.isArray(plan.items)&&plan.items.length===2&&
@@ -343,10 +343,10 @@ export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) 
       if(fields.Production_Content_Type!=="Feed Post"||
         !String(fields.Production_Config_Notes||"").startsWith("Approved via I2 production config button. Content type=Feed Post; platforms=Instagram,Facebook;")||
         JSON.stringify(targets)!==JSON.stringify(["Instagram","Facebook"])||
-        job.error||variants?.plan_target_count!==2)return false;
-      // A single feed master has both a feed variant and a prepared vertical
-      // preview. The latter is not an extra destination or a Story.
-      ratios.push("9:16");
+        job.error||![1,2].includes(variants?.plan_target_count))return false;
+      // Both destinations use the same 4:5 variant. A vertical preview is
+      // optional, but must still be verified if present or counted.
+      if(variants.plan_target_count===2 || variants.assets?.[0]?.variants?.["9:16"])ratios.push("9:16");
     }
     if(fields.Studio_Candidate_Manual_Selection!==true||fields.Studio_Photo_Wait_Status!=="Not Needed"||
       request.promoted_content_item_id!==parent.id||!Array.isArray(targets)||targets.length!==configured.length||
@@ -360,7 +360,11 @@ export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) 
       variants.plan_target_count!==assets.length*ratios.length||
       !Array.isArray(variants.assets)||variants.assets.length!==assets.length||
       variants.assets.some((a,n)=>a.media_asset_record_id!==assets[n].media_asset_record_id||
-        ratios.some(r=>a.variants?.[r]?.preview_status!=="Ready"||a.variants[r].media_asset_record_id!==assets[n].media_asset_record_id||!String(a.variants[r].google_drive_file_id||"").trim())))return false;
+        ratios.some(r=>a.variants?.[r]?.preview_status!=="Ready"||(a.variants[r].media_asset_record_id!==assets[n].media_asset_record_id&&
+          !(single && r==="4:5" && a.id && a.id===assets[n].id && a.order===assets[n].order &&
+            a.variants[r].aspect_ratio===r && a.variants[r].authoritative_storage==="google_drive" &&
+            a.variants[r].width===1080 && a.variants[r].height===1350 &&
+            validId(a.variants[r].media_asset_record_id)))||!String(a.variants[r].google_drive_file_id||"").trim())))return false;
   }
   if (photoWait) {
     // Preserve the accepted video or carousel configuration and ordered

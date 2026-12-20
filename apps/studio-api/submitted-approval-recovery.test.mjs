@@ -793,6 +793,26 @@ test("native manually-selected photo review recovers only the missing committed 
   assert.equal(guardedAutonomousLibraryRecoveryEligible(single),true);
   const plans=r.output_plan.items.map((p,n)=>({...p,id:"plan"+n,airtable_record_id:assets[n],production_request_id:r.id,enabled:true}));
   assert.equal(planAutonomousLibraryFanout({request:r,parent,plans,outputs:[]}).missing.length,2);
+  // Historical form label, one shared 4:5 derivative, two accepted placements.
+  const shared=structuredClone(single), req=shared.request;
+  req.publish_status.Master_Content_Type="Vertical Short Video";
+  req.master_assets[0].id="source";
+  const manifest=req.variant_manifest;
+  manifest.plan_target_count=manifest.plan_ready_count=1;
+  Object.assign(manifest.assets[0],{id:"source",order:1});
+  delete manifest.assets[0].variants["9:16"];
+  Object.assign(manifest.assets[0].variants["4:5"],{aspect_ratio:"4:5",authoritative_storage:"google_drive",
+    width:1080,height:1350,media_asset_record_id:"rec00000000000001"});
+  assert.equal(guardedAutonomousLibraryRecoveryEligible(shared),true);
+  for(const change of [
+    x=>x.request.variant_manifest.assets[0].id="other",
+    x=>x.request.variant_manifest.assets[0].variants["4:5"].width=720,
+    x=>x.request.variant_manifest.assets[0].variants["4:5"].preview_status="Pending",
+    x=>x.request.variant_manifest.assets[0].variants["4:5"].media_asset_record_id="",
+    x=>x.idea.payload.Studio_Hold_At="held",
+    x=>x.request.output_plan.items[1].output_type="Story",
+    x=>x.idea.payload.Studio_Matched_Media_Assets=["rec00000000000001"],
+  ]){const bad=structuredClone(shared);change(bad);assert.equal(guardedAutonomousLibraryRecoveryEligible(bad),false,String(change));}
   // #2776: both physical outputs exist. Only the second forward link is absent.
   const outputs=plans.map((p,n)=>({
    id:"out"+n,airtable_record_id:[iid,cid][n],content_item_id:parent.id,content_profile_id:parent.content_profile_id,
