@@ -24,6 +24,22 @@ const CHUNK = 100;
 const VERSION = "studio_row_version";
 const recordId = (v) => typeof v === "string" && /^rec[A-Za-z0-9]{14}$/.test(v);
 const version = (v) => Number.isSafeInteger(v) && v >= 0;
+// Witness-only eligibility. Never change the ordinary delta result or retry/scan
+// because a candidate certificate is incomplete.
+function topLevelFields(select) {
+  let depth = 0, field = "", fields = [];
+  for (const ch of select + ",") {
+    if (ch === "," && depth === 0) { fields.push(field.split("(")[0].split("!")[0].split(":")[0]); field = ""; }
+    else { field += ch; if (ch === "(") depth++; if (ch === ")") depth--; }
+  }
+  return fields.filter(Boolean);
+}
+function completeRows(rows, profileUuid, fields) {
+  const ids = new Set();
+  return rows.every(row => recordId(row?.airtable_record_id) && ownedBy(row, profileUuid)
+    && !ids.has(row.airtable_record_id) && (ids.add(row.airtable_record_id), true)
+    && fields.every(field => Object.hasOwn(row, field)));
+}
 
 /** Stable short key for a select string; a select change invalidates the cache. */
 export function deltaSelectKey(select) {
@@ -86,18 +102,19 @@ function usableCache(cached, profileUuid, cacheKey, selectKey, now) {
 export async function scanDashboardOutputs({ get, scan, basePath, select, ownerPart, profileUuid, cache, now = Date.now(), cacheKey = profileUuid }) {
   if (profileUuid !== null && typeof profileUuid !== "string") throw new Error("Invalid delta scan scope");
   if (typeof cacheKey !== "string" || !/^[A-Za-z0-9-]+$/.test(cacheKey)) throw new Error("Invalid delta cache key");
+  const expectedFields = topLevelFields(select);
   const full = async (mode) => {
     if (cache) {
       try {
         const rows = await scan(get, basePath + "&select=" + select + "," + VERSION, { profileUuid });
         if (rows.every((row) => version(row[VERSION]))) {
           await cache.save(cacheKey, { schema: 1, profileUuid: cacheKey, selectKey: deltaSelectKey(select), savedAt: now, rows });
-          return { rows: stripVersion(rows), mode, fetched: rows.length };
+          return { rows: stripVersion(rows), mode, fetched: rows.length, witnessComplete: mode === "full_refresh" && completeRows(rows, profileUuid, expectedFields) };
         }
       } catch { /* column missing or invalid: plain scan below */ }
     }
     const rows = await scan(get, basePath + "&select=" + select, { profileUuid });
-    return { rows, mode: cache ? "full_unversioned" : "full_disabled", fetched: rows.length };
+    return { rows, mode: cache ? "full_unversioned" : "full_disabled", fetched: rows.length, witnessComplete: !cache && completeRows(rows, profileUuid, expectedFields) };
   };
   if (!cache) return full("full_disabled");
   const selectKey = deltaSelectKey(select);
@@ -127,11 +144,13 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
     }
   }
 
+  let witnessComplete = completeRows(narrow, profileUuid, ["airtable_record_id", "content_profile_id", VERSION, ...topLevelFields(ownerPart)]);
   const rows = [];
   for (const item of narrow) {
     const id = item.airtable_record_id;
     const fresh = fetched.get(id);
-    if (changedSet.has(id) && !fresh) continue; // left the open set between the two reads
+    if (changedSet.has(id) && !fresh) { witnessComplete = false; continue; } // cannot certify missing reread
+    if (fresh && fresh[VERSION] !== item[VERSION]) witnessComplete = false; // mixed version
     const base = fresh || cachedById.get(id);
     // Overlay the always-fresh ownership/job embed and identity from the narrow
     // read. Without an embed there is nothing to refresh, and list-only fields
@@ -139,10 +158,11 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
     const merged = { ...base };
     if (ownerPart) for (const key of Object.keys(item)) if (key !== VERSION) merged[key] = item[key];
     merged[VERSION] = fresh ? fresh[VERSION] : item[VERSION];
+    if (!expectedFields.every(field => Object.hasOwn(merged, field))) witnessComplete = false;
     rows.push(merged);
   }
   // Unchanged rows need no write: extra cached rows are ignored and the embed is
   // always overlaid. savedAt is kept so the hourly full rescan still happens.
   if (fetched.size) await cache.save(cacheKey, { schema: 1, profileUuid: cacheKey, selectKey, savedAt: cached.savedAt, rows });
-  return { rows: stripVersion(rows), mode: "delta", fetched: fetched.size };
+  return { rows: stripVersion(rows), mode: "delta", fetched: fetched.size, witnessComplete };
 }
