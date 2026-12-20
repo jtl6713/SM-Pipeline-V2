@@ -1139,3 +1139,20 @@ test("Idea diagnostic is explicitly clicked, exact-ID, read-only and no automati
  const message="Scheduling lane requires reconciliation before another reservation can proceed";
  assert.deepEqual(readyProductionFailure({status:423,message}),{message,transient:false,stage:"awaiting_schedule_reconciliation",retryDelayMs:1800000});
  });
+
+
+test("#4874 due I4 commitments drain before prepared Drafts without overriding lease, backoff, or monitor lane",()=>{
+  const now=Date.parse("2026-12-20T05:00:00Z");
+  const make=(idea_id,profile_id,status="queued",extra={})=>({idea_id,profile_id,status,next_attempt_ms:0,...extra});
+  const request="recReadyReq000001";
+  const draft=make("draft","one");
+  const submitted=make("submitted","two","retry_wait",{stage:"awaiting_i4",production_request_id:request});
+  const monitor=make("monitor","three","awaiting_review");
+  const backed=make("backed","four","retry_wait",{stage:"awaiting_i4",production_request_id:request,next_attempt_ms:now+1});
+  const leased=make("leased","five","running",{prior_stage:"awaiting_i4",production_request_id:request,lease_expires_ms:now+1});
+  const unbound=make("unbound","six","retry_wait",{stage:"awaiting_i4"});
+  const opts={nowMs:now,maxConcurrency:2,preparedLibraryIdeaIds:["draft"]};
+  assert.deepEqual(readyProductionSelectJobs([draft,monitor,backed,leased,unbound,submitted],opts).map(x=>x.idea_id),["submitted","monitor"]);
+  assert.deepEqual(readyProductionSelectJobs([draft,monitor,backed,leased,unbound],opts).map(x=>x.idea_id),["draft","monitor"]);
+  assert.deepEqual(readyProductionSelectJobs([draft,monitor,{...leased,lease_expires_ms:now-1}],opts).map(x=>x.idea_id),["leased","monitor"]);
+});
