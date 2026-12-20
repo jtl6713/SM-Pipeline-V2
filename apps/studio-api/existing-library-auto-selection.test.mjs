@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {existingLibraryNativeSelection,existingLibraryNarratedSelection,distinctHighPhotoCount} from './existing-library-auto-selection.mjs';
+import {automaticPhotoDiscoveryCount,existingLibraryNativeSelection,existingLibraryNarratedSelection,distinctHighPhotoCount} from './existing-library-auto-selection.mjs';
 const id=n=>'rec'+String(n).padStart(14,'0'),profile=id(99);
 const fields={Candidate_Status:'Generated',Studio_Production_Mode:'automatic',Studio_Production_Source:'idea',Asset_Sourcing_Mode:'existing',Studio_Photo_Wait_Status:'Waiting',Studio_Candidate_Photo_Watch:{enabled:true},Production_Content_Type:'Carousel',Production_Carousel_Image_Mode:'Manual Upload',Production_Carousel_Slide_Count_Mode:'Target range',Production_Carousel_Slide_Count_Min:2,Production_Carousel_Slide_Count_Max:3};
 const match=(n,extra={},opts={})=>({id:id(n),confidence:'high',score:100-n,record:{id:id(n),fields:{Content_Profile:[profile],Media_Class:'Image',Asset_Role:'Raw Photo',Asset_Status:'Available',Active:true,Classification_Status:'Classified',Raw_Source_Eligibility:'Eligible',Rights_Status:'Owned','Google Drive File ID':'drive'+n,...extra}},...opts});
@@ -27,4 +27,17 @@ test('automatic Vertical Short Video selects exact-locality existing originals u
  assert.deepEqual(n({...route,Production_Include_Voiceover:'Use Profile Default'}),[id(2),id(6),id(7)]);
  assert.equal(n(route,m.slice(0,5)),null);
  for(const patch of [{Production_Include_Voiceover:'No'},{Production_Content_Type:'Photo Set'},{Primary_Location:''},{Studio_Production_Mode:'manual'},{Studio_Hold_At:'held'},{Studio_Candidate_Manual_Selection:true},{Studio_Matched_Media_Assets:[id(9)]},{Asset_Sourcing_Mode:'explore'},{Production_Carousel_Image_Mode:'Make AI Generated'},{Production_Carousel_Slide_Count_Min:1},{Production_Carousel_Slide_Count_Max:11},{'Production Requests':[id(9)]},{Studio_Selected_VO_Pending:{status:'queued'}}])assert.equal(n({...route,...patch}),null,JSON.stringify(patch));
+});
+
+test('automatic discovery continues past ineligible, duplicate or wrong-location high matches',()=>{
+ const video={...fields,Production_Content_Type:'Vertical Short Video',Primary_Location:'Fulton Market'};
+ const here={Location:'Fulton Market'};
+ const matches=[match(1,here),match(2,{Location:'Other Market'}),match(3,{...here,Rights_Status:'Unknown'}),
+   match(4,{...here,'Google Drive File ID':'drive1'}),match(5,{...here,Content_Profile:[id(70)]}),
+   match(6,here,{confidence:'medium'}),match(7,here)];
+ const reject=a=>a.id===id(7)?'not eligible':null;
+ assert.equal(automaticPhotoDiscoveryCount(video,matches,profile,reject),1);
+ assert.equal(automaticPhotoDiscoveryCount(video,[...matches,match(8,here)],profile,reject),2);
+ assert.equal(automaticPhotoDiscoveryCount(fields,matches,profile,reject),2);
+ assert.equal(automaticPhotoDiscoveryCount(video,matches,profile,undefined),0);
 });

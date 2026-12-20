@@ -6,6 +6,22 @@
  * Supabase requests; failure to reach the broker NEVER permits heavy work.
  * Existing R2 ready-production entries are retained when admission is denied.
  */
+export const WORKER_CLAIM_DENIALS = Object.freeze([
+  "governor_disabled",
+  "recovery_read_only",
+  "maintenance_active",
+  "database_probe_active",
+  "preparation_active",
+  "database_circuit",
+  "probe_reserved",
+  "lease_conflict",
+  "preparation_waiting",
+  "probe_busy",
+  "producer_turn",
+  "global_capacity",
+  "worker_capacity",
+  "fanout_turn_reserved"
+]);
 const IDEA_ID = /^rec[A-Za-z0-9]{14}$/;
 const OWNER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const HEARTBEAT_MS = 30_000;
@@ -52,7 +68,9 @@ export async function runnerWorkerLease(
         : code === 400 || code === 413 || code === 422 ? "broker_request_rejected"
         : code >= 500 && code <= 599 ? "broker_http_unavailable"
         : response.ok ? "broker_receipt_invalid" : "broker_unavailable";
-      return { admitted: false, reason, http_status: Number.isInteger(code) && code >= 100 && code <= 599 ? code : null };
+      const detail = action === "claim" && reason === "capacity_or_circuit" && WORKER_CLAIM_DENIALS.includes(result?.denial_reason)
+        ? { denial_reason: result.denial_reason } : {};
+      return { admitted: false, reason, ...detail, http_status: Number.isInteger(code) && code >= 100 && code <= 599 ? code : null };
     }
     return result.recovery_probe === true ? { admitted: true, recovery_probe: true } : { admitted: true };
   } catch (error) {

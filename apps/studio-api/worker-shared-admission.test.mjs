@@ -191,3 +191,18 @@ test("native dispatcher wires its existing R2 claim into the guarded draft path"
   assert.ok(block.includes("listSupabaseOpenProductionRequestIdsForIdea"));
   assert.ok(block.indexOf("await assertOwned();")<block.lastIndexOf("return await save();"));
 });
+
+test("only allowlisted ordinary 429 claim denials refine the journal reason",async()=>{
+  for(const [action,status,detail,expected] of [
+    ["claim",429,"lease_conflict","lease_conflict"],
+    ["claim",429,"fanout_turn_reserved","fanout_turn_reserved"],
+    ["claim",429,"private text",undefined],
+    ["claim",503,"lease_conflict",undefined],
+    ["renew",429,"worker_capacity",undefined],
+  ]){
+    const out=await runnerWorkerLease(env,action,idea,token,{transport:async()=>response(status,{ok:true,admitted:false,denial_reason:detail})});
+    assert.equal(out.admitted,false);
+    assert.equal(out.denial_reason,expected);
+    if(status===429)assert.equal(out.reason,"capacity_or_circuit");
+  }
+});

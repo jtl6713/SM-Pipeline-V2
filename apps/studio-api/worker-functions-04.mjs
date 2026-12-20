@@ -12530,7 +12530,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     // claim is obtained before any R2 Ready-production claim.
     const admission = await runnerWorkerLease(env, "claim", job.idea_id, owner);
     if (!admission.admitted) {
-      await deferAdmission(job, admission.reason);
+      await deferAdmission(job, admission.denial_reason || admission.reason);
       continue;
     }
     let lease = null;
