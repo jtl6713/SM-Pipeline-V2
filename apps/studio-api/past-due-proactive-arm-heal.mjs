@@ -1,3 +1,4 @@
+import { scanDashboardOutputs, makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 /**
  * Past-due schedule-only arming for shapes predue weed could not finish before tip.
@@ -2350,8 +2351,7 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     "auto_publish_enabled",
   ].join(",");
   const scanLimit = Math.max(limit * 16, 320);
-  const projected = await supabaseRest(env,
-    "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
+  const scope = "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
     + "&published_at=is.null&platform_post_url=is.null"
     + "&scheduled_post_date=lte." + due
@@ -2362,9 +2362,22 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     + "publish_status.eq.Publishing,"
     + "publish_status.eq." + encodeURIComponent("\"Package Ready\"") + ","
     + "publish_status.eq." + encodeURIComponent("\"Waiting for Schedule\"")
-    + ")"
-    + "&select=" + select
-    + "&order=scheduled_post_date.asc&limit=" + scanLimit);
+    + ")";
+  // #5098: this runs every minute over ~130 overdue rows (~11 KB each). With an
+  // R2 cache, read only id/version for the same scope and fetch full columns for
+  // changed rows; identical rows, full rescan hourly or on any doubt.
+  const deltaCache = options.deltaCache === undefined ? makeDashboardRowCache(env, "past-due-heal") : options.deltaCache;
+  const projected = deltaCache
+    ? (await scanDashboardOutputs({
+        get: (path) => supabaseRest(env, path),
+        scan: async (get, path) => {
+          const page = await get(path + "&order=scheduled_post_date.asc,airtable_record_id.asc&limit=" + scanLimit);
+          if (!Array.isArray(page) || page.length > scanLimit) throw new Error("past_due_proactive_arm_inventory_unavailable");
+          return page;
+        },
+        basePath: scope, select, ownerPart: "", profileUuid: null, cacheKey: "latest", cache: deltaCache, now: nowMs,
+      })).rows
+    : await supabaseRest(env, scope + "&select=" + select + "&order=scheduled_post_date.asc&limit=" + scanLimit);
   if (!Array.isArray(projected)) throw new Error("past_due_proactive_arm_inventory_unavailable");
   const rows = projected.map(pastDueArmRowFromProjection);
 

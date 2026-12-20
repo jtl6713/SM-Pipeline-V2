@@ -133,9 +133,11 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
     const fresh = fetched.get(id);
     if (changedSet.has(id) && !fresh) continue; // left the open set between the two reads
     const base = fresh || cachedById.get(id);
-    // Overlay the always-fresh ownership/job embed and identity from the narrow read.
+    // Overlay the always-fresh ownership/job embed and identity from the narrow
+    // read. Without an embed there is nothing to refresh, and list-only fields
+    // (e.g. content_profile_id for a select that omits it) must not leak in.
     const merged = { ...base };
-    for (const key of Object.keys(item)) if (key !== VERSION) merged[key] = item[key];
+    if (ownerPart) for (const key of Object.keys(item)) if (key !== VERSION) merged[key] = item[key];
     merged[VERSION] = fresh ? fresh[VERSION] : item[VERSION];
     rows.push(merged);
   }
