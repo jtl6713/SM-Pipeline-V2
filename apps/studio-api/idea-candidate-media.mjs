@@ -67,11 +67,26 @@ export function validateCandidateSelection(value) {
   return [...new Set(value)];
 }
 
+// Called only after the ordinary native/narrated catalog qualifier verifies
+// a count-sufficient ordered set of distinct, usable original photos. Keep
+// the existing sourcing vocabulary; Verified_Library_Asset_IDs distinguishes
+// committed verified media from the generator's suggestion-only candidates.
+export function verifiedExistingPhotoAttributes(selected) {
+  return {Asset_Readiness:"Library candidates",Verified_Library_Asset_IDs:[...selected]};
+}
+
 export function candidateMediaPatch(fields, selected, {uploaded = false} = {}) {
   if (!candidateMediaEligible(fields)) throw fail(409, "This Idea is locked or belongs to a dedicated workflow");
   const next = uploaded ? [...new Set([...candidateMediaIds(fields), ...selected])] : selected;
   if (next.length > 50) throw fail(400, "Candidate media is limited to 50 assets");
   const patch = {Production_Config_Notes: mergeIdeaProductionNotes(fields.Production_Config_Notes, undefined, next), Studio_Candidate_Auto_Assigned_Ids: null};
+  // A changed selection invalidates prior verified catalog evidence. The
+  // existing qualification owner will stamp it again once the minimum is met.
+  if (Array.isArray(fields.Verified_Library_Asset_IDs) &&
+      JSON.stringify(candidateMediaIds(fields)) !== JSON.stringify(next)) {
+    patch.Verified_Library_Asset_IDs = [];
+    if (fields.Asset_Readiness === "Library candidates") patch.Asset_Readiness = next.length ? "Partial" : "Needs new media";
+  }
   // Explicit candidate selection takes ownership from the legacy acquisition
   // matcher. Keep both existing projections in the exact chosen order and
   // retire only the legacy acquisition wait, not the Idea lifecycle or mode.
@@ -152,6 +167,9 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
       result.fields.Studio_Photo_Wait_Status !== (patch.Studio_Photo_Wait_Status ?? fields.Studio_Photo_Wait_Status) ||
       (preparation && (result.fields.Production_Content_Type!==preparation.Production_Content_Type ||
         JSON.stringify(result.fields.Production_Target_Platforms)!==JSON.stringify(preparation.Production_Target_Platforms) ||
+        (Object.hasOwn(preparation,"Verified_Library_Asset_IDs") &&
+          (result.fields.Asset_Readiness!==preparation.Asset_Readiness ||
+           JSON.stringify(result.fields.Verified_Library_Asset_IDs)!==JSON.stringify(preparation.Verified_Library_Asset_IDs))) ||
         result.fields.Studio_Selected_VO_Pending?.id!==preparation.Studio_Selected_VO_Pending.id ||
         result.fields.Studio_Selected_VO_Pending?.status!=="queued" ||
         result.fields.Studio_Selected_VO_Pending?.selection_revision!==preparation.Studio_Selected_VO_Pending.selection_revision ||
@@ -247,7 +265,9 @@ async function writeCandidateWatchRow(env, row, next, rest, mediaPatch = {}) {
        JSON.stringify(record.fields.Studio_Candidate_Auto_Assigned_Ids) !== JSON.stringify(mediaPatch.Studio_Candidate_Auto_Assigned_Ids) ||
        record.fields.Studio_Candidate_Manual_Selection !== true ||
        record.fields.Studio_Photo_Wait_Status !== "Not Needed" ||
-       record.fields.Asset_Readiness !== row.payload.Asset_Readiness))
+       record.fields.Asset_Readiness !== (mediaPatch.Asset_Readiness ?? row.payload.Asset_Readiness) ||
+       (Object.hasOwn(mediaPatch,"Verified_Library_Asset_IDs") &&
+        JSON.stringify(record.fields.Verified_Library_Asset_IDs) !== JSON.stringify(mediaPatch.Verified_Library_Asset_IDs))))
     throw fail(409, "Candidate automatic assignment readback did not match");
   return record;
 }
@@ -414,7 +434,7 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
         const selectionPolicy=fields.Production_Content_Type==='Vertical Short Video'?existingLibraryNarratedSelection:existingLibraryNativeSelection;
         const chosen=selectionPolicy(fields,matches,profileId,{rejectReason:existingLibraryRejectReason,now});
         if(chosen&&healthy()&&typeof validateExistingAssignment==='function'){
-          const proposed={...candidateMediaPatch(fields,chosen),Studio_Candidate_Auto_Assigned_Ids:chosen};
+          const proposed={...candidateMediaPatch(fields,chosen),...verifiedExistingPhotoAttributes(chosen),Studio_Candidate_Auto_Assigned_Ids:chosen};
           if(validateExistingAssignment({...fields,...proposed})&&await authorizeExistingAssignment(profileId))mediaPatch=proposed;
         }
       }
