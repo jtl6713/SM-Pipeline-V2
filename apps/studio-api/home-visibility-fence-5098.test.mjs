@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {HOME_VISIBILITY_RPC,readHomeVisibilityFence,sealHomeVisibilityFence,checkHomeVisibilityFence} from './home-visibility-fence-5098.mjs';
+import {HOME_VISIBILITY_RPC,readHomeVisibilityFence,sealHomeVisibilityFence,checkHomeVisibilityFence,readExistingHomeVisibilityReceipt,readHomeProofProfiles,HOME_PROOF_PROFILE_PATH} from './home-visibility-fence-5098.mjs';
 const a='a'.repeat(64),b='b'.repeat(64),scope='rec00000000000001',at=1000,clock=()=>2000;
 test('disabled source witness has zero requests; enabled uses only a bounded scalar GET',async()=>{
  let count=0;
@@ -108,4 +108,78 @@ test('request delta discovery retains its existing identity-only result and budg
  let calls=0;
  const result=await scanDashboardOutputs({get:async()=>assert.fail('unchanged request must not fetch wide row'),scan:async(_get,path)=>{calls++;assert.match(path,/select=airtable_record_id,studio_row_version$/);return [{airtable_record_id:id,studio_row_version:1}]},basePath:'production_requests?status=eq.Draft',select,ownerPart:'',profileUuid:null,identity:'airtable_record_id',cacheKey:'requests',cache,now:2000});
  assert.deepEqual(result,{rows:[{airtable_record_id:id,status:'Draft'}],mode:'delta',fetched:0});assert.equal(calls,1);
+});
+
+test('protected proof-only canary inspects exactly one authorized immutable head and one scalar, returning no private token or data',async()=>{
+ const profiles=[{id:scope,name:'Fixture',theme:'fixture',timezone:'America/Chicago'}];
+ const base='1760000000000-00000000-0000-4000-8000-000000000001';
+ let heads=0,scalars=0;
+ const head={base,scope,observedAt:at,aggregate:{generation:base+'.filters',profiles},visibilityFence:sealHomeVisibilityFence(a,a,scope,at)};
+ const input={profiles,clock,freshMs:5000,enabled:true,readHead:async now=>{heads++;assert.equal(now,2000);return head},readFence:async()=>{scalars++;return a}};
+ const receipt=await readExistingHomeVisibilityReceipt(input);
+ assert.deepEqual(receipt,{status:200,body:{proofOnly:true,refreshRequested:false,ok:true,sourceCurrentness:'unchanged',sourceVerifiedAt:2000,source:'supabase',generation:base,observedAt:at,authorizedProfileCount:1,scopeMatched:true}});
+ assert.equal(heads,1);assert.equal(scalars,1);
+ assert.doesNotMatch(JSON.stringify(receipt),new RegExp(a+'|Fixture|'+scope));
+ const fail=await readExistingHomeVisibilityReceipt({...input,readFence:async()=>{scalars++;return b}});
+ assert.equal(fail.status,409);assert.equal(fail.body.sourceCurrentness,'changed_or_unverified');assert.equal(fail.body.refreshRequested,false);
+ assert.equal(heads,2);assert.equal(scalars,2);
+});
+test('proof-only canary disabled, missing, stale, mismatched or incomplete generations never admit refresh or read the scalar',async()=>{
+ const profiles=[{id:scope,name:'Fixture'}],base='1760000000000-00000000-0000-4000-8000-000000000001';
+ const head={base,scope,observedAt:at,aggregate:{generation:base+'.filters',profiles},visibilityFence:sealHomeVisibilityFence(a,a,scope,at)};
+ let heads=0;
+ const args={profiles,clock,freshMs:5000,enabled:true,readHead:async()=>{heads++;return head},readFence:async()=>assert.fail('unexpected scalar')};
+ for(const patch of [{enabled:false},{profiles:[]},{profiles:[profiles[0],profiles[0]]}])assert.notEqual((await readExistingHomeVisibilityReceipt({...args,...patch})).status,200);
+ assert.equal(heads,0);
+ for(const h of [null,{...head,observedAt:3000},{...head,scope:'other'},{...head,aggregate:{...head.aggregate,profiles:[{...profiles[0],name:'different'}]}},{...head,aggregate:{...head.aggregate,generation:'different'}},{...head,visibilityFence:null},{...head,visibilityFence:{...head.visibilityFence,scope:'different'}}]){
+  const r=await readExistingHomeVisibilityReceipt({...args,readHead:async()=>h});assert.notEqual(r.status,200);assert.equal(r.body.sourceCurrentness,'unknown');assert.equal(r.body.refreshRequested,false);
+ }
+ const expired=await readExistingHomeVisibilityReceipt({...args,freshMs:500});assert.equal(expired.status,409);
+ const error=await readExistingHomeVisibilityReceipt({...args,readHead:async()=>{throw Error('fixture')}});assert.equal(error.status,503);
+});
+test('proof-only route is exact and returns before any capacity, records or refresh path',()=>{
+ const source=fs.readFileSync(new URL('./home-dashboard-v2-http.mjs',import.meta.url),'utf8');
+ const proof=source.indexOf("if(q.has('proof_only'))"),capacity=source.indexOf("if(url.pathname.endsWith('/capacity'))");
+ assert.ok(proof>=0&&capacity>proof);
+ const branch=source.slice(proof,capacity);
+ assert.match(branch,/url\.pathname!=='\/api\/profiles\/overview\/v2'/);
+ assert.match(branch,/\[\.\.\.q\.keys\(\)\]\.length!==1/);
+ assert.match(branch,/return readExistingHomeVisibilityReceipt/);
+ assert.doesNotMatch(branch,/enqueue\(|refreshDashboardCache\(|readCapacity\(/);
+});
+
+test('proof-only actor scope uses one compact active projection, exact mapper and ordinary membership policy',async()=>{
+ const authorization={authorized:true,organization:{record_id:'org1'},permissions:{tenant_admin:true}};
+ const row=(id,org)=>({airtable_record_id:id,profile_name:'Profile',brand_name:'Brand',market_name:null,active:true,org,brand:['brand1'],profile_name_fallback:'ignored',brand_name_fallback:null,market_name_fallback:'City',profile_key:'fixture',timezone:'America/Chicago',state_region:null});
+ const other='rec00000000000002';let reads=0,mapped=0;
+ const args={authorization,read:async(path,options)=>{reads++;assert.equal(path,HOME_PROOF_PROFILE_PATH);assert.match(path,/active=eq.true.*&limit=21$/);assert.doesNotMatch(path,/platform_setup(?:,|&|$)|select=\*/);assert.ok(options.signal);return [row(scope,['org1']),row(other,['org2'])]},membershipAllowsBrand:(a,b)=>{assert.equal(a,authorization);assert.deepEqual(b,['brand1']);return true;},mapProfile:r=>{mapped++;assert.equal(r.fields.Profile_Name,'Profile');assert.equal(r.fields.Market_Name,'City');assert.equal(r.fields.Profile_Key,'fixture');return {id:r.id,city_label:'City',theme:r.fields.Profile_Key,timezone:r.fields.Timezone};}};
+ assert.deepEqual(await readHomeProofProfiles(args),[{id:scope,name:'City',theme:'fixture',timezone:'America/Chicago'}]);assert.equal(reads,1);assert.equal(mapped,1);
+ assert.equal(await readHomeProofProfiles({...args,authorization:{authorized:false}}),null);assert.equal(reads,1);
+ for(const rows of [[row(scope,['org1']),row(scope,['org1'])],Array(21).fill(row(scope,['org1'])),[{...row(scope,['org1']),org:'malformed'}], [{...row(scope,['org1']),profile_name:'x'.repeat(17000)}]]){
+  assert.equal(await readHomeProofProfiles({...args,read:async()=>rows}),null);
+ }
+ const denied=await readHomeProofProfiles({...args,membershipAllowsBrand:()=>false});assert.deepEqual(denied,[]);
+});
+test('protected workflow separates proof-only activation from regular force refresh and guards against silent reactivation',()=>{
+ const source=fs.readFileSync(new URL('../../.github/workflows/deploy-cloudflare-worker-production.yml',import.meta.url),'utf8');
+ const ordinary=source.slice(source.indexOf('      - name: Verify authoritative All Profiles force refresh'),source.indexOf('      - name: Verify Home source currentness'));
+ const proof=source.slice(source.indexOf('      - name: Verify Home source currentness'),source.indexOf('      - name: Verify Factory batch rollout'));
+ assert.match(ordinary,/if: env\.HOME_SOURCE_ACTIVATION_5098 != 'true'/);assert.match(ordinary,/-X POST/);
+ assert.match(proof,/if: env\.HOME_SOURCE_ACTIVATION_5098 == 'true'/);
+ assert.match(proof,/\.sourceCurrentness=="unchanged"/);assert.match(proof,/\.observedAt>=\$active/);
+ assert.match(proof,/\.refreshRequested==false/);assert.match(proof,/\.authorizedProfileCount==4/);
+ assert.equal((proof.match(/CODE=\$\(curl/g)||[]).length,1);
+ assert.doesNotMatch(proof,/--retry|-X POST|overview-refresh|while |for .* in /);
+ assert.match(source,/test "\$GITHUB_RUN_ATTEMPT" = 1/);
+ assert.match(source,/test "\$CURRENT" = "\$\(cat \/tmp\/active-after.txt\)"/);
+ assert.match(source,/production\/studio-home-source-5098/);
+ assert.match(source,/Home source-only same-scope proof passed/);
+ assert.match(source,/Ordinary force-refresh not exercised by source-only activation/);
+ const worker=fs.readFileSync(new URL('./worker.js',import.meta.url),'utf8');
+ const start=worker.indexOf('if(url.searchParams.has("proof_only"))');
+ const route=worker.slice(start,worker.indexOf('const scoped = await resolveFactoryReviewResolveAuthorization',start));
+ assert.match(route,/requirePermission\(authorization,"tenant_admin"\)/);
+ assert.match(route,/resolveProtectedHomeProofProfiles/);
+ assert.match(route,/dashboardV2Request\(env,url,profiles,\{\}\)/);
+ assert.doesNotMatch(route,/reviewAuthorizedProfiles\(/);
 });
