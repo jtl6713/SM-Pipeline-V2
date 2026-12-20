@@ -13,7 +13,7 @@ const {createAdmissionFence,authorized:authorizeDrain} = require('./remotion-adm
 const { authoritativeRenderPlan } = require('./authoritative-duration');
 const { verifyFirstFrame } = require('./first-frame-verify');
 const { classifyRenderFailure, runRenderAttempts, isMemoryFailure } = require('./render-retry-policy');
-const { buildR5DoneCallbackRequest, loadR5CallbackSecretFromEnvFile } = require('./r5-done-callback');
+const { buildR5DoneCallbackRequest, describeR5CallbackResponse, loadR5CallbackSecretFromEnvFile } = require('./r5-done-callback');
 // #5217: process env wins; otherwise read the secret from this folder's .env. Only the source is logged.
 console.log(`R5 callback secret source: ${loadR5CallbackSecretFromEnvFile(__dirname)}`);
 
@@ -348,7 +348,7 @@ function notifyStudioR5Done(job) {
 
     appendLog(job, `Telling Studio the render finished (${job.status})`);
     fetch(callback.url, callback.init).then((response) => {
-        appendLog(job, `Studio R5 ping HTTP ${response.status}`);
+        appendLog(job, describeR5CallbackResponse(response));
     }).catch((error) => {
         appendLog(job, `Studio R5 ping failed: ${error.message}`);
     });

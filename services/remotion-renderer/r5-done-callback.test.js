@@ -103,3 +103,40 @@ test('render-server loads from its own folder at startup and logs only the sourc
   const helper = fs.readFileSync(path.join(__dirname, 'r5-done-callback.js'), 'utf8');
   assert.doesNotMatch(helper, /console\./, 'the helper never logs');
 });
+
+test('never follows redirects and logs them as not delivered', async () => {
+  const { describeR5CallbackResponse } = require('./r5-done-callback');
+  const callback = buildR5DoneCallbackRequest(job, { STUDIO_R5_CALLBACK_SECRET: 's' });
+  assert.equal(callback.init.redirect, 'manual');
+  assert.equal(describeR5CallbackResponse({ status: 202 }), 'Studio R5 ping HTTP 202');
+  for (const response of [{ status: 302 }, { status: 307 }, { type: 'opaqueredirect', status: 0 }]) {
+    const line = describeR5CallbackResponse(response);
+    assert.match(line, /^Studio R5 ping redirected \(HTTP \d+\); not delivered/);
+    assert.doesNotMatch(line, /HTTP 2\d\d/);
+  }
+  assert.match(describeR5CallbackResponse({ status: 401 }), /^Studio R5 ping rejected \(HTTP 401\)/);
+  assert.match(describeR5CallbackResponse({ status: 500 }), /^Studio R5 ping rejected \(HTTP 500\)/);
+  // A real redirecting endpoint is reported as a redirect, not a 200.
+  const http = require('node:http');
+  const server = http.createServer((req, res) => {
+    if (req.url === '/login') { res.writeHead(200); res.end('login page'); return; }
+    res.writeHead(302, { Location: '/login' }); res.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/api/hooks/r5-done`;
+    const real = buildR5DoneCallbackRequest(job, { STUDIO_R5_CALLBACK_SECRET: 's', STUDIO_R5_CALLBACK_URL: url });
+    const response = await fetch(real.url, real.init);
+    assert.match(describeR5CallbackResponse(response), /^Studio R5 ping redirected \(HTTP 302\)/);
+  } finally {
+    server.close();
+  }
+});
+
+test('render-server logs callback responses through the redirect-aware helper', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'render-server.js'), 'utf8');
+  const start = source.indexOf('function notifyStudioR5Done(job) {');
+  const body = source.slice(start, source.indexOf('\nfunction ', start + 10));
+  assert.match(body, /appendLog\(job, describeR5CallbackResponse\(response\)\);/);
+  assert.doesNotMatch(body, /Studio R5 ping HTTP \$\{response\.status\}/);
+});
