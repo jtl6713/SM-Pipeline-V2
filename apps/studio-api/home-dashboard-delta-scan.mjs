@@ -81,9 +81,12 @@ function usableCache(cached, profileUuid, cacheKey, selectKey, now) {
  * @param basePath 'platform_outputs?<scope and open filters>' without select
  * @param select the ordinary full select
  * @param ownerPart the embed fields of `select` re-read on every scan ("" if none)
+ * @param identity narrow identity columns; tables without content_profile_id
+ *   pass "airtable_record_id" with profileUuid null
  * @returns {Promise<{rows:object[], mode:string, fetched:number}>}
  */
-export async function scanDashboardOutputs({ get, scan, basePath, select, ownerPart, profileUuid, cache, now = Date.now(), cacheKey = profileUuid }) {
+export async function scanDashboardOutputs({ get, scan, basePath, select, ownerPart, profileUuid, cache, now = Date.now(), cacheKey = profileUuid, identity = "airtable_record_id,content_profile_id" }) {
+  if (!/^airtable_record_id(,content_profile_id)?$/.test(identity) || (identity === "airtable_record_id" && profileUuid !== null)) throw new Error("Invalid delta identity");
   if (profileUuid !== null && typeof profileUuid !== "string") throw new Error("Invalid delta scan scope");
   if (typeof cacheKey !== "string" || !/^[A-Za-z0-9-]+$/.test(cacheKey)) throw new Error("Invalid delta cache key");
   const full = async (mode) => {
@@ -107,7 +110,7 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
 
   let narrow;
   try {
-    narrow = await scan(get, basePath + "&select=airtable_record_id,content_profile_id," + VERSION + (ownerPart ? "," + ownerPart : ""), { profileUuid });
+    narrow = await scan(get, basePath + "&select=" + identity + "," + VERSION + (ownerPart ? "," + ownerPart : ""), { profileUuid });
   } catch { return full("full_after_narrow_failure"); }
   if (!narrow.every((row) => version(row[VERSION]))) return full("full_after_invalid_version");
 
