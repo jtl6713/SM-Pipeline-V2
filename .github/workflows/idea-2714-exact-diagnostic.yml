@@ -93,3 +93,5 @@ jobs:
             except Exception as exc:
               print(f'R2_JOB_PARSE_ERROR {file.stem}: {type(exc).__name__}')
           PY
+
+# Post-0.10.1362 readback: exact existing idea job, no mutation or DB read.
