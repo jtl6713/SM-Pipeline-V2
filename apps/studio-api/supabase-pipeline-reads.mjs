@@ -9802,6 +9802,38 @@ export async function listSupabaseManualProductionRequests(env, {profileId,organ
   });
 }
 
+/**
+ * #5098: changes-only form of listSupabaseProductionRequestsByFormula for the
+ * once-a-minute asset-ready draft discovery. Same filter, order, limit and
+ * full REQUEST_SELECT rows; unchanged rows come from an R2 copy (row version =
+ * studio_row_version(production_requests)), full re-read hourly or on any
+ * doubt. Returns null when unavailable so the caller uses the original read.
+ */
+export async function listSupabaseProductionRequestsByFormulaDelta(env, formula, { limit = 50, cache = null } = {}) {
+  if (!cache || !studioSupabaseConfigured(env) || studioPhase6WriteSource(env) !== "supabase") return null;
+  const filter = translateProductionRequestFormula(formula);
+  if (!filter) return null;
+  const cap = Math.max(1, Math.min(100, Number(limit) || 50));
+  try {
+    const { rows } = await scanDashboardOutputs({
+      get: (path) => supabaseRest(env, path),
+      scan: async (get, path) => {
+        const page = await get(path + "&order=updated_at.desc.nullslast&limit=" + cap);
+        if (!Array.isArray(page) || page.length > cap) throw new Error("Invalid request discovery page");
+        return page;
+      },
+      basePath: "production_requests?" + filter,
+      select: REQUEST_SELECT,
+      ownerPart: "organizations(airtable_record_id),brands(airtable_record_id),idea_candidates(airtable_record_id)",
+      identity: "airtable_record_id",
+      profileUuid: null,
+      cacheKey: "latest",
+      cache,
+    });
+    return rows.map(airtableShapedProductionRequestFromSupabase).filter((row) => row?.id);
+  } catch { return null; }
+}
+
 export async function listSupabaseProductionRequestsByFormula(env, formula, { limit = 50 } = {}) {
   if (!studioSupabaseConfigured(env) || studioPhase6WriteSource(env) !== "supabase") return null;
   const filter = translateProductionRequestFormula(formula);

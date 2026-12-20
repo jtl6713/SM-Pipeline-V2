@@ -185,17 +185,21 @@ export async function reconcileAutonomousPlanOutputSpilloverImpl(env, requestRec
 
 
 
-export async function discoverAssetReadyProductionDraftsImpl(env, { limit = 120 } = {}, {studioSupabaseConfigured,studioWriteSource,listSupabaseReadyAutomaticLibraryDrafts,listRecords,PRODUCTION_REQUEST_TABLE}) {
+export async function discoverAssetReadyProductionDraftsImpl(env, { limit = 120 } = {}, {studioSupabaseConfigured,studioWriteSource,listSupabaseReadyAutomaticLibraryDrafts,listRecords,PRODUCTION_REQUEST_TABLE,listDraftsDelta=null}) {
   const canonical=studioSupabaseConfigured(env)&&studioWriteSource(env)==="supabase"
     ? await listSupabaseReadyAutomaticLibraryDrafts(env,{limit}).catch(()=>null):null;
   // Prioritize verified automatic-library candidates before the broad legacy
   // projection. Preserve legacy discovery when the narrow lane has spare capacity.
-  const other=await listRecords(env, PRODUCTION_REQUEST_TABLE, {
+  // #5098: changes-only form of the same canonical read when available
+  // (identical rows); null or failure uses the original read below.
+  const delta=listDraftsDelta&&studioSupabaseConfigured(env)&&studioWriteSource(env)==="supabase"
+    ? await listDraftsDelta(env,ASSET_READY_DRAFT_FORMULA,{limit:Math.max(1, Math.min(150, Number(limit) || 120))}).catch(()=>null):null;
+  const other=Array.isArray(delta)?delta:await listRecords(env, PRODUCTION_REQUEST_TABLE, {
     limit: Math.max(1, Math.min(150, Number(limit) || 120)),
     sortField: "Created_At",
     sortDirection: "asc",
     // Recheck reciprocal Idea before enqueue; older Approved drafts may lack origin stamps.
-    filterFormula: "AND({Test_Run_ID}=BLANK(),{Active}=1,OR({Request_Status}='Draft',{Request_Status}='Ready',{Request_Status}='Submitted'),{Studio_Master_Asset_Status}='Ready',{Studio_Master_Asset_Count}>0)",
+    filterFormula: ASSET_READY_DRAFT_FORMULA,
     fields: [
       "Idea_Candidate",
       "Request_Status",
@@ -209,6 +213,8 @@ export async function discoverAssetReadyProductionDraftsImpl(env, { limit = 120 
   return [...new Map([...(canonical||[]),...(other||[])].map(row=>[row.id,row])).values()].map(row=>
     canonical?.find(candidate=>candidate.id===row.id)||row);
 }
+// Shared by the original read and its #5098 changes-only form.
+export const ASSET_READY_DRAFT_FORMULA = "AND({Test_Run_ID}=BLANK(),{Active}=1,OR({Request_Status}='Draft',{Request_Status}='Ready',{Request_Status}='Submitted'),{Studio_Master_Asset_Status}='Ready',{Studio_Master_Asset_Count}>0)";
 
 
 // Ranking only: actual admission still requires complete canonical Idea/request
