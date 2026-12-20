@@ -34,6 +34,7 @@ export async function sampleActivity(env, fetchHealth) {
       closed: h.admissionFence?.admissionClosed === true || c?.exclusive === true
     } : null,
     runner: r?.ok === true && r.enabled === true && r.scope === "single_windows_host" ? {
+      availableBytes: count(r.available_physical_bytes),
       active: count(r.active_jobs), queued: count(r.queued_jobs), paused: count(r.paused_jobs),
       ready: count(r.runnable_queued_jobs), groups: count(r.active_photo_groups),
       heavy: count(r.combined_heavy_active), limit: count(r.max_jobs),

@@ -1,3 +1,48 @@
+// Same 4 GiB reserve and 2 GiB per job as render-capacity-observer.js.
+// This estimate describes memory alone. Physical admission remains renderer-owned.
+const floors = [6, 8, 10];
+export function memoryReading(bytes) {
+  if (!Number.isSafeInteger(bytes) || bytes < 0) return null;
+  const gib = bytes / 1024 ** 3;
+  return {gib, supported:floors.filter(floor => gib >= floor).length};
+}
+
+function memoryChart(root, history, bucket) {
+  const current = history.at(-1).ram;
+  const chart = root.querySelector(".wa-memory");
+  chart.querySelector("b").textContent = current
+    ? (Math.floor(current.gib * 100) / 100).toFixed(2) + " GiB" : "Unavailable";
+  const n = current?.supported;
+  chart.querySelector(".wa-budget").textContent = current
+    ? "RAM supports " + n + (n === 1 ? " render" : " renders") +
+      (n < 3 ? " · " + (Math.ceil((floors[n]-current.gib)*100)/100).toFixed(2) + " GiB to next level" : "")
+    : "Waiting for host memory data";
+  // Keep thresholds legible even on hosts with very large amounts of free RAM.
+  const top = Math.max(12, ...history.map(row=>Math.ceil(row.ram?.gib || 0)));
+  const y = value => 100 - 100 * (value <= 10 ? value/12 : (10 + 2*(value-10)/(top-10))/12);
+  const plot = chart.querySelector(".wa-plot");
+  chart.querySelector(".wa-scale").textContent = top > 12 ? "Scale compressed above 10 GiB" : "";
+  chart.querySelectorAll(".wa-level").forEach((line,i)=>{
+    line.classList.toggle("met",n > i);
+  });
+  let previous, path = "";
+  const dots = [];
+  for (const row of history) {
+    if (!row.ram) continue;
+    const x = (19 + row.bucket - bucket) * 100 / 19, height = y(row.ram.gib);
+    path += (previous === row.bucket-1 ? "L" : "M") + x + " " + height;
+    previous = row.bucket;
+    const dot = document.createElement("i");
+    dot.style.left = x+"%";
+    dot.style.top = height+"%";
+    dot.className = row.bucket===bucket ? "current" : "";
+    dot.title = new Date(row.bucket*15000).toLocaleTimeString()+" · "+row.ram.gib.toFixed(2)+" GiB available";
+    dots.push(dot);
+  }
+  plot.querySelector("path").setAttribute("d",path);
+  plot.querySelector(".wa-points").replaceChildren(...dots);
+}
+
 // This panel is mounted only after the Studio session grants tenant_admin.
 const number = n => Number.isSafeInteger(n) && n >= 0 ? n : "—";
 const lanes = [
@@ -28,6 +73,16 @@ export function mountActivity(root) {
   <div class="wa-status" role="status">Connecting…</div>
   <div class="wa-grid">${lanes.map(laneMarkup).join("")}</div>
   <div class="wa-foot">
+    <section class="wa-memory" aria-label="Available memory and thresholds for concurrent rendering">
+      <div class="wa-caption"><strong>Available memory <b>—</b></strong><span class="wa-budget"></span></div>
+      <div class="wa-plot">
+        ${floors.map((floor,i)=>`<div class="wa-level" style="top:${100-floor*100/12}%"><span>${floor} GiB · ${i+1} ${i?"renders":"render"}</span></div>`).join("")}
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke"/></svg>
+        <div class="wa-points"></div>
+      </div>
+      <div class="wa-time"><span>5 min ago</span><span>Now</span></div>
+      <div class="wa-note">4 GiB reserved + 2 GiB per render. CPU, disk and reservations can reduce available slots. <span class="wa-scale"></span></div>
+    </section>
     <div class="wa-caption"><strong>Queue history</strong><span>Last 5 min · 15s intervals</span></div>
     ${lanes.map(([key,label])=>`<div class="wa-row wa-${key}"><span>${label}</span><div class="wa-bars"></div></div>`).join("")}
     <div class="wa-meta">Local queues only. Runner jobs can also use Remotion. Counts may overlap.</div>
@@ -44,8 +99,9 @@ export function mountActivity(root) {
     const now = Date.now();
     const bucket = Math.floor(now/15000);
     if (history.at(-1)?.bucket === bucket) history.pop();
-    history.push({bucket, render:render?.queued, runner:runner?.queued});
+    history.push({bucket, ram:memoryReading(runner?.availableBytes), render:render?.queued, runner:runner?.queued});
     while (history[0].bucket < bucket-19) history.shift();
+    memoryChart(root,history,bucket);
     const peak = Math.max(1,...history.flatMap(p=>[p.render||0,p.runner||0]));
     for (const [key] of lanes) {
       const lane = root.querySelector(".wa-lane.wa-"+key);
@@ -163,4 +219,4 @@ export function mountActivity(root) {
   window.addEventListener("pagehide",stop);
   window.addEventListener("pageshow",sync);
 }
-document.querySelectorAll("[data-work-activity]").forEach(mountActivity);
+if (typeof document !== "undefined") document.querySelectorAll("[data-work-activity]").forEach(mountActivity);
