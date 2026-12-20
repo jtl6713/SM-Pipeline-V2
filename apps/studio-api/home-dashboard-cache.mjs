@@ -136,7 +136,7 @@ export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSou
  const observedAt=clock(),base=String(observedAt)+'-'+crypto.randomUUID();
  const index=makeDashboardIndex(source,profiles,observedAt,base);
  const aggregate=projectDashboardIndex(index,defaultFilters);
- const visibilityFence=sealHomeVisibilityFence(before,after,scope,observedAt);
+ const visibilityFence=source.sourceVisibilityComplete===true?sealHomeVisibilityFence(before,after,scope,observedAt):null;
  const current=await readJson(bucket,leaseKey);
  if(current?.data.owner!==owner||current.data.expiresAt<=clock())throw Error('Dashboard refresh lease expired');
  // Index first, pointer last. Failed refresh never replaces the last good head.
