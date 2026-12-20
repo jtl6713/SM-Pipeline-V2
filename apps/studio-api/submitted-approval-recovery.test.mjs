@@ -800,6 +800,9 @@ test("ordinary committed stamp waits do not enter the Draft prep or I3 submissio
  const block=source.slice(start,end);
  assert.match(block,/Request_Status"\)==="Submitted"/);
  assert.match(block,/submittedJob\?\.step==="stamp"/);
+ assert.match(block,/\["Generated","Approved","Promoted"\]/);
+ assert.match(block,/!f\(idea,"Studio_Hold_At"\)/);
+ assert.match(block,/stage:parentCommitted\?"awaiting_i4":"awaiting_i4_parent"/);
  assert.match(block,/productionNotesRevisionOpen/);
  assert.match(block,/retry_delay_ms:5\*60\*1000/);
  assert.match(block,/I4 Content Item not yet committed/);
