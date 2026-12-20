@@ -1,3 +1,4 @@
+import {selectedPhotoNarrationCandidate} from "./production-mode-policy.mjs";
 import {qualifyAutomaticIdeaPhoto} from './idea-photo-source-readiness.mjs';
 import {SELECTED_VO_MIN,SELECTED_VO_MAX} from './selected-voiceover-intake.mjs';
 import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds,parseIdeaNotedMediaIds,sortHighConfidenceMatches} from './idea-photo-wait.mjs';
@@ -23,7 +24,7 @@ function selectExistingLibraryPhotos(fields,matches,profileId,{rejectReason,now=
  if(narrated){
    // Match the existing narrated readiness contract, including its default
    // voiceover behavior. Do not enable an unimplemented no-voiceover route.
-   if(fields.Production_Content_Type!=='Vertical Short Video'||!['','Yes'].includes(String(fields.Production_Include_Voiceover??'').trim())||!locality(fields.Primary_Location))return null;
+   if(fields.Production_Content_Type!=='Vertical Short Video'||!selectedPhotoNarrationCandidate(fields.Production_Include_Voiceover)||!locality(fields.Primary_Location))return null;
  }else if(!photoTypes.has(fields.Production_Content_Type))return null;
  const mode=fields.Production_Carousel_Slide_Count_Mode, floor=narrated?SELECTED_VO_MIN:fields.Production_Content_Type==='Feed Post'?1:2;
  const min=mode==='Exact'?Number(fields.Production_Carousel_Slide_Count):Number(fields.Production_Carousel_Slide_Count_Min);

@@ -1,4 +1,4 @@
-import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, recordVerifiedPhotoReadySelection } from "./photo-ready-auto-route.mjs";
+import { photoReadyCommittedContinuation, ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, recordVerifiedPhotoReadySelection } from "./photo-ready-auto-route.mjs";
 import { readProductionPressure, ordinaryDraftPressureCandidate } from "./production-intake-pressure.mjs";
 import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
@@ -1386,6 +1386,44 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
       throw new HttpError(409,"Photo-ready canonical request ownership requires reconciliation");
     idea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
     requestRecord=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
+    // A Submitted request already crossed the I3 admission boundary. Never
+    // validate it as a Draft or rerun plan/master attachment. The existing
+    // committed branch uses only the existing fenced I4 finalizer, never I3.
+    const committedPhoto=photoReadyCommittedContinuation(idea,requestRecord,item4AssetManifest(requestRecord));
+    if(committedPhoto){
+      if(committedPhoto.blocked)throw new HttpError(409,committedPhoto.reason);
+      if(promotionCompleted(idea)){
+        // Keep precisely the same automatic-mode and bridge gates as a
+        // normal promotion; this committed branch can only finalize positive
+        // I4 evidence, never call the draft/I3 submission handler.
+        if(productionRequestRevisionOpen(requestRecord))
+          throw new HttpError(409,"Submitted photo revision is open");
+        if(!autonomousPlanVariantsReady(requestRecord))
+          return {waiting:true,waiting_reason:"awaiting_i4",retry_delay_ms:committedPhoto.retry_delay_ms,production_request_id:requestId,idea_id:idea.id};
+        await verifyAutomaticMode(requestRecord);
+        const preflight=await item4SourceToProductionBridgePreflight(env,requestRecord,idea);
+        if(!preflight.ready)
+          throw new HttpError(409,`Submitted photo bridge not ready: ${preflight.issues.join(" ")}`);
+        const rows=await outputRowsForProductionRequest(env,requestId,{includeInactive:true});
+        const parity=item4DestinationParity(item4ParseJson(f(requestRecord,"Studio_Output_Plan_JSON"),null)?.items,rows.map(row=>({
+          platform:f(row,"Platform"),output_type:f(row,"Output_Type"),enabled:Boolean(f(row,"Enabled")),
+        })));
+        if(!parity.ok)throw new HttpError(409,"Submitted photo destination plan changed before finalization");
+        const latest=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
+        const latestIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+        const latestProof=photoReadyCommittedContinuation(latestIdea,latest,item4AssetManifest(latest),{boundRequestId:requestId});
+        if(!latestProof||latestProof.blocked||productionRequestRevisionOpen(latest)||!promotionCompleted(latestIdea)||
+            ["Content Items","Promoted_Content_Record_ID"].some(k=>JSON.stringify(f(latestIdea,k))!==JSON.stringify(f(idea,k)))||
+            ["Studio_Master_Assets_JSON","Studio_Output_Plan_JSON","Studio_Variant_Manifest_JSON","Production_Notes"].some(k=>f(latest,k)!==f(requestRecord,k)))
+          throw new HttpError(409,"Submitted photo ownership or source changed before finalization");
+        await verifyAutomaticMode(latest);
+        await finalizeProductionRequestPromotion(env,requestId,latestIdea,ctx,{recoveryHold:true,promotionReadbackRecovery:true});
+        const after=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
+        if(f(after,"Request_Status")==="Promoted")
+          return {waiting:false,production_request_id:requestId,idea_id:idea.id};
+      }
+      return {waiting:true,waiting_reason:"awaiting_i4",retry_delay_ms:committedPhoto.retry_delay_ms,production_request_id:requestId,idea_id:idea.id};
+    }
     // A reopened match remains in the existing listener lane; do not build
     // a plan from its previous (invalid) selection while it is being repaired.
     if (f(idea,"Studio_Photo_Wait_Status")==="Waiting")
