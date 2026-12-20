@@ -258,6 +258,16 @@ def batch_status(raw, expected):
     if not isinstance(raw,dict) or raw.get("idea_id") != expected:
         return {"state":"unverified"}
     out = {}
+    error = raw.get("last_error")
+    if isinstance(error, str) and error and raw.get("stage") == "retry":
+        # Never expose messages, private media or provider data.
+        classes = (("canonical supabase read","canonical_read"), ("supabase","database"),
+                   ("timed out","timeout"), ("timeout","timeout"), ("bridge not ready","bridge"),
+                   ("variant","variant"), ("source","source"), ("plan","plan"),
+                   ("asset","asset"), ("promot","promotion"), ("held","hold"),
+                   ("conflict","conflict"), ("caption","caption"), ("lease","lease"),
+                   ("render","render"), ("429","rate_limit"), ("503","unavailable"))
+        out["retry_class"] = next((code for marker,code in classes if marker in error.lower()), "other")
     for k in ("status","stage","pressure_reason","last_admission_denial","completed_reason","plan_check_reason","produce_step"):
         value = raw.get(k)
         if isinstance(value,str) and re.fullmatch(r"[a-z_]{1,64}",value):
@@ -268,6 +278,12 @@ def batch_status(raw, expected):
     return out
 
 class BatchTests(unittest.TestCase):
+    def test_classify_without_message(self):
+        row=dict(idea_id="x",stage="retry",last_error="Canonical Supabase read unavailable: private")
+        self.assertEqual(batch_status(row,"x"),dict(stage="retry",retry_class="canonical_read"))
+        row["last_error"]="secret"
+        self.assertEqual(batch_status(row,"x"),dict(stage="retry",retry_class="other"))
+
     def test_denials_do_not_count_as_attempts(self):
         row=dict(idea_id="x",attempts=1,consecutive_admission_deferrals=4,owner="private")
         self.assertEqual(batch_status(row,"x"),dict(attempts=1,consecutive_admission_deferrals=4))
