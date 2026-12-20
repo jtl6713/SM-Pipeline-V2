@@ -78,9 +78,13 @@ const validIds = ids => {
 };
 const listFilter = values => "in.(" + [...new Set(values)].map(encodeURIComponent).join(",") + ")";
 
-export async function factorySupabaseApprovalRows(env, ids) {
+export async function factorySupabaseApprovalRows(env, ids, { bagCache = makeDashboardRowCache(env, "reservation-bags"), now = Date.now() } = {}) {
   const unique = validIds(ids);
-  const rows = await supabaseRest(env,
+  // #5098: identical rows; unchanged JSON bags reused by row version (see
+  // reservationRowsReusingBags), otherwise the original single read.
+  const rest = query => supabaseRest(env, query);
+  const reused = bagCache ? await reservationRowsReusingBags(rest, unique, FACTORY_APPROVAL_SELECT, bagCache, now).catch(() => null) : null;
+  const rows = reused || await rest(
     "platform_outputs?airtable_record_id=" + listFilter(unique) + "&select=" + FACTORY_APPROVAL_SELECT + "&limit=21");
   if (!Array.isArray(rows) || rows.length !== unique.length) {
     throw Error("Factory Supabase output selection missing or ambiguous; no approval accepted");
@@ -265,7 +269,8 @@ async function reservationRowsReusingBags(rest, unique, select, cache, now) {
   return rows.map(row => {
     const out = {};
     for (const field of fields) out[field] = RESERVATION_BAGS.includes(field) ? bags.get(row.airtable_record_id)[field] : row[field];
-    out.reservation_content = row.reservation_content; out.reservation_direct_profile = row.reservation_direct_profile;
+    // Embeds (reservation read only) follow the columns, as in the original select.
+    for (const key of Object.keys(row)) if (!(key in out) && key !== "studio_row_version") out[key] = row[key];
     return out;
   });
 }
