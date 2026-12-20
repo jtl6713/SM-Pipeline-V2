@@ -66,13 +66,13 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
  if(!Array.isArray(profiles)||profiles.length!==authorizedIds.length||new Set(profiles.map(p=>p.id)).size!==profiles.length||new Set(profiles.map(p=>p.airtable_record_id)).size!==profiles.length||profiles.some(p=>!uuid(p.id)||!authorizedIds.includes(p.airtable_record_id)))throw new Error('Incomplete authorized profile resolution');
  const outputRows=[],ideas=[],priorityIdeas=Object.create(null),priorityIdeaRevisions=Object.create(null),modeById=new Map(),updateById=new Map(),requestEvidenceById=new Map();
  const selectedOutputFields=productionModeCaptureEnabled(env)?outputSelect.replace(legacyOwnerEmbed,'content_item_id,'+ownerSelect):outputSelect;
- const rowCache=makeDashboardRowCache(env);
+ const rowCache=makeDashboardRowCache(env);let sourceVisibilityComplete=true;
  // Sequential profiles and two concurrent queries avoid unbounded DB fan-out.
  for(const p of profiles){
   const scope='content_profile_id=eq.'+p.id;
   const [out,idea]=await Promise.all([
    // #5098: changes-only scan; identical rows and order, full rescan hourly or on any doubt.
-   scanDashboardOutputs({get,scan:strictDashboardScan,basePath:'platform_outputs?'+scope+'&test_run_id=is.null&or=(output_status.is.null,output_status.neq.Published)&or=(publish_status.is.null,publish_status.neq.Published)',select:selectedOutputFields,ownerPart:selectedOutputFields===outputSelect?legacyOwnerEmbed:'content_item_id,'+ownerSelect,profileUuid:p.id,cache:rowCache}).then(r=>r.rows),
+   scanDashboardOutputs({get,scan:strictDashboardScan,basePath:'platform_outputs?'+scope+'&test_run_id=is.null&or=(output_status.is.null,output_status.neq.Published)&or=(publish_status.is.null,publish_status.neq.Published)',select:selectedOutputFields,ownerPart:selectedOutputFields===outputSelect?legacyOwnerEmbed:'content_item_id,'+ownerSelect,profileUuid:p.id,cache:rowCache}).then(r=>{if(r.witnessComplete!==true)sourceVisibilityComplete=false;return r.rows;}),
    strictDashboardScan(get,'idea_candidates?'+scope+'&or=(status.is.null,status.neq.Promoted)&or=(payload-%3E%3EPromoted_Content_Record_ID.is.null,payload-%3E%3EPromoted_Content_Record_ID.eq.)&select='+ideaSelect+ideaProductionModeSelect(env),{profileUuid:p.id})
   ]);
   const reviewInventory=await readHomeFactoryReviewInventory(env,out,{read:get});
@@ -83,6 +83,7 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
    outputRows.push(projectHomeFactoryReviewInventory(airtableShapedOutputFromSupabase({...row,content_profile_airtable_id:p.airtable_record_id,content_item_airtable_id:row.content_items?.airtable_record_id||null,content_number:row.content_items?.content_number??null,content_title:row.content_items?.content_title||null}),reviewInventory));
   }
   for(const row of idea){
+   if(!['airtable_record_id','content_profile_id','candidate_title','status','payload','created_at','updated_at'].every(field=>Object.hasOwn(row,field)))sourceVisibilityComplete=false;
    const shaped=airtableShapedIdeaFromSupabase({...row,content_profile_airtable_id:p.airtable_record_id});
    const mapped=mapIdea(shaped);
    priorityIdeas[mapped.id]=ideaPriorityTriage(shaped.fields);
@@ -105,5 +106,5 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
  };
  const analytics=await readDashboardAnalytics(env,{read:get,profiles,scan:strictDashboardScan,outputFields:selectedOutputFields,mapRows:mapHistory,ownerPart:selectedOutputFields===outputSelect?legacyOwnerEmbed:'content_item_id,'+ownerSelect}).catch(()=>null);
  if(analytics?.publication)analytics.publication=analytics.publication.map(row=>({...row,publicationEvidence:dashboardPublicationEvidence({...row,output_status:row.recorded_output_status,publish_status:row.recorded_publish_status},analytics.from,analytics.to)}));
- return {source:'supabase',outputs,ideas,analytics,priorityIdeas,priorityIdeaRevisions,recoveryProfileMap:profiles.map(p=>({id:p.airtable_record_id,uuid:p.id}))};
+ return {source:'supabase',sourceVisibilityComplete:sourceVisibilityComplete&&analytics?.sourceVisibilityComplete===true,outputs,ideas,analytics,priorityIdeas,priorityIdeaRevisions,recoveryProfileMap:profiles.map(p=>({id:p.airtable_record_id,uuid:p.id}))};
 }
