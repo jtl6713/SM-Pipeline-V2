@@ -173,6 +173,8 @@ test('protected workflow separates proof-only activation from regular force refr
  assert.match(source,/test "\$GITHUB_RUN_ATTEMPT" = 1/);
  assert.match(source,/test "\$CURRENT" = "\$\(cat \/tmp\/active-after.txt\)"/);
  assert.match(source,/production\/studio-home-source-5098/);
+ assert.match(source,/receipt_commits\+=\("\$marker_commit"\)/);
+ assert.match(source,/\.status=="completed" and \.conclusion=="success"/);
  assert.match(source,/Home source-only same-scope proof passed/);
  assert.match(source,/Ordinary force-refresh not exercised by source-only activation/);
  const worker=fs.readFileSync(new URL('./worker.js',import.meta.url),'utf8');
