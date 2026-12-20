@@ -1204,3 +1204,22 @@ test("#4874 newly selected native package joins due planning before unprioritize
  assert.deepEqual(pick(job),["selected"]);
  assert.deepEqual(pick({...job,next_attempt_ms:11}),["retry"]);
 });
+
+test("#4874 request-bound draft work shares oldest-due planning after discovery rotates",()=>{
+ const nowMs=200000;
+ const fresh={idea_id:"new",profile_id:"NY",status:"queued",stage:"discovered",next_attempt_ms:190000};
+ const draft={idea_id:"draft",profile_id:"NY",status:"retry_wait",stage:"waiting_variants",attempts:1,
+   next_attempt_ms:180000,lease_expires_ms:0,owner:null,production_request_id:"recReadyReq000001"};
+ const monitor={idea_id:"monitor",profile_id:"LA",status:"awaiting_review"};
+ const pick=(patch={},extra=[])=>readyProductionSelectJobs([fresh,monitor,{...draft,...patch},...extra],
+   {nowMs,maxConcurrency:2,maxPerProfile:1,selectedReadyIds:["new"]}).map(j=>j.idea_id);
+ assert.deepEqual(pick(),["draft","monitor"]);
+ assert.deepEqual(pick({stage:"production_backpressure"}),["draft","monitor"]);
+ for(const patch of [{production_request_id:null},{production_request_id:"bad"},{attempts:0},{status:"blocked"},
+    {status:"completed"},{owner:"live",lease_expires_ms:nowMs+10},{next_attempt_ms:nowMs+1},
+    {stage:"waiting_assets"},{stage:"awaiting_i4_parent"},{stage:"awaiting_schedule_reconciliation"},
+    {next_attempt_ms:195000,consecutive_admission_deferrals:1}])
+    assert.deepEqual(pick(patch),["new","monitor"]);
+ assert.deepEqual(pick({},[{...draft,idea_id:"bound",stage:"awaiting_i4",next_attempt_ms:199999}]),["bound","monitor"]);
+ assert.deepEqual(readyProductionSelectJobs([],{nowMs}),[]);
+});
