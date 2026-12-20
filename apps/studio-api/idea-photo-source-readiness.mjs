@@ -36,12 +36,12 @@ export function qualifyAutomaticIdeaPhoto(asset, profileId, {
 
 // Check an exact, ordered native package. Never silently drop, replace or
 // reorder selected masters; any ambiguity is reported for that specific asset.
-export function qualifyNativePhotoSelection(ids, assets, profileId, rejectReason) {
+export function qualifyNativePhotoSelection(ids, assets, profileId, rejectReason, { allowLowQuality = false } = {}) {
   const seen = new Set();
   for (let i=0;i<ids.length;i++) {
     const id=ids[i],asset=assets[i],name=text(asset?.fields?.["Asset Name"]) || id;
     if (asset?.id !== id) return {ok:false,code:"asset_unverified",asset_id:id,reason:name+": asset record could not be verified"};
-    const q=qualifyAutomaticIdeaPhoto(asset,profileId,{rejectReason,requireExplicitEligibility:false,requireRawRole:true});
+    const q=qualifyAutomaticIdeaPhoto(asset,profileId,{rejectReason,allowLowQuality,requireExplicitEligibility:false,requireRawRole:true});
     if (!q.ok) return {...q,asset_id:id,reason:name+": "+q.reason};
     if (seen.has(q.drive)) return {ok:false,code:"duplicate_master",asset_id:id,reason:name+": duplicate original Drive master"};
     seen.add(q.drive);
