@@ -5833,8 +5833,10 @@ export default {
             // Reuse its exact fenced recovery on this SAME Quality lease;
             // at most two quarantined lanes, with no ordinary drift scan.
             if(capacityHealthy()&&scheduleReservationAuthorityEnabled(env)){
-              const reservationRecovery=await studioScheduleReservationQualitySweep(env,{limit:100,quarantineOnly:true,healthy:capacityHealthy});
-              if(reservationRecovery?.attempted)console.info("4874_GUARDED_RESERVATION_RECOVERY",JSON.stringify(reservationRecovery));
+              try{
+                const reservationRecovery=await studioScheduleReservationQualitySweep(env,{limit:100,quarantineOnly:true,healthy:capacityHealthy});
+                if(reservationRecovery?.attempted)console.info("4874_GUARDED_RESERVATION_RECOVERY",JSON.stringify(reservationRecovery));
+              }catch{console.warn("4874_GUARDED_RESERVATION_RECOVERY unavailable");}
             }
             // Existing one-shot exact parent/plan/ownership and held-output
             // recovery. Never make an approval or provider operation here.
