@@ -183,4 +183,38 @@ try{
     [IO.File]::Delete($phaseFile);[IO.Directory]::Delete($phaseDir,$false)
 }
 
+
+
+function New-SameCapSample {
+    $row=New-ProtectedRunnerSnapshot
+    $row|Add-Member NoteProperty admission_paused $false
+    $row|Add-Member NoteProperty database_circuit_phase 'closed'
+    $row|Add-Member NoteProperty queued_jobs 3
+    $row|Add-Member NoteProperty active_worker_heavy 0
+    return $row
+}
+$s=New-SameCapSample
+Expect-Block {Assert-SameCapRunnerHealth $s $false} 'dual_governor_not_healthy'
+$s.smv1_maintenance_active=$false
+Expect-Pass {Assert-SameCapRunnerHealth $s $false}
+Expect-Block {Wait-SameCapRunnerIdle -ReadSnapshot {$s}} 'dual_governor_not_healthy'
+$s=New-SameCapSample;$s.database_circuit_phase='open'
+Expect-Block {Wait-SameCapRunnerIdle -ReadSnapshot {$s}} 'dual_governor_not_healthy'
+$s=New-SameCapSample;$s.queued_jobs='0'
+Expect-Block {Wait-SameCapRunnerIdle -ReadSnapshot {$s}} 'dual_governor_counter_unverified'
+& {
+    function Start-Sleep {param([int]$Seconds)}
+    $script:reads=0
+    Wait-SameCapRunnerIdle -ReadSnapshot {
+        $script:reads++
+        if($script:reads -gt 9){throw 'idle never verified'}
+        $row=New-SameCapSample
+        if($script:reads -eq 1){$row.active_jobs=1}
+        if($script:reads -eq 3){$row.active_worker_heavy=1}
+        if($script:reads -eq 6){$row.active_resource_slots.transfer=1}
+        $row
+    }
+    if($script:reads -ne 9){throw 'must have three consecutive fenced idle samples'}
+}
+
 Write-Output "REMOTION_DEPLOYMENT_SAFETY_TESTS=${script:passed}_PASS"

@@ -80,7 +80,19 @@ try{
   $before=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
   $manifest=Get-Content -LiteralPath (Join-Path $rendererRoot '.smv2-deployment.json') -Raw|ConvertFrom-Json
   if($before.ok -ne $true -or $before.version -ne $priorVersion -or $manifest.deployed_commit -ne $priorCommit -or $before.cleanup.privateRenderTempV1 -ne $true -or $before.cleanup.cleanupAuthorizationConfigured -ne $true -or $before.admissionFence.admissionClosed -ne $false){throw 'expected_prior_renderer_unverified'}
-  if($AdaptiveTwoTrial){
+  if($SameCapThreeRelease){
+    # Freeze new admissions under the supervisor's existing owner. Waiting
+    # producers stay persisted in SQLite. Only existing owners may finish.
+    Assert-MaintenanceBudget 720
+    $initial=Invoke-RestMethod -Uri "$runner/admin/workload" -Headers $headers -TimeoutSec 15
+    Assert-SameCapRunnerHealth $initial $false
+    $g=Invoke-RestMethod -Method POST -Uri "$runner/admin/workload/smv1-maintenance" -Headers $headers -ContentType 'application/json' -Body (@{action='begin';token=$owner}|ConvertTo-Json -Compress) -TimeoutSec 15
+    if($g.ok -ne $true){throw 'runner_gate_not_acknowledged'}
+    $entered=$true
+    Wait-SameCapRunnerIdle -ReadSnapshot {
+      Invoke-RestMethod -Uri "$runner/admin/workload" -Headers $headers -TimeoutSec 15
+    }
+  }elseif($AdaptiveTwoTrial){
     # A healthy Runner can briefly have ordinary work between observation and
     # cutover. Wait for its natural idle interval; never pause, cancel, unlock,
     # or accept missing telemetry, circuit faults or another owner's maintenance.
@@ -98,8 +110,8 @@ try{
       Start-Sleep -Seconds 3
     }while($idleClock.Elapsed.TotalSeconds -lt 90)
     if($idleSamples -lt 3){throw 'dual_governor_busy'}
-    Assert-ReleaseReadiness $false
   }
+  if($AdaptiveTwoTrial){Assert-ReleaseReadiness $false}
   # Session 0 boot services may not be manageable by the interactive Ops account.
   # Fail before starting the Runner drain or preparing another archive.
   $listenerIds=@(Get-NetTCPConnection -LocalPort 3333 -State Listen -ErrorAction Stop|Select-Object -ExpandProperty OwningProcess -Unique)
@@ -129,9 +141,11 @@ try{
     Write-Output 'REMOTION2846_STOP_PREFLIGHT_PASS'
   }
   Assert-MaintenanceBudget 600
-  $g=Invoke-RestMethod -Method POST -Uri "$runner/admin/workload/smv1-maintenance" -Headers $headers -ContentType 'application/json' -Body (@{action='begin';token=$owner}|ConvertTo-Json -Compress) -TimeoutSec 15
-  if($g.ok -ne $true){throw 'runner_gate_not_acknowledged'}
-  $entered=$true
+  if(-not $entered){
+    $g=Invoke-RestMethod -Method POST -Uri "$runner/admin/workload/smv1-maintenance" -Headers $headers -ContentType 'application/json' -Body (@{action='begin';token=$owner}|ConvertTo-Json -Compress) -TimeoutSec 15
+    if($g.ok -ne $true){throw 'runner_gate_not_acknowledged'}
+    $entered=$true
+  }
   $rg=RendererGate 'begin'
   if($rg.ok -ne $true -or $rg.admissionClosed -ne $true){throw 'renderer_gate_not_acknowledged'}
   $rendererEntered=$true
