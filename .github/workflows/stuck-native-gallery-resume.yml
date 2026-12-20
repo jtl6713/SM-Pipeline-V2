@@ -5,11 +5,10 @@ on:
     paths:
       - 'services/pipeline-runner/studio_produce/native_gallery.py'
       - '.github/workflows/stuck-native-gallery-resume.yml'
+      - 'deploy/recovery-2810-once.txt'
   push:
     branches: [main]
-    paths:
-      - 'services/pipeline-runner/studio_produce/native_gallery.py'
-      - '.github/workflows/stuck-native-gallery-resume.yml'
+    paths: ['deploy/recovery-2810-once.txt']
 permissions:
   contents: read
 concurrency:
@@ -29,27 +28,59 @@ jobs:
           workflow = Path('.github/workflows/stuck-native-gallery-resume.yml').read_text()
           source = Path('services/pipeline-runner/studio_produce/native_gallery.py').read_text()
           body = workflow.split('\n  resume:\n', 1)[1]
-          assert 'approve' not in body.lower()
-          assert '/publish' not in body
+          assert 'method patch' not in body.lower() and '/approve' not in body.lower()
+          assert '/publish' not in body and '/schedule' not in body
+          assert body.count('-Method POST') == 1 and "-method delete" not in body.lower() and '-method put' not in body.lower()
+          assert 'force=$true' not in body.lower() and 'resume=$true' in body
+          assert Path("deploy/recovery-2810-once.txt").read_text().strip() == "387048bd2a48363f5a60264bdbac02adbe7ceadf recnwvx7pnwTDO71P spj-80617bb3d848 13365,13375"
+          assert body.count('          $scope = @(')==1
+          assert "stuck_gallery_resume_accepted=true" in body and 'CreateNew' in body
+          assert body.count('Assert-Scope $item') == 2
           assert body.count('/jobs/studio-produce/resume') == 1
-          assert '2026-12-19-stuck-native-gallery-recovery' in body
-          for request in (
-              'recaiCRhEnpQKD04a','rectVeTkp0hXQdAPu','recl9xGBcH8tXzd8F',
-              'recAqqtG22ht1q7F0','rec1wSpbYucf0yyNP','recF1KmPU2sXMFTxe'):
-              assert request in body
+          assert '2026-12-20-selected-gallery-crop-4874' in body
+          assert 'recnwvx7pnwTDO71P' in body and 'spj-80617bb3d848' in body
+          assert '13365,13374,13375' in body and 'Native gallery crop identity ambiguous' in body
+          assert 'recaiCRhEnpQKD04a' not in body
           assert 'recyDxnP5JdfiPjVG' not in body
           assert '_adopt_existing_review_slides' in source
           assert '_select_crop_receipt' in source
-          assert '.stuck-native-gallery-resume-v3' in body
+          assert '.gallery-2810-80617bb3d848-once' in body
           assert '409' in body
           assert '$rows[0] -is [System.Array]' in body
           assert 'return $rows' in body
           assert 'return ,$rows' not in body
           assert '$outputs.Count -eq 1 -and $outputs[0] -is [System.Array]' in body
+          script = body.split("<<'PS1'\n",1)[1].split("\n          PS1",1)[0]
+          import textwrap
+          script = textwrap.dedent(script)
+          Path('/tmp/validate-gallery.ps1').write_text(script)
+          guard = script[script.index('function Test-GalleryScope'):script.index('function Assert-Scope')]
+          Path('/tmp/guard-gallery.ps1').write_text(guard)
           PY
+          cat >/tmp/gallery-test.ps1 <<'PS'
+          $ErrorActionPreference='Stop'
+          $tokens=$null; $errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile('/tmp/validate-gallery.ps1',[ref]$tokens,[ref]$errors) | Out-Null
+          if ($errors.Count) { throw 'invalid_script' }
+          . /tmp/guard-gallery.ps1
+          $item=@{request='recnwvx7pnwTDO71P';job='spj-80617bb3d848'}
+          $r=[pscustomobject]@{airtable_record_id=$item.request;request_status='Promoted';promoted_content_item_id='parent';production_job=@{job_id=$item.job;step='escalated';error='Native gallery crop identity ambiguous'}}
+          $rows=@(13365,13374,13375 | ForEach-Object { [pscustomobject]@{output_number=$_;content_item_id='parent';render_status='Native Photo Route';output_status='In Production';review_status='Pending Review';publish_status='Not Ready';do_not_publish=$false;auto_publish_enabled=$false;platform='Instagram'} })
+          $rows[1].platform='TikTok'; $rows[1].review_status='Approved'; $rows[1].output_status='Approved for Publishing'; $rows[2].platform='Facebook'
+          Test-GalleryScope $item $r $rows
+          function Reject-UnsafeScope {
+            try {Test-GalleryScope $item $r $rows} catch {return}
+            throw 'unsafe_family_accepted'
+          }
+          $rows[0].do_not_publish=$true; Reject-UnsafeScope; $rows[0].do_not_publish=$false
+          $rows[1].review_status='Pending Review'; Reject-UnsafeScope; $rows[1].review_status='Approved'
+          $rows[2].content_item_id='other'; Reject-UnsafeScope; $rows[2].content_item_id='parent'
+          $r.production_job.step='render'; Reject-UnsafeScope
+          PS
+          pwsh -NoProfile -NonInteractive -File /tmp/gallery-test.ps1
   resume:
-    # The six original #5220 requests are not authorized by later gallery edits.
-    if: github.ref == 'refs/heads/main' && github.sha == '0457ec799158a56e924e07b910f080873baf1e20'
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -64,7 +95,7 @@ jobs:
           ready=0
           for i in $(seq 1 90); do
             if curl -fsS --max-time 20 'https://pipeline.chicagoshining.com/health' -o /tmp/runner-health.json \
-              && jq -e '.ok==true and .service=="pipeline-runner" and .version=="2026-12-19-stuck-native-gallery-recovery" and .studio_write_source=="supabase" and .supabase_pipeline_writes==true' /tmp/runner-health.json >/dev/null; then
+              && jq -e '.ok==true and .service=="pipeline-runner" and .version=="2026-12-20-selected-gallery-crop-4874" and .studio_write_source=="supabase" and .supabase_pipeline_writes==true' /tmp/runner-health.json >/dev/null; then
               ready=$((ready + 1))
               if [ "$ready" -ge 3 ]; then
                 echo "runner_version_ready=PASS"
@@ -95,7 +126,7 @@ jobs:
           done
           echo "authorized_ops=FAILED"
           exit 1
-      - name: Resume the six stuck gallery requests
+      - name: Resume only the original escalated request for Idea 2810
         shell: bash
         run: |
           set -euo pipefail
@@ -108,7 +139,7 @@ jobs:
             return $rows
           }
           $health = Invoke-RestMethod -Uri "http://127.0.0.1:3350/health" -TimeoutSec 15
-          if ($health.ok -ne $true -or $health.version -ne "2026-12-19-stuck-native-gallery-recovery" -or $health.studio_write_source -ne "supabase") { throw "runner_source_not_verified" }
+          if ($health.ok -ne $true -or $health.version -ne "2026-12-20-selected-gallery-crop-4874" -or $health.studio_write_source -ne "supabase") { throw "runner_source_not_verified" }
           $p = Join-Path (Get-Location) "Services\pipeline-runner\service\.env"
           if (-not (Test-Path $p)) { throw "runner_env_unavailable" }
           $line = @(Get-Content $p | Where-Object { $_ -match '^\s*PIPELINE_RUNNER_SHARED_SECRET\s*=' }) | Select-Object -Last 1
@@ -125,36 +156,32 @@ jobs:
           $base = $settings["SUPABASE_URL"].TrimEnd('/')
           $key = $settings["SUPABASE_SERVICE_ROLE_KEY"]
           $headers = @{apikey=$key;Authorization="Bearer $key"}
-          $scope = @(
-            @{request="recaiCRhEnpQKD04a"; job="spj-db09a844d8f1"; outputs=@(13249,13265)},
-            @{request="rectVeTkp0hXQdAPu"; job="spj-4d542140d42d"; outputs=@(13273)},
-            @{request="recl9xGBcH8tXzd8F"; job="spj-c3a94997cbb2"; outputs=@(13277,13278)},
-            @{request="recAqqtG22ht1q7F0"; job="spj-f53f077bd53f"; outputs=@(13283,13284)},
-            @{request="rec1wSpbYucf0yyNP"; job="spj-4e1758a1c58c"; outputs=@(13298)},
-            @{request="recF1KmPU2sXMFTxe"; job="spj-47b4b9721330"; outputs=@(13311)}
-          )
+          $scope = @(@{request="recnwvx7pnwTDO71P"; job="spj-80617bb3d848"; outputs=@(13365,13375)})
+          function Test-GalleryScope($item,$r,$outputs) {
+            if ($r.airtable_record_id -cne $item.request -or $r.request_status -cne "Promoted" -or !$r.promoted_content_item_id -or $r.production_job.job_id -cne $item.job -or $r.production_job.step -cne "escalated" -or $r.production_job.paused -or $r.production_job.error -cne "Native gallery crop identity ambiguous") { throw "request_or_job_changed" }
+            if ($outputs.Count -ne 3 -or (($outputs.output_number | Sort-Object) -join ",") -ne "13365,13374,13375") { throw "family_changed" }
+            foreach ($o in $outputs) {
+              if ($o.content_item_id -ne $r.promoted_content_item_id -or $o.test_run_id -or $o.render_status -ne "Native Photo Route") { throw "ownership_changed" }
+              if ($o.output_number -eq 13374) {
+                if ($o.platform -ne "TikTok" -or $o.review_status -ne "Approved" -or $o.output_status -ne "Approved for Publishing") { throw "sibling_changed" }
+                continue
+              }
+              if ($o.do_not_publish -ne $false -or $o.auto_publish_enabled -ne $false -or $o.published_at -or $o.platform_post_url -or $o.platform_publish_response -or $o.publish_hold_reason -or $o.publish_hold_set_at -or $o.production_approved_at) { throw "output_fenced" }
+              if ($o.output_status -ne "In Production" -or $o.review_status -ne "Pending Review" -or $o.publish_status -notin @($null,"","Not Ready","Ready to Publish")) { throw "output_progressed" }
+            }
+            if ((($outputs.platform | Sort-Object) -join ",") -ne "Facebook,Instagram,TikTok") { throw "platform_changed" }
+          }
           function Assert-Scope($item) {
-            $rows = @(Read-Rows (Invoke-RestMethod -Uri ($base + "/rest/v1/production_requests?airtable_record_id=eq." + $item.request + "&select=airtable_record_id,request_status,production_job&limit=2") -Headers $headers -TimeoutSec 20))
+            $rows = @(Read-Rows (Invoke-RestMethod -Uri ($base + "/rest/v1/production_requests?airtable_record_id=eq." + $item.request + "&select=airtable_record_id,request_status,promoted_content_item_id,production_job&limit=2") -Headers $headers -TimeoutSec 20))
             if ($rows.Count -eq 1 -and $rows[0] -is [System.Array]) { $rows = @($rows[0]) }
-            if ($rows.Count -ne 1 -or $rows[0].request_status -ne "Promoted") { throw "exact_request_unverified $($item.request) rows=$($rows.Count)" }
-            $job = $rows[0].production_job
-            if ($job.job_id -ne $item.job -or $job.step -ne "escalated" -or $job.paused) { throw "exact_job_scope_changed $($item.request)" }
-            $wantedNums = @($item.outputs)
-            $wanted = ($wantedNums -join ",")
-            $uri = $base + "/rest/v1/platform_outputs?select=output_number,output_status,render_status,review_status,publish_status,do_not_publish,auto_publish_enabled,published_at,platform_post_url,platform_publish_response&output_number=in.(" + $wanted + ")&order=output_number&limit=4"
+            if ($rows.Count -ne 1 -or ([string]$rows[0].promoted_content_item_id) -notmatch '^[a-f0-9-]{36}$') { throw "request_unverified" }
+            $uri = $base + "/rest/v1/platform_outputs?content_item_id=eq." + $rows[0].promoted_content_item_id + "&select=content_item_id,output_number,platform,output_status,render_status,review_status,publish_status,do_not_publish,auto_publish_enabled,published_at,platform_post_url,platform_publish_response,publish_hold_reason,publish_hold_set_at,production_approved_at,test_run_id&limit=4"
             $outputs = @(Read-Rows (Invoke-RestMethod -Uri $uri -Headers $headers -TimeoutSec 20))
             if ($outputs.Count -eq 1 -and $outputs[0] -is [System.Array]) { $outputs = @($outputs[0]) }
-            $got = (@($outputs | ForEach-Object { [int]$_.output_number }) | Sort-Object) -join ","
-            $expect = (@($wantedNums | ForEach-Object { [int]$_ }) | Sort-Object) -join ","
-            if ($got -ne $expect) { throw "exact_output_family_changed $($item.request) got=$got" }
-            foreach ($o in $outputs) {
-              if ($o.do_not_publish -ne $false -or $o.auto_publish_enabled -ne $false -or $o.published_at -or $o.platform_post_url -or $o.platform_publish_response) { throw "output_not_safe_to_resume $($o.output_number)" }
-              if ($o.output_status -ne "In Production" -or $o.render_status -ne "Native Photo Route") { throw "output_left_production_scope $($o.output_number)" }
-            }
-            Write-Output ("stuck_gallery_scope_ok=true request=" + $item.request + " outputs=" + $got)
+            Test-GalleryScope $item $rows[0] $outputs
           }
           foreach ($item in $scope) { Assert-Scope $item }
-          $marker = Join-Path (Split-Path $p) ".stuck-native-gallery-resume-v3"
+          $marker = Join-Path (Split-Path $p) ".gallery-2810-80617bb3d848-once"
           $fs = [System.IO.File]::Open($marker,[System.IO.FileMode]::CreateNew,[System.IO.FileAccess]::Write)
           $fs.Dispose()
           foreach ($item in $scope) {
@@ -199,7 +226,7 @@ jobs:
             status=$(jq -r '.job.status // empty' /tmp/stuck-gallery-result.json)
             if [ "$status" = ok ]; then
               jq -r '.job.log // ""' /tmp/stuck-gallery-result.json > /tmp/stuck-gallery-safe-readback.log
-              grep -c 'stuck_gallery_resume_accepted=true' /tmp/stuck-gallery-safe-readback.log | grep -qx 6
+              grep -c 'stuck_gallery_resume_accepted=true' /tmp/stuck-gallery-safe-readback.log | grep -qx 1
               echo "stuck_gallery_resume=PASS"
               exit 0
             fi
