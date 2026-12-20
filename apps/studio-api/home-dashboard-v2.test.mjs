@@ -296,9 +296,9 @@ test('typed provider and media holds survive real dashboard source projection an
    activeReads++;
    const query=new URLSearchParams(path.split('?')[1]);
    const selected=query.get('select').split(',');
-   assert.ok(selected.includes('error_messages:studio_home_overview_error_messages'));
+   assert.ok(selected.includes('error_messages:studio_home_dashboard_error_messages'));
    assert.equal(selected.includes('error_messages'),false);
-   return raw.filter(r=>query.get('content_profile_id')==='eq.'+r.content_profile_id).map(r=>Object.fromEntries(Object.entries(r).filter(([key])=>selected.includes(key)||(key==='error_messages'&&selected.includes('error_messages:studio_home_overview_error_messages')))));
+   return raw.filter(r=>query.get('content_profile_id')==='eq.'+r.content_profile_id).map(r=>Object.fromEntries(Object.entries(r).filter(([key])=>selected.includes(key)||(key==='error_messages'&&selected.includes('error_messages:studio_home_dashboard_error_messages')))));
   }
   throw Error('No historical or auxiliary data in this fixture');
  };
