@@ -1,0 +1,133 @@
+// #5098: changes-only Home dashboard output scan.
+//
+// The Home dashboard rebuild re-read every open platform_outputs row of every
+// profile (~2,300 rows x ~9 KB) every five minutes: ~37% of sampled Worker
+// egress. This scan instead reads a narrow identity/version list for the same
+// filtered set, reuses unchanged rows from the last scan (kept in Cloudflare R2,
+// which is not Supabase egress) and fetches full columns only for rows whose
+// studio_row_version changed. studio_row_version is a read-only PostgREST
+// computed field (the row's xmin, migration 20261220_home_delta_row_version_5098)
+// that changes on every UPDATE, so no writer has to remember it.
+//
+// The ownership/job embed (content_items -> production_requests -> idea) can
+// change without touching the output row, so it is always re-read in the
+// narrow list and overlaid on reused rows.
+//
+// Fail-safe: any missing column, invalid cache, invalid row, ceiling or select
+// change falls back to the ordinary full scan, and a full scan is forced once
+// an hour regardless. The result has exactly the same shape and order as the
+// full scan (airtable_record_id ascending).
+
+export const DELTA_FULL_SCAN_MS = 60 * 60 * 1000;
+const CACHE_PREFIX = "studio-home-delta-5098/v1/";
+const CHUNK = 100;
+const VERSION = "studio_row_version";
+const recordId = (v) => typeof v === "string" && /^rec[A-Za-z0-9]{14}$/.test(v);
+const version = (v) => Number.isSafeInteger(v) && v >= 0;
+
+/** Stable short key for a select string; a select change invalidates the cache. */
+export function deltaSelectKey(select) {
+  let h = 2166136261;
+  for (let i = 0; i < select.length; i++) { h ^= select.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(16).padStart(8, "0") + ":" + select.length;
+}
+
+/** R2-backed per-profile row cache. Never throws; a failure is a cache miss. */
+export function makeDashboardRowCache(env) {
+  const bucket = env?.STUDIO_MEDIA;
+  if (env?.STUDIO_HOME_DELTA_SCAN === "false" || !bucket?.get || !bucket?.put) return null;
+  return {
+    async load(profileUuid) {
+      try {
+        const object = await bucket.get(CACHE_PREFIX + profileUuid + ".json");
+        return object ? JSON.parse(await object.text()) : null;
+      } catch { return null; }
+    },
+    async save(profileUuid, data) {
+      try { await bucket.put(CACHE_PREFIX + profileUuid + ".json", JSON.stringify(data)); return true; } catch { return false; }
+    },
+  };
+}
+
+function stripVersion(rows) {
+  return rows.map((row) => { const { [VERSION]: _drop, ...rest } = row; return rest; });
+}
+
+function usableCache(cached, profileUuid, selectKey, now) {
+  if (!cached || cached.schema !== 1 || cached.profileUuid !== profileUuid || cached.selectKey !== selectKey) return null;
+  if (!Number.isFinite(cached.savedAt) || cached.savedAt > now || now - cached.savedAt >= DELTA_FULL_SCAN_MS) return null;
+  if (!Array.isArray(cached.rows)) return null;
+  const byId = new Map();
+  for (const row of cached.rows) {
+    if (!recordId(row?.airtable_record_id) || row.content_profile_id !== profileUuid || !version(row[VERSION]) || byId.has(row.airtable_record_id)) return null;
+    byId.set(row.airtable_record_id, row);
+  }
+  return { byId, savedAt: cached.savedAt };
+}
+
+/**
+ * @param scan strictDashboardScan (keyset paging, identity and ceiling checks)
+ * @param basePath 'platform_outputs?<scope and open filters>' without select
+ * @param select the ordinary full select
+ * @param ownerPart the embed fields of `select` re-read on every scan
+ * @returns {Promise<{rows:object[], mode:string, fetched:number}>}
+ */
+export async function scanDashboardOutputs({ get, scan, basePath, select, ownerPart, profileUuid, cache, now = Date.now() }) {
+  const full = async (mode) => {
+    if (cache) {
+      try {
+        const rows = await scan(get, basePath + "&select=" + select + "," + VERSION, { profileUuid });
+        if (rows.every((row) => version(row[VERSION]))) {
+          await cache.save(profileUuid, { schema: 1, profileUuid, selectKey: deltaSelectKey(select), savedAt: now, rows });
+          return { rows: stripVersion(rows), mode, fetched: rows.length };
+        }
+      } catch { /* column missing or invalid: plain scan below */ }
+    }
+    const rows = await scan(get, basePath + "&select=" + select, { profileUuid });
+    return { rows, mode: cache ? "full_unversioned" : "full_disabled", fetched: rows.length };
+  };
+  if (!cache) return full("full_disabled");
+  const selectKey = deltaSelectKey(select);
+  const cached = usableCache(await cache.load(profileUuid), profileUuid, selectKey, now);
+  if (!cached) return full("full_refresh");
+  const cachedById = cached.byId;
+
+  let narrow;
+  try {
+    narrow = await scan(get, basePath + "&select=airtable_record_id,content_profile_id," + VERSION + "," + ownerPart, { profileUuid });
+  } catch { return full("full_after_narrow_failure"); }
+  if (!narrow.every((row) => version(row[VERSION]))) return full("full_after_invalid_version");
+
+  const changed = narrow.filter((row) => cachedById.get(row.airtable_record_id)?.[VERSION] !== row[VERSION]).map((row) => row.airtable_record_id);
+  const changedSet = new Set(changed);
+  const fetched = new Map();
+  for (let i = 0; i < changed.length; i += CHUNK) {
+    const ids = changed.slice(i, i + CHUNK);
+    const page = await get(basePath + "&airtable_record_id=in.(" + ids.join(",") + ")&select=" + select + "," + VERSION + "&limit=" + ids.length);
+    if (!Array.isArray(page) || page.length > ids.length) throw new Error("Incomplete dashboard delta page");
+    const wanted = new Set(ids);
+    for (const row of page) {
+      if (!wanted.has(row?.airtable_record_id) || row.content_profile_id !== profileUuid || !version(row[VERSION]) || fetched.has(row.airtable_record_id)) {
+        throw new Error("Invalid dashboard delta row identity");
+      }
+      fetched.set(row.airtable_record_id, row);
+    }
+  }
+
+  const rows = [];
+  for (const item of narrow) {
+    const id = item.airtable_record_id;
+    const fresh = fetched.get(id);
+    if (changedSet.has(id) && !fresh) continue; // left the open set between the two reads
+    const base = fresh || cachedById.get(id);
+    // Overlay the always-fresh ownership/job embed and identity from the narrow read.
+    const merged = { ...base };
+    for (const key of Object.keys(item)) if (key !== VERSION) merged[key] = item[key];
+    merged[VERSION] = fresh ? fresh[VERSION] : item[VERSION];
+    rows.push(merged);
+  }
+  // Unchanged rows need no write: extra cached rows are ignored and the embed is
+  // always overlaid. savedAt is kept so the hourly full rescan still happens.
+  if (fetched.size) await cache.save(profileUuid, { schema: 1, profileUuid, selectKey, savedAt: cached.savedAt, rows });
+  return { rows: stripVersion(rows), mode: "delta", fetched: fetched.size };
+}
