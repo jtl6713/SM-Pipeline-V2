@@ -134,7 +134,7 @@ test("owner reviewed native ordered selection passes the narrow low quality waiv
  const automatic={...idea,fields:{...fields,Studio_Candidate_Auto_Assigned_Ids:selected}};
  assert.match((await qualifyAutomaticSelection(env,automatic,automaticSelectedIdeaAdmission(automatic.fields),deps)).reason,/low quality/);
  assert.match((await qualifyAutomaticSelection(env,automatic,admission,deps)).reason,/low quality/);
- for(const [patch,reason] of [[{overlay:true},/overlay/],[{Do_Not_Use:true},/disabled/],[{Rights_Status:"Unknown"},/rights/],
+ for(const [patch,reason] of [[{overlay:true},/overlay/],[{Do_Not_Use:true},/Do Not Use/],[{Rights_Status:"Unknown"},/rights/],
    [{Raw_Source_Eligibility:"Ineligible"},/eligibility/],[{"Google Drive File ID":""},/master/],
    [{Content_Profile:["rec00000000000097"]},/profile/],[{"Google Drive File ID":"drive-"+selected[0]},/duplicate/]]){
    assets=selected.map(make);Object.assign(assets[6].fields,{lowQuality:true,...patch});
