@@ -101,7 +101,7 @@ function usableCache(cached, profileUuid, cacheKey, selectKey, now) {
  *   pass "airtable_record_id" with profileUuid null
  * @returns {Promise<{rows:object[], mode:string, fetched:number}>}
  */
-export async function scanDashboardOutputs({ get, scan, basePath, select, ownerPart, profileUuid, cache, now = Date.now(), cacheKey = profileUuid, identity = "airtable_record_id,content_profile_id" }) {
+export async function scanDashboardOutputs({ get, scan, basePath, select, ownerPart, profileUuid, cache, now = Date.now(), cacheKey = profileUuid, witnessEpoch = undefined, identity = "airtable_record_id,content_profile_id" }) {
   if (!/^airtable_record_id(,content_profile_id)?$/.test(identity) || (identity === "airtable_record_id" && profileUuid !== null)) throw new Error("Invalid delta identity");
   if (profileUuid !== null && typeof profileUuid !== "string") throw new Error("Invalid delta scan scope");
   if (typeof cacheKey !== "string" || !/^[A-Za-z0-9-]+$/.test(cacheKey)) throw new Error("Invalid delta cache key");
@@ -109,22 +109,27 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
   // discovery scanner keeps its existing result shape and performs no proof work.
   const homeWitness = profileUuid !== null && identity === "airtable_record_id,content_profile_id" && basePath.startsWith("platform_outputs?");
   const expectedFields = homeWitness ? topLevelFields(select) : [];
+  const epochRequired=homeWitness&&witnessEpoch!==undefined;
+  const validEpoch=typeof witnessEpoch==='string'&&/^[a-f0-9]{32}$/.test(witnessEpoch);
+  const fullEpochOk=!epochRequired||validEpoch;
   const full = async (mode) => {
     if (cache) {
       try {
         const rows = await scan(get, basePath + "&select=" + select + "," + VERSION, { profileUuid });
         if (rows.every((row) => version(row[VERSION]))) {
-          await cache.save(cacheKey, { schema: 1, profileUuid: cacheKey, selectKey: deltaSelectKey(select), savedAt: now, rows });
-          return { rows: stripVersion(rows), mode, fetched: rows.length, ...(homeWitness ? {witnessComplete: mode === "full_refresh" && completeRows(rows, profileUuid, expectedFields)} : {}) };
+          await cache.save(cacheKey, { schema: 1, profileUuid: cacheKey, selectKey: deltaSelectKey(select), savedAt: now, rows, ...(epochRequired&&validEpoch?{witnessEpoch}:{}) });
+          return { rows: stripVersion(rows), mode, fetched: rows.length, ...(homeWitness ? {witnessComplete: mode === "full_refresh" && fullEpochOk && completeRows(rows, profileUuid, expectedFields)} : {}) };
         }
       } catch { /* column missing or invalid: plain scan below */ }
     }
     const rows = await scan(get, basePath + "&select=" + select, { profileUuid });
-    return { rows, mode: cache ? "full_unversioned" : "full_disabled", fetched: rows.length, ...(homeWitness ? {witnessComplete: !cache && completeRows(rows, profileUuid, expectedFields)} : {}) };
+    return { rows, mode: cache ? "full_unversioned" : "full_disabled", fetched: rows.length, ...(homeWitness ? {witnessComplete: !cache && fullEpochOk && completeRows(rows, profileUuid, expectedFields)} : {}) };
   };
   if (!cache) return full("full_disabled");
   const selectKey = deltaSelectKey(select);
-  const cached = usableCache(await cache.load(cacheKey), profileUuid, cacheKey, selectKey, now);
+  const cachedRaw=await cache.load(cacheKey);
+  const cached = usableCache(cachedRaw, profileUuid, cacheKey, selectKey, now);
+  const deltaEpochOk=!epochRequired||(validEpoch&&cachedRaw?.witnessEpoch===witnessEpoch);
   if (!cached) return full("full_refresh");
   const cachedById = cached.byId;
 
@@ -150,7 +155,7 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
     }
   }
 
-  let witnessComplete = homeWitness && completeRows(narrow, profileUuid, [...identity.split(","), VERSION, ...topLevelFields(ownerPart)]);
+  let witnessComplete = homeWitness && deltaEpochOk && completeRows(narrow, profileUuid, [...identity.split(","), VERSION, ...topLevelFields(ownerPart)]);
   const rows = [];
   for (const item of narrow) {
     const id = item.airtable_record_id;
@@ -169,6 +174,6 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
   }
   // Unchanged rows need no write: extra cached rows are ignored and the embed is
   // always overlaid. savedAt is kept so the hourly full rescan still happens.
-  if (fetched.size) await cache.save(cacheKey, { schema: 1, profileUuid: cacheKey, selectKey, savedAt: cached.savedAt, rows });
+  if (fetched.size) await cache.save(cacheKey, { schema: 1, profileUuid: cacheKey, selectKey, savedAt: cached.savedAt, rows, ...(epochRequired&&deltaEpochOk?{witnessEpoch}:{}) });
   return { rows: stripVersion(rows), mode: "delta", fetched: fetched.size, ...(homeWitness ? {witnessComplete} : {}) };
 }

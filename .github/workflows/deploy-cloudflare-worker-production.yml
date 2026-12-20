@@ -96,6 +96,11 @@ jobs:
           manifest=deploy/home-source-activation-5098.json
           source=apps/studio-api/home-visibility-fence-5098.mjs
           enabled=false
+          scoped_source=apps/studio-api/home-scoped-revision-5098.mjs
+          # Prototype is OFF-only. A separate reviewed scoped release contract
+          # must replace this barrier before capture or certification can deploy.
+          grep -Fxq 'export const HOME_SCOPED_REVISION_CAPTURE_5098_ENABLED=false;' "$scoped_source"
+          grep -Fxq 'export const HOME_SCOPED_REVISION_CERTIFY_5098_ENABLED=false;' "$scoped_source"
           if grep -Fxq 'export const HOME_VISIBILITY_FENCE_5098_ENABLED=true;' "$source"; then enabled=true; fi
           if [[ ! -f "$manifest" ]]; then
             test "$enabled" = false

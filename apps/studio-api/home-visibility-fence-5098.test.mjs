@@ -91,7 +91,7 @@ test('activation rollback environment false wins even when the source default is
 });
 test('both Home generations require explicit complete source evidence before sealing',()=>{
  const read=name=>fs.readFileSync(new URL('./'+name,import.meta.url),'utf8');
- assert.match(read('home-dashboard-cache.mjs'),/source\.sourceVisibilityComplete===true\?sealHomeVisibilityFence/);
+ assert.match(read('home-dashboard-cache.mjs'),/source\.sourceVisibilityComplete===true\?\(scoped\?sealHomeScopedRevision\([^)]*\):sealHomeVisibilityFence/);
  assert.match(read('home-dashboard-source.mjs'),/sourceVisibilityComplete&&analytics\?\.sourceVisibilityComplete===true/);
  assert.match(read('home-dashboard-analytics.mjs'),/sourceVisibilityComplete&&publication!==null&&production!==null&&recovery!==null/);
  assert.match(read('supabase-pipeline-reads.mjs'),/if\(result\.witnessComplete!==true\)sourceVisibilityComplete=false/);
@@ -219,7 +219,7 @@ test('protected failure receipt records an allowlisted build/check stage without
 });
 test('diagnostic is attached only to the private head, not the index or public aggregate',()=>{
  const source=fs.readFileSync(new URL('./home-dashboard-cache.mjs',import.meta.url),'utf8');
- assert.match(source,/classifyHomeVisibilityBuild\(\{enabled:homeVisibilityFenceEnabled\(env\)/);
+ assert.match(source,/classifyHomeVisibilityBuild\(\{enabled:scoped\|\|homeVisibilityFenceEnabled\(env\)/);
  assert.match(source,/homePastDueCount:index\.homePastDueCount,visibilityFence,\.\.\.\(visibilityFenceDiagnostic\?\{visibilityFenceDiagnostic\}:\{\}\)/);
  assert.match(source,/return head\.aggregate/);
 });
@@ -232,4 +232,57 @@ test('protected bridge preserves only the fixed diagnostic classification in its
  assert.match(bridge,/\{sourceComplete:b\.sourceComplete,before:b\.before,after:b\.after,snapshot:b\.snapshot,seal:b\.seal\}/);
  assert.match(bridge,/reason:d\.reason,buildDiagnostic/);
  assert.doesNotMatch(bridge,/\.\.\.b|\.\.\.d|d\.visibilityFence|b\.token/);
+});
+
+test('scoped witness is OFF by default and cannot be turned on by environment true',async()=>{
+ const m=await import('./home-scoped-revision-5098.mjs');
+ assert.equal(m.homeScopedRevisionMode({STUDIO_HOME_SCOPED_REVISION_5098:'true',STUDIO_HOME_VISIBILITY_FENCE_5098:'true'}),'off');
+ assert.equal(await m.readHomeScopedRevision({},[{id:scope}],async()=>assert.fail('OFF RPC')),null);
+ const source=fs.readFileSync(new URL('./home-scoped-revision-5098.mjs',import.meta.url),'utf8').replace("'./home-visibility-fence-5098.mjs'",JSON.stringify(new URL('./home-visibility-fence-5098.mjs',import.meta.url).href));
+ const on=await import('data:text/javascript;base64,'+Buffer.from(source.replace('HOME_SCOPED_REVISION_CAPTURE_5098_ENABLED=false','HOME_SCOPED_REVISION_CAPTURE_5098_ENABLED=true')).toString('base64'));
+ assert.equal(on.homeScopedRevisionMode({}),'capture');
+ assert.equal(on.homeScopedRevisionMode({STUDIO_HOME_VISIBILITY_FENCE_5098:'false'}),'off');
+ let calls=0;
+ const read=async(path,options)=>{calls++;assert.equal(path,on.HOME_SCOPED_REVISION_RPC+'?profile_ids='+encodeURIComponent('{'+scope+',rec00000000000002}'));assert.equal(options.headers.Prefer,'count=none');assert.ok(options.signal);return a};
+ assert.equal(await on.readHomeScopedRevision({},[{id:'rec00000000000002'},{id:scope}],read),a);
+ assert.equal(calls,1); assert.equal(on.scopedRevisionEpoch(a),a.slice(0,32));
+ assert.equal(await on.readHomeScopedRevision({},[{id:scope},{id:scope}],read),null);
+ assert.equal(calls,1);
+ assert.equal(await on.readHomeScopedRevision({},[{id:scope}],async()=>[a]),null);
+ assert.equal(await on.readHomeScopedRevision({},[{id:scope}],async()=>{throw Error('timeout')}),null);
+});
+test('scoped schema never treats a legacy database-wide proof as valid',async()=>{
+ const {sealHomeScopedRevision}=await import('./home-scoped-revision-5098.mjs');
+ const old=sealHomeVisibilityFence(a,a,scope,at),proof=sealHomeScopedRevision(a,a,scope,at);
+ assert.equal(proof.schema,3); assert.equal(sealHomeScopedRevision(a,b,scope,at),null);
+ let calls=0;const read=async()=>{calls++;return a};
+ assert.equal((await checkHomeVisibilityFence(old,scope,at,read,{clock,proofSchema:3})).sourceCurrentness,'unknown');
+ assert.equal((await checkHomeVisibilityFence(proof,scope,at,read,{clock})).sourceCurrentness,'unknown');
+ assert.equal(calls,0);
+ assert.equal((await checkHomeVisibilityFence(proof,scope,at,read,{clock,proofSchema:3})).sourceCurrentness,'unchanged');
+ assert.equal(calls,1);
+});
+test('scoped delta epoch never forces a scan or relabels unchanged cached rows from an older incarnation',async()=>{
+ const {scanDashboardOutputs,deltaSelectKey,DELTA_FULL_SCAN_MS}=await import('./home-dashboard-delta-scan.mjs');
+ const profile='00000000-0000-4000-8000-000000000001',id='rec00000000000001',other='rec00000000000002';
+ const epoch='a'.repeat(32),oldEpoch='b'.repeat(32),select='airtable_record_id,content_profile_id,output_status';
+ const row=(key,v)=>({airtable_record_id:key,content_profile_id:profile,output_status:'Rendered',studio_row_version:v});
+ let state={schema:1,profileUuid:profile,selectKey:deltaSelectKey(select),savedAt:1000,rows:[row(id,1),row(other,1)],witnessEpoch:oldEpoch};
+ let calls=0,wide=[];
+ const cache={load:async()=>state,save:async(_,v)=>{state=v;return true}};
+ const run=(now=2000,e=epoch)=>scanDashboardOutputs({get:async()=>{calls++;return wide},scan:async(_get,path)=>{calls++;return path.includes('output_status')?[row(id,1),row(other,2)]:[{airtable_record_id:id,content_profile_id:profile,studio_row_version:1},{airtable_record_id:other,content_profile_id:profile,studio_row_version:2}]},basePath:'platform_outputs?content_profile_id=eq.'+profile,select,ownerPart:'',profileUuid:profile,cache,now,witnessEpoch:e});
+ wide=[row(other,2)];
+ const delta=await run();assert.equal(delta.mode,'delta');assert.equal(calls,2);assert.equal(delta.witnessComplete,false);assert.equal(state.witnessEpoch,undefined);
+ calls=0;const next=await run();assert.equal(next.mode,'delta');assert.equal(calls,1);assert.equal(next.witnessComplete,false);
+ calls=0;const naturalFull=await run(1000+DELTA_FULL_SCAN_MS);assert.equal(naturalFull.mode,'full_refresh');assert.equal(calls,1);assert.equal(naturalFull.witnessComplete,true);assert.equal(state.witnessEpoch,epoch);
+ calls=0;const inherited=await run(1000+DELTA_FULL_SCAN_MS+1);assert.equal(inherited.mode,'delta');assert.equal(calls,1);assert.equal(inherited.witnessComplete,true);
+ calls=0;const missing=await run(1000+DELTA_FULL_SCAN_MS+2,null);assert.equal(missing.witnessComplete,false);assert.equal(calls,1);
+});
+test('capture-only stage never certifies on ordinary v2 request and protected deploy rejects unreviewed flags',()=>{
+ const http=fs.readFileSync(new URL('./home-dashboard-v2-http.mjs',import.meta.url),'utf8');
+ assert.match(http,/sameProfiles&&scopedMode!=='capture'\?await checkHomeVisibilityFence/);
+ assert.match(http,/proofSchema=scoped\?3:2/);
+ const workflow=fs.readFileSync(new URL('../../.github/workflows/deploy-cloudflare-worker-production.yml',import.meta.url),'utf8');
+ assert.match(workflow,/grep -Fxq 'export const HOME_SCOPED_REVISION_CAPTURE_5098_ENABLED=false;'/);
+ assert.match(workflow,/grep -Fxq 'export const HOME_SCOPED_REVISION_CERTIFY_5098_ENABLED=false;'/);
 });

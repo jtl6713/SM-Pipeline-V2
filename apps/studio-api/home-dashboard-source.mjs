@@ -59,7 +59,7 @@ export async function strictDashboardScan(read,path,{profileUuid,limit=4000,page
  }
  throw new Error('Dashboard source incomplete');
 }
-export async function readDashboardSource(env,authorizedIds,{read=(path,options)=>supabaseRest(env,path,options),signal=AbortSignal.timeout(18000)}={}){
+export async function readDashboardSource(env,authorizedIds,{read=(path,options)=>supabaseRest(env,path,options),signal=AbortSignal.timeout(18000),witnessEpoch=undefined}={}){
  if(!Array.isArray(authorizedIds)||!authorizedIds.length||authorizedIds.length>20||new Set(authorizedIds).size!==authorizedIds.length||authorizedIds.some(x=>!recordId(x)))throw new Error('Invalid authorized dashboard profile scope');
  const get=path=>read(path,{signal,headers:{Prefer:'count=none'}});
  const profiles=await get('content_profiles?airtable_record_id=in.('+authorizedIds.join(',')+')&select=id,airtable_record_id&limit='+authorizedIds.length);
@@ -72,7 +72,7 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
   const scope='content_profile_id=eq.'+p.id;
   const [out,idea]=await Promise.all([
    // #5098: changes-only scan; identical rows and order, full rescan hourly or on any doubt.
-   scanDashboardOutputs({get,scan:strictDashboardScan,basePath:'platform_outputs?'+scope+'&test_run_id=is.null&or=(output_status.is.null,output_status.neq.Published)&or=(publish_status.is.null,publish_status.neq.Published)',select:selectedOutputFields,ownerPart:selectedOutputFields===outputSelect?legacyOwnerEmbed:'content_item_id,'+ownerSelect,profileUuid:p.id,cache:rowCache}).then(r=>{if(r.witnessComplete!==true)sourceVisibilityComplete=false;return r.rows;}),
+   scanDashboardOutputs({get,scan:strictDashboardScan,basePath:'platform_outputs?'+scope+'&test_run_id=is.null&or=(output_status.is.null,output_status.neq.Published)&or=(publish_status.is.null,publish_status.neq.Published)',select:selectedOutputFields,ownerPart:selectedOutputFields===outputSelect?legacyOwnerEmbed:'content_item_id,'+ownerSelect,profileUuid:p.id,cache:rowCache,witnessEpoch}).then(r=>{if(r.witnessComplete!==true)sourceVisibilityComplete=false;return r.rows;}),
    strictDashboardScan(get,'idea_candidates?'+scope+'&or=(status.is.null,status.neq.Promoted)&or=(payload-%3E%3EPromoted_Content_Record_ID.is.null,payload-%3E%3EPromoted_Content_Record_ID.eq.)&select='+ideaSelect+ideaProductionModeSelect(env),{profileUuid:p.id})
   ]);
   const reviewInventory=await readHomeFactoryReviewInventory(env,out,{read:get});
@@ -104,7 +104,7 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
    return {...mapOutput(row,null),profileId:byUuid.get(raw.content_profile_id).airtable_record_id,production_mode:dashboardOutputMode(raw),published_at:raw.published_at,production_approved_at:raw.production_approved_at,platform_post_url:raw.platform_post_url,recorded_output_status:raw.output_status,recorded_publish_status:raw.publish_status};
   });
  };
- const analytics=await readDashboardAnalytics(env,{read:get,profiles,scan:strictDashboardScan,outputFields:selectedOutputFields,mapRows:mapHistory,ownerPart:selectedOutputFields===outputSelect?legacyOwnerEmbed:'content_item_id,'+ownerSelect}).catch(()=>null);
+ const analytics=await readDashboardAnalytics(env,{read:get,profiles,scan:strictDashboardScan,outputFields:selectedOutputFields,mapRows:mapHistory,witnessEpoch,ownerPart:selectedOutputFields===outputSelect?legacyOwnerEmbed:'content_item_id,'+ownerSelect}).catch(()=>null);
  if(analytics?.publication)analytics.publication=analytics.publication.map(row=>({...row,publicationEvidence:dashboardPublicationEvidence({...row,output_status:row.recorded_output_status,publish_status:row.recorded_publish_status},analytics.from,analytics.to)}));
  return {source:'supabase',sourceVisibilityComplete:sourceVisibilityComplete&&analytics?.sourceVisibilityComplete===true,outputs,ideas,analytics,priorityIdeas,priorityIdeaRevisions,recoveryProfileMap:profiles.map(p=>({id:p.airtable_record_id,uuid:p.id}))};
 }

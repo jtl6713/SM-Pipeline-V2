@@ -37,10 +37,10 @@ function sanitizeBuildDiagnostic(value){
  if(!value||typeof value.sourceComplete!=='boolean'||!['valid','unavailable'].includes(value.before)||!['valid','unavailable','not_attempted'].includes(value.after)||!['same','different','not_comparable'].includes(value.snapshot)||!['source_incomplete','before_unavailable','after_unavailable','snapshot_changed_during_build','sealed','invalid_seal'].includes(value.seal))return null;
  return {sourceComplete:value.sourceComplete,before:value.before,after:value.after,snapshot:value.snapshot,seal:value.seal};
 }
-async function checkHomeVisibilityFenceDetailed(proof,scope,observedAt,read,{clock=Date.now}={}){
+async function checkHomeVisibilityFenceDetailed(proof,scope,observedAt,read,{clock=Date.now,proofSchema=2}={}){
  const unknown=reason=>({sourceCurrentness:'unknown',sourceVerifiedAt:null,reason});
  if(!proof)return unknown('sealed_proof_missing');
- if(proof.schema!==2||!validHomeVisibilityFence(proof.token)||proof.scope!==scope||proof.observedAt!==observedAt||!Number.isFinite(observedAt)||observedAt>clock())return unknown('sealed_proof_invalid');
+ if(![2,3].includes(proofSchema)||proof.schema!==proofSchema||!validHomeVisibilityFence(proof.token)||proof.scope!==scope||proof.observedAt!==observedAt||!Number.isFinite(observedAt)||observedAt>clock())return unknown('sealed_proof_invalid');
  const checked=clock();
  let token;try{token=await read();}catch{return unknown('check_unavailable');}
  if(!validHomeVisibilityFence(token))return unknown('check_unavailable');
@@ -56,7 +56,7 @@ export async function checkHomeVisibilityFence(proof,scope,observedAt,read,optio
 // Protected canary: inspect only the existing authorized immutable Home head.
 // No inventory read, renewal, fallback, polling, or refresh admission. A missing
 // or stale head is a valid failure, not an instruction to build a new one.
-export async function readExistingHomeVisibilityReceipt({profiles,readHead,readFence,clock=Date.now,freshMs,enabled}){
+export async function readExistingHomeVisibilityReceipt({profiles,readHead,readFence,clock=Date.now,freshMs,enabled,proofSchema=2}){
  const receipt=(status,body)=>({status,body:{proofOnly:true,refreshRequested:false,...body}});
  const unknown={sourceCurrentness:'unknown',sourceVerifiedAt:null};
  if(enabled!==true)return receipt(503,{ok:false,...unknown,reason:'witness_disabled'});
@@ -70,7 +70,7 @@ export async function readExistingHomeVisibilityReceipt({profiles,readHead,readF
  const sameProfiles=Array.isArray(data?.profiles)&&JSON.stringify([...profiles].sort((a,b)=>a.id.localeCompare(b.id)))===JSON.stringify([...data.profiles].sort((a,b)=>a.id.localeCompare(b.id)));
  if(head.scope!==scope||!sameProfiles||!/^\d{13}-[0-9a-f-]{36}$/i.test(head.base)||typeof data?.generation!=='string'||!data.generation||data.generation.split('.')[0]!==head.base)
   return receipt(409,{ok:false,...unknown,reason:'generation_scope_mismatch'});
- const evidence=await checkHomeVisibilityFenceDetailed(head.visibilityFence,scope,head.observedAt,readFence,{clock});
+ const evidence=await checkHomeVisibilityFenceDetailed(head.visibilityFence,scope,head.observedAt,readFence,{clock,proofSchema});
  const ok=evidence.sourceCurrentness==='unchanged'&&Number.isFinite(evidence.sourceVerifiedAt);
  return receipt(ok?200:409,{ok,...evidence,source:'supabase',generation:head.base,observedAt:head.observedAt,authorizedProfileCount:profiles.length,scopeMatched:true,...(!ok?{buildDiagnostic:sanitizeBuildDiagnostic(head.visibilityFenceDiagnostic)}:{})});
 }

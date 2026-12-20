@@ -43,7 +43,7 @@ CREATE FUNCTION studio_home_revision_5098.stamp(slots integer[])
 RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog
 AS $$
 DECLARE
- x xid8; preferred integer; chosen integer; candidate integer; cached text; k integer;
+ x xid8; preferred integer; chosen integer; candidate integer; cached text; k integer; slot integer; saved xid8[]; changed boolean:=false;
 BEGIN
  IF slots IS NULL OR cardinality(slots)=0 THEN RETURN; END IF;
  x := pg_current_xact_id();
@@ -74,13 +74,18 @@ BEGIN
    RETURN;
  END IF;
  PERFORM set_config('studio_home_revision_5098.stripe',chosen::text,true);
- UPDATE studio_home_revision_5098.stripes r
- SET revisions=(SELECT array_agg(CASE WHEN i=ANY(slots) THEN x ELSE r.revisions[i] END ORDER BY i) FROM generate_series(1,65) i)
- WHERE stripe=chosen AND EXISTS(SELECT 1 FROM unnest(slots) s WHERE r.revisions[s] IS DISTINCT FROM x);
- -- Missing metadata cannot silently certify. Avoid failing a business write.
- IF NOT FOUND AND NOT EXISTS(SELECT 1 FROM studio_home_revision_5098.stripes WHERE stripe=chosen) THEN
+ -- The allocated transaction lock excludes all other capture writers on
+ -- this stripe. Read one key; modify only affected slots in memory rather
+ -- than aggregate all 65 cells for every write. No additional row lock.
+ SELECT revisions INTO saved FROM studio_home_revision_5098.stripes WHERE stripe=chosen;
+ IF NOT FOUND THEN
    INSERT INTO studio_home_revision_5098.quarantine VALUES (x) ON CONFLICT DO NOTHING;
+   RETURN;
  END IF;
+ FOREACH slot IN ARRAY slots LOOP
+   IF saved[slot] IS DISTINCT FROM x THEN saved[slot]:=x; changed:=true; END IF;
+ END LOOP;
+ IF changed THEN UPDATE studio_home_revision_5098.stripes SET revisions=saved WHERE stripe=chosen; END IF;
 END
 $$;
 REVOKE ALL ON FUNCTION studio_home_revision_5098.stamp(integer[]) FROM PUBLIC, anon, authenticated, service_role;
@@ -203,7 +208,11 @@ WITH requested AS MATERIALIZED (
 SELECT CASE WHEN pg_is_in_recovery() OR v.n<1 OR v.n>20 OR v.distinct_n<>v.n OR v.valid_id IS NOT TRUE
  OR ss.n<>v.n OR ss.distinct_n<>ss.n OR c.n<>28 OR p.n<>128 OR p.epochs<>1
  OR EXISTS(SELECT 1 FROM studio_home_revision_5098.quarantine LIMIT 1) THEN NULL
- ELSE encode(sha256(convert_to('home-scoped-5098-v1:'||current_database()||':'||extract(epoch FROM pg_postmaster_start_time())::text||':'||p.epoch||':'||ss.identity||':'||p.signature,'UTF8')),'hex') END
+ -- Two independent 128-bit SHA256 digest prefixes inside one 64-hex
+ -- scalar. The first is stable for this database incarnation and metadata
+ -- epoch; bind existing R2 delta eligibility to it without a forced scan.
+ ELSE substr(encode(sha256(convert_to('home-epoch-5098-v1:'||current_database()||':'||extract(epoch FROM pg_postmaster_start_time())::text||':'||p.epoch,'UTF8')),'hex'),1,32)
+   ||substr(encode(sha256(convert_to('home-scope-5098-v1:'||p.epoch||':'||ss.identity||':'||p.signature,'UTF8')),'hex'),1,32) END
 FROM valid v CROSS JOIN scope_summary ss CROSS JOIN coverage c CROSS JOIN proof p
 $$;
 REVOKE ALL ON FUNCTION public.studio_home_scoped_revision_5098(text[]) FROM PUBLIC, anon, authenticated, service_role;

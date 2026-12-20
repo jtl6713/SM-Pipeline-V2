@@ -12,6 +12,15 @@ SELECT test_assert(public.studio_home_scoped_revision_5098(:a)=:'a0' AND public.
 SELECT public.studio_home_scoped_revision_5098(:b) AS b1 \gset
 UPDATE public.platform_outputs SET content_profile_id='00000000-0000-4000-8000-000000000001' WHERE id=1001;
 SELECT test_assert(public.studio_home_scoped_revision_5098(:a)<>:'a0' AND public.studio_home_scoped_revision_5098(:b)<>:'b1','old/new owner reparent');
+SELECT test_assert(left(public.studio_home_scoped_revision_5098(:a),32)=left(:'a0',32) AND left(:'a0',32)=left(:'b0',32),'epoch prefix stable across scope and relevant writes');
+BEGIN;
+UPDATE studio_home_revision_5098.stripes SET epoch=gen_random_uuid();
+SELECT test_assert(public.studio_home_scoped_revision_5098(:a) IS NULL,'mixed metadata epoch fails closed');
+ROLLBACK;
+BEGIN;
+WITH fresh AS MATERIALIZED (SELECT gen_random_uuid() id) UPDATE studio_home_revision_5098.stripes SET epoch=fresh.id FROM fresh;
+SELECT test_assert(left(public.studio_home_scoped_revision_5098(:a),32)<>left(:'a0',32),'epoch reset invalidates cached row eligibility');
+ROLLBACK;
 SELECT public.studio_home_scoped_revision_5098(:a) AS a1 \gset
 DELETE FROM public.platform_outputs WHERE id=1001;
 SELECT test_assert(public.studio_home_scoped_revision_5098(:a)<>:'a1','delete invalidates');

@@ -1,9 +1,10 @@
 import {checkHomeVisibilityFence,readHomeVisibilityFence,homeVisibilityFenceEnabled,readExistingHomeVisibilityReceipt,readHomeProofProfiles} from './home-visibility-fence-5098.mjs';
+import {homeScopedRevisionMode,readHomeScopedRevision} from './home-scoped-revision-5098.mjs';
 import {supabaseRest} from './supabase-pipeline-reads.mjs';
 import {readDashboardMaeCapacity} from './home-dashboard-mae-capacity.mjs';
 import {readDashboardHead,dashboardCachedAggregate,dashboardCachedRecords,refreshDashboardCache,FRESH_MS} from './home-dashboard-cache.mjs';
 export async function resolveProtectedHomeProofProfiles(env,authorization,membershipAllowsBrand,mapProfile){
- if(!homeVisibilityFenceEnabled(env))return null;
+ if(!homeVisibilityFenceEnabled(env)&&homeScopedRevisionMode(env)==='off')return null;
  return readHomeProofProfiles({authorization,membershipAllowsBrand,mapProfile,read:(path,options)=>supabaseRest(env,path,options)});
 }
 const pending=new Map();
@@ -15,15 +16,17 @@ function enqueue(env,profiles,ctx,force,refresh){
  const task=Promise.resolve().then(()=>refresh(env,profiles,{force})).catch(e=>console.warn('Home cache refresh deferred',String(e?.message||e).slice(0,160))).finally(()=>pending.delete(key));
  pending.set(key,task);ctx.waitUntil(task);
 }
-export async function dashboardV2Request(env,url,profiles,{readCapacity=readDashboardMaeCapacity,clock=Date.now,ctx,refresh=refreshDashboardCache,readFence=()=>readHomeVisibilityFence(env,(path,options)=>supabaseRest(env,path,options))}={}){
+export async function dashboardV2Request(env,url,profiles,{readCapacity=readDashboardMaeCapacity,clock=Date.now,ctx,refresh=refreshDashboardCache,readFence=()=>readHomeVisibilityFence(env,(path,options)=>supabaseRest(env,path,options)),readScopedFence=()=>readHomeScopedRevision(env,profiles,(path,options)=>supabaseRest(env,path,options))}={}){
  if(!Array.isArray(profiles)||!profiles.length||profiles.some(p=>!p.id)||new Set(profiles.map(p=>p.id)).size!==profiles.length)return reply({ok:false,error:'No authorized dashboard profiles'},403);
  const now=clock(),q=url.searchParams,bucket=env.STUDIO_MEDIA;
+ const scopedMode=homeScopedRevisionMode(env),scoped=scopedMode!=='off';
+ const witnessRead=scoped?readScopedFence:readFence,proofSchema=scoped?3:2;
  // Exact GET-only mode under the existing canonical profile authorization.
  // Reject all other query modes, including refresh=1 and record pagination.
  if(q.has('proof_only')){
   if(url.pathname!=='/api/profiles/overview/v2'||q.get('proof_only')!=='1'||[...q.keys()].length!==1)
    return reply({ok:false,error:'Invalid Home proof-only request'},400);
-  return readExistingHomeVisibilityReceipt({profiles,readHead:t=>readDashboardHead(bucket,profiles,t),readFence,clock,freshMs:FRESH_MS,enabled:homeVisibilityFenceEnabled(env)});
+  return readExistingHomeVisibilityReceipt({profiles,readHead:t=>readDashboardHead(bucket,profiles,t),readFence:witnessRead,clock,freshMs:FRESH_MS,enabled:scoped||homeVisibilityFenceEnabled(env),proofSchema});
  }
  if(url.pathname.endsWith('/capacity')){
   const profile=profiles.find(p=>p.id===q.get('profile')),platform=q.get('platform'),days=Number(q.get('days')||7);
@@ -51,7 +54,7 @@ export async function dashboardV2Request(env,url,profiles,{readCapacity=readDash
   // Compare only the immutable generation returned by this request. Profiles
   // (including presentation/timezone metadata) must match the authorized scope.
   const sameProfiles=JSON.stringify([...profiles].sort((a,b)=>a.id.localeCompare(b.id)))===JSON.stringify([...(data.profiles||[])].sort((a,b)=>a.id.localeCompare(b.id)));
-  const evidence=sameProfiles?await checkHomeVisibilityFence(head.visibilityFence,head.scope,head.observedAt,readFence,{clock}):{sourceCurrentness:'unknown',sourceVerifiedAt:null};
+  const evidence=sameProfiles&&scopedMode!=='capture'?await checkHomeVisibilityFence(head.visibilityFence,head.scope,head.observedAt,witnessRead,{clock,proofSchema}):{sourceCurrentness:'unknown',sourceVerifiedAt:null};
   return reply({ok:true,...evidence,source:'supabase',...data,cached:true,stale,refreshRequested:force,snapshotAgeMs:now-head.observedAt});
  }catch(error){
   console.warn('Home dashboard cache unavailable',String(error?.message||error).slice(0,160));
