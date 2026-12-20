@@ -173,7 +173,7 @@ test("Submitted approval recovery is fair; Michigan Avenue never starves behind 
 test("Submitted recovery persists failure diagnostics but never fabricates approved status", () => {
   const source = readFileSync(new URL("./worker-functions-03.mjs",import.meta.url), "utf8");
   const body = source.split("export async function studioHealPromotedMissingFanout(")[1].split("/*__STUDIO_WORKER_END:studioHealPromotedMissingFanout__*/")[0];
-  assert.match(body, /for \(const pendingRequest of orderSubmittedRecoveryRequests\(pending, f\)\)/);
+  assert.match(body, /for \(const pendingRequest of orderSubmittedRecoveryRequests\(pending, f, \{oldestFirst:guardedSelectedPhotoOnly\}\)\)/);
   assert.match(body, /Studio_Approval_Recovery_Error: String\(error\?\.message \|\| error\)/);
   assert.match(body, /Studio_Approval_Recovery_Error: `ownership proof withheld:/);
   assert.match(body, /Studio Submitted recovery proof diagnostic failed/);
@@ -782,4 +782,27 @@ test("native manually-selected photo review recovers only the missing committed 
  const result=planAutonomousLibraryFanout({request,parent,plans,outputs:[output]});
  assert.equal(result.ok,true);assert.deepEqual(result.links,[]);assert.deepEqual(result.missing.map(p=>p.id),["plan1"]);
  assert.equal(planAutonomousLibraryFanout({request,parent,plans,outputs:[{...output,production_request_output_text:"[]"}]}).ok,false);
+});
+
+
+test("guarded parent-evidenced fanout prioritizes the oldest unattempted request, not newer incoming work",()=>{
+ const row=(id,date,attempt)=>({id,fields:{Submitted_At:date,Studio_Approval_Recovery_Last_Attempt_At:attempt}});
+ const older=row("older","2026-12-20T08:00:00Z",null),newer=row("newer","2026-12-20T12:00:00Z",null),tried=row("tried","2026-12-20T07:00:00Z","2026-12-20T12:01:00Z");
+ assert.deepEqual(orderSubmittedRecoveryRequests([newer,tried,older],(r,k)=>r.fields[k],{oldestFirst:true}).map(r=>r.id),["older","newer","tried"]);
+});
+
+
+test("ordinary committed stamp waits do not enter the Draft prep or I3 submission path",()=>{
+ const source=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+ const start=source.indexOf("const submittedJob=requestRecord?parseStudioProductionJob(requestRecord):null;");
+ const end=source.indexOf("if (!readyProductionIdeaEligible(idea, requestRecord,env))",start);
+ assert.ok(start>0&&end>start);
+ const block=source.slice(start,end);
+ assert.match(block,/Request_Status"\)==="Submitted"/);
+ assert.match(block,/submittedJob\?\.step==="stamp"/);
+ assert.match(block,/productionNotesRevisionOpen/);
+ assert.match(block,/retry_delay_ms:5\*60\*1000/);
+ assert.match(block,/I4 Content Item not yet committed/);
+ assert.match(block,/I4 parent committed; awaiting guarded destination reconciliation/);
+ assert.doesNotMatch(block,/attachItem4|promoteProductionRequestViaI3I4|enqueueStudioProductionJob/);
 });
