@@ -5,7 +5,9 @@
 const HEX=/^[a-f0-9]{64}$/;
 // Source-controlled OFF until the isolated SQL and protected production migration/acceptance pass.
 export const HOME_VISIBILITY_FENCE_5098_ENABLED=false;
-export const homeVisibilityFenceEnabled=env=>HOME_VISIBILITY_FENCE_5098_ENABLED||env?.STUDIO_HOME_VISIBILITY_FENCE_5098==='true';
+// Explicit protected environment false always wins, including after a future
+// source-controlled activation. The dormant source default remains unchanged.
+export const homeVisibilityFenceEnabled=env=>env?.STUDIO_HOME_VISIBILITY_FENCE_5098==='false'?false:HOME_VISIBILITY_FENCE_5098_ENABLED||env?.STUDIO_HOME_VISIBILITY_FENCE_5098==='true';
 export const HOME_VISIBILITY_RPC='rpc/studio_home_visibility_fence_5098';
 export const validHomeVisibilityFence=value=>typeof value==='string'&&HEX.test(value);
 export async function readHomeVisibilityFence(env,read){
@@ -17,11 +19,11 @@ export async function readHomeVisibilityFence(env,read){
 }
 export function sealHomeVisibilityFence(before,after,scope,observedAt){
  return validHomeVisibilityFence(before)&&before===after&&typeof scope==='string'&&scope&&Number.isFinite(observedAt)
-  ?{schema:1,token:before,scope,observedAt}:null;
+  ?{schema:2,token:before,scope,observedAt}:null;
 }
 export async function checkHomeVisibilityFence(proof,scope,observedAt,read,{clock=Date.now}={}){
  const unknown={sourceCurrentness:'unknown',sourceVerifiedAt:null};
- if(proof?.schema!==1||!validHomeVisibilityFence(proof.token)||proof.scope!==scope||proof.observedAt!==observedAt||!Number.isFinite(observedAt)||observedAt>clock())return unknown;
+ if(proof?.schema!==2||!validHomeVisibilityFence(proof.token)||proof.scope!==scope||proof.observedAt!==observedAt||!Number.isFinite(observedAt)||observedAt>clock())return unknown;
  const checked=clock();
  let token;try{token=await read();}catch{return unknown;}
  if(!validHomeVisibilityFence(token))return unknown;

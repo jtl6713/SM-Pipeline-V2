@@ -5531,6 +5531,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
     // becomes an empty profile. A single deadline cancels every sibling read.
     const progress = new Map();
     const overviewRowCache = observation ? null : makeDashboardRowCache(env, "overview");
+    let sourceVisibilityComplete=!observation&&includeIdeas;
     const outputPromise = (async()=>{
       const outputGroups=[];
       for(let index=0;index<ids.length;index+=2){
@@ -5546,6 +5547,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
               basePath:`platform_outputs?content_profile_id=eq.${uuid}&${openOutputFilter}`,
               select:OVERVIEW_OUTPUT_SELECT,ownerPart:"",profileUuid:uuid,cache:overviewRowCache,
             });
+            if(result.witnessComplete!==true)sourceVisibilityComplete=false;
             return result.rows;
           }
           const rows=[];
@@ -5583,6 +5585,8 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
     const outputRows = outputGroups.flat();
     let ideaRows = Array.isArray(ideaResult) ? ideaResult : [];
     const ideasIncomplete = includeIdeas && !Array.isArray(ideaResult);
+    const seenIdeaIds=new Set();
+    if(ideasIncomplete||!ideaRows.every(row=>typeof row?.airtable_record_id==="string"&&/^rec[A-Za-z0-9]{14}$/.test(row.airtable_record_id)&&airtableByUuid.has(row.content_profile_id)&&["status","promoted","content_items"].every(field=>Object.hasOwn(row,field))&&!seenIdeaIds.has(row.airtable_record_id)&&(seenIdeaIds.add(row.airtable_record_id),true)))sourceVisibilityComplete=false;
 
     if (outputGroups.some((group) => group.length >= outCeiling)) {
       throw new Error("Profiles overview outputs exceeded complete-scan safety ceiling");
@@ -5638,6 +5642,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
       outputs: stripDeletedDuplicateOutputRecords(observation ? outputRows : (outputRows || []).map(shapeOutput)),
       ideas: (ideaRows || []).map(shapeIdea),
       ideas_incomplete: ideasIncomplete,
+      sourceVisibilityComplete,
       output_count: (outputRows || []).length,
       idea_count: ideasIncomplete ? 0 : (ideaRows || []).length,
     };

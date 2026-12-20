@@ -5889,6 +5889,7 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
         outputRows = pack.outputs || [];
         supabaseIdeaRows = Array.isArray(pack.ideas) ? pack.ideas : [];
         supabaseIdeasUsable = missingIdeaCounts && pack.ideas_incomplete !== true;
+        if(options.visibilityEvidence)options.visibilityEvidence.complete=pack.sourceVisibilityComplete===true&&supabaseIdeasUsable;
         usedSupabaseOutputs = true;
         readSource = "supabase";
       }
@@ -6712,6 +6713,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       }
     }
     const canonicalHome = studioHomeReadSource(env)==="supabase";
+    const visibilityEvidence={complete:false};
     const readFence=()=>readHomeVisibilityFence(env,(path,options)=>supabaseRest(env,path,options));
     const beforeFence=canonicalHome&&!auditObservation&&homeVisibilityFenceEnabled(env)
       ?(resolvedProfiles?initialVisibilityFence:await readFence()):null;
@@ -6734,7 +6736,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       }
       return observation
         ? buildStudioProfilesOverviewRows(env, profiles, {forceIdeas:true,commitIdeas:false,preferSupabase:true,observation})
-        : buildStudioProfilesOverviewRows(env, profiles, { forceIdeas: true, commitIdeas: false, preferSupabase: true, atMs: manualObservedAt });
+        : buildStudioProfilesOverviewRows(env, profiles, { forceIdeas: true, commitIdeas: false, preferSupabase: true, atMs: manualObservedAt, visibilityEvidence });
     })();
     const trackedBuild = build.finally(() => {
       if (cache.inflight === trackedBuild) cache.inflight = null;
@@ -6745,7 +6747,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
     const snapshotAt = observation ? Date.parse(observation.observed_at)
       : manualObservedAt;
     const afterFence=beforeFence?await readFence():null;
-    const visibilityFence=beforeFence&&afterFence&&rows.every(row=>row.read_source==="supabase"&&row.ideas_source==="supabase")
+    const visibilityFence=visibilityEvidence.complete===true&&beforeFence&&afterFence&&rows.every(row=>row.read_source==="supabase"&&row.ideas_source==="supabase")
       ?sealHomeVisibilityFence(beforeFence,afterFence,studioProfilesOverviewAuthKey(profiles),snapshotAt):null;
     if(snapshotAt<=Number(refreshState?.baseline_snapshot_at||0))
       throw new Error("Frozen observation is not newer than previous Home generation");

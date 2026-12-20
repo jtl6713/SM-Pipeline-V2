@@ -28,7 +28,10 @@ test("manual refresh bypasses normal snapshot TTL and refreshes Ideas too", () =
   const start = functions04.indexOf("export async function runStudioProfilesOverviewForceRefresh");
   const end = functions04.indexOf("/*__STUDIO_WORKER_END:runStudioProfilesOverviewForceRefresh__*/", start);
   const force = functions04.slice(start, end);
-  assert.match(force, /buildStudioProfilesOverviewRows\(env, profiles, \{ forceIdeas: true, commitIdeas: false, preferSupabase: true, atMs: manualObservedAt \}\)/);
+  assert.match(force, /const visibilityEvidence=\{complete:false\}/);
+  assert.match(force, /buildStudioProfilesOverviewRows\(env, profiles, \{ forceIdeas: true, commitIdeas: false, preferSupabase: true, atMs: manualObservedAt, visibilityEvidence \}\)/);
+  assert.match(force, /visibilityEvidence\.complete===true&&beforeFence&&afterFence/);
+  assert.match(functions04, /options\.visibilityEvidence\.complete=pack\.sourceVisibilityComplete===true&&supabaseIdeasUsable/);
   assert.doesNotMatch(force, /studioProfilesOverviewFreshMs/);
   assert.match(functions04, /includeIdeas: missingIdeaCounts/);
   assert.match(functions04, /supabaseIdeasUsable = missingIdeaCounts && pack\.ideas_incomplete !== true/);
