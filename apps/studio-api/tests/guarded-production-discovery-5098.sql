@@ -50,3 +50,6 @@ DO $$ BEGIN IF public.studio_guarded_production_discovery() <> '[]'::jsonb THEN 
 
 INSERT INTO public.production_requests VALUES('10000000-0000-0000-0000-000000000777','rec00000000000777','Submitted',E'origin=prepare-to-review\n\nowner direction','{"step":"stamp","route":"uploaded:photo_sequence","detail":"Waiting for complete committed platform destination handoff"}','{"Active":true}',now(),now(),'00000000-0000-0000-0000-000000000001');
 DO $$ BEGIN IF jsonb_array_length(public.studio_guarded_production_discovery())<>1 THEN RAISE EXCEPTION 'native selected recovery undiscoverable'; END IF; END $$;
+
+UPDATE public.production_requests SET publish_status=publish_status||jsonb_build_object('Studio_Approval_Recovery_Last_Attempt_At',to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
+DO $$ BEGIN IF public.studio_guarded_production_discovery()<>'[]'::jsonb THEN RAISE EXCEPTION 'native selected cooldown ignored'; END IF; END $$;
