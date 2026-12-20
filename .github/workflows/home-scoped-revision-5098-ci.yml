@@ -1,0 +1,61 @@
+name: Home scoped revision isolated SQL
+on:
+  pull_request:
+    paths:
+      - 'docs/supabase-migration/phase1-demand-refresh/002_home_scoped_revision_candidate.sql'
+      - 'docs/supabase-migration/phase1-demand-refresh/002_home_scoped_revision_rollback.sql'
+      - 'tests/home-scoped-revision-5098/**'
+      - '.github/workflows/home-scoped-revision-5098-ci.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: home_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d home_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: fixture-only
+      PGDATABASE: home_fixture
+      PGCONNECT_TIMEOUT: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install fixture PostgreSQL client and benchmark tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y postgresql-client postgresql-contrib
+          psql --version
+          pgbench --version
+      - name: Build disposable schema and apply candidate once
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -c 'SELECT version()'
+          psql -X -v ON_ERROR_STOP=1 -f tests/home-scoped-revision-5098/scoped_revision_fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/supabase-migration/phase1-demand-refresh/002_home_scoped_revision_candidate.sql
+      - name: Validate scope, permissions, dependency coverage, rollback semantics
+        run: psql -X -v ON_ERROR_STOP=1 -f tests/home-scoped-revision-5098/scoped_revision_assertions.sql
+      - name: Validate reverse commits, nonblocking allocation and fail-closed quarantine
+        run: python3 tests/home-scoped-revision-5098/scoped_revision_concurrency.py
+      - name: Compare fixture baseline and metadata writer overhead
+        run: bash tests/home-scoped-revision-5098/scoped_revision_benchmark.sh
+      - name: Validate exact rollback and source writer continuity
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -f docs/supabase-migration/phase1-demand-refresh/002_home_scoped_revision_rollback.sql
+          psql -X -v ON_ERROR_STOP=1 -c "SELECT public.test_assert(to_regnamespace('studio_home_revision_5098') IS NULL AND to_regprocedure('public.studio_home_scoped_revision_5098(text[])') IS NULL,'rollback removed metadata and RPC')"
+          psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO public.platform_outputs(content_profile_id) VALUES ('00000000-0000-4000-8000-000000000001')"
