@@ -405,3 +405,33 @@ def test_exact_duplicate_sources_can_finish_a_shorter_unique_gallery():
     assert "unique_count = target_body + 1 - len(skipped_duplicates)" in source
     assert "not fanout and skipped_duplicates and len(prepared) == unique_count and 2 <= len(prepared) <= 10" in source
     assert "if adopted:" in source and "prepared, fingerprint = adopted" in source
+
+
+def test_selected_crop_identity_with_multiple_valid_revisions(monkeypatch):
+    import studio_produce.native_gallery as g
+    import pytest
+    rid = "recnwvx7pnwTDO71P"
+    url = g.CDN + "studio/previews/current.jpg"
+    clip = dict(source="studio_platform_variant", media_kind="photo", aspect_ratio="4:5",
+                source_asset_id="source", media_asset_record_id="rec00000000000001",
+                google_drive_file_id="selected", url=url, src=url)
+    current = dict(production_request_record_id=rid, aspect_ratio="4:5", source_asset_id="source",
+                   media_asset_record_id=clip["media_asset_record_id"], drive_file_id="selected", preview_url=url)
+    old = {**current, "drive_file_id": "old", "preview_url": g.CDN + "studio/previews/old.jpg"}
+    monkeypatch.setattr(g, "_crop_preview_geometry_ok", lambda c: True)
+    def select(rows, selected=clip):
+        return g._select_crop_receipt(rows, clip=selected, request_id=rid)
+    assert select([old, current]) is current
+    assert select([current, old]) is current
+    with pytest.raises(RuntimeError, match="ambiguous"):
+        select([current, current.copy()])
+    for key in current:
+        with pytest.raises(RuntimeError, match="ambiguous"):
+            select([old, {**current, key:"other"}])
+    for key in ("source", "media_kind", "source_asset_id", "aspect_ratio", "media_asset_record_id",
+                "url", "src", "google_drive_file_id"):
+        with pytest.raises(RuntimeError, match="ambiguous"):
+            select([old, current], {**clip, key:"other"})
+    monkeypatch.setattr(g, "_crop_preview_geometry_ok", lambda c: False)
+    with pytest.raises(RuntimeError, match="ambiguous"):
+        select([old, current])

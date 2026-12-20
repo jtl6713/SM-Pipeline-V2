@@ -48,7 +48,8 @@ jobs:
           assert '$outputs.Count -eq 1 -and $outputs[0] -is [System.Array]' in body
           PY
   resume:
-    if: github.ref == 'refs/heads/main'
+    # The six original #5220 requests are not authorized by later gallery edits.
+    if: github.ref == 'refs/heads/main' && github.sha == '0457ec799158a56e924e07b910f080873baf1e20'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:

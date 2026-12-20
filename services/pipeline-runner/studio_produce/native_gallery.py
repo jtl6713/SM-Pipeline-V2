@@ -406,12 +406,27 @@ def _crop_preview_geometry_ok(crop):
         return False
 
 
-def _select_crop_receipt(crops):
+def _select_crop_receipt(crops, *, clip=None, request_id=None):
     if not isinstance(crops, list) or not crops:
         raise RuntimeError("Native gallery crop receipts unavailable")
     if len(crops) == 1:
         return crops[0]
     verified = [crop for crop in crops if _crop_preview_geometry_ok(crop)]
+    # Different valid revisions can have identical geometry. Only the stored
+    # platform selection may disambiguate them. Never choose by queue order.
+    if (len(verified) > 1 and isinstance(clip, dict) and REC.fullmatch(str(request_id or ""))
+            and clip.get("source") == "studio_platform_variant" and clip.get("media_kind") == "photo"
+            and clip.get("aspect_ratio") == "4:5" and clip.get("source_asset_id")
+            and REC.fullmatch(str(clip.get("media_asset_record_id") or ""))
+            and clip.get("google_drive_file_id") and clip.get("url")
+            and clip.get("src", clip["url"]) == clip["url"]):
+        verified = [c for c in verified
+                    if c.get("production_request_record_id") == request_id
+                    and c.get("source_asset_id") == clip["source_asset_id"]
+                    and c.get("aspect_ratio") == "4:5"
+                    and c.get("media_asset_record_id") == clip["media_asset_record_id"]
+                    and c.get("drive_file_id") == clip["google_drive_file_id"]
+                    and c.get("preview_url") == clip["url"]]
     if len(verified) != 1:
         raise RuntimeError("Native gallery crop identity ambiguous")
     return verified[0]
@@ -706,7 +721,10 @@ def complete_gallery(client, request, parent, output, *, require_owned=None, exp
         for crop_row in crop_rows:
             crop = crop_row["payload"]
             grouped_crops.setdefault(str(crop.get("source_asset_id")), []).append(crop)
-        crop_map = {key: _select_crop_receipt(crops) for key, crops in grouped_crops.items()}
+        selected_sources = {c["source_asset_id"]: c for c in clips
+                            if isinstance(c, dict) and isinstance(c.get("source_asset_id"), str)}
+        crop_map = {key: _select_crop_receipt(crops, clip=selected_sources[key], request_id=rid)
+                    for key, crops in grouped_crops.items() if key in selected_sources}
         cover_drive = (parent_row.get("extras") or {}).get("Thumbnail_Google_Drive_File_ID")
         cover_url = str(parent_row.get("thumbnail_url") or "")
         cover_status = (parent_row.get("extras") or {}).get("Thumbnail_Status")
