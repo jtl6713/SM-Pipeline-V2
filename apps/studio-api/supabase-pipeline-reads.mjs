@@ -3574,6 +3574,17 @@ export async function listSupabaseOpenProductionRequestIdsForIdea(env, ideaAirta
   return Array.isArray(rows) ? rows.map((row) => row?.airtable_record_id).filter(Boolean) : null;
 }
 
+/**
+ * #5098: ownership-only lookup with the same scope as
+ * listSupabaseOpenProductionRequestsForIdea, returning [{id}] (null when
+ * unavailable). For callers that only count open requests or compare their
+ * IDs; never transfers master_assets/output_plan/variant_manifest (~18 KB/row).
+ */
+export async function listSupabaseOpenProductionRequestRefsForIdea(env, ideaAirtableId) {
+  const ids = await listSupabaseOpenProductionRequestIdsForIdea(env, ideaAirtableId);
+  return Array.isArray(ids) ? ids.map((id) => ({ id })) : null;
+}
+
 export async function listSupabaseOpenProductionRequestsForIdea(env, ideaAirtableId) {
   const rows = await readOpenProductionRequestRowsForIdea(env, ideaAirtableId, REQUEST_SELECT);
   return Array.isArray(rows) ? rows.map(airtableShapedProductionRequestFromSupabase).filter((row) => row?.id) : null;

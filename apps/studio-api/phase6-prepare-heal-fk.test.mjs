@@ -39,7 +39,9 @@ test("Promote sibling cancel and ready-claim fall back to idea_candidate_id FK",
     wf02.indexOf("export async function cancelSiblingProductionRequestsForIdea"),
     wf02.indexOf("/*__STUDIO_WORKER_END:cancelSiblingProductionRequestsForIdea__*/"),
   );
-  assert.match(cancel, /listSupabaseOpenProductionRequestsForIdea\(env, ideaRecord\.id\)/);
+  // #5098: sibling cancel needs only IDs; the ownership-only lookup uses the
+  // same idea_candidate_id FK query without transferring request manifests.
+  assert.match(cancel, /listSupabaseOpenProductionRequestRefsForIdea\(env, ideaRecord\.id\)/);
 
   const ready = wf04.slice(
     wf04.indexOf("async function readyProductionRequestForIdea"),

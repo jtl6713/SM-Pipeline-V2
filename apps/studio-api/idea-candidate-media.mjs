@@ -1,5 +1,5 @@
 import {existingLibraryNativeSelection,existingLibraryNarratedSelection} from './existing-library-auto-selection.mjs';
-import { studioSupabaseConfigured, studioWriteSource, studioPhase6WriteSource, supabaseRest, resolveSupabaseProfileId, airtableShapedIdeaFromSupabase, listSupabaseOpenProductionRequestsForIdea, listSupabaseAssetLibraryRecords } from "./supabase-pipeline-reads.mjs";
+import { studioSupabaseConfigured, studioWriteSource, studioPhase6WriteSource, supabaseRest, resolveSupabaseProfileId, airtableShapedIdeaFromSupabase, listSupabaseOpenProductionRequestsForIdea, listSupabaseOpenProductionRequestRefsForIdea, listSupabaseAssetLibraryRecords } from "./supabase-pipeline-reads.mjs";
 import { ideaProductionModeSelect } from "./production-mode-capture.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
 import { mergeIdeaProductionNotes, parseIdeaNotedMediaIds } from "./idea-photo-wait.mjs";
@@ -94,7 +94,7 @@ export function candidateMediaPatch(fields, selected, {uploaded = false} = {}) {
 export async function commitCandidateMedia(env, {ideaId, profileId, selected, expectedIds, expectedRevision = null, uploaded = false, validateAsset, prepareSelection = null}, deps = {}) {
   const rest = deps.rest || supabaseRest;
   const resolveProfile = deps.resolveProfile || resolveSupabaseProfileId;
-  const openRequests = deps.openRequests || listSupabaseOpenProductionRequestsForIdea;
+  const openRequests = deps.openRequests || listSupabaseOpenProductionRequestRefsForIdea;
   if (!studioSupabaseConfigured(env) || studioWriteSource(env) !== "supabase" || studioPhase6WriteSource(env) !== "supabase")
     throw fail(503, "Candidate media requires canonical Supabase storage");
   if (!ID.test(ideaId) || !ID.test(profileId)) throw fail(400, "Idea/profile identity is required");
@@ -269,7 +269,7 @@ export async function setCandidateMediaWatch(env, {ideaId,profileId,enabled}, de
   if (enabled) {
     if (!candidateMediaEligible(record.fields) || !candidatePhotoWatchEligible(record.fields))
       throw fail(409, "Photo listening is not available for this Idea or dedicated workflow");
-    const requests = await (deps.openRequests || listSupabaseOpenProductionRequestsForIdea)(env, ideaId);
+    const requests = await (deps.openRequests || listSupabaseOpenProductionRequestRefsForIdea)(env, ideaId);
     if (!Array.isArray(requests)) throw fail(503, "Could not verify active Production requests");
     if (requests.length) throw fail(409, "This Idea already has a Production request");
   } else if (!current.enabled) {
@@ -391,7 +391,7 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
     // link has not yet been written. Never rank media for a producer's Idea.
     let requests;
     try {
-      requests = await (deps.openRequests || listSupabaseOpenProductionRequestsForIdea)(env,row.airtable_record_id);
+      requests = await (deps.openRequests || listSupabaseOpenProductionRequestRefsForIdea)(env,row.airtable_record_id);
     } catch {errors++;continue;}
     if (!Array.isArray(requests)) {errors++;continue;}
     if (requests.length) continue;
@@ -422,7 +422,7 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
     try {
       if (!healthy()) break;
       if (Object.keys(mediaPatch).length) {
-        const freshRequests=await (deps.openRequests || listSupabaseOpenProductionRequestsForIdea)(env,row.airtable_record_id);
+        const freshRequests=await (deps.openRequests || listSupabaseOpenProductionRequestRefsForIdea)(env,row.airtable_record_id);
         if (!Array.isArray(freshRequests) || freshRequests.length || !healthy()) continue;
       }
       const saved=await writeCandidateWatchRow(env,row,{...current,last_scan_at:new Date(now).toISOString(),status,match_ids:matchIds},rest,mediaPatch);
