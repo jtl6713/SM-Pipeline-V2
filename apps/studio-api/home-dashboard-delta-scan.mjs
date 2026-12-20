@@ -59,13 +59,17 @@ function stripVersion(rows) {
   return rows.map((row) => { const { [VERSION]: _drop, ...rest } = row; return rest; });
 }
 
-function usableCache(cached, profileUuid, selectKey, now) {
-  if (!cached || cached.schema !== 1 || cached.profileUuid !== profileUuid || cached.selectKey !== selectKey) return null;
+// profileUuid null = an unscoped read (e.g. pre-due readiness); identity is then
+// checked against the request instead of a profile.
+const ownedBy = (row, profileUuid) => profileUuid === null || row.content_profile_id === profileUuid;
+
+function usableCache(cached, profileUuid, cacheKey, selectKey, now) {
+  if (!cached || cached.schema !== 1 || cached.profileUuid !== cacheKey || cached.selectKey !== selectKey) return null;
   if (!Number.isFinite(cached.savedAt) || cached.savedAt > now || now - cached.savedAt >= DELTA_FULL_SCAN_MS) return null;
   if (!Array.isArray(cached.rows)) return null;
   const byId = new Map();
   for (const row of cached.rows) {
-    if (!recordId(row?.airtable_record_id) || row.content_profile_id !== profileUuid || !version(row[VERSION]) || byId.has(row.airtable_record_id)) return null;
+    if (!recordId(row?.airtable_record_id) || !ownedBy(row, profileUuid) || !version(row[VERSION]) || byId.has(row.airtable_record_id)) return null;
     byId.set(row.airtable_record_id, row);
   }
   return { byId, savedAt: cached.savedAt };
@@ -79,13 +83,15 @@ function usableCache(cached, profileUuid, selectKey, now) {
  * @param ownerPart the embed fields of `select` re-read on every scan ("" if none)
  * @returns {Promise<{rows:object[], mode:string, fetched:number}>}
  */
-export async function scanDashboardOutputs({ get, scan, basePath, select, ownerPart, profileUuid, cache, now = Date.now() }) {
+export async function scanDashboardOutputs({ get, scan, basePath, select, ownerPart, profileUuid, cache, now = Date.now(), cacheKey = profileUuid }) {
+  if (profileUuid !== null && typeof profileUuid !== "string") throw new Error("Invalid delta scan scope");
+  if (typeof cacheKey !== "string" || !/^[A-Za-z0-9-]+$/.test(cacheKey)) throw new Error("Invalid delta cache key");
   const full = async (mode) => {
     if (cache) {
       try {
         const rows = await scan(get, basePath + "&select=" + select + "," + VERSION, { profileUuid });
         if (rows.every((row) => version(row[VERSION]))) {
-          await cache.save(profileUuid, { schema: 1, profileUuid, selectKey: deltaSelectKey(select), savedAt: now, rows });
+          await cache.save(cacheKey, { schema: 1, profileUuid: cacheKey, selectKey: deltaSelectKey(select), savedAt: now, rows });
           return { rows: stripVersion(rows), mode, fetched: rows.length };
         }
       } catch { /* column missing or invalid: plain scan below */ }
@@ -95,7 +101,7 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
   };
   if (!cache) return full("full_disabled");
   const selectKey = deltaSelectKey(select);
-  const cached = usableCache(await cache.load(profileUuid), profileUuid, selectKey, now);
+  const cached = usableCache(await cache.load(cacheKey), profileUuid, cacheKey, selectKey, now);
   if (!cached) return full("full_refresh");
   const cachedById = cached.byId;
 
@@ -114,7 +120,7 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
     if (!Array.isArray(page) || page.length > ids.length) throw new Error("Incomplete dashboard delta page");
     const wanted = new Set(ids);
     for (const row of page) {
-      if (!wanted.has(row?.airtable_record_id) || row.content_profile_id !== profileUuid || !version(row[VERSION]) || fetched.has(row.airtable_record_id)) {
+      if (!wanted.has(row?.airtable_record_id) || !ownedBy(row, profileUuid) || !version(row[VERSION]) || fetched.has(row.airtable_record_id)) {
         throw new Error("Invalid dashboard delta row identity");
       }
       fetched.set(row.airtable_record_id, row);
@@ -135,6 +141,6 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
   }
   // Unchanged rows need no write: extra cached rows are ignored and the embed is
   // always overlaid. savedAt is kept so the hourly full rescan still happens.
-  if (fetched.size) await cache.save(profileUuid, { schema: 1, profileUuid, selectKey, savedAt: cached.savedAt, rows });
+  if (fetched.size) await cache.save(cacheKey, { schema: 1, profileUuid: cacheKey, selectKey, savedAt: cached.savedAt, rows });
   return { rows: stripVersion(rows), mode: "delta", fetched: fetched.size };
 }

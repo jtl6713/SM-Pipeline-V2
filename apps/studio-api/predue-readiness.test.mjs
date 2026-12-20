@@ -109,3 +109,44 @@ test("blank approved caption is a pre-due risk even with matching clocks, not ap
  assert.equal((await runPreDueReadiness({...args,read:async()=>[incomplete]})).status,"unavailable");
  assert.equal(writes,1);
 });
+
+test("#5098 changes-only pre-due scan returns the same receipt and skips unchanged rows",async()=>{
+ const rid=n=>"rec"+String(n).padStart(14,"0");
+ const db=new Map();
+ const put=(n,patch={})=>{const prev=db.get(rid(n));db.set(rid(n),{...row,airtable_record_id:rid(n),output_number:n,
+   scheduled_post_date:new Date(at+(n%40+1)*3600000).toISOString(),studio_scheduled_at:new Date(at+(n%40+1)*3600000).toISOString(),
+   output_caption:"caption "+n+" "+"x".repeat(500),...prev,...patch,studio_row_version:(prev?.studio_row_version??1000+n)+(prev?1:0)});};
+ for(let n=1;n<=60;n++)put(n);
+ let fullRows=0;
+ const read=async path=>{
+   const q=new URLSearchParams(path.slice(path.indexOf("?")+1));
+   const select=q.get("select").split(",");
+   let list=[...db.values()].filter(r=>r.scheduled_post_date>q.get("scheduled_post_date").slice(3));
+   const ids=q.get("airtable_record_id");
+   if(ids?.startsWith("in.("))list=list.filter(r=>ids.slice(4,-1).split(",").includes(r.airtable_record_id));
+   list.sort((a,b)=>a.scheduled_post_date.localeCompare(b.scheduled_post_date)||a.airtable_record_id.localeCompare(b.airtable_record_id));
+   list=list.slice(0,Number(q.get("limit")||list.length));
+   if(select.includes("output_caption"))fullRows+=list.length;
+   return list.map(r=>Object.fromEntries(select.map(f=>{const [alias]=f.split(":");return [alias,structuredClone(r[alias]??null)];})));
+ };
+ const store=new Map();
+ const deltaCache={load:async k=>store.has(k)?JSON.parse(store.get(k)):null,save:async(k,v)=>{store.set(k,JSON.stringify(v));return true;}};
+ const receipt=async(cache,t)=>{let saved;const out=await runPreDueReadiness({read,now:()=>t,healthy:()=>true,deltaCache:cache,
+   bucket:{put:async(_k,body)=>{saved=JSON.parse(body);return {etag:"e"};}}});assert.equal(out.status,"structural_scan_only");
+   delete saved.checked_at;return saved;};
+ assert.deepEqual(await receipt(deltaCache,at),await receipt(null,at));
+ fullRows=0;
+ put(3,{output_caption:" ",studio_scheduled_at:null});db.delete(rid(7));put(61);
+ const t2=at+60000;
+ const viaDelta=await receipt(deltaCache,t2);
+ assert.equal(fullRows,2,"only the changed and the new row are read in full");
+ assert.deepEqual(viaDelta,await receipt(null,t2));
+ assert.ok(viaDelta.items.find(i=>i.id===rid(3)).reasons.includes("approved_caption_missing"));
+ assert.equal(viaDelta.items.some(i=>i.id===rid(7)),false);
+});
+
+test("#5098 worker gives pre-due readiness its own delta cache namespace",()=>{
+ const w=readFileSync(new URL("worker.js",import.meta.url),"utf8");
+ assert.match(w,/runPreDueReadiness\(\{\.\.\.args,deltaCache:makeDashboardRowCache\(env,"predue"\)\}\)/);
+ assert.match(w,/import \{makeDashboardRowCache\} from "\.\/home-dashboard-delta-scan\.mjs";/);
+});

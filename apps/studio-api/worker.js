@@ -32,6 +32,7 @@ import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMainten
 import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
 import { SAVED_FINISH_HEARTBEAT, savedFinishTick, runSavedFacebookFinishCron } from "./facebook-saved-finish-cron.mjs";
 import {preDueTick,runPreDueReadiness,runPreDueCrossingEvidence,runQualificationWatchdog} from "./predue-readiness.mjs";
+import {makeDashboardRowCache} from "./home-dashboard-delta-scan.mjs";
 import {runPreDueClockRebook,preDueCommittedIds} from "./predue-rebook.mjs";
 import {runPreDueWeedRepair,preDueWeedCommittedIds} from "./predue-weed.mjs";
 import {runPreDueStampHygiene,preDueHygieneCommittedIds} from "./predue-hygiene.mjs";
@@ -5736,7 +5737,7 @@ export default {
           let qualification;
           try{qualification=await runQualificationWatchdog(args);}catch{qualification={status:"unavailable",alert:true,reason:"watchdog_failed"};}
           if(qualification.alert)console.warn("3159_QUALIFICATION_HEARTBEAT",JSON.stringify(qualification));
-          const readiness=await runPreDueReadiness(args);
+          const readiness=await runPreDueReadiness({...args,deltaCache:makeDashboardRowCache(env,"predue")});
           // #4038: schedule-only weed + live stamp hygiene before clock repair.
           // Still no provider storm (no FBS3/yt0/TTD pulse) from this lease.
           let weed={status:"skipped"};
