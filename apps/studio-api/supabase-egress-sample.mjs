@@ -1,3 +1,4 @@
+import {addEgressSummary} from "./egress-rollup-5098.mjs";
 // #2670: sampled, best-effort client payload telemetry. No new DB/network
 // calls, no query values, raw URLs, credentials, bodies or personal data in logs.
 const ENDPOINTS=new Set(["platform_outputs","production_requests","content_items","content_profiles",
@@ -54,7 +55,7 @@ export function buildSupabaseEgressSample({url,method,response,text,parsed}){
 export function makeSupabaseEgressSampler({random=Math.random,now=Date.now,log=entry=>console.info("SUPABASE_EGRESS_SAMPLE_2670",JSON.stringify(entry)),
  burstLog=entry=>console.warn("SUPABASE_EGRESS_BURST_2670",JSON.stringify(entry)),
  laneLog=entry=>console.info("SUPABASE_AGENT_EGRESS_5098",JSON.stringify(entry)),
- summaryLog=entry=>console.info("SUPABASE_WORKER_EGRESS_SUMMARY_5098",JSON.stringify(entry))}={}){
+ summaryLog=entry=>{console.info("SUPABASE_WORKER_EGRESS_SUMMARY_5098",JSON.stringify(entry));addEgressSummary(entry);}}={}){
  let minute=-1,emitted=0,randomEmitted=0;
  const bursts=new Map(),lanes=new Map(),groups=new Map();
  return (env,input)=>{

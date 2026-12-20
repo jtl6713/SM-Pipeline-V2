@@ -27,6 +27,7 @@ import { studioScheduleHorizonDays as nycGalleryScheduleHorizonDays } from "./wo
 import { runStagedGalleryRecovery } from "./staged-gallery-recovery.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
 import { runExpiredHoldRebook, scheduleMissCommittedIds } from "./schedule-miss-rebook.mjs";
+import { persistEgressRollup, compactEgressRollupHour } from "./egress-rollup-5098.mjs";
 import { runOutageMaeRebookCron, MAE_PROFILE_WAVE_RELEASE } from "./overdue-mae-recovery.mjs";
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED, windowsOutageGuardedScheduler, windowsOutagePublishBlock } from "./windows-outage-control.mjs";
 import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
@@ -1084,6 +1085,7 @@ const STUDIO_DEFAULT_DUCKED_MUSIC_VOLUME = 0.0504;
 
 export default {
   async fetch(request, env, ctx) {
+    try { ctx?.waitUntil?.(persistEgressRollup(env).catch(() => {})); } catch {}
     env = concurrentRenderReleaseEnv(productionModeReleaseEnv(env));
     try {
       const url = new URL(request.url);
@@ -4979,6 +4981,8 @@ export default {
   },
   async scheduled(event, env, ctx) {
     env = concurrentRenderReleaseEnv(productionModeReleaseEnv(env));
+    // #5098: persist this isolate's hourly egress totals (R2 only, telemetry).
+    ctx.waitUntil(persistEgressRollup(env).catch(() => {}));
     // Airtable-retirement evidence: the existing every-minute cron writes
     // one positive durable heartbeat at five-minute cadence. This is
     // independent of GitHub's best-effort hourly schedule and never invokes
@@ -4987,6 +4991,11 @@ export default {
     const scheduledAt = Number(event?.scheduledTime);
     const collectorMinute = new Date(Number.isFinite(scheduledAt) &&
       scheduledAt > 1e12 ? scheduledAt : Date.now()).getUTCMinutes();
+    if (collectorCron === "* * * * *" && collectorMinute === 10) {
+      const hour = Math.floor((Number.isFinite(scheduledAt) && scheduledAt > 1e12 ? scheduledAt : Date.now()) / 3600000) - 1;
+      ctx.waitUntil(compactEgressRollupHour(env, hour).catch(error =>
+        console.warn("egress_rollup_5098_compaction_unavailable", String(error?.message || error).slice(0, 120))));
+    }
     if (collectorCron === "* * * * *" && collectorMinute % 5 === 0) {
       ctx.waitUntil(recordStudioAirtableCollectorHeartbeat(env).catch(error =>
         console.warn("airtable_retirement_collector_heartbeat_unavailable",
