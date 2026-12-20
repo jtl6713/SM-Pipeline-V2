@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1366-ready-attributes-4874: verified ordinary photo selections stamp sourcing attributes; owner-approved creative locality advisory; named scheduling quarantine deferral. No additional discovery or asset reads. Protected release after CI.
+2026-12-20 CT — 0.10.1368-photo-ready-attributes-4874: drain existing due I4 commitments first; report prepared Draft pressure and reduce repeated retries; revision-fenced repair of verified photo-ready attributes. Protected release after CI; no increased workload thresholds or broad discovery reads.
