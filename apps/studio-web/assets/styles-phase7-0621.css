@@ -5213,3 +5213,20 @@ body.nav-collapsed .sidebar{
   #creativeTiktokComplete .form-field input,
   #creativeTiktokComplete .form-field select { width: 100%; }
 }
+
+/* Demand refresh feedback: CSS-only icon, no network or delayed rendering. */
+[data-demand-status]:not([hidden]) {
+  display:inline-flex; align-items:center; gap:.45rem; flex-wrap:wrap;
+  max-width:100%; color:inherit; font-weight:600; font-size:.875rem;
+  line-height:1.4; overflow-wrap:anywhere;
+}
+[data-demand-status]::before {display:inline-block; flex:none; font-weight:800;}
+[data-demand-status="loading"]::before {
+  content:""; width:.85rem; height:.85rem; border:2px solid currentColor;
+  border-right-color:transparent; border-radius:50%; animation:studio-refresh-spin .75s linear infinite;
+}
+[data-demand-status="verified"]::before {content:"✓"; color:#16834a;}
+[data-demand-status="checked"]::before {content:"✓"; color:inherit;}
+[data-demand-status="unverified"]::before,[data-demand-status="failed"]::before {content:"!"; color:#b45309;}
+@keyframes studio-refresh-spin {to {transform:rotate(360deg);}}
+@media (prefers-reduced-motion:reduce) {[data-demand-status="loading"]::before {animation:none;}}

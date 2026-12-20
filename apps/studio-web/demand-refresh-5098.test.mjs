@@ -57,19 +57,21 @@ test("Ideas handoff: entry, re-entry, scope and manual each load once; idle/focu
 
 test("age uses server observation time, preserves last successful time after failure, resets for new scope; tick makes no reads",()=>{
   let now=180001, tick, reads=0;
-  const node={textContent:""};
+  const attrs={}; const node={textContent:"",setAttribute(k,v){attrs[k]=v;}};
   class Clock extends Date {static now(){return now;}}
   const window={setInterval(fn){tick=fn;return 1;}};
   vm.runInNewContext(helper,{window,Date:Clock,document:{getElementById:()=>node},fetch(){reads++;}});
   const {note}=window.StudioDemandRefresh;
   note("age","a","verified",60001);
-  assert.equal(node.textContent,"Updated 2 min ago");
-  now+=60000;tick();assert.equal(node.textContent,"Updated 3 min ago");
-  note("age","a","failed");assert.match(node.textContent,/Updated 3 min ago · refresh failed/);
-  note("age","b","loading");assert.match(node.textContent,/Never checked/);
+  assert.match(node.textContent,/Data refreshed at .* · Updated 2 min ago/);
+  now+=60000;tick();assert.match(node.textContent,/Data refreshed at .* · Updated 3 min ago/);
+  note("age","a","failed");assert.match(node.textContent,/Refresh failed.*Updated 3 min ago/);
+  note("age","b","loading");assert.match(node.textContent,/Refreshing data.*Never checked/); assert.equal(attrs["data-demand-status"],"loading");
+  note("age","a","verified",60001);assert.equal(attrs["data-demand-status"],"loading");
   note("age","b","checked");assert.match(node.textContent,/currentness not certified/);
+  const first=node.textContent;now+=2000;note("age","b","loading");note("age","b","checked");assert.notEqual(node.textContent,first);
   for(let i=0;i<10;i++){now+=60000;tick();}
-  assert.equal(reads,0);assert.match(node.textContent,/Checked 10 min ago/);
+  assert.equal(reads,0);assert.match(node.textContent,/Data checked at .*currentness not certified/);
 });
 
 test("legacy Home, Production, Pipeline, Operations intake/queue/desk passive schedulers do not arm acquisition",()=>{

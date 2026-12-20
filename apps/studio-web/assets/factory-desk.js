@@ -5375,6 +5375,7 @@
     // One authoritative Desk snapshot at a time, including forced refreshes.
     if (state.loading) return state.desk;
     state.loading = true;
+    window.StudioDemandRefresh?.note("factoryDeskFreshness", "global", "loading");
     refreshFactoryApprovalPolicy().catch(() => {});
     reconcilePersistedFactoryPending(true).catch(() => {});
     setStatus("Loading Factory Desk…");

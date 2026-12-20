@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1213-demand-refresh-5098";
+  const BUILD_ID = "item4-0.6.1214-refresh-feedback-5098";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -1463,6 +1463,7 @@
     if (intakeFormRefreshInFlight || intakePollTimer) return;
     intakeFormRefreshInFlight = true;
     const scope = selectedProfileId;
+    noteInventoryCheck("operationsIntakeFreshness", scope, "loading");
     try {
       const qs = intakePollStartedAt
         ? `?started_at=${encodeURIComponent(intakePollStartedAt)}`
@@ -1470,6 +1471,7 @@
       const status = await api(`/api/operations/intake${qs}`);
       if (scope !== selectedProfileId || activeNavPage() !== "operations") return;
       if (status.library_intake) { renderLibraryIntakeNotice(status.library_intake); noteInventoryCheck("operationsIntakeFreshness", selectedProfileId, "checked"); }
+      else noteInventoryCheck("operationsIntakeFreshness", scope, "unverified");
       if (intakePollStartedAt && !intakeIsFinished(status)) showIntakeProgress(status);
     } catch {
       if (scope === selectedProfileId && activeNavPage() === "operations") noteInventoryCheck("operationsIntakeFreshness", scope, "failed"); // keep the last successful intake snapshot
@@ -26101,6 +26103,7 @@ function timedScriptAssetLabel(asset, index) {
     if (!pipelineWorkspaceIsCalendar()) return;
     const profileAtRequest = selectedProfileId;
     const generation = ++pipelineScheduleGridLoadGeneration;
+    noteInventoryCheck("pipelineInventoryFreshness", profileAtRequest+"|calendar", "loading");
     const isCurrent = () => pipelineWorkspaceIsCalendar()
       && generation === pipelineScheduleGridLoadGeneration
       && profileAtRequest === selectedProfileId;
@@ -29799,6 +29802,8 @@ function timedScriptAssetLabel(asset, index) {
     if (operationsQualityRefreshInFlight?.scope === scope) return;
     const request = {scope};
     operationsQualityRefreshInFlight = request;
+    noteInventoryCheck("operationsDeskFreshness", scope, "loading");
+    noteInventoryCheck("operationsAgentRefreshMeta", scope, "loading");
     try {
       const [desk, activity] = await Promise.all([
         api("/api/ops/desk/inventory", {retries:0}).catch(() => null),
@@ -29816,6 +29821,10 @@ function timedScriptAssetLabel(asset, index) {
       noteInventoryCheck("operationsDeskFreshness", selectedProfileId, desk ? "checked" : "failed");
       noteInventoryCheck("operationsAgentRefreshMeta", selectedProfileId, activity ? "checked" : "failed");
     } catch (error) {
+      if (operationsQualityRefreshInFlight === request && scope === selectedProfileId) {
+        noteInventoryCheck("operationsDeskFreshness", scope, "failed");
+        noteInventoryCheck("operationsAgentRefreshMeta", scope, "failed");
+      }
       if (!silent) setOperationsMessage(error.message || "Could not refresh Quality Agent.", "error-text");
     } finally {
       if (operationsQualityRefreshInFlight === request) operationsQualityRefreshInFlight = false;
@@ -31037,6 +31046,7 @@ function timedScriptAssetLabel(asset, index) {
     return flight.promise;
   }
   async function loadOperationsQueueOnce(options = {}, scope) {
+    noteInventoryCheck("operationsQueueFreshness", scope, "loading");
     const meta = $("operationsQueueMeta");
     if (!options.quiet && meta) meta.textContent = "Loading queue…";
     try {

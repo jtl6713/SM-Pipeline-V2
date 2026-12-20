@@ -3,10 +3,10 @@ const root=__dirname;
 const profiles=[{id:'recChicago',name:'Chicago Shining',theme:'chicago',city_label:'Chicago'},{id:'recMiami',name:'Miami Shining',theme:'miami',city_label:'Miami'}];
 const mime={'.html':'text/html','.js':'application/javascript','.mjs':'application/javascript','.css':'text/css'};
 const browser=async()=>{
- const b=await chromium.launch({headless:true,args:['--no-sandbox']});
+ const b=await chromium.launch({headless:true,...(process.env.STUDIO_FIXTURE_BROWSER?{executablePath:process.env.STUDIO_FIXTURE_BROWSER}:{}),args:['--no-sandbox']});
  try{
  for(const width of [390,768,1440]){
- const page=await b.newPage({viewport:{width,height:900}});const calls=[],errors=[];let badIdeas=false,denyAi=false;
+ const page=await b.newPage({viewport:{width,height:900}});const calls=[],errors=[];let badIdeas=false,denyAi=false,slowIdeas=false,releaseIdeas=null;
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',async route=>{
  const u=new URL(route.request().url()); const p=u.pathname;
@@ -18,7 +18,7 @@ const browser=async()=>{
  if(p==='/api/session')json={ok:true,authenticated:true,authorized:true,user:{display_name:'Fixture'},permissions:{tenant_admin:true,publishing_control:true,production_configure:true,outputs_review:true}};
  if(p==='/api/health')json={ok:true,build:'fixture'};
  if(p==='/api/ai-api'){if(denyAi){status=403;json={ok:false};}else json={ok:true,preferred_provider:'Azure',runner_connected:true};}
- if(p==='/api/ideas'){if(badIdeas){status=503;json={ok:false,error:'unavailable'};}else json={ok:true,live:true,observed_at:'2026-12-19T20:00:00Z',records:[]};}
+ if(p==='/api/ideas'){if(slowIdeas&&u.searchParams.has('unpromoted'))await new Promise(resolve=>{releaseIdeas=resolve;});if(badIdeas){status=503;json={ok:false,error:'unavailable'};}else json={ok:true,live:true,observed_at:'2026-12-19T20:00:00Z',records:[]};}
  if(p==='/api/production-mode/capabilities')json={ok:true,ordinary_editor_boundary_enabled:true};
  if(p==='/api/production-requests')json={ok:true,production_mode_scope:'manual',records:[]};
  if(p==='/api/outputs')json={ok:true,read_source:'supabase',records:[],content_groups:[],has_more:false,profile:profiles.find(x=>x.id===u.searchParams.get('profile'))||profiles[0]};
@@ -40,6 +40,20 @@ const browser=async()=>{
  const assertIdle=async(paths)=>{const before=paths.map(p=>count(p)), start=calls.length;await page.clock.fastForward(10*60*1000);await page.waitForTimeout(100);await page.evaluate(()=>{window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});await page.waitForTimeout(100);assert.deepEqual(paths.map(p=>count(p)),before,'idle/focus/visibility '+paths.join(',')+'; new reads '+JSON.stringify(calls.slice(start)));};
  await assertIdle(['/api/profiles/overview','/api/profiles/overview/v2','/api/outputs','/api/ideas','/api/ai-api']);
  await clicknav('ideas');const initial=count('/api/ideas','unpromoted=1');assert(initial>0,'initial Ideas demand');
+ const feedback=page.locator('#ideasInventoryFreshness');
+ await feedback.waitFor({state:'visible'});
+ assert.equal(await feedback.getAttribute('data-demand-status'),'verified');
+ const firstChecked=await feedback.textContent();
+ assert.match(firstChecked,/Data refreshed at .*:[0-9]{2}/);
+ await clicknav('content');await page.clock.runFor(3000);
+ slowIdeas=true;await clicknav('ideas');
+ await page.waitForFunction(()=>document.getElementById('ideasInventoryFreshness')?.getAttribute('data-demand-status')==='loading');
+ assert.match(await feedback.textContent(),/Refreshing data/);
+ assert.match(await feedback.evaluate(e=>getComputedStyle(e,'::before').animationName),/studio-refresh-spin/);
+ slowIdeas=false;releaseIdeas();await page.waitForFunction(()=>document.getElementById('ideasInventoryFreshness')?.getAttribute('data-demand-status')==='verified');
+ assert.notEqual(await feedback.textContent(),firstChecked,'unchanged records still get new checked time');
+ badIdeas=true;await page.locator('[data-refresh="ideas"]').evaluate(e=>e.click());await page.waitForFunction(()=>document.getElementById('ideasInventoryFreshness')?.getAttribute('data-demand-status')==='failed');assert.match(await feedback.textContent(),/Refresh failed/);badIdeas=false;
+
  await assertIdle(['/api/ideas','/api/ai-api','/api/operations']);
  await page.locator('[data-refresh="ideas"]').evaluate(e=>e.click());await page.waitForTimeout(250);assert(count('/api/ideas','unpromoted=1')>initial);
  await page.selectOption('#studioProfileSelect','recMiami');await page.waitForTimeout(250);assert(calls.some(x=>x.path==='/api/ideas'&&x.query.includes('recMiami')&&x.query.includes('unpromoted=1')));
