@@ -406,7 +406,19 @@ def _crop_preview_geometry_ok(crop):
         return False
 
 
-def _select_crop_receipt(crops, *, clip=None, request_id=None):
+def _source_bound_crop(crop, clip, master):
+    """A platform clip can identify the original, not the derived media row."""
+    if not isinstance(master, dict):
+        return False
+    drive = master.get("source_google_drive_file_id") or master.get("google_drive_file_id")
+    return bool(drive and crop.get("source_drive_file_id") == drive
+                and clip["source_asset_id"] == master.get("id") == crop.get("source_asset_id")
+                and master.get("media_asset_record_id") == clip["media_asset_record_id"] == crop.get("source_media_asset_id")
+                and REC.fullmatch(str(crop.get("media_asset_record_id") or ""))
+                and crop.get("width") == 1080 and crop.get("height") == 1350)
+
+
+def _select_crop_receipt(crops, *, clip=None, request_id=None, master=None, destination=None):
     if not isinstance(crops, list) or not crops:
         raise RuntimeError("Native gallery crop receipts unavailable")
     if len(crops) == 1:
@@ -424,9 +436,28 @@ def _select_crop_receipt(crops, *, clip=None, request_id=None):
                     if c.get("production_request_record_id") == request_id
                     and c.get("source_asset_id") == clip["source_asset_id"]
                     and c.get("aspect_ratio") == "4:5"
-                    and c.get("media_asset_record_id") == clip["media_asset_record_id"]
+                    and (c.get("media_asset_record_id") == clip["media_asset_record_id"]
+                         or _source_bound_crop(c, clip, master))
                     and c.get("drive_file_id") == clip["google_drive_file_id"]
                     and c.get("preview_url") == clip["url"]]
+        if len(verified) > 1 and all(_source_bound_crop(c, clip, master) for c in verified):
+            # Use an exact placement when available. Repeated receipts can
+            # represent one derivative. Never combine conflicting files or
+            # fabricate a lifecycle receipt for the large-file verifier.
+            if REC.fullmatch(str(destination or "")):
+                scoped = [c for c in verified if isinstance(c.get("target_production_request_output_ids"), list)
+                          and destination in c["target_production_request_output_ids"]]
+                if scoped:
+                    verified = scoped
+            if len(verified) > 1:
+                keys = ("production_request_record_id","source_asset_id","source_media_asset_id",
+                        "source_drive_file_id","aspect_ratio","media_asset_record_id","drive_file_id",
+                        "preview_url","width","height","transfer_id","preview_r2_key","preview_artifact_lifecycle_v1")
+                if all(all(c.get(k) == verified[0].get(k) for k in keys) for c in verified):
+                    # Identical input evidence; do not combine destination grants.
+                    if all(c.get("target_production_request_output_ids") == verified[0].get("target_production_request_output_ids")
+                           for c in verified):
+                        return verified[0]
     if len(verified) != 1:
         raise RuntimeError("Native gallery crop identity ambiguous")
     return verified[0]
@@ -723,7 +754,8 @@ def complete_gallery(client, request, parent, output, *, require_owned=None, exp
             grouped_crops.setdefault(str(crop.get("source_asset_id")), []).append(crop)
         selected_sources = {c["source_asset_id"]: c for c in clips
                             if isinstance(c, dict) and isinstance(c.get("source_asset_id"), str)}
-        crop_map = {key: _select_crop_receipt(crops, clip=selected_sources[key], request_id=rid)
+        crop_map = {key: _select_crop_receipt(crops, clip=selected_sources[key], request_id=rid,
+                                               master=source_catalog.get(key), destination=selected.get("production_request_output_record_id"))
                     for key, crops in grouped_crops.items() if key in selected_sources}
         cover_drive = (parent_row.get("extras") or {}).get("Thumbnail_Google_Drive_File_ID")
         cover_url = str(parent_row.get("thumbnail_url") or "")
