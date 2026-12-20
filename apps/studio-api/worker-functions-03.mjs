@@ -10895,7 +10895,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         }).catch((diagnosticError) => console.warn("Studio approval recovery success diagnostic failed", latest.id, diagnosticError));
         // I4 already exists. Resume only the existing, now-linked production
         // request; never create another content item or replay I3.
-        if (!photoWaitRecovery && (libraryRecovery || Number(finalized.outputFanout?.routed_count || 0) > 0)) {
+        if (!photoWaitRecovery && !nativeSelectedRecovery && (libraryRecovery || Number(finalized.outputFanout?.routed_count || 0) > 0)) {
           try { await enqueueStudioProductionJob(env, latest.id, { resume: true }); } catch {}
         }
         console.info("Studio Submitted approval independently recovered", latest.id, currentParent.id, {
