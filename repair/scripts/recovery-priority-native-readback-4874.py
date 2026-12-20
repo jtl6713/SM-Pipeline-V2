@@ -268,6 +268,10 @@ def batch_status(raw, expected):
     return out
 
 class BatchTests(unittest.TestCase):
+    def test_denials_do_not_count_as_attempts(self):
+        row=dict(idea_id="x",attempts=1,consecutive_admission_deferrals=4,owner="private")
+        self.assertEqual(batch_status(row,"x"),dict(attempts=1,consecutive_admission_deferrals=4))
+
     def test_monitor_progress_without_raw_payloads(self):
         row=dict(idea_id="x",plan_check_reason="planned_output_not_factory_ready",produce_step="stamp",
                  output_count=4,expected_output_count=4,last_error="private",owner="private",active=True)
@@ -389,7 +393,7 @@ def main():
     if len(bs)!=1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",bs[0].get("bucket_name","")):
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
-    scope = {"50642305842": BATCH, "50657503412": PENDING_5274}.get(m["source_release_run"])
+    scope = {"50642305842": BATCH, "50657503412": PENDING_5274, "50690639939": PHOTO_5300}.get(m["source_release_run"])
     def queue_snapshot(scope):
         batch = {}
         for number, key in scope.items():
