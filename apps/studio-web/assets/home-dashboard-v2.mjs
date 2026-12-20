@@ -26,7 +26,8 @@ function mount(){
  const compareBtn=button('Compare Views',()=>setView('compare'));
  const chartBtn=button('Chart View',()=>setView('chart'));
  const tableBtn=button('Table View',()=>setView('table'));
- const refresh=button('Refresh',()=>{if(view!=='table')load(true);if(view!=='chart'){document.getElementById('allProfilesRefresh')?.click();refreshTableProduction(true);}});
+ const refresh=button('Retry charts',()=>load(true));
+ refresh.hidden=true;
  controls.append(compareBtn,chartBtn,tableBtn,refresh);toolbar.append(heading,controls);
  const filters=node('div',undefined,'home-v2-filters');
  const selects={};
@@ -59,7 +60,7 @@ function mount(){
  function setView(next){
   view=next;try{localStorage.setItem(storageKey,view);}catch{}
   compareBtn.setAttribute('aria-pressed',String(view==='compare'));chartBtn.setAttribute('aria-pressed',String(view==='chart'));tableBtn.setAttribute('aria-pressed',String(view==='table'));
-  legacy.hidden=view==='chart';comparisonNote.hidden=view!=='compare';filters.hidden=view==='table';status.hidden=view==='table';check.hidden=view==='table';document.getElementById('allProfilesRefreshFeedback')?.toggleAttribute('hidden',view==='chart');grid.hidden=view==='table';
+  refresh.hidden=view==='table'||!!snapshot;legacy.hidden=view==='chart';comparisonNote.hidden=view!=='compare';filters.hidden=view==='table';status.hidden=view==='table';check.hidden=view==='table';document.getElementById('allProfilesRefreshFeedback')?.toggleAttribute('hidden',view==='chart');grid.hidden=view==='table';
   if(document.getElementById('page-dashboard')?.classList.contains('active')) enterHome();
  }
  const pendingReads=new Map();
@@ -95,38 +96,61 @@ function mount(){
    if(version!==requestVersion)return;
    if(data.pending===true){window.StudioDemandRefresh?.note('homeChartRefreshStatus',key,'pending',snapshot?.observedAt);status.textContent=snapshot?'Showing previous snapshot · refresh pending':'First snapshot is preparing · Table View is available now';return;}
    if(data.source!=='supabase'||!data.generation||!Array.isArray(data.panels))throw Error('Unverified dashboard source');
-   if(!snapshot||snapshot.generation!==data.generation){const rendered=render(data);snapshot=data;grid.replaceChildren(rendered);}else snapshot=data;
+   if(grid.dataset.partial||!snapshot||snapshot.generation!==data.generation){const rendered=render(data);snapshot=data;delete grid.dataset.partial;grid.replaceChildren(rendered);}else snapshot=data;
    views.delete(key);views.set(key,snapshot);while(views.size>8)views.delete(views.keys().next().value);lastLoad=Date.now();
    setOptions(selects.profile,[['','All profiles'],...data.profiles.map(p=>[p.id,p.name])]);
    setOptions(selects.type,[['','All output types'],...data.outputTypes.map(x=>[x,x])]);
    window.StudioDemandRefresh?.note('homeChartRefreshStatus',key,data.refreshRequested?'pending':'cached',data.observedAt);
    status.textContent=(data.stale?'Cached snapshot · update pending · ':'Supabase snapshot · ')+new Date(data.observedAt).toLocaleString()+(data.sourceCurrentness==='unchanged'&&Number.isFinite(data.sourceVerifiedAt)&&data.sourceVerifiedAt>=data.observedAt?' · Supabase source unchanged when checked '+new Date(data.sourceVerifiedAt).toLocaleTimeString()+' · time-based panels as observed':' · saved generation; currentness not certified');
   }catch(error){if(version===requestVersion)window.StudioDemandRefresh?.note('homeChartRefreshStatus',key,'failed');if(version===requestVersion)status.textContent=(snapshot?'Refresh failed; showing previous snapshot. ':'Dashboard unavailable. ')+String(error.message||error)+' · Table View remains available.';}
-  finally{if(version===requestVersion){loading=false;refresh.disabled=false;}}
+  finally{if(version===requestVersion){loading=false;refresh.disabled=false;refresh.hidden=view==='table'||!!snapshot;}}
  }
- function pointControl(p){
+ async function refreshPanel(card,panel,control,message){
+  if(control.disabled)return;
+  if(loading){message.textContent='Loading snapshot · Refresh to show results';return;}
+  const key=viewKey(),version=requestVersion;
+  control.disabled=true;message.textContent='Refreshing…';
+  try{
+   const data=await get('/api/profiles/overview/v2',{...filter,refresh:'1'});
+   if(!card.isConnected||key!==viewKey()||version!==requestVersion)return;
+   if(data.pending||data.refreshRequested){message.textContent='Update pending · Refresh to show results';return;}
+   const updated=data.panels?.find(item=>item.id===panel.id);
+   if(!updated||data.source!=='supabase'||!data.generation)throw Error('Unavailable');
+   const replacement=render({...data,panels:[updated]},true);
+   card.replaceWith(replacement);
+   grid.dataset.partial='true';
+   status.textContent='Each section shows its own snapshot time.';
+  }catch{message.textContent='Refresh failed · Previous results shown';}
+  finally{control.disabled=false;}
+ }
+ function pointControl(p,data){
   const x=metricPoint(p);
-  const b=button(x.label+' · '+(x.count===null?'Unavailable':x.count.toLocaleString()),()=>open(x.drilldown,x.label),'home-v2-count');
+  const b=button(x.label+' · '+(x.count===null?'Unavailable':x.count.toLocaleString()),()=>open(x.drilldown,x.label,data),'home-v2-count');
   b.disabled=!x.drilldown;
   if(x.drilldown)b.title='Open matching records';
   return b;
  }
- function render(data){
+ function render(data,requested=false){
   const fragment=document.createDocumentFragment();
   for(const panel of data.panels){
    const card=node('section',undefined,'home-v2-panel');
    card.dataset.panel=panel.id;
-   const title=node('h2',panel.title);card.append(title);
+   const title=node('h2',panel.title);const message=node('span',undefined,'home-v2-note');
+   message.setAttribute('role','status');
+   message.textContent=new Date(data.observedAt).toLocaleString()+(!requested||data.stale?' · Refresh to show results':'');
+   const control=button('Refresh',()=>refreshPanel(card,panel,control,message),'secondary-button');
+   control.setAttribute('aria-label','Refresh '+panel.title);
+   const row=node('div',undefined,'home-v2-view-buttons');row.append(control,message);card.append(title,row);
    const labels=new Map();
    for(const x of [panel.total,...(panel.segments||[]),...(panel.points||[]),...(panel.extras||[])].filter(Boolean)){if(x.drilldown)labels.set(x.drilldown.metricId,x.label);}
-   const onOpen=d=>open(d,labels.get(d.metricId)||panel.title);
+   const onOpen=d=>open(d,labels.get(d.metricId)||panel.title,data);
    if(panel.kind==='donut')card.append(renderDonut(document,donutModel({total:panel.total,segments:panel.segments,disjoint:true}),onOpen));
    else if(panel.kind==='bars'){
-    if(panel.total)card.append(pointControl(panel.total));
+    if(panel.total)card.append(pointControl(panel.total,data));
     card.append(renderHorizontalBars(document,barModel(panel.points),onOpen));
-   }else if(panel.kind==='stacked'){card.append(stacked(panel.days));card.append(capacityControl(data.filters));}
+   }else if(panel.kind==='stacked'){card.append(stacked(panel.days,data));card.append(capacityControl(data.filters));}
    else throw Error('Unknown dashboard visualization');
-   for(const extra of panel.extras||[])card.append(pointControl(extra));
+   for(const extra of panel.extras||[])card.append(pointControl(extra,data));
    card.append(node('p',panel.note,'home-v2-note'));fragment.append(card);
   }
   return fragment;
@@ -149,7 +173,7 @@ function mount(){
   },'home-v2-count');
   check.disabled=!scope.profileId||!scope.platform;wrap.append(check,message);return wrap;
  }
- function stacked(days){
+ function stacked(days,data){
   const out=node('div',undefined,'home-v2-upcoming');
   const legend=node('div',undefined,'home-v2-stack-legend');
   for(const [label,tone] of [['Morning','blue'],['Afternoon','green'],['Evening','purple'],['Overflow / other','gray']]){
@@ -162,13 +186,13 @@ function mount(){
    const col=node('div',undefined,'home-v2-stack-day');
    const chart=node('div',undefined,'home-v2-stack-column');
    for(const p of [...day.segments].reverse()){
-    const b=button(p.count?String(p.count):'0',()=>open(p.drilldown,day.day+' · '+p.label),'home-v2-stack-segment');
+    const b=button(p.count?String(p.count):'0',()=>open(p.drilldown,day.day+' · '+p.label,data),'home-v2-stack-segment');
     b.style.backgroundColor=palette[p.tone];b.style.height=(p.count/max*100)+'%';
     b.setAttribute('aria-label',day.day+' '+p.label+': '+p.count+' outputs');b.title=p.label+' · '+p.count;
     if(p.count===0)b.classList.add('home-v2-zero-segment');
     chart.append(b);
    }
-   const dayButton=button(day.day.slice(5)+' · '+day.total.count,()=>open(day.total.drilldown,day.day),'home-v2-stack-date');
+   const dayButton=button(day.day.slice(5)+' · '+day.total.count,()=>open(day.total.drilldown,day.day,data),'home-v2-stack-date');
    dayButton.title=day.day+' · '+day.total.count+' scheduled outputs';
    col.append(chart,dayButton);scroll.append(col);
   }
@@ -292,9 +316,9 @@ function mount(){
   }
  }
  window.StudioOpenHomeProductionInventory=openTableProduction;
- function open(d,label){
+ function open(d,label,source=snapshot){
   if(!d)return;
-  selected={descriptor:d,label,observedAt:snapshot?.observedAt,profiles:snapshot?.profiles};drawerTitle.textContent=label;drawerBody.replaceChildren(node('p','Loading exact records…'));
+  selected={descriptor:d,label,observedAt:source?.observedAt,profiles:source?.profiles};drawerTitle.textContent=label;drawerBody.replaceChildren(node('p','Loading exact records…'));
   if(!drawer.open)drawer.showModal();
   page(0);
  }

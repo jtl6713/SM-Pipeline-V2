@@ -3829,7 +3829,7 @@
           <button type="button" class="secondary-button" data-factory-review-page="next" ${state.needsEyesPage + 1 >= pages ? "disabled" : ""}>Next items</button>
         </span>
       </nav>`;
-      node.innerHTML = pager + pageGroups.map((group) => {
+      node.innerHTML = '<label style="display:flex;align-items:center;gap:8px;padding:10px"><input type="checkbox" data-factory-select-page style="width:auto"> Select All (eligible on this page)</label>' + pager + pageGroups.map((group) => {
         const expanded = group.key === state.expandedReviewGroup;
         const id = `factory-review-${group.key.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
         return renderContentBar(group, expanded) +
@@ -4772,6 +4772,31 @@
         });
       });
     });
+    const pageBox = root.querySelector("[data-factory-select-page]");
+    const pageInputs = () => [...root.querySelectorAll("[data-factory-select-output]:not(:disabled)")];
+    function syncPageSelection() {
+      if (!pageBox) return;
+      const inputs = pageInputs();
+      pageBox.disabled = inputs.length === 0;
+      pageBox.checked = inputs.length > 0 && inputs.every(input => input.checked);
+      pageBox.indeterminate = !pageBox.checked && inputs.some(input => input.checked);
+    }
+    pageBox?.addEventListener("change", () => {
+      for (const input of pageInputs()) {
+        const id = input.getAttribute("data-factory-select-output");
+        if (pageBox.checked) state.selectedOutputs.add(id);
+        else state.selectedOutputs.delete(id);
+        input.checked = pageBox.checked;
+      }
+      root.querySelectorAll("[data-factory-select-content]:not(:disabled)").forEach(group => {
+        group.checked = pageBox.checked;
+        group.indeterminate = false;
+      });
+      saveFactorySelection();
+      updateFactoryBatchToolbar();
+      syncPageSelection();
+    });
+    syncPageSelection();
     root.querySelectorAll("[data-factory-select-output]").forEach((checkbox) => {
       checkbox.addEventListener("change", () => {
         const id = checkbox.getAttribute("data-factory-select-output");
@@ -4779,6 +4804,7 @@
         else state.selectedOutputs.delete(id);
         saveFactorySelection();
         updateFactoryBatchToolbar();
+        syncPageSelection();
         // Sync content-level checked state without closing review groups.
         const group = checkbox.closest(".factory-content-rows")?.previousElementSibling;
         const groupBox = group?.querySelector("[data-factory-select-content]");
@@ -4802,6 +4828,7 @@
         const rows = checkbox.closest(".factory-content-bar")?.nextElementSibling;
         rows?.querySelectorAll("[data-factory-select-output]:not(:disabled)").forEach((input) => { input.checked = checkbox.checked; });
         checkbox.indeterminate = false;
+        syncPageSelection();
       });
     });
     root.querySelectorAll("[data-factory-approve-content]").forEach((button) => {
