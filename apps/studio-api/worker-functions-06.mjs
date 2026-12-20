@@ -1593,7 +1593,9 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
       });
       console.info("4632 pre-promotion draft pressure",JSON.stringify({request_id:requestId,...pressure}));
       if(pressure.defer)return {waiting:true,waiting_reason:"production_backpressure",
-        production_request_id:requestId,idea_id:idea.id};
+        production_request_id:requestId,idea_id:idea.id,
+        pressure_reason:pressure.reason,pressure_global:pressure.global??null,
+        pressure_profile:pressure.profile??null};
     }
     const promoteCall = studioInternalJsonRequest(`/api/production-requests/${requestId}/promote`, {});
     await promoteProductionRequestViaI3I4(promoteCall.request, env, promoteCall.url, authorization, ctx);
