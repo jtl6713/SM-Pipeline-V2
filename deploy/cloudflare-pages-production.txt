@@ -1,1 +1,1 @@
-2026-12-19 CT — #5098 0.6.1215-home-refresh-feedback-5098: Home cache-check acknowledgement without additional reads.
+2026-12-20 CT — #3334 0.6.1216-creative-advisory-3334: display subject relevance as a warning on manually selectable and assigned images, not a production veto. No new reads.

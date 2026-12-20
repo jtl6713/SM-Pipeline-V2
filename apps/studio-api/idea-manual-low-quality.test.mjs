@@ -23,7 +23,7 @@ const googleDriveFileId = (record) => record.fields["Google Drive File ID"] || "
 const ideaLibraryFileBytes = (record) => Number(record.fields.File_Size_Bytes || 0);
 const eligible = extractedFunction("ideaLibraryIsEligibleImage", { f, googleDriveFileId });
 const reject = extractedFunction("ideaLibraryRejectReason", {
-  f, ideaLibraryIsEligibleImage: eligible, ideaLibraryIsEligibleVideo: () => false,
+  f, googleDriveFileId, ideaLibraryIsEligibleImage: eligible, ideaLibraryIsEligibleVideo: () => false,
   ideaLibraryFileBytes, ITEM4_MAX_FILE_BYTES: 25 * 1024 * 1024,
   ITEM4_MAX_CLIP_FILE_BYTES: 200 * 1024 * 1024,
 });
@@ -57,11 +57,20 @@ test("Lurie 2, 5, and 6 Low Quality-only images are operator-selectable, not aut
   }
 });
 
-test("strict quality-only exception cannot bypass unrelated exclusions or unusable media", () => {
+test("owner creative flags are advisory; hard exclusions remain effective", () => {
+  for (const reasons of [["Wrong Subject"], ["Low Quality", "Wrong Subject"], [{name:"Wrong Subject"}], "Low Quality, Wrong Subject"]) {
+    const asset = lurie({Exclusion_Reasons: reasons});
+    assert.equal(eligible(asset), false);
+    assert.equal(eligible(asset, {allowLowQuality:true}), true);
+    assert.equal(reject(asset, {allowLowQuality:true}), null);
+    assert.equal(reject(asset, {approvedStoryboard:true}), null);
+  }
   const disallowed = [
-    { Exclusion_Reasons: ["Low Quality", "Wrong Subject"] },
+    { Exclusion_Reasons: ["Wrong Subject", "Watermarked/Branded"] },
     { Exclusion_Reasons: ["Watermarked/Branded"] },
-    { Exclusion_Reasons: ["Wrong Subject"] },
+    { Exclusion_Reasons: ["Wrong Subject"], Rights_Status: "Unknown" },
+    { Exclusion_Reasons: ["Wrong Subject"], Rights_Status: "" },
+    { Exclusion_Reasons: ["Wrong Subject", "Unrecognized Restriction"] },
     { Exclusion_Reasons: "Low Quality, Burned-in Text/Captions" },
     { Do_Not_Use: true },
     { Active: false },
@@ -99,6 +108,12 @@ test("manual browse and suggestions include quality-only images but never preche
   );
   assert.match(mapper, /quality_warning:/);
   assert.match(mapper, /"Low Quality"/);
+  assert.match(mapper, /relevance_warning:/);
+  const map = extractedFunction("mapIdeaLibraryAsset", { f, googleDriveFileId, ideaLibraryIsEligibleVideo:()=>false, ideaLibraryIntakeDate:()=>null });
+  const marked = map(lurie({Exclusion_Reasons:"Low Quality, Wrong Subject"}));
+  assert.equal(marked.quality_warning,"Low Quality");
+  assert.equal(marked.relevance_warning,"Wrong Subject");
+  assert.match(ui, /relevance_warning === "Wrong Subject"/);
 });
 
 test("only an explicit manual POST or exact governed human candidate selection opts in, with validation before watermarking", () => {

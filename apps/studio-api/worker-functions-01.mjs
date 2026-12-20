@@ -7872,15 +7872,17 @@ export function ideaLibraryIsEligibleImage(record, { allowLowQuality = false } =
   if (f(record, "Active") === false) return false;
   if (eligibility === "ineligible") return false;
   if (status && status !== "available") return false;
-  // All exclusion reasons remain authoritative for automation. The ONLY
-  // operator-selectable exception is "Low Quality" by itself: never bypass
-  // Do Not Use, Wrong Subject, Watermarked/Branded, or overlay review.
+  // Automated discovery stays strict. The legacy allowLowQuality flag is
+  // an explicit owner-choice receipt for creative advisories only (not a
+  // generic override). Never bypass source, rights, branding or overlay gates.
   const exclusions = f(record, "Exclusion_Reasons");
   const reasons = (Array.isArray(exclusions) ? exclusions : [exclusions])
     .flatMap((value) => String((value && typeof value === "object" ? value.name : value) || "").split(","))
     .map((value) => value.trim().toLowerCase()).filter(Boolean);
-  if (reasons.some((reason) => reason !== "low quality")) return false;
+  if (reasons.some((reason) => !["low quality", "wrong subject"].includes(reason))) return false;
   if (reasons.length && !allowLowQuality) return false;
+  if (reasons.includes("wrong subject") && !["owned", "licensed", "public domain", "cleared"].includes(
+    String(f(record, "Rights_Status") || "").trim().toLowerCase())) return false;
   const reviewNote = String(f(record, "Potential_Match_Notes") || "");
   if (/QA-ASSET-THIRD-PARTY-OVERLAY:\s*(?:REVIEW|Review required)/i.test(reviewNote)) return false;
   return Boolean(googleDriveFileId(record));
@@ -7953,6 +7955,10 @@ export function ideaLibraryRankAsset(record, { placeKeys, subjectKeys, neighborh
 
 export function mapIdeaLibraryAsset(record, row = {}) {
   const video = ideaLibraryIsEligibleVideo(record);
+  const exclusions = f(record, "Exclusion_Reasons");
+  const creativeReasons = (Array.isArray(exclusions) ? exclusions : [exclusions])
+    .flatMap(value => String((value && typeof value === "object" ? value.name : value) || "").split(","))
+    .map(value => value.trim().toLowerCase());
   return {
     id: record.id,
     name: f(record, "Asset Name"),
@@ -7969,11 +7975,8 @@ export function mapIdeaLibraryAsset(record, row = {}) {
     intake_date: ideaLibraryIntakeDate(record) || null,
     intake_batch_id: row.intake_batch_id || String(f(record, "Intake_Batch_ID") || "").trim() || null,
     // A warning for operator choice, not an automatic-quality endorsement.
-    quality_warning: (Array.isArray(f(record, "Exclusion_Reasons"))
-      ? f(record, "Exclusion_Reasons")
-      : [f(record, "Exclusion_Reasons")])
-      .some((reason) => String((reason && typeof reason === "object" ? reason.name : reason) || "")
-        .trim().toLowerCase() === "low quality") ? "Low Quality" : null,
+    quality_warning: creativeReasons.includes("low quality") ? "Low Quality" : null,
+    relevance_warning: creativeReasons.includes("wrong subject") ? "Wrong Subject" : null,
   };
 }
 /*__STUDIO_WORKER_END:mapIdeaLibraryAsset__*/
@@ -8373,9 +8376,9 @@ export function ideaLibraryRejectReason(record, { allowVideo = false, allowLowQu
       .flatMap(value => String((value && typeof value === "object" ? value.name : value) || "").split(","))
       .map(value => value.trim().toLowerCase()).filter(Boolean);
     // Soft catalog flags are advisory for automation. An operator who already
-    // approved each scene may keep Low Quality or first-party Watermarked/Branded
-    // masters. Hard exclusion reasons still fail closed.
-    const softStoryboardExclusions = new Set(["low quality", "watermarked/branded"]);
+    // approved each scene may keep Low Quality, Wrong Subject, or first-party
+    // Watermarked/Branded masters. Hard exclusion reasons still fail closed.
+    const softStoryboardExclusions = new Set(["low quality", "wrong subject", "watermarked/branded"]);
     const hardExclusions = reasons.filter(reason => !softStoryboardExclusions.has(reason));
     const review = String(f(record, "Potential_Match_Notes") || "");
     if (Boolean(f(record, "Do_Not_Use")) || f(record, "Active") === false)

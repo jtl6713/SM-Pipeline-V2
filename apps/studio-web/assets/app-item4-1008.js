@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1215-home-refresh-feedback-5098";
+  const BUILD_ID = "item4-0.6.1216-creative-advisory-3334";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -3869,6 +3869,7 @@
         ${media}
         ${video ? '<em class="idea-library-card-tag">Clip</em>' : ""}
         ${item.quality_warning === "Low Quality" ? '<em class="idea-library-card-tag">Low quality · manual choice</em>' : ""}
+        ${item.relevance_warning === "Wrong Subject" ? '<em class="idea-library-card-tag">Possible subject mismatch · manual choice</em>' : ""}
         <span>${escapeHtml(name)}</span>
       </div>`;
     }).join("");
@@ -17215,6 +17216,9 @@ function timedScriptAssetLabel(asset, index) {
       if (video) tags.push(`<em class="idea-library-card-tag">Clip</em>`);
       if (item.quality_warning === "Low Quality") {
         tags.push('<em class="idea-library-card-tag" title="Lower quality may reduce final image clarity. You can still select it manually.">Low quality · manual choice</em>');
+      }
+      if (item.relevance_warning === "Wrong Subject") {
+        tags.push('<em class="idea-library-card-tag" title="Subject relevance is advisory. You may select this image and review it at final approval.">Possible subject mismatch · manual choice</em>');
       }
       const blocked = idAttr === "data-library-id" && !checked && Boolean(item.candidate_media_block_reason);
       if (item.candidate_media_block_reason && idAttr === "data-library-id") tags.push(`<em class="idea-library-card-tag" title="${escapeHtml(item.candidate_media_block_reason)}">${escapeHtml(item.candidate_media_block_reason)}</em>`);
