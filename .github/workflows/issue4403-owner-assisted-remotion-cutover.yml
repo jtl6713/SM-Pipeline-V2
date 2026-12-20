@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       same_cap_three:
-        description: 'Release the exact #4756 plus #5137 reviewed renderer source while preserving adaptive cap three; existing drain and terminal inventory checks remain mandatory'
+        description: 'Release the exact #4756 plus #5137 plus #5222 reviewed renderer source while preserving adaptive cap three; existing drain and terminal inventory checks remain mandatory'
         required: false
         type: boolean
         default: false
@@ -69,6 +69,16 @@ jobs:
           diff -u /tmp/expected-delta.txt /tmp/renderer-delta.txt
           # Same-capacity installation is a source-only release; dependency changes require requalification.
           git diff --exit-code 43abd5b7240f56ecda4e7118ace04458aa9a2c36 78faa27ec9f2f703eff42ff974e3b804f6316f72 -- services/remotion-renderer/package.json services/remotion-renderer/package-lock.json
+      - name: Require exact reviewed R5 callback delta and unchanged renderer dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --name-only 78faa27ec9f2f703eff42ff974e3b804f6316f72 69970c0ffeef392b1e2e09454f1c253f080b454a -- services/remotion-renderer | sort > /tmp/r5-renderer-delta.txt
+          printf '%s\\n' services/remotion-renderer/r5-done-callback.js services/remotion-renderer/r5-done-callback.test.js services/remotion-renderer/render-server.js | sort > /tmp/expected-r5-renderer-delta.txt
+          diff -u /tmp/expected-r5-renderer-delta.txt /tmp/r5-renderer-delta.txt
+          git diff --exit-code 43abd5b7240f56ecda4e7118ace04458aa9a2c36 69970c0ffeef392b1e2e09454f1c253f080b454a -- services/remotion-renderer/package.json services/remotion-renderer/package-lock.json
+          git diff --exit-code 69970c0ffeef392b1e2e09454f1c253f080b454a HEAD -- services/remotion-renderer
+      - run: node --test services/remotion-renderer/r5-done-callback.test.js
       - run: python3 -m py_compile repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-terminal-handoff.py
       - run: python3 repair/scripts/issue2846-remotion-terminal-handoff.py --self-test
       - run: python3 repair/scripts/issue4891-ops-idle-gate-test.py
@@ -135,7 +145,7 @@ jobs:
         run: git diff --exit-code 107ad3bae4af918f1269f2888d2233cb25f1da63 "$GITHUB_SHA" -- services/remotion-renderer
       - name: Require exact tested renderer source for same-cap release
         if: inputs.same_cap_three == true
-        run: git diff --exit-code 78faa27ec9f2f703eff42ff974e3b804f6316f72 "$GITHUB_SHA" -- services/remotion-renderer
+        run: git diff --exit-code 69970c0ffeef392b1e2e09454f1c253f080b454a "$GITHUB_SHA" -- services/remotion-renderer
       - name: Require existing verified Runner health for same-cap release
         if: inputs.same_cap_three == true
         run: |
