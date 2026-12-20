@@ -1519,12 +1519,12 @@ export default {
 
       if (url.pathname === "/api/hooks/r5-done") {
         requireConfig(env);
-        return handleR5DoneCallback(request, env, ctx);
+        return await handleR5DoneCallback(request, env, ctx);
       }
 
       if (url.pathname === "/api/hooks/rr2") {
         requireConfig(env);
-        return handleRr2ReviewDecision(request, env, url);
+        return await handleRr2ReviewDecision(request, env, url);
       }
 
       if (url.pathname === "/api/hooks/ttd4" || url.pathname === "/studio/tiktok/complete") {
