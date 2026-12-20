@@ -53,7 +53,7 @@ export function automaticSelectedIdeaAdmission(fields = {}, now = Date.now()) {
   }
   // The candidate editor explicitly clears the auto-assigned receipt on a
   // human save. Machine assignments write their exact nonempty ID list instead.
-  // Only the explicit human receipt can carry the existing Low Quality waiver.
+  // Only the explicit human receipt can carry the creative-advisory waiver (legacy Low Quality flag).
   return {...route, ids, ...(fields.Studio_Candidate_Auto_Assigned_Ids === null ? {allowLowQuality:true} : {})};
 }
 
