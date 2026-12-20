@@ -1,0 +1,21 @@
+name: TikTok auth OAuth scope-gate regression
+on:
+  pull_request:
+    paths:
+      - 'apps/tiktok-auth-la/worker.js'
+      - 'apps/tiktok-auth-nyc/worker.js'
+      - 'apps/tiktok-auth-miami/worker.js'
+      - 'apps/studio-api/tiktok-auth-scope-gate-2554.test.mjs'
+      - '.github/workflows/tiktok-auth-scope-gate-2554.yml'
+permissions:
+  contents: read
+jobs:
+  scope-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test apps/studio-api/tiktok-auth-scope-gate-2554.test.mjs
