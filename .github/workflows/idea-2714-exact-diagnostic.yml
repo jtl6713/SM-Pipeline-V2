@@ -85,6 +85,7 @@ jobs:
                 'status':job.get('status'),
                 'stage':job.get('stage'),
                 'attempts':job.get('attempts'),
+                'production_request_id':job.get('production_request_id'),
                 'last_error':str(job.get('last_error') or '')[:220],
                 'updated_at':job.get('updated_at'),
                 'next_attempt_ms':job.get('next_attempt_ms'),
@@ -95,3 +96,5 @@ jobs:
           PY
 
 # Post-0.10.1362 readback: exact existing idea job, no mutation or DB read.
+
+# Verify only the normal due retry; no mutation.
