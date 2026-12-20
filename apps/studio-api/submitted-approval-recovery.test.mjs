@@ -750,3 +750,36 @@ test("selected-photo orphan reuses the owner-approved revision and exact existin
  const mismatch=await run(null,x=>x.idea.payload.Studio_Selected_VO_Receipt.selection_revision="wrong");
  await assert.rejects(mismatch.go);assert.equal(mismatch.writes.length,0);
 });
+
+test("native manually-selected photo review recovers only the missing committed destination",()=>{
+ const rid="recYRODQWRRkZYjHG",iid="recrCk1TIg055cLtt",cid="recguvicBU92scw6L";
+ const assets=["recUpOTbrTY78qKeV","rec6qUDpKzQclxPfw"],targets=["Instagram","TikTok"];
+ const items=[{platform:"Instagram",output_type:"Carousel",aspect_ratio:"4:5"},{platform:"TikTok",output_type:"Multi-Photo",aspect_ratio:"9:16"}].map(p=>({...p,source_asset_count:2,requires_variant_review:false}));
+ const request={id:"request",airtable_record_id:rid,idea_candidate_id:"idea",promoted_content_item_id:"parent",request_status:"Submitted",
+  production_notes:"origin=prepare-to-review\n\nIdea creative direction",publish_status:{Active:true,Master_Content_Type:"Vertical Short Video",Target_Platforms:targets,Voiceover_Mode:"Use Profile Default"},
+  production_job:{schema_version:"studio.production-job.1",step:"stamp",job_id:"spj",route:"uploaded:photo_sequence",detail:"Waiting for complete committed platform destination handoff"},
+  master_asset_status:"Ready",output_plan_status:"Ready",variant_status:"Ready",
+  master_assets:assets.map((media_asset_record_id,n)=>({media_kind:"photo",media_asset_record_id,google_drive_file_id:"drive"+n,source:"library",authoritative_storage:"google_drive",order:n+1})),
+  output_plan:{schema_version:"item4.output-plan.1",production_request_record_id:rid,source_asset_count:2,photo_count_kind:"multiple-photos",items},
+  variant_manifest:{plan_complete:true,plan_ready_count:4,plan_target_count:4,assets:assets.map(media_asset_record_id=>({media_asset_record_id,variants:Object.fromEntries(["4:5","9:16"].map(r=>[r,{media_asset_record_id,preview_status:"Ready",google_drive_file_id:"drive"}]))}))}};
+ const idea={id:"idea",airtable_record_id:iid,content_profile_id:"profile",status:"Promoted",production_mode:"automatic",production_source:"idea",
+  payload:{Studio_Candidate_Manual_Selection:true,Studio_Photo_Wait_Status:"Not Needed",Studio_Matched_Media_Assets:assets,Production_Target_Platforms:targets,
+   Promoted_Content_Record_ID:cid,"Content Items":[cid],"Production Requests":[rid]}};
+ const parent={id:"parent",airtable_record_id:cid,production_request_id:request.id,content_profile_id:"profile",extras:{Source_Candidate:[iid]}};
+ const fixture={request,idea,parent};
+ assert.equal(guardedAutonomousLibraryRecoveryEligible(fixture),true);
+ for(const alter of [
+ x=>x.idea.payload.Studio_Candidate_Manual_Selection=false,x=>x.idea.payload.Studio_Hold_At="now",
+ x=>x.idea.payload.Studio_Matched_Media_Assets.reverse(),x=>x.request.master_assets[0].source="other",
+ x=>x.request.output_plan.items[1].output_type="Video Draft",x=>x.request.output_plan.items[1].aspect_ratio="4:5",
+ x=>x.request.variant_manifest.assets[0].variants["9:16"].preview_status="Missing",
+ x=>x.request.variant_manifest.plan_ready_count=3,x=>x.request.publish_status.Target_Platforms=["Instagram"],
+ x=>x.parent.production_request_id="other",x=>x.request.promoted_content_item_id=null,
+ x=>x.request.production_notes="not-authorized\norigin=prepare-to-review"
+ ]){const bad=structuredClone(fixture);alter(bad);assert.equal(guardedAutonomousLibraryRecoveryEligible(bad),false);}
+ const plans=items.map((p,n)=>({...p,id:"plan"+n,airtable_record_id:"rec"+String(n).padStart(14,"0"),production_request_id:request.id,enabled:true,updated_at:"now",content_item_id:n===0?parent.id:null,platform_output_id:n===0?"out0":null}));
+ const output={id:"out0",airtable_record_id:"rec0fm2C82wa0ELcG",content_item_id:parent.id,content_profile_id:"profile",platform:"Instagram",studio_output_type:"Carousel",output_status:"In Production",review_status:"Pending Review",auto_publish_enabled:false,error_messages:{Production_Request_Output:[plans[0].airtable_record_id]},production_request_output_text:JSON.stringify([plans[0].airtable_record_id])};
+ const result=planAutonomousLibraryFanout({request,parent,plans,outputs:[output]});
+ assert.equal(result.ok,true);assert.deepEqual(result.links,[]);assert.deepEqual(result.missing.map(p=>p.id),["plan1"]);
+ assert.equal(planAutonomousLibraryFanout({request,parent,plans,outputs:[{...output,production_request_output_text:"[]"}]}).ok,false);
+});

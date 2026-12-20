@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1364-production-progress-3334: deterministic selected-asset retry backoff and exact selection wake; complete saved-plan route coverage required before durable monitor retirement. Exact read-only diagnostic fields; no new recurring database reads. Protected release after exact-head CI.
+2026-12-20 CT — 0.10.1365-native-selected-recovery-3334: same guarded recovery owner and ordinary bounded discovery lane; exact selected native photo plans, missing-only review fanout. Protected release after CI.

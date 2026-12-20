@@ -56,7 +56,7 @@ import { homeApprovedExceptionKind, homeIsUnpublishedFailure, homeOutputInProduc
 import { productionDiagnosticsSummary } from "./production-output-diagnostics.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
 import {exactProductionAgentProfiles,scopedProductionPair} from "./recovery-priority-production-contract.mjs";
-import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, verifySubmittedSelectedPhotoOrphan, bindSelectedPhotoOrphanOwnership, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, autonomousLibraryOrigin, autonomousPhotoWaitOrigin, guardedAutonomousLibraryRecoveryEligible, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent, repairPhotoWaitRequestBacklink } from "./submitted-approval-recovery.mjs";
+import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, verifySubmittedSelectedPhotoOrphan, bindSelectedPhotoOrphanOwnership, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, autonomousLibraryOrigin, autonomousPhotoWaitOrigin, nativeSelectedReviewOrigin, guardedAutonomousLibraryRecoveryEligible, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent, repairPhotoWaitRequestBacklink } from "./submitted-approval-recovery.mjs";
 import {
   studioReadSource,
   studioPipelineReadSource,
@@ -10620,7 +10620,11 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
     if (attemptedSubmitted) break; // one verified fanout attempt per cron tick
     if(agentEvaluation){if(!agentRecoveryHealthy()){agentEvaluation.healthDeferred=true;break;}agentEvaluation.examined++;}
     const photoWaitRecovery = guardedSelectedPhotoOnly && autonomousPhotoWaitOrigin(f(pendingRequest,"Production_Notes"));
-    const libraryRecovery = guardedSelectedPhotoOnly && (autonomousLibraryOrigin(f(pendingRequest,"Production_Notes")) || photoWaitRecovery);
+    const nativeSelectedRecovery = guardedSelectedPhotoOnly && nativeSelectedReviewOrigin(f(pendingRequest,"Production_Notes"));
+    // Apply the same cooldown even if an overlapping legacy discovery lane returns the row.
+    const lastNativeAttempt=Date.parse(String(f(pendingRequest,"Studio_Approval_Recovery_Last_Attempt_At")||""));
+    if(nativeSelectedRecovery&&Number.isFinite(lastNativeAttempt)&&Date.now()-lastNativeAttempt<30*60*1000)continue;
+    const libraryRecovery = guardedSelectedPhotoOnly && (autonomousLibraryOrigin(f(pendingRequest,"Production_Notes")) || photoWaitRecovery || nativeSelectedRecovery);
     if (guardedSelectedPhotoOnly && (windowsOutageRetiredRequest(pendingRequest.id)
       || (!libraryRecovery && !selectedPhotoReviewFanout(f(pendingRequest,"Production_Notes"),f(pendingRequest,"Request_Status"))))) continue;
     let leaseIdeaId = null, leaseToken = null, leaseHeartbeat = null, recoveryProbe = false;
@@ -10669,7 +10673,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         parentIdeaIds: f(parent, "Source_Candidate"),
       };
       const strictProof = verifySubmittedPromotionOwnership(ownership);
-      const autonomousProof = strictProof.safe ? strictProof : verifySubmittedAutonomousOrphan(ownership);
+      const autonomousProof = strictProof.safe ? strictProof : verifySubmittedAutonomousOrphan({...ownership,allowNativeSelected:nativeSelectedRecovery});
       const proof = autonomousProof.safe || !guardedSelectedPhotoOnly || libraryRecovery
         ? autonomousProof : verifySubmittedSelectedPhotoOrphan(ownership,idea.fields,parseStudioProductionJob(pendingRequest));
       if (!proof.safe) {
@@ -10738,7 +10742,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         parentIdeaIds: f(currentParent, "Source_Candidate"),
       };
       const latestStrict = verifySubmittedPromotionOwnership(currentOwnership);
-      const latestAutonomous = latestStrict.safe ? latestStrict : verifySubmittedAutonomousOrphan(currentOwnership);
+      const latestAutonomous = latestStrict.safe ? latestStrict : verifySubmittedAutonomousOrphan({...currentOwnership,allowNativeSelected:nativeSelectedRecovery});
       const latestProof = latestAutonomous.safe || !guardedSelectedPhotoOnly || libraryRecovery
         ? latestAutonomous : verifySubmittedSelectedPhotoOrphan(currentOwnership,currentIdea.fields,parseStudioProductionJob(latest));
       if (!latestProof.safe) continue;
@@ -10770,7 +10774,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
             rest:(path,options)=>supabaseRest(env,path,options),assertOwned:()=>leaseHeartbeat.assertOwned()});
           nativeRequest=bound.request;nativeParents.push(bound.parent);
         }
-        if (libraryRecovery && latestProof.repairParentOwner && latestProof.repairLink
+        if (libraryRecovery && latestProof.repairParentOwner && !nativeSelectedRecovery && latestProof.repairLink
             && nativeIdeas?.length===1 && nativeIdeas[0].airtable_record_id===currentIdea.id
             && nativeParents?.length===0 && siblings?.length===1 && siblings[0].id===nativeRequest.id) {
           leaseHeartbeat.assertOwned();
@@ -10782,7 +10786,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
           });
           nativeParents.push(rebound);
         }
-        if (photoWaitRecovery && latestProof.repairLink && nativeRequest.promoted_content_item_id===null &&
+        if ((photoWaitRecovery || nativeSelectedRecovery) && latestProof.repairLink && nativeRequest.promoted_content_item_id===null &&
             nativeIdeas?.length===1 && nativeParents?.length===1 && siblings?.length===1 &&
             siblings[0].id===nativeRequest.id && nativeIdeas[0].airtable_record_id===currentIdea.id &&
             nativeParents[0].airtable_record_id===currentParent.id) {
@@ -10877,7 +10881,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
       const finalized = libraryRecovery
         ? await finalizeProductionRequestPromotion(env, latest.id, currentIdea, ctx,
             {recoveryHold:true,recoveryReviewOnly:true,skipDirectiveSync:true,
-              resumeExistingProducerOnly:photoWaitRecovery})
+              resumeExistingProducerOnly:photoWaitRecovery || nativeSelectedRecovery})
         : await finalizeProductionRequestPromotion(env, latest.id, currentIdea, ctx);
       if (String(f(finalized?.requestRecord, "Request_Status") || "") === "Promoted") {
         if(agentEvaluation)agentEvaluation.confirmedPromoted++;
@@ -10894,7 +10898,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         }).catch((diagnosticError) => console.warn("Studio approval recovery success diagnostic failed", latest.id, diagnosticError));
         // I4 already exists. Resume only the existing, now-linked production
         // request; never create another content item or replay I3.
-        if (!photoWaitRecovery && (libraryRecovery || Number(finalized.outputFanout?.routed_count || 0) > 0)) {
+        if (!photoWaitRecovery && !nativeSelectedRecovery && (libraryRecovery || Number(finalized.outputFanout?.routed_count || 0) > 0)) {
           try { await enqueueStudioProductionJob(env, latest.id, { resume: true }); } catch {}
         }
         console.info("Studio Submitted approval independently recovered", latest.id, currentParent.id, {
