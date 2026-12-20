@@ -32,7 +32,7 @@ WITH selected AS (
   WHERE p.request_status='Submitted' AND p.publish_status->>'Active'='true'
     AND (p.publish_status->>'Test_Run_ID' IS NULL OR p.publish_status->>'Test_Run_ID'='')
     AND p.production_job->>'step'='stamp' AND p.production_job->>'route'='uploaded:photo_sequence'
-    AND (p.production_notes='origin=autonomous' OR ((p.production_notes='origin=prepare-to-review' OR p.production_notes LIKE E'origin=prepare-to-review\\n%') AND p.production_job->>'detail'='Waiting for complete committed platform destination handoff'
+    AND (p.production_notes='origin=autonomous' OR ((rtrim(split_part(p.production_notes,chr(10),1),chr(13))='origin=prepare-to-review') AND p.production_job->>'detail'='Waiting for complete committed platform destination handoff'
       AND (NULLIF(p.publish_status->>'Studio_Approval_Recovery_Last_Attempt_At','') IS NULL OR p.publish_status->>'Studio_Approval_Recovery_Last_Attempt_At' < to_char(now() AT TIME ZONE 'UTC' - interval '30 minutes','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))))
   ORDER BY attempt ASC NULLS FIRST,p.updated_at DESC NULLS LAST,p.id ASC LIMIT 8
 ), picked AS (
