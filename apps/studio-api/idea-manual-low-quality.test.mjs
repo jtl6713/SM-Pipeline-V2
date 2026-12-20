@@ -23,7 +23,7 @@ const googleDriveFileId = (record) => record.fields["Google Drive File ID"] || "
 const ideaLibraryFileBytes = (record) => Number(record.fields.File_Size_Bytes || 0);
 const eligible = extractedFunction("ideaLibraryIsEligibleImage", { f, googleDriveFileId });
 const reject = extractedFunction("ideaLibraryRejectReason", {
-  f, ideaLibraryIsEligibleImage: eligible, ideaLibraryIsEligibleVideo: () => false,
+  f, googleDriveFileId, ideaLibraryIsEligibleImage: eligible, ideaLibraryIsEligibleVideo: () => false,
   ideaLibraryFileBytes, ITEM4_MAX_FILE_BYTES: 25 * 1024 * 1024,
   ITEM4_MAX_CLIP_FILE_BYTES: 200 * 1024 * 1024,
 });
