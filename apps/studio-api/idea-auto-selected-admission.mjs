@@ -51,7 +51,10 @@ export function automaticSelectedIdeaAdmission(fields = {}, now = Date.now()) {
       if (!Number.isInteger(min) || min<1 || !Number.isInteger(max) || max<minimum || ids.length>max) return null;
     }
   }
-  return {...route, ids};
+  // The candidate editor explicitly clears the auto-assigned receipt on a
+  // human save. Machine assignments write their exact nonempty ID list instead.
+  // Only the explicit human receipt can carry the existing Low Quality waiver.
+  return {...route, ids, ...(fields.Studio_Candidate_Auto_Assigned_Ids === null ? {allowLowQuality:true} : {})};
 }
 
 
@@ -96,7 +99,7 @@ export function automaticSelectedDraftAdmission(idea,request,now=Date.now()){
   const profile=selectedList(i.Content_Profile);
   if(profile.length!==1||!selectedRecordId.test(profile[0])||
       (selectedList(r.Content_Profile).length&&!sameSelected(r.Content_Profile,profile)))return null;
-  return {content_type:selection.content_type,platforms:selection.platforms,ids:selection.ids,request_id:request.id};
+  return {content_type:selection.content_type,platforms:selection.platforms,ids:selection.ids,request_id:request.id,...(selection.allowLowQuality===true ? {allowLowQuality:true} : {})};
 }
 
 // Supabase typed parent/destination absence must be proven, not inferred from
@@ -160,9 +163,12 @@ export async function qualifyAutomaticSelection(env,idea,selectedAdmission,{firs
     // technical retry errors, not a false claim that the owner needs photos.
     const assets=[];
     for (const id of selectedAdmission.ids) assets.push(await airtableFetch(env,env.AIRTABLE_MEDIA_TABLE_ID,id));
-    const qualification=qualifyNativePhotoSelection(selectedAdmission.ids,assets,profileId,ideaLibraryRejectReason);
+    const allowLowQuality = selectedAdmission.allowLowQuality===true &&
+      idea.fields?.Studio_Candidate_Manual_Selection===true && idea.fields?.Studio_Candidate_Auto_Assigned_Ids===null &&
+      sameSelected(idea.fields?.Studio_Matched_Media_Assets,selectedAdmission.ids);
+    const qualification=qualifyNativePhotoSelection(selectedAdmission.ids,assets,profileId,ideaLibraryRejectReason,{allowLowQuality});
     if (!qualification.ok)return {status:"waiting_assets",reason:qualification.reason};
-    return {status:"ready",profileId,libraryIds:selectedAdmission.ids,contentType:selectedAdmission.content_type,platforms:selectedAdmission.platforms};
+    return {status:"ready",profileId,libraryIds:selectedAdmission.ids,contentType:selectedAdmission.content_type,platforms:selectedAdmission.platforms,...(allowLowQuality ? {allowLowQuality:true} : {})};
 }
 
 export async function validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,deps) {
@@ -179,6 +185,7 @@ export async function validateAutomaticSelection(env,idea,lease,plan,selectedAdm
     plan.libraryIds=qualification.libraryIds;
     plan.contentType=qualification.contentType;
     plan.platforms=qualification.platforms;
+    if(qualification.allowLowQuality===true)plan.allowLowQuality=true;
   return null;
 }
 

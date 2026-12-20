@@ -28,3 +28,13 @@ test("typed canonical request, parent and all plan rows must prove empty, includ
  assert.ok(paths.some(p=>p.startsWith("production_request_outputs?")&&!p.includes("enabled")));
  for(mode of ["ambiguousIdea","wrongOwner","promoted","parent","output","unavailable"])assert.equal(await verifyEmptySelectedDraftRequest({},idea,request,{rest}),false,mode);
 });
+
+
+test("explicit human selection waiver survives exact empty draft resume, never an automatic receipt",()=>{
+ const human={...idea,fields:{...idea.fields,Studio_Candidate_Auto_Assigned_Ids:null}};
+ assert.equal(automaticSelectedDraftCandidate(human.fields,now).allowLowQuality,true);
+ assert.equal(automaticSelectedDraftAdmission(human,request,now).allowLowQuality,true);
+ const machine={...idea,fields:{...idea.fields,Studio_Candidate_Auto_Assigned_Ids:ids}};
+ assert.equal(automaticSelectedDraftAdmission(machine,request,now).allowLowQuality,undefined);
+ assert.equal(automaticSelectedDraftAdmission(human,{...request,fields:{...request.fields,Studio_Master_Asset_Count:1}},now),null);
+});

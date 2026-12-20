@@ -12159,10 +12159,10 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
           if(qualification.status!=="ready"||JSON.stringify(qualification.libraryIds)!==JSON.stringify(selectedResume.ids))
             throw new HttpError(409,"Selected native draft source no longer qualified");
           await assertOwned();
-          await attachItem4LibraryAssetIds(env,current.id,selectedResume.ids,authorization);
+          await attachItem4LibraryAssetIds(env,current.id,selectedResume.ids,authorization,{allowLowQuality:qualification.allowLowQuality===true});
         },
       });
-    }else if(!libraryRecovery && !listenerOwned)await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);
+    }else if(!libraryRecovery && !listenerOwned)await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization,{allowLowQuality:plan.allowLowQuality===true});
   }
   requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
   const notes = String(f(requestRecord, "Production_Notes") || "");

@@ -101,7 +101,7 @@ test("manual browse and suggestions include quality-only images but never preche
   assert.match(mapper, /"Low Quality"/);
 });
 
-test("only an explicit manual POST opts into low-quality attachment, with validation before watermarking", () => {
+test("only an explicit manual POST or exact governed human candidate selection opts in, with validation before watermarking", () => {
   const attach = workerFunctions.slice(
     workerFunctions.indexOf("export async function attachItem4LibraryAssets"),
     workerFunctions.indexOf("/*__STUDIO_WORKER_END:attachItem4LibraryAssets__*/"),
@@ -114,7 +114,17 @@ test("only an explicit manual POST opts into low-quality attachment, with valida
     workerFunctions.indexOf("export async function attachItem4LibraryAssetIds"),
     workerFunctions.indexOf("/*__STUDIO_WORKER_END:attachItem4LibraryAssetIds__*/"),
   );
-  assert.doesNotMatch(internal, /allow_low_quality/);
+  // New #3334 policy: the already committed human selection may be carried
+  // through the governed native dispatcher; default automatic calls stay strict.
+  assert.match(internal, /allowLowQuality = false/);
+  assert.match(internal, /allowLowQuality === true \? \{allow_low_quality:true\} : \{\}/);
+  const admission = fs.readFileSync(path.join(here,"idea-auto-selected-admission.mjs"),"utf8");
+  assert.match(admission, /Studio_Candidate_Auto_Assigned_Ids === null \? \{allowLowQuality:true\}/);
+  assert.match(admission, /Studio_Candidate_Manual_Selection===true && idea\.fields\?\.Studio_Candidate_Auto_Assigned_Ids===null/);
+  assert.match(admission, /sameSelected\(idea\.fields\?\.Studio_Matched_Media_Assets,selectedAdmission\.ids\)/);
+  const dispatcher = fs.readFileSync(path.join(here,"worker-functions-04.mjs"),"utf8");
+  assert.match(dispatcher, /selectedResume\.ids,authorization,\{allowLowQuality:qualification\.allowLowQuality===true\}/);
+  assert.match(dispatcher, /plan\.libraryIds, authorization,\{allowLowQuality:plan\.allowLowQuality===true\}/);
   assert.match(ui, /media_asset_ids: \[id\],[\s\S]{0,125}allow_low_quality: true/);
   assert.match(ui, /await attachSelectedLibraryAssetsOneByOne\(requestId, mediaAssetIds/);
   assert.match(ui, /await attachSelectedLibraryAssetsOneByOne\(requestId, toAdd/);

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import { automaticIdeaRouteDefaults, automaticSelectedIdeaAdmission, validateExistingCandidateAssignment, qualifyAutomaticSelection, validateAutomaticSelection } from "./idea-auto-selected-admission.mjs";
 const ids=Array.from({length:9},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
 const broad={Candidate_Status:"Generated",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Studio_Photo_Wait_Status:"Not Needed",Studio_Candidate_Manual_Selection:true,Studio_Matched_Media_Assets:ids,Production_Config_Notes:"media_asset_ids="+ids.join(","),Suggested_Format:["Thread"],Suggested_Platforms:["Threads","X"],Asset_Sourcing_Mode:"existing",Asset_Readiness:"Needs new media"};
@@ -95,4 +96,79 @@ test("watcher validation accepts narrated projection without entering native adm
  assert.equal(validateExistingCandidateAssignment(p),true);
  for(const patch of [{Production_Include_Voiceover:"No"},{Studio_Production_Mode:"manual"},{Studio_Hold_At:"held"},{Production_Carousel_Slide_Count_Max:11},{Studio_Matched_Media_Assets:ids.slice(1)},{Studio_Selected_VO_Pending:{status:"queued"}},{"Production Requests":["recOther"]}])assert.equal(validateExistingCandidateAssignment({...p,...patch}),false);
  assert.equal(validateExistingCandidateAssignment(broad),true);
+});
+
+
+test("explicit candidate-save receipt carries low-quality advisory; automatic and ambiguous selections do not",()=>{
+ const selected=ids.slice(0,8);
+ const base={...broad,Production_Content_Type:"Carousel",Production_Target_Platforms:["Instagram","TikTok"],
+   Production_Carousel_Slide_Count_Mode:"Target range",Production_Carousel_Slide_Count_Min:5,Production_Carousel_Slide_Count_Max:8,
+   Studio_Matched_Media_Assets:selected,Production_Config_Notes:"media_asset_ids="+selected.join(",")};
+ assert.equal(automaticSelectedIdeaAdmission({...base,Studio_Candidate_Auto_Assigned_Ids:null}).allowLowQuality,true);
+ for(const marker of [undefined,[],selected,"",false]) {
+   assert.equal(automaticSelectedIdeaAdmission({...base,Studio_Candidate_Auto_Assigned_Ids:marker}).allowLowQuality,undefined);
+ }
+ assert.equal(automaticSelectedIdeaAdmission({...base,Studio_Candidate_Auto_Assigned_Ids:null,Studio_Hold_At:"held"}),null);
+ assert.equal(automaticSelectedIdeaAdmission({...base,Studio_Candidate_Auto_Assigned_Ids:null,Studio_Production_Mode:"manual"}),null);
+});
+test("owner reviewed native ordered selection passes the narrow low quality waiver only; hard blockers remain",async()=>{
+ const profileId="rec00000000000099",selected=ids.slice(0,8);
+ const fields={...broad,Content_Profile:[profileId],Production_Content_Type:"Carousel",Production_Target_Platforms:["Instagram","TikTok"],
+   Studio_Matched_Media_Assets:selected,Production_Config_Notes:"media_asset_ids="+selected.join(","),Studio_Candidate_Auto_Assigned_Ids:null};
+ const idea={id:"rec00000000000098",fields};
+ const admission=automaticSelectedIdeaAdmission(fields);
+ const make=id=>({id,fields:{Content_Profile:[profileId],Media_Class:"Image",Asset_Role:"Raw Photo",Active:true,
+   Do_Not_Use:false,Classification_Status:"Classified",Asset_Status:"Available",Rights_Status:"Owned","Google Drive File ID":"drive-"+id,
+   "Asset Name":"Photo "+id}});
+ let assets=selected.map(make);
+ const f=(r,k)=>r?.fields?.[k];
+ const deps={f,firstLinkedRecordId:v=>v?.[0],STUDIO_IDEA_PROFILE_TABLE_ID:"profile",
+   airtableFetch:async(_e,table,id)=>table==="profile"?{id,fields:{Active:true,Autonomous_Produce_Enabled:true}}:assets.find(a=>a.id===id),
+   ideaLibraryRejectReason:(a,{allowLowQuality}={})=>a.fields.overlay?"overlay review":a.fields.lowQuality&&!allowLowQuality?"low quality":null,
+   readyProductionFinishClaim:async(_b,_l,p)=>p};
+ const env={STUDIO_MEDIA:{},AIRTABLE_MEDIA_TABLE_ID:"media"};
+ assets[6].fields.lowQuality=true;
+ const plan={};
+ assert.equal(await validateAutomaticSelection(env,idea,{},plan,admission,deps),null);
+ assert.deepEqual(plan,{libraryIds:selected,contentType:"Carousel",platforms:["Instagram","TikTok"],allowLowQuality:true});
+ const automatic={...idea,fields:{...fields,Studio_Candidate_Auto_Assigned_Ids:selected}};
+ assert.match((await qualifyAutomaticSelection(env,automatic,automaticSelectedIdeaAdmission(automatic.fields),deps)).reason,/low quality/);
+ assert.match((await qualifyAutomaticSelection(env,automatic,admission,deps)).reason,/low quality/);
+ for(const [patch,reason] of [[{overlay:true},/overlay/],[{Do_Not_Use:true},/Do Not Use/],[{Rights_Status:"Unknown"},/rights/],
+   [{Raw_Source_Eligibility:"Ineligible"},/eligibility/],[{"Google Drive File ID":""},/master/],
+   [{Content_Profile:["rec00000000000097"]},/profile/],[{"Google Drive File ID":"drive-"+selected[0]},/duplicate/]]){
+   assets=selected.map(make);Object.assign(assets[6].fields,{lowQuality:true,...patch});
+   assert.match((await qualifyAutomaticSelection(env,idea,admission,deps)).reason,reason);
+ }
+});
+
+
+test("real library guard leaves only explicit low quality advisory nonblocking and transport forwards only true",async()=>{
+ const source=readFileSync(new URL("./worker-functions-01.mjs",import.meta.url),"utf8");
+ const extract=name=>{
+   const start=source.indexOf("export function "+name+"(")>=0?source.indexOf("export function "+name+"("):source.indexOf("export async function "+name+"(");
+   assert.ok(start>=0,name);
+   const end=source.indexOf("/*__STUDIO_WORKER_END:"+name+"__*/",start);
+   assert.ok(end>start,name);
+   return source.slice(start,end).replace(/^export /,"");
+ };
+ const f=(r,k)=>r.fields[k];
+ const getter=new Function("f","ownerOverrideReceiptCurrent","googleDriveFileId",extract("ideaLibraryIsEligibleImage")+"\nreturn ideaLibraryIsEligibleImage;");
+ const eligible=getter(f,r=>r.overrideValid!==false,r=>r.fields["Google Drive File ID"]);
+ const row={id:ids[0],fields:{Media_Class:"Image",Classification_Status:"Classified",Asset_Status:"Available",Active:true,
+   Raw_Source_Eligibility:"Eligible",Exclusion_Reasons:["Low Quality"],"Google Drive File ID":"source"}};
+ assert.equal(eligible(row),false);
+ assert.equal(eligible(row,{allowLowQuality:true}),true);
+ for(const patch of [{Exclusion_Reasons:["Low Quality","Wrong Subject"]},{Exclusion_Reasons:["Watermarked/Branded"]},
+   {Do_Not_Use:true},{Active:false},{Raw_Source_Eligibility:"Ineligible"},{Classification_Status:"Needs Review"},
+   {"Google Drive File ID":""},{Potential_Match_Notes:"QA-ASSET-THIRD-PARTY-OVERLAY: REVIEW"}])
+   assert.equal(eligible({...row,fields:{...row.fields,...patch}},{allowLowQuality:true}),false,JSON.stringify(patch));
+ assert.equal(eligible({...row,overrideValid:false},{allowLowQuality:true}),false);
+ const attach=new Function("attachItem4LibraryAssets",extract("attachItem4LibraryAssetIds")+"\nreturn attachItem4LibraryAssetIds;")(
+   async req=>req.json());
+ assert.deepEqual(await attach({},ids[0],ids,{}),{media_asset_ids:ids});
+ assert.deepEqual(await attach({},ids[0],ids,{},{allowLowQuality:true}),{media_asset_ids:ids,allow_low_quality:true});
+ const dispatch=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+ assert.ok(dispatch.includes("selectedResume.ids,authorization,{allowLowQuality:qualification.allowLowQuality===true}"));
+ assert.ok(dispatch.includes("plan.libraryIds, authorization,{allowLowQuality:plan.allowLowQuality===true}"));
 });
