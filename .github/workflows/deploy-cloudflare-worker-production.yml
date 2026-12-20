@@ -1162,10 +1162,15 @@ jobs:
                 });
                 const response=await env.STUDIO_API.fetch(internal);
                 const d=await response.json().catch(()=>({}));
+                const b=d.buildDiagnostic;
+                const buildDiagnostic=b&&typeof b.sourceComplete==="boolean"&&["valid","unavailable"].includes(b.before)&&
+                  ["valid","unavailable","not_attempted"].includes(b.after)&&["same","different","not_comparable"].includes(b.snapshot)&&
+                  ["source_incomplete","before_unavailable","after_unavailable","snapshot_changed_during_build","sealed","invalid_seal"].includes(b.seal)
+                  ?{sourceComplete:b.sourceComplete,before:b.before,after:b.after,snapshot:b.snapshot,seal:b.seal}:undefined;
                 return Response.json({ok:d.ok===true,proofOnly:d.proofOnly===true,refreshRequested:d.refreshRequested,
                   source:d.source,sourceCurrentness:d.sourceCurrentness,sourceVerifiedAt:d.sourceVerifiedAt,
                   generation:d.generation,observedAt:d.observedAt,authorizedProfileCount:d.authorizedProfileCount,
-                  scopeMatched:d.scopeMatched,reason:d.reason},{status:response.status,headers:{"Cache-Control":"no-store"}});
+                  scopeMatched:d.scopeMatched,reason:d.reason,buildDiagnostic},{status:response.status,headers:{"Cache-Control":"no-store"}});
               }
               const scriptedFeedbackProbe = url.pathname === "/$TOKEN/scripted-short-revise-probe";
               const scriptedMulti = scriptedFeedbackProbe && url.searchParams.get("mode") === "multi";
