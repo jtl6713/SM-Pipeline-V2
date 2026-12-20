@@ -128,9 +128,9 @@ test("Chicago Winters assets with exclusions are screened before watermark, then
     worker.indexOf("/*__STUDIO_WORKER_END:ideaLibraryIsEligibleImage__*/"));
   assert.match(image, /Exclusion_Reasons/);
   assert.match(image, /Potential_Match_Notes/);
-  // Automation still fails closed for every exclusion. Low Quality is the
-  // sole explicitly authorized *manual* exception; other reasons stay blocked.
-  assert.match(image, /reasons\.some\(\(reason\) => reason !== "low quality"\)/);
+  // Automation still fails closed for every exclusion. Low Quality and Wrong
+  // Subject are the explicit creative-only manual exceptions; other reasons stay blocked.
+  assert.match(image, /reasons\.some\(\(reason\) => !\["low quality", "wrong subject"\]\.includes\(reason\)\)/);
   assert.match(image, /reasons\.length && !allowLowQuality/);
   const matching = worker.slice(worker.indexOf("async function evaluateAndMaybeAttachWaitingIdeaPhotos("),
     worker.indexOf("/*__STUDIO_WORKER_END:evaluateAndMaybeAttachWaitingIdeaPhotos__*/"));
