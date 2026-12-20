@@ -1,0 +1,267 @@
+name: Original generated gallery covers 4874
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/original-covers-4874.yml', 'deploy/original-covers-4874.txt']
+  push:
+    branches: [main]
+    paths: ['deploy/original-covers-4874.txt']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: stuck-native-gallery-resume
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          python - <<'PY'
+          import textwrap
+          from pathlib import Path
+          body=Path('.github/workflows/original-covers-4874.yml').read_text().split('\n  resume:\n',1)[1]
+          assert body.count('Assert-Scope $item')==2 and body.count('/jobs/studio-produce/resume')==1
+          assert body.count('-Method POST')==1 and 'CreateNew' in body and 'resume=$true' in body
+          assert all(key not in body.lower() for key in ('/approve','/publish','/schedule','force=$true','-method patch','-method delete'))
+          assert 'recnwvx7pnwTDO71P' not in body
+          script=textwrap.dedent(body.split("<<'PS1'\n",1)[1].split("\n          PS1",1)[0])
+          assert len(script)<8000
+          Path('/tmp/check-cover.ps1').write_text(script)
+          Path('/tmp/guard.ps1').write_text(script[script.index('$scope = @('):script.index('function Assert-Scope')])
+          PY
+      - shell: pwsh
+        run: |
+          $tokens=$null; $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile('/tmp/check-cover.ps1',[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw 'invalid_script' }
+          . /tmp/guard.ps1
+          if ($scope.Count -ne 2) { throw 'scope' }
+          foreach ($item in $scope) {
+            $r=@{airtable_record_id=$item.request;request_status='Promoted';promoted_content_item_id='p';jid=$item.job;step='escalated';stamp=[DateTimeOffset]::FromUnixTimeMilliseconds($item.stamp);err='Native gallery generated cover provenance missing'}
+            $rows=@($item.family.Split(',') | ForEach-Object {
+              $n=[int]$_
+              $o=@{output_number=$n;content_item_id='p';platform='Instagram';auto_publish_enabled=$false;do_not_publish=$false;output_status='In Production';render_status='Native Photo Route';review_status='Pending Review';publish_status='Ready to Publish';publish_retry_eligible=$true}
+              if ($n -in @(13321,13432)) { $o.platform='Facebook' }
+              if ($n -eq 13431) { $o.platform='TikTok'; $o.review_status='Review Sent' }
+              if ($n -in @(13431,13432)) {
+                $o.do_not_publish=$true; $o.publish_hold_source='pipeline'; $o.publish_hold_reason='Recovery fanout requires separate safety verification before publishing.'
+                $o.output_status='Ready for Review'; $o.publish_status='Not Ready'
+              }
+              [pscustomobject]$o
+            })
+            Test-GalleryScope $item $r $rows
+            foreach ($bad in @('stamp','hold','identity','progress')) {
+              $rr=$r.Clone(); $copy=@($rows | ForEach-Object { $_.psobject.Copy() })
+              if ($bad -eq 'stamp') { $rr.stamp=$rr.stamp.AddSeconds(1) }
+              if ($bad -eq 'hold') { $copy[0].do_not_publish=$true }
+              if ($bad -eq 'identity') { $rr.jid='different' }
+              if ($bad -eq 'progress') { $copy[0].review_status='Approved' }
+              $failed=$false
+              try { Test-GalleryScope $item $rr $copy } catch { $failed=$true }
+              if (!$failed) { throw 'unsafe guard' }
+            }
+          }
+  resume:
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify protected Runner release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(cat deploy/original-covers-4874.txt)" = "ef014837b99246aebd3bc2a10847bca4e40cb4b7 13320,13321,13428"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50683132548" | jq -e '.head_sha=="ef014837b99246aebd3bc2a10847bca4e40cb4b7" and .event=="push" and .head_branch=="main" and .conclusion=="success" and .name=="Deploy Pipeline Runner via Ops Dashboard"' >/dev/null
+      - name: Wait for the repaired runner version
+        shell: bash
+        run: |
+          set -euo pipefail
+          ready=0
+          for i in $(seq 1 90); do
+            if curl -fsS --max-time 20 'https://pipeline.chicagoshining.com/health' -o /tmp/runner-health.json \
+              && jq -e '.ok==true and .service=="pipeline-runner" and .version=="2026-12-20-gallery-source-proof-4874" and .studio_write_source=="supabase" and .supabase_pipeline_writes==true' /tmp/runner-health.json >/dev/null; then
+              ready=$((ready + 1))
+              if [ "$ready" -ge 3 ]; then
+                echo "runner_version_ready=PASS"
+                exit 0
+              fi
+              sleep 10
+              continue
+            fi
+            ready=0
+            sleep 20
+          done
+          echo "runner_version_ready=FAILED"
+          exit 1
+      - name: Authenticate existing Operations control
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            [ -n "$candidate" ] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/ops-catalog.json -w '%{http_code}' \
+              -H "Authorization: Bearer $candidate" "https://ops.chicagoshining.com/api/catalog" || true)
+            if [ "$code" = 200 ] && jq -e '.ok==true' /tmp/ops-catalog.json >/dev/null 2>&1; then
+              echo "::add-mask::$candidate"
+              echo "OPS_RUN_TOKEN=$candidate" >> "$GITHUB_ENV"
+              echo "authorized_ops=PASS"
+              exit 0
+            fi
+          done
+          echo "authorized_ops=FAILED"
+          exit 1
+      - name: Resume only the two verified original jobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat >/tmp/stuck-gallery-resume.ps1 <<'PS1'
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          function Read-Rows($response) {
+            $rows = @($response)
+            if ($rows.Count -eq 1 -and $rows[0] -is [System.Array]) { $rows = @($rows[0]) }
+            return $rows
+          }
+          $health = Invoke-RestMethod -Uri "http://127.0.0.1:3350/health" -TimeoutSec 15
+          if ($health.ok -ne $true -or $health.version -ne "2026-12-20-gallery-source-proof-4874" -or $health.studio_write_source -ne "supabase") { throw "runner_source_not_verified" }
+          $p = Join-Path (Get-Location) "Services\pipeline-runner\service\.env"
+          if (-not (Test-Path $p)) { throw "runner_env_unavailable" }
+          $line = @(Get-Content $p | Where-Object { $_ -match '^\s*PIPELINE_RUNNER_SHARED_SECRET\s*=' }) | Select-Object -Last 1
+          if (-not $line) { throw "runner_auth_unavailable" }
+          $secret = ([string]$line -split "=",2)[1].Trim().Trim('"', "'")
+          if (-not $secret) { throw "runner_auth_empty" }
+          $settings = @{}
+          Get-Content $p | ForEach-Object {
+            if ($_ -match '^\s*(SUPABASE_URL|SUPABASE_SERVICE_ROLE_KEY)\s*=(.*)$') {
+              $settings[$Matches[1]] = $Matches[2].Trim().Trim('"', "'")
+            }
+          }
+          if (-not $settings["SUPABASE_URL"] -or -not $settings["SUPABASE_SERVICE_ROLE_KEY"]) { throw "canonical_read_unavailable" }
+          $base = $settings["SUPABASE_URL"].TrimEnd('/')
+          $key = $settings["SUPABASE_SERVICE_ROLE_KEY"]
+          $headers = @{apikey=$key;Authorization="Bearer $key"}
+          $work = Invoke-RestMethod -Uri "http://127.0.0.1:3350/admin/workload" -Headers @{"X-Pipeline-Secret"=$secret} -TimeoutSec 12
+          if ($work.ok -ne $true -or $work.enabled -ne $true -or $work.database_circuit_phase -ne "closed" -or $work.admission_paused -ne $false -or $work.smv1_maintenance_active -ne $false) { throw "governor_closed" }
+          try {
+            $probe = Invoke-RestMethod -Uri "http://127.0.0.1:3333/status/job-20261220171823-72cfc3fe-90d18a0a4985fde26692458cf383b600" -TimeoutSec 10
+            if ($probe.status -cin @("completed","failed","queued","rendering","running")) { Write-Output ("render13399_status="+$probe.status) }
+          } catch { Write-Output "render13399_status=unavailable" }
+          $scope = @(
+            @{request="recHNFhAxGvyA7bGn";job="spj-f2192968c563";stamp=1797752887849;family="13320,13321"}
+            @{request="rec9EZBnVSDmYpBVT";job="spj-1be3c687e13d";stamp=1797800920810;family="13428,13431,13432"}
+          )
+          function Test-GalleryScope($item,$r,$outputs) {
+            if ($r.airtable_record_id -cne $item.request -or $r.request_status -cne "Promoted" -or !$r.promoted_content_item_id -or $r.jid -cne $item.job -or $r.step -cne "escalated" -or $r.paused -or $r.err -cne "Native gallery generated cover provenance missing") { throw "request_changed" }
+            if (!$r.stamp -or ([DateTimeOffset]$r.stamp).ToUnixTimeMilliseconds() -ne $item.stamp) { throw "terminal_revision_changed" }
+            if ((($outputs.output_number | Sort-Object) -join ",") -cne $item.family) { throw "family_changed" }
+            foreach ($o in $outputs) {
+              $expected=@{'13320'='Instagram';'13321'='Facebook';'13428'='Instagram';'13431'='TikTok';'13432'='Facebook'}
+              if ($o.content_item_id -ne $r.promoted_content_item_id -or $o.platform -cne $expected[[string]$o.output_number] -or $o.test_run_id -or $o.render_status -cne "Native Photo Route") { throw "ownership_changed" }
+              if ($o.auto_publish_enabled -ne $false -or $o.published_at -or $o.platform_post_url -or $o.production_approved_at -or $o.studio_scheduled_at -or $o.scheduled_post_date -or $o.remotion_job_id) { throw "output_fenced" }
+              if ($o.output_number -in @(13431,13432)) {
+                if ($o.do_not_publish -ne $true -or $o.publish_hold_source -cne "pipeline" -or $o.publish_hold_reason -cne "Recovery fanout requires separate safety verification before publishing." -or $o.output_status -ne "Ready for Review" -or $o.publish_status -ne "Not Ready" -or $o.review_status -notin @("Review Sent","Pending Review")) { throw "sibling_changed" }
+                continue
+              }
+              if ($o.do_not_publish -ne $false -or $o.publish_hold_reason -or $o.publish_hold_set_at -or $o.publish_hold_source -or $o.output_status -cne "In Production" -or $o.review_status -cne "Pending Review" -or $o.publish_status -cne "Ready to Publish" -or $o.publish_retry_eligible -ne $true) { throw "output_progressed" }
+            }
+          }
+          function Assert-Scope($item) {
+            $rows = @(Read-Rows (Invoke-RestMethod -Uri ($base + "/rest/v1/production_requests?airtable_record_id=eq." + $item.request + "&select=airtable_record_id,request_status,promoted_content_item_id,jid:production_job->>job_id,stamp:production_job->>updated_at,step:production_job->>step,err:production_job->>error,paused:production_job->paused&limit=2") -Headers $headers -TimeoutSec 20))
+            if ($rows.Count -eq 1 -and $rows[0] -is [System.Array]) { $rows = @($rows[0]) }
+            if ($rows.Count -ne 1 -or ([string]$rows[0].promoted_content_item_id) -notmatch '^[a-f0-9-]{36}$') { throw "request_unverified" }
+            $uri = $base + "/rest/v1/platform_outputs?content_item_id=eq." + $rows[0].promoted_content_item_id + "&select=content_item_id,output_number,platform,output_status,render_status,review_status,publish_status,do_not_publish,auto_publish_enabled,published_at,platform_post_url,remotion_job_id,studio_scheduled_at,scheduled_post_date,publish_retry_eligible,publish_hold_source,publish_hold_reason,publish_hold_set_at,production_approved_at,test_run_id&limit=4"
+            $outputs = @(Read-Rows (Invoke-RestMethod -Uri $uri -Headers $headers -TimeoutSec 20))
+            if ($outputs.Count -eq 1 -and $outputs[0] -is [System.Array]) { $outputs = @($outputs[0]) }
+            Test-GalleryScope $item $rows[0] $outputs
+          }
+          foreach ($item in $scope) { Assert-Scope $item }
+          $marker = Join-Path (Split-Path $p) ".original-covers-2650-2819-4874-once"
+          $fs = [System.IO.File]::Open($marker,[System.IO.FileMode]::CreateNew,[System.IO.FileAccess]::Write)
+          $fs.Dispose()
+          foreach ($item in $scope) {
+            Assert-Scope $item
+            $body = @{ production_request_record_id=$item.request; resume=$true } | ConvertTo-Json -Compress
+            $reply = Invoke-RestMethod -Uri "http://127.0.0.1:3350/jobs/studio-produce/resume" -Method POST -Headers @{"X-Pipeline-Secret"=$secret} -Body $body -ContentType "application/json" -TimeoutSec 45
+            if ($reply.ok -ne $true -or $reply.production_request_record_id -ne $item.request -or $reply.accepted -ne $true) { throw "exact_resume_not_accepted $($item.request)" }
+            Write-Output ("stuck_gallery_resume_accepted=true request=" + $item.request)
+          }
+          PS1
+          pwsh -NoProfile -NonInteractive -Command '$tokens = $null; $errors = $null; [System.Management.Automation.Language.Parser]::ParseFile("/tmp/stuck-gallery-resume.ps1", [ref]$tokens, [ref]$errors) | Out-Null; if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }'
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          Path('/tmp/stuck-gallery-resume-command.json').write_text(json.dumps({
+              'command': Path('/tmp/stuck-gallery-resume.ps1').read_text(), 'confirm': True
+          }))
+          PY
+          job=''
+          for attempt in $(seq 1 36); do
+            code=$(curl -sS --max-time 25 -o /tmp/stuck-gallery-start.json -w '%{http_code}' \
+              -X POST 'https://ops.chicagoshining.com/api/shell' \
+              -H "Authorization: Bearer $OPS_RUN_TOKEN" -H 'Content-Type: application/json' \
+              --data-binary @/tmp/stuck-gallery-resume-command.json || true)
+            if [ "$code" = 200 ] || [ "$code" = 202 ]; then
+              job=$(jq -er '.job.id // .jobId' /tmp/stuck-gallery-start.json)
+              echo "stuck_gallery_ops_admitted=$job"
+              break
+            fi
+            if [ "$code" != 409 ]; then
+              echo "stuck_gallery_ops_http=$code"
+              jq -c '{ok,error,message,jobId,job:{id:.job.id,status:.job.status}}' /tmp/stuck-gallery-start.json 2>/dev/null || true
+              exit 1
+            fi
+            echo "stuck_gallery_ops_busy attempt=$attempt"
+            sleep 10
+          done
+          [ -n "$job" ] || { echo "stuck_gallery_ops_busy=FAILED"; exit 1; }
+          for i in $(seq 1 80); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_RUN_TOKEN" \
+              "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/stuck-gallery-result.json
+            status=$(jq -r '.job.status // empty' /tmp/stuck-gallery-result.json)
+            if [ "$status" = ok ]; then
+              jq -r '.job.log // ""' /tmp/stuck-gallery-result.json > /tmp/stuck-gallery-safe-readback.log
+              grep -Eo 'render13399_status=(completed|failed|queued|rendering|running|unavailable)hAxGvyA7bGn rec9EZBnVSDmYpBVT; do
+                test "$(grep -Ec "(^|[[:space:]])stuck_gallery_resume_accepted=true request=$rid[[:space:]]*$" /tmp/stuck-gallery-safe-readback.log)" = 1
+              done
+              echo "stuck_gallery_resume=PASS"
+              exit 0
+            fi
+            if [ "$status" = failed ]; then
+              echo "stuck_gallery_resume=FAILED"
+              echo 'inspect exact admitted Ops job before further action'
+              exit 1
+            fi
+            sleep 3
+          done
+          echo "stuck_gallery_resume=NOT_VERIFIED"
+          exit 1
+ /tmp/stuck-gallery-safe-readback.log || true
+              for rid in recHNFhAxGvyA7bGn rec9EZBnVSDmYpBVT; do
+                test "$(grep -Ec "(^|[[:space:]])stuck_gallery_resume_accepted=true request=$rid[[:space:]]*$" /tmp/stuck-gallery-safe-readback.log)" = 1
+              done
+              echo "stuck_gallery_resume=PASS"
+              exit 0
+            fi
+            if [ "$status" = failed ]; then
+              echo "stuck_gallery_resume=FAILED"
+              echo 'inspect exact admitted Ops job before further action'
+              exit 1
+            fi
+            sleep 3
+          done
+          echo "stuck_gallery_resume=NOT_VERIFIED"
+          exit 1
