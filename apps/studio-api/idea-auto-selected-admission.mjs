@@ -194,7 +194,13 @@ export async function recordVerifiedNativeSelection(env,idea,selectedAdmission,q
   const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
   if(!row||row.airtable_record_id!==idea.id||row.updated_at!==idea.revision||!row.content_profile_id||!row.payload)throw Error("Verified native idea revision changed");
   const fresh={...row.payload,Candidate_Status:row.status,Studio_Production_Mode:row.production_mode,Studio_Production_Source:row.production_source};
-  const actual=selectedAdmission.request_id?automaticSelectedDraftCandidate(fresh):automaticSelectedIdeaAdmission(fresh);
+  let actual=selectedAdmission.request_id?automaticSelectedDraftCandidate(fresh):automaticSelectedIdeaAdmission(fresh);
+  // Supabase's FK is authoritative; a verified reciprocal empty draft may
+  // not have its historical payload link, so preserve the bound request ID.
+  if(!actual&&selectedAdmission.request_id){
+    const unlinked=automaticSelectedIdeaAdmission(fresh);
+    if(unlinked)actual={...unlinked,request_id:selectedAdmission.request_id};
+  }
   if(nativeSelectionIdentity(actual)!==nativeSelectionIdentity(selectedAdmission))throw Error("Verified native selection changed");
   const saved=await rest(env,scope+"&content_profile_id=eq."+encodeURIComponent(row.content_profile_id)+"&select=airtable_record_id,updated_at,payload",{
     method:"PATCH",body:{payload:{...row.payload,...attributes},updated_at:new Date().toISOString()},headers:{Prefer:"return=representation"},
