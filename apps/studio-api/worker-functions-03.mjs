@@ -10771,7 +10771,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
             rest:(path,options)=>supabaseRest(env,path,options),assertOwned:()=>leaseHeartbeat.assertOwned()});
           nativeRequest=bound.request;nativeParents.push(bound.parent);
         }
-        if (libraryRecovery && !nativeSelectedRecovery && latestProof.repairParentOwner && latestProof.repairLink
+        if (libraryRecovery && latestProof.repairParentOwner && !nativeSelectedRecovery && latestProof.repairLink
             && nativeIdeas?.length===1 && nativeIdeas[0].airtable_record_id===currentIdea.id
             && nativeParents?.length===0 && siblings?.length===1 && siblings[0].id===nativeRequest.id) {
           leaseHeartbeat.assertOwned();
