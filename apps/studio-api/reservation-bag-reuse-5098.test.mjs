@@ -84,7 +84,10 @@ test("approval read reuses unchanged bags and returns exactly the original resul
   const original = globalThis.fetch;
   globalThis.fetch = async (url) => {
     const u = new URL(String(url)); const select = u.searchParams.get("select") || "";
-    if (u.pathname.endsWith("/content_profiles")) return Response.json([profile]);
+    if (u.pathname.endsWith("/content_profiles")) {
+      assert.equal(select, "id,airtable_record_id,market_name,tz_upper:platform_setup->Timezone,tz_lower:platform_setup->timezone");
+      return Response.json([{ id: PROFILE, airtable_record_id: profile.airtable_record_id, market_name: "Chicago", tz_upper: null, tz_lower: "America/Denver" }]);
+    }
     if (!u.pathname.endsWith("/platform_outputs")) return Response.json([]);
     log.push(select);
     if (select.startsWith("airtable_record_id,studio_row_version,")) return Response.json([{ airtable_record_id: ID, studio_row_version: current.version, error_messages: current.row.error_messages, selected_assets: current.row.selected_assets, render_clip_list: current.row.render_clip_list }]);
@@ -106,5 +109,6 @@ test("approval read reuses unchanged bags and returns exactly the original resul
     const changed = await factorySupabaseApprovalRows(env2, [ID], { bagCache: cache, now: t0 + 120000 });
     assert.deepEqual(changed, await factorySupabaseApprovalRows(env2, [ID], { bagCache: null }));
     assert.equal(changed.get(ID).row.error_messages.Studio_3096_Historical_Qualification.note, "z");
+    assert.equal(changed.get(ID).profileTimeZone, "America/Denver", "projected lower-case key used when Timezone is null");
   } finally { globalThis.fetch = original; }
 });

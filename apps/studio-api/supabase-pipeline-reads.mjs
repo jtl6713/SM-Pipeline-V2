@@ -1,4 +1,5 @@
 import { scanDashboardOutputs, makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
+import { readExactRowsReusingBags } from "./exact-row-bag-reuse-5098.mjs";
 import {recordSupabaseEgressSample,withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import {FACTORY_2593_IDS,factory2593InspectionSourceRow} from "./factory-creative-qa-2593.mjs";
 import {historicalTikTokCatchupIds} from "./historical-backlog-mae.mjs";
@@ -3507,7 +3508,7 @@ export async function listSupabaseProductionRequestsByIds(env, ids) {
   const rows = [];
   for (let index = 0; index < wanted.length; index += 40) {
     const chunk = wanted.slice(index, index + 40);
-    const page = await supabaseRest(
+    const page = (await exactRequestRows(env, chunk, 40)) || await supabaseRest(
       env,
       `production_requests?airtable_record_id=in.(${chunk.map(encodeURIComponent).join(",")})`
         + `&select=${REQUEST_SELECT}&limit=40`,
@@ -4992,6 +4993,40 @@ export async function listSupabaseContentPlatformOutputs(env, contentAirtableId,
     ...flattenOutputRow(row),
     // This FK was verified by the Supabase query. Do not require a legacy
     // reciprocal Airtable link or an extra profile/content list query.
+    content_item_airtable_id: id,
+  })).filter((row) => row?.id);
+}
+
+/**
+ * #5098: render-stall sibling view. Same content scope, order, cap and
+ * fail-closed bound as listSupabaseContentPlatformOutputs, but only the
+ * fields partialRenderStallOutputView reads (statuses, file/job/publish
+ * evidence, hold, test run and the Remotion error, which the management
+ * receipt bag passes through unchanged) instead of ~16 KB per output.
+ */
+const RENDER_VIEW_OUTPUT_SELECT = "airtable_record_id,created_at,output_number,output_status,render_status,final_file_url,"
+  + "remotion_job_id,published_at,do_not_publish,test_run_id,remotion_error:error_messages->Remotion_Error_Message";
+export async function listSupabaseContentOutputRenderViews(env, contentAirtableId, { limit = 100 } = {}) {
+  const id = String(contentAirtableId || "").trim();
+  if (!/^rec[A-Za-z0-9]{14}$/.test(id)) throw new Error("Invalid Content Item identity");
+  if (!studioSupabaseConfigured(env)) throw new Error("Supabase Content Item lookup is not configured");
+  const contents = await supabaseRest(
+    env,
+    `content_items?airtable_record_id=eq.${encodeURIComponent(id)}&select=id,airtable_record_id&limit=1`,
+  );
+  const uuid = Array.isArray(contents) ? contents[0]?.id : null;
+  if (!uuid) throw new Error("Content Item could not be resolved in Supabase");
+  const cap = Math.max(1, Math.min(100, Number(limit) || 100));
+  const outputs = await supabaseRest(
+    env,
+    `platform_outputs?content_item_id=eq.${encodeURIComponent(uuid)}&select=${RENDER_VIEW_OUTPUT_SELECT}`
+      + `&order=airtable_record_id.asc&limit=${cap + 1}`,
+  );
+  if (!Array.isArray(outputs)) throw new Error("Platform Output lookup returned no inventory");
+  if (outputs.length > cap) throw new Error("Platform Output inventory exceeds safe bound; refusing partial revision");
+  return outputs.map(({ remotion_error, ...row }) => airtableShapedOutputFromSupabase({
+    ...row,
+    error_messages: remotion_error == null ? {} : { Remotion_Error_Message: remotion_error },
     content_item_airtable_id: id,
   })).filter((row) => row?.id);
 }
@@ -9560,8 +9595,17 @@ async function readIdeaRow(env, id) {
   return shaped;
 }
 
+// #5098: exact request reads reuse unchanged master_assets / output_plan /
+// variant_manifest (~18 KB of ~22 KB per row) by row version; every other
+// column is live. Any doubt makes the original single read.
+const REQUEST_BAGS = ["master_assets", "output_plan", "variant_manifest"];
+function exactRequestRows(env, ids, limit) {
+  return readExactRowsReusingBags({ get: (path) => supabaseRest(env, path), table: "production_requests", ids, select: REQUEST_SELECT,
+    bags: REQUEST_BAGS, cache: makeDashboardRowCache(env, "request-bags"), limit }).catch(() => null);
+}
+
 async function readRequestRow(env, id) {
-  const rows = await supabaseRest(
+  const rows = (await exactRequestRows(env, [String(id || "")], 1)) || await supabaseRest(
     env,
     `production_requests?airtable_record_id=eq.${encodeURIComponent(id)}&select=${REQUEST_SELECT}&limit=1`,
   ).catch(() => null);
