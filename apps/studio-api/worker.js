@@ -16,7 +16,7 @@ import {runRecoveryPriorityIdeas,runRecoveryPriorityProduction} from "./recovery
 import {openIdeasAgentWatchWindow} from "./recovery-priority-admission.mjs";
 import { readSupabaseContentProfile as recoveryReadProfile4615, resolveSupabaseProfileId as recoveryResolveProfile4615, listSupabaseOpenProductionRequestsForIdea as recoveryOpenRequests4615 } from "./supabase-pipeline-reads.mjs";
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
-import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
+import { dashboardV2Request, resolveProtectedHomeProofProfiles } from "./home-dashboard-v2-http.mjs";
 import { refreshDashboardCache, readDashboardHead } from "./home-dashboard-cache.mjs";
 import { recordDashboardWarmReceipt, warmOutcome } from "./recovery-shadow-warm-receipt.mjs";
 import { recordPastDueHealth, recordGalleryHealth, readPublicationHealth, postHomePastDueDeskIncident } from "./publication-health-3096.mjs";
@@ -4190,6 +4190,18 @@ export default {
       if (url.pathname === "/api/profiles/overview/v2" || url.pathname === "/api/profiles/overview/v2/records" || url.pathname === "/api/profiles/overview/v2/capacity") {
         if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
         requireAnyPermission(authorization, ["tenant_admin", "publishing_control", "production_configure", "outputs_review"]);
+        // Protected Home source proof never enters the broad profile settings
+        // path, or admits a refresh. Ordinary v2 requests remain unchanged.
+        if(url.searchParams.has("proof_only")){
+          if(url.pathname!=="/api/profiles/overview/v2"||url.searchParams.get("proof_only")!=="1"||[...url.searchParams.keys()].length!==1)
+            throw new HttpError(400,"Invalid Home proof-only request");
+          requirePermission(authorization,"tenant_admin");
+          if(!studioSupabaseConfigured(env)||studioWriteSource(env)!=="supabase")throw new HttpError(503,"Canonical Home proof unavailable");
+          const profiles=await resolveProtectedHomeProofProfiles(env,authorization,membershipAllowsBrand,mapDashboardProfile);
+          if(!profiles?.length)throw new HttpError(503,"Home proof scope unavailable");
+          const result=await dashboardV2Request(env,url,profiles,{});
+          return respond(request,env,result.body,result.status);
+        }
         const scoped = await resolveFactoryReviewResolveAuthorization(env, authorization);
         const profiles = (await reviewAuthorizedProfiles(env, scoped))
           .filter(p => scoped.authorized_profile_ids.includes(p.id))

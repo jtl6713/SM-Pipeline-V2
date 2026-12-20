@@ -30,3 +30,46 @@ export async function checkHomeVisibilityFence(proof,scope,observedAt,read,{cloc
  if(token!==proof.token)return {sourceCurrentness:'changed_or_unverified',sourceVerifiedAt:null};
  return checked>=observedAt?{sourceCurrentness:'unchanged',sourceVerifiedAt:checked}:unknown;
 }
+
+// Protected canary: inspect only the existing authorized immutable Home head.
+// No inventory read, renewal, fallback, polling, or refresh admission. A missing
+// or stale head is a valid failure, not an instruction to build a new one.
+export async function readExistingHomeVisibilityReceipt({profiles,readHead,readFence,clock=Date.now,freshMs,enabled}){
+ const receipt=(status,body)=>({status,body:{proofOnly:true,refreshRequested:false,...body}});
+ const unknown={sourceCurrentness:'unknown',sourceVerifiedAt:null};
+ if(enabled!==true)return receipt(503,{ok:false,...unknown,reason:'witness_disabled'});
+ if(!Array.isArray(profiles)||!profiles.length||profiles.length>20||profiles.some(p=>!/^rec[A-Za-z0-9]{14}$/.test(p?.id))||new Set(profiles.map(p=>p.id)).size!==profiles.length)
+  return receipt(403,{ok:false,...unknown,reason:'invalid_authorized_scope'});
+ const scope=profiles.map(p=>p.id).sort().join(','),now=clock();
+ let head;try{head=await readHead(now)}catch{return receipt(503,{ok:false,...unknown,reason:'head_unavailable'});}
+ if(!Number.isFinite(freshMs)||freshMs<=0||!head||!Number.isFinite(head.observedAt)||head.observedAt>now||now-head.observedAt>=freshMs)
+  return receipt(409,{ok:false,...unknown,reason:'fresh_existing_generation_unavailable'});
+ const data=head.aggregate;
+ const sameProfiles=Array.isArray(data?.profiles)&&JSON.stringify([...profiles].sort((a,b)=>a.id.localeCompare(b.id)))===JSON.stringify([...data.profiles].sort((a,b)=>a.id.localeCompare(b.id)));
+ if(head.scope!==scope||!sameProfiles||!/^\d{13}-[0-9a-f-]{36}$/i.test(head.base)||typeof data?.generation!=='string'||!data.generation||data.generation.split('.')[0]!==head.base)
+  return receipt(409,{ok:false,...unknown,reason:'generation_scope_mismatch'});
+ const evidence=await checkHomeVisibilityFence(head.visibilityFence,scope,head.observedAt,readFence,{clock});
+ const ok=evidence.sourceCurrentness==='unchanged'&&Number.isFinite(evidence.sourceVerifiedAt);
+ return receipt(ok?200:409,{ok,...evidence,source:'supabase',generation:head.base,observedAt:head.observedAt,authorizedProfileCount:profiles.length,scopeMatched:true});
+}
+
+// Compact exact projection for the protected proof-only actor scope. The
+// ordinary Home route's broad profile settings read is not needed here.
+export const HOME_PROOF_PROFILE_PATH='content_profiles?active=eq.true&select=airtable_record_id,profile_name,brand_name,market_name,active,org:platform_setup->Organization,brand:platform_setup->Brand,profile_name_fallback:platform_setup->Profile_Name,brand_name_fallback:platform_setup->Brand_Name,market_name_fallback:platform_setup->Market_Name,profile_key:platform_setup->Profile_Key,timezone:platform_setup->Timezone,state_region:platform_setup->State_Region&limit=21';
+export async function readHomeProofProfiles({authorization,read,membershipAllowsBrand,mapProfile}){
+ if(authorization?.authorized!==true||!authorization?.organization?.record_id)return null;
+ const rows=await read(HOME_PROOF_PROFILE_PATH,{signal:AbortSignal.timeout(1500),headers:{Prefer:'count=none'}});
+ const keys=['airtable_record_id','profile_name','brand_name','market_name','active','org','brand','profile_name_fallback','brand_name_fallback','market_name_fallback','profile_key','timezone','state_region'];
+ if(!Array.isArray(rows)||!rows.length||rows.length>=21||new TextEncoder().encode(JSON.stringify(rows)).byteLength>16384||rows.some(r=>!r||!keys.every(k=>Object.hasOwn(r,k))||!/^rec[A-Za-z0-9]{14}$/.test(r.airtable_record_id)||r.active!==true||!(r.org===null||Array.isArray(r.org))||!(r.brand===null||Array.isArray(r.brand)))||new Set(rows.map(r=>r.airtable_record_id)).size!==rows.length)return null;
+ // Reuse the ordinary profile mapper and exactly its org/brand policy.
+ return rows.filter(r=>{
+  const orgs=Array.isArray(r.org)?r.org:[],brands=Array.isArray(r.brand)?r.brand:[];
+  return (!orgs.length||orgs.includes(authorization.organization.record_id))&&membershipAllowsBrand(authorization,brands);
+ }).map(r=>{
+  const fields={Active:true,Organization:Array.isArray(r.org)?r.org:[],Brand:Array.isArray(r.brand)?r.brand:[],
+    Profile_Name:r.profile_name||r.profile_name_fallback||'',Brand_Name:r.brand_name||r.brand_name_fallback||'',Market_Name:r.market_name||r.market_name_fallback||'',
+    Profile_Key:r.profile_key||'',Timezone:r.timezone||'',State_Region:r.state_region||''};
+  const m=mapProfile({id:r.airtable_record_id,fields});
+  return {id:m.id,name:m.city_label||m.name,theme:m.theme,timezone:m.timezone};
+ });
+}
