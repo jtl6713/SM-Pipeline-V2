@@ -54,7 +54,7 @@ def parse(data, start_minute, end_minute):
                 if type(minute) is not int or not start_minute <= minute < end_minute:
                     continue
                 groups = payload.get("groups")
-                if not isinstance(groups, list) or not 1 <= len(groups) <= 32:
+                if not isinstance(groups, list) or not 1 <= len(groups) <= 128:
                     raise ValueError()
                 checked = []
                 for group in groups:
