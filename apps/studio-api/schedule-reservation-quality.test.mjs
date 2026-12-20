@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {
   SCHEDULE_RESERVATION_SIGNATURES,
   heldSeedDriftPriority,
@@ -292,4 +293,24 @@ test("Factory Delete recovers only the exact quarantined reservation with canoni
   assert.equal(await recoverFactoryDeleteReservation({ ...args, readOutput: async id => ({ id, fields: { Scheduled_Post_Date: original.active_reservation.selected_iso, Studio_Scheduled_At: "2026-10-19T10:30:00Z" } }) }), false);
   assert.equal(writes.length, 0);
   assert.equal(await recoverFactoryDeleteReservation({ ...args, reconcile: async () => ({ ok: true, reconciled: false }) }), false);
+});
+
+test("guarded Quality owner restores only bounded quarantined reconciliation before its return",()=>{
+ const w=readFileSync(new URL("./worker.js",import.meta.url),"utf8");
+ const q=w.indexOf('if(lane==="quality"){');
+ const end=w.indexOf("return {status:result?.status",q);
+ assert.ok(q>=0&&end>q);
+ const lane=w.slice(q,end);
+ assert.match(lane,/studioRecoverEmptyPlatformOutputCron/);
+ assert.match(lane,/studioScheduleReservationQualitySweep\(env,\{limit:100,quarantineOnly:true,healthy:capacityHealthy\}\)/);
+ const f=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+ const start=f.indexOf("if (options.quarantineOnly === true)");
+ const stop=f.indexOf("const maxDriftReads =",start);
+ const guarded=f.slice(start,stop);
+ assert.match(guarded,/ordered\.slice\(0,2\)/);
+ assert.match(guarded,/recoverFactoryDeleteReservation\(/);
+ assert.match(guarded,/readScheduleReservationLane\(env,args\)/);
+ assert.match(guarded,/reconcileScheduleReservation\(env,args\)/);
+ assert.match(guarded,/return report;/);
+ assert.doesNotMatch(guarded,/studioReconcileReservationDriftAtomic|supabaseRest\(/);
 });
