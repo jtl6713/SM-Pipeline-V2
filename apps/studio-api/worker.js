@@ -5829,15 +5829,6 @@ export default {
             console.info("QA-HOME-PROFILE-ZERO scheduled",JSON.stringify(homeInventory));
             await recordScheduledHomeInventoryAudit(env.STUDIO_MEDIA,homeInventory,scheduledAt)
               .catch(()=>console.warn("QA-HOME-PROFILE-ZERO scheduled evidence unavailable"));
-            // The guarded return bypasses the legacy reservation Quality sweep.
-            // Reuse its exact fenced recovery on this SAME Quality lease;
-            // at most two quarantined lanes, with no ordinary drift scan.
-            if(capacityHealthy()&&scheduleReservationAuthorityEnabled(env)){
-              try{
-                const reservationRecovery=await studioScheduleReservationQualitySweep(env,{limit:100,quarantineOnly:true,healthy:capacityHealthy});
-                if(reservationRecovery?.attempted)console.info("4874_GUARDED_RESERVATION_RECOVERY",JSON.stringify(reservationRecovery));
-              }catch{console.warn("4874_GUARDED_RESERVATION_RECOVERY unavailable");}
-            }
             // Existing one-shot exact parent/plan/ownership and held-output
             // recovery. Never make an approval or provider operation here.
             if(env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED==="true")return {status:"disabled"};
@@ -5853,6 +5844,15 @@ export default {
               console.info("QA_CONCURRENT_RENDER_4403",JSON.stringify(receipt));
             }
             const result=await studioRecoverEmptyPlatformOutputCron(env,ctx);
+            // The guarded return bypasses the legacy reservation Quality sweep.
+            // Reuse its exact fenced recovery on this SAME Quality lease;
+            // at most two quarantined lanes, with no ordinary drift scan.
+            if(capacityHealthy()&&scheduleReservationAuthorityEnabled(env)){
+              try{
+                const reservationRecovery=await studioScheduleReservationQualitySweep(env,{limit:100,quarantineOnly:true,healthy:capacityHealthy});
+                if(reservationRecovery?.attempted)console.info("4874_GUARDED_RESERVATION_RECOVERY",JSON.stringify(reservationRecovery));
+              }catch{console.warn("4874_GUARDED_RESERVATION_RECOVERY unavailable");}
+            }
             return {status:result?.status||null,skipped:result?.skipped||null,verified:result?.verified===true};
           }
           // Technical-only receipt; the adapter retains CAS, media, and
