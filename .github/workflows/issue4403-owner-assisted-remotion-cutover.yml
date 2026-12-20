@@ -74,7 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           git diff --name-only 78faa27ec9f2f703eff42ff974e3b804f6316f72 69970c0ffeef392b1e2e09454f1c253f080b454a -- services/remotion-renderer | sort > /tmp/r5-renderer-delta.txt
-          printf '%s\\n' services/remotion-renderer/r5-done-callback.js services/remotion-renderer/r5-done-callback.test.js services/remotion-renderer/render-server.js | sort > /tmp/expected-r5-renderer-delta.txt
+          printf '%s\n' services/remotion-renderer/r5-done-callback.js services/remotion-renderer/r5-done-callback.test.js services/remotion-renderer/render-server.js | sort > /tmp/expected-r5-renderer-delta.txt
           diff -u /tmp/expected-r5-renderer-delta.txt /tmp/r5-renderer-delta.txt
           git diff --exit-code 43abd5b7240f56ecda4e7118ace04458aa9a2c36 69970c0ffeef392b1e2e09454f1c253f080b454a -- services/remotion-renderer/package.json services/remotion-renderer/package-lock.json
           git diff --exit-code 69970c0ffeef392b1e2e09454f1c253f080b454a HEAD -- services/remotion-renderer
