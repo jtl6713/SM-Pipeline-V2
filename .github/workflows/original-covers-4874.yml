@@ -234,22 +234,7 @@ jobs:
             status=$(jq -r '.job.status // empty' /tmp/stuck-gallery-result.json)
             if [ "$status" = ok ]; then
               jq -r '.job.log // ""' /tmp/stuck-gallery-result.json > /tmp/stuck-gallery-safe-readback.log
-              grep -Eo 'render13399_status=(completed|failed|queued|rendering|running|unavailable)hAxGvyA7bGn rec9EZBnVSDmYpBVT; do
-                test "$(grep -Ec "(^|[[:space:]])stuck_gallery_resume_accepted=true request=$rid[[:space:]]*$" /tmp/stuck-gallery-safe-readback.log)" = 1
-              done
-              echo "stuck_gallery_resume=PASS"
-              exit 0
-            fi
-            if [ "$status" = failed ]; then
-              echo "stuck_gallery_resume=FAILED"
-              echo 'inspect exact admitted Ops job before further action'
-              exit 1
-            fi
-            sleep 3
-          done
-          echo "stuck_gallery_resume=NOT_VERIFIED"
-          exit 1
- /tmp/stuck-gallery-safe-readback.log || true
+              grep -Eo 'render13399_status=(completed|failed|queued|rendering|running|unavailable)$' /tmp/stuck-gallery-safe-readback.log || true
               for rid in recHNFhAxGvyA7bGn rec9EZBnVSDmYpBVT; do
                 test "$(grep -Ec "(^|[[:space:]])stuck_gallery_resume_accepted=true request=$rid[[:space:]]*$" /tmp/stuck-gallery-safe-readback.log)" = 1
               done
