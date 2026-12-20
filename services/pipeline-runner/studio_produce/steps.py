@@ -2127,12 +2127,16 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
     for output in ordered_outputs:
         if unresolved_launches:
             route = shared_plan.get(output["id"]) or {}
+            ready = field_str(output, "Render_Status") in ("Ready for Render", "Waiting in Render Queue")
             if (output["id"] in unresolved_launches or route.get("role") == "sibling"
                     or route.get("canonical_id") in unresolved_launches
-                    or field_str(output, "Render_Status") not in ("Ready for Render", "Waiting in Render Queue")):
+                    or not (ready or waiting_on_existing_render_job(output))):
                 continue
         fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
         assert_source_receipt(ctx["request"], fresh)
+        if (unresolved_launches and not waiting_on_existing_render_job(fresh)
+                and field_str(fresh, "Render_Status") not in ("Ready for Render", "Waiting in Render Queue")):
+            continue
         # Native companion galleries must finish their real linked review
         # package before the shared producer can call this output complete.
         if pending_gallery(fresh):

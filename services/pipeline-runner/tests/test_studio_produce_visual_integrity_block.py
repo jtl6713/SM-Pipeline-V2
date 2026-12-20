@@ -97,6 +97,7 @@ def test_queued_output_is_admitted_before_timing_processor(monkeypatch):
     (True, False, True, ["recA", "recB", "recC"], None),
     (True, False, False, ["recA", "recB", "recC"], "independent"),
     (True, False, False, ["recA", "recC"], "shared"),
+    (True, True, False, ["recA", "recB", "recC"], "harvest"),
     (True, False, False, ["recA"], "mismatch"),
     (False, False, False, ["recA"], "legacy"),
 ])
@@ -129,6 +130,9 @@ def test_selected_photo_producer_uses_real_capacity_not_first_started_job(monkey
             "Platform": "Facebook", "Studio_Output_Type": "Reel",
             "Output_Status": "In Production",
         }}, **rows}
+
+    if reconcile == "harvest":
+        rows["recExisting"] = rows.pop("recExisting")
 
     class Client:
         def get_record(self, table, rid):
@@ -181,7 +185,9 @@ def test_selected_photo_producer_uses_real_capacity_not_first_started_job(monkey
     if reconcile:
         assert "Remotion_Job_ID" not in rows["recA"]["fields"]
         assert rows["recA"]["fields"]["Render_Status"] == "Ready for Render"
-        if reconcile == "independent":
+        if reconcile == "harvest":
+            assert harvested == ["recExisting"]
+        if reconcile in ("independent", "harvest"):
             assert rows["recB"]["fields"]["Remotion_Job_ID"] == "job-recB"
         else:
             assert "Remotion_Job_ID" not in rows["recB"]["fields"]
