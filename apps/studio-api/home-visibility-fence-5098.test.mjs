@@ -6,7 +6,7 @@ const a='a'.repeat(64),b='b'.repeat(64),scope='rec00000000000001',at=1000,clock=
 test('disabled source witness has zero requests; enabled uses only a bounded scalar GET',async()=>{
  let count=0;
  const read=async (path,options)=>{count++;assert.equal(path,HOME_VISIBILITY_RPC);assert.equal(options.headers.Prefer,'count=none');assert.ok(options.signal);return a};
- assert.equal(await readHomeVisibilityFence({},read),null);assert.equal(count,0);
+ assert.equal(await readHomeVisibilityFence({STUDIO_HOME_VISIBILITY_FENCE_5098:'false'},read),null);assert.equal(count,0);
  assert.equal(await readHomeVisibilityFence({STUDIO_HOME_VISIBILITY_FENCE_5098:'true'},read),a);assert.equal(count,1);
 });
 test('only stable canonical source visibility seals a scope and observation',()=>{
