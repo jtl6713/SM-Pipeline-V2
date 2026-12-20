@@ -569,8 +569,17 @@ export function readyProductionSelectJobs(jobs, {
     job.attempts===0 && !job.owner && validSelectedPhotoIdentity({
       selection_revision:job.selected_photo_revision, production_request_id:job.production_request_id
     });
+  // Attaching masters takes a selected Idea out of new-Idea discovery.
+  // Keep its existing request in oldest-due planning across that transition.
+  // A denial moves the deadline forward, so other due work gets a turn.
+  // Ranking alone cannot certify variants or authorize a promotion.
+  const continuingDraft = job => job.status==="retry_wait" && !job.owner &&
+    job.lease_expires_ms===0 && Number.isSafeInteger(job.attempts) && job.attempts>0 &&
+    Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
+    /^rec[A-Za-z0-9]{14}$/.test(String(job.production_request_id||"")) &&
+    (job.stage==="waiting_variants" || job.stage==="production_backpressure");
   const rank = job => committed(job) ? 4 : acceptedFirst(job) ?
-    (job.next_attempt_ms===0 && !job.consecutive_admission_deferrals ? 3 : 2) : (priority.has(job.idea_id) || agedRetry(job))
+    (job.next_attempt_ms===0 && !job.consecutive_admission_deferrals ? 3 : 2) : (priority.has(job.idea_id) || agedRetry(job) || continuingDraft(job))
     ? job.status==="running" && overduePhotoReadyClaim(job,nowMs) ? 3 : 2
     : preparedLibrary.has(job.idea_id) ? 1 : 0;
   const cap = Math.max(0, Math.min(8, Math.trunc(maxConcurrency) || 0));

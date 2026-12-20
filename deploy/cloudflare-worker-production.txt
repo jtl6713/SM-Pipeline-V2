@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1383-work-activity Admin-only live workload counters.
+2026-12-20 CT — 0.10.1384-draft-turn-4874: Keep due request-bound drafts in oldest-due planning with all existing gates.
