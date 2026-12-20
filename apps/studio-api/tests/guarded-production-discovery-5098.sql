@@ -5,6 +5,7 @@ CREATE ROLE service_role;
 CREATE TABLE public.idea_candidates(id uuid PRIMARY KEY,airtable_record_id text UNIQUE NOT NULL);
 CREATE TABLE public.production_requests(id uuid PRIMARY KEY,airtable_record_id text UNIQUE NOT NULL,request_status text,production_notes text,production_job jsonb,publish_status jsonb,created_at timestamptz,updated_at timestamptz,idea_candidate_id uuid REFERENCES public.idea_candidates(id));
 \ir ../migrations/20261218_guarded_production_discovery.sql
+\ir ../migrations/20261220_native_selected_guarded_discovery.sql
 INSERT INTO public.idea_candidates VALUES('00000000-0000-0000-0000-000000000001','rec00000000000001');
 -- A selected-heavy population with overlapping library rows; the ordinary
 -- and library lanes must still receive their own independent eight slots.
@@ -46,3 +47,6 @@ BEGIN
 END $$;
 TRUNCATE public.production_requests;
 DO $$ BEGIN IF public.studio_guarded_production_discovery() <> '[]'::jsonb THEN RAISE EXCEPTION 'empty discovery mismatch'; END IF; END $$;
+
+INSERT INTO public.production_requests VALUES('10000000-0000-0000-0000-000000000777','rec00000000000777','Submitted',E'origin=prepare-to-review\n\nowner direction','{"step":"stamp","route":"uploaded:photo_sequence","detail":"Waiting for complete committed platform destination handoff"}','{"Active":true}',now(),now(),'00000000-0000-0000-0000-000000000001');
+DO $$ BEGIN IF jsonb_array_length(public.studio_guarded_production_discovery())<>1 THEN RAISE EXCEPTION 'native selected recovery undiscoverable'; END IF; END $$;
