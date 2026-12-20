@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import { automaticIdeaRouteDefaults, automaticSelectedIdeaAdmission, validateExistingCandidateAssignment, qualifyAutomaticSelection, validateAutomaticSelection } from "./idea-auto-selected-admission.mjs";
 const ids=Array.from({length:9},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
 const broad={Candidate_Status:"Generated",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Studio_Photo_Wait_Status:"Not Needed",Studio_Candidate_Manual_Selection:true,Studio_Matched_Media_Assets:ids,Production_Config_Notes:"media_asset_ids="+ids.join(","),Suggested_Format:["Thread"],Suggested_Platforms:["Threads","X"],Asset_Sourcing_Mode:"existing",Asset_Readiness:"Needs new media"};
@@ -139,4 +140,35 @@ test("owner reviewed native ordered selection passes the narrow low quality waiv
    assets=selected.map(make);Object.assign(assets[6].fields,{lowQuality:true,...patch});
    assert.match((await qualifyAutomaticSelection(env,idea,admission,deps)).reason,reason);
  }
+});
+
+
+test("real library guard leaves only explicit low quality advisory nonblocking and transport forwards only true",async()=>{
+ const source=readFileSync(new URL("./worker-functions-01.mjs",import.meta.url),"utf8");
+ const extract=name=>{
+   const start=source.indexOf("export function "+name+"(")>=0?source.indexOf("export function "+name+"("):source.indexOf("export async function "+name+"(");
+   assert.ok(start>=0,name);
+   const end=source.indexOf("/*__STUDIO_WORKER_END:"+name+"__*/",start);
+   assert.ok(end>start,name);
+   return source.slice(start,end).replace(/^export /,"");
+ };
+ const f=(r,k)=>r.fields[k];
+ const getter=new Function("f","ownerOverrideReceiptCurrent","googleDriveFileId",extract("ideaLibraryIsEligibleImage")+"\nreturn ideaLibraryIsEligibleImage;");
+ const eligible=getter(f,r=>r.overrideValid!==false,r=>r.fields["Google Drive File ID"]);
+ const row={id:ids[0],fields:{Media_Class:"Image",Classification_Status:"Classified",Asset_Status:"Available",Active:true,
+   Raw_Source_Eligibility:"Eligible",Exclusion_Reasons:["Low Quality"],"Google Drive File ID":"source"}};
+ assert.equal(eligible(row),false);
+ assert.equal(eligible(row,{allowLowQuality:true}),true);
+ for(const patch of [{Exclusion_Reasons:["Low Quality","Wrong Subject"]},{Exclusion_Reasons:["Watermarked/Branded"]},
+   {Do_Not_Use:true},{Active:false},{Raw_Source_Eligibility:"Ineligible"},{Classification_Status:"Needs Review"},
+   {"Google Drive File ID":""},{Potential_Match_Notes:"QA-ASSET-THIRD-PARTY-OVERLAY: REVIEW"}])
+   assert.equal(eligible({...row,fields:{...row.fields,...patch}},{allowLowQuality:true}),false,JSON.stringify(patch));
+ assert.equal(eligible({...row,overrideValid:false},{allowLowQuality:true}),false);
+ const attach=new Function("attachItem4LibraryAssets",extract("attachItem4LibraryAssetIds")+"\nreturn attachItem4LibraryAssetIds;")(
+   async req=>req.json());
+ assert.deepEqual(await attach({},ids[0],ids,{}),{media_asset_ids:ids});
+ assert.deepEqual(await attach({},ids[0],ids,{},{allowLowQuality:true}),{media_asset_ids:ids,allow_low_quality:true});
+ const dispatch=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+ assert.ok(dispatch.includes("selectedResume.ids,authorization,{allowLowQuality:qualification.allowLowQuality===true}"));
+ assert.ok(dispatch.includes("plan.libraryIds, authorization,{allowLowQuality:plan.allowLowQuality===true}"));
 });
