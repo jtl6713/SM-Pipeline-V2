@@ -14,10 +14,19 @@ export function withSupabaseEgressLane(env,lane){
 }
 const MAX_UTF8_SAMPLE_CHARS=1024*1024;
 const FRACTION=0.01,MAX_PER_ISOLATE_MINUTE=20,MAX_RANDOM_PER_MINUTE=16;
-const MAX_SUMMARY_GROUPS=32;
+// #5098: 32 groups overflowed ~45% of sampled bytes into one unlabeled bucket.
+const MAX_SUMMARY_GROUPS=128;
 // Decoded payload, NOT provider-billed bytes. Warn on per-isolate/route
 // bursts independently of samples; do not block critical production traffic.
 const BURST_THRESHOLDS=[16,64,256].map(mib=>mib*1024*1024);
+// Count of top-level selected fields (commas outside embedded parentheses).
+// A number only: never a column name or value.
+function projectionFieldCount(select){
+ if(typeof select!=="string"||!select)return null;
+ let depth=0,count=1;
+ for(const ch of select){if(ch==="(")depth++;else if(ch===")")depth=Math.max(0,depth-1);else if(ch===","&&depth===0)count++;}
+ return count;
+}
 function projectionFingerprint(select){
  if(select===null)return "implicit-all";
  let hash=2166136261;
@@ -70,7 +79,11 @@ export function makeSupabaseEgressSampler({random=Math.random,now=Date.now,log=e
    // Include EVERY completed shared-helper REST response, not just sampled
    // or tagged calls. Fixed labels + projection hash, no filter/query values.
    const method=["GET","HEAD","POST","PATCH","PUT","DELETE"].includes(input.method)?input.method:"other";
-   const projection=projectionFingerprint(new URL(input.url).searchParams.get("select"));
+   const params=new URL(input.url).searchParams;
+   const projection=projectionFingerprint(params.get("select"));
+   const fields=projectionFieldCount(params.get("select"));
+   const limitText=params.get("limit");
+   const limit=typeof limitText==="string"&&/^\d{1,6}$/.test(limitText)?Number(limitText):null;
    const status=Number.isInteger(input.response?.status)?Math.floor(input.response.status/100)+"xx":"unknown";
    const labels={lane:lane||"unattributed",endpoint,method,projection,status};
    let groupKey=JSON.stringify(labels);
@@ -80,7 +93,7 @@ export function makeSupabaseEgressSampler({random=Math.random,now=Date.now,log=e
     group={...(groupKey==="overflow"?{lane:"overflow",endpoint:"other",method:"other",projection:"other",status:"unknown"}:labels),
      completed_responses:0,returned_array_rows:0,unknown_row_count:0,
      decoded_utf8_lower_bound:0,reported_content_length_bytes:0,unknown_content_length:0,
-     large_responses:0};
+     large_responses:0,projection_fields:groupKey==="overflow"?null:fields,max_limit:null};
     groups.set(groupKey,group);
    }
    group.completed_responses++;
@@ -93,6 +106,7 @@ export function makeSupabaseEgressSampler({random=Math.random,now=Date.now,log=e
    if(typeof length==="string"&&/^\d{1,15}$/.test(length))group.reported_content_length_bytes+=Number(length);
    else group.unknown_content_length++;
    if(input.text.length>MAX_UTF8_SAMPLE_CHARS)group.large_responses++;
+   if(limit!==null&&groupKey!=="overflow"&&(group.max_limit===null||limit>group.max_limit))group.max_limit=limit;
    if(lane){
     const c=lanes.get(lane)||{completed_responses:0,returned_array_rows:0,decoded_utf8_lower_bound:0};
     c.completed_responses++;c.returned_array_rows+=Array.isArray(input.parsed)?input.parsed.length:0;
