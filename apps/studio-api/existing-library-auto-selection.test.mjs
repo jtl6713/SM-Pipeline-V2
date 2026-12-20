@@ -24,6 +24,7 @@ test('automatic Vertical Short Video selects exact-locality existing originals u
  assert.equal(choose(route,m),null); // old native route remains distinct
  assert.deepEqual(n(route),[id(2),id(6),id(7)]);
  assert.deepEqual(n({...route,Production_Include_Voiceover:'Yes'}),[id(2),id(6),id(7)]);
+ assert.deepEqual(n({...route,Production_Include_Voiceover:'Use Profile Default'}),[id(2),id(6),id(7)]);
  assert.equal(n(route,m.slice(0,5)),null);
  for(const patch of [{Production_Include_Voiceover:'No'},{Production_Content_Type:'Photo Set'},{Primary_Location:''},{Studio_Production_Mode:'manual'},{Studio_Hold_At:'held'},{Studio_Candidate_Manual_Selection:true},{Studio_Matched_Media_Assets:[id(9)]},{Asset_Sourcing_Mode:'explore'},{Production_Carousel_Image_Mode:'Make AI Generated'},{Production_Carousel_Slide_Count_Min:1},{Production_Carousel_Slide_Count_Max:11},{'Production Requests':[id(9)]},{Studio_Selected_VO_Pending:{status:'queued'}}])assert.equal(n({...route,...patch}),null,JSON.stringify(patch));
 });

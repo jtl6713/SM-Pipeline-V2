@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1370-generated-i4-wait-4874: protect Generated automatic Submitted stamp requests from Draft preparation; distinguish parentless I4 wait from already-committed work. Existing holds, workload, and final approval unchanged.
+2026-12-20 CT — 0.10.1371-submitted-parent-wait-4874: keep #5255 listener ownership checks and separate parentless Submitted stamp waits from committed I4 priority. No I3 replay or additional discovery.
