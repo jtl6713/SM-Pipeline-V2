@@ -11,6 +11,7 @@ import { committedItem4FamilyIssue } from "./quality-committed-fanout-20261213.m
 import {
   supabaseRest, airtableShapedOutputFromSupabase,
 } from "./supabase-pipeline-reads.mjs";
+import { makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
 import { evaluateReviewPackage, formalFactoryApprovalReady, verifyReviewImages } from "./review-package-readiness.mjs";
 import { ordinaryTikTokPhotoSnapshot } from "./ordinary-tiktok-photo-guard.mjs";
 import {
@@ -224,7 +225,52 @@ export async function factorySupabaseApprovalReceiptRows(env, ids, {
 // canonical PostgreSQL snapshot, retaining the complete exact CAS projection.
 // Explicit FK hints are intentional; an ambiguous or missing relationship
 // fails closed. No occupancy/result caching and no fallback after mutation.
-export async function factorySupabaseReservationRows(env, ids, { rest = (query) => supabaseRest(env,query) } = {}) {
+// #5098: the one exception is byte reuse, not result caching. Every column and
+// embed is read live in the same snapshot as before; only the three large
+// JSON bags of a row whose studio_row_version is unchanged since they were
+// stored are reused (same version = no UPDATE since = identical bytes), and
+// at most for an hour. Any doubt makes the original single full read.
+const RESERVATION_BAGS = ["error_messages", "selected_assets", "render_clip_list"];
+const BAG_REUSE_MS = 60 * 60 * 1000;
+const bagVersion = value => Number.isSafeInteger(value) && value > 0;
+async function reservationRowsReusingBags(rest, unique, select, cache, now) {
+  const fields = FACTORY_APPROVAL_SELECT.split(",");
+  const live = select.split(",").filter(field => !RESERVATION_BAGS.includes(field)).join(",");
+  if (live.split(",").length !== select.split(",").length - RESERVATION_BAGS.length) return null;
+  const rows = await rest("platform_outputs?airtable_record_id="+listFilter(unique)+"&select="+live+",studio_row_version&limit=21");
+  if (!Array.isArray(rows) || rows.length !== unique.length) return null;
+  const bags = new Map(), missing = [];
+  for (const row of rows) {
+    const id = row?.airtable_record_id;
+    if (!unique.includes(id) || bags.has(id) || !bagVersion(row.studio_row_version)) return null;
+    const stored = await cache.load(id);
+    const fresh = stored && stored.schema === 1 && stored.id === id && stored.version === row.studio_row_version
+      && Number.isFinite(stored.savedAt) && stored.savedAt <= now && now - stored.savedAt < BAG_REUSE_MS
+      && stored.bags && RESERVATION_BAGS.every(key => Object.hasOwn(stored.bags, key));
+    if (fresh) bags.set(id, stored.bags); else { bags.set(id, null); missing.push(id); }
+  }
+  if (missing.length) {
+    const page = await rest("platform_outputs?airtable_record_id="+listFilter(missing)+"&select=airtable_record_id,studio_row_version,"+RESERVATION_BAGS.join(",")+"&limit=21");
+    if (!Array.isArray(page) || page.length !== missing.length) return null;
+    for (const item of page) {
+      const id = item?.airtable_record_id, row = rows.find(r => r.airtable_record_id === id);
+      // Changed between the two reads: not one snapshot, use the original read.
+      if (!missing.includes(id) || bags.get(id) !== null || !row || item.studio_row_version !== row.studio_row_version) return null;
+      const value = Object.fromEntries(RESERVATION_BAGS.map(key => [key, item[key] ?? null]));
+      bags.set(id, value);
+      await cache.save(id, { schema: 1, id, version: item.studio_row_version, savedAt: now, bags: value });
+    }
+  }
+  // Rebuild each row in the original select order.
+  return rows.map(row => {
+    const out = {};
+    for (const field of fields) out[field] = RESERVATION_BAGS.includes(field) ? bags.get(row.airtable_record_id)[field] : row[field];
+    out.reservation_content = row.reservation_content; out.reservation_direct_profile = row.reservation_direct_profile;
+    return out;
+  });
+}
+
+export async function factorySupabaseReservationRows(env, ids, { rest = (query) => supabaseRest(env,query), bagCache = makeDashboardRowCache(env, "reservation-bags"), now = Date.now() } = {}) {
   if (env.STUDIO_3096_MAE_JOINED_READ_DISABLED === "true")
     return factorySupabaseApprovalRows(env, ids);
   const unique = validIds(ids);
@@ -232,7 +278,8 @@ export async function factorySupabaseReservationRows(env, ids, { rest = (query) 
   const select = FACTORY_APPROVAL_SELECT
     + ",reservation_content:content_items!platform_outputs_content_item_id_fkey(id,airtable_record_id,content_profile_id,reservation_profile:content_profiles!content_items_content_profile_id_fkey("+profileFields+"))"
     + ",reservation_direct_profile:content_profiles!platform_outputs_content_profile_id_fkey("+profileFields+")";
-  const rows = await rest("platform_outputs?airtable_record_id="+listFilter(unique)+"&select="+select+"&limit=21");
+  const reused = bagCache ? await reservationRowsReusingBags(rest, unique, select, bagCache, now).catch(() => null) : null;
+  const rows = reused || await rest("platform_outputs?airtable_record_id="+listFilter(unique)+"&select="+select+"&limit=21");
   if (!Array.isArray(rows) || rows.length !== unique.length)
     throw Error("MAE canonical output selection missing or ambiguous");
   const result = new Map();
