@@ -57,6 +57,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   statuses: write
 
 concurrency:
@@ -112,6 +113,11 @@ jobs:
             test "$STUDIO_PRODUCTION_SUPABASE_PROJECT_REF" = vkwvscgisqsbuwagdvtb
             jq -e '.schema=="home-source-activation-5098-v1" and .action=="activate" and .project_ref=="vkwvscgisqsbuwagdvtb" and .sql_blob=="735c63cac72de4a270b0981d4b85124e01951515" and (.migration_receipt_comment_id|type=="number" and .>0)' "$manifest" >/dev/null
             test "$(git hash-object docs/supabase-migration/phase1-demand-refresh/001_home_visibility_fence.sql)" = 735c63cac72de4a270b0981d4b85124e01951515
+            # GitHub's path history may identify the PR content commit rather
+            # than this main merge. Record both receipt identities, never guess.
+            marker_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=$GITHUB_SHA&path=$manifest&per_page=1" --jq '.[0].sha')
+            [[ "$marker_commit" =~ ^[0-9a-f]{40}$ ]]
+            printf '%s' "$marker_commit" >/tmp/home-5098-marker-commit.txt
             echo 'home_source_activation_5098=exact_reviewed_manifest'
           elif [[ "$enabled" == true ]]; then
             # Do not let another deploy silently reactivate a failed version.
@@ -119,7 +125,13 @@ jobs:
             activation=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=$GITHUB_SHA&path=$manifest&per_page=1" --jq '.[0].sha')
             test -n "$activation"
             gh api "repos/$GITHUB_REPOSITORY/commits/$activation/status" --jq '.statuses' > /tmp/home-5098-activation-status.json
-            jq -e 'map(select(.context=="production/studio-home-source-5098")) | .[0].state=="success"' /tmp/home-5098-activation-status.json >/dev/null
+            target=$(jq -er 'map(select(.context=="production/studio-home-source-5098")) | .[0] | select(.state=="success") | .target_url' /tmp/home-5098-activation-status.json)
+            prefix="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/"
+            [[ "$target" == "$prefix"* ]]
+            activation_run=${target#"$prefix"}
+            [[ "$activation_run" =~ ^[0-9]+$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$activation_run" > /tmp/home-5098-activation-run.json
+            jq -e '.name=="Deploy Studio API Worker Production" and .event=="push" and .head_branch=="main" and .run_attempt==1 and .status=="completed" and .conclusion=="success"' /tmp/home-5098-activation-run.json >/dev/null
           fi
 
       - name: Require verified initial scoped mix release before activation
@@ -2330,9 +2342,17 @@ jobs:
               SOURCE_STATE=success
               SOURCE_DESCRIPTION="Home source unchanged on exact authorized natural generation"
             fi
-            SOURCE_PAYLOAD=$(jq -nc --arg state "$SOURCE_STATE" --arg context "production/studio-home-source-5098" --arg description "$SOURCE_DESCRIPTION" '{state:$state,context:$context,description:$description}')
-            curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/json' "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -d "$SOURCE_PAYLOAD" >/tmp/github-home-source-5098-status.json
-            jq -e --arg state "$SOURCE_STATE" '.context=="production/studio-home-source-5098" and .state==$state' /tmp/github-home-source-5098-status.json >/dev/null
+            SOURCE_PAYLOAD=$(jq -nc --arg state "$SOURCE_STATE" --arg context "production/studio-home-source-5098" --arg description "$SOURCE_DESCRIPTION" --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" '{state:$state,context:$context,description:$description,target_url:$url}')
+            receipt_commits=("$GITHUB_SHA")
+            if [[ -s /tmp/home-5098-marker-commit.txt ]]; then
+              marker_commit=$(cat /tmp/home-5098-marker-commit.txt)
+              [[ "$marker_commit" =~ ^[0-9a-f]{40}$ ]]
+              if [[ "$marker_commit" != "$GITHUB_SHA" ]]; then receipt_commits+=("$marker_commit"); fi
+            fi
+            for commit in "${receipt_commits[@]}"; do
+              curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/json' "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$commit" -d "$SOURCE_PAYLOAD" >/tmp/github-home-source-5098-status.json
+              jq -e --arg state "$SOURCE_STATE" '.context=="production/studio-home-source-5098" and .state==$state' /tmp/github-home-source-5098-status.json >/dev/null
+            done
           fi
 
       - name: Roll back to captured production version on any failure
