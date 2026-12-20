@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'services/pipeline-runner/studio_produce/native_gallery.py'
+      - 'repair/scripts/gallery-2810-receipt.py'
       - '.github/workflows/stuck-native-gallery-resume.yml'
       - 'deploy/recovery-2810-once.txt'
   push:
@@ -22,6 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - run: |
+          python repair/scripts/gallery-2810-receipt.py
           python -m py_compile services/pipeline-runner/studio_produce/native_gallery.py
           python - <<'PY'
           from pathlib import Path
@@ -34,7 +36,7 @@ jobs:
           assert 'force=$true' not in body.lower() and 'resume=$true' in body
           assert Path("deploy/recovery-2810-once.txt").read_text().strip() == "387048bd2a48363f5a60264bdbac02adbe7ceadf recnwvx7pnwTDO71P spj-80617bb3d848 13365,13375"
           assert body.count('          $scope = @(')==1
-          assert "stuck_gallery_resume_accepted=true" in body and 'CreateNew' in body
+          assert 'python repair/scripts/gallery-2810-receipt.py /tmp/stuck-gallery-safe-readback.log' in body and 'CreateNew' in body
           assert body.count('Assert-Scope $item') == 2
           assert body.count('/jobs/studio-produce/resume') == 1
           assert '2026-12-20-selected-gallery-crop-4874' in body
@@ -88,6 +90,9 @@ jobs:
       OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
       OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Wait for the repaired runner version
         shell: bash
         run: |
@@ -226,7 +231,7 @@ jobs:
             status=$(jq -r '.job.status // empty' /tmp/stuck-gallery-result.json)
             if [ "$status" = ok ]; then
               jq -r '.job.log // ""' /tmp/stuck-gallery-result.json > /tmp/stuck-gallery-safe-readback.log
-              grep -c 'stuck_gallery_resume_accepted=true' /tmp/stuck-gallery-safe-readback.log | grep -qx 1
+              python repair/scripts/gallery-2810-receipt.py /tmp/stuck-gallery-safe-readback.log
               echo "stuck_gallery_resume=PASS"
               exit 0
             fi
