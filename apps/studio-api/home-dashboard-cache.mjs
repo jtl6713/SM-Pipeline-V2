@@ -1,4 +1,4 @@
-import {readHomeVisibilityFence,sealHomeVisibilityFence} from './home-visibility-fence-5098.mjs';
+import {readHomeVisibilityFence,sealHomeVisibilityFence,homeVisibilityFenceEnabled,classifyHomeVisibilityBuild} from './home-visibility-fence-5098.mjs';
 import {supabaseRest} from './supabase-pipeline-reads.mjs';
 import {readPredueObservation} from './recovery-shadow-predue.mjs';
 import {PRE_DUE_KEY} from './predue-readiness.mjs';
@@ -137,13 +137,14 @@ export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSou
  const index=makeDashboardIndex(source,profiles,observedAt,base);
  const aggregate=projectDashboardIndex(index,defaultFilters);
  const visibilityFence=source.sourceVisibilityComplete===true?sealHomeVisibilityFence(before,after,scope,observedAt):null;
+ const visibilityFenceDiagnostic=classifyHomeVisibilityBuild({enabled:homeVisibilityFenceEnabled(env),sourceComplete:source.sourceVisibilityComplete,before,after,proof:visibilityFence});
  const current=await readJson(bucket,leaseKey);
  if(current?.data.owner!==owner||current.data.expiresAt<=clock())throw Error('Dashboard refresh lease expired');
  // Index first, pointer last. Failed refresh never replaces the last good head.
  await bucket.put(indexKey(key,base),JSON.stringify(index),meta);
  const previous=await readJson(bucket,key+'/head.json');
  if(previous?.data.observedAt>observedAt)return {skipped:'newer_head'};
- const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate,homePastDueCount:index.homePastDueCount,visibilityFence}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
+ const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate,homePastDueCount:index.homePastDueCount,visibilityFence,...(visibilityFenceDiagnostic?{visibilityFenceDiagnostic}:{})}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
  return written?{ok:true,observedAt,metrics:Object.keys(index.members).length}:{skipped:'head_contended'};
 }
 
