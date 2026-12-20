@@ -359,9 +359,11 @@ def start_job(
                 from studio_produce.parked_stamp_recovery import (
                     SCOPE, committed_stamp_candidate,
                 )
-                parent = load_parent(client,request)
-                outputs = load_outputs(client,request_id,parent) if parent else []
+                # Ordinary reconciliation owns its own exact initial read
+                # and independent recheck. Only the special path uses these rows.
                 if request_id in SCOPE:
+                    parent = load_parent(client,request)
+                    outputs = load_outputs(client,request_id,parent) if parent else []
                     candidate = committed_stamp_candidate(client,request,job,parent,outputs)
                 else:
                     reason = reconcile_idle_parked_family(request_id)
