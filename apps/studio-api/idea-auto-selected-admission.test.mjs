@@ -143,7 +143,7 @@ test("owner reviewed native ordered selection passes the narrow low quality waiv
 });
 
 
-test("real library guard leaves only explicit low quality advisory nonblocking and transport forwards only true",async()=>{
+test("real library guard admits explicit creative advisories and transport forwards only true",async()=>{
  const source=readFileSync(new URL("./worker-functions-01.mjs",import.meta.url),"utf8");
  const extract=name=>{
    const start=source.indexOf("export function "+name+"(")>=0?source.indexOf("export function "+name+"("):source.indexOf("export async function "+name+"(");
@@ -156,10 +156,14 @@ test("real library guard leaves only explicit low quality advisory nonblocking a
  const getter=new Function("f","ownerOverrideReceiptCurrent","googleDriveFileId",extract("ideaLibraryIsEligibleImage")+"\nreturn ideaLibraryIsEligibleImage;");
  const eligible=getter(f,r=>r.overrideValid!==false,r=>r.fields["Google Drive File ID"]);
  const row={id:ids[0],fields:{Media_Class:"Image",Classification_Status:"Classified",Asset_Status:"Available",Active:true,
-   Raw_Source_Eligibility:"Eligible",Exclusion_Reasons:["Low Quality"],"Google Drive File ID":"source"}};
+   Raw_Source_Eligibility:"Eligible",Rights_Status:"Owned",Exclusion_Reasons:["Low Quality"],"Google Drive File ID":"source"}};
  assert.equal(eligible(row),false);
  assert.equal(eligible(row,{allowLowQuality:true}),true);
- for(const patch of [{Exclusion_Reasons:["Low Quality","Wrong Subject"]},{Exclusion_Reasons:["Watermarked/Branded"]},
+ const creative={...row,fields:{...row.fields,Exclusion_Reasons:["Low Quality","Wrong Subject"]}};
+ assert.equal(eligible(creative),false);
+ assert.equal(eligible(creative,{allowLowQuality:true}),true);
+ for(const patch of [{Exclusion_Reasons:["Wrong Subject","Watermarked/Branded"]},{Exclusion_Reasons:["Watermarked/Branded"]},
+   {Exclusion_Reasons:["Wrong Subject"],Rights_Status:"Unknown"},
    {Do_Not_Use:true},{Active:false},{Raw_Source_Eligibility:"Ineligible"},{Classification_Status:"Needs Review"},
    {"Google Drive File ID":""},{Potential_Match_Notes:"QA-ASSET-THIRD-PARTY-OVERLAY: REVIEW"}])
    assert.equal(eligible({...row,fields:{...row.fields,...patch}},{allowLowQuality:true}),false,JSON.stringify(patch));
