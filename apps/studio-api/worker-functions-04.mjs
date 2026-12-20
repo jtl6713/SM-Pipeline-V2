@@ -12131,7 +12131,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       !await verifyEmptySelectedDraftRequest(env,idea,requestRecord,{rest:supabaseRest})))
     throw new HttpError(409,"Selected native draft topology changed; preserve the existing request");
   if(selectedAdmission){
-    const blocked=await validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason,observeQualification:r=>{if(ctx?.waitUntil)try{ctx.waitUntil(recordIdeaQualificationObservations(env.STUDIO_MEDIA,"native",[r]).catch(()=>console.warn("RECOVERY_IDEA_QUALIFICATION_4874 unavailable")));}catch{/* no effect on existing claim */}}});
+    const blocked=await validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason,rest:supabaseRest,observeQualification:r=>{if(ctx?.waitUntil)try{ctx.waitUntil(recordIdeaQualificationObservations(env.STUDIO_MEDIA,"native",[r]).catch(()=>console.warn("RECOVERY_IDEA_QUALIFICATION_4874 unavailable")));}catch{/* no effect on existing claim */}}});
     if(blocked)return blocked;
   }
   if(libraryRecovery)plan.libraryIds=libraryRecovery.asset_ids;
