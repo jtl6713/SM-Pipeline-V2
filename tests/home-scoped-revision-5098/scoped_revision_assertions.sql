@@ -63,6 +63,7 @@ SELECT public.studio_home_scoped_revision_5098(:a) AS a9 \gset
 UPDATE public.content_profiles SET active=false WHERE airtable_record_id='rec00000000000002';
 SELECT test_assert(public.studio_home_scoped_revision_5098(:a)<>:'a9','profile descriptor/authorization change invalidates');
 SELECT test_assert(public.studio_home_scoped_revision_5098(ARRAY['rec00000000000001','rec00000000000001']) IS NULL AND public.studio_home_scoped_revision_5098(ARRAY['unknown']) IS NULL AND public.studio_home_scoped_revision_5098(ARRAY[]::text[]) IS NULL,'invalid scope fails closed');
+SELECT test_assert(position('pg_subscription_rel' in pg_get_functiondef('public.studio_home_scoped_revision_5098(text[])'::regprocedure))>0,'logical subscription fail-closed guard present');
 SELECT test_assert(NOT has_function_privilege('anon','public.studio_home_scoped_revision_5098(text[])','EXECUTE') AND NOT has_function_privilege('authenticated','public.studio_home_scoped_revision_5098(text[])','EXECUTE'),'browser roles denied');
 SELECT test_assert(NOT has_schema_privilege('authenticated','studio_home_revision_5098','USAGE') AND NOT has_table_privilege('service_role','studio_home_revision_5098.stripes','UPDATE'),'private schema and no service write privilege');
 SET ROLE service_role;
@@ -82,6 +83,10 @@ SELECT test_assert(public.studio_home_scoped_revision_5098(:a) IS NOT NULL,'tran
 BEGIN;
 DELETE FROM studio_home_revision_5098.stripes WHERE stripe=0;
 SELECT test_assert(public.studio_home_scoped_revision_5098(:a) IS NULL,'missing metadata fails closed');
+ROLLBACK;
+BEGIN;
+DELETE FROM studio_home_revision_5098.stripes WHERE stripe=0 AND slot=studio_home_revision_5098.profile_slot('00000000-0000-4000-8000-000000000001');
+SELECT test_assert(public.studio_home_scoped_revision_5098(:a) IS NULL AND public.studio_home_scoped_revision_5098(:b) IS NOT NULL,'missing selected cell fails closed without poisoning unrelated scope');
 ROLLBACK;
 -- Safe fallback tested inside rollback to preserve fixture for concurrency.
 BEGIN ISOLATION LEVEL REPEATABLE READ;

@@ -11,14 +11,16 @@ GRANT USAGE ON SCHEMA studio_home_revision_5098 TO service_role;
 -- 128 writer stripes, one global dependency slot and 64 stable profile buckets.
 -- Collisions only cause conservative invalidation; no false unchanged.
 CREATE TABLE studio_home_revision_5098.stripes (
- stripe integer PRIMARY KEY CHECK (stripe BETWEEN 0 AND 127),
+ stripe integer NOT NULL CHECK (stripe BETWEEN 0 AND 127),
+ slot integer NOT NULL CHECK (slot BETWEEN 1 AND 65),
  epoch uuid NOT NULL,
- revisions xid8[] NOT NULL CHECK (cardinality(revisions)=65 AND array_lower(revisions,1)=1 AND array_upper(revisions,1)=65 AND array_position(revisions,NULL) IS NULL)
-) WITH (fillfactor=70);
+ revision xid8 NOT NULL,
+ PRIMARY KEY (slot,stripe)
+) WITH (fillfactor=80);
 WITH epoch AS MATERIALIZED (SELECT gen_random_uuid() AS id)
 INSERT INTO studio_home_revision_5098.stripes
-SELECT s, epoch.id, array_fill('0'::xid8,ARRAY[65])
-FROM generate_series(0,127) s CROSS JOIN epoch;
+SELECT stripe, slot, epoch.id, '0'::xid8
+FROM generate_series(0,127) stripe CROSS JOIN generate_series(1,65) slot CROSS JOIN epoch;
 ALTER TABLE studio_home_revision_5098.stripes ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON studio_home_revision_5098.stripes FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON studio_home_revision_5098.stripes TO service_role;
@@ -43,7 +45,7 @@ CREATE FUNCTION studio_home_revision_5098.stamp(slots integer[])
 RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog
 AS $$
 DECLARE
- x xid8; preferred integer; chosen integer; candidate integer; cached text; k integer; slot integer; saved xid8[]; changed boolean:=false;
+ x xid8; preferred integer; chosen integer; candidate integer; cached text; k integer;
 BEGIN
  IF slots IS NULL OR cardinality(slots)=0 THEN RETURN; END IF;
  x := pg_current_xact_id();
@@ -74,18 +76,11 @@ BEGIN
    RETURN;
  END IF;
  PERFORM set_config('studio_home_revision_5098.stripe',chosen::text,true);
- -- The allocated transaction lock excludes all other capture writers on
- -- this stripe. Read one key; modify only affected slots in memory rather
- -- than aggregate all 65 cells for every write. No additional row lock.
- SELECT revisions INTO saved FROM studio_home_revision_5098.stripes WHERE stripe=chosen;
- IF NOT FOUND THEN
-   INSERT INTO studio_home_revision_5098.quarantine VALUES (x) ON CONFLICT DO NOTHING;
-   RETURN;
- END IF;
- FOREACH slot IN ARRAY slots LOOP
-   IF saved[slot] IS DISTINCT FROM x THEN saved[slot]:=x; changed:=true; END IF;
- END LOOP;
- IF changed THEN UPDATE studio_home_revision_5098.stripes SET revisions=saved WHERE stripe=chosen; END IF;
+ -- One indexed small-cell update per affected owner bucket, not a rewrite
+ -- of 65 markers. The acquired stripe lock excludes other capture writers on
+ -- these cells. Missing selected cells force NULL in the RPC, never certify.
+ UPDATE studio_home_revision_5098.stripes r SET revision=x
+ WHERE r.stripe=chosen AND r.slot=ANY(slots) AND r.revision IS DISTINCT FROM x;
 END
 $$;
 REVOKE ALL ON FUNCTION studio_home_revision_5098.stamp(integer[]) FROM PUBLIC, anon, authenticated, service_role;
@@ -155,14 +150,16 @@ $$;
 REVOKE ALL ON FUNCTION studio_home_revision_5098.capture() FROM PUBLIC, anon, authenticated, service_role;
 
 -- Refuse partitioned/inherited/nonordinary tables: statement triggers on a
--- parent do not cover direct child writes. No migration if source shape differs.
+-- parent do not cover direct child writes. Logical apply fires no statement
+-- triggers; source subscriptions are likewise unsupported. No migration if shape differs.
 DO $$
 DECLARE t text; rel oid;
 BEGIN
  FOREACH t IN ARRAY ARRAY['platform_outputs','idea_candidates','content_profiles','content_items','production_requests','carousel_slides','exception_recovery_messages'] LOOP
    rel:=to_regclass(format('public.%I',t));
    IF rel IS NULL OR NOT EXISTS(SELECT 1 FROM pg_class WHERE oid=rel AND relkind='r' AND NOT relispartition)
-     OR EXISTS(SELECT 1 FROM pg_inherits WHERE inhparent=rel OR inhrelid=rel) THEN
+     OR EXISTS(SELECT 1 FROM pg_inherits WHERE inhparent=rel OR inhrelid=rel)
+     OR EXISTS(SELECT 1 FROM pg_subscription_rel WHERE srrelid=rel) THEN
      RAISE EXCEPTION 'unsupported Home source relation: %',t;
    END IF;
    EXECUTE format('CREATE TRIGGER home5098_i AFTER INSERT ON public.%I REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION studio_home_revision_5098.capture()',t);
@@ -174,7 +171,7 @@ BEGIN
 END $$;
 
 -- Compact primary-only scalar. Catalog coverage check, exact bounded unique profile
--- lookup, and 128 fixed metadata rows. No inventory/history read. No raw XIDs.
+-- lookup, and at most 128 x 21 fixed small metadata cells. No inventory/history read. No raw XIDs.
 CREATE FUNCTION public.studio_home_scoped_revision_5098(profile_ids text[])
 RETURNS text LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog AS $$
 WITH requested AS MATERIALIZED (
@@ -199,14 +196,15 @@ WITH requested AS MATERIALIZED (
   AND t.tgfoid='studio_home_revision_5098.capture()'::regprocedure AND NOT t.tgisinternal
   AND t.tgoldtable IS NOT DISTINCT FROM e.old_table AND t.tgnewtable IS NOT DISTINCT FROM e.new_table
  WHERE NOT EXISTS(SELECT 1 FROM pg_inherits i WHERE i.inhparent=e.rel OR i.inhrelid=e.rel)
+   AND NOT EXISTS(SELECT 1 FROM pg_subscription_rel sr WHERE sr.srrelid=e.rel)
 ), stripe_values AS (
- SELECT r.stripe,r.epoch,string_agg(r.revisions[s.slot]::text,',' ORDER BY s.slot) AS signature
- FROM studio_home_revision_5098.stripes r CROSS JOIN slots s GROUP BY r.stripe,r.epoch
+ SELECT r.stripe,r.epoch,count(*) AS cells,string_agg(r.slot::text||':'||r.revision::text,',' ORDER BY r.slot) AS signature
+ FROM slots s JOIN studio_home_revision_5098.stripes r ON r.slot=s.slot GROUP BY r.stripe,r.epoch
 ), proof AS (
- SELECT count(*) n,count(DISTINCT epoch) epochs,min(epoch::text) epoch,string_agg(stripe::text||':'||signature,';' ORDER BY stripe) signature FROM stripe_values
+ SELECT count(*) n,count(DISTINCT epoch) epochs,min(epoch::text) epoch,min(cells) min_cells,max(cells) max_cells,string_agg(stripe::text||':'||signature,';' ORDER BY stripe) signature FROM stripe_values
 )
 SELECT CASE WHEN pg_is_in_recovery() OR v.n<1 OR v.n>20 OR v.distinct_n<>v.n OR v.valid_id IS NOT TRUE
- OR ss.n<>v.n OR ss.distinct_n<>ss.n OR c.n<>28 OR p.n<>128 OR p.epochs<>1
+ OR ss.n<>v.n OR ss.distinct_n<>ss.n OR c.n<>28 OR p.n<>128 OR p.epochs<>1 OR p.min_cells<>(SELECT count(*) FROM slots) OR p.max_cells<>(SELECT count(*) FROM slots)
  OR EXISTS(SELECT 1 FROM studio_home_revision_5098.quarantine LIMIT 1) THEN NULL
  -- Two independent 128-bit SHA256 digest prefixes inside one 64-hex
  -- scalar. The first is stable for this database incarnation and metadata

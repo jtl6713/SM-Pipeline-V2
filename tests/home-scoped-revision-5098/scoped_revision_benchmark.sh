@@ -25,4 +25,4 @@ PY
   done
 done
 psql -X -v ON_ERROR_STOP=1 -c "SELECT public.test_assert(NOT EXISTS(SELECT 1 FROM studio_home_revision_5098.quarantine),'16 concurrent clients did not quarantine');"
-psql -X -v ON_ERROR_STOP=1 -c "SELECT count(*) AS fixed_stripes, pg_total_relation_size('studio_home_revision_5098.stripes') AS fixture_metadata_bytes FROM studio_home_revision_5098.stripes;"
+psql -X -v ON_ERROR_STOP=1 -c "SELECT count(*) AS fixed_revision_cells, pg_total_relation_size('studio_home_revision_5098.stripes') AS fixture_metadata_bytes FROM studio_home_revision_5098.stripes;"
