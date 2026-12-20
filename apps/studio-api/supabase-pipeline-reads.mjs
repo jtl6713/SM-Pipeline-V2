@@ -4712,6 +4712,7 @@ export async function listSupabaseDeskHealOutputs(env, {
   admissionOnly = false,
   queueDiscoveryOnly = false,
   publishMonitorDiscoveryOnly = false,
+  rowCache,
 } = {}) {
   if (!studioSupabaseConfigured(env)) throw new Error("Supabase desk heal read is not configured");
   const capped = Math.max(1, Math.min(80, Number(limit) || 30));
@@ -4775,10 +4776,24 @@ export async function listSupabaseDeskHealOutputs(env, {
   // media-incomplete older candidates cannot monopolize every future cron tick.
   const freshOffset = kind === "fresh_publish_ready"
     ? `&offset=${Math.max(0, Math.min(480, Math.trunc(Number(offset) || 0)))}` : "";
-  const rows = await supabaseRest(
-    env,
-    `platform_outputs?${deskHealOutputFilter(kind, filterOptions)}&select=${select}&${order}&limit=${capped}${freshOffset}`,
-  );
+  const basePath = `platform_outputs?${deskHealOutputFilter(kind, filterOptions)}`;
+  const tail = `&${order}&limit=${capped}${freshOffset}`;
+  // #5098: per-minute desk heal discovery reread the same ~11 KB lean rows.
+  // Reuse unchanged rows by studio_row_version (narrow id+version+embed read
+  // with the same filter/order/limit; full rows only for changed outputs;
+  // hourly full rescan). Cached per kind and select; any doubt -> the original
+  // read below. Rows and order are identical.
+  const delta = publishMonitorDiscoveryOnly ? null : await factoryDeskDeltaRows(env, {
+    namespace: "desk-heal", basePath, select,
+    cacheKey: kind.replace(/_/g, "-") + (select === deskHealSelect(kind) ? "" : "-queue"),
+    ...(rowCache !== undefined ? { cache: rowCache } : {}),
+    scan: async (get, path) => {
+      const page = await get(path + tail);
+      if (!Array.isArray(page) || page.length > capped) throw new Error("Invalid desk heal page");
+      return page;
+    },
+  });
+  const rows = delta || await supabaseRest(env, `${basePath}&select=${select}${tail}`);
   return (Array.isArray(rows) ? rows : [])
     .filter((row) => row?.airtable_record_id)
     .map(row => publishMonitorDiscoveryOnly
@@ -5962,13 +5977,13 @@ export function shapeFactoryContentDisplayRow(row) {
 // rows only for changed outputs, hourly full rescan); any doubt -> null and the
 // caller makes its original read. Identical rows and order.
 const FACTORY_DESK_OWNER_PART = "content_items(airtable_record_id,content_number,content_title),content_profiles(airtable_record_id)";
-async function factoryDeskDeltaRows(env, { namespace, basePath, scan, cache = makeDashboardRowCache(env, namespace) }) {
+async function factoryDeskDeltaRows(env, { namespace, basePath, scan, select = MANAGEMENT_OUTPUT_SELECT, cacheKey = "all", cache = makeDashboardRowCache(env, namespace) }) {
   if (!cache) return null;
   try {
     const { rows } = await scanDashboardOutputs({
       get: (path) => supabaseRest(env, path),
-      scan, basePath, select: MANAGEMENT_OUTPUT_SELECT, ownerPart: FACTORY_DESK_OWNER_PART,
-      identity: "airtable_record_id", profileUuid: null, cacheKey: "all", cache,
+      scan, basePath, select, ownerPart: FACTORY_DESK_OWNER_PART,
+      identity: "airtable_record_id", profileUuid: null, cacheKey, cache,
     });
     return Array.isArray(rows) ? rows : null;
   } catch { return null; }
