@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1217-production-progress-3334";
+  const BUILD_ID = "item4-0.6.1218-individual-asset-override-3334";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -28630,19 +28630,59 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   let libraryOverlayOverridePending = null;
+  let libraryOverlayPreviewUrls = [];
 
   function setLibraryOverlayOverridePanel(pending) {
+    for (const url of libraryOverlayPreviewUrls) URL.revokeObjectURL(url);
+    libraryOverlayPreviewUrls = [];
     libraryOverlayOverridePending = pending || null;
     const panel = $("libraryOverlayOverridePanel");
     const hint = $("libraryOverlayOverrideHint");
-    if (!panel) return;
+    const list = $("libraryOverlayOverrideList");
+    const button = $("libraryOverlayOverrideBtn");
+    if (!panel || !list || !button) return;
     const count = Array.isArray(pending?.files) ? pending.files.length : 0;
+    list.replaceChildren();
     panel.hidden = count < 1;
-    if (hint && count) {
-      hint.textContent = count === 1
-        ? "Studio held 1 file for a possible third-party overlay. If that is wrong (marketing text in the photo is fine — photographer credits are not), override and upload it."
-        : `Studio held ${count} files for a possible third-party overlay. If that is wrong (marketing text in the photo is fine — photographer credits are not), override and upload them.`;
-    }
+    button.disabled = true;
+    button.textContent = "Override selected and upload";
+    if (!count) return;
+    if (hint) hint.textContent = `Studio held ${count} file${count === 1 ? "" : "s"} for a possible third-party overlay. Inspect each preview. Select only files you have the right to use; unchecked files will not be uploaded.`;
+    const updateCount = () => {
+      const selected = list.querySelectorAll("input:checked").length;
+      button.disabled = !selected;
+      button.textContent = selected ? `Override and upload ${selected} selected` : "Override selected and upload";
+    };
+    pending.files.forEach((file, index) => {
+      const card = document.createElement("label");
+      card.className = "library-overlay-review-card";
+      const isPhoto = !item4FileLooksLikeVideo(file);
+      const preview = document.createElement(isPhoto ? "img" : "video");
+      preview.className = "library-overlay-review-preview";
+      if (isPhoto) { preview.alt = `Preview of ${file.name}`; preview.loading = "lazy"; }
+      else { preview.muted = true; preview.preload = "metadata"; }
+      try {
+        const url = URL.createObjectURL(file);
+        libraryOverlayPreviewUrls.push(url);
+        preview.src = url;
+      } catch {}
+      const description = document.createElement("span");
+      description.className = "library-overlay-review-description";
+      const name = document.createElement("strong");
+      name.textContent = file.name;
+      const reason = document.createElement("small");
+      reason.textContent = pending.reasons?.[index] || "Possible third-party watermark or credit";
+      const choice = document.createElement("span");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.dataset.overlayIndex = String(index);
+      checkbox.checked = false;
+      checkbox.addEventListener("change", updateCount);
+      choice.append(checkbox, document.createTextNode(" Override this file"));
+      description.append(name, reason, choice);
+      card.append(preview, description);
+      list.append(card);
+    });
   }
 
   function summarizeLibraryUploadErrors(errors, { uploaded = 0, total = 0 } = {}) {
@@ -28736,6 +28776,7 @@ function timedScriptAssetLabel(asset, index) {
     inputs.forEach((input) => { input.disabled = true; });
     const errors = [];
     const overlayHeldFiles = [];
+    const overlayHeldReasons = [];
     const namedUploads = [];
     const uploadedClassifyIds = [];
     resetLibraryBatchClassification(files.length);
@@ -28812,6 +28853,7 @@ function timedScriptAssetLabel(asset, index) {
           errors.push(`${label}: ${raw}`);
           if (!overrideOverlayHold && /QA-ASSET-THIRD-PARTY-OVERLAY|third-party overlay review/i.test(raw)) {
             overlayHeldFiles.push(currentFile);
+            overlayHeldReasons.push(raw);
           }
           renderLibraryUploadProgress({ phase: "failed", file: currentFile, fileIndex, fileCount: files.length, uploaded, loadedBytes: lastTransferredBytes, message: summarizeLibraryUploadErrors([`${label}: ${raw}`], { uploaded, total: files.length }) });
         }
@@ -28828,9 +28870,9 @@ function timedScriptAssetLabel(asset, index) {
           ? `Added ${namedUploads.length} assets as ${namedUploads[0]}–${namedUploads[namedUploads.length - 1]}.`
           : "");
       if (overlayHeldFiles.length) {
-        setLibraryOverlayOverridePanel({ files: overlayHeldFiles, location, batchName, profileId });
+        setLibraryOverlayOverridePanel({ files: overlayHeldFiles, reasons: overlayHeldReasons, location, batchName, profileId });
       } else if (overrideOverlayHold) {
-        setLibraryOverlayOverridePanel(null);
+        setLibraryOverlayOverridePanel(options.remainingOverlayPending || null);
       }
       if (item4OversizedClipNotice) {
         const extra = errors.length
@@ -28892,12 +28934,19 @@ function timedScriptAssetLabel(asset, index) {
           setLibraryOverlayOverridePanel(null);
           return;
         }
+        if (libraryUploadMessageBusy()) return;
+        const checked = new Set(Array.from($("libraryOverlayOverrideList")?.querySelectorAll("input:checked") || [], input => Number(input.dataset.overlayIndex)));
+        const selected = pending.files.filter((file, index) => checked.has(index));
+        if (!selected.length) return;
+        const remaining = { ...pending, files: pending.files.filter((file, index) => !checked.has(index)),
+          reasons: (pending.reasons || []).filter((reason, index) => !checked.has(index)) };
         setLibraryOverlayOverridePanel(null);
-        uploadLibraryFiles(pending.files, {
+        uploadLibraryFiles(selected, {
           overrideOverlayHold: true,
           location: pending.location,
           batchName: pending.batchName,
           profileId: pending.profileId,
+          remainingOverlayPending: remaining,
         });
       });
     }
