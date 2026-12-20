@@ -48,3 +48,30 @@ test("no Home read-path module, mapOutput or the Studio UI reads a dropped key",
   const sources = HOME_READ_PATH.map((f) => [f, read(f)]).concat([["mapOutput", mapOutput]]);
   for (const key of DROPPED) for (const [name, text] of sources) assert.ok(!text.includes(key), `${key} read in ${name}`);
 });
+
+test("Home overview pack uses the Home-only projection and its path reads no dropped key", () => {
+  const reads = read("supabase-pipeline-reads.mjs").replace(/\r\n/g, "\n");
+  const start = reads.indexOf("const OVERVIEW_OUTPUT_SELECT = [");
+  const overviewSelect = reads.slice(start, reads.indexOf("].join(\",\");", start));
+  assert.match(overviewSelect, /"error_messages:studio_home_dashboard_error_messages"/);
+  assert.doesNotMatch(overviewSelect, /studio_home_overview_error_messages/);
+  const body = (src, name) => {
+    const s = src.search(new RegExp("^(export )?(async )?function " + name + "\\(", "m"));
+    assert.ok(s >= 0, name);
+    const rest = src.slice(s + 1); const e = rest.search(/^(export )?(async )?function /m);
+    return src.slice(s, e < 0 ? undefined : s + 1 + e);
+  };
+  const wf4 = read("worker-functions-04.mjs").replace(/\r\n/g, "\n");
+  const pathBodies = [
+    ["listSupabaseOverviewPack", body(reads, "listSupabaseOverviewPack")],
+    ["readHomeFactoryReviewInventory", body(reads, "readHomeFactoryReviewInventory")],
+    ["projectHomeFactoryReviewInventory", body(reads, "projectHomeFactoryReviewInventory")],
+    ["airtableShapedOutputFromSupabase", body(reads, "airtableShapedOutputFromSupabase")],
+    ["buildStudioProfilesOverviewRows", body(wf4, "buildStudioProfilesOverviewRows")],
+    ["studioOverviewScheduledCounts", body(wf4, "studioOverviewScheduledCounts")],
+    ["studioOverviewOperationalMetrics", body(wf4, "studioOverviewOperationalMetrics")],
+    ["studioOverviewRowMatchesProfile", body(wf4, "studioOverviewRowMatchesProfile")],
+    ...["home-approved-calendar-counts.mjs", "home-inventory-zero-parity.mjs", "profile-summary-classification.mjs"].map((f) => [f, read(f)]),
+  ];
+  for (const key of DROPPED) for (const [name, text] of pathBodies) assert.ok(!text.includes(key), `${key} read in ${name}`);
+});
