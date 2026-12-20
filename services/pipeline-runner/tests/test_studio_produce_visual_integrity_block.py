@@ -89,14 +89,18 @@ def test_queued_output_is_admitted_before_timing_processor(monkeypatch):
     assert [e[0] for e in events] == ["update", "timing", "render"]
 
 
-@pytest.mark.parametrize("adaptive,existing,unprepared,expected", [
-    (False, False, False, ["recA"]),
-    (True, False, False, ["recA", "recB", "recC"]),
-    (False, True, False, []),
-    (True, True, False, ["recA", "recB", "recC"]),
-    (True, False, True, ["recA", "recB", "recC"]),
+@pytest.mark.parametrize("adaptive,existing,unprepared,expected,reconcile", [
+    (False, False, False, ["recA"], None),
+    (True, False, False, ["recA", "recB", "recC"], None),
+    (False, True, False, [], None),
+    (True, True, False, ["recA", "recB", "recC"], None),
+    (True, False, True, ["recA", "recB", "recC"], None),
+    (True, False, False, ["recA", "recB", "recC"], "independent"),
+    (True, False, False, ["recA", "recC"], "shared"),
+    (True, False, False, ["recA"], "mismatch"),
+    (False, False, False, ["recA"], "legacy"),
 ])
-def test_selected_photo_producer_uses_real_capacity_not_first_started_job(monkeypatch, adaptive, existing, unprepared, expected):
+def test_selected_photo_producer_uses_real_capacity_not_first_started_job(monkeypatch, adaptive, existing, unprepared, expected, reconcile):
     from copy import deepcopy
     from studio_produce import steps, shared_render, story_voiceover, selected_photo_render
     from render import concurrent_claim
@@ -152,9 +156,18 @@ def test_selected_photo_producer_uses_real_capacity_not_first_started_job(monkey
     monkeypatch.setattr(selected_photo_render, "request_render_identity", lambda *_: {"selection_revision": "test"})
     monkeypatch.setattr(concurrent_claim, "trial_enabled", lambda: adaptive)
 
+    if reconcile == "shared":
+        monkeypatch.setattr(shared_render, "build_shared_render_plan", lambda *_: {
+            "recA": {"role": "canonical", "canonical_id": "recA", "sibling_ids": ["recB"]},
+            "recB": {"role": "sibling", "canonical_id": "recA", "sibling_ids": []},
+        })
+
     def r4(**kwargs):
         rid = kwargs["output_record_id"]
         launches.append(rid)
+        if reconcile and rid == "recA":
+            return {"processed": False, "reason": "selected_photo_launch_requires_reconciliation",
+                    "output_record_id": "recOther" if reconcile == "mismatch" else rid}
         if rid == "recC":
             return {"processed": False, "reason": "waiting_for_remotion_slot"}
         rows[rid]["fields"].update(Render_Status="Rendering", Remotion_Job_ID="job-" + rid)
@@ -165,6 +178,14 @@ def test_selected_photo_producer_uses_real_capacity_not_first_started_job(monkey
         step_render(Client(), {"request": {"id": "recRequest", "fields": {}},
             "outputs": list(deepcopy(rows).values()), "parent": {"id": "recParent", "fields": {}}})
     assert launches == expected
+    if reconcile:
+        assert "Remotion_Job_ID" not in rows["recA"]["fields"]
+        assert rows["recA"]["fields"]["Render_Status"] == "Ready for Render"
+        if reconcile == "independent":
+            assert rows["recB"]["fields"]["Remotion_Job_ID"] == "job-recB"
+        else:
+            assert "Remotion_Job_ID" not in rows["recB"]["fields"]
+        return
     assert rows["recD"]["fields"]["Render_Status"] == "Waiting in Render Queue"
     if expected:
         assert rows["recA"]["fields"]["Remotion_Job_ID"] == "job-recA"
