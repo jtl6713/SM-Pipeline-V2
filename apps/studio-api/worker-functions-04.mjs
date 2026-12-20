@@ -12540,7 +12540,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       console.warn("Ready-to-produce dispatch failed", lease.job.idea_id, error);
       const job = await readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
         status: "retry_wait",
-        stage: "retry",
+        stage: failure.stage || "retry",
         last_error: failure.message,
         ...(failure.retryDelayMs ? {retry_delay_ms:failure.retryDelayMs} : !failure.transient ? { retry_delay_ms: 30 * 60 * 1000 } : {}),
       });
