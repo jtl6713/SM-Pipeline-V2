@@ -10621,6 +10621,9 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
     if(agentEvaluation){if(!agentRecoveryHealthy()){agentEvaluation.healthDeferred=true;break;}agentEvaluation.examined++;}
     const photoWaitRecovery = guardedSelectedPhotoOnly && autonomousPhotoWaitOrigin(f(pendingRequest,"Production_Notes"));
     const nativeSelectedRecovery = guardedSelectedPhotoOnly && nativeSelectedReviewOrigin(f(pendingRequest,"Production_Notes"));
+    // Apply the same cooldown even if an overlapping legacy discovery lane returns the row.
+    const lastNativeAttempt=Date.parse(String(f(pendingRequest,"Studio_Approval_Recovery_Last_Attempt_At")||""));
+    if(nativeSelectedRecovery&&Number.isFinite(lastNativeAttempt)&&Date.now()-lastNativeAttempt<30*60*1000)continue;
     const libraryRecovery = guardedSelectedPhotoOnly && (autonomousLibraryOrigin(f(pendingRequest,"Production_Notes")) || photoWaitRecovery || nativeSelectedRecovery);
     if (guardedSelectedPhotoOnly && (windowsOutageRetiredRequest(pendingRequest.id)
       || (!libraryRecovery && !selectedPhotoReviewFanout(f(pendingRequest,"Production_Notes"),f(pendingRequest,"Request_Status"))))) continue;
