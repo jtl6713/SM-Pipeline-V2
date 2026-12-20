@@ -103,7 +103,7 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
    return {...mapOutput(row,null),profileId:byUuid.get(raw.content_profile_id).airtable_record_id,production_mode:dashboardOutputMode(raw),published_at:raw.published_at,production_approved_at:raw.production_approved_at,platform_post_url:raw.platform_post_url,recorded_output_status:raw.output_status,recorded_publish_status:raw.publish_status};
   });
  };
- const analytics=await readDashboardAnalytics(env,{read:get,profiles,scan:strictDashboardScan,outputFields:selectedOutputFields,mapRows:mapHistory}).catch(()=>null);
+ const analytics=await readDashboardAnalytics(env,{read:get,profiles,scan:strictDashboardScan,outputFields:selectedOutputFields,mapRows:mapHistory,ownerPart:selectedOutputFields===outputSelect?legacyOwnerEmbed:'content_item_id,'+ownerSelect}).catch(()=>null);
  if(analytics?.publication)analytics.publication=analytics.publication.map(row=>({...row,publicationEvidence:dashboardPublicationEvidence({...row,output_status:row.recorded_output_status,publish_status:row.recorded_publish_status},analytics.from,analytics.to)}));
  return {source:'supabase',outputs,ideas,analytics,priorityIdeas,priorityIdeaRevisions,recoveryProfileMap:profiles.map(p=>({id:p.airtable_record_id,uuid:p.id}))};
 }
