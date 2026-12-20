@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1218-individual-asset-override-3334";
+  const BUILD_ID = "item4-0.6.1219-asset-preview-4874";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -4023,7 +4023,9 @@
     const exact=failures[failure?.code] ? failures[failure.code]+(failure.asset_name?" — "+failure.asset_name:"")+(Number.isInteger(failure.position)?` (photo ${failure.position})`:"") :
       p.status==="blocked"&&p.reason==="review_required"?"Exact cause was not recorded; no photo has been identified":"";
     const action=p.status!=="blocked"?"":failure?.asset_id&&["asset_missing","asset_profile_mismatch","asset_rights_unverified","asset_new_media_required","asset_policy_rejected","overlay_review","prepared_asset_changed"].includes(failure.code)
-      ?"In Manage, find the named photo in the assigned selection; remove or correct it in Asset Manager, save, then Create VO timeline."
+      ? (candidateMediaUiAllowed(idea)
+        ? "In Manage, choose Use existing. Deselect this photo, select a replacement, then choose Save selection to Idea. Keep the original in Drive."
+        : "Photo selection is locked here. Open in Drive to inspect the photo. The existing selection needs review before production can resume. Do not delete the shared asset.")
       :p.reason==="review_required"||p.reason==="service_recovery_exhausted"||p.reason==="admission_configuration_requires_review"||failure?.code==="request_ownership_conflict"
         ?"Technical investigation required. Do not remove photos unless a specific asset is identified."
         :p.reason==="authorization_changed"?"Check profile access and production permissions before retrying."
@@ -27726,12 +27728,18 @@ function timedScriptAssetLabel(asset, index) {
       video.removeAttribute("poster");
       try { video.load(); } catch {}
     }
-    if (image) image.removeAttribute("src");
+    if (image) {
+      image.onload = image.onerror = null;
+      image.removeAttribute("src");
+    }
+    const status = $("libraryPreviewStatus"), drive = $("libraryPreviewDrive");
+    if (status) { status.hidden = true; status.textContent = ""; }
+    if (drive) { drive.hidden = true; drive.removeAttribute("href"); }
     dialog?.classList.remove("is-video", "is-image");
     if (backdrop) backdrop.hidden = true;
   }
 
-  function openLibraryPreview({ kind, src, name, poster = "" }) {
+  function openLibraryPreview({ kind, src, name, poster = "", fallback = "", driveUrl = "" }) {
     const backdrop = $("libraryPreviewBackdrop");
     const video = $("libraryPreviewVideo");
     const image = $("libraryPreviewImage");
@@ -27753,6 +27761,20 @@ function timedScriptAssetLabel(asset, index) {
       // so native controls still remain for a second tap.
       video.play().catch(() => {});
     } else if (image && src) {
+      const status = $("libraryPreviewStatus"), drive = $("libraryPreviewDrive");
+      if (drive && /^https:\/\/drive\.google\.com\//i.test(driveUrl)) {
+        drive.href = driveUrl;
+        drive.hidden = false;
+      }
+      if (status) { status.hidden = false; status.textContent = "Loading photo…"; }
+      const remaining = fallback && fallback !== src ? [fallback] : [];
+      image.alt = name || "Photo";
+      image.onload = () => { if (status) status.hidden = true; };
+      image.onerror = () => {
+        if (remaining.length) { image.src = remaining.shift(); return; }
+        dialog.classList.remove("is-image");
+        if (status) status.textContent = "Preview unavailable." + (drive && !drive.hidden ? " Open in Drive to inspect the original." : "");
+      };
       image.src = src;
     }
     backdrop.hidden = false;
@@ -27760,20 +27782,28 @@ function timedScriptAssetLabel(asset, index) {
 
   function bindLibraryPreview(target) {
     target.querySelectorAll("[data-library-preview]").forEach((node) => {
-      node.addEventListener("click", (event) => {
-        if (event.target.closest("a, button, input, textarea, select, label")) return;
+      const card = node.closest(".library-card");
+      const show = () => {
         const kind = String(node.dataset.libraryPreview || "image");
+        const thumb = node.querySelector("img");
+        const ready = thumb?.naturalWidth && (thumb.currentSrc || thumb.src);
         const src = kind === "video"
           ? String(node.dataset.libraryStream || "")
-          : String(node.dataset.libraryImage || "");
+          : String(ready || node.dataset.libraryImage || "");
         if (!src) return;
         openLibraryPreview({
+          fallback: thumb?.dataset.driveId ? item4DriveThumbnailUrl(thumb.dataset.driveId) : "",
+          driveUrl: card?.querySelector('a[href^="https://drive.google.com/"]')?.href || "",
           kind,
           src,
           name: String(node.dataset.libraryName || ""),
           poster: String(node.dataset.libraryImage || ""),
         });
+      };
+      node.addEventListener("click", event => {
+        if (!event.target.closest("a, button, input, textarea, select, label")) show();
       });
+      card?.querySelectorAll("[data-photo-open]").forEach(button => button.addEventListener("click", show));
     });
   }
 
@@ -28388,7 +28418,9 @@ function timedScriptAssetLabel(asset, index) {
       r.content_profile_name ? `<span>${escapeHtml(r.content_profile_name)}</span>` : "",
     ].filter(Boolean).join("");
     const classify = libraryNeedsManualClassify(r) ? libraryProfileSelectHtml(r) : "";
-    return `<article class="library-card" data-library-id="${escapeHtml(r.id)}" data-library-record-type="media_asset" data-library-needs-duration="${needsDuration}"><div class="library-card-media"${playAttrs}>${media}<em class="library-kind">${video ? "Clip" : "Photo"}</em></div><h3>${escapeHtml(studioPhotoLabel(r, null, video ? "Clip" : "Photo"))}</h3><div class="library-meta">${meta}</div><div class="subtle">${value(r.description, "No description yet")}</div>${classify}<div class="music-actions">${r.google_drive_url ? `<a class="link-button" target="_blank" rel="noopener" href="${escapeHtml(r.google_drive_url)}">Open in Drive</a>` : ""}${r.studio_uploaded ? `<span class="badge ready-for-review">Studio upload</span>` : ""}${libraryClassificationBadge(r)}${r.manually_classified ? '<span class="badge ready-for-review">Manual labels</span>' : ""}<span class="badge ${r.do_not_use ? "failed" : "published"}">${r.do_not_use ? "Do not use" : "Available"}</span><button type="button" class="secondary-button" data-library-rename="${escapeHtml(r.id)}" data-library-name="${escapeHtml(r.name || "")}">Rename</button><button type="button" class="danger-button" data-library-delete="${escapeHtml(r.id)}" data-library-name="${escapeHtml(r.name || "this asset")}">Delete</button></div></article>`;
+    const label = escapeHtml(studioPhotoLabel(r, null, video ? "Clip" : "Photo"));
+    const photo = !video && preview;
+    return `<article class="library-card" data-library-id="${escapeHtml(r.id)}" data-library-record-type="media_asset" data-library-needs-duration="${needsDuration}"><div class="library-card-media"${playAttrs}>${media}<em class="library-kind">${video ? "Clip" : "Photo"}</em></div><h3>${photo ? `<button type="button" data-photo-open style="font:inherit;color:inherit;text-align:left;background:none;border:0;padding:0;text-decoration:underline;cursor:pointer;overflow-wrap:anywhere">${label}</button>` : label}</h3><div class="library-meta">${meta}</div><div class="subtle">${value(r.description, "No description yet")}</div>${classify}<div class="music-actions">${photo ? '<button type="button" class="secondary-button" data-photo-open>Preview</button>' : ""}${r.google_drive_url ? `<a class="link-button" target="_blank" rel="noopener" href="${escapeHtml(r.google_drive_url)}">Open in Drive</a>` : ""}${r.studio_uploaded ? `<span class="badge ready-for-review">Studio upload</span>` : ""}${libraryClassificationBadge(r)}${r.manually_classified ? '<span class="badge ready-for-review">Manual labels</span>' : ""}<span class="badge ${r.do_not_use ? "failed" : "published"}">${r.do_not_use ? "Do not use" : "Available"}</span><button type="button" class="secondary-button" data-library-rename="${escapeHtml(r.id)}" data-library-name="${escapeHtml(r.name || "")}">Rename</button><button type="button" class="danger-button" data-library-delete="${escapeHtml(r.id)}" data-library-name="${escapeHtml(r.name || "this asset")}">Delete</button></div></article>`;
   }
 
   function renderLibraryCards(records) {
