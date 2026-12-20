@@ -3,6 +3,7 @@
 import { acquisitionPhotoLocationMatches, ideaManagePhotoPauseActive, productionPhotoWaitAutoOff } from "./idea-photo-wait.mjs";
 import { autonomousItem4Platforms, autonomousPlanOverrides, autonomousPlanExtras } from "./autonomous-produce.mjs";
 import { ownerPhotoSetPlan, ownerPhotoSetPlanMatches } from "./owner-photo-set-plan-4522.mjs";
+import { candidateRequiresNewMedia, verifiedExistingPhotoAttributes } from "./idea-candidate-media.mjs";
 
 const list = value => Array.isArray(value) ? value : [];
 const text = value => String(value ?? "").trim();
@@ -168,5 +169,39 @@ export function verifyPhotoReadyCatalog(route,ideaFields,assets,profileId,reject
        rejectReason(asset) || !acquisitionPhotoLocationMatches(ideaFields,fields))
       throw new Error("Photo-ready media needs correction: "+route.ids[i]);
   }
+  return true;
+}
+
+
+// The existing photo-ready owner has verified the exact original photos in the
+// catalog. Correct stale attributes only for ordinary existing-library Ideas,
+// under their canonical revision. No extra reads on already-correct Ideas.
+export async function recordVerifiedPhotoReadySelection(env,idea,request,masters,route,{rest,assets,profileId,rejectReason}) {
+  const fields=idea.fields||{};
+  if(candidateRequiresNewMedia(fields)||fields.Asset_Sourcing_Mode==="explore")return false;
+  verifyPhotoReadyCatalog(route,fields,assets,profileId,rejectReason);
+  const attributes=verifiedExistingPhotoAttributes(route.ids);
+  if(fields.Asset_Readiness===attributes.Asset_Readiness&&same(list(fields.Verified_Library_Asset_IDs),route.ids))return true;
+  if(typeof rest!=="function"||!/^rec[A-Za-z0-9]+$/.test(String(idea.id||""))||!idea.revision)
+    throw Error("Verified photo-ready Idea revision unavailable");
+  const scope="idea_candidates?airtable_record_id=eq."+encodeURIComponent(idea.id)+"&updated_at=eq."+encodeURIComponent(idea.revision);
+  const rows=await rest(env,scope+"&select=airtable_record_id,content_profile_id,status,production_mode,production_source,updated_at,payload&limit=1");
+  const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  if(!row||row.airtable_record_id!==idea.id||row.updated_at!==idea.revision||!row.content_profile_id||!row.payload)
+    throw Error("Verified photo-ready Idea revision changed");
+  const fresh={...row.payload,Candidate_Status:row.status,Studio_Production_Mode:row.production_mode,Studio_Production_Source:row.production_source};
+  const latest=photoReadyDraftEvidence(fresh,request.fields,masters,{ideaId:idea.id});
+  if(!latest||JSON.stringify(latest)!==JSON.stringify(route)||candidateRequiresNewMedia(fresh)||fresh.Asset_Sourcing_Mode==="explore"||
+      (list(fresh.Content_Profile).length>0&&!same(list(fresh.Content_Profile),[profileId])))
+    throw Error("Verified photo-ready Idea selection changed");
+  verifyPhotoReadyCatalog(latest,fresh,assets,profileId,rejectReason);
+  const saved=await rest(env,scope+"&content_profile_id=eq."+encodeURIComponent(row.content_profile_id)+"&select=airtable_record_id,updated_at,payload",{
+    method:"PATCH",body:{payload:{...row.payload,...attributes},updated_at:new Date().toISOString()},headers:{Prefer:"return=representation"}
+  });
+  if(!Array.isArray(saved)||saved.length!==1||saved[0].airtable_record_id!==idea.id||
+      saved[0].payload?.Asset_Readiness!==attributes.Asset_Readiness||!same(list(saved[0].payload?.Verified_Library_Asset_IDs),route.ids))
+    throw Error("Verified photo-ready readiness receipt unconfirmed");
+  Object.assign(idea.fields,attributes);
+  idea.revision=saved[0].updated_at;
   return true;
 }
