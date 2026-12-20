@@ -94,6 +94,7 @@ import {
   listSupabaseLibraryBatchExistingNames,
   listSupabaseIdeaLane,
   listSupabaseOpenProductionRequestsForIdea,
+  listSupabaseOpenProductionRequestRefsForIdea,
   listSupabaseOpenProductionRequestIdsForIdea,
   listSupabaseUnfinishedIntakeBatches,
   listSupabasePipelineSettingsByNames,
@@ -1503,7 +1504,7 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
     || await ideaPhotoWaitStage("find_draft_request", () => findDraftProductionRequestForIdea(env, idea.id));
   const verifyRematchOwner = async (currentIdea,currentRequest) => {
     if (!rematch) return;
-    const owners=await listSupabaseOpenProductionRequestsForIdea(env,currentIdea.id);
+    const owners=await listSupabaseOpenProductionRequestRefsForIdea(env,currentIdea.id);
     const profileId=firstLinkedRecordId(f(currentIdea,"Content_Profile"));
     const profile=profileId && await airtableFetch(env,STUDIO_IDEA_PROFILE_TABLE_ID,profileId);
     const rows=await outputRowsForProductionRequest(env,rematch,{includeInactive:true});

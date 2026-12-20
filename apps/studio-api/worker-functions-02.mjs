@@ -73,6 +73,7 @@ import {
   listSupabaseDeskHealOutputs,
   listSupabaseIdeaLane,
   listSupabaseOpenProductionRequestsForIdea,
+  listSupabaseOpenProductionRequestRefsForIdea,
   listSupabaseEscalatedRecoveryCandidateHints,
   listSupabaseOpenProductionRequestIdsForIdea,
   listSupabaseRevisionOpenProductionRequests,
@@ -12139,7 +12140,7 @@ export async function cancelSiblingProductionRequestsForIdea(env, ideaRecord, wi
   )];
   // Phase 6 SoR: Idea link bag is often empty. Cancel open siblings via FK.
   if (!siblingIds.length && ideaRecord?.id) {
-    const fromFk = await listSupabaseOpenProductionRequestsForIdea(env, ideaRecord.id).catch(() => null);
+    const fromFk = await listSupabaseOpenProductionRequestRefsForIdea(env, ideaRecord.id).catch(() => null);
     if (Array.isArray(fromFk) && fromFk.length) {
       siblingIds = [...new Set(
         fromFk.map((row) => String(row?.id || "").trim())
@@ -15518,7 +15519,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       }
       // Never give an existing draft a second revision/owner. Legacy drafts
       // retain their old contract until reconciled; new work is revision-bound.
-      const existing = await listSupabaseOpenProductionRequestsForIdea(env, recordId);
+      const existing = await listSupabaseOpenProductionRequestRefsForIdea(env, recordId);
       if (!Array.isArray(existing) || existing.length > 1)
         throw new HttpError(409, "Existing Production ownership requires reconciliation.");
       const hasDraft = existing.length === 1 || arrayOrEmpty(f(intake.current, "Production Requests")).length > 0;
@@ -15615,7 +15616,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       let ids;
       try { ids = exactSelectedVoIds(idea.fields, body.library_asset_ids); }
       catch (error) { throw new HttpError(409, error.message); }
-      const open = await listSupabaseOpenProductionRequestsForIdea(env, recordId);
+      const open = await listSupabaseOpenProductionRequestRefsForIdea(env, recordId);
       const reciprocal = arrayOrEmpty(f(idea, "Production Requests"));
       if (!Array.isArray(open) || open.length > 1 || reciprocal.some(id => !open.some(row => row.id === id)))
         throw selectedVoPreparationError("request_ownership_conflict",null,409);
@@ -15635,7 +15636,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         // only a stale, unbound discovery reservation.
         const fresh=await readCurrent();
         const pending=fresh.row.payload[SELECTED_VO_PENDING];
-        const currentOpen=await listSupabaseOpenProductionRequestsForIdea(env,recordId);
+        const currentOpen=await listSupabaseOpenProductionRequestRefsForIdea(env,recordId);
         if(alreadyAccepted||draft||!pendingIntentId||!selectedVoCandidate(fresh.current.fields)||
             !selectedVoIntentMatches(pending,authorization,exactSelectedVoIds(fresh.current.fields,ids),recordId,profileId)||
             pending.id!==pendingIntentId||pending.selection_revision!==selectionRevision||

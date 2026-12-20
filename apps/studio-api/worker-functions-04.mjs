@@ -210,6 +210,7 @@ import {
   listSupabaseReadyAutomaticLibraryDrafts,
   listOpenSupabaseIdeaBatches,
   listSupabaseOpenProductionRequestsForIdea,
+  listSupabaseOpenProductionRequestRefsForIdea,
   readSupabasePipelineSetting,
   listSupabasePipelineSettingsByNames,
   readSupabaseShapedOutput,
@@ -11606,17 +11607,17 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
   }
 
   if(payload.resume_existing===true){
-    const existing=await listSupabaseOpenProductionRequestsForIdea(env,ideaId);
+    const existing=await listSupabaseOpenProductionRequestRefsForIdea(env,ideaId);
     if(existing?.length!==1)throw new HttpError(409,"Existing request ownership requires reconciliation");
     const row=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,existing[0].id);
-    await enqueueOwnerPhotoPrepare(env,idea,row,{f,item4ParseJson,readyProductionEnqueue,firstLinkedRecordId,listSupabaseOpenProductionRequestsForIdea,HttpError});
+    await enqueueOwnerPhotoPrepare(env,idea,row,{f,item4ParseJson,readyProductionEnqueue,firstLinkedRecordId,listSupabaseOpenProductionRequestsForIdea:listSupabaseOpenProductionRequestRefsForIdea,HttpError});
     return respond(request,env,{ok:true,waiting:true,production_request_id:row.id,idea_id:ideaId,message:"Existing Photo Set queued for review preparation."});
   }
   // Automatic discovery and an operator click share one admission lease.
   // Do not edit the configuration of a request that already owns this Idea.
   const verifyNoExisting = productionModeRoutingEnabled(env);
   if (verifyNoExisting) {
-    const canonical = await listSupabaseOpenProductionRequestsForIdea(env, ideaId);
+    const canonical = await listSupabaseOpenProductionRequestRefsForIdea(env, ideaId);
     if (!Array.isArray(canonical)) throw new HttpError(503, "Production ownership unavailable; check progress before retrying");
     if (canonical.length) throw new HttpError(409, "An existing Production request owns this Idea. Check its progress before retrying.");
   }
@@ -11704,7 +11705,7 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
 
   if(contentType==="Photo Set"){
     const fresh=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
-    await enqueueOwnerPhotoPrepare(env,fresh,requestRecord,{f,item4ParseJson,readyProductionEnqueue,firstLinkedRecordId,listSupabaseOpenProductionRequestsForIdea,HttpError});
+    await enqueueOwnerPhotoPrepare(env,fresh,requestRecord,{f,item4ParseJson,readyProductionEnqueue,firstLinkedRecordId,listSupabaseOpenProductionRequestsForIdea:listSupabaseOpenProductionRequestRefsForIdea,HttpError});
     return respond(request,env,{ok:true,waiting:true,production_request_id:requestRecord.id,idea_id:ideaId,message:"Photo Set queued for review preparation."});
   }
   // Explicit Photo Set uses native slides; default autonomous video stays unchanged.
@@ -11978,7 +11979,7 @@ async function discoverReadyVibeProductionDrafts(env, { limit = 25 } = {}) {
 }
 
 async function readyProductionRequestForIdea(env, idea) {
-  return resolveReadyProductionRequest(env,idea,{f,linkedRecordIds,listSupabaseOpenProductionRequestsForIdea,HttpError,automaticEzIdeaKind,airtableFetch,PRODUCTION_REQUEST_TABLE});
+  return resolveReadyProductionRequest(env,idea,{f,linkedRecordIds,listSupabaseOpenProductionRequestsForIdea:listSupabaseOpenProductionRequestRefsForIdea,HttpError,automaticEzIdeaKind,airtableFetch,PRODUCTION_REQUEST_TABLE});
 }
 
 function readyProductionIdeaPlan(idea, requestRecord = null) {
@@ -12087,7 +12088,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     }
   }
 
-  const recovery=await recoverExistingAutomaticLibrary(env,idea,requestRecord,lease,{f,listSupabaseOpenProductionRequestsForIdea,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,PRODUCTION_REQUEST_TABLE,HttpError,item4ResumePendingVariants});
+  const recovery=await recoverExistingAutomaticLibrary(env,idea,requestRecord,lease,{f,listSupabaseOpenProductionRequestsForIdea:listSupabaseOpenProductionRequestRefsForIdea,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,PRODUCTION_REQUEST_TABLE,HttpError,item4ResumePendingVariants});
   if(recovery.blocked)return recovery.result;
   requestRecord=recovery.requestRecord;
   const libraryRecovery=recovery.libraryRecovery;
@@ -12270,7 +12271,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           photoReadyChangedMatchReceipt(idea.fields,result.job)) {
         correctedMatchReads++;
         try {
-          const owners=await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
+          const owners=await listSupabaseOpenProductionRequestRefsForIdea(env,idea.id);
           if (Array.isArray(owners)&&owners.length===1&&owners[0].id===result.job.production_request_id) {
             const current=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,owners[0].id);
             const latestIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
