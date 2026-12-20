@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import tempfile
+import hashlib
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +13,11 @@ from asset.constants import GDRIVE_STUDIO_INTAKE_FOLDER, GDRIVE_VIDEO_FOLDER
 from asset.helpers import drive_video_duration_seconds
 from branding.watermark import brand_watermark_bytes, profile_requires_watermark, watermark_media_bytes
 from integrations.google_drive import GoogleDriveClient
-from asset.visual_screen import screen_asset, screening_note
+from asset.visual_screen import (
+    screen_asset, screening_note, eligible_official_mark_review,
+    review_existing_photo_official_mark, OFFICIAL_CHICAGO_MARK_DRIVE_ID,
+    OFFICIAL_CHICAGO_MARK_SHA256,
+)
 
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
 MAX_VIDEO_BYTES = 200 * 1024 * 1024
@@ -250,6 +256,16 @@ def ingest_studio_library_asset(
     }
 
 
+@lru_cache(maxsize=1)
+def _official_mark_reference() -> bytes:
+    """Use authenticated Drive and a content pin; no extra catalog read."""
+    mark, mime = GoogleDriveClient().download_file(OFFICIAL_CHICAGO_MARK_DRIVE_ID)
+    if (str(mime).lower() != "image/png" or not mark or len(mark) > 4 * 1024 * 1024
+            or hashlib.sha256(mark).hexdigest() != OFFICIAL_CHICAGO_MARK_SHA256):
+        raise ValueError("Official Chicago mark reference identity unverified")
+    return mark
+
+
 def watermark_existing_drive_asset(
     *,
     file_id: str,
@@ -273,18 +289,34 @@ def watermark_existing_drive_asset(
         content=content, filename=filename, mime_type=effective_mime,
         profile_name=profile_name,
     )
+    if eligible_official_mark_review(screen, effective_mime):
+        try:
+            screen = review_existing_photo_official_mark(
+                content=content, filename=filename, mime_type=effective_mime,
+                initial=screen, reference=_official_mark_reference(),
+            )
+        except Exception:
+            # Missing/changed reference is not permission to use the source.
+            pass
     if screen["decision"] != "clean":
         raise ValueError(
             f"Asset held for third-party overlay review ({screen['decision']}): "
             f"{screening_note(screen)}. No branded derivative was created."
         )
     spec = classify_library_file(filename=filename or "asset", mime_type=effective_mime)
-    branded = _watermark_payload(
-        content=content,
-        filename=filename or "asset",
-        mime_type=effective_mime,
-        profile_name=profile_name,
-    )
+    if screen.get("official_mark_verified") is True:
+        # Already contains the independently verified official mark. The normal
+        # derivative upload preserves every source byte rather than drawing a
+        # second logo; the actual original Drive identity remains its lineage.
+        branded = {"bytes": content, "filename": filename or "asset",
+                   "mime_type": effective_mime, "watermarked": True}
+    else:
+        branded = _watermark_payload(
+            content=content,
+            filename=filename or "asset",
+            mime_type=effective_mime,
+            profile_name=profile_name,
+        )
     if branded.get("watermarked") is not True:
         raise RuntimeError("Required watermark could not be applied; derivative not uploaded")
     output_bytes = bytes(branded.get("bytes") or b"")
@@ -310,6 +342,9 @@ def watermark_existing_drive_asset(
         "mime_type": output_mime,
         "file_size_bytes": len(output_bytes),
         "source_google_drive_file_id": drive_id,
+        "existing_first_party_mark_verified": screen.get("official_mark_verified") is True,
+        **({"overlay_reference_sha256": screen["reference_sha256"],
+            "source_sha256": screen["source_sha256"]} if screen.get("official_mark_verified") is True else {}),
     }
 
 
