@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       same_cap_three:
-        description: 'Release the exact #4756 plus #5137 plus #5222 plus #5284 reviewed renderer source while preserving adaptive cap three; existing drain and terminal inventory checks remain mandatory'
+        description: 'Release the exact #4756 plus #5137 plus #5222 plus #5284 plus #5329 reviewed renderer source while preserving adaptive cap three; existing drain and terminal inventory checks remain mandatory'
         required: false
         type: boolean
         default: false
@@ -85,7 +85,15 @@ jobs:
           printf '%s\n' services/remotion-renderer/r5-done-callback.js services/remotion-renderer/r5-done-callback.test.js services/remotion-renderer/render-server.js | sort > /tmp/expected-r5-redirect-delta.txt
           diff -u /tmp/expected-r5-redirect-delta.txt /tmp/r5-redirect-delta.txt
           git diff --exit-code 43abd5b7240f56ecda4e7118ace04458aa9a2c36 38dea7b7b35e8e9a23b78036475c38bcf6ef74f5 -- services/remotion-renderer/package.json services/remotion-renderer/package-lock.json
-          git diff --exit-code 38dea7b7b35e8e9a23b78036475c38bcf6ef74f5 HEAD -- services/remotion-renderer
+      - name: Verify exact first-render memory change and unchanged dependencies
+        run: |
+          set -euo pipefail
+          git diff --name-only 38dea7b7b35e8e9a23b78036475c38bcf6ef74f5 caa9a4727b87f8515acac6937f49da3cdcae9ea4 -- services/remotion-renderer | sort > /tmp/memory-delta.txt
+          printf '%s\n' services/remotion-renderer/render-capacity-observer.js services/remotion-renderer/render-capacity-observer.test.js | sort > /tmp/expected-memory-delta.txt
+          diff -u /tmp/expected-memory-delta.txt /tmp/memory-delta.txt
+          git diff --exit-code 38dea7b7b35e8e9a23b78036475c38bcf6ef74f5 caa9a4727b87f8515acac6937f49da3cdcae9ea4 -- services/remotion-renderer/package.json services/remotion-renderer/package-lock.json
+          git diff --exit-code caa9a4727b87f8515acac6937f49da3cdcae9ea4 HEAD -- services/remotion-renderer
+          node --test services/remotion-renderer/render-capacity-observer.test.js services/remotion-renderer/render-execution-capacity.test.js
       - run: node --test services/remotion-renderer/r5-done-callback.test.js
       - run: python3 -m py_compile repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-terminal-handoff.py
       - run: python3 repair/scripts/issue2846-remotion-terminal-handoff.py --self-test
@@ -153,7 +161,7 @@ jobs:
         run: git diff --exit-code 107ad3bae4af918f1269f2888d2233cb25f1da63 "$GITHUB_SHA" -- services/remotion-renderer
       - name: Require exact tested renderer source for same-cap release
         if: inputs.same_cap_three == true
-        run: git diff --exit-code 38dea7b7b35e8e9a23b78036475c38bcf6ef74f5 "$GITHUB_SHA" -- services/remotion-renderer
+        run: git diff --exit-code caa9a4727b87f8515acac6937f49da3cdcae9ea4 "$GITHUB_SHA" -- services/remotion-renderer
       - name: Require existing verified Runner health for same-cap release
         if: inputs.same_cap_three == true
         run: |
