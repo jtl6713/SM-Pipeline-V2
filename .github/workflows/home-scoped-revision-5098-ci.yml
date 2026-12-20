@@ -46,6 +46,7 @@ jobs:
           set -euo pipefail
           psql -X -v ON_ERROR_STOP=1 -c 'SELECT version()'
           psql -X -v ON_ERROR_STOP=1 -f tests/home-scoped-revision-5098/scoped_revision_fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/supabase-migration/phase1-demand-refresh/002_home_scoped_revision_preflight_readonly.sql
           psql -X -v ON_ERROR_STOP=1 -f docs/supabase-migration/phase1-demand-refresh/002_home_scoped_revision_candidate.sql
       - name: Validate scope, permissions, dependency coverage, rollback semantics
         run: psql -X -v ON_ERROR_STOP=1 -f tests/home-scoped-revision-5098/scoped_revision_assertions.sql
@@ -53,6 +54,8 @@ jobs:
         run: python3 tests/home-scoped-revision-5098/scoped_revision_concurrency.py
       - name: Compare fixture baseline and metadata writer overhead
         run: bash tests/home-scoped-revision-5098/scoped_revision_benchmark.sh
+      - name: Measure paced mixed writes without skipped workload
+        run: bash tests/home-scoped-revision-5098/scoped_revision_paced_benchmark.sh
       - name: Test dormant scoped Worker and delta epoch contract
         run: node --test apps/studio-api/home-visibility-fence-5098.test.mjs
       - name: Validate exact rollback and source writer continuity
