@@ -49,13 +49,25 @@ def receipt(raw, lane, phase, now, min_at):
 def safe_status(raw):
     if not isinstance(raw,dict):
         return {"state":"unavailable"}
-    r = raw.get("lastReceipt") or {}
-    n = r.get("native") or {}
-    status = n.get("status")
+    r = raw.get("lastReceipt") if isinstance(raw.get("lastReceipt"),dict) else {}
+    n = r.get("native") if isinstance(r.get("native"),dict) else {}
+    flight = raw.get("inFlight") if isinstance(raw.get("inFlight"),dict) else {}
+    current = ("inFlight" in raw and raw["inFlight"] is None and
+               r.get("owner") in ("agent","legacy") and r["owner"] == raw.get("owner") and
+               all(integer(r.get(k)) and integer(raw.get(field)) and r[k] == raw[field]
+                   for k,field in (("slot","lastSlot"),("epoch","epoch"))))
+    status = n.get("status") if current else None
     return {"owner":raw.get("owner") if raw.get("owner") in ("agent","legacy") else None,
             "epoch":raw.get("epoch") if integer(raw.get("epoch")) else None,
             "inFlight":raw.get("inFlight") is not None,
             "lastSlot":raw.get("lastSlot") if integer(raw.get("lastSlot")) else None,
+            "inFlightSlot":flight.get("slot") if integer(flight.get("slot")) else None,
+            "startedAt":flight.get("startedAt") if integer(flight.get("startedAt")) else None,
+            "receiptSlot":r.get("slot") if integer(r.get("slot")) else None,
+            "receiptEpoch":r.get("epoch") if integer(r.get("epoch")) else None,
+            "receiptOwner":r.get("owner") if r.get("owner") in ("agent","legacy") else None,
+            "receiptOutcome":r.get("outcome") if r.get("outcome") in ("returned","blocked_before_execution") else None,
+            "receiptMatchesSettledSlot":current,
             "nativeStatus":status if status in ("busy","unavailable","scope_or_health_unverified","unverified","returned","adapter_returned","adapter_evaluated","scan_unavailable","not_executed") else "unknown"}
 
 class Tests(unittest.TestCase):
@@ -76,6 +88,24 @@ class Tests(unittest.TestCase):
                 raw["inFlight"]={"token":"secret"}
                 self.assertIsNone(receipt(raw,lane,phase,at+1,at-1))
                 self.assertNotIn("secret",json.dumps(safe_status(raw)))
+    def test_previous_receipt_cannot_explain_new_claim(self):
+        raw=self.row(LANES[1])
+        raw["lastSlot"]+=1
+        raw["inFlight"]={"slot":raw["lastSlot"],"startedAt":123,"token":"secret"}
+        out=safe_status(raw)
+        self.assertEqual(out["receiptSlot"],out["inFlightSlot"]-1)
+        self.assertEqual(out["startedAt"],123)
+        self.assertEqual(out["nativeStatus"],"unknown")
+        self.assertFalse(out["receiptMatchesSettledSlot"])
+        self.assertNotIn("secret",json.dumps(out))
+        self.assertNotIn("private",json.dumps(out))
+        raw["inFlight"]=None
+        self.assertEqual(safe_status(raw)["nativeStatus"],"unknown")
+        raw["lastSlot"]-=1
+        self.assertEqual(safe_status(raw)["nativeStatus"],"adapter_returned")
+        for key,value in (("epoch",2),("owner","agent"),("slot",True)):
+            stale=dict(raw,lastReceipt=dict(raw["lastReceipt"],**{key:value}))
+            self.assertFalse(safe_status(stale)["receiptMatchesSettledSlot"])
     def test_busy_no_proof(self):
         raw=self.row(LANES[0]);at=raw["lastReceipt"]["at"]
         raw["lastReceipt"]["native"]={"status":"busy"}
@@ -87,6 +117,65 @@ class Tests(unittest.TestCase):
         self.assertIsNone(receipt(raw,LANES[1],"both_active",at+1,at-1))
         raw["lastReceipt"]["native"]={"status":"adapter_returned"}
         self.assertIsNone(receipt(raw,LANES[1],"both_active",at+1,at-1))
+
+# One-time incident read, restricted to this release and the exact 33
+# existing-media Ideas that did not have a Promoted request at diagnosis.
+BATCH = {
+    "2770": "reccUQ36v88RftELI",
+    "2771": "recaLiomwDRC2CUhu",
+    "2773": "recxPOuwFm28ZORpr",
+    "2774": "recJ3vWAgY3lszW8e",
+    "2775": "recoBWt2o8xyKE2mS",
+    "2776": "recfmrWSYLHq3jAwZ",
+    "2777": "recx81YRl0uEx2uMX",
+    "2778": "recHexkEy3CGiU8f6",
+    "2779": "recMQaDvhT3aRwdrO",
+    "2782": "recERLXbZQWLS1NPv",
+    "2787": "recQZfVolvcTBDf9K",
+    "2789": "recMS469ckVds9JMa",
+    "2790": "recjYXE5z02bNNjxw",
+    "2792": "recj8gKeqBLhJZ2v2",
+    "2794": "recnWmPeJG9nIE5nG",
+    "2795": "recQTKphsS2iWFyZr",
+    "2797": "recdcRdiCZscscxrU",
+    "2798": "recZhDBLozxSM3HlS",
+    "2800": "recbEwC9KhJAGptb6",
+    "2801": "recsRD8KkPIw3R7tO",
+    "2803": "recDtBao1IrwUhefb",
+    "2804": "recfhAgPxOKJzkkzI",
+    "2805": "recTsTfPk88hB6Y8z",
+    "2806": "recdt8DCLLH6VdNVu",
+    "2808": "recWOW615czMWTaMx",
+    "2810": "reclWRgrGRtczbdia",
+    "2811": "recbko4YomKWr2v3H",
+    "2812": "recc6XfoJqcU4Y89W",
+    "2813": "recxZ33qRrlO8khEs",
+    "2814": "rec2MJ6CMWICqWkV2",
+    "2815": "recZh0wqW7FihJ0QX",
+    "2816": "rec2MDxRRzWgTllr7",
+    "2817": "recb498kx8rAKPIco"
+}
+
+def batch_status(raw, expected):
+    if not isinstance(raw,dict) or raw.get("idea_id") != expected:
+        return {"state":"unverified"}
+    out = {}
+    for k in ("status","stage","pressure_reason","last_admission_denial","completed_reason"):
+        value = raw.get(k)
+        if isinstance(value,str) and re.fullmatch(r"[a-z_]{1,64}",value):
+            out[k] = value
+    for k in ("attempts","pressure_global","pressure_profile","next_attempt_ms","lease_expires_ms"):
+        if integer(raw.get(k)):
+            out[k] = raw[k]
+    return out
+
+class BatchTests(unittest.TestCase):
+    def test_exact_non_sensitive(self):
+        self.assertEqual(len(set(BATCH.values())),33)
+        self.assertTrue(all(re.fullmatch(r"rec[A-Za-z0-9]{14}",v) for v in BATCH.values()))
+        raw={"idea_id":"x","owner":"private","status":"queued","last_error":"private","stage":"untrusted!","attempts":3}
+        self.assertEqual(batch_status(raw,"x"),{"status":"queued","attempts":3})
+        self.assertEqual(batch_status(raw,"y"),{"state":"unverified"})
 
 def main():
     if os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME")!="push":
@@ -126,6 +215,18 @@ def main():
     if len(bs)!=1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",bs[0].get("bucket_name","")):
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
+    if m["source_release_run"] == "50642305842":
+        batch = {}
+        for number, key in BATCH.items():
+            try:
+                job=get(prefix+quote("studio/state/ready-production/v1/jobs/"+key+".json",safe=""),16384)
+                batch[number]=batch_status(job,key)
+            except ValueError as e:
+                if str(e)!="cloudflare_read_http_404":
+                    raise
+                batch[number]={"state":"missing"}
+        pins()
+        print("BATCH_4874="+json.dumps(batch,separators=(",",":")),flush=True)
     end=now_ms()+720000
     observations=[];last_slot=min_slot;cycles=[]
     while now_ms()<end:
