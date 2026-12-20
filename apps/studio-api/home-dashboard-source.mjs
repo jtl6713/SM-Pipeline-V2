@@ -5,6 +5,7 @@ import {ideaPriorityTriage} from './recovery-shadow-idea-triage.mjs';
 import {productionRouting} from './production-mode-policy.mjs';
 import {readDashboardAnalytics,dashboardPublicationEvidence} from './home-dashboard-analytics.mjs';
 import {productionModeCaptureEnabled,ideaProductionModeSelect} from './production-mode-capture.mjs';
+import {scanDashboardOutputs,makeDashboardRowCache} from './home-dashboard-delta-scan.mjs';
 const recordId=v=>typeof v==='string'&&/^rec[A-Za-z0-9]{14}$/.test(v);
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 // Same evidence projection as Home, plus title and content ownership.
@@ -36,6 +37,7 @@ export function dashboardRequestEvidence(row){
   variantStatus:recordedReadiness.has(r.variant_status)?r.variant_status:null,
   step,percent,jobUpdatedAt:Number.isFinite(at)?new Date(at).toISOString():null};
 }
+const legacyOwnerEmbed='content_items(airtable_record_id,content_number,content_title)';
 const ideaSelect='airtable_record_id,content_profile_id,candidate_title,status,payload,created_at,updated_at';
 export async function strictDashboardScan(read,path,{profileUuid,limit=4000,pageSize=250}={}){
  if(!uuid(profileUuid)||!Number.isInteger(limit)||limit<1||!Number.isInteger(pageSize)||pageSize<1||pageSize>1000)throw new Error('Invalid dashboard scan scope');
@@ -63,12 +65,14 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
  const profiles=await get('content_profiles?airtable_record_id=in.('+authorizedIds.join(',')+')&select=id,airtable_record_id&limit='+authorizedIds.length);
  if(!Array.isArray(profiles)||profiles.length!==authorizedIds.length||new Set(profiles.map(p=>p.id)).size!==profiles.length||new Set(profiles.map(p=>p.airtable_record_id)).size!==profiles.length||profiles.some(p=>!uuid(p.id)||!authorizedIds.includes(p.airtable_record_id)))throw new Error('Incomplete authorized profile resolution');
  const outputRows=[],ideas=[],priorityIdeas=Object.create(null),priorityIdeaRevisions=Object.create(null),modeById=new Map(),updateById=new Map(),requestEvidenceById=new Map();
- const selectedOutputFields=productionModeCaptureEnabled(env)?outputSelect.replace('content_items(airtable_record_id,content_number,content_title)','content_item_id,'+ownerSelect):outputSelect;
+ const selectedOutputFields=productionModeCaptureEnabled(env)?outputSelect.replace(legacyOwnerEmbed,'content_item_id,'+ownerSelect):outputSelect;
+ const rowCache=makeDashboardRowCache(env);
  // Sequential profiles and two concurrent queries avoid unbounded DB fan-out.
  for(const p of profiles){
   const scope='content_profile_id=eq.'+p.id;
   const [out,idea]=await Promise.all([
-   strictDashboardScan(get,'platform_outputs?'+scope+'&test_run_id=is.null&or=(output_status.is.null,output_status.neq.Published)&or=(publish_status.is.null,publish_status.neq.Published)&select='+selectedOutputFields,{profileUuid:p.id}),
+   // #5098: changes-only scan; identical rows and order, full rescan hourly or on any doubt.
+   scanDashboardOutputs({get,scan:strictDashboardScan,basePath:'platform_outputs?'+scope+'&test_run_id=is.null&or=(output_status.is.null,output_status.neq.Published)&or=(publish_status.is.null,publish_status.neq.Published)',select:selectedOutputFields,ownerPart:selectedOutputFields===outputSelect?legacyOwnerEmbed:'content_item_id,'+ownerSelect,profileUuid:p.id,cache:rowCache}).then(r=>r.rows),
    strictDashboardScan(get,'idea_candidates?'+scope+'&or=(status.is.null,status.neq.Promoted)&or=(payload-%3E%3EPromoted_Content_Record_ID.is.null,payload-%3E%3EPromoted_Content_Record_ID.eq.)&select='+ideaSelect+ideaProductionModeSelect(env),{profileUuid:p.id})
   ]);
   const reviewInventory=await readHomeFactoryReviewInventory(env,out,{read:get});
