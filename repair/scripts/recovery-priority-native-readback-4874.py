@@ -393,7 +393,7 @@ def main():
     if len(bs)!=1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",bs[0].get("bucket_name","")):
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
-    scope = {"50642305842": BATCH, "50657503412": PENDING_5274, "50690639939": PHOTO_5300}.get(m["source_release_run"])
+    scope = {"50642305842": BATCH, "50657503412": PENDING_5274, "50690639939": PHOTO_5300, "50691718096": PHOTO_5300}.get(m["source_release_run"])
     def queue_snapshot(scope):
         batch = {}
         for number, key in scope.items():
