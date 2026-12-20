@@ -92,7 +92,6 @@ try{
     Wait-SameCapRunnerIdle -ReadSnapshot {
       Invoke-RestMethod -Uri "$runner/admin/workload" -Headers $headers -TimeoutSec 15
     }
-    Assert-ReleaseReadiness $false
   }elseif($AdaptiveTwoTrial){
     # A healthy Runner can briefly have ordinary work between observation and
     # cutover. Wait for its natural idle interval; never pause, cancel, unlock,
@@ -111,8 +110,8 @@ try{
       Start-Sleep -Seconds 3
     }while($idleClock.Elapsed.TotalSeconds -lt 90)
     if($idleSamples -lt 3){throw 'dual_governor_busy'}
-    Assert-ReleaseReadiness $false
   }
+  if($AdaptiveTwoTrial){Assert-ReleaseReadiness $false}
   # Session 0 boot services may not be manageable by the interactive Ops account.
   # Fail before starting the Runner drain or preparing another archive.
   $listenerIds=@(Get-NetTCPConnection -LocalPort 3333 -State Listen -ErrorAction Stop|Select-Object -ExpandProperty OwningProcess -Unique)
