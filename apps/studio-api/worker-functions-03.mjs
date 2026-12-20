@@ -12732,6 +12732,8 @@ export async function phase6AutoVoicePrepForOutput(env, outputRecord, authorizat
 /*__STUDIO_WORKER_END:phase6AutoVoicePrepForOutput__*/
 
 export function studioOutputReadyForPublishApproval(record) {
+  // The typed hold remains authoritative even after a mutable DNP checkbox changes.
+  if (String(f(record, "Publish_Hold_Reason") || "").trim()) return false;
   const reviewStatus = String(f(record, "Review_Status") || "").trim();
   const outputStatus = String(f(record, "Output_Status") || "").trim();
   const publishStatus = String(f(record, "Publish_Status") || "").trim();
@@ -13078,6 +13080,7 @@ export async function studioPulseFacebookPublicMake(env, record) {
 /*__STUDIO_WORKER_END:studioPulseFacebookPublicMake__*/
 
 export function studioPublishDispatchTarget(record) {
+  if (String(f(record, "Publish_Hold_Reason") || "").trim()) return null;
   // The review-owned hold is independent of Do_Not_Publish and remains
   // effective even when new enrollments are disabled or Factory clears DNP.
   if (renderingReviewHoldPresent(field => f(record, field))) return null;
@@ -14683,6 +14686,9 @@ export async function studioEnsureTiktokDraft(env, record) {
 /*__STUDIO_WORKER_END:studioEnsureTiktokDraft__*/
 
 export async function studioPulseFbRecord(env, stagePath, target, record) {
+  // Do not create/stage/publish under a typed hold. Exact provider polling and finalization stay separate.
+  if (["fb0","fb1","fb2"].includes(stagePath) && String(f(record, "Publish_Hold_Reason") || "").trim())
+    return {ok:true,skipped:"retained_publish_hold",target};
   const recordId = String(record?.id || "").trim();
   if (!STUDIO_AP0_RECORD_ID.test(recordId)) return { ok: false, skipped: "bad-id", target };
   const { response, payload } = await item4PulsePipelineStage(env, stagePath, {
@@ -14778,6 +14784,9 @@ export async function studioEnsureFacebookPhotoPublish(env, record) {
 /*__STUDIO_WORKER_END:studioEnsureFacebookPhotoPublish__*/
 
 export async function studioPulseApcRecord(env, stagePath, target, record) {
+  // Do not create/stage/publish under a typed hold. Exact provider polling and finalization stay separate.
+  if (["ap0c","ap1c","ap3c","ap4c"].includes(stagePath) && String(f(record, "Publish_Hold_Reason") || "").trim())
+    return {ok:true,skipped:"retained_publish_hold",target};
   const recordId = String(record?.id || "").trim();
   if (!STUDIO_AP0_RECORD_ID.test(recordId)) return { ok: false, skipped: "bad-id", target };
   const { response, payload } = await item4PulsePipelineStage(env, stagePath, {
@@ -15123,6 +15132,7 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
 /*__STUDIO_WORKER_END:studioDispatchOutageFreshVideo__*/
 
 export async function studioDispatchApprovedPublishNow(env, record, outagePermit=null) {
+  if (String(f(record, "Publish_Hold_Reason") || "").trim()) return {ok:true,skipped:"retained_publish_hold",record};
   if (isUnapprovedProductionOutput(record)) return {ok:true,skipped:"scheduled-hold",reason:"final_approval_required",record};
   // #3096 historical YT0 recovery belongs only to the committed, fenced due-time scheduler.
   if(f(record,"Studio_YT0_Preparation_Evidence_3096")!=null)return {ok:false,skipped:"yt0_archive_requires_fenced_due_scheduler"};
@@ -15305,6 +15315,7 @@ export async function studioStampPublishDispatch(env, record, note) {
 /*__STUDIO_WORKER_END:studioStampPublishDispatch__*/
 
 export async function studioDispatchApprovedPublishAndSchedule(ctx, env, record) {
+  if (String(f(record, "Publish_Hold_Reason") || "").trim()) return {ok:true,skipped:"retained_publish_hold",record};
   // #3159: no provider admission during the incident or from an expired reservation.
   // An explicitly requested unscheduled manual path retains its pre-existing
   // authorization after recovery; scheduled auto admission separately requires a date.
