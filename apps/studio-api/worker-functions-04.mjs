@@ -1,6 +1,6 @@
 import {readHomeVisibilityFence,sealHomeVisibilityFence,checkHomeVisibilityFence,homeVisibilityFenceEnabled} from "./home-visibility-fence-5098.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
-import { ordinaryPhotoReadyDraft, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof } from "./photo-ready-auto-route.mjs";
+import { ordinaryPhotoReadyDraft, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof, photoReadyCommittedContinuation } from "./photo-ready-auto-route.mjs";
 import { scopedAutonomousHandoffHealth } from "./autonomous-handoff-health-4632.mjs";
 import { readProductionPressure, createProductionPressureReadCoalescer } from "./production-intake-pressure.mjs";
 import { recordCommittedFamilyObservation } from "./recovery-shadow-family-observation.mjs";
@@ -12087,6 +12087,11 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       status: "blocked", stage: "selected_vo_acceptance_unverified",
       completed_reason: "selected_vo_acceptance_unverified", production_request_id: requestRecord.id,
     });
+  // Already submitted listener-owned work cannot reenter draft attachment or
+  // plan repair. Reuse this claim and the existing fenced I4 readback/owner.
+  const committedPhoto=requestRecord&&photoReadyCommittedContinuation(idea,requestRecord,item4AssetManifest(requestRecord),{boundRequestId:lease.job.production_request_id});
+  if(committedPhoto?.blocked)return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
+      status:"blocked",stage:committedPhoto.reason,completed_reason:committedPhoto.reason,production_request_id:lease.job.production_request_id||requestRecord.id});
   // A committed photo-sequence stamp is not a Draft. Read back its parent
   // identity; the existing guarded fanout owner routes the committed family.
   // Do not rerun media attachment, plan preparation or I3 on a Submitted job.
@@ -12107,6 +12112,16 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
         ?"I4 parent committed; awaiting guarded destination reconciliation"
         :"I4 Content Item not yet committed; existing Submitted request preserved",
     });
+  }
+  if(committedPhoto){
+    if(promotionCompleted(idea)){
+      const resumed=await finishAutonomousProductionRequest(env,authorization,ctx,idea,requestRecord,{media_asset_ids:[]},{awaitFinish:true,scheduled:true,deferProduce});
+      if(!resumed.waiting)return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
+        status:"awaiting_review",stage:"production_render_qa",production_request_id:requestRecord.id,last_error:null});
+    }
+    return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
+      status:"retry_wait",stage:committedPhoto.stage,retry_delay_ms:committedPhoto.retry_delay_ms,
+      production_request_id:requestRecord.id,last_error:null});
   }
   if (!readyProductionIdeaEligible(idea, requestRecord,env)) {
     const promoted = String(f(idea, "Promoted_Content_Record_ID") || "").trim()
@@ -12274,7 +12289,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     stage: finished.waiting
       ? (finished.waiting_reason === "production_backpressure" ? "production_backpressure" : finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : finished.waiting_reason === "waiting_assets" ? "waiting_assets" : "waiting_variants")
       : "production_render_qa",
-    retry_delay_ms: finished.waiting ? (["waiting_assets","production_backpressure"].includes(finished.waiting_reason) ? 5 * 60 * 1000 : 60 * 1000) : 0,
+    retry_delay_ms: finished.waiting ? (finished.retry_delay_ms===30*60*1000&&finished.waiting_reason==="awaiting_i4"?finished.retry_delay_ms:(["waiting_assets","production_backpressure"].includes(finished.waiting_reason) ? 5 * 60 * 1000 : 60 * 1000)) : 0,
     production_request_id: finished.production_request_id || requestRecord.id,
     pressure_reason:finished.pressure_reason??null,
     pressure_global:finished.pressure_global??null,
