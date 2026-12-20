@@ -394,6 +394,12 @@ export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) 
 
 // Existing PO identity comes only from an exact reverse destination receipt.
 // Link-only repair leaves the entire output row, including holds, untouched.
+// Up to six destinations plus one overflow sentinel. Never fetch source
+// manifests or creative payloads to check ownership of a destination.
+const requestRevisionPath = id => "production_requests?id=eq."+encodeURIComponent(id)
+  +"&select=updated_at,request_status,promoted_content_item_id,production_job&limit=2";
+const destinationProof = "&select=id,airtable_record_id,production_request_id,enabled,platform,output_type,content_item_id,platform_output_id,updated_at&limit=7";
+
 export function planAutonomousLibraryFanout({request,parent,plans,outputs}) {
   const deny=()=>({ok:false,links:[],missing:[]});
   const permitted=expectedRecoveryDestinations(request);
@@ -403,9 +409,10 @@ export function planAutonomousLibraryFanout({request,parent,plans,outputs}) {
   const expected=new Set(request.output_plan.items.map(key));
   if(expected.size!==permitted.length||permitted.some(k=>!expected.has(k)))return deny();
   const planByRecord=new Map(plans.map(p=>[p.airtable_record_id,p]));
-  if(planByRecord.size!==permitted.length||new Set(plans.map(key)).size!==permitted.length || plans.some(p=>!p.id||!validId(p.airtable_record_id)||p.enabled!==true||p.production_request_id!==request.id||!expected.has(key(p))||(p.content_item_id&&p.content_item_id!==parent.id)))return deny();
+  if(new Set(plans.map(p=>p.id)).size!==plans.length||planByRecord.size!==permitted.length||new Set(plans.map(key)).size!==permitted.length || plans.some(p=>!p.id||!validId(p.airtable_record_id)||p.enabled!==true||p.production_request_id!==request.id||!expected.has(key(p))||(p.content_item_id&&p.content_item_id!==parent.id)))return deny();
   const photoWait=autonomousPhotoWaitOrigin(request.production_notes)||nativeSelectedReviewOrigin(request.production_notes);
   const seen=new Set(), outputIds=new Set(), links=[];
+  if(new Set(outputs.map(o=>o.airtable_record_id)).size!==outputs.length)return deny();
   for(const o of outputs){
     const refs=o.error_messages?.Production_Request_Output;
     const p=Array.isArray(refs)&&refs.length===1?planByRecord.get(refs[0]):null;
@@ -441,11 +448,11 @@ export function planAutonomousLibraryFanout({request,parent,plans,outputs}) {
 export async function linkAutonomousLibraryFanout({request,parent,rest,assertOwned}) {
   const base="production_request_outputs?production_request_id=eq."+encodeURIComponent(request.id)+"&enabled=eq.true";
   const [plans,outputs]=await Promise.all([
-    rest(base+"&select=*&limit=7"),
+    rest(base+destinationProof),
     rest("platform_outputs?content_item_id=eq."+encodeURIComponent(parent.id)+"&select=*&limit=7")
   ]);
   const decision=planAutonomousLibraryFanout({request,parent,plans,outputs});
-  if(!decision.ok)throw new Error("Automatic library destination ownership unverified");
+  if(!decision.ok||decision.links.some(({plan})=>!plan.updated_at))throw new Error("Automatic library destination ownership unverified");
   if(autonomousPhotoWaitOrigin(request.production_notes)||nativeSelectedReviewOrigin(request.production_notes)){
     // Verify all existing forward owners, including already-approved
     // siblings; no existing output or approval is patched here.
@@ -499,8 +506,8 @@ export async function linkAutonomousLibraryOrphanParent({request,idea,parentId,r
     rest("content_items?production_request_id=eq."+encodeURIComponent(fresh.id)+"&select=id&limit=2"),
     rest("content_items?extras->Source_Candidate=cs."+encodeURIComponent(JSON.stringify([currentIdea.airtable_record_id]))+"&select=id&limit=2"),
     rest("production_requests?idea_candidate_id=eq."+encodeURIComponent(currentIdea.id)+"&request_status=in.(Draft,Ready,Submitted,Promoted)&select=id&limit=2"),
-    rest("production_request_outputs?production_request_id=eq."+encodeURIComponent(fresh.id)+"&enabled=eq.true&select=*&limit=7"),
-    rest("platform_outputs?content_item_id=eq."+encodeURIComponent(parent.id)+"&select=*&limit=7")
+    rest("production_request_outputs?production_request_id=eq."+encodeURIComponent(fresh.id)+"&enabled=eq.true"+destinationProof),
+    rest("platform_outputs?content_item_id=eq."+encodeURIComponent(parent.id)+"&select=id&limit=1")
   ]);
   if(!Array.isArray(owners)||owners.length!==0||reverse?.length!==1||reverse[0].id!==parent.id||
      siblings?.length!==1||siblings[0].id!==fresh.id||!Array.isArray(outputs)||outputs.length||
@@ -513,7 +520,7 @@ export async function linkAutonomousLibraryOrphanParent({request,idea,parentId,r
       throw new Error("Photo-wait orphan parent already claimed");
   }
   assertOwned();
-  const checked=await exact(requestPath);
+  const checked=await exact(requestRevisionPath(fresh.id));
   if(checked.updated_at!==fresh.updated_at||checked.request_status!=="Submitted"||
      checked.promoted_content_item_id||checked.production_job?.job_id!==fresh.production_job?.job_id)
     throw new Error("Automatic library orphan request changed before attach");
@@ -552,7 +559,7 @@ export async function repairPhotoWaitRequestBacklink({request,idea,parent,rest,a
     rest("content_items?extras->Source_Candidate=cs."+eq(JSON.stringify([ci.airtable_record_id]))+"&select=id&limit=2"),
     rest("production_requests?promoted_content_item_id=eq."+eq(cc.id)+"&select=id&limit=2"),
     rest("production_requests?idea_candidate_id=eq."+eq(ci.id)+"&request_status=in.(Draft,Ready,Submitted,Promoted)&select=id&limit=2"),
-    rest("production_request_outputs?production_request_id=eq."+eq(fresh.id)+"&enabled=eq.true&select=*&limit=7"),
+    rest("production_request_outputs?production_request_id=eq."+eq(fresh.id)+"&enabled=eq.true"+destinationProof),
     rest("platform_outputs?content_item_id=eq."+eq(cc.id)+"&select=*&limit=7")
   ]);
   if(parents?.length!==1||parents[0].id!==cc.id||sourceParents?.length!==1||sourceParents[0].id!==cc.id||
@@ -567,7 +574,7 @@ export async function repairPhotoWaitRequestBacklink({request,idea,parent,rest,a
        expected.some(p=>links.filter(l=>l.id===p.id&&l.platform_output_id===p.platform_output_id).length!==1))fail();
   }
   assertOwned();
-  const current=await exact(rp);
+  const current=await exact(requestRevisionPath(fresh.id));
   if(current.updated_at!==fresh.updated_at||current.promoted_content_item_id!==null||
       current.production_job?.job_id!==fresh.production_job?.job_id)fail();
   assertOwned();
@@ -667,7 +674,7 @@ export async function bindSelectedPhotoOrphanOwnership({request,idea,parentId,re
     rest("content_items?extras->Source_Candidate=cs."+eq(JSON.stringify([ci.airtable_record_id]))+"&select=id&limit=2"),
     rest("production_requests?promoted_content_item_id=eq."+eq(parent.id)+"&select=id&limit=2"),
     rest("production_requests?idea_candidate_id=eq."+eq(ci.id)+"&request_status=in.(Draft,Ready,Submitted,Promoted)&select=id&limit=2"),
-    rest("production_request_outputs?production_request_id=eq."+eq(fresh.id)+"&select=*&limit=7"),
+    rest("production_request_outputs?production_request_id=eq."+eq(fresh.id)+destinationProof),
     rest("platform_outputs?content_item_id=eq."+eq(parent.id)+"&select=id&limit=7"),
     rest("production_request_outputs?content_item_id=eq."+eq(parent.id)+"&select=id&limit=7")
   ]);
@@ -678,7 +685,7 @@ export async function bindSelectedPhotoOrphanOwnership({request,idea,parentId,re
     !Array.isArray(linkedPlans)||linkedPlans.length||
     !selectedPhotoOrphanPlanEligible({request:fresh,parent,plans,outputs}))fail();
   assertOwned();
-  const checked=await exact(rp);
+  const checked=await exact(requestRevisionPath(fresh.id));
   if(checked.updated_at!==fresh.updated_at||checked.request_status!=="Submitted"||
     checked.production_job?.job_id!==fresh.production_job?.job_id)fail();
   assertOwned();

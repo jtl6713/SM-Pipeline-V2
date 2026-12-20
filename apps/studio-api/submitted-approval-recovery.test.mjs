@@ -513,6 +513,16 @@ test("photo-wait carousel resumes its exact partially committed native-photo fam
  for(const alter of [x=>x.plans[0].platform_output_id="other",x=>x.outputs[0].content_profile_id="other",x=>x.outputs[0].production_request_output_text="[]",x=>x.plans[2].enabled=false,x=>x.outputs.push({...x.outputs[0],id:"duplicate"}),x=>x.request.output_plan.items[2].output_type="Video Draft"]) {
    const bad=structuredClone(data);alter(bad);assert.equal(planAutonomousLibraryFanout(bad).ok,false);
  }
+ // #2810: a previously approved sibling must never trigger a second fanout.
+ const linked=plans.map((p,n)=>({...p,content_item_id:parent.id,platform_output_id:"out"+n}));
+ const existing=linked.map((p,n)=>({...output,id:p.platform_output_id,airtable_record_id:"rec"+String(100+n).padStart(14,"0"),
+   platform:p.platform,studio_output_type:p.output_type,error_messages:{Production_Request_Output:[p.airtable_record_id]},
+   production_request_output_text:JSON.stringify([p.airtable_record_id]),
+   ...(n===1?{output_status:"Approved for Publishing",review_status:"Approved",final_file_url:"https://example.invalid/approved"}:{})}));
+ const completed={request,parent,plans:linked,outputs:existing};
+ assert.deepEqual(planAutonomousLibraryFanout(completed),{ok:true,links:[],missing:[]});
+ linked[1].platform_output_id=null;
+ assert.equal(planAutonomousLibraryFanout(completed).ok,false);
  const missing={...request,promoted_content_item_id:null,updated_at:"revision"};
  for(const defect of ["none","competing","reverse","changed","lost_lease"]){
   let current=structuredClone(missing), writes=0;const rows=structuredClone([output]);
@@ -751,7 +761,7 @@ test("selected-photo orphan reuses the owner-approved revision and exact existin
  await assert.rejects(mismatch.go);assert.equal(mismatch.writes.length,0);
 });
 
-test("native manually-selected photo review recovers only the missing committed destination",()=>{
+test("native manually-selected photo review recovers only the missing committed destination",async()=>{
  const rid="recYRODQWRRkZYjHG",iid="recrCk1TIg055cLtt",cid="recguvicBU92scw6L";
  const assets=["recUpOTbrTY78qKeV","rec6qUDpKzQclxPfw"],targets=["Instagram","TikTok"];
  const items=[{platform:"Instagram",output_type:"Carousel",aspect_ratio:"4:5"},{platform:"TikTok",output_type:"Multi-Photo",aspect_ratio:"9:16"}].map(p=>({...p,source_asset_count:2,requires_variant_review:false}));
@@ -783,6 +793,37 @@ test("native manually-selected photo review recovers only the missing committed 
   assert.equal(guardedAutonomousLibraryRecoveryEligible(single),true);
   const plans=r.output_plan.items.map((p,n)=>({...p,id:"plan"+n,airtable_record_id:assets[n],production_request_id:r.id,enabled:true}));
   assert.equal(planAutonomousLibraryFanout({request:r,parent,plans,outputs:[]}).missing.length,2);
+  // #2776: both physical outputs exist. Only the second forward link is absent.
+  const outputs=plans.map((p,n)=>({
+   id:"out"+n,airtable_record_id:[iid,cid][n],content_item_id:parent.id,content_profile_id:parent.content_profile_id,
+   platform:p.platform,studio_output_type:p.output_type,output_status:"In Production",review_status:"Pending Review",
+   error_messages:{Production_Request_Output:[p.airtable_record_id]},production_request_output_text:JSON.stringify([p.airtable_record_id])
+  }));
+  for(const p of plans){p.content_item_id=parent.id;p.updated_at="2026-12-20T10:00:00Z";p.platform_output_id=null;}
+  plans[0].platform_output_id=outputs[0].id;
+  let writes=0,owned=false,competing=true;
+  const rest=async(path,opts)=>{
+   if(opts){
+    assert.equal(opts.method,"PATCH");assert.ok(owned);assert.match(path,/&id=eq.plan1&platform_output_id=is.null&updated_at=eq./);
+    assert.equal(opts.body.platform_output_id,"out1");writes++;
+    Object.assign(plans[1],opts.body);return [plans[1]];
+   }
+   if(path.startsWith("platform_outputs?"))return outputs;
+   if(path.includes("platform_output_id=in."))return plans.filter(p=>p.platform_output_id);
+   if(path.includes("platform_output_id=eq."))return competing?[{id:"foreign"}]:[];
+   const fields=new URLSearchParams(path.split("?")[1]).get("select").split(",");
+   assert.equal(fields.length,9);assert.ok(!fields.includes("*"));
+   return plans.map(p=>Object.fromEntries(fields.map(k=>[k,p[k]])));
+  };
+  const link=()=>linkAutonomousLibraryFanout({request:r,parent,rest,assertOwned:()=>{owned=true;}});
+  await assert.rejects(link,/already claimed/);assert.equal(writes,0);
+  competing=false;
+  const stamp=plans[1].updated_at;plans[1].updated_at=null;
+  await assert.rejects(link,/ownership unverified/);assert.equal(writes,0);plans[1].updated_at=stamp;
+  assert.deepEqual(await link(),{linked:1,missing:0});
+  assert.deepEqual(await link(),{linked:0,missing:0});assert.equal(writes,1);
+  const ambiguous=structuredClone(outputs);ambiguous[1].airtable_record_id=ambiguous[0].airtable_record_id;
+  assert.equal(planAutonomousLibraryFanout({request:r,parent,plans,outputs:ambiguous}).ok,false);
   for(const change of [
    x=>x.idea.payload.Studio_Hold_At="held",x=>x.idea.payload.Production_Config_Notes="",
    x=>x.request.variant_manifest.assets[0].variants["9:16"].preview_status="Pending",
