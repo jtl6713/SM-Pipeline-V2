@@ -554,7 +554,14 @@ export function readyProductionSelectJobs(jobs, {
   // still run when the job is claimed. Keep overdue owner-upload priority.
   const committed = job => ID.test(String(job.production_request_id || "")) &&
     (job.stage === "awaiting_i4" || (job.status === "running" && job.prior_stage === "awaiting_i4"));
-  const rank = job => committed(job) ? 4 : priority.has(job.idea_id)
+  // Promoted Ideas leave new-Idea discovery. A transient pre-monitor
+  // failure can therefore leave the same due job below fresh drafts forever.
+  // Age the actual retry deadline, never the original Idea or its attempt count.
+  const agedRetry = job => job.status==="retry_wait" && job.stage==="retry" &&
+    Number.isSafeInteger(job.attempts) && job.attempts>0 &&
+    Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
+    readyProductionDueSince(job)<=nowMs-30*60_000;
+  const rank = job => committed(job) ? 4 : (priority.has(job.idea_id) || agedRetry(job))
     ? job.status==="running" && overduePhotoReadyClaim(job,nowMs) ? 3 : 2
     : preparedLibrary.has(job.idea_id) ? 1 : 0;
   const cap = Math.max(0, Math.min(8, Math.trunc(maxConcurrency) || 0));

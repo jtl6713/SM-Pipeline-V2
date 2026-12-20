@@ -234,21 +234,25 @@ export async function validateAutomaticSelection(env,idea,lease,plan,selectedAdm
 }
 
 export async function monitorReadyProductionRequest(env, requestRecord, {listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs}) {
+  // Approved artifacts from a previous revision do not complete the open one.
+  if (productionNotesRevisionOpen(f(requestRecord, "Production_Notes"))) {
+    return {complete:false, blocked:true, reason:"factory_revision_open", plan_check_reason:"factory_revision_open",
+      output_count:null, expected_output_count:null, missing_output_routes:[], pending_output_routes:[]};
+  }
   const outputs = await listStudioContinuationCandidates(env, {
     requestRecordId: requestRecord.id,
     limit: 20,
+    requireCompleteRead: true,
   });
   const coverage=readyProductionPlanCoverage(requestRecord,outputs,f,readyProductionOutputsAwaitingFinalApproval);
   if (coverage.complete) return coverage;
-  if (productionNotesRevisionOpen(f(requestRecord, "Production_Notes"))) {
-    return {...coverage, blocked: true, reason: "factory_revision_open"};
-  }
   const job = parseStudioProductionJob(requestRecord);
   const step = String(job?.step || "").trim();
   // Conflicting or missing plan identity is not authority to re-enqueue a
   // producer. Preserve it for the existing owner and expose the actual issue.
   const ambiguous=["plan_unverified","plan_route_missing_or_duplicate","output_identity_or_route_conflict"].includes(coverage.plan_check_reason);
-  if (!ambiguous && (!job || step === "blocked")) {
+  if (ambiguous) return {...coverage, produce_step:step || null};
+  if (!job || step === "blocked") {
     try { await enqueueStudioProductionJob(env, requestRecord.id, { resume: true }); } catch (error) {
       console.warn("Ready-to-produce job enqueue/resume failed", requestRecord.id, error);
     }

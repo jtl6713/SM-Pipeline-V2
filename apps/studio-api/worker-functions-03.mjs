@@ -11765,10 +11765,23 @@ export async function listStudioContinuationCandidates(env, options = {}) {
   }
   if (requestRecordId && /^rec[A-Za-z0-9]+$/.test(requestRecordId)) {
     const outputRows = await outputRowsForProductionRequest(env, requestRecordId);
-    const ids = outputRows.flatMap((row) => arrayOrEmpty(f(row, "Platform_Output"))).filter((id) => /^rec[A-Za-z0-9]+$/.test(String(id || "")));
+    // Do not mistake a failed read for a missing destination. The monitor
+    // needs the complete linked family before it decides whether to resume.
+    const strict = options.requireCompleteRead === true;
+    const links = outputRows.flatMap((row) => arrayOrEmpty(f(row, "Platform_Output")));
+    const ids = links.filter((id) => /^rec[A-Za-z0-9]+$/.test(String(id || "")));
+    if (strict && (ids.length > limit || ids.length !== links.length))
+      throw new HttpError(409, "Production output links cannot be verified against the plan");
     const records = [];
     for (const id of ids.slice(0, limit)) {
-      try { records.push(await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id)); } catch {}
+      let row;
+      try { row = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id); }
+      catch (error) {
+        if (strict) throw new HttpError(503, "Production output read unavailable during plan verification");
+        continue;
+      }
+      if (strict && row?.id !== id) throw new HttpError(503, "Production output identity unverified during plan verification");
+      records.push(row);
     }
     return records;
   }

@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1376-recovery-proof-4874: minimize guarded destination and revision reads, reject ambiguous partial links. No ownership, scheduling or publishing changes.
+2026-12-20 CT — 0.10.1377-monitor-proof-4874: preserve open revisions, require complete linked reads for production monitoring and avoid duplicate work on conflicting plans. Includes main through #5277.
