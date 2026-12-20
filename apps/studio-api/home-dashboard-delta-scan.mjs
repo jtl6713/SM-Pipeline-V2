@@ -97,24 +97,30 @@ function usableCache(cached, profileUuid, cacheKey, selectKey, now) {
  * @param basePath 'platform_outputs?<scope and open filters>' without select
  * @param select the ordinary full select
  * @param ownerPart the embed fields of `select` re-read on every scan ("" if none)
+ * @param identity narrow identity columns; tables without content_profile_id
+ *   pass "airtable_record_id" with profileUuid null
  * @returns {Promise<{rows:object[], mode:string, fetched:number}>}
  */
-export async function scanDashboardOutputs({ get, scan, basePath, select, ownerPart, profileUuid, cache, now = Date.now(), cacheKey = profileUuid }) {
+export async function scanDashboardOutputs({ get, scan, basePath, select, ownerPart, profileUuid, cache, now = Date.now(), cacheKey = profileUuid, identity = "airtable_record_id,content_profile_id" }) {
+  if (!/^airtable_record_id(,content_profile_id)?$/.test(identity) || (identity === "airtable_record_id" && profileUuid !== null)) throw new Error("Invalid delta identity");
   if (profileUuid !== null && typeof profileUuid !== "string") throw new Error("Invalid delta scan scope");
   if (typeof cacheKey !== "string" || !/^[A-Za-z0-9-]+$/.test(cacheKey)) throw new Error("Invalid delta cache key");
-  const expectedFields = topLevelFields(select);
+  // Only Home output projections consume witness eligibility. The shared request
+  // discovery scanner keeps its existing result shape and performs no proof work.
+  const homeWitness = profileUuid !== null && identity === "airtable_record_id,content_profile_id" && basePath.startsWith("platform_outputs?");
+  const expectedFields = homeWitness ? topLevelFields(select) : [];
   const full = async (mode) => {
     if (cache) {
       try {
         const rows = await scan(get, basePath + "&select=" + select + "," + VERSION, { profileUuid });
         if (rows.every((row) => version(row[VERSION]))) {
           await cache.save(cacheKey, { schema: 1, profileUuid: cacheKey, selectKey: deltaSelectKey(select), savedAt: now, rows });
-          return { rows: stripVersion(rows), mode, fetched: rows.length, witnessComplete: mode === "full_refresh" && completeRows(rows, profileUuid, expectedFields) };
+          return { rows: stripVersion(rows), mode, fetched: rows.length, ...(homeWitness ? {witnessComplete: mode === "full_refresh" && completeRows(rows, profileUuid, expectedFields)} : {}) };
         }
       } catch { /* column missing or invalid: plain scan below */ }
     }
     const rows = await scan(get, basePath + "&select=" + select, { profileUuid });
-    return { rows, mode: cache ? "full_unversioned" : "full_disabled", fetched: rows.length, witnessComplete: !cache && completeRows(rows, profileUuid, expectedFields) };
+    return { rows, mode: cache ? "full_unversioned" : "full_disabled", fetched: rows.length, ...(homeWitness ? {witnessComplete: !cache && completeRows(rows, profileUuid, expectedFields)} : {}) };
   };
   if (!cache) return full("full_disabled");
   const selectKey = deltaSelectKey(select);
@@ -124,7 +130,7 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
 
   let narrow;
   try {
-    narrow = await scan(get, basePath + "&select=airtable_record_id,content_profile_id," + VERSION + (ownerPart ? "," + ownerPart : ""), { profileUuid });
+    narrow = await scan(get, basePath + "&select=" + identity + "," + VERSION + (ownerPart ? "," + ownerPart : ""), { profileUuid });
   } catch { return full("full_after_narrow_failure"); }
   if (!narrow.every((row) => version(row[VERSION]))) return full("full_after_invalid_version");
 
@@ -144,7 +150,7 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
     }
   }
 
-  let witnessComplete = completeRows(narrow, profileUuid, ["airtable_record_id", "content_profile_id", VERSION, ...topLevelFields(ownerPart)]);
+  let witnessComplete = homeWitness && completeRows(narrow, profileUuid, [...identity.split(","), VERSION, ...topLevelFields(ownerPart)]);
   const rows = [];
   for (const item of narrow) {
     const id = item.airtable_record_id;
@@ -158,11 +164,11 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
     const merged = { ...base };
     if (ownerPart) for (const key of Object.keys(item)) if (key !== VERSION) merged[key] = item[key];
     merged[VERSION] = fresh ? fresh[VERSION] : item[VERSION];
-    if (!expectedFields.every(field => Object.hasOwn(merged, field))) witnessComplete = false;
+    if (homeWitness && !expectedFields.every(field => Object.hasOwn(merged, field))) witnessComplete = false;
     rows.push(merged);
   }
   // Unchanged rows need no write: extra cached rows are ignored and the embed is
   // always overlaid. savedAt is kept so the hourly full rescan still happens.
   if (fetched.size) await cache.save(cacheKey, { schema: 1, profileUuid: cacheKey, selectKey, savedAt: cached.savedAt, rows });
-  return { rows: stripVersion(rows), mode: "delta", fetched: fetched.size, witnessComplete };
+  return { rows: stripVersion(rows), mode: "delta", fetched: fetched.size, ...(homeWitness ? {witnessComplete} : {}) };
 }

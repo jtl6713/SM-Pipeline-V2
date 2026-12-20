@@ -8,6 +8,7 @@ import { recordIdeaQualificationObservations } from "./recovery-shadow-idea-qual
 import { automaticSelectedIdeaAdmission, automaticSelectedDraftCandidate, automaticSelectedDraftAdmission, verifyEmptySelectedDraftRequest, qualifyAutomaticSelection, nativeSelectionIdentity, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
 import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl, preparedLibraryDraftPriority } from "./ready-production-delivery.mjs";
+import { makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
 import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
 import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
@@ -208,6 +209,7 @@ import {
   listSupabaseIdeaLane,
   listSupabaseAutonomousDraftRequests,
   listSupabaseReadyAutomaticLibraryDrafts,
+  listSupabaseProductionRequestsByFormulaDelta,
   listOpenSupabaseIdeaBatches,
   listSupabaseOpenProductionRequestsForIdea,
   listSupabaseOpenProductionRequestRefsForIdea,
@@ -11994,7 +11996,8 @@ async function discoverReadyProductionIdeas(env, { limit = 100 } = {}) {
  */
 async function discoverAssetReadyProductionDrafts(env, options = {}) {
   env=withSupabaseEgressLane(env,"ready_draft_discovery");
-  return discoverAssetReadyProductionDraftsImpl(env,options,{studioSupabaseConfigured,studioWriteSource,listSupabaseReadyAutomaticLibraryDrafts,listRecords,PRODUCTION_REQUEST_TABLE});
+  return discoverAssetReadyProductionDraftsImpl(env,options,{studioSupabaseConfigured,studioWriteSource,listSupabaseReadyAutomaticLibraryDrafts,listRecords,PRODUCTION_REQUEST_TABLE,
+    listDraftsDelta:(e,formula,o)=>listSupabaseProductionRequestsByFormulaDelta(e,formula,{...o,cache:makeDashboardRowCache(e,"ready-drafts")})});
 }
 
 async function discoverReadyVibeProductionDrafts(env, { limit = 25 } = {}) {

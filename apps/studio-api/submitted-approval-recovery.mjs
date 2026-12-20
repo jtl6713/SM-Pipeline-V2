@@ -216,10 +216,19 @@ export function nativeSelectedReviewOrigin(notes) {
   return /^origin=prepare-to-review(?:\r?\n|$)/.test(String(notes||""));
 }
 const NATIVE_SELECTED_RATIOS={"Instagram::Carousel":"4:5","Facebook::Multi-Image Post":"4:5","TikTok::Multi-Photo":"9:16"};
+function singleSelectedFeed(request){
+  const plan=request?.output_plan,targets=request?.publish_status?.Target_Platforms;
+  return request?.publish_status?.Master_Content_Type==="Feed Post"&&
+    request.master_assets?.length===1&&plan?.source_asset_count===1&&plan.photo_count_kind==="single-photo"&&
+    Array.isArray(targets)&&targets.length===2&&targets.includes("Facebook")&&targets.includes("Instagram")&&
+    Array.isArray(plan.items)&&plan.items.length===2&&
+    targets.every(t=>plan.items.filter(p=>p?.platform===t&&p.output_type==="Single Image"&&p.aspect_ratio==="4:5").length===1);
+}
 function nativeSelectedDestinations(request) {
   const targets=request?.publish_status?.Target_Platforms, items=request?.output_plan?.items;
   if(!Array.isArray(targets)||!targets.length||new Set(targets).size!==targets.length||!Array.isArray(items)||items.length!==targets.length)return [];
   const keys=items.map(p=>p.platform+"::"+p.output_type);
+  if(singleSelectedFeed(request))return keys;
   if(new Set(keys).size!==keys.length||items.some(p=>!targets.includes(p.platform)||!NATIVE_SELECTED_RATIOS[p.platform+"::"+p.output_type]||NATIVE_SELECTED_RATIOS[p.platform+"::"+p.output_type]!==p.aspect_ratio)||targets.some(t=>items.filter(p=>p.platform===t).length!==1))return [];
   return keys;
 }
@@ -329,13 +338,23 @@ export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) 
     // stale generic master-content metadata used by the review form.
     const matched=fields.Studio_Matched_Media_Assets, targets=fields.Production_Target_Platforms;
     const configured=bag.Target_Platforms, variants=request.variant_manifest, ratios=[...new Set(plan.items.map(p=>p.aspect_ratio))];
+    const single=singleSelectedFeed(request);
+    if(single){
+      if(fields.Production_Content_Type!=="Feed Post"||
+        !String(fields.Production_Config_Notes||"").startsWith("Approved via I2 production config button. Content type=Feed Post; platforms=Instagram,Facebook;")||
+        JSON.stringify(targets)!==JSON.stringify(["Instagram","Facebook"])||
+        job.error||variants?.plan_target_count!==2)return false;
+      // A single feed master has both a feed variant and a prepared vertical
+      // preview. The latter is not an extra destination or a Story.
+      ratios.push("9:16");
+    }
     if(fields.Studio_Candidate_Manual_Selection!==true||fields.Studio_Photo_Wait_Status!=="Not Needed"||
       request.promoted_content_item_id!==parent.id||!Array.isArray(targets)||targets.length!==configured.length||
       new Set(targets).size!==targets.length||targets.some(t=>!configured.includes(t))||
-      !Array.isArray(matched)||matched.length!==assets.length||assets.length<2||
+      !Array.isArray(matched)||matched.length!==assets.length||(!single&&assets.length<2)||
       matched.some((id,n)=>!validId(id)||id!==assets[n].media_asset_record_id)||
       assets.some((a,n)=>a.source!=="library"||a.authoritative_storage!=="google_drive"||a.order!==n+1)||
-      plan.schema_version!=="item4.output-plan.1"||plan.photo_count_kind!=="multiple-photos"||
+      plan.schema_version!=="item4.output-plan.1"||(!single&&plan.photo_count_kind!=="multiple-photos")||
       plan.items.some(p=>p.source_asset_count!==assets.length||p.requires_variant_review!==false)||
       variants?.plan_complete!==true||variants.plan_ready_count!==variants.plan_target_count||
       variants.plan_target_count!==assets.length*ratios.length||

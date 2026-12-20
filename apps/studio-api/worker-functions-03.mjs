@@ -1,3 +1,4 @@
+import {postIncidentProductionRequest} from './recovery-priority-admission.mjs';
 import {distinctHighPhotoCount,automaticPhotoDiscoveryCount} from './existing-library-auto-selection.mjs';
 import { ordinaryPhotoReadyDraft, photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
 import { stagedMetaGallery4522, metaGalleryStageFields4522, completedMetaGallery4522, producerOwnsMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
@@ -10583,7 +10584,8 @@ export function cadenceScheduleSync(ctx, env, options = {}) {
 }
 /*__STUDIO_WORKER_END:cadenceScheduleSync__*/
 
-export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = null, guardedSelectedPhotoOnly = false, agentRecoveryProfiles = null, agentRecoveryHealthy = () => true } = {}) {
+export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = null, guardedSelectedPhotoOnly = false, postIncidentOnly = false, agentRecoveryProfiles = null, agentRecoveryHealthy = () => true } = {}) {
+  if(postIncidentOnly&&!guardedSelectedPhotoOnly)throw Error("Interrupted Production requires guarded discovery");
   const agentEvaluation=agentRecoveryProfiles!==null?{status:'adapter_evaluated',scanned:0,examined:0,attempted:0,confirmedPromoted:0,deferred:0,scopeWithheld:0,healthDeferred:false}:null;
   if(agentEvaluation&&(!guardedSelectedPhotoOnly||!exactProductionAgentProfiles(agentRecoveryProfiles)||!agentRecoveryHealthy()))return {status:'scope_or_health_unverified'};
   let scanVerified=true;
@@ -10598,7 +10600,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
               rows.some(row=>!/^rec[A-Za-z0-9]{14}$/.test(row?.airtable_record_id||""))||
               new Set(rows.map(row=>row.airtable_record_id)).size!==rows.length)
             throw new Error("Guarded production recovery scan unverified");
-          return rows.map(airtableShapedProductionRequestFromSupabase);
+          return (postIncidentOnly?rows.filter(postIncidentProductionRequest):rows).map(airtableShapedProductionRequestFromSupabase);
         })
     : supabaseRest(env, "production_requests?request_status=eq.Submitted&publish_status->>Active=eq.true"
       + "&or=(publish_status->>Test_Run_ID.is.null,publish_status->>Test_Run_ID.eq.)"

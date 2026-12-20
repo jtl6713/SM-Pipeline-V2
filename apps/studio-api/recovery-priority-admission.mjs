@@ -17,11 +17,32 @@ const validState=s=>s?.schema===1&&validPolicy(s)&&Number.isSafeInteger(s.lastSl
  &&s.inFlight.owner===s.owner&&s.inFlight.epoch===s.epoch&&s.inFlight.slot===s.lastSlot&&Number.isSafeInteger(s.inFlight.startedAt)))
  &&(s.lastReceipt===null||(Number.isSafeInteger(s.lastReceipt?.slot)&&s.lastReceipt.slot<=s.lastSlot
  &&Number.isSafeInteger(s.lastReceipt.at)&&['returned','blocked_before_execution'].includes(s.lastReceipt.outcome)));
+// Cloudflare scheduled event 01MA390B5Q000000000000009K terminated
+// exceededMemory. Its domain effects are unknown. Preserve the *entire*
+// original record and fence its original scope indefinitely. No timeout,
+// synthetic completion, callback retry, ownership transfer or second key.
+const interruptedProduction = s=>s?.schema===1&&s.owner==='legacy'&&s.epoch===1&&
+ s.lastSlot===29959231&&s.inFlight?.startedAt===1797553911578&&
+ s.lastReceipt?.slot===29959226&&s.lastReceipt.owner==='legacy'&&s.lastReceipt.epoch===1&&
+ s.lastReceipt.outcome==='returned'&&s.lastReceipt.native?.status==='adapter_returned'&&
+ !Object.hasOwn(s,'quarantine')&&validState(s);
+const incidentEvent='01MA390B5Q000000000000009K';
+const validRestrictedState=(state,lane)=>lane==='stuck_production'&&state?.schema===2&&
+ state.owner==='legacy'&&state.epoch===1&&state.quarantine?.event===incidentEvent&&
+ interruptedProduction(state.quarantine.original)&&state.lastSlot>29959231&&
+ validState({...state,schema:1});
+export function postIncidentProductionRequest(row){
+ // Only the server-created timestamp returned by the guarded RPC. No
+ // operator-editable date, receipt, missing field or age-based fallback.
+ const date=row?.created_at;
+ return typeof date==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)$/.test(date)&&
+  Date.parse(date)>=Date.parse('2026-12-18T00:33:00Z');
+}
 async function read(bucket,lane){
  const object=await bucket.get(key(lane));
  if(!object)return {state:null,etag:null};
  const state=await object.json();
- if(!object.etag||!validState(state))throw Error('priority_ownership_state_invalid');
+ if(!object.etag||(!validState(state)&&!validRestrictedState(state,lane)))throw Error('priority_ownership_state_invalid');
  return {state,etag:object.etag};
 }
 async function write(bucket,lane,state,etag){
@@ -48,7 +69,7 @@ export async function readPriorityOwnership(bucket,lane){
  if(!PRIORITY_LANES.includes(lane)||!bucket?.get)return null;
  try{
   const {state}=await read(bucket,lane);
-  return state?{owner:state.owner,epoch:state.epoch,inFlight:state.inFlight!==null,startedAt:state.inFlight?.startedAt??null,
+  return state?{...(state.schema===2?{quarantinedSlot:state.quarantine.original.lastSlot}:{}),owner:state.owner,epoch:state.epoch,inFlight:state.inFlight!==null,startedAt:state.inFlight?.startedAt??null,
    lastSlot:state.lastSlot,lastReceipt:state.lastReceipt,desired:PRIORITY_OWNERS[lane]}:null;
  }catch{return null;}
 }
@@ -118,6 +139,7 @@ export async function preflightPriorityAdmissionDenial(bucket,lane,actor,schedul
  const slot=minute(scheduledAt);
  try{
   const {state}=await read(bucket,lane);
+  if(state?.schema===2&&actor!=='legacy')return status('draining',{owner:state.owner,epoch:state.epoch});
   if(!state)return actor==='legacy'&&policy.epoch===1&&policy.owner==='legacy'?null:status('ownership_uninitialized');
   if(policy.epoch<state.epoch)return status('stale_release');
   if(policy.epoch===state.epoch&&policy.owner!==state.owner)return status('policy_conflict');
@@ -137,7 +159,7 @@ export async function preflightPriorityAdmissionDenial(bucket,lane,actor,schedul
  }catch{return status('claim_unavailable');}
 }
 export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute,{
- policy=PRIORITY_OWNERS[lane],now=Date.now,uuid=()=>crypto.randomUUID(),healthy=()=>true
+ guardedProduction=false,policy=PRIORITY_OWNERS[lane],now=Date.now,uuid=()=>crypto.randomUUID(),healthy=()=>true
 }={}){
  if(!PRIORITY_LANES.includes(lane)||!owners.includes(actor)||!validPolicy(policy)||!bucket?.get||!bucket?.put
  ||typeof execute!=='function'||!fresh(scheduledAt,now())||!healthy())return status('unavailable');
@@ -145,6 +167,17 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
  let claim;
  try{
   let {state,etag}=await read(bucket,lane);
+  const restrictedCaller=guardedProduction===true&&lane==='stuck_production'&&actor==='legacy'&&
+    policy.owner==='agent'&&policy.epoch===2&&slot%5===1;
+  if(state?.schema===2&&!restrictedCaller)return status('draining',{owner:state.owner,epoch:state.epoch});
+  if(restrictedCaller&&interruptedProduction(state)&&slot>state.lastSlot&&healthy()){
+    // Schema 2 makes prior deployments fail closed. Never execute on the
+    // rollover tick. A fresh tick must read back the exact archived fence.
+    const restricted={schema:2,owner:state.owner,epoch:state.epoch,lastSlot:slot,
+      quarantine:{event:incidentEvent,original:state},lastReceipt:null,inFlight:null};
+    if(!await write(bucket,lane,restricted,etag))return status('contended');
+    return status('interrupted_scope_quarantined');
+  }
   // Only legacy may establish the initial control record. Never recreate a
   // missing record after ownership activation or an uncertain cutover.
   if(!state){
@@ -186,7 +219,7 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
   if(healthy()&&fresh(scheduledAt,now())){
    // Only the existing operation-specific adapter performs domain mutations.
    // A returned invocation isn't a Factory arrival or recovery success.
-   result=await execute();
+   result=claim.schema===2?await execute({postIncidentOnly:true}):await execute();
    outcome='returned';
   }
  }catch{

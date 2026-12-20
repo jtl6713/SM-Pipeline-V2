@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1373-partial-plan-pressure-4874: count exact linked outputs once across physical inventory and verified partially materialized reservations. Preserve independent unlinked work, limits and ownership.
+2026-12-20 CT — 0.10.1375-selected-single-feed-4874: guarded committed single Feed Post destination pair, exact typed Instagram and Facebook plan and both Drive variants. No ownership or publishing changes.

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {reserveIdeasAgentWatchSlot,runIdeasNativeBusyRetry,runPriorityAdmission,readPriorityOwnership,PRIORITY_OWNERS,nativePriorityReceipt,preflightPriorityAdmissionDenial} from './recovery-priority-admission.mjs';
+import {postIncidentProductionRequest,reserveIdeasAgentWatchSlot,runIdeasNativeBusyRetry,runPriorityAdmission,readPriorityOwnership,PRIORITY_OWNERS,nativePriorityReceipt,preflightPriorityAdmissionDenial} from './recovery-priority-admission.mjs';
 const IDEAS='asset_ready_ideas',PROD='stuck_production',at=Date.parse('2026-12-17T15:00:00Z');
 const bucket=()=>{const data=new Map();let revision=0;return {
  get:async key=>{const v=data.get(key);return v?{etag:v.etag,json:async()=>JSON.parse(v.body)}:null;},
@@ -215,4 +215,58 @@ test('ambiguous or inaccessible control plane does not permit authorization spen
  assert.equal((await preflightPriorityAdmissionDenial(b,IDEAS,'agent',at,{policy:p,now:()=>at})).status,'ownership_uninitialized');
  assert.equal((await preflightPriorityAdmissionDenial({get:async()=>{throw Error('unavailable')}},IDEAS,'agent',at,{policy:p,now:()=>at})).status,'claim_unavailable');
  assert.equal((await preflightPriorityAdmissionDenial(b,IDEAS,'agent',at,{policy:p,now:()=>at+60000})).status,'unavailable');
+});
+
+const incidentKey='studio/state/recovery-4874/priority-admission-v1/stuck_production.json';
+const evidence=()=>({schema:1,owner:'legacy',epoch:1,lastSlot:29959231,
+ inFlight:{owner:'legacy',epoch:1,token:'private',slot:29959231,startedAt:1797553911578},
+ lastReceipt:{owner:'legacy',epoch:1,slot:29959226,at:1797553611578,outcome:'returned',native:{status:'adapter_returned'}}});
+const tick=Date.parse('2026-12-20T16:16:00Z');
+async function seeded(row=evidence()){
+ const b=bucket();await b.put(incidentKey,JSON.stringify(row),{onlyIf:{etagDoesNotMatch:'*'}});return b;
+}
+const restricted=(b,t,execute)=>run(b,PROD,'legacy',t,execute,PRIORITY_OWNERS[PROD],{guardedProduction:true});
+test('exact terminated slot preserves original claim and disjoint guarded scope on the same legacy key',async()=>{
+ const b=await seeded();let called=0;
+ const work=async scope=>{assert.deepEqual(scope,{postIncidentOnly:true});called++;return {status:'adapter_returned'};};
+ assert.equal((await run(b,PROD,'legacy',tick,work,PRIORITY_OWNERS[PROD])).status,'unsettled');
+ const first=await Promise.all([restricted(b,tick,work),restricted(b,tick,work)]);
+ assert.equal(first.filter(x=>x.status==='interrupted_scope_quarantined').length,1);
+ assert.equal(called,0);
+ assert.equal((await restricted(b,tick,work)).status,'duplicate_or_stale_slot');
+ assert.equal((await run(b,PROD,'agent',tick+60000,work,PRIORITY_OWNERS[PROD])).status,'draining');
+ assert.equal((await run(b,PROD,'legacy',tick+300000,work,PRIORITY_OWNERS[PROD])).status,'draining');
+ for(const delta of [300000,600000])assert.equal((await restricted(b,tick+delta,work)).status,'returned');
+ assert.equal(called,2);
+ const saved=await (await b.get(incidentKey)).json();
+ assert.equal(saved.schema,2);assert.deepEqual(saved.quarantine.original,evidence());
+ assert.equal(saved.owner,'legacy');assert.equal(saved.epoch,1);assert.equal(saved.inFlight,null);
+ assert.equal(saved.lastReceipt.slot,(tick+600000)/60000);
+ assert.equal(JSON.stringify(await readPriorityOwnership(b,PROD)).includes('private'),false);
+});
+test('no general expiry, no replay of a second interruption, invalid evidence fails closed',async()=>{
+ const work=async()=>{throw Error('ambiguous')};
+ for(const change of [r=>r.inFlight.startedAt++,r=>r.lastReceipt.slot--,r=>r.lastReceipt.native.status='unknown']){
+   const row=evidence();change(row);
+   assert.equal((await restricted(await seeded(row),tick,work)).status,'unsettled');
+ }
+ const b=await seeded();await restricted(b,tick,work);
+ assert.equal((await restricted(b,tick+300000,work)).status,'execution_unconfirmed');
+ assert.equal((await restricted(b,tick+600000,work)).status,'unsettled');
+ const old=await b.get(incidentKey),row=await old.json();delete row.quarantine;
+ await b.put(incidentKey,JSON.stringify(row),{onlyIf:{etagMatches:old.etag}});
+ assert.equal((await restricted(b,tick+900000,work)).status,'claim_unavailable');
+});
+test('guarded discovery excludes earlier or unknown timestamps even with a later editable date',()=>{
+ for(const created_at of [undefined,null,'','2026-12-18','2026-12-18T00:32:59.999Z','2026-12-18T00:34:00'])
+  assert.equal(postIncidentProductionRequest({created_at,publish_status:{Created_At:'2026-12-20T01:00:00Z'}}),false);
+ assert.equal(postIncidentProductionRequest({created_at:'2026-12-20T07:03:56.430426+00:00'}),true);
+});
+
+test('the restricted adapter filters the canonical RPC before mapping or mutations',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const code=readFileSync(new URL('./worker-functions-03.mjs',import.meta.url),'utf8');
+ const block=code.slice(code.indexOf('export async function studioHealPromotedMissingFanout('));
+ assert.ok(block.indexOf('if(postIncidentOnly&&!guardedSelectedPhotoOnly)throw')>0);
+ assert.match(block,/rpc\/studio_guarded_production_discovery[\s\S]*?postIncidentOnly\?rows\.filter\(postIncidentProductionRequest\):rows[\s\S]*?orderSubmittedRecoveryRequests/);
 });

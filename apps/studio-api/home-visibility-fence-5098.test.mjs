@@ -98,3 +98,14 @@ test('both Home generations require explicit complete source evidence before sea
  assert.match(read('worker-functions-04.mjs'),/visibilityEvidence\.complete===true&&beforeFence&&afterFence/);
  assert.match(read('worker-functions-04.mjs'),/options\.visibilityEvidence\.complete=pack\.sourceVisibilityComplete===true&&supabaseIdeasUsable/);
 });
+
+// #5262 shares the delta helper for production_requests. Home-only proof
+// eligibility must not alter that lane's returned shape, selectors or reads.
+test('request delta discovery retains its existing identity-only result and budget',async()=>{
+ const {scanDashboardOutputs,deltaSelectKey}=await import('./home-dashboard-delta-scan.mjs');
+ const id='rec00000000000001',select='airtable_record_id,status',row={airtable_record_id:id,status:'Draft',studio_row_version:1};
+ const cache={load:async()=>({schema:1,profileUuid:'requests',selectKey:deltaSelectKey(select),savedAt:1000,rows:[row]}),save:async()=>assert.fail('unchanged request must not write cache')};
+ let calls=0;
+ const result=await scanDashboardOutputs({get:async()=>assert.fail('unchanged request must not fetch wide row'),scan:async(_get,path)=>{calls++;assert.match(path,/select=airtable_record_id,studio_row_version$/);return [{airtable_record_id:id,studio_row_version:1}]},basePath:'production_requests?status=eq.Draft',select,ownerPart:'',profileUuid:null,identity:'airtable_record_id',cacheKey:'requests',cache,now:2000});
+ assert.deepEqual(result,{rows:[{airtable_record_id:id,status:'Draft'}],mode:'delta',fetched:0});assert.equal(calls,1);
+});
