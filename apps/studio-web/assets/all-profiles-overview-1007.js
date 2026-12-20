@@ -25,6 +25,7 @@
     summaryVersion: 0,
     ideasAt: 0,
     manualRefreshing: false,
+    section: "",
     refreshOperationId: "",
     refreshMessage: "",
     refreshTone: "",
@@ -327,9 +328,18 @@
 
   let renderedProductionSnapshot = null;
   let lastRenderOptions = {};
-  window.StudioHomeProductionChanged = () => render(lastRenderOptions);
+  window.StudioHomeProductionChanged = () => {
+    const previous = state.section;
+    state.section = "pipeline";
+    try { render(lastRenderOptions); } finally { state.section = previous; }
+  };
   function render({ stale = false, error = "", cooling = false } = {}) {
     lastRenderOptions = { stale, error, cooling };
+    if (!state.rows.length && !state.manualRefreshing) {
+      host.innerHTML = '<p role="status">No profile snapshot available. Refresh to show results</p>' +
+        ["scheduled","issues","pipeline"].map(id => `<button class="secondary-button" type="button" data-refresh-section="${id}">Refresh ${id}</button>`).join(" ");
+      return;
+    }
     if (!state.rows.length) {
       if (state.manualRefreshing) {
         host.innerHTML = '<div class="all-profiles-loading">Refreshing profile counts…</div>';
@@ -407,24 +417,24 @@
           <td data-label="Total pipeline items"><strong>${productionCount(r) === null ? "—" : r.ideas + productionCount(r) + r.approval}</strong></td></tr>`;
       }).join(""),
     };
-    const statusText = [refreshStatusText({ stale, error, cooling }), unknownInventory.length ? `Inventory unverified for ${unknownInventory.map(r=>r.name).join(", ")}; — means unknown, not zero. All-profile totals unavailable.` : ""].filter(Boolean).join(" · ");
+    const statusText = [state.section ? state.section + " · " + refreshStatusText({ stale, error, cooling }) : refreshStatusText({ stale, error, cooling }), unknownInventory.length ? `Inventory unverified for ${unknownInventory.map(r=>r.name).join(", ")}; — means unknown, not zero. All-profile totals unavailable.` : ""].filter(Boolean).join(" · ");
     const publicationWarning=publicationHealthText();
-    const refreshText = state.manualRefreshing ? "Refreshing…" : "Refresh";
-    const disabled = state.manualRefreshing ? ' disabled aria-disabled="true"' : "";
+    const sectionControl = id => `<div class="home-v2-view-buttons"><button type="button" class="secondary-button" data-refresh-section="${id}" aria-label="Refresh ${id}">Refresh</button><span role="status" class="subtle">Refresh to show results</span></div>`;
     const visibleHeading = host.querySelector(".all-profiles-heading");
     const visibleBodies = [...host.querySelectorAll(".all-profiles-table-wrap tbody")];
     const ids = ["scheduled", "issues", "pipeline"];
 
     // Keep each existing scrollport, button focus, and touch position through
     // 12-second snapshot polling. Only patch the changed table cells.
-    if (visibleHeading && visibleBodies.length === ids.length
-      && visibleBodies.every((tbody) => tbody.rows.length === state.rows.length + 1)) {
+    if (visibleHeading && visibleBodies.length === ids.length) {
       ids.forEach((id, i) => {
+        if (state.section && state.section !== id) return;
         const tbody = visibleBodies[i];
         const updatedBody = document.createElement("tbody");
         updatedBody.innerHTML = tableRows[id];
         const oldRows = Array.from(tbody.rows);
         const newRows = Array.from(updatedBody.rows);
+        if (oldRows.length !== newRows.length) { tbody.replaceWith(updatedBody); return; }
         for (let rowIndex = 0; rowIndex < oldRows.length; rowIndex += 1) {
           const oldCells = Array.from(oldRows[rowIndex].cells);
           const newCells = Array.from(newRows[rowIndex].cells);
@@ -440,9 +450,9 @@
         }
       });
       const productionNotice=host.querySelector(".home-production-inventory-status");
-      if(productionNotice)productionNotice.textContent=productionStatus;
+      if(productionNotice && (!state.section || state.section==="pipeline"))productionNotice.textContent=productionStatus;
       const healthWarning=host.querySelector(".home-publication-health");
-      if(healthWarning){healthWarning.textContent=publicationWarning;healthWarning.hidden=!publicationWarning;}
+      if(healthWarning && (!state.section || state.section==="issues")){healthWarning.textContent=publicationWarning;healthWarning.hidden=!publicationWarning;}
       const currentStatus = visibleHeading.querySelector(".all-profiles-stale");
       if (!statusText) currentStatus?.remove();
       else if (currentStatus) {
@@ -454,13 +464,15 @@
         status.textContent = statusText;
         visibleHeading.firstElementChild?.appendChild(status);
       }
-      const refreshButton = visibleHeading.querySelector("#allProfilesRefresh");
-      if (refreshButton) {
-        if (refreshButton.textContent !== refreshText) refreshButton.textContent = refreshText;
-        refreshButton.disabled = state.manualRefreshing;
-        if (state.manualRefreshing) refreshButton.setAttribute("aria-disabled", "true");
-        else refreshButton.removeAttribute("aria-disabled");
-      }
+      host.querySelectorAll("[data-refresh-section]").forEach(button => {
+        const active = button.dataset.refreshSection === state.section;
+        button.disabled = state.manualRefreshing;
+        button.textContent = active && state.manualRefreshing ? "Refreshing…" : "Refresh";
+        if (active || !state.section) button.nextElementSibling.textContent =
+          active && state.manualRefreshing ? "Checking for updates…" :
+          active && !stale && !error && !cooling ? "Snapshot · " + new Date(state.cacheAt).toLocaleString() :
+          "Refresh to show results";
+      });
       return;
     }
 
@@ -471,17 +483,17 @@
         <tbody>${tableRows[id]}</tbody></table></div>`;
     host.innerHTML = `<div class="all-profiles-heading"><div><p class="studio-hub-kicker">ALL PROFILES</p><h1>Dashboard</h1>
       ${statusText ? `<p class="subtle all-profiles-stale" aria-live="polite">${esc(statusText)}</p>` : ""}</div>
-      <button type="button" class="secondary-button" id="allProfilesRefresh"${disabled}>${refreshText}</button></div>
+      </div>
       <div class="home-dashboard-sections">
         <section class="home-dashboard-section" aria-label="Scheduled content">
-          <div class="home-dashboard-section-heading"><h2>Scheduled / ready for scheduling</h2><p>Final-approved, unpublished output inventory by platform, including future, past-due and undated approvals. Factory items are excluded.</p></div>
+          <div class="home-dashboard-section-heading"><h2>Scheduled / ready for scheduling</h2>${sectionControl("scheduled")}<p>Final-approved, unpublished output inventory by platform, including future, past-due and undated approvals. Factory items are excluded.</p></div>
           ${table("scheduled", [
             ...platformOrder.map((p) => [p, `Final-approved, unpublished ${p} outputs: scheduled or ready for scheduling`]),
             ["Total", "Total approved, unpublished outputs across all four platforms"],
           ])}
         </section>
         <section class="home-dashboard-section" aria-label="Issues requiring attention">
-          <div class="home-dashboard-section-heading"><h2>Issues requiring attention</h2><p>Click a count to inspect the affected outputs.</p></div>
+          <div class="home-dashboard-section-heading"><h2>Issues requiring attention</h2>${sectionControl("issues")}<p>Click a count to inspect the affected outputs.</p></div>
           <p class="home-publication-health overview-tone-failed" role="alert"${publicationWarning?"":" hidden"}>${esc(publicationWarning)}</p>
           ${table("issues", [
             ["Approved · Past due", "Approved but unpublished after scheduled date"],
@@ -492,7 +504,7 @@
           ])}
         </section>
         <section class="home-dashboard-section" aria-label="Production pipeline">
-          <div class="home-dashboard-section-heading"><h2>Production pipeline</h2><p>Ideas and unfinished production work, then items actually available for your final Factory review.</p></div>
+          <div class="home-dashboard-section-heading"><h2>Production pipeline</h2>${sectionControl("pipeline")}<p>Ideas and unfinished production work, then items actually available for your final Factory review.</p></div>
           ${table("pipeline", [
             ["Ideas · Not promoted", "Idea candidates not yet moved into production"],
             ["In Production", "Active unfinished platform outputs, excluding failed and Factory-reviewable outputs"],
@@ -509,8 +521,10 @@
   host.addEventListener("click", (event) => {
     const button = event.target?.closest?.("button");
     if (!button || !host.contains(button)) return;
-    if (button.id === "allProfilesRefresh") {
-      window.StudioRefreshHomeProductionInventory?.(true);
+    if (button.dataset.refreshSection) {
+      if (state.manualRefreshing) return;
+      state.section = button.dataset.refreshSection;
+      if (state.section === "pipeline") window.StudioRefreshHomeProductionInventory?.(true);
       forceRefresh();
     } else if (button.classList.contains("overview-action-count")) {
       openOverviewAction(button.dataset.overviewProfile || "", button.dataset.overviewAction || "", Number(button.textContent));
@@ -848,5 +862,5 @@
 
   // No passive snapshot or visibility reads. The accepted Home entry hook
   // runs even on a repeat visit to the same view.
-  window.StudioEnterLegacyHomeOverview = () => load();
+  window.StudioEnterLegacyHomeOverview = () => { if (!state.manualRefreshing) state.section = ""; return load(); };
 })();

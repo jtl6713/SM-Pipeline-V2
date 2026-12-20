@@ -23,12 +23,12 @@ function harness(saved){
  const charts=elements.find(e=>e.className==='home-v2-grid');
  return {legacy,charts,byLabel,storage,requests:()=>requests,legacyRefreshes:()=>legacyRefreshes};
 }
-test('comparison defaults to both mounted views; independent modes and comparison refresh remain available',()=>{
+test('comparison defaults to both mounted views; view switches do not force a page refresh',()=>{
  const h=harness();
  assert.equal(h.legacy.hidden,false);assert.equal(h.charts.hidden,false);
  assert.equal(h.byLabel('Compare Views').attrs['aria-pressed'],'true');
  assert.equal(h.requests(),1); // both use the same concurrent aggregate response
- h.byLabel('Refresh').click();assert.equal(h.legacyRefreshes(),1);assert.equal(h.requests(),1);
+ assert.equal(h.byLabel('Refresh'),undefined);assert.equal(h.legacyRefreshes(),0);assert.equal(h.requests(),1);
  h.byLabel('Chart View').click();assert.equal(h.legacy.hidden,true);assert.equal(h.charts.hidden,false);
  h.byLabel('Table View').click();assert.equal(h.legacy.hidden,false);assert.equal(h.charts.hidden,true);
  h.byLabel('Compare Views').click();assert.equal(h.legacy.hidden,false);assert.equal(h.charts.hidden,false);
@@ -36,5 +36,5 @@ test('comparison defaults to both mounted views; independent modes and compariso
 });
 test('explicit table preference reads only production inventory, not charts',()=>{
  const h=harness('table');assert.equal(h.legacy.hidden,false);assert.equal(h.charts.hidden,true);assert.equal(h.requests(),1); // production inventory only
- h.byLabel('Refresh').click();assert.equal(h.legacyRefreshes(),1);assert.equal(h.requests(),1); // coalesce in-flight inventory request
+ assert.equal(h.byLabel('Refresh'),undefined);assert.equal(h.legacyRefreshes(),0);assert.equal(h.requests(),1);
 });

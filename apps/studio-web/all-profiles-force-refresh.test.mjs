@@ -18,8 +18,8 @@ test("manual Refresh uses protected POST and durable status polling", () => {
 
 test("refresh preserves prior rows and disables repeated clicks", () => {
   assert.match(source, /if \(state\.manualRefreshing\) return;/);
-  assert.match(source, /const refreshText = state\.manualRefreshing \? "Refreshing…" : "Refresh"/);
-  assert.match(source, /disabled aria-disabled/);
+  assert.match(source, /button\.textContent = active && state\.manualRefreshing \? "Refreshing…" : "Refresh"/);
+  assert.match(source, /button\.disabled = state\.manualRefreshing/);
   assert.doesNotMatch(source, /state\.rows = \[\].*forceRefresh/s);
 });
 
@@ -47,7 +47,7 @@ test("intentional overview loads never call force-refresh POST", () => {
   assert.match(loadBody, /\/api\/profiles\/overview\?/);
   assert.doesNotMatch(loadBody, /profiles\/overview\/refresh"/);
   assert.doesNotMatch(source, /setInterval|visibilitychange|retrySoon/);
-  assert.match(source, /StudioEnterLegacyHomeOverview = \(\) => load/);
+  assert.match(source, /StudioEnterLegacyHomeOverview = \(\) => \{ if \(!state\.manualRefreshing\) state\.section = ""; return load\(\); \}/);
 });
 
 test("durable refresh status continues independently of Home visibility", () => {
