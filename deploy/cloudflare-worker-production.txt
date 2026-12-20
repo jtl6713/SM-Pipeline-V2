@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1365-native-selected-recovery-3334: same guarded recovery owner and ordinary bounded discovery lane; exact selected native photo plans, missing-only review fanout. Protected release after CI.
+2026-12-20 CT — 0.10.1366-ready-attributes-4874: verified ordinary photo selections stamp sourcing attributes; owner-approved creative locality advisory; named scheduling quarantine deferral. No additional discovery or asset reads. Protected release after CI.

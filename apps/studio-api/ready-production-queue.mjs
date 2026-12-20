@@ -646,6 +646,10 @@ export function readyProductionRetryDelayMs(attempts) {
 export function readyProductionFailure(error) {
   const status = Number(error?.status || error?.statusCode || 0);
   const message = String(error?.message || error || "Ready-to-produce dispatch failed").slice(0, 500);
+  // An exact reservation quarantine is not a media or renderer failure.
+  // Leave the lane fenced; its existing authority must reconcile the owner.
+  if (message === "Scheduling lane requires reconciliation before another reservation can proceed")
+    return {message,transient:false,stage:"awaiting_schedule_reconciliation",retryDelayMs:30*60*1000};
   const transient = [408, 409, 425, 429].includes(status)
     || status >= 500
     || /timeout|rate limit|temporar|cooldown|prepar|render|queue|network|fetch|variant|awaiting/i.test(message);

@@ -1,7 +1,7 @@
 import {automaticNarratedCandidate} from './automatic-narrated-idea-readiness.mjs';
 import { qualifyNativePhotoSelection } from "./idea-photo-source-readiness.mjs";
 import { ideaAutoListenContentType, ideaManagePhotoPauseActive, parseIdeaNotedMediaIds } from "./idea-photo-wait.mjs";
-import { candidateMediaEligible, candidateRequiresNewMedia } from "./idea-candidate-media.mjs";
+import { candidateMediaEligible, candidateRequiresNewMedia, verifiedExistingPhotoAttributes } from "./idea-candidate-media.mjs";
 import { autonomousItem4Platforms } from "./autonomous-produce.mjs";
 import { readyProductionPlanCoverage } from "./ready-production-queue.mjs";
 
@@ -179,6 +179,40 @@ export async function qualifyAutomaticSelection(env,idea,selectedAdmission,{firs
     return {status:"ready",profileId,libraryIds:selectedAdmission.ids,contentType:selectedAdmission.content_type,platforms:selectedAdmission.platforms,...(allowLowQuality ? {allowLowQuality:true} : {})};
 }
 
+// Reuse the native catalog qualification's exact verified IDs; do not read
+// assets again or mutate selection, mode, hold, plan or request state. Only
+// stale metadata incurs one indexed row read and one revision-fenced PATCH.
+export async function recordVerifiedNativeSelection(env,idea,selectedAdmission,qualification,{rest}){
+  if(typeof rest!=="function"||qualification?.status!=="ready")return false;
+  const ids=qualification.libraryIds,fields=idea.fields||{};
+  if(!sameSelected(ids,selectedAdmission.ids))throw Error("Verified native selection identity changed");
+  const attributes=verifiedExistingPhotoAttributes(ids);
+  if(fields.Asset_Readiness===attributes.Asset_Readiness&&sameSelected(fields.Verified_Library_Asset_IDs,ids))return true;
+  if(!selectedRecordId.test(String(idea.id||""))||!idea.revision)throw Error("Verified native idea revision unavailable");
+  const scope="idea_candidates?airtable_record_id=eq."+encodeURIComponent(idea.id)+"&updated_at=eq."+encodeURIComponent(idea.revision);
+  const rows=await rest(env,scope+"&select=airtable_record_id,content_profile_id,status,production_mode,production_source,updated_at,payload&limit=1");
+  const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  if(!row||row.airtable_record_id!==idea.id||row.updated_at!==idea.revision||!row.content_profile_id||!row.payload)throw Error("Verified native idea revision changed");
+  const fresh={...row.payload,Candidate_Status:row.status,Studio_Production_Mode:row.production_mode,Studio_Production_Source:row.production_source};
+  let actual=selectedAdmission.request_id?automaticSelectedDraftCandidate(fresh):automaticSelectedIdeaAdmission(fresh);
+  // Supabase's FK is authoritative; a verified reciprocal empty draft may
+  // not have its historical payload link, so preserve the bound request ID.
+  if(!actual&&selectedAdmission.request_id){
+    const unlinked=automaticSelectedIdeaAdmission(fresh);
+    if(unlinked)actual={...unlinked,request_id:selectedAdmission.request_id};
+  }
+  if(nativeSelectionIdentity(actual)!==nativeSelectionIdentity(selectedAdmission))throw Error("Verified native selection changed");
+  const saved=await rest(env,scope+"&content_profile_id=eq."+encodeURIComponent(row.content_profile_id)+"&select=airtable_record_id,updated_at,payload",{
+    method:"PATCH",body:{payload:{...row.payload,...attributes},updated_at:new Date().toISOString()},headers:{Prefer:"return=representation"},
+  });
+  if(!Array.isArray(saved)||saved.length!==1||saved[0].airtable_record_id!==idea.id||
+    saved[0].payload?.Asset_Readiness!==attributes.Asset_Readiness||!sameSelected(saved[0].payload?.Verified_Library_Asset_IDs,ids))
+    throw Error("Verified native readiness receipt unconfirmed");
+  Object.assign(idea.fields,attributes);
+  idea.revision=saved[0].updated_at;
+  return true;
+}
+
 export async function validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,deps) {
     const {readyProductionFinishClaim}=deps;
     const qualification=await qualifyAutomaticSelection(env,idea,selectedAdmission,deps);
@@ -191,6 +225,7 @@ export async function validateAutomaticSelection(env,idea,lease,plan,selectedAdm
         last_error:qualification.reason,
         asset_blocker:{code:qualification.code,asset_id:qualification.asset_id,selection_identity:nativeSelectionIdentity(selectedAdmission)},
       });
+    await recordVerifiedNativeSelection(env,idea,selectedAdmission,qualification,deps);
     plan.libraryIds=qualification.libraryIds;
     plan.contentType=qualification.contentType;
     plan.platforms=qualification.platforms;

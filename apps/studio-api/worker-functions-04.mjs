@@ -2243,6 +2243,36 @@ export async function studioScheduleReservationQualitySweep(env, options = {}) {
   const snapshots = await listScheduleReservationSnapshots(env.STUDIO_MEDIA, {
     limit: Math.max(1, Math.min(250, Number(options.limit) || 100)),
   });
+  // Guarded scheduler: restore only exact quarantine reconciliation on the
+  // existing Quality lease. No ordinary drift scan, publication or scheduling
+  // write. Durable cursor prevents an ambiguous lane starving other profiles.
+  if (options.quarantineOnly === true) {
+    const healthy=typeof options.healthy==="function"?options.healthy:()=>false;
+    const candidates=snapshots.filter(s=>s?.quarantine&&s?.lane?.lock_key&&s?.lane?.content_profile_id&&s?.lane?.platform)
+      .sort((a,b)=>a.lane.lock_key.localeCompare(b.lane.lock_key));
+    const key="studio/state/schedule-quality/guarded-quarantine-cursor.json";
+    let cursor="";
+    try {const saved=await env.STUDIO_MEDIA.get(key);cursor=String((saved&&await saved.json())?.last_lane||"");}catch{}
+    const ordered=[...candidates.filter(s=>s.lane.lock_key>cursor),...candidates.filter(s=>s.lane.lock_key<=cursor)];
+    const report={enabled:true,quarantine_only:true,lanes_scanned:snapshots.length,finding_count:candidates.length,recovered_count:0,attempted:0,unresolved:0};
+    for(const snapshot of ordered.slice(0,2)){
+      if(!healthy())break;
+      const lane={content_profile_id:snapshot.lane.content_profile_id,platform:snapshot.lane.platform};
+      report.attempted++;
+      try{
+        const recovered=await recoverFactoryDeleteReservation({
+          lane,
+          readLane:args=>readScheduleReservationLane(env,args),
+          readOutput:id=>{if(!healthy())throw Error("schedule_quality_unavailable");return airtableFetch(env,env.AIRTABLE_OUTPUT_TABLE_ID,id);},
+          reconcile:args=>{if(!healthy())throw Error("schedule_quality_unavailable");return reconcileScheduleReservation(env,args);},
+        });
+        if(recovered)report.recovered_count++;else report.unresolved++;
+      }catch{report.unresolved++;}
+      cursor=snapshot.lane.lock_key;
+    }
+    if(report.attempted)await env.STUDIO_MEDIA.put(key,JSON.stringify({last_lane:cursor}));
+    return report;
+  }
   const findings = [];
   const recoveries = [];
   const maxDriftReads = Math.max(0, Math.min(100, Number(options.maxDriftReads) || 40));
@@ -12101,7 +12131,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       !await verifyEmptySelectedDraftRequest(env,idea,requestRecord,{rest:supabaseRest})))
     throw new HttpError(409,"Selected native draft topology changed; preserve the existing request");
   if(selectedAdmission){
-    const blocked=await validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason,observeQualification:r=>{if(ctx?.waitUntil)try{ctx.waitUntil(recordIdeaQualificationObservations(env.STUDIO_MEDIA,"native",[r]).catch(()=>console.warn("RECOVERY_IDEA_QUALIFICATION_4874 unavailable")));}catch{/* no effect on existing claim */}}});
+    const blocked=await validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason,rest:supabaseRest,observeQualification:r=>{if(ctx?.waitUntil)try{ctx.waitUntil(recordIdeaQualificationObservations(env.STUDIO_MEDIA,"native",[r]).catch(()=>console.warn("RECOVERY_IDEA_QUALIFICATION_4874 unavailable")));}catch{/* no effect on existing claim */}}});
     if(blocked)return blocked;
   }
   if(libraryRecovery)plan.libraryIds=libraryRecovery.asset_ids;
@@ -12540,7 +12570,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       console.warn("Ready-to-produce dispatch failed", lease.job.idea_id, error);
       const job = await readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
         status: "retry_wait",
-        stage: "retry",
+        stage: failure.stage || "retry",
         last_error: failure.message,
         ...(failure.retryDelayMs ? {retry_delay_ms:failure.retryDelayMs} : !failure.transient ? { retry_delay_ms: 30 * 60 * 1000 } : {}),
       });

@@ -121,16 +121,17 @@ test("ordinary selected existing video uses its saved exact/range counts, not mi
    assert.equal(automaticNarratedCandidate({...f,...bad},instant),null);
 });
 
-test("ordinary manually selected classified raw originals accept complete detailed locality but not misleading names, derived files or explicit ineligibility",()=>{
+test("ordinary owner-selected classified raw originals tolerate creative locality but not derived files or explicit ineligibility",()=>{
  const profile=rec(200),f={...fields(profile,ids.slice(0,10)),Primary_Location:"Prospect Park",Candidate_Title:"Prospect Park Golden Hour",
   Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Asset_Sourcing_Mode:"existing",
   Production_Content_Type:"Vertical Short Video",Production_Include_Voiceover:"Yes",Required_New_Image_Count:null};
  const good={Asset_Role:"Raw Photo",Location:"Prospect Park, Brooklyn, New York City",Raw_Source_Eligibility:null};
  assert.ok(automaticNarratedAsset(f,asset(ids[0],profile,good),profile,reject));
+ for(const location of ["Battery Park, Manhattan, New York City","Prospect Parkside, Brooklyn, New York City","Prospect, Park, Brooklyn",""]){
+  assert.ok(automaticNarratedAsset(f,asset(ids[0],profile,{...good,Location:location}),profile,reject));
+  assert.equal(automaticNarratedAsset({...f,Studio_Candidate_Auto_Assigned_Ids:[ids[0]]},asset(ids[0],profile,{...good,Location:location,Raw_Source_Eligibility:"Eligible"}),profile,reject),null);
+ }
  for(const bad of [
-  {Location:"Battery Park, Manhattan, New York City","Asset Name":"Prospect Park"},
-  {Location:"Prospect Parkside, Brooklyn, New York City"},
-  {Location:"Prospect, Park, Brooklyn"},
   {Asset_Role:"Final Output"},
   {Asset_Role:undefined},
   {Raw_Source_Eligibility:"Ineligible"},
@@ -175,4 +176,24 @@ test("5098 persisted local rejection prevents unchanged record transfer, changed
  assert.equal(reads,1);assert.equal(saved.rows[0].revision,revision);
  clock+=600001;
  assert.equal(narratedLocalRejectionFilter(saved.rows,clock),"");
+});
+
+test("ordinary count-sufficient selected photos stamp verified attributes and route in the same preparation",async()=>{
+ const profile=rec(200),chosen=ids.slice(0,10);
+ const f={...fields(profile,chosen),Candidate_Title:"Watch The Bridges Rise",Primary_Location:"Michigan Avenue Bridge",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Asset_Sourcing_Mode:"existing",Production_Content_Type:"Vertical Short Video",Production_Include_Voiceover:null,Required_New_Image_Count:null,Asset_Readiness:"Needs new media",Production_Carousel_Slide_Count_Mode:"Target range",Production_Carousel_Slide_Count_Min:5,Production_Carousel_Slide_Count_Max:10,Studio_Candidate_Auto_Assigned_Ids:null};
+ const idea={id:ideas,fields:f},row={airtable_record_id:ideas,content_profile_id:"fixture-profile",updated_at:revision};
+ let preparation=null;
+ const run=()=>reconcileAutomaticNarratedIdeas(env,{
+   authorization:actor,authorizedProfiles:[{id:profile}],rejectReason:reject,now:()=>instant,uuid:()=>intent,
+   rest:async()=>[row],shape:()=>idea,resolveProfile:async()=>"fixture-profile",
+   readProfile:async()=>({id:profile,fields:profileFields}),openRequests:async()=>[],
+   readAsset:async(_e,id)=>asset(id,profile,{Asset_Role:"Raw Photo",Location:"Chicago River"}),
+   commit:async(_e,args)=>{preparation=args.prepareSelection(idea,args.selected);return {fields:preparation};}
+ });
+ assert.equal((await run()).queued,1);
+ assert.equal(preparation.Asset_Readiness,"Library candidates");
+ assert.deepEqual(preparation.Verified_Library_Asset_IDs,chosen);
+ assert.equal(preparation.Production_Include_Voiceover,"Yes");
+ assert.deepEqual(preparation.Production_Target_Platforms,["Instagram","Facebook","TikTok","YouTube"]);
+ assert.deepEqual(preparation.Studio_Selected_VO_Pending.selected_ids,chosen);
 });

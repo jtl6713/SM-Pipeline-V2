@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import { automaticIdeaRouteDefaults, automaticSelectedIdeaAdmission, validateExistingCandidateAssignment, qualifyAutomaticSelection, validateAutomaticSelection, nativeSelectionIdentity, monitorReadyProductionRequest } from "./idea-auto-selected-admission.mjs";
+import { automaticIdeaRouteDefaults, automaticSelectedIdeaAdmission, validateExistingCandidateAssignment, qualifyAutomaticSelection, validateAutomaticSelection, nativeSelectionIdentity, recordVerifiedNativeSelection, monitorReadyProductionRequest } from "./idea-auto-selected-admission.mjs";
 const ids=Array.from({length:9},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
 const broad={Candidate_Status:"Generated",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Studio_Photo_Wait_Status:"Not Needed",Studio_Candidate_Manual_Selection:true,Studio_Matched_Media_Assets:ids,Production_Config_Notes:"media_asset_ids="+ids.join(","),Suggested_Format:["Thread"],Suggested_Platforms:["Threads","X"],Asset_Sourcing_Mode:"existing",Asset_Readiness:"Needs new media"};
 test("Broad-style committed selection uses supported automatic format and destinations",()=>{
@@ -200,4 +200,28 @@ test("native selection wake identity changes only with material selection, route
  for(const patch of [{ids:[...base.ids].reverse()},{platforms:["Instagram"]},{allowLowQuality:false},{request_id:ids[8]}])
    assert.notEqual(nativeSelectionIdentity(base),nativeSelectionIdentity({...base,...patch}));
  assert.equal(nativeSelectionIdentity(null),null);
+});
+
+test("count-qualified native readiness is written once with exact revision and unchanged selection",async()=>{
+ const selected=ids.slice(0,6), idea={id:"rec00000000000098",revision:"2026-12-20T07:00:00Z",fields:{...broad,Studio_Matched_Media_Assets:selected,Production_Config_Notes:"media_asset_ids="+selected.join(","),Production_Content_Type:"Carousel",Production_Carousel_Slide_Count_Mode:"Target range",Production_Carousel_Slide_Count_Min:5,Production_Carousel_Slide_Count_Max:8}};
+ const admission=automaticSelectedIdeaAdmission(idea.fields);
+ const qualification={status:"ready",libraryIds:selected},original=structuredClone(idea.fields);
+ let reads=0,writes=0;
+ const row={airtable_record_id:idea.id,content_profile_id:"profile-uuid",updated_at:idea.revision,status:"Generated",production_mode:"automatic",production_source:"idea",payload:original};
+ const rest=async(_env,path,options={})=>{
+  assert.match(path,/airtable_record_id=eq\.rec00000000000098&updated_at=eq\./);
+  if(options.method==="PATCH"){
+   writes++;
+   assert.deepEqual(options.body.payload,{...original,Asset_Readiness:"Library candidates",Verified_Library_Asset_IDs:selected});
+   return [{...row,...options.body}];
+  }
+  reads++;return [row];
+ };
+ assert.equal(await recordVerifiedNativeSelection({},idea,admission,qualification,{rest}),true);
+ assert.equal(idea.fields.Asset_Readiness,"Library candidates");
+ assert.deepEqual(idea.fields.Verified_Library_Asset_IDs,selected);
+ assert.equal(await recordVerifiedNativeSelection({},idea,admission,qualification,{rest}),true);
+ assert.equal(reads,1);assert.equal(writes,1);
+ assert.equal(await recordVerifiedNativeSelection({},idea,admission,{status:"waiting_assets"},{rest}),false);
+ assert.equal(writes,1);
 });
