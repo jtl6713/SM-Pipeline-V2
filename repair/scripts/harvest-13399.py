@@ -116,6 +116,14 @@ def main():
         runs=r.json().get("details",{}).get("runs",[])
         require(r.ok and isinstance(runs,list) and len(runs)==1,"r5_response")
         return runs[0]
+    # Read-only local queue status after the separate #5308 operations.
+    from studio_produce.workload_governor import producer_queue_state
+    for n,rid in ((2650,"recHNFhAxGvyA7bGn"),(2819,"rec9EZBnVSDmYpBVT")):
+        value=producer_queue_state(rid)
+        report("queue_"+str(n),value if value in {"queued","running","paused","done","failed"} else "other")
+    cap=get(RENDER+"/health").get("remotionExecutionCapacity") or {}
+    if cap.get("available") in (0,1,2,3):
+        report("available_"+str(cap["available"]),"memory_pressure" if cap.get("reason")=="memory_pressure" else "other")
     before,claim,done=state()
     if done: report("already_harvested");return
     no_prior_reservation(before,claim)
