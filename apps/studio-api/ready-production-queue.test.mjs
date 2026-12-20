@@ -1134,3 +1134,8 @@ test("Idea diagnostic is explicitly clicked, exact-ID, read-only and no automati
  assert.match(web,/\[data-idea-diagnostic\]/);
  assert.match(web,/studioSession\?\.permissions\?\.tenant_admin&&r\.production_mode==="automatic"/);
 });
+
+ test("scheduling quarantine is a named deferred stage, not a generic retry",()=>{
+ const message="Scheduling lane requires reconciliation before another reservation can proceed";
+ assert.deepEqual(readyProductionFailure({status:423,message}),{message,transient:false,stage:"awaiting_schedule_reconciliation",retryDelayMs:1800000});
+ });
