@@ -435,3 +435,32 @@ def test_selected_crop_identity_with_multiple_valid_revisions(monkeypatch):
     monkeypatch.setattr(g, "_crop_preview_geometry_ok", lambda c: False)
     with pytest.raises(RuntimeError, match="ambiguous"):
         select([old, current])
+
+
+def test_source_bound_duplicate_crops_preserve_original_and_derived_identity(monkeypatch):
+    rid, aid, mid = "recnwvx7pnwTDO71P", "rec00000000000001", "rec00000000000002"
+    destination = "rec00000000000003"
+    monkeypatch.setattr(g, "_crop_preview_geometry_ok", lambda c: True)
+    master = dict(id="src", google_drive_file_id="original", media_asset_record_id=aid)
+    clip = dict(source="studio_platform_variant", media_kind="photo", aspect_ratio="4:5",
+                source_asset_id="src", media_asset_record_id=aid, google_drive_file_id="derived",
+                url=g.CDN+"studio/previews/test.jpg")
+    crop = dict(production_request_record_id=rid, aspect_ratio="4:5", source_asset_id="src",
+                media_asset_record_id=mid, source_media_asset_id=aid, source_drive_file_id="original",
+                drive_file_id="derived", preview_url=clip["url"], width=1080, height=1350,
+                transfer_id="transfer", target_production_request_output_ids=[destination])
+    def pick(rows, src=master):
+        return g._select_crop_receipt(rows, clip=clip, request_id=rid, master=src, destination=destination)
+    for pair in ([crop,crop.copy()],[crop.copy(),crop]):
+        chosen = pick(pair)
+        assert chosen["media_asset_record_id"] == mid and chosen["source_media_asset_id"] == aid
+        assert chosen["target_production_request_output_ids"] == [destination]
+    other = {**crop,"transfer_id":"other","target_production_request_output_ids":["rec00000000000004"]}
+    assert pick([other,crop]) is crop
+    for change in ({"transfer_id":"other"},{"media_asset_record_id":"rec00000000000005"},
+                   {"preview_artifact_lifecycle_v1":{"output_sha256":"conflict"}}):
+        with pytest.raises(RuntimeError, match="ambiguous"):
+            pick([crop,{**crop,**change}])
+    for change in ({"id":"elsewhere"},{"google_drive_file_id":"other"},{"media_asset_record_id":mid}):
+        with pytest.raises(RuntimeError, match="ambiguous"):
+            pick([crop,crop.copy()],{**master,**change})
