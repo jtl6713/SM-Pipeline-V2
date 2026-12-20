@@ -34,19 +34,19 @@ jobs:
           assert '/publish' not in body and '/schedule' not in body
           assert body.count('-Method POST') == 1 and "-method delete" not in body.lower() and '-method put' not in body.lower()
           assert 'force=$true' not in body.lower() and 'resume=$true' in body
-          assert Path("deploy/recovery-2810-once.txt").read_text().strip() == "387048bd2a48363f5a60264bdbac02adbe7ceadf recnwvx7pnwTDO71P spj-80617bb3d848 13365,13375"
+          assert Path("deploy/recovery-2810-once.txt").read_text().strip() == "8380016b16232090334fd0088f92611e7e5c0bd2 recnwvx7pnwTDO71P spj-80617bb3d848 13365,13375"
           assert body.count('          $scope = @(')==1
           assert 'python repair/scripts/gallery-2810-receipt.py /tmp/stuck-gallery-safe-readback.log' in body and 'CreateNew' in body
           assert body.count('Assert-Scope $item') == 2
           assert body.count('/jobs/studio-produce/resume') == 1
-          assert '2026-12-20-selected-gallery-crop-4874' in body
+          assert '2026-12-20-gallery-source-proof-4874' in body
           assert 'recnwvx7pnwTDO71P' in body and 'spj-80617bb3d848' in body
           assert '13365,13374,13375' in body and 'Native gallery crop identity ambiguous' in body
           assert 'recaiCRhEnpQKD04a' not in body
           assert 'recyDxnP5JdfiPjVG' not in body
           assert '_adopt_existing_review_slides' in source
           assert '_select_crop_receipt' in source
-          assert '.gallery-2810-80617bb3d848-once' in body
+          assert '.gallery-2810-80617bb3d848-184835-once' in body
           assert '409' in body
           assert '$rows[0] -is [System.Array]' in body
           assert 'return $rows' in body
@@ -66,7 +66,7 @@ jobs:
           if ($errors.Count) { throw 'invalid_script' }
           . /tmp/guard-gallery.ps1
           $item=@{request='recnwvx7pnwTDO71P';job='spj-80617bb3d848'}
-          $r=[pscustomobject]@{airtable_record_id=$item.request;request_status='Promoted';promoted_content_item_id='parent';production_job=@{job_id=$item.job;step='escalated';error='Native gallery crop identity ambiguous'}}
+          $r=[pscustomobject]@{airtable_record_id=$item.request;request_status='Promoted';promoted_content_item_id='parent';production_job=@{job_id=$item.job;updated_at='2026-12-20T18:48:35.866Z';step='escalated';error='Native gallery crop identity ambiguous'}}
           $rows=@(13365,13374,13375 | ForEach-Object { [pscustomobject]@{output_number=$_;content_item_id='parent';render_status='Native Photo Route';output_status='In Production';review_status='Pending Review';publish_status='Not Ready';do_not_publish=$false;auto_publish_enabled=$false;platform='Instagram'} })
           $rows[1].platform='TikTok'; $rows[1].review_status='Approved'; $rows[1].output_status='Approved for Publishing'; $rows[2].platform='Facebook'
           Test-GalleryScope $item $r $rows
@@ -77,7 +77,8 @@ jobs:
           $rows[0].do_not_publish=$true; Reject-UnsafeScope; $rows[0].do_not_publish=$false
           $rows[1].review_status='Pending Review'; Reject-UnsafeScope; $rows[1].review_status='Approved'
           $rows[2].content_item_id='other'; Reject-UnsafeScope; $rows[2].content_item_id='parent'
-          $r.production_job.step='render'; Reject-UnsafeScope
+          $r.production_job.updated_at='2026-12-20T18:48:35.867Z'; Reject-UnsafeScope
+          $r.production_job.updated_at='2026-12-20T18:48:35.866Z'; $r.production_job.step='render'; Reject-UnsafeScope
           PS
           pwsh -NoProfile -NonInteractive -File /tmp/gallery-test.ps1
   resume:
@@ -100,7 +101,7 @@ jobs:
           ready=0
           for i in $(seq 1 90); do
             if curl -fsS --max-time 20 'https://pipeline.chicagoshining.com/health' -o /tmp/runner-health.json \
-              && jq -e '.ok==true and .service=="pipeline-runner" and .version=="2026-12-20-selected-gallery-crop-4874" and .studio_write_source=="supabase" and .supabase_pipeline_writes==true' /tmp/runner-health.json >/dev/null; then
+              && jq -e '.ok==true and .service=="pipeline-runner" and .version=="2026-12-20-gallery-source-proof-4874" and .studio_write_source=="supabase" and .supabase_pipeline_writes==true' /tmp/runner-health.json >/dev/null; then
               ready=$((ready + 1))
               if [ "$ready" -ge 3 ]; then
                 echo "runner_version_ready=PASS"
@@ -144,7 +145,7 @@ jobs:
             return $rows
           }
           $health = Invoke-RestMethod -Uri "http://127.0.0.1:3350/health" -TimeoutSec 15
-          if ($health.ok -ne $true -or $health.version -ne "2026-12-20-selected-gallery-crop-4874" -or $health.studio_write_source -ne "supabase") { throw "runner_source_not_verified" }
+          if ($health.ok -ne $true -or $health.version -ne "2026-12-20-gallery-source-proof-4874" -or $health.studio_write_source -ne "supabase") { throw "runner_source_not_verified" }
           $p = Join-Path (Get-Location) "Services\pipeline-runner\service\.env"
           if (-not (Test-Path $p)) { throw "runner_env_unavailable" }
           $line = @(Get-Content $p | Where-Object { $_ -match '^\s*PIPELINE_RUNNER_SHARED_SECRET\s*=' }) | Select-Object -Last 1
@@ -164,6 +165,7 @@ jobs:
           $scope = @(@{request="recnwvx7pnwTDO71P"; job="spj-80617bb3d848"; outputs=@(13365,13375)})
           function Test-GalleryScope($item,$r,$outputs) {
             if ($r.airtable_record_id -cne $item.request -or $r.request_status -cne "Promoted" -or !$r.promoted_content_item_id -or $r.production_job.job_id -cne $item.job -or $r.production_job.step -cne "escalated" -or $r.production_job.paused -or $r.production_job.error -cne "Native gallery crop identity ambiguous") { throw "request_or_job_changed" }
+            if (!$r.production_job.updated_at -or ([DateTimeOffset]$r.production_job.updated_at).ToUnixTimeMilliseconds() -ne 1797792515866) { throw "terminal_revision_changed" }
             if ($outputs.Count -ne 3 -or (($outputs.output_number | Sort-Object) -join ",") -ne "13365,13374,13375") { throw "family_changed" }
             foreach ($o in $outputs) {
               if ($o.content_item_id -ne $r.promoted_content_item_id -or $o.test_run_id -or $o.render_status -ne "Native Photo Route") { throw "ownership_changed" }
@@ -186,7 +188,8 @@ jobs:
             Test-GalleryScope $item $rows[0] $outputs
           }
           foreach ($item in $scope) { Assert-Scope $item }
-          $marker = Join-Path (Split-Path $p) ".gallery-2810-80617bb3d848-once"
+          if (-not (Test-Path (Join-Path (Split-Path $p) ".gallery-2810-80617bb3d848-once"))) { throw "prior_recovery_unverified" }
+          $marker = Join-Path (Split-Path $p) ".gallery-2810-80617bb3d848-184835-once"
           $fs = [System.IO.File]::Open($marker,[System.IO.FileMode]::CreateNew,[System.IO.FileAccess]::Write)
           $fs.Dispose()
           foreach ($item in $scope) {
