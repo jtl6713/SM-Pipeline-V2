@@ -424,7 +424,7 @@ def main():
         if verified:
             # Exactly once, after two distinct scheduled cycles under the same
             # deployed release. This is queue progress, never approval proof.
-            if m["source_release_run"] in ("50676740934","50682837508"):
+            if m["source_release_run"] in ("50676740934","50682837508","50684413852"):
                 pins()
                 queue_snapshot(PHOTO_5300)
             if m["source_release_run"] == "50659044804":
