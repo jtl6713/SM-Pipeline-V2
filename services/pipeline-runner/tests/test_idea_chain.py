@@ -260,3 +260,71 @@ def test_i1_generated_photo_capable_ideas_auto_listen_for_library_photos():
     )
     assert "Studio_Photo_Wait_Status" not in text_only
     assert "Production_Carousel_Image_Mode" not in text_only
+
+
+def test_i1_automatic_profile_mix_preserves_editorial_suggestions(monkeypatch):
+    from i1 import processor
+    monkeypatch.setattr(processor, "production_mode_capture_enabled", lambda: True)
+    profile = {"id": "recPROFILE", "fields": {
+        "Active": True, "Autonomous_Produce_Enabled": True,
+        "Default_Platforms": ["Instagram", "TikTok", "YouTube", "Facebook", "Threads", "X"],
+        "Default_Formats": ["Vertical Short Video", "Story", "Carousel", "Feed Post", "Photo Set"],
+    }}
+    ideas = []
+    for index in range(4):
+        idea = {"candidate_title": f"Five distinct scenes {index}", "suggested_format": ["Carousel"],
+                "suggested_platforms": ["Instagram"]}
+        fields = processor._candidate_fields(
+            idea, profile_id="recPROFILE", batch_id="recBATCH", test_run_id=None,
+            profile=profile, accepted_index=index, requested_count=4,
+        )
+        assert fields["Suggested_Platforms"] == ["Instagram"]
+        assert fields["Suggested_Format"] == ["Carousel"]
+        assert fields["Studio_Production_Mode"] == "automatic"
+        assert fields["Studio_Photo_Wait_Status"] == "Waiting"
+        assert fields["Production_Carousel_Slide_Count_Min"] == 5
+        ideas.append(fields)
+    assert [f["Production_Content_Type"] for f in ideas] == [
+        "Vertical Short Video", "Carousel", "Vertical Short Video", "Carousel",
+    ]
+    assert ideas[0]["Production_Target_Platforms"] == ["Instagram", "TikTok", "YouTube", "Facebook"]
+    assert ideas[1]["Production_Target_Platforms"] == ["Instagram", "TikTok", "Facebook"]
+    assert "YouTube" not in ideas[1]["Production_Target_Platforms"]
+
+
+def test_i1_profile_route_safety_and_legacy_default(monkeypatch):
+    from i1 import processor
+    from i1.production_policy import automatic_profile_route
+    monkeypatch.setattr(processor, "production_mode_capture_enabled", lambda: True)
+    base = dict(platforms=["Instagram", "Facebook", "TikTok", "YouTube", "Threads"],
+                formats=["Carousel", "Photo Set", "Feed Post", "Vertical Short Video"], profile_id="profile",
+                index=0, batch_size=4)
+    assert automatic_profile_route({"suggested_format": ["Feed Post"]}, **base) == (
+        "Feed Post", ["Instagram", "Facebook"])
+    assert automatic_profile_route({"suggested_format": ["Vertical Short Video"]}, **{
+        **base, "platforms": ["Instagram", "Facebook"], "formats": ["Vertical Short Video"]
+    }) == ("Vertical Short Video", ["Instagram", "Facebook"])
+    assert automatic_profile_route({"suggested_format": ["Carousel"]}, **{
+        **base, "formats": ["Carousel"]
+    }) == ("Carousel", ["Instagram", "Facebook", "TikTok"])
+    assert automatic_profile_route({"suggested_format": ["Photo Set"]}, **{
+        **base, "index": 1
+    }) == ("Photo Set", ["Instagram", "Facebook"])
+    assert automatic_profile_route({"suggested_format": ["Vertical Short Video"]}, **{
+        **base, "formats": ["Feed Post"]
+    }) is None
+    assert automatic_profile_route({"suggested_format": ["Carousel"]}, **{
+        **base, "platforms": ["Threads", "X"]
+    }) is None
+    for fmt in ["Thread", "Text Post", "Longform Video", "Story", "Thumbnail / Promo Still"]:
+        assert automatic_profile_route({"suggested_format": [fmt]}, **base) is None
+    # Singleton pulls are stable across retries without a history scan.
+    one = {"candidate_title": "Historic architecture", "suggested_format": ["Carousel"]}
+    first = automatic_profile_route(one, **{**base, "batch_size": 1})
+    assert first == automatic_profile_route(one, **{**base, "batch_size": 1})
+    # Unknown profile defaults do not cause a broad supported-platform fallback
+    # by this new policy; the existing legacy behavior remains intact.
+    legacy = processor._candidate_fields(one, profile_id="profile", batch_id=None,
+                                         test_run_id=None)
+    assert legacy["Production_Content_Type"] == "Carousel"
+    assert "Production_Target_Platforms" not in legacy
