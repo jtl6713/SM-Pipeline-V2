@@ -12534,7 +12534,15 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       console.warn("Ready-production denial journal unavailable", job.idea_id);
     }
   };
+  // Runner reserves one heavy slot for Python. Finish and release each
+  // Worker turn before requesting another, never queue behind our own lease.
+  const settled = [];
+  const pressureRead = createProductionPressureReadCoalescer(path=>supabaseRest(env,path));
+  let releaseConfirmed = true;
   for (const job of selected) {
+    if (!releaseConfirmed || (settled.length && (Date.now()-Date.parse(startedAt)>=45000 ||
+        settled.at(-1).error || settled.at(-1).status==="deferred"))) break;
+    stage = "claim";
     const owner = crypto.randomUUID();
     // The Windows runner is the existing local shared limiter. Its durable
     // claim is obtained before any R2 Ready-production claim.
@@ -12557,7 +12565,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           );
         } catch {
           await deferAdmission(job, "global_rpc_unconfirmed");
-          continue;
+          break;
         }
         if (!globalClaim.accepted) {
           await deferAdmission(job, "global_capacity_denied");
@@ -12571,23 +12579,27 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       if (!lease) {
         if (globalClaim?.accepted) {
           try {
-            await globalWorkloadRpc(env, "release", {
+            const receipt = await globalWorkloadRpc(env, "release", {
               scope: globalClaim.scope, key: globalClaim.key,
               fence: globalClaim.fence, verifiedProgress: false,
             });
+            releaseConfirmed = receipt?.accepted === true;
           } catch {
             // A stale/uncertain lease expires remotely. Never retry admission
             // or write a synthetic R2 completion to hide a release failure.
+            releaseConfirmed = false;
             console.warn("Ready-production global lease release unconfirmed");
           }
         }
-        await runnerWorkerLease(env, "release", job.idea_id, owner);
+        const local = await runnerWorkerLease(env, "release", job.idea_id, owner);
+        releaseConfirmed = releaseConfirmed && local?.released === true;
       }
     }
+    if (!lease) continue;
+    stage = "process";
+    settled.push(await processClaim(lease, owner, globalClaim, settled.length));
   }
-  stage = "process";
-  const pressureRead = createProductionPressureReadCoalescer(path=>supabaseRest(env,path));
-  const settled = await Promise.all(claims.map(async ({ lease, owner, globalClaim }, index) => {
+  async function processClaim(lease, owner, globalClaim, index) {
     const heartbeat = startRunnerWorkerLeaseHeartbeat(env, lease.job.idea_id, owner);
     let globalHeartbeat = null;
     try {
@@ -12630,17 +12642,20 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       if (globalHeartbeat) await globalHeartbeat.stop();
       if (globalClaim?.accepted) {
         try {
-          await globalWorkloadRpc(env, "release", {
+          const receipt = await globalWorkloadRpc(env, "release", {
             scope: globalClaim.scope, key: globalClaim.key,
             fence: globalClaim.fence, verifiedProgress: false,
           });
+          releaseConfirmed = receipt?.accepted === true;
         } catch {
+          releaseConfirmed = false;
           console.warn("Ready-production global lease release unconfirmed");
         }
       }
-      await runnerWorkerLease(env, "release", lease.job.idea_id, owner);
+      const local = await runnerWorkerLease(env, "release", lease.job.idea_id, owner);
+      releaseConfirmed = releaseConfirmed && local?.released === true;
     }
-  }));
+  }
   const outcome = {
     ok: true,
     discovered: discovered.length,
