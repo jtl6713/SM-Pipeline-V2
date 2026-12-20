@@ -1,4 +1,4 @@
-import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
+import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, recordVerifiedPhotoReadySelection } from "./photo-ready-auto-route.mjs";
 import { readProductionPressure, ordinaryDraftPressureCandidate } from "./production-intake-pressure.mjs";
 import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
@@ -1431,6 +1431,10 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
       }
     }
     verifyPhotoReadyCatalog(photoReadyRoute,idea.fields,assets,profileId,ideaLibraryRejectReason);
+    if(studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env))
+      await recordVerifiedPhotoReadySelection(env,idea,requestRecord,item4AssetManifest(requestRecord),photoReadyRoute,{
+        rest:supabaseRest,assets,profileId,rejectReason:ideaLibraryRejectReason,
+      });
     photoReadyPlan=photoReadyRoutePlan(photoReadyRoute);
     pick={...pick,content_type:photoReadyRoute.type,media_asset_ids:photoReadyRoute.ids};
   }
