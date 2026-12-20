@@ -40,7 +40,7 @@ test("pressure is bounded and reopens when active inventory drains",async()=>{
   const env={STUDIO_4632_BACKPRESSURE_MODE:"enforce"};
   assert.equal((await readProductionPressure(env,"recProfile",read)).defer,true);
   assert.match(queries[1],/limit=21/);
-  assert.match(queries[1],/do_not_publish=is.false/);
+  assert.match(queries[1],/do_not_publish=eq.false/);
   assert.match(queries[1],/output_caption.is.null/);
   assert.doesNotMatch(queries[1],/render_status\.not\.in/);
   n=4;
@@ -302,4 +302,39 @@ test("#5098 missing or malformed canonical family identity cannot be miscounted 
   assert.equal((await decide({})).known,false);assert.equal(calls.splice(0).length,2);
   physical=[];profile="bad-profile";
   assert.equal((await decide({})).known,false);assert.equal(calls.splice(0).length,1);
+});
+
+test("count only exact partially materialized links already in the physical inventory",async()=>{
+ const family=committed("family",P1,[ttVideo,ytShort,igReel,igStory]);
+ const physical=[ttVideo,ytShort].map((d,i)=>({content_profile_id:P1,id:uuidForLabel("output"+i),
+   parent:{request:family.id},platform:d.platform,studio_output_type:d.output_type}));
+ family.production_request_outputs.forEach((r,i)=>{r.id=uuidForLabel("route"+i);r.platform_output_id=physical[i]?.id??null});
+ const run=async (inventory,request=family)=>{
+   const paths=[];let observed;
+   const res=await readProductionPressure({},"recProfile",async path=>{
+     paths.push(path);
+     if(path.startsWith("content_profiles?"))return [{id:P1}];
+     if(path.startsWith("platform_outputs?"))return inventory;
+     return [asPressureRow(request)];
+   },{observePending:value=>{observed=value}});
+   assert.equal(paths.length,3);
+   assert.match(paths[1],/parent:content_items\(request:production_request_id\)/);
+   assert.equal(observed.families[0].reservedDestinations,res.committedBudget);
+   return res;
+ };
+ const ok=await run(physical);
+ assert.equal(ok.global,2);
+ assert.equal(ok.committedBudget,2);
+ assert.equal(ok.effectiveGlobal,4);
+ assert.equal(ok.effectiveProfile,4);
+ assert.equal(ok.defer,false);
+ for(const patch of [{content_profile_id:P2},{parent:{request:P3}},{id:P2},{platform:"Facebook"},{studio_output_type:"Story"}]){
+   assert.equal((await run([{...physical[0],...patch},physical[1]])).committedBudget,6);
+ }
+ for(const set of [[],physical.slice(1),[...physical,physical[0]]])assert.equal((await run(set)).committedBudget,6);
+ const duplicate=structuredClone(family);
+ duplicate.production_request_outputs[1].platform_output_id=physical[0].id;
+ assert.equal((await run(physical,duplicate)).committedBudget,6);
+ const busy=await run([...physical,...Array.from({length:12},(_,i)=>({id:uuidForLabel("busy"+i),content_profile_id:P2}))]);
+ assert.equal(busy.defer,true);
 });
