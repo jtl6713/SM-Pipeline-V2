@@ -1,4 +1,46 @@
-import test from "node:test";import assert from "node:assert/strict";import bridge,{TARGETS,inspect,FIND_TARGETS,inspectFindImages} from "./issue3334-selected-queue-readback.mjs";
-test("fixed twelve identities only; GET and receipt identity",async()=>{assert.equal(TARGETS.length,12);assert.equal(new Set(TARGETS.map(x=>x.id)).size,12);assert.ok(TARGETS.some(x=>x.number===2722));assert.ok(TARGETS.some(x=>x.number===2536));const r=await inspect(async path=>{const u=new URL(path,"https://studio.chicagoshining.com");assert.equal(u.pathname,"/api/admin/ready-production-diagnostic");assert.deepEqual(u.searchParams.get("ideas").split(","),TARGETS.map(x=>x.id));return {ok:true,read_only:true,source:"worker_r2_binding",jobs:TARGETS.map(x=>({idea_id:x.id,found:false}))}});assert.equal(r.jobs.length,12);assert.ok(r.jobs.every(x=>x.found===false));await assert.rejects(inspect(async()=>({ok:true,read_only:true,source:"worker_r2_binding",jobs:[]})),/unverified/);assert.equal((await bridge.fetch(new Request("https://example.test/anything",{method:"POST"}),{})).status,404);});
+import test from "node:test";
+import assert from "node:assert/strict";
+import bridge,{TARGETS,QUEUE_PATH,inspect} from "./issue3334-selected-queue-readback.mjs";
 
-test("exact foreground matches are conditional, unchecked, absent from suggestions",async()=>{const r=await inspectFindImages(async path=>{const t=FIND_TARGETS.find(x=>path==="/api/ideas/"+x.id+"/library-suggestions?candidate_only=1&include=video");assert.ok(t);return {ok:true,idea_id:t.id,conditional_match_count:1,matches:[{id:t.assets[0],location_confirmation_required:true,preselected:false,candidate_media_block_reason:"Location not confirmed"}],suggested:[]};});assert.equal(r.length,2);assert.ok(r.every(x=>x.pass));const unsafe=await inspectFindImages(async path=>{const t=FIND_TARGETS.find(x=>path.includes(x.id));return {ok:true,idea_id:t.id,matches:[{id:t.assets[0],location_confirmation_required:true,preselected:true,candidate_media_block_reason:"Location not confirmed"}],suggested:[{id:t.assets[0]}]};});assert.ok(unsafe.every(x=>!x.pass));});
+const numbers=[2536,2612,2714,2726,2730,2731,2732,2734,2736];
+const receipt=()=>({ok:true,read_only:true,source:"worker_r2_binding",jobs:TARGETS.map(x=>({idea_id:x.id,found:false}))});
+test("only nine exact targets and one R2 receipt read",async()=>{
+  assert.deepEqual(TARGETS.map(x=>x.number),numbers);
+  assert.equal(new Set(TARGETS.map(x=>x.id)).size,9);
+  let calls=0;
+  const r=await inspect(async path=>{
+    calls++;
+    assert.equal(path,QUEUE_PATH);
+    const u=new URL(path,"https://studio.chicagoshining.com");
+    assert.equal(u.pathname,"/api/admin/ready-production-diagnostic");
+    assert.deepEqual(u.searchParams.get("ideas").split(","),TARGETS.map(x=>x.id));
+    return receipt();
+  });
+  assert.equal(calls,1);
+  assert.deepEqual(r.jobs.map(x=>x.number),numbers);
+  assert.ok(r.jobs.every(x=>x.found===false&&x.read_error===null));
+});
+test("reject missing, duplicated, different or non-R2 identities",async()=>{
+  for(const mutate of [
+    x=>{x.jobs.pop()},
+    x=>{x.jobs[1]=x.jobs[0]},
+    x=>{x.jobs[0].idea_id="other"},
+    x=>{x.read_only=false},
+    x=>{x.source="unverified"}
+  ]){
+    const raw=receipt();mutate(raw);
+    await assert.rejects(inspect(async()=>raw),/exact_queue_readback_unverified/);
+  }
+});
+test("preserve found job receipt and visible per-key read failure",async()=>{
+  const raw=receipt();
+  Object.assign(raw.jobs[0],{found:true,status:"retry",stage:"stamp",attempts:2,production_request_id:"request123"});
+  Object.assign(raw.jobs[1],{read_error:"r2_read_failed"});
+  const r=await inspect(async()=>raw);
+  assert.equal(r.jobs[0].production_request_id,"request123");
+  assert.equal(r.jobs[0].attempts,2);
+  assert.equal(r.jobs[1].read_error,"r2_read_failed");
+});
+test("bridge refuses non-GET and makes no service call",async()=>{
+  assert.equal((await bridge.fetch(new Request("https://example.test/anything",{method:"POST"}),{})).status,404);
+});
