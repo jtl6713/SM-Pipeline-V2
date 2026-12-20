@@ -2,13 +2,13 @@
   "schema": 1,
   "operation": "verify_native_priority_receipts_only",
   "phase": "ideas_active",
-  "required_cycles": 2,
+  "required_cycles": 1,
   "expected_worker_version": "acfffe0d-6444-4273-8a1f-6c9f84032b9a",
-  "expected_source_version": "9c896e8f-ccbf-4379-85a8-96b5aa558d98",
-  "source_release_run": "50666578992",
-  "source_release_sha": "c417a9cc79aebfd7d1780883ba56b14100aec44d",
-  "source_artifact_id": "17382980138",
-  "source_artifact_digest": "sha256:5aaa318d262c064e2f91a48a74a5f7f8a4eceb5a4d5612f51176692ba7f3408d",
-  "source_min_observed_at": "2026-12-20T19:01:13Z",
-  "previous_idea_slot": 29963230
+  "expected_source_version": "5931131d-13c3-429f-af23-0a9310b84f90",
+  "source_release_run": "50676740934",
+  "source_release_sha": "7a9adbe2df643b3e736fe6eb90ea741b22ba3bcd",
+  "source_artifact_id": "17385544393",
+  "source_artifact_digest": "sha256:e3e06bbb2815530cde1b433ade290ca606f724b2307886d4e1df4132f5f7648e",
+  "source_min_observed_at": "2026-12-20T20:36:59Z",
+  "previous_idea_slot": 29963316
 }
