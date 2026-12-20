@@ -1,1 +1,1 @@
-2026-12-20 CT — #3334 0.6.1218-individual-asset-override-3334: individual default-unchecked asset import overlay review with local thumbnails; no new queries.
+2026-12-20 CT — #4874 0.6.1219-asset-preview-4874 Open photos from Asset Manager and correct blocked selection guidance.
