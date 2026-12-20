@@ -396,6 +396,7 @@
     if (!global && !/^rec[A-Za-z0-9]+$/.test(profileId)) { render(profileId, null); return; }
     state.inFlight = true;
     state.freshCensusInFlight = freshCensus;
+    window.StudioDemandRefresh?.note(global ? "factoryQualityFreshness" : "operationsFactoryQualityFreshness", scopeKey, "loading");
     try {
       const query = global ? new URLSearchParams({ scope: "all" }) : new URLSearchParams({ profile: profileId });
       if (global && profileId) query.set("factory_profile", profileId);

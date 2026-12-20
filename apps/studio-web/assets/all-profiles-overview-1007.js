@@ -592,6 +592,7 @@
     if (state.refreshDeadline && Date.now() >= state.refreshDeadline) {
       state.manualRefreshing = false;
       state.refreshMessage = "Refresh still unconfirmed · check status with Refresh";
+      window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","unverified");
       render({ stale: true });
       return; // preserve durable intent, never automatically resubmit
     }
@@ -615,6 +616,7 @@
     state.refreshOperationId = "";
     state.refreshMessage = "";
     state.refreshTone = "ok";
+    window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","verified",state.cacheAt);
     clearRefreshIntent();
     render();
   }
@@ -648,6 +650,7 @@
         state.manualRefreshing = false;
         state.refreshOperationId = "";
         state.refreshMessage = `Refresh failed · Showing previous data (${cacheAgeLabel()})`;
+        window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","failed");
         state.refreshTone = "error";
         clearRefreshIntent();
         render({ stale: true });
@@ -658,6 +661,7 @@
         state.manualRefreshing = false;
         state.refreshOperationId = "";
         state.refreshMessage = `Refreshing temporarily unavailable · Showing previous data (${cacheAgeLabel()})`;
+        window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","unverified");
         state.refreshTone = "warn";
         clearRefreshIntent();
         render({ stale: true, cooling: true });
@@ -668,6 +672,7 @@
         state.manualRefreshing = false;
         state.refreshOperationId = "";
         state.refreshMessage = `Refresh failed · Showing previous data (${cacheAgeLabel()})`;
+        window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","failed");
         clearRefreshIntent();
         render({ stale: true });
       }
@@ -678,6 +683,7 @@
           state.manualRefreshing = false;
           state.refreshOperationId = "";
           state.refreshMessage = `Refresh status unavailable · Showing previous data (${cacheAgeLabel()})`;
+          window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","failed");
           state.refreshTone = "warn";
           clearRefreshIntent();
           render({ stale: true });
@@ -692,6 +698,7 @@
 
   async function forceRefresh() {
     if (state.manualRefreshing) return;
+    window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","loading");
     state.refreshDeadline = Date.now() + 120000;
     if (state.refreshOperationId || readRefreshIntent()?.operationId) {
       state.manualRefreshing = true;
@@ -713,6 +720,7 @@
       if (status === "cooling_down") {
         state.manualRefreshing = false;
         state.refreshMessage = `Refreshing temporarily unavailable · Showing previous data (${cacheAgeLabel()})`;
+        window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","unverified");
         state.refreshTone = "warn";
         clearRefreshIntent();
         render({ stale: true, cooling: true });
@@ -731,6 +739,7 @@
       state.manualRefreshing = false;
       state.refreshOperationId = "";
       state.refreshMessage = `Refresh failed · Showing previous data (${cacheAgeLabel()})`;
+        window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","failed");
       state.refreshTone = "error";
       clearRefreshIntent();
       render({ stale: true, error: isOverviewSoftFailure(error) ? "refresh request timed out" : String(error?.message || error || "") });
@@ -741,6 +750,7 @@
     if (state.loading) return;
     if (!force && !overviewViewActive()) return;
     state.loading = true;
+    window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","loading");
     state.sourceCurrentness="unknown";state.sourceVerifiedAt=null;
 
     if (!state.rows.length) {
@@ -765,6 +775,7 @@
       const data = await json(`/api/profiles/overview?${minGenerationQuery.replace(/^&/, "")}`, { timeoutMs: 8000 });
       const adopted = adoptOverview(data);
       if (!adopted) {
+        window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","unverified");
         if (data?.cooling || data?.refreshing) {
           render({ cooling: Boolean(data?.cooling), stale: Boolean(state.rows.length) });
           return;
@@ -773,12 +784,14 @@
         return;
       }
 
+      window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all",data?.stale || data?.cooling || data?.refreshing ? "unverified" : "checked");
       render({
         stale: Boolean(data?.stale || data?.cooling || state.manualRefreshing || data?.refreshing),
         error: data?.cooling ? "Airtable busy" : "",
         cooling: Boolean(data?.cooling),
       });
     } catch (error) {
+      window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","failed");
       // Timeouts and rate limits are soft: never paint a red unavailable banner when last-good data exists.
       const cooling = isOverviewSoftFailure(error);
       const cached = state.rows.length

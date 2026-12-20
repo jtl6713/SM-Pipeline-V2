@@ -1,1 +1,1 @@
-2026-12-19 CT — #5098 Phase 1 draft 0.6.1213-demand-refresh-5098: demand refresh plus fail-closed Home source witness UI. Do not merge before exact-head CI and protected migration/acceptance review.
+2026-12-19 CT — #5098 0.6.1214-refresh-feedback-5098: visible request progress and persistent exact refresh result; display-only.

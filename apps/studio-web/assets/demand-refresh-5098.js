@@ -38,8 +38,10 @@
   function note(id, scope, state, observedAt = null) {
     const previous = labels.get(id);
     const entry = previous?.scope === scope ? {...previous} : {scope, checkedAt:0, observedAt:0};
+    // Ignore a late completion from a different scope once a new request starts.
+    if (previous && previous.scope !== scope && state !== "loading") return;
     entry.state = state;
-    if (state === "checked" || state === "verified") entry.checkedAt = Date.now();
+    if (state === "checked" || state === "verified" || state === "unverified") entry.checkedAt = Date.now();
     if (state === "verified") {
       const at = typeof observedAt === "number" ? observedAt : Date.parse(observedAt || "");
       if (Number.isFinite(at) && at > 0) entry.observedAt = at;
@@ -53,9 +55,20 @@
     for (const [id,entry] of labels) {
       const node = document.getElementById(id);
       if (!node) continue;
-      const base = entry.observedAt ? age(entry.observedAt).replace("Checked", "Updated") : age(entry.checkedAt);
-      const suffix = {loading:" · refreshing",failed:" · refresh failed",unverified:" · incomplete / unverified",checked:" · currentness not certified",verified:""}[entry.state] || "";
-      node.textContent = base + suffix;
+      const clock = at => new Date(at).toLocaleTimeString(undefined, {hour:"numeric",minute:"2-digit",second:"2-digit"});
+      const checked = entry.checkedAt ? " · checked at " + clock(entry.checkedAt) : " · Never checked";
+      const observed = entry.observedAt ? " · " + age(entry.observedAt).replace("Checked", "Updated") + " (" + clock(entry.observedAt) + ")" : "";
+      const text = {
+        loading: "Refreshing data…" + checked,
+        verified: "Data refreshed at " + clock(entry.checkedAt),
+        checked: "Data checked at " + clock(entry.checkedAt) + " · currentness not certified",
+        unverified: "Incomplete / unverified at " + clock(entry.checkedAt),
+        failed: "Refresh failed · showing previous data if available" + checked
+      }[entry.state] || "Never checked";
+      node.setAttribute?.("data-demand-status", entry.state);
+      node.setAttribute?.("role", "status");
+      const next = text + observed;
+      if (node.textContent !== next) node.textContent = next;
     }
   }
   window.StudioDemandRefresh = Object.freeze({ create, age, note });
