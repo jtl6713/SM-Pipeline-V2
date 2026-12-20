@@ -578,7 +578,12 @@ export function readyProductionSelectJobs(jobs, {
     Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
     /^rec[A-Za-z0-9]{14}$/.test(String(job.production_request_id||"")) &&
     (job.stage==="waiting_variants" || job.stage==="production_backpressure");
-  const rank = job => committed(job) ? 4 : acceptedFirst(job) ?
+  // A variant-completion check should not sit behind an endless stream
+  // of unrelated historical retries. Age the current deadline only. After
+  // any fresh wait/denial it must age again, even on a very old Idea.
+  const overdueVariants = job => continuingDraft(job) && job.stage==="waiting_variants" &&
+    readyProductionDueSince(job)<=nowMs-5*60_000;
+  const rank = job => committed(job) ? 4 : overdueVariants(job) ? 3 : acceptedFirst(job) ?
     (job.next_attempt_ms===0 && !job.consecutive_admission_deferrals ? 3 : 2) : (priority.has(job.idea_id) || agedRetry(job) || continuingDraft(job))
     ? job.status==="running" && overduePhotoReadyClaim(job,nowMs) ? 3 : 2
     : preparedLibrary.has(job.idea_id) ? 1 : 0;

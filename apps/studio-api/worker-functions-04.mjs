@@ -12487,6 +12487,11 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       if (result.created || result.revived) {
         backfilled += 1;
         jobs.push(result.job);
+      } else if (!prior && result.job?.idea_id===ideaId && result.job.production_request_id===draft.id &&
+          result.job.status==="retry_wait" && result.job.stage==="waiting_variants") {
+        // The rotating page missed this existing request. Enqueue already
+        // returned its durable state. Reuse it without a second read or write.
+        jobs.push(result.job);
       }
       known.set(ideaId, result.job);
       if (preparedLibrary && result.job && (!result.job.production_request_id || result.job.production_request_id===draft.id)) priorityLibraryIdeaIds.push(ideaId);

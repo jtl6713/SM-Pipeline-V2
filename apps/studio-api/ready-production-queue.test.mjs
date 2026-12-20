@@ -1223,3 +1223,18 @@ test("#4874 request-bound draft work shares oldest-due planning after discovery 
  assert.deepEqual(pick({},[{...draft,idea_id:"bound",stage:"awaiting_i4",next_attempt_ms:199999}]),["bound","monitor"]);
  assert.deepEqual(readyProductionSelectJobs([],{nowMs}),[]);
 });
+
+test("#4874 overdue variant check takes one turn ahead of historical retries, then ages anew",()=>{
+ const nowMs=3600000;
+ const old={idea_id:"historical",status:"retry_wait",stage:"retry",profile_id:"NY",attempts:4,
+    lease_expires_ms:0,next_attempt_ms:1000};
+ const draft={...old,idea_id:"draft",production_request_id:"recReadyReq000001",
+   stage:"waiting_variants",next_attempt_ms:nowMs-300000};
+ const pick=(delta={},others=[])=>readyProductionSelectJobs([old,{...draft,...delta},...others],
+   {nowMs,maxPerProfile:1}).map(j=>j.idea_id);
+ assert.deepEqual(pick(),["draft"]);
+ for(const patch of [{next_attempt_ms:nowMs-299999},{next_attempt_ms:nowMs+100},{stage:"waiting_assets"},
+    {stage:"production_backpressure"},{attempts:0},{production_request_id:null},{lease_expires_ms:nowMs+1}])
+   assert.deepEqual(pick(patch),["historical"]);
+ assert.deepEqual(pick({},[{...draft,idea_id:"submitted",stage:"awaiting_i4",next_attempt_ms:nowMs}]),["submitted"]);
+});

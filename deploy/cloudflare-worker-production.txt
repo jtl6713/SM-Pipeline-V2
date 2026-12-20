@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1385-render-memory Project available physical memory from the existing authenticated Runner observation.
+2026-12-20 CT — 0.10.1386-variant-turn-4874: Release sequential admission and retain overdue variant checks across discovery rotation.
