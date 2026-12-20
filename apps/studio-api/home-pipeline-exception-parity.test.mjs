@@ -155,5 +155,9 @@ test("Home and canonical census project the same typed publishing evidence",()=>
  for(const field of ["publish_hold_reason","publish_asset_url","publish_next_retry_at","publish_retry_eligible","youtube_stage","tiktok_draft_type","image_count","fb_publish_status","ig_carousel_status","ig_carousel_next_retry_at","ig_carousel_child_count","ig_carousel_children_ready_count","fb_resolved_publish_mode"]){
    assert.ok(overview.includes('"'+field+'"'),"Missing Home classification evidence: "+field);
  }
- assert.match(source,/select=\$\{OVERVIEW_OUTPUT_SELECT\}&order=output_number\.desc\.nullslast,airtable_record_id\.asc/);
+ // #5098: Home reads the census projection through the changes-only scan with
+ // the original overview page order.
+ assert.match(source,/select:OVERVIEW_OUTPUT_SELECT,ownerPart:"",profileUuid:uuid,cache:overviewRowCache/);
+ assert.match(source,/scan:\(get,path\)=>overviewOffsetScan\(get,path,/);
+ assert.match(source,/\$\{path\}&order=output_number\.desc\.nullslast,airtable_record_id\.asc&limit=\$\{limit\}&offset=\$\{offset\}/);
 });
