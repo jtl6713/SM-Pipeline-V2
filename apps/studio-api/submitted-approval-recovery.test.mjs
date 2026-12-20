@@ -189,8 +189,8 @@ test("Submitted approval recovery owns an independent cron task, never two overl
   assert.equal(calls.length, 2, "one invocation in each mutually exclusive guarded and legacy branch");
   assert.doesNotMatch(entry,/studioHealPromotedMissingFanout\(env,/,"native fanout cannot bypass the shared gate");
   const adapter=readFileSync(new URL("./recovery-priority-adapters.mjs",import.meta.url),"utf8");
-  assert.match(adapter,/runPriorityAdmission\(env\.STUDIO_MEDIA,\x27stuck_production\x27,actor,scheduledAt,async\(\)=>\{[\s\S]*?studioHealPromotedMissingFanout\(env,\{limit:4,ctx,guardedSelectedPhotoOnly:true,\s*agentRecoveryProfiles:PRODUCTION_AGENT_PROFILE_IDS,agentRecoveryHealthy:healthy\}\)/,"agent can only call the scoped guarded producer through the shared gate");
-  assert.match(adapter,/runPriorityAdmission\(env\.STUDIO_MEDIA,\x27stuck_production\x27,actor,scheduledAt,async\(\)=>\{[\s\S]*?await studioHealPromotedMissingFanout\(env,\{limit,ctx,guardedSelectedPhotoOnly:guarded\}\)/,"legacy remains behind the same gate");
+  assert.match(adapter,/runPriorityAdmission\(env\.STUDIO_MEDIA,\x27stuck_production\x27,actor,scheduledAt,async\(scope\)=>\{[\s\S]*?studioHealPromotedMissingFanout\(env,\{limit:4,ctx,guardedSelectedPhotoOnly:true,\s*agentRecoveryProfiles:PRODUCTION_AGENT_PROFILE_IDS,agentRecoveryHealthy:healthy\}\)/,"agent can only call the scoped guarded producer through the shared gate");
+  assert.match(adapter,/runPriorityAdmission\(env\.STUDIO_MEDIA,\x27stuck_production\x27,actor,scheduledAt,async\(scope\)=>\{[\s\S]*?await studioHealPromotedMissingFanout\(env,\{limit,ctx,guardedSelectedPhotoOnly:guarded,postIncidentOnly:scope\?\.postIncidentOnly===true\}\)/,"legacy remains behind the same gate");
   const guardedStart = entry.indexOf("if (windowsOutageGuardedScheduler()) {");
   const guardedEnd = entry.indexOf("// #2853: verified independent Supabase production recovery",guardedStart);
   const guarded = entry.slice(guardedStart,guardedEnd);
