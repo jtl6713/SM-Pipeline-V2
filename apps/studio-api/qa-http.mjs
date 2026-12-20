@@ -1,3 +1,4 @@
+import {activityResponse} from "./work-activity.mjs";
 // Admin-only QA Test Center HTTP service. Canonical run/event writes append to Supabase.
 // This module has no production-output mutation, scheduling or publishing imports.
 import {QA_CATALOG} from "./qa-catalog.mjs";
@@ -236,6 +237,10 @@ export async function handleQaApi({request,url,env,authorization,qaLedger=null,r
       if(!offset)return all.map(exposeEvent).sort((a,b)=>String(a.atUtc).localeCompare(String(b.atUtc)));
     }
     throw error(409,"QA run history exceeds 1,000-event safe scan; release gate blocked");
+  }
+  if(pathname===apiPrefix+"activity" && request.method==="GET"){
+    if(agent || authorization?.permissions?.tenant_admin !== true) throw error(403,"Administrator access required");
+    return activityResponse(env,fetchHealth);
   }
   if(pathname===apiPrefix+"workload"&&request.method==="GET"){
     // Existing Worker route requires tenant_admin before reaching this handler.
