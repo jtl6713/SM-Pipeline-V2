@@ -12209,7 +12209,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
         && f(idea,"Studio_Production_Source")==="idea" && !manualAssetSelection && !acceptedEz) {
       let familyObservation=null;
       const pressure=await readProductionPressure(env,firstLinkedRecordId(f(idea,"Content_Profile")),
-        pressureRead,{observePending:receipt=>{familyObservation=receipt;}});
+        pressureRead,{validatedSelection:selectedAdmission,observePending:receipt=>{familyObservation=receipt;}});
       if(familyObservation&&ctx?.waitUntil)try{ctx.waitUntil(recordCommittedFamilyObservation(env.STUDIO_MEDIA,familyObservation).catch(()=>console.warn("RECOVERY_FAMILY_OBSERVATION_4874 unavailable")));}catch{/* observation cannot block ready claim */}
       console.info("4632 automatic intake pressure",JSON.stringify(pressure));
       if(pressure.defer)return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
@@ -12328,15 +12328,17 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   const discovered = await discoverReadyProductionIdeas(env, { limit: options.discoveryLimit || 100 });
   stage = "enqueue";
   const enqueued = [];
+  const selectedReadyIds = new Set();
   let correctedMatchReads=0;
   for (const idea of discovered) {
     try {
+      const nativeCandidate=automaticSelectedIdeaAdmission(idea.fields)||automaticSelectedDraftCandidate(idea.fields);
       let result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
         ideaId: idea.id,
         profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
         selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
         canonicalIdeaDiscovery:studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),
-        nativeSelectionIdentity:nativeSelectionIdentity(automaticSelectedIdeaAdmission(idea.fields)||automaticSelectedDraftCandidate(idea.fields)),
+        nativeSelectionIdentity:nativeSelectionIdentity(nativeCandidate),
         createdAt: f(idea, "Create_Date") || idea.createdTime || null,
       });
       // A verified newer match should not sit on the obsolete error's
@@ -12363,6 +12365,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           console.warn("Photo-ready corrected match wake deferred",idea.id,String(error?.message||error).slice(0,150));
         }
       }
+      if(nativeCandidate && result.job?.status==="queued" && result.job.stage==="discovered")
+        selectedReadyIds.add(idea.id);
       enqueued.push({ idea_id: idea.id, created: result.created, revived: Boolean(result.revived), job: result.job });
     } catch (error) {
       // A conflicting selected-photo delivery must not stall other profiles.
@@ -12514,6 +12518,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
     priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds])],
+    selectedReadyIds,
     preparedLibraryIdeaIds: [...new Set(priorityLibraryIdeaIds)],
   });
   stage = "claim";

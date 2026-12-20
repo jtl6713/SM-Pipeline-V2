@@ -338,3 +338,29 @@ test("count only exact partially materialized links already in the physical inve
  const busy=await run([...physical,...Array.from({length:12},(_,i)=>({id:uuidForLabel("busy"+i),content_profile_id:P2}))]);
  assert.equal(busy.defer,true);
 });
+
+test("#4874 native preparation reserves primaries and possible extras without new reads or promotion authority",async()=>{
+ const selection={content_type:"Photo Set",ids:["recReadyImg000001","recReadyImg000002"],platforms:["Instagram","Facebook","TikTok"]};
+ const check=async (validatedSelection,n=17,pending=[])=>{
+   let calls=0;
+   const result=await readProductionPressure({},"recProfile",async path=>{
+     calls++;
+     if(path.startsWith("content_profiles?"))return [{id:P1}];
+     if(path.startsWith("platform_outputs?"))return rows(0,n);
+     if(path.startsWith("production_requests?"))return pending;
+     throw Error(path);
+   },{validatedSelection});
+   assert.equal(calls,3);
+   return result;
+ };
+ assert.equal((await check(selection)).defer,false);
+ assert.equal((await check(selection,18)).defer,true);
+ assert.equal((await check(selection,17,[asPressureRow(pendingIdentity("reserved"))])).defer,true);
+ const feed={...selection,content_type:"Feed Post"};
+ assert.equal((await check(feed,15)).admissionReserve,5);
+ assert.equal((await check(feed,15)).defer,false);
+ assert.equal((await check(feed,16)).defer,true);
+ for(const bad of [undefined,{...selection,ids:[]},{...selection,request_id:"existing"},
+   {...selection,platforms:["TikTok","TikTok"]},{...selection,content_type:"Video"}])
+   assert.equal((await check(bad)).defer,true);
+});

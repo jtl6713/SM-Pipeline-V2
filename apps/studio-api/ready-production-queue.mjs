@@ -539,6 +539,7 @@ export function readyProductionSelectJobs(jobs, {
   maxConcurrency = READY_PRODUCTION_MAX_CONCURRENCY,
   maxPerProfile = READY_PRODUCTION_MAX_PER_PROFILE,
   priorityIdeaIds = [],
+  selectedReadyIds = [],
   preparedLibraryIdeaIds = [],
 } = {}) {
   const selected = [];
@@ -547,7 +548,7 @@ export function readyProductionSelectJobs(jobs, {
   // A newly verified user-uploaded Vibe must not wait indefinitely behind
   // older photo-ready planning claims. Priority changes scheduling order only:
   // the same lease, eligibility, media, revision and human-approval gates apply.
-  const priority = new Set(priorityIdeaIds || []);
+  const priority = new Set([...(priorityIdeaIds || []), ...(selectedReadyIds || [])]);
   const preparedLibrary = new Set(preparedLibraryIdeaIds || []);
   // A due I4 commitment has already consumed the intake reservation.
   // Drain it before admitting another draft; exact request/owner checks
@@ -561,7 +562,15 @@ export function readyProductionSelectJobs(jobs, {
     Number.isSafeInteger(job.attempts) && job.attempts>0 &&
     Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
     readyProductionDueSince(job)<=nowMs-30*60_000;
-  const rank = job => committed(job) ? 4 : (priority.has(job.idea_id) || agedRetry(job))
+  // A revision-bound accepted narration can leave the discovery page before
+  // its first claim. Give it one first turn, then share oldest-due ordering
+  // on denial. This changes neither the claim gate nor its deadline.
+  const acceptedFirst = job => job.status==="queued" && job.stage==="discovered" &&
+    job.attempts===0 && !job.owner && validSelectedPhotoIdentity({
+      selection_revision:job.selected_photo_revision, production_request_id:job.production_request_id
+    });
+  const rank = job => committed(job) ? 4 : acceptedFirst(job) ?
+    (job.next_attempt_ms===0 && !job.consecutive_admission_deferrals ? 3 : 2) : (priority.has(job.idea_id) || agedRetry(job))
     ? job.status==="running" && overduePhotoReadyClaim(job,nowMs) ? 3 : 2
     : preparedLibrary.has(job.idea_id) ? 1 : 0;
   const cap = Math.max(0, Math.min(8, Math.trunc(maxConcurrency) || 0));
