@@ -15,9 +15,35 @@ LANES = ("asset_ready_ideas", "stuck_production")
 def integer(v):
     return type(v) is int and v >= 0
 
+def restricted_production(raw):
+    """Only the exact #5263 interrupted legacy slot can remain quarantined."""
+    if not isinstance(raw,dict) or raw.get("schema") != 2:
+        return False
+    q = raw.get("quarantine")
+    if not isinstance(q,dict) or q.get("event") != "01MA390B5Q000000000000009K":
+        return False
+    original = q.get("original")
+    if not isinstance(original,dict) or "quarantine" in original or original.get("schema") != 1:
+        return False
+    flight, prior = original.get("inFlight"), original.get("lastReceipt")
+    return (isinstance(flight,dict) and isinstance(prior,dict)
+            and all(x.get("owner") == "legacy" and integer(x.get("epoch")) and x["epoch"] == 1
+                    for x in (raw,original,flight,prior))
+            and original.get("lastSlot") == flight.get("slot") == 29959231
+            and flight.get("startedAt") == 1797553911578
+            and isinstance(flight.get("token"),str) and bool(flight["token"])
+            and prior.get("slot") == 29959226 and integer(prior.get("at"))
+            and prior.get("outcome") == "returned" and isinstance(prior.get("native"),dict)
+            and prior["native"].get("status") == "adapter_returned"
+            and integer(raw.get("lastSlot")) and raw["lastSlot"] > 29959231)
+
+
 def receipt(raw, lane, phase, now, min_at):
     owner, epoch = ("agent", 2) if lane == LANES[0] or phase == "both_active" else ("legacy", 1)
-    if not isinstance(raw, dict) or raw.get("schema") != 1 or raw.get("owner") != owner or raw.get("epoch") != epoch or "inFlight" not in raw or raw["inFlight"] is not None:
+    restricted = lane == LANES[1] and phase == "ideas_active" and restricted_production(raw)
+    if not restricted and (not isinstance(raw,dict) or raw.get("schema") != 1 or "quarantine" in raw):
+        return None
+    if raw.get("owner") != owner or raw.get("epoch") != epoch or "inFlight" not in raw or raw["inFlight"] is not None:
         return None
     r = raw.get("lastReceipt")
     if not isinstance(r, dict) or r.get("owner") != owner or r.get("epoch") != epoch or r.get("outcome") != "returned":
@@ -44,7 +70,21 @@ def receipt(raw, lane, phase, now, min_at):
             return None
         if not (n["scanned"] <= 24 and n["examined"] <= n["scanned"] and n["attempted"] <= min(1,n["examined"]) and n["confirmedPromoted"] <= n["attempted"] and n["confirmedPromoted"]+n["deferred"]+n["scopeWithheld"] <= n["examined"]):
             return None
-    return {"owner": owner, "epoch": epoch, "slot": slot, "at": at, "native": {"status": n["status"], **{k:n[k] for k in ks}, **({"healthDeferred":False} if lane == LANES[1] and owner == "agent" else {})}}
+    return {**({"quarantinedSlot":29959231} if restricted else {}), "owner": owner, "epoch": epoch, "slot": slot, "at": at, "native": {"status": n["status"], **{k:n[k] for k in ks}, **({"healthDeferred":False} if lane == LANES[1] and owner == "agent" else {})}}
+
+def advance_cycle(cycles, good, at):
+    if "quarantinedSlot" in good[LANES[1]] and good[LANES[1]]["slot"] != good[LANES[0]]["slot"]+1:
+        return False
+    if cycles:
+        previous=cycles[-1]["receipts"]
+        if any(good[lane]["slot"] <= previous[lane]["slot"] for lane in LANES):
+            return False
+        if (any(good[lane]["slot"] != previous[lane]["slot"]+5 for lane in LANES)
+                or good[LANES[1]].get("quarantinedSlot") != previous[LANES[1]].get("quarantinedSlot")):
+            cycles.clear()
+    cycles.append({"observedAt":at,"receipts":good})
+    return True
+
 
 def safe_status(raw):
     if not isinstance(raw,dict):
@@ -75,6 +115,49 @@ class Tests(unittest.TestCase):
         owner, epoch = ("agent",2) if lane == LANES[0] or phase=="both_active" else ("legacy",1)
         native = {"status":"returned","examined":2,"queued":0,"errors":0} if lane==LANES[0] else {"status":"adapter_returned"} if owner=="legacy" else {"status":"adapter_evaluated","scanned":3,"examined":3,"attempted":1,"confirmedPromoted":0,"deferred":1,"scopeWithheld":0,"healthDeferred":False}
         return {"schema":1,"owner":owner,"epoch":epoch,"lastSlot":slot,"inFlight":None,"lastReceipt":{"owner":owner,"epoch":epoch,"slot":slot,"at":slot*60000+15000,"outcome":"returned","native":native,"token":"private"}}
+    def test_restricted_legacy_cycles_only(self):
+        original = self.row(LANES[1],29959226)
+        original.update(lastSlot=29959231,inFlight=dict(slot=29959231,owner="legacy",epoch=1,
+                        token="sensitive",startedAt=1797553911578))
+        raw = self.row(LANES[1],29963066)
+        raw.update(schema=2,quarantine=dict(event="01MA390B5Q000000000000009K",original=original))
+        now = raw["lastReceipt"]["at"]
+        def check(row, lane=LANES[1], phase="ideas_active"):
+            return receipt(row,lane,phase,now,now-1000)
+        result=check(raw)
+        self.assertEqual(result["quarantinedSlot"],29959231)
+        self.assertNotIn("sensitive",json.dumps(result))
+        self.assertIsNone(check(raw,LANES[0]))
+        self.assertIsNone(check(raw,phase="both_active"))
+        for patch in (dict(schema=1),dict(inFlight={"slot":29963066}),dict(lastSlot=29963067),
+                      dict(quarantine={}),dict(owner="agent"),dict(epoch=2)):
+            self.assertIsNone(check({**raw,**patch}))
+        for path in ("event","original.lastSlot","original.inFlight.token","original.inFlight.startedAt",
+                     "original.lastReceipt.native.status","original.lastReceipt.slot"):
+            bad=json.loads(json.dumps(raw))
+            obj=bad["quarantine"]
+            *keys,key=path.split(".")
+            for k in keys:
+                obj=obj[k]
+            del obj[key]
+            self.assertIsNone(check(bad),path)
+
+    def test_both_lanes_must_advance(self):
+        cycles=[]
+        def add(a,b,restricted=True):
+            return advance_cycle(cycles,{LANES[0]:{"slot":a},LANES[1]:{"slot":b,
+                **({"quarantinedSlot":29959231} if restricted else {})}},123)
+        self.assertFalse(add(10,6))
+        self.assertTrue(add(10,11))
+        self.assertFalse(add(15,11))
+        self.assertFalse(add(10,16))
+        self.assertTrue(add(15,16))
+        self.assertEqual(len(cycles),2)
+        self.assertTrue(add(25,26))
+        self.assertEqual(len(cycles),1)
+        self.assertTrue(add(30,31,False))
+        self.assertEqual(len(cycles),1)
+
     def test_receipts(self):
         for phase in ("ideas_active","both_active"):
             for lane in LANES:
@@ -156,6 +239,19 @@ BATCH = {
     "2817": "recb498kx8rAKPIco"
 }
 
+# Read once, only for the nine unresolved Ideas at #5274 release.
+PENDING_5274 = {
+    "2612": "rec8NSGmpRxgTJxg3",
+    "2726": "recJzPmXMsh8v5CK7",
+    "2730": "recjuTZF0yTuriG6R",
+    "2731": "recIV4WRgXrVMDYlt",
+    "2734": "recaqxmhGEcRY2RBw",
+    "2770": "reccUQ36v88RftELI",
+    "2776": "recfmrWSYLHq3jAwZ",
+    "2794": "recnWmPeJG9nIE5nG",
+    "2810": "reclWRgrGRtczbdia"
+}
+
 def batch_status(raw, expected):
     if not isinstance(raw,dict) or raw.get("idea_id") != expected:
         return {"state":"unverified"}
@@ -172,6 +268,9 @@ def batch_status(raw, expected):
 class BatchTests(unittest.TestCase):
     def test_exact_non_sensitive(self):
         self.assertEqual(len(set(BATCH.values())),33)
+        self.assertEqual(len(set(PENDING_5274.values())),9)
+        self.assertTrue(all(re.fullmatch(r"rec[A-Za-z0-9]{14}",v) for v in PENDING_5274.values()))
+        self.assertTrue(all(BATCH.get(k,v)==v for k,v in PENDING_5274.items()))
         self.assertTrue(all(re.fullmatch(r"rec[A-Za-z0-9]{14}",v) for v in BATCH.values()))
         raw={"idea_id":"x","owner":"private","status":"queued","last_error":"private","stage":"untrusted!","attempts":3}
         self.assertEqual(batch_status(raw,"x"),{"status":"queued","attempts":3})
@@ -215,9 +314,10 @@ def main():
     if len(bs)!=1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",bs[0].get("bucket_name","")):
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
-    if m["source_release_run"] == "50642305842":
+    scope = {"50642305842": BATCH, "50657503412": PENDING_5274}.get(m["source_release_run"])
+    if scope:
         batch = {}
-        for number, key in BATCH.items():
+        for number, key in scope.items():
             try:
                 job=get(prefix+quote("studio/state/ready-production/v1/jobs/"+key+".json",safe=""),16384)
                 batch[number]=batch_status(job,key)
@@ -236,10 +336,9 @@ def main():
         good={lane:receipt(raw[lane],lane,phase,at,min_at) for lane in LANES}
         row={"observedAt":at,"lanes":{lane:safe_status(raw[lane]) for lane in LANES}}
         if all(good.values()) and good[LANES[0]]["slot"]>last_slot and (phase!="both_active" or good[LANES[1]]["slot"]==good[LANES[0]]["slot"]):
-            slot=good[LANES[0]]["slot"]
-            if cycles and slot!=last_slot+5: cycles=[]
-            cycles.append({"observedAt":at,"receipts":good});last_slot=slot
-            row["verifiedCycle"]=cycles[-1]
+            if advance_cycle(cycles,good,at):
+                last_slot=good[LANES[0]]["slot"]
+                row["verifiedCycle"]=cycles[-1]
         observations.append(row)
         print(json.dumps(row,separators=(",",":")),flush=True)
         verified=len(cycles)>=m["required_cycles"]
