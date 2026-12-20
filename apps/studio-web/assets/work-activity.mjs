@@ -1,10 +1,10 @@
-// Same 4 GiB reserve and 2 GiB per job as render-capacity-observer.js.
+// The first render has no free-memory threshold. Only parallel slots have floors.
 // This estimate describes memory alone. Physical admission remains renderer-owned.
-const floors = [6, 8, 10];
+const floors = [8, 10];
 export function memoryReading(bytes) {
   if (!Number.isSafeInteger(bytes) || bytes < 0) return null;
   const gib = bytes / 1024 ** 3;
-  return {gib, supported:floors.filter(floor => gib >= floor).length};
+  return {gib, supported:1 + floors.filter(floor => gib >= floor).length};
 }
 
 function memoryChart(root, history, bucket) {
@@ -14,8 +14,8 @@ function memoryChart(root, history, bucket) {
     ? (Math.floor(current.gib * 100) / 100).toFixed(2) + " GiB" : "Unavailable";
   const n = current?.supported;
   chart.querySelector(".wa-budget").textContent = current
-    ? "RAM supports " + n + (n === 1 ? " render" : " renders") +
-      (n < 3 ? " · " + (Math.ceil((floors[n]-current.gib)*100)/100).toFixed(2) + " GiB to next level" : "")
+    ? "RAM limit allows " + n + (n === 1 ? " render" : " renders") +
+      (n < 3 ? " · " + (Math.ceil((floors[n-1]-current.gib)*100)/100).toFixed(2) + " GiB to next level" : "")
     : "Waiting for host memory data";
   // Keep thresholds legible even on hosts with very large amounts of free RAM.
   const top = Math.max(12, ...history.map(row=>Math.ceil(row.ram?.gib || 0)));
@@ -23,7 +23,7 @@ function memoryChart(root, history, bucket) {
   const plot = chart.querySelector(".wa-plot");
   chart.querySelector(".wa-scale").textContent = top > 12 ? "Scale compressed above 10 GiB" : "";
   chart.querySelectorAll(".wa-level").forEach((line,i)=>{
-    line.classList.toggle("met",n > i);
+    line.classList.toggle("met",n >= i+2);
   });
   let previous, path = "";
   const dots = [];
@@ -76,12 +76,12 @@ export function mountActivity(root) {
     <section class="wa-memory" aria-label="Available memory and thresholds for concurrent rendering">
       <div class="wa-caption"><strong>Available memory <b>—</b></strong><span class="wa-budget"></span></div>
       <div class="wa-plot">
-        ${floors.map((floor,i)=>`<div class="wa-level" style="top:${100-floor*100/12}%"><span>${floor} GiB · ${i+1} ${i?"renders":"render"}</span></div>`).join("")}
+        ${floors.map((floor,i)=>`<div class="wa-level" style="top:${100-floor*100/12}%"><span>${floor} GiB · ${i+2} renders</span></div>`).join("")}
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke"/></svg>
         <div class="wa-points"></div>
       </div>
       <div class="wa-time"><span>5 min ago</span><span>Now</span></div>
-      <div class="wa-note">4 GiB reserved + 2 GiB per render. CPU, disk and reservations can reduce available slots. <span class="wa-scale"></span></div>
+      <div class="wa-note">No RAM minimum for the first render. CPU, disk and reservations can reduce available slots. <span class="wa-scale"></span></div>
     </section>
     <div class="wa-caption"><strong>Queue history</strong><span>Last 5 min · 15s intervals</span></div>
     ${lanes.map(([key,label])=>`<div class="wa-row wa-${key}"><span>${label}</span><div class="wa-bars"></div></div>`).join("")}

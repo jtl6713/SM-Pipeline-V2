@@ -60,3 +60,39 @@ test('memory failure halts fresh admissions for ten minutes without revoking exi
  assert.equal(observer.memoryStatus().cooldownActive,false);
  assert.equal(observer.snapshot({configuredCap:2,occupied:0}).recommendation.available,2);
 });
+
+test('the first render has no RAM floor, additional slots require 8 and 10 GiB',()=>{
+    for (const [freeMemory,limit] of [[0,1],[3*G,1],[6*G-1,1],[8*G-1,1],[8*G,2],[10*G-1,2],[10*G,3]]) {
+        for (const occupied of [0,1,2,3]) {
+            const r=estimateCapacity({...sample,freeMemory},{...opts,occupied});
+            assert.equal(r.available,Math.max(0,limit-occupied));
+            assert.equal(r.effectiveCap,Math.max(limit,occupied));
+        }
+    }
+    const low={...sample,freeMemory:0};
+    for (const patch of [{configuredCap:0},{fenced:true},{now:20000}])
+        assert.equal(estimateCapacity(low,{...opts,...patch}).available,0);
+    for (const patch of [{cpuBusy:.8},{freeDisk:24*G},{freeMemory:null},{freeMemory:-1}])
+        assert.equal(estimateCapacity({...low,...patch},opts).available,0);
+});
+
+test('one reservation below 6 GiB blocks a second until release or sufficient memory',()=>{
+    const {createRenderExecutionCapacity}=require('./render-execution-capacity');
+    const host={...sample,freeMemory:3*G};
+    const pool=createRenderExecutionCapacity({enabled:true,configuredCap:3,
+        observe:settings=>({sample:host,recommendation:estimateCapacity(host,{...opts,...settings})})});
+    const first=pool.reserve('first',{keyed:true});
+    assert.equal(first.ok,true);
+    assert.equal(pool.reserve('second',{keyed:true}).reason,'memory_pressure');
+    host.freeMemory=8*G;
+    const second=pool.reserve('second',{keyed:true});
+    assert.equal(second.ok,true);
+    assert.equal(pool.reserve('third',{keyed:true}).ok,false);
+    host.freeMemory=10*G;
+    const third=pool.reserve('third',{keyed:true});
+    assert.equal(third.ok,true);
+    host.freeMemory=0;
+    assert.equal(pool.snapshot().reserved,3);
+    first.release();second.release();third.release();
+    assert.equal(pool.snapshot().available,1);
+});

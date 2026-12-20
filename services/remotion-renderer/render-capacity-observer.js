@@ -42,7 +42,10 @@ function estimateCapacity(sample, {
     // Accepted preparations can consume their memory/disk after the last
     // sample. Conservatively budget every outstanding reservation against
     // that same sample; never grant multiple jobs the same observed headroom.
-    const memorySlots = Math.max(0, Math.floor((sample.freeMemory - reserveMemory) / memoryPerJob) - reservations);
+    // RAM gates only parallel work. Apply the floor before subtracting
+    // reservations so a preparing job also consumes the first slot.
+    const memoryCap = Math.max(1, Math.floor((sample.freeMemory - reserveMemory) / memoryPerJob));
+    const memorySlots = Math.max(0, memoryCap - reservations);
     const diskSlots = Math.max(0, Math.floor((sample.freeDisk - reserveDisk) / diskPerJob) - reservations);
     const available = Math.max(0, Math.min(cap - reservations, cpuSlots, memorySlots, diskSlots));
     const reason = available > 0 ? 'capacity_available' :
