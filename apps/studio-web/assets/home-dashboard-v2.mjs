@@ -93,13 +93,13 @@ function mount(){
   try{
    const data=await get('/api/profiles/overview/v2',{...filter,...(force?{refresh:'1'}:{})});
    if(version!==requestVersion)return;
-   if(data.pending===true){window.StudioDemandRefresh?.note('homeChartRefreshStatus',key,'unverified');status.textContent=snapshot?'Showing previous snapshot · refresh pending':'First snapshot is preparing · Table View is available now';return;}
+   if(data.pending===true){window.StudioDemandRefresh?.note('homeChartRefreshStatus',key,'pending',snapshot?.observedAt);status.textContent=snapshot?'Showing previous snapshot · refresh pending':'First snapshot is preparing · Table View is available now';return;}
    if(data.source!=='supabase'||!data.generation||!Array.isArray(data.panels))throw Error('Unverified dashboard source');
    if(!snapshot||snapshot.generation!==data.generation){const rendered=render(data);snapshot=data;grid.replaceChildren(rendered);}else snapshot=data;
    views.delete(key);views.set(key,snapshot);while(views.size>8)views.delete(views.keys().next().value);lastLoad=Date.now();
    setOptions(selects.profile,[['','All profiles'],...data.profiles.map(p=>[p.id,p.name])]);
    setOptions(selects.type,[['','All output types'],...data.outputTypes.map(x=>[x,x])]);
-   window.StudioDemandRefresh?.note('homeChartRefreshStatus',key,data.stale||data.refreshRequested?'unverified':'checked');
+   window.StudioDemandRefresh?.note('homeChartRefreshStatus',key,data.refreshRequested?'pending':'cached',data.observedAt);
    status.textContent=(data.stale?'Cached snapshot · update pending · ':'Supabase snapshot · ')+new Date(data.observedAt).toLocaleString()+(data.sourceCurrentness==='unchanged'&&Number.isFinite(data.sourceVerifiedAt)&&data.sourceVerifiedAt>=data.observedAt?' · Supabase source unchanged when checked '+new Date(data.sourceVerifiedAt).toLocaleTimeString()+' · time-based panels as observed':' · saved generation; currentness not certified');
   }catch(error){if(version===requestVersion)window.StudioDemandRefresh?.note('homeChartRefreshStatus',key,'failed');if(version===requestVersion)status.textContent=(snapshot?'Refresh failed; showing previous snapshot. ':'Dashboard unavailable. ')+String(error.message||error)+' · Table View remains available.';}
   finally{if(version===requestVersion){loading=false;refresh.disabled=false;}}
