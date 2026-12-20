@@ -10617,7 +10617,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
   });
   if(agentEvaluation){if(!scanVerified)return {status:'scan_unavailable'};agentEvaluation.scanned=pending.length;}
   let attemptedSubmitted = false;
-  for (const pendingRequest of orderSubmittedRecoveryRequests(pending, f)) {
+  for (const pendingRequest of orderSubmittedRecoveryRequests(pending, f, {oldestFirst:guardedSelectedPhotoOnly})) {
     if (attemptedSubmitted) break; // one verified fanout attempt per cron tick
     if(agentEvaluation){if(!agentRecoveryHealthy()){agentEvaluation.healthDeferred=true;break;}agentEvaluation.examined++;}
     const photoWaitRecovery = guardedSelectedPhotoOnly && autonomousPhotoWaitOrigin(f(pendingRequest,"Production_Notes"));
