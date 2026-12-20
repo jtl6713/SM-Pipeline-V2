@@ -1,1 +1,1 @@
-2026-12-20 CT — #4874 0.6.1219-asset-preview-4874 Open photos from Asset Manager and correct blocked selection guidance.
+2026-12-20 CT — #5272 0.6.1220-photo-swap-5272 Replace a flagged photo inside Manage.

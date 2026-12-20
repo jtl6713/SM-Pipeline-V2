@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1219-asset-preview-4874";
+  const BUILD_ID = "item4-0.6.1220-photo-swap-5272";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -3832,6 +3832,165 @@
     return [...rows.values()];
   }
 
+  function flaggedIdeaPhoto(idea, id) {
+    const pending = idea?.selected_vo_pending;
+    const failure = pending?.preparation_failure;
+    if (pending?.status !== "blocked" || !id || failure?.asset_id !== id ||
+        !["overlay_review","asset_policy_rejected"].includes(failure.code)) return "";
+    const index = idea.library_asset_ids?.indexOf(id) ?? -1;
+    if (index < 0 || (failure.position != null && failure.position !== index + 1)) return "";
+    return "Photo " + (index + 1) + " · " + (failure.code === "overlay_review"
+      ? "Possible external watermark or overlay" : "Photo failed the asset policy check");
+  }
+
+  function replacementSelection(idea, original, next, expected) {
+    if (!candidateMediaUiAllowed(idea) || idea.is_on_hold || !flaggedIdeaPhoto(idea, original) ||
+        !sameOrderedIdeaMedia(idea.library_asset_ids, expected))
+      throw Error("Selection changed or locked. Reopen Manage to check the current photos.");
+    if (!next || expected.includes(next)) throw Error("Choose a different photo outside this selection.");
+    return expected.with(expected.indexOf(original), next);
+  }
+
+  function openFlaggedPhotoPicker(idea, original) {
+    const expected = idea.library_asset_ids.slice();
+    const profile = selectedProfileId;
+    const dialog = document.createElement("dialog");
+    dialog.className = "idea-library-picker";
+    dialog.style.cssText = "width:min(92vw,620px);max-height:85dvh;overflow:auto;box-sizing:border-box;margin:auto;background:Canvas;color:CanvasText";
+    dialog.innerHTML = `<h3>Replace photo ${expected.indexOf(original.id)+1}</h3>
+      <div style="display:flex;gap:1rem">
+        <div>Original<br><img width="100" height="90" style="object-fit:contain" alt="Original"></div>
+        <div>Replacement<br><img width="100" height="90" style="object-fit:contain" alt="Replacement" hidden></div>
+      </div>
+      <form><input type="search" aria-label="Search existing photos" placeholder="Search existing photos" required maxlength="120">
+        <button type="submit">Search</button></form>
+      <label>Add a new photo <input style="max-width:100%" type="file" accept="image/*"></label>
+      <p role="status"></p>
+      <button type="button" data-save disabled>Save replacement</button>
+      <button type="button" data-cancel>Cancel</button>
+      <div data-results></div>`;
+    const find = selector => dialog.querySelector(selector);
+    const [before, after] = dialog.querySelectorAll("img");
+    before.src = ideaLibraryPreviewUrl(original);
+    const status = find("[role=status]"), results = find("[data-results]"), save = find("[data-save]");
+    const recheck = !managedIdeaDraftDirty() && !managedIdeaProductionDirty() && automaticSelectedVoEligible(idea) && idea.production_mode === "automatic" &&
+      idea.content_type === "Vertical Short Video" && idea.include_voiceover !== "No";
+    if (recheck) save.textContent = "Save and retry Automatic Production";
+    let choice, busy = false;
+    function choose(item) {
+      choice = item;
+      after.hidden = !item;
+      if (item) after.src = item.file ? item.preview_url : ideaLibraryPreviewUrl(item);
+      save.disabled = busy || !item;
+      status.textContent = item?.name || "";
+      results.querySelectorAll("[data-library-id]").forEach(card => {
+        card.dataset.selected = String(card.dataset.libraryId === item?.id);
+        card.querySelector("input").checked = card.dataset.selected === "true";
+      });
+    }
+    async function run(action) {
+      if (busy) return;
+      busy = true;
+      dialog.querySelectorAll("button,input").forEach(el => el.disabled = true);
+      try { await action(); }
+      catch (error) { status.textContent = error.message || "Unable to confirm the change. Reopen Manage to verify."; }
+      finally {
+        busy = false;
+        dialog.querySelectorAll("button,input").forEach(el => el.disabled = false);
+        save.disabled = !choice;
+      }
+    }
+    find("form").onsubmit = event => {
+      event.preventDefault();
+      const query = find("[type=search]").value.trim();
+      if (!query) return;
+      run(async () => {
+        results.replaceChildren();
+        choose(null);
+        status.textContent = "Searching…";
+        const pack = await fetchIdeaLibrarySuggested(idea.id, query, true);
+        const photos = mergeLibraryPickerItems(pack.suggested, pack.matches, []).filter(item =>
+          !expected.includes(item.id) && !item.candidate_media_block_reason &&
+          (item.media_class ? item.media_class === "Image" : ["image","photo"].includes(item.media_kind))).slice(0,12);
+        status.textContent = photos.length ? "Select a photo below." : "No eligible photos found. Try another name or add a photo.";
+        if (!photos.length) return;
+        results.innerHTML = renderLibraryPickerSections(photos, new Set(), new Set(), "data-library-id", {flat:true});
+        bindLibraryPickerPreviews(results, photos);
+        results.querySelectorAll("[data-library-id]").forEach((card,i) => {
+          card.onclick = () => choose(photos[i]);
+          card.onkeydown = e => { if (["Enter"," "].includes(e.key)) { e.preventDefault(); choose(photos[i]); } };
+        });
+      });
+    };
+    find("[type=file]").onchange = event => {
+      const file = event.target.files[0];
+      event.target.value = "";
+      if (!file) return;
+      choose(null);
+      if (file.size > 25*1024*1024) { status.textContent = "Choose a photo under 25 MB."; return; }
+      const url = URL.createObjectURL(file);
+      dialog.addEventListener("close", () => URL.revokeObjectURL(url), {once:true});
+      choose({file, name:file.name, preview_url:url});
+
+    };
+    save.onclick = () => run(async () => {
+      const current = () => {
+        if (activeIdea?.id !== idea.id || selectedProfileId !== profile || managedCandidateMediaDirty() ||
+            candidateMediaBusy || ideaDirectUploadBusy || selectedVoInFlight.has(idea.id) || prepareReviewInFlight.has(idea.id))
+          throw Error("Finish other media changes and reopen Manage before replacing this photo.");
+        return activeIdea;
+      };
+      current();
+      if (choice.file) {
+        const form = new FormData(), profileId = idea.content_profile_links[0];
+        form.append("files", choice.file, choice.name);
+        form.append("content_profile_id", profileId);
+        form.append("batch_name", String(idea.primary_location || idea.title || choice.name).slice(0,120));
+        form.append("batch_count", "1");
+        status.textContent = "Uploading and checking photo…";
+        const receipt = await uploadLibraryFileWithProgress(form, {profileId,file:choice.file});
+        const ids = collectLibraryClassifyIds(receipt);
+        if (ids.length !== 1) throw Error("Upload not verified. Check the library before uploading again.");
+        choice = {id:ids[0],name:choice.name};
+      }
+      const live = current();
+      const ids = replacementSelection(live, original.id, choice.id, expected);
+      candidateMediaBusy = true;
+      try {
+        status.textContent = "Checking and saving replacement…";
+        const record = await commitManagedCandidateSelection(live, ids);
+        if (activeIdea?.id !== idea.id || selectedProfileId !== profile) return dialog.close();
+        ideaLibraryLoadSequence++;
+        clearTimeout(ideaLibrarySearchTimer);
+        resetIdeaLibraryPicker();
+        ideaLibrarySelected = new Set(ids);
+        ideaAssignedAssetLoadSequence++;
+        ideaAssignedMediaLoading = false;
+        ideaAssignedMediaMetadata.delete(original.id);
+        ideaAssignedMediaMetadata.set(choice.id, choice);
+        ideaAssignedDraftAssets = [];
+        activeIdea = record;
+        renderIdeaMatchedPhotos(record);
+        syncOrdinaryIdeaModeControls(record);
+        if ($('ideaWorkflowSummary')) $('ideaWorkflowSummary').innerHTML = ideaWorkflowMarkup(record);
+        refreshIdeaListRow(record);
+        dialog.close();
+        setManageMessage("Replacement saved. Photo eligibility checked. Full visual review runs during preparation.", "success");
+        if (recheck && automaticSelectedVoEligible(record) && record.production_mode === "automatic" &&
+            record.content_type === "Vertical Short Video" && record.include_voiceover !== "No" &&
+            !managedIdeaDraftDirty() && !managedIdeaProductionDirty()) {
+          candidateMediaBusy = false;
+          await createAutomaticSelectedVo(record, {replacement:true});
+        }
+      } finally { candidateMediaBusy = false; syncIdeaLibraryContinue(); syncPrepareReviewControl(activeIdea); }
+    });
+    find("[data-cancel]").onclick = () => dialog.close();
+    dialog.oncancel = event => { if (busy) event.preventDefault(); };
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
   function renderIdeaMatchedPhotos(idea) {
     const wrap = $("ideaMatchedPhotos");
     const grid = $("ideaMatchedPhotosGrid");
@@ -3849,7 +4008,7 @@
           ? "Checking assigned assets in the linked Production draft…"
           : "No assets are currently assigned. Use Add new media or Use existing to attach photos and clips.");
     grid.innerHTML = items.map((item, index) => {
-      const name = String(item.name || item.filename || item.file_name || `Asset ${index + 1}`).trim();
+      const name = String(item.name || item.filename || item.file_name || (flaggedIdeaPhoto(idea,item.id) && idea.selected_vo_pending.preparation_failure.asset_name) || `Asset ${index + 1}`).trim();
       const video = String(item.media_kind || item.kind || "").toLowerCase() === "video"
         || String(item.mime_type || "").toLowerCase().startsWith("video/")
         || /\.(mp4|mov|m4v|webm)$/i.test(name);
@@ -3865,14 +4024,23 @@
         : (preview
             ? `<img src="${escapeHtml(preview)}" alt="${escapeHtml(name)}" loading="eager" decoding="async">`
             : `<span class="idea-library-card-fallback">Photo preview unavailable</span>`);
-      return `<div class="idea-library-card" data-library-id="${escapeHtml(item.id)}" data-selected="true">
+      const card = `<div class="idea-library-card" data-library-id="${escapeHtml(item.id)}" data-selected="true">
         ${media}
         ${video ? '<em class="idea-library-card-tag">Clip</em>' : ""}
         ${item.quality_warning === "Low Quality" ? '<em class="idea-library-card-tag">Low quality · manual choice</em>' : ""}
         ${item.relevance_warning === "Wrong Subject" ? '<em class="idea-library-card-tag">Possible subject mismatch · manual choice</em>' : ""}
         <span>${escapeHtml(name)}</span>
       </div>`;
+      const flag = flaggedIdeaPhoto(idea, item.id);
+      if (!flag) return card;
+      const action = candidateMediaUiAllowed(idea) && !idea.is_on_hold
+        ? '<button type="button" data-replace-photo="' + index + '">Replace image</button>'
+        : 'Selection locked. Review the hold or linked Production request.';
+      return '<div style="min-width:0">' + card + '<p><strong>' + escapeHtml(flag) + '</strong></p>' + action + '</div>';
     }).join("");
+    grid.querySelectorAll("[data-replace-photo]").forEach(button => {
+      button.onclick = () => openFlaggedPhotoPicker(idea, items[Number(button.dataset.replacePhoto)]);
+    });
     bindLibraryPickerPreviews(grid, items);
     item4BindClipPlayers(grid);
   }
@@ -3884,6 +4052,8 @@
     const assignedIds = ideaLibraryIdsFromIdea(idea);
     const requestId = String(idea?.production_request_id || "").trim();
     if (!assignedIds.length && !requestId) return;
+    // Flagged stills already have exact preview URLs. Avoid both broad enrichment reads.
+    if (!requestId && candidateMediaUiAllowed(idea) && automaticSelectedVoIds(idea).some(id => flaggedIdeaPhoto(idea,id))) return;
     ideaAssignedMediaLoading = true;
     renderIdeaMatchedPhotos(idea);
     // Fetch metadata only for actual existing links. Suggestions are NOT assignments.
@@ -4019,12 +4189,14 @@
     const progress = Number(p.prepared_count)>0 ? Number(p.prepared_count)+" prepared photos saved" : "";
     const failures={visual_screen_unavailable:"Visual screening service unavailable",overlay_review:"Photo needs overlay review",asset_policy_rejected:"Photo is not eligible",watermark_service_failed:"Watermark service failed",prepared_asset_changed:"Previously prepared photo changed",checkpoint_unconfirmed:"Preparation checkpoint not confirmed",preparation_incomplete:"Photo preparation incomplete"};
     const failure=p.preparation_failure;
+    if (failure?.asset_id && Array.isArray(idea.library_asset_ids) && !idea.library_asset_ids.includes(failure.asset_id))
+      return "Previous check refers to a removed photo. Prepare again to check the saved selection.";
     Object.assign(failures,{asset_missing:"Assigned photo no longer available",asset_profile_mismatch:"Photo belongs to a different profile",asset_rights_unverified:"Photo usage rights not cleared",asset_new_media_required:"Photo predates this new-media brief",request_ownership_conflict:"Existing Production request requires reconciliation",request_review_unverified:"Request rejected; exact cause not recorded"});
     const exact=failures[failure?.code] ? failures[failure.code]+(failure.asset_name?" — "+failure.asset_name:"")+(Number.isInteger(failure.position)?` (photo ${failure.position})`:"") :
       p.status==="blocked"&&p.reason==="review_required"?"Exact cause was not recorded; no photo has been identified":"";
     const action=p.status!=="blocked"?"":failure?.asset_id&&["asset_missing","asset_profile_mismatch","asset_rights_unverified","asset_new_media_required","asset_policy_rejected","overlay_review","prepared_asset_changed"].includes(failure.code)
       ? (candidateMediaUiAllowed(idea)
-        ? "In Manage, choose Use existing. Deselect this photo, select a replacement, then choose Save selection to Idea. Keep the original in Drive."
+        ? "In Manage, use Replace image on the flagged photo when available. Otherwise use Use existing and Save selection to Idea."
         : "Photo selection is locked here. Open in Drive to inspect the photo. The existing selection needs review before production can resume. Do not delete the shared asset.")
       :p.reason==="review_required"||p.reason==="service_recovery_exhausted"||p.reason==="admission_configuration_requires_review"||failure?.code==="request_ownership_conflict"
         ?"Technical investigation required. Do not remove photos unless a specific asset is identified."
@@ -4038,7 +4210,7 @@
     const count = automaticSelectedVoIds(idea).length;
     return automaticSelectedVoCandidate(idea) && idea?.selected_vo_pending?.status !== "queued" && count >= 2 && count <= 10;
   }
-  async function createAutomaticSelectedVo(idea, {fromPrepare = false} = {}) {
+  async function createAutomaticSelectedVo(idea, {fromPrepare = false, replacement = false} = {}) {
     const button = $(fromPrepare ? "prepareIdeaToReviewButton" : "createIdeaTimelineButton");
     const state = fromPrepare ? prepareReviewState(idea) : null;
     const notify = fromPrepare ? setPrepareReviewMessage : setManageMessage;
@@ -4074,7 +4246,8 @@
         updateIdeaDrawer(result.record);
         notify(result.message || "Voiceover saved. Studio will prepare the video for Approval Factory. Nothing publishes.", "success");
       } else setIdeasAutonomousMessage(result.message || "Voiceover saved for Automatic Production.", "success");
-      await Promise.all([loadIdeas(), loadDashboard()]).catch(() => {});
+      if (replacement) refreshIdeaListRow(result.record);
+      else await Promise.all([loadIdeas(), loadDashboard()]).catch(() => {});
     } catch (error) {
       if (activeIdea?.id === idea.id) notify(error.message || "Voiceover handoff not confirmed. Reopen Manage before retrying.", "error-text");
       else setIdeasAutonomousMessage(error.message || "Voiceover handoff not confirmed. Reopen Manage before retrying.", "error-text");
