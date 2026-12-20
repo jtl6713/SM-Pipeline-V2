@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof } from "./photo-ready-auto-route.mjs";
+import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof, recordVerifiedPhotoReadySelection } from "./photo-ready-auto-route.mjs";
 
 const id="recIdea00000000001", profile="recProf00000000001";
 const ids=["recMedia0000000001","recMedia0000000002"];
@@ -123,4 +123,29 @@ test("photo-ready video suggestions retain YouTube Shorts as canonical YouTube S
   assert.throws(()=>route({...suggested,Production_Target_Platforms:["Instagram","Threads","YouTube Shorts"]}),/destinations/);
   assert.deepEqual(route({...suggested,Suggested_Platforms:["Instagram","Threads","YouTube Shorts"]}).platforms,["Instagram","YouTube"]);
   assert.deepEqual(route({...idea,Suggested_Platforms:["Instagram","YouTube Shorts","Facebook"]}).platforms,["Instagram","Facebook"]);
+});
+
+
+test("catalog-qualified photo-ready Draft corrects only stale metadata under the exact Idea revision",async()=>{
+  const payload={...idea,Content_Profile:[profile],Asset_Readiness:"Needs new media",Verified_Library_Asset_IDs:[],unrelated:"preserve"};
+  const record={id,revision:"2026-12-20T00:00:00Z",fields:{...payload}};
+  const req={fields:request};
+  const assets=ids.map(id=>({id,fields:{Content_Profile:[profile],Location:"Chicago Cultural Center"}}));
+  const row={airtable_record_id:id,content_profile_id:"uuid",status:"Generated",production_mode:"automatic",production_source:"idea",updated_at:record.revision,payload};
+  const calls=[];
+  const rest=async(env,path,options)=>{calls.push({path,options});return options?[{airtable_record_id:id,updated_at:"new",payload:options.body.payload}]:[row];};
+  const deps={rest,assets,profileId:profile,rejectReason:()=>null};
+  assert.equal(await recordVerifiedPhotoReadySelection({},record,req,masters,route(),deps),true);
+  assert.equal(calls.length,2);
+  assert.ok(calls[1].path.includes("updated_at=eq."));
+  assert.equal(calls[1].options.body.payload.unrelated,"preserve");
+  assert.deepEqual(record.fields.Verified_Library_Asset_IDs,ids);
+  assert.equal(record.fields.Asset_Readiness,"Library candidates");
+  assert.equal(await recordVerifiedPhotoReadySelection({},record,req,masters,route(),deps),true);
+  assert.equal(calls.length,2);
+  const stale={id,revision:row.updated_at,fields:{...payload}};
+  await assert.rejects(recordVerifiedPhotoReadySelection({},stale,req,masters,route(),{...deps,rest:async()=>[]}),/revision changed/);
+  await assert.rejects(recordVerifiedPhotoReadySelection({},stale,req,masters,route(),{...deps,rest:async()=>[{...row,status:"On Hold"}]}),/held/);
+  assert.equal(await recordVerifiedPhotoReadySelection({}, {...stale,fields:{...payload,Asset_Sourcing_Mode:"explore"}},req,masters,route(),deps),false);
+  assert.equal(calls.length,2);
 });
