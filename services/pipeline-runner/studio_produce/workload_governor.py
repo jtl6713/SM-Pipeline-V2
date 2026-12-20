@@ -772,9 +772,9 @@ def _fanout_turn_pending(db, now):
                            (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY, now)).fetchone())
 
 
-def claim_worker_fanout_heavy(idea_id: str, token: str) -> bool:
+def claim_worker_fanout_heavy(idea_id: str, token: str, *, denial: list[str] | None = None) -> bool:
     """Ordinary closed-circuit admission with one expiring next-turn signal."""
-    return _claim_worker_heavy(idea_id, token, selected_vo=False, fanout=True)[0]
+    return _claim_worker_heavy(idea_id, token, selected_vo=False, fanout=True, denial=denial)[0]
 
 
 # One explicitly selected-photo admission checkpoint may prove a cooled
@@ -862,8 +862,11 @@ def _claim_worker_heavy(idea_id: str, token: str, *, selected_vo: bool, fanout: 
                 # lane-level demand signal survives a denied token's release.
                 db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_key=? AND lease_until<=?",
                            (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY, now))
-                db.execute("INSERT OR IGNORE INTO resource_leases(scope,lease_key,token,lease_until) VALUES(?,?,?,?)",
-                           (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY, "pending", now + FANOUT_TURN_SECONDS))
+                turn = db.execute("INSERT OR IGNORE INTO resource_leases(scope,lease_key,token,lease_until) VALUES(?,?,?,?)",
+                                  (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY, "pending", now + FANOUT_TURN_SECONDS))
+                if turn.rowcount == 1:
+                    db.commit()
+                    return deny("fanout_turn_created")
             db.commit()
             return deny("producer_turn" if allowed == 1 and python_ready else
                         "global_capacity" if running + worker_running >= allowed else "worker_capacity")

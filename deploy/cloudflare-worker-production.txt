@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1378-shared-feed-crop-4874: recognize one shared 4:5 feed derivative for two verified placements. Keep all hold and ownership checks.
+2026-12-20 CT — 0.10.1379-fanout-turn-4874: allow a newly reserved turn to reach the next guarded slot. No immediate retry, lease authority, extra poll or capacity change.

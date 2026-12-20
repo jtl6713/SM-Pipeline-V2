@@ -897,3 +897,13 @@ test("ordinary committed stamp waits do not enter the Draft prep or I3 submissio
  assert.match(block,/I4 parent committed; awaiting guarded destination reconciliation/);
  assert.doesNotMatch(block,/attachItem4|promoteProductionRequestViaI3I4|enqueueStudioProductionJob/);
 });
+
+test("only a newly inserted turn defers without consuming the native recovery cooldown",()=>{
+ const source=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
+ const lane=source.slice(source.indexOf("export async function studioHealPromotedMissingFanout"),source.indexOf("/*__STUDIO_WORKER_END:studioHealPromotedMissingFanout__*/"));
+ const block=lane.slice(lane.indexOf("if (!admission.admitted) {"),lane.indexOf("recoveryProbe = admission.recovery_probe"));
+ assert.match(block,/attemptedSubmitted = true;[\s\S]*nativeSelectedRecovery && admission.http_status===429 &&\s*admission.denial_reason==="fanout_turn_created"[\s\S]*continue;[\s\S]*throw new Error/);
+ assert.doesNotMatch(block,/PATCH|setTimeout|runnerWorkerLease/);
+ assert.match(lane,/if \(attemptedSubmitted\) break/);
+ assert.match(lane,/if \(leaseToken\) await runnerWorkerLease\(env,"release"/);
+});
