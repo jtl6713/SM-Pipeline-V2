@@ -1196,7 +1196,7 @@ function projectedMediaDuration(row, meta) {
 }
 
 export function airtableShapedMusicFromSupabase(row) {
-  const meta = isPlainObject(row?.metadata) ? row.metadata : {};
+  const meta = mediaMetadataFromRow(row);
   const bytes = row?.file_size_bytes != null && Number.isFinite(Number(row.file_size_bytes))
     ? Number(row.file_size_bytes)
     : null;
@@ -1232,6 +1232,37 @@ export function airtableShapedMusicFromSupabase(row) {
   };
 }
 
+/**
+ * #5098: every media_assets.metadata key read by airtableShapedLibraryAssetFromSupabase,
+ * airtableShapedMusicFromSupabase and projectedMediaDuration. A guard test fails
+ * if a shaper reads a key that is not listed here.
+ */
+export const MEDIA_METADATA_KEYS = Object.freeze([
+  "added_at", "ai_tags", "asset_description", "classification_execution_state",
+  "classification_status", "content_profile_airtable_id", "drive_access_status",
+  "duration_seconds", "exclusion_reasons", "existing_overlay_override", "file_size_mb",
+  "google_drive_url", "intake_batch_id", "intake_date", "intake_source_drive_id",
+  "intake_status", "location", "manual_classification_audit", "manual_classification_json",
+  "music_duration_probe_v1", "potential_match_notes", "raw_source_eligibility",
+  "rights_status", "search_keywords", "shot_type", "studio_transfer_id", "subtopic",
+  "time_of_day", "topic", "visible_subjects", "weather",
+]);
+const MEDIA_METADATA_ALIAS = "mk_";
+function mediaMetadataSelectParts() {
+  return MEDIA_METADATA_KEYS.map((key) => `${MEDIA_METADATA_ALIAS}${key}:metadata->${key}`);
+}
+/** Whole metadata when a row carries it; otherwise rebuilt from projected keys. */
+export function mediaMetadataFromRow(row) {
+  if (isPlainObject(row?.metadata)) return row.metadata;
+  const meta = {};
+  if (!row || typeof row !== "object") return meta;
+  for (const key of MEDIA_METADATA_KEYS) {
+    const value = row[MEDIA_METADATA_ALIAS + key];
+    if (value !== undefined && value !== null) meta[key] = value;
+  }
+  return meta;
+}
+
 const MEDIA_MUSIC_SELECT = [
   "airtable_record_id",
   "asset_name",
@@ -1246,7 +1277,9 @@ const MEDIA_MUSIC_SELECT = [
   "mime_type",
   "file_extension",
   "file_size_bytes",
-  "metadata",
+  // #5098: only the metadata keys the media shapers read, not the whole jsonb
+  // (e.g. artifact_lifecycle_v1 was ~43% of sampled metadata bytes, unused here).
+  ...mediaMetadataSelectParts(),
   "created_at",
   "updated_at",
 ].join(",");
@@ -1258,7 +1291,7 @@ const MEDIA_LIBRARY_SELECT = MEDIA_MUSIC_SELECT;
  * Profile, classification, and search fields live in metadata (no DDL).
  */
 export function airtableShapedLibraryAssetFromSupabase(row) {
-  const meta = isPlainObject(row?.metadata) ? row.metadata : {};
+  const meta = mediaMetadataFromRow(row);
   const bytes = row?.file_size_bytes != null && Number.isFinite(Number(row.file_size_bytes))
     ? Number(row.file_size_bytes)
     : null;
