@@ -262,7 +262,7 @@ def batch_status(raw, expected):
         value = raw.get(k)
         if isinstance(value,str) and re.fullmatch(r"[a-z_]{1,64}",value):
             out[k] = value
-    for k in ("attempts","pressure_global","pressure_profile","next_attempt_ms","lease_expires_ms","output_count","expected_output_count"):
+    for k in ("attempts","consecutive_admission_deferrals","pressure_global","pressure_profile","next_attempt_ms","lease_expires_ms","output_count","expected_output_count"):
         if integer(raw.get(k)):
             out[k] = raw[k]
     return out
@@ -424,7 +424,7 @@ def main():
         if verified:
             # Exactly once, after two distinct scheduled cycles under the same
             # deployed release. This is queue progress, never approval proof.
-            if m["source_release_run"] in ("50676740934","50682837508","50684413852","50687813489"):
+            if m["source_release_run"] in ("50676740934","50682837508","50684413852","50687813489","50689642235"):
                 pins()
                 queue_snapshot(PHOTO_5300)
             if m["source_release_run"] == "50659044804":
