@@ -3,6 +3,7 @@ import { qualifyNativePhotoSelection } from "./idea-photo-source-readiness.mjs";
 import { ideaAutoListenContentType, ideaManagePhotoPauseActive, parseIdeaNotedMediaIds } from "./idea-photo-wait.mjs";
 import { candidateMediaEligible, candidateRequiresNewMedia } from "./idea-candidate-media.mjs";
 import { autonomousItem4Platforms } from "./autonomous-produce.mjs";
+import { readyProductionPlanCoverage } from "./ready-production-queue.mjs";
 
 // Use the existing automatic photo-format policy and supported Item 4 targets.
 export function automaticIdeaRouteDefaults(fields = {}) {
@@ -57,6 +58,13 @@ export function automaticSelectedIdeaAdmission(fields = {}, now = Date.now()) {
   return {...route, ids, ...(fields.Studio_Candidate_Auto_Assigned_Ids === null ? {allowLowQuality:true} : {})};
 }
 
+
+// Fingerprint only material selected media and destination intent; not an
+// asset qualification receipt. Reuses existing canonical discovery projection.
+export function nativeSelectionIdentity(selection) {
+  if(!selection || !Array.isArray(selection.ids) || !selection.ids.length || !Array.isArray(selection.platforms)) return null;
+  return JSON.stringify([selection.ids,selection.content_type,selection.platforms,selection.allowLowQuality===true,selection.request_id||null]);
+}
 
 const selectedRecordId=/^rec[A-Za-z0-9]{14}$/;
 const selectedList=v=>Array.isArray(v)?v:[];
@@ -167,7 +175,7 @@ export async function qualifyAutomaticSelection(env,idea,selectedAdmission,{firs
       idea.fields?.Studio_Candidate_Manual_Selection===true && idea.fields?.Studio_Candidate_Auto_Assigned_Ids===null &&
       sameSelected(idea.fields?.Studio_Matched_Media_Assets,selectedAdmission.ids);
     const qualification=qualifyNativePhotoSelection(selectedAdmission.ids,assets,profileId,ideaLibraryRejectReason,{allowLowQuality});
-    if (!qualification.ok)return {status:"waiting_assets",reason:qualification.reason};
+    if (!qualification.ok)return {status:"waiting_assets",reason:qualification.reason,code:qualification.code,asset_id:qualification.asset_id};
     return {status:"ready",profileId,libraryIds:selectedAdmission.ids,contentType:selectedAdmission.content_type,platforms:selectedAdmission.platforms,...(allowLowQuality ? {allowLowQuality:true} : {})};
 }
 
@@ -181,6 +189,7 @@ export async function validateAutomaticSelection(env,idea,lease,plan,selectedAdm
       return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
         status:"retry_wait",stage:"waiting_assets",retry_delay_ms:5*60*1000,
         last_error:qualification.reason,
+        asset_blocker:{code:qualification.code,asset_id:qualification.asset_id,selection_identity:nativeSelectionIdentity(selectedAdmission)},
       });
     plan.libraryIds=qualification.libraryIds;
     plan.contentType=qualification.contentType;
@@ -194,23 +203,24 @@ export async function monitorReadyProductionRequest(env, requestRecord, {listStu
     requestRecordId: requestRecord.id,
     limit: 20,
   });
-  if (readyProductionOutputsAwaitingFinalApproval(outputs)) {
-    return { complete: true, output_count: outputs.length };
-  }
+  const coverage=readyProductionPlanCoverage(requestRecord,outputs,f,readyProductionOutputsAwaitingFinalApproval);
+  if (coverage.complete) return coverage;
   if (productionNotesRevisionOpen(f(requestRecord, "Production_Notes"))) {
-    return { blocked: true, reason: "factory_revision_open", output_count: outputs.length };
+    return {...coverage, blocked: true, reason: "factory_revision_open"};
   }
   const job = parseStudioProductionJob(requestRecord);
   const step = String(job?.step || "").trim();
-  if (!job || step === "blocked") {
+  // Conflicting or missing plan identity is not authority to re-enqueue a
+  // producer. Preserve it for the existing owner and expose the actual issue.
+  const ambiguous=["plan_unverified","plan_route_missing_or_duplicate","output_identity_or_route_conflict"].includes(coverage.plan_check_reason);
+  if (!ambiguous && (!job || step === "blocked")) {
     try { await enqueueStudioProductionJob(env, requestRecord.id, { resume: true }); } catch (error) {
       console.warn("Ready-to-produce job enqueue/resume failed", requestRecord.id, error);
     }
   }
   await advanceStudioProductionOutputs(env, { requestRecordId: requestRecord.id, waitMs: 0 });
   return {
-    complete: false,
-    output_count: outputs.length,
+    ...coverage,
     produce_step: step || null,
   };
 }
