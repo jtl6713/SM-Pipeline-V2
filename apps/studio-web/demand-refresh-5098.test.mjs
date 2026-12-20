@@ -121,3 +121,24 @@ test("storyboard boot is gated to accepted Ideas navigation; manual generation h
  assert.doesNotMatch(config,/\/api\/ideas\/generate|pollBatch\(/);
  assert.match(app,/async function pollIdeaGenerationBatch\(/);
 });
+
+test("Home quick cache completion acknowledges without false loading or currentness; new demand resets acknowledgement",()=>{
+ const attrs={};const node={textContent:"",setAttribute(k,v){attrs[k]=v;},removeAttribute(k){delete attrs[k];}};
+ let now=100000;
+ class Clock extends Date{static now(){return now;}}
+ const window={setInterval(){return 1;}};
+ vm.runInNewContext(helper,{window,Date:Clock,document:{getElementById:()=>node}});
+ const {note}=window.StudioDemandRefresh;
+ for(const id of ["allProfilesRefreshFeedback","homeChartRefreshStatus"]){
+  note(id,"all","loading");assert.equal(attrs["data-demand-status"],"loading");
+  assert.equal(attrs["data-home-refresh-ack"],undefined);
+  now+=10;note(id,"all","cached",50000);
+  assert.equal(attrs["data-demand-status"],"cached");
+  assert.match(attrs["data-home-refresh-ack"],/odd|even/);
+  assert.match(node.textContent,/Saved dashboard checked.*freshness not verified.*Snapshot as of/);
+  assert.doesNotMatch(node.textContent,/Refreshing data|Data refreshed/);
+  note(id,"all","loading");assert.equal(attrs["data-home-refresh-ack"],undefined);
+  now+=10;note(id,"all","pending",50000);
+  assert.match(node.textContent,/Dashboard refresh pending/);
+ }
+});

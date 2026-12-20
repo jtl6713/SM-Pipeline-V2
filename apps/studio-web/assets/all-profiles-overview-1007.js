@@ -775,7 +775,7 @@
       const data = await json(`/api/profiles/overview?${minGenerationQuery.replace(/^&/, "")}`, { timeoutMs: 8000 });
       const adopted = adoptOverview(data);
       if (!adopted) {
-        window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","unverified");
+        window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all",data?.refreshing?"pending":state.rows.length?"cached":"unverified",state.cacheAt);
         if (data?.cooling || data?.refreshing) {
           render({ cooling: Boolean(data?.cooling), stale: Boolean(state.rows.length) });
           return;
@@ -784,7 +784,7 @@
         return;
       }
 
-      window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all",data?.stale || data?.cooling || data?.refreshing ? "unverified" : "checked");
+      window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all",data?.refreshing?"pending":"cached",state.cacheAt);
       render({
         stale: Boolean(data?.stale || data?.cooling || state.manualRefreshing || data?.refreshing),
         error: data?.cooling ? "Airtable busy" : "",

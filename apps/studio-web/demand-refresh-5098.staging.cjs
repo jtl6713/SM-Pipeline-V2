@@ -6,7 +6,7 @@ const browser=async()=>{
  const b=await chromium.launch({headless:true,...(process.env.STUDIO_FIXTURE_BROWSER?{executablePath:process.env.STUDIO_FIXTURE_BROWSER}:{}),args:['--no-sandbox']});
  try{
  for(const width of [390,768,1440]){
- const page=await b.newPage({viewport:{width,height:900}});const calls=[],errors=[];let badIdeas=false,denyAi=false,slowIdeas=false,releaseIdeas=null;
+ const page=await b.newPage({viewport:{width,height:900}});const calls=[],errors=[];let badIdeas=false,denyAi=false,slowIdeas=false,releaseIdeas=null,slowHome=false,releaseHome=null;
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',async route=>{
  const u=new URL(route.request().url()); const p=u.pathname;
@@ -23,7 +23,14 @@ const browser=async()=>{
  if(p==='/api/production-requests')json={ok:true,production_mode_scope:'manual',records:[]};
  if(p==='/api/outputs')json={ok:true,read_source:'supabase',records:[],content_groups:[],has_more:false,profile:profiles.find(x=>x.id===u.searchParams.get('profile'))||profiles[0]};
  if(p==='/api/profiles/overview/v2')json={ok:true,source:'supabase',pending:true};
- if(p==='/api/profiles/overview')json={ok:true,records:[],stale:true,snapshot:true};
+ if(p==='/api/profiles/overview'){
+ if(slowHome)await new Promise(resolve=>{releaseHome=resolve;});
+ const keys=['Facebook','Instagram','TikTok','YouTube'];
+ const zeros=Object.fromEntries(keys.map(k=>[k,0]));
+ const row={id:'rec12345678901234',name:'Chicago',scheduled:zeros,ready_by_platform:zeros,approved_future_by_platform:zeros,awaiting_final_by_platform:zeros,pipeline_by_platform:zeros,approved_calendar_slots:Object.fromEntries(keys.map(k=>[k,[]]))};
+ for(const key of ['manual','failed','approval','production','ideas','approved_unpublished','overdue_unpublished','approved_future','approved_past_due','approved_missing_date','pipeline_total'])row[key]=0;
+ json={ok:true,records:[row],stale:true,snapshot:true,snapshot_at:Date.now()-21000,snapshot_generation:'fixture-home'};
+ }
  if(p==='/api/operations'&&u.searchParams.has('handoff_profile_id'))json={ok:true,profile_id:u.searchParams.get('handoff_profile_id'),handoff:{state:'clear'}};
  if(p==='/api/operations'&&!u.searchParams.has('handoff_profile_id'))json={ok:true,profiles,can_edit_profiles:true,ready_to_publish:[],ready_to_schedule:[]};
  if(p==='/api/factory/desk')json={ok:true,lanes:{needs_eyes:[],auto_high:[],auto_low:[]},controls:{},counts:{}};
@@ -39,6 +46,20 @@ const browser=async()=>{
  const clicknav=async(name)=>{await page.locator('[data-page="'+name+'"]').evaluate(el=>el.click());await page.waitForTimeout(300);await page.clock.runFor(1000);};
  const assertIdle=async(paths)=>{const before=paths.map(p=>count(p)), start=calls.length;await page.clock.fastForward(10*60*1000);await page.waitForTimeout(100);await page.evaluate(()=>{window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});await page.waitForTimeout(100);assert.deepEqual(paths.map(p=>count(p)),before,'idle/focus/visibility '+paths.join(',')+'; new reads '+JSON.stringify(calls.slice(start)));};
  await assertIdle(['/api/profiles/overview','/api/profiles/overview/v2','/api/outputs','/api/ideas','/api/ai-api']);
+ const homeFeedback=page.locator('#allProfilesRefreshFeedback');
+ assert.match(await homeFeedback.textContent(),/Saved dashboard checked/);
+ assert.equal(await homeFeedback.getAttribute('data-demand-status'),'cached');
+ assert.match(await homeFeedback.getAttribute('data-home-refresh-ack'),/odd|even/);
+ assert.match(await homeFeedback.evaluate(e=>getComputedStyle(e,'::after').animationName),/^studio-home-refresh-confirm/);
+ const beforeHome=count('/api/profiles/overview');
+ await clicknav('ideas');slowHome=true;await clicknav('dashboard');
+ await page.waitForFunction(()=>document.getElementById('allProfilesRefreshFeedback')?.getAttribute('data-demand-status')==='loading');
+ assert.match(await homeFeedback.textContent(),/Refreshing data/);
+ assert.equal(await homeFeedback.evaluate(e=>getComputedStyle(e,'::before').animationName),'studio-refresh-spin');
+ slowHome=false;releaseHome();await page.waitForFunction(()=>document.getElementById('allProfilesRefreshFeedback')?.getAttribute('data-demand-status')==='cached');
+ assert.match(await homeFeedback.textContent(),/freshness not verified/);
+ assert.equal(count('/api/profiles/overview'),beforeHome+1,'one existing Home request per re-entry');
+ await assertIdle(['/api/profiles/overview','/api/profiles/overview/v2']);
  await clicknav('ideas');const initial=count('/api/ideas','unpromoted=1');assert(initial>0,'initial Ideas demand');
  const feedback=page.locator('#ideasInventoryFreshness');
  await feedback.waitFor({state:'visible'});

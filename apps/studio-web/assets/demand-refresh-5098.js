@@ -40,9 +40,14 @@
     const entry = previous?.scope === scope ? {...previous} : {scope, checkedAt:0, observedAt:0};
     // Ignore a late completion from a different scope once a new request starts.
     if (previous && previous.scope !== scope && state !== "loading") return;
+    // Home serves fast saved generations. The short completion animation is
+    // visual acknowledgement only; the text changes to the actual outcome immediately.
+    const home = id === "allProfilesRefreshFeedback" || id === "homeChartRefreshStatus";
+    entry.cycle = (previous?.cycle || 0) + Number(home && state === "loading");
+    entry.acknowledge = home && state !== "loading" && (previous?.state === "loading" || entry.acknowledge);
     entry.state = state;
-    if (state === "checked" || state === "verified" || state === "unverified") entry.checkedAt = Date.now();
-    if (state === "verified") {
+    if (["checked", "verified", "cached", "pending", "unverified"].includes(state)) entry.checkedAt = Date.now();
+    if (state === "verified" || state === "cached" || state === "pending") {
       const at = typeof observedAt === "number" ? observedAt : Date.parse(observedAt || "");
       if (Number.isFinite(at) && at > 0) entry.observedAt = at;
     }
@@ -50,6 +55,7 @@
     paint();
     if (!ageTimer && typeof window.setInterval === "function") ageTimer = window.setInterval(paint, 60000);
   }
+  const homeStatus = id => id === "allProfilesRefreshFeedback" || id === "homeChartRefreshStatus";
   function paint() {
     if (typeof document === "undefined") return;
     for (const [id,entry] of labels) {
@@ -57,15 +63,19 @@
       if (!node) continue;
       const clock = at => new Date(at).toLocaleTimeString(undefined, {hour:"numeric",minute:"2-digit",second:"2-digit"});
       const checked = entry.checkedAt ? " · checked at " + clock(entry.checkedAt) : " · Never checked";
-      const observed = entry.observedAt ? " · " + age(entry.observedAt).replace("Checked", "Updated") + " (" + clock(entry.observedAt) + ")" : "";
+      const observed = entry.observedAt ? " · " + (homeStatus(id) && entry.state !== "verified" ? "Snapshot as of " + clock(entry.observedAt) : age(entry.observedAt).replace("Checked", "Updated") + " (" + clock(entry.observedAt) + ")") : "";
       const text = {
         loading: "Refreshing data…" + checked,
         verified: "Data refreshed at " + clock(entry.checkedAt),
         checked: "Data checked at " + clock(entry.checkedAt) + " · currentness not certified",
+        cached: "Saved dashboard checked at " + clock(entry.checkedAt) + " · freshness not verified",
+        pending: "Dashboard refresh pending · checked at " + clock(entry.checkedAt),
         unverified: "Incomplete / unverified at " + clock(entry.checkedAt),
         failed: "Refresh failed · showing previous data if available" + checked
       }[entry.state] || "Never checked";
       node.setAttribute?.("data-demand-status", entry.state);
+      if (entry.acknowledge) node.setAttribute?.("data-home-refresh-ack", entry.cycle % 2 ? "odd" : "even");
+      else node.removeAttribute?.("data-home-refresh-ack");
       node.setAttribute?.("role", "status");
       const next = text + observed;
       if (node.textContent !== next) node.textContent = next;
