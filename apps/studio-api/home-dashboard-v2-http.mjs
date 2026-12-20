@@ -1,7 +1,11 @@
-import {checkHomeVisibilityFence,readHomeVisibilityFence} from './home-visibility-fence-5098.mjs';
+import {checkHomeVisibilityFence,readHomeVisibilityFence,homeVisibilityFenceEnabled,readExistingHomeVisibilityReceipt,readHomeProofProfiles} from './home-visibility-fence-5098.mjs';
 import {supabaseRest} from './supabase-pipeline-reads.mjs';
 import {readDashboardMaeCapacity} from './home-dashboard-mae-capacity.mjs';
 import {readDashboardHead,dashboardCachedAggregate,dashboardCachedRecords,refreshDashboardCache,FRESH_MS} from './home-dashboard-cache.mjs';
+export async function resolveProtectedHomeProofProfiles(env,authorization,membershipAllowsBrand,mapProfile){
+ if(!homeVisibilityFenceEnabled(env))return null;
+ return readHomeProofProfiles({authorization,membershipAllowsBrand,mapProfile,read:(path,options)=>supabaseRest(env,path,options)});
+}
 const pending=new Map();
 function reply(body,status=200){return {body,status};}
 function enqueue(env,profiles,ctx,force,refresh){
@@ -14,6 +18,13 @@ function enqueue(env,profiles,ctx,force,refresh){
 export async function dashboardV2Request(env,url,profiles,{readCapacity=readDashboardMaeCapacity,clock=Date.now,ctx,refresh=refreshDashboardCache,readFence=()=>readHomeVisibilityFence(env,(path,options)=>supabaseRest(env,path,options))}={}){
  if(!Array.isArray(profiles)||!profiles.length||profiles.some(p=>!p.id)||new Set(profiles.map(p=>p.id)).size!==profiles.length)return reply({ok:false,error:'No authorized dashboard profiles'},403);
  const now=clock(),q=url.searchParams,bucket=env.STUDIO_MEDIA;
+ // Exact GET-only mode under the existing canonical profile authorization.
+ // Reject all other query modes, including refresh=1 and record pagination.
+ if(q.has('proof_only')){
+  if(url.pathname!=='/api/profiles/overview/v2'||q.get('proof_only')!=='1'||[...q.keys()].length!==1)
+   return reply({ok:false,error:'Invalid Home proof-only request'},400);
+  return readExistingHomeVisibilityReceipt({profiles,readHead:t=>readDashboardHead(bucket,profiles,t),readFence,clock,freshMs:FRESH_MS,enabled:homeVisibilityFenceEnabled(env)});
+ }
  if(url.pathname.endsWith('/capacity')){
   const profile=profiles.find(p=>p.id===q.get('profile')),platform=q.get('platform'),days=Number(q.get('days')||7);
   if(!profile)return reply({ok:false,error:'Select one authorized profile'},403);
