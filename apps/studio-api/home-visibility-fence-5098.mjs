@@ -4,7 +4,7 @@
 // live provider health, authorization, or other external observations.
 const HEX=/^[a-f0-9]{64}$/;
 // Source-controlled OFF until the isolated SQL and protected production migration/acceptance pass.
-export const HOME_VISIBILITY_FENCE_5098_ENABLED=true;
+export const HOME_VISIBILITY_FENCE_5098_ENABLED=false;
 // Explicit protected environment false always wins, including after a future
 // source-controlled activation. The dormant source default remains unchanged.
 export const homeVisibilityFenceEnabled=env=>env?.STUDIO_HOME_VISIBILITY_FENCE_5098==='false'?false:HOME_VISIBILITY_FENCE_5098_ENABLED||env?.STUDIO_HOME_VISIBILITY_FENCE_5098==='true';
