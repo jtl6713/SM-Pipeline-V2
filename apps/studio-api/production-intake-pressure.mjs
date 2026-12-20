@@ -66,6 +66,19 @@ function committedReservation(row,reserve,physical=null){
       }))return {count:fallback,verified:false};
   return {count:actual.length-linked.length,verified:true};
 }
+// Classify only positively idle exceptions. Keep every physical row for
+// destination reconciliation. No age-based release or durable state change.
+// A truncated inventory cannot prove room, even if its first page is idle.
+const IDLE_EXCEPTION_BUDGET=8;
+function idleException(row){
+  if(!canonicalUuid(row.id) || row.remotion_job_id!==null ||
+     !Array.isArray(row.open_claims) || row.open_claims.length!==0 ||
+     !canonicalUuid(row.parent?.request) || row.output_status!=="In Production")return false;
+  const owner=row.parent.producer;
+  if(owner?.id!==row.parent.request || owner.request_status!=="Promoted")return false;
+  return (row.render_status==="Blocked" && ["render","blocked","escalated"].includes(owner.step)) ||
+    (row.render_status==="Native Photo Route" && ["blocked","escalated"].includes(owner.step));
+}
 function physicalInventory(rows,limit){
   if(!Array.isArray(rows)||rows.length>limit||rows.some(r=>!canonicalUuid(r?.id)))return null;
   const byId=new Map(rows.map(r=>[r.id,r]));
@@ -147,7 +160,7 @@ export function createProductionPressureReadCoalescer(read){
   const flights=new Map();
   return path=>{
     if(!path.startsWith("platform_outputs?select=content_profile_id&") &&
-       !path.startsWith("platform_outputs?select=content_profile_id,id,platform,studio_output_type,parent:content_items(request:production_request_id)&") &&
+       !path.startsWith("platform_outputs?select=content_profile_id,id,platform,studio_output_type,parent:content_items(request:production_request_id,producer:production_requests!content_items_production_request_id_fkey(id,request_status,step:production_job->>step)),") &&
        !path.startsWith("production_requests?select=id,output_plan_status,pressure_plan:studio_pressure_plan_5098,"))
       return read(path);
     if(flights.has(path))return flights.get(path);
@@ -179,14 +192,15 @@ export async function readProductionPressure(env,profileRecordId,read,{observePe
     if(!/^rec[A-Za-z0-9]+$/.test(String(profileRecordId||"")))throw Error("profile identity unavailable");
     const profiles=await read("content_profiles?airtable_record_id=eq."+encodeURIComponent(profileRecordId)+"&select=id&limit=2");
     if(!Array.isArray(profiles)||profiles.length!==1||!canonicalUuid(profiles[0]?.id))throw Error("profile identity unavailable");
-    // Bound the query: one over the global threshold proves pressure even if
-    // more rows exist. Below it, the per-profile count is complete. Do not
+    // Allow up to eight idle exceptions plus one overflow sentinel. Even if
+    // more rows exist, never discount a truncated inventory. Do not
     // count held, review-approved, published or test outputs as active work.
-    // Failed/blocked/error rows remain unfinished and consume recovery capacity.
-    const rows=await read("platform_outputs?select=content_profile_id,id,platform,studio_output_type,parent:content_items(request:production_request_id)"
+    // Open claims and incomplete evidence always consume capacity.
+    const rows=await read("platform_outputs?select=content_profile_id,id,platform,studio_output_type,parent:content_items(request:production_request_id,producer:production_requests!content_items_production_request_id_fkey(id,request_status,step:production_job->>step)),"
+      +"output_status,render_status,remotion_job_id,open_claims:studio_render_claims_4403!studio_render_claims_4403_output_id_fkey(state)&open_claims.state=in.(claimed,attached)"
       +"&test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_post_url=is.null"
       +"&and=(or(review_status.is.null,review_status.in.(Review%20Sent,Pending,Pending%20Review)),or(output_status.eq.In%20Production,and(output_status.eq.Ready%20for%20Review,or(output_caption.is.null,output_caption.eq.))))"
-      +"&limit="+(config.globalLimit+1));
+      +"&limit="+(config.globalLimit+IDLE_EXCEPTION_BUDGET+1));
     if(!Array.isArray(rows)||rows.some(row=>!canonicalUuid(row?.content_profile_id)))
       throw Error("output profile identity unavailable");
     let reservation={count:preparationReserve(validatedSelection,config.admissionReserve),verified:false};
@@ -197,7 +211,16 @@ export async function readProductionPressure(env,profileRecordId,read,{observePe
       if(!Array.isArray(draftRows)||draftRows.length!==1)throw Error("draft inventory unavailable");
       reservation=exactReadyDraftReservation(pressurePlanRow(draftRows[0]),profiles[0].id,readyDraft,config);
     }
-    const pressure=evaluateProductionPressure(rows,profiles[0].id,config,reservation.count);
+    const physical=physicalInventory(rows,config.globalLimit+IDLE_EXCEPTION_BUDGET);
+    let separated=0;
+    const active=physical ? rows.filter(row=>{
+      if(separated===IDLE_EXCEPTION_BUDGET || !idleException(row))return true;
+      separated++;
+      return false;
+    }) : rows;
+    const pressure=evaluateProductionPressure(active,profiles[0].id,config,reservation.count);
+    pressure.idleExceptions=rows.length-active.length;
+    pressure.unfinished=rows.length;
     if(!pressure.known)return {mode:config.mode,...pressure};
     const pendingRows=await read("production_requests?select=id,output_plan_status,pressure_plan:studio_pressure_plan_5098,idea_candidates(content_profile_id),production_request_outputs(id,platform,output_type,enabled,platform_output_id)&request_status=eq.Submitted"
       +"&promoted_content_item_id=is.null&production_notes=eq.origin%3Dautonomous"
@@ -205,7 +228,6 @@ export async function readProductionPressure(env,profileRecordId,read,{observePe
       // family over the whole global limit is sufficient proof of pressure.
       +"&limit="+(config.globalLimit+1));
     const pending=Array.isArray(pendingRows)?pendingRows.map(pressurePlanRow):pendingRows;
-    const physical=physicalInventory(rows,config.globalLimit);
     const decision=evaluateCommittedPressure(pressure,pending,config,profiles[0].id,physical);
     if(decision.known&&typeof observePending==='function')try{const receipt=committedPressureObservation(pending,config,Date.now(),physical);if(receipt)observePending(receipt);}catch{/* observation cannot alter pressure */}
     return {mode:config.mode,...decision,...(readyDraft?{readyDraftReservationVerified:reservation.verified}: {})};
