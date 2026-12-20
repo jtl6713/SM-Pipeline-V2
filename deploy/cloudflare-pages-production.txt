@@ -1,1 +1,1 @@
-2026-12-20 CT — #3334 0.6.1217-production-progress-3334: explicit administrator Idea progress check using existing exact R2 diagnostic, no background poll.
+2026-12-20 CT — #3334 0.6.1218-individual-asset-override-3334: individual default-unchecked asset import overlay review with local thumbnails; no new queries.
