@@ -12087,6 +12087,27 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       status: "blocked", stage: "selected_vo_acceptance_unverified",
       completed_reason: "selected_vo_acceptance_unverified", production_request_id: requestRecord.id,
     });
+  // A committed photo-sequence stamp is not a Draft. Read back its parent
+  // identity; the existing guarded fanout owner routes the committed family.
+  // Do not rerun media attachment, plan preparation or I3 on a Submitted job.
+  const submittedJob=requestRecord?parseStudioProductionJob(requestRecord):null;
+  if(requestRecord && f(requestRecord,"Request_Status")==="Submitted" && f(requestRecord,"Active") &&
+     f(idea,"Studio_Production_Mode")==="automatic" && f(idea,"Studio_Production_Source")==="idea" &&
+     ["Approved","Promoted"].includes(f(idea,"Candidate_Status")) && !f(idea,"Studio_Hold_At") &&
+     !f(idea,"Test_Run_ID") && !f(requestRecord,"Test_Run_ID") &&
+     !productionNotesRevisionOpen(f(requestRecord,"Production_Notes")) &&
+     submittedJob?.step==="stamp" && submittedJob.route==="uploaded:photo_sequence" &&
+     submittedJob.detail==="Waiting for complete committed platform destination handoff" &&
+     !submittedJob.error && !submittedJob.heal?.selected_photo_escalation &&
+     submittedJob.heal?.recovery_class!=="review_required") {
+    return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
+      status:"retry_wait",stage:"awaiting_i4",retry_delay_ms:5*60*1000,
+      production_request_id:requestRecord.id,
+      last_error:promotionCompleted(idea)
+        ?"I4 parent committed; awaiting guarded destination reconciliation"
+        :"I4 Content Item not yet committed; existing Submitted request preserved",
+    });
+  }
   if (!readyProductionIdeaEligible(idea, requestRecord,env)) {
     const promoted = String(f(idea, "Promoted_Content_Record_ID") || "").trim()
       || linkedRecordIds(f(idea, "Content Items"))[0]

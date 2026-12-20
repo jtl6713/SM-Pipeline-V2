@@ -53,7 +53,7 @@ export function verifySubmittedPromotionOwnership({
  * attempted. This changes only which *existing* request can be recovered;
  * ownership proof, one-attempt-per-tick, and no-I3-replay still apply.
  */
-export function orderSubmittedRecoveryRequests(records, field) {
+export function orderSubmittedRecoveryRequests(records, field, {oldestFirst=false}={}) {
   const timestamp = (row, name) => {
     const parsed = Date.parse(String(field(row, name) || ""));
     return Number.isFinite(parsed) ? parsed : null;
@@ -64,7 +64,9 @@ export function orderSubmittedRecoveryRequests(records, field) {
     if (aAttempt === null && bAttempt !== null) return -1;
     if (bAttempt === null && aAttempt !== null) return 1;
     if (aAttempt !== null && bAttempt !== null && aAttempt !== bAttempt) return aAttempt - bAttempt;
-    return (timestamp(b, "Submitted_At") || 0) - (timestamp(a, "Submitted_At") || 0);
+    const ageA=timestamp(a,"Submitted_At")??timestamp(a,"Created_At")??0;
+    const ageB=timestamp(b,"Submitted_At")??timestamp(b,"Created_At")??0;
+    return oldestFirst ? ageA-ageB : ageB-ageA;
   });
 }
 
