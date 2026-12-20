@@ -218,7 +218,7 @@ function nativeSelectedDestinations(request) {
   const targets=request?.publish_status?.Target_Platforms, items=request?.output_plan?.items;
   if(!Array.isArray(targets)||!targets.length||new Set(targets).size!==targets.length||!Array.isArray(items)||items.length!==targets.length)return [];
   const keys=items.map(p=>p.platform+"::"+p.output_type);
-  if(new Set(keys).size!==keys.length||items.some(p=>!targets.includes(p.platform)||NATIVE_SELECTED_RATIOS[p.platform+"::"+p.output_type]!==p.aspect_ratio)||targets.some(t=>items.filter(p=>p.platform===t).length!==1))return [];
+  if(new Set(keys).size!==keys.length||items.some(p=>!targets.includes(p.platform)||!NATIVE_SELECTED_RATIOS[p.platform+"::"+p.output_type]||NATIVE_SELECTED_RATIOS[p.platform+"::"+p.output_type]!==p.aspect_ratio)||targets.some(t=>items.filter(p=>p.platform===t).length!==1))return [];
   return keys;
 }
 const VIDEO_DESTINATIONS = ["Instagram::Reel","Instagram::Story","Facebook::Reel","Facebook::Story","YouTube::Short","TikTok::Video Draft"];
