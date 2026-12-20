@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {assertCandidateSelectionWrite} from "./idea-photo-wait.mjs";
-import {enrichIdeaAssignedMediaKinds,candidateMediaEligible,candidateRequiresNewMedia,candidateAssetIsNew,candidateMediaPatch,candidateMediaIds,validateCandidateSelection,candidateWatchState,candidateUploadEligible,commitCandidateMedia,setCandidateMediaWatch,scanCandidateMediaWatches,shouldRunCandidateMediaWatchCron,CANDIDATE_WATCH_MINUTE_RANK_LIMIT} from "./idea-candidate-media.mjs";
+import {enrichIdeaAssignedMediaKinds,candidateMediaEligible,candidateRequiresNewMedia,candidateAssetIsNew,candidateMediaPatch,candidateMediaIds,validateCandidateSelection,candidateWatchState,candidateUploadEligible,commitCandidateMedia,setCandidateMediaWatch,scanCandidateMediaWatches,shouldRunCandidateMediaWatchCron,CANDIDATE_WATCH_MINUTE_RANK_LIMIT,CANDIDATE_WATCH_RESCAN_MS} from "./idea-candidate-media.mjs";
 for(const profile of ["recChicago","recLA","recMiami","recNewYork"]) {
   for(const mode of ["manual","automatic"]) test(profile+" "+mode+" held candidate media is independent of lifecycle",()=>{
     const fields={Candidate_Status:"On Hold",Studio_Production_Source:"idea",Studio_Production_Mode:mode,Content_Profile:[profile],Studio_Photo_Wait_Status:"Not Needed",Production_Config_Notes:"owner brief"};
@@ -204,8 +204,8 @@ test("minute listener ranks twelve oldest due ideas and does not spend slots on 
   const profile="recChicago",uuid="profile",now=Date.parse("2026-12-11T21:00:00Z");
   const make=(id,scan)=>({airtable_record_id:id,content_profile_id:uuid,status:"Generated",production_mode:null,production_source:null,updated_at:"2026-11-26T00:00:00Z",created_at:"2026-11-26T00:00:00Z",payload:{Content_Profile:[profile],Candidate_Status:"Generated",Production_Content_Type:"Carousel",Studio_Candidate_Photo_Watch:{enabled:true,status:"waiting",match_ids:[],last_scan_at:scan}}});
   const rows=[];
-  for(let i=0;i<4;i++) rows.push(make("recLock"+i,new Date(now-(40-i)*60000).toISOString()));
-  for(let i=0;i<20;i++) rows.push(make("recDue"+String(i).padStart(2,"0"),new Date(now-(30-i)*60000).toISOString()));
+  for(let i=0;i<4;i++) rows.push(make("recLock"+i,new Date(now-(70-i)*60000).toISOString()));
+  for(let i=0;i<20;i++) rows.push(make("recDue"+String(i).padStart(2,"0"),new Date(now-(60-i)*60000).toISOString()));
   rows.push(make("recFresh",new Date(now-30000).toISOString()));
   const calls=[];
   const deps={resolveProfile:async()=>uuid,openRequests:async(_env,id)=>id.startsWith("recLock")?[{id:"recRequest"}]:[],rest:async(_env,url,opts={})=>{
@@ -356,4 +356,23 @@ test("4874 scheduled candidate inventory unavailability is explicit, never a ran
   await assert.rejects(scanCandidateMediaWatches(env,{...opts,initialIdeaId:"rec"+"a".repeat(14),initialProfileId:"rec"+"b".repeat(14)},deps));
   assert.equal(ranks,0);
  }
+});
+
+test("#5098 watched Ideas are re-ranked every 25 minutes, inside the 30-minute stale window",async()=>{
+  assert.equal(CANDIDATE_WATCH_RESCAN_MS,25*60000);
+  assert.ok(CANDIDATE_WATCH_RESCAN_MS<30*60000);
+  const uuid="profile",now=Date.parse("2026-12-20T07:00:00Z");
+  const base=rows=>({resolveProfile:async()=>uuid,openRequests:async()=>[],rest:async(_env,url,opts={})=>{
+    if(opts.method!=="PATCH") return structuredClone(rows);
+    const row=rows.find(r=>url.includes("airtable_record_id=eq."+r.airtable_record_id));
+    return [{...row,...opts.body}];
+  }});
+  const make=(id,ago)=>({airtable_record_id:id,content_profile_id:uuid,status:"Generated",production_mode:null,production_source:null,updated_at:"2026-11-26T00:00:00Z",created_at:"2026-11-26T00:00:00Z",
+    payload:{Content_Profile:["recChicago"],Candidate_Status:"Generated",Production_Content_Type:"Carousel",Studio_Candidate_Photo_Watch:{enabled:true,status:"waiting",match_ids:[],last_scan_at:new Date(now-ago).toISOString()}}});
+  for(const minuteCadence of [true,false]){
+    const rows=[make("recA0000000000001",24*60000+59000),make("recA0000000000002",25*60000)];
+    const calls=[];
+    await scanCandidateMediaWatches(env,{now,limit:12,minuteCadence,rank:async idea=>{calls.push(idea.id);return [];}},base(rows));
+    assert.deepEqual(calls,["recA0000000000002"]);
+  }
 });

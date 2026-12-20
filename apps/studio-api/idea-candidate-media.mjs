@@ -10,6 +10,13 @@ const ID = /^rec[A-Za-z0-9]+$/;
 // Ideas that already have a Production request are inspected but do not use
 // one of these rank slots.
 export const CANDIDATE_WATCH_MINUTE_RANK_LIMIT = 12;
+// #5098 (owner direction 2026-12-20): scheduled re-ranking of a watched Idea
+// each pulls up to 500 media rows; it ran every minute. Re-rank every 25 min:
+// within the owner's 30-minute allowance and inside the 30-minute presentation
+// staleness window, so current matches are never hidden as stale. The first
+// scan on enable stays immediate, and "Find images now" remains the manual,
+// per-Idea search for urgent cases.
+export const CANDIDATE_WATCH_RESCAN_MS = 25 * 60 * 1000;
 const EDITABLE = new Set(["Generated", "Sent for Review", "Tune Requested", "On Hold"]);
 const fail = (status, message) => Object.assign(new Error(message), {status});
 const arr = value => Array.isArray(value) ? value : [];
@@ -365,7 +372,7 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
   const due = rows.filter(row=>{
     const watch = candidateWatchState(row.payload);
     const fields = airtableShapedIdeaFromSupabase(row).fields;
-    return watch.enabled && (exact ? !watch.last_scan_at : now-lastScan(row)>=(minuteCadence?60000:300000)) &&
+    return watch.enabled && (exact ? !watch.last_scan_at : now-lastScan(row)>=CANDIDATE_WATCH_RESCAN_MS) &&
       candidateMediaEligible(fields) && candidatePhotoWatchEligible(fields) && Boolean(row.updated_at);
   }).sort((a,b)=>lastScan(a)-lastScan(b)||String(a.airtable_record_id).localeCompare(String(b.airtable_record_id)));
   let scanned=0, errors=0, ranked=0, initialRecord=null;
