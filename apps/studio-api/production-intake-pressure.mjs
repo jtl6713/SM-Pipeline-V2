@@ -118,6 +118,21 @@ export function committedPressureObservation(pending,config,observedAt=Date.now(
  if(families.some(f=>!Number.isSafeInteger(f.reservedDestinations)||f.reservedDestinations<1||f.reservedDestinations>500))return null;
  return {schema:1,observedAt,complete:pending.length<limit&&pending.length<=cap,families};
 }
+// A pre-incident stamp without an approved Idea or an I4 parent cannot
+// currently run. Keep its entire global reservation for late reconciliation.
+// Separate at most one verified family (four routes max) from profile fairness.
+// Re-read every time. Never grant a replay, cancel a request or free a lease.
+function strandedStamp(row,reservation){
+  const idea=row.idea_candidates;
+  return reservation.verified && reservation.count<=4 &&
+    row.request_status==="Submitted" && row.promoted_content_item_id===null &&
+    row.step==="stamp" && row.route==="uploaded:photo_sequence" &&
+    row.detail==="Waiting for complete committed platform destination handoff" &&
+    typeof row.stamp_at==='string' && /^2026-12-1[78]T/.test(row.stamp_at) && Number.isFinite(Date.parse(row.stamp_at)) && Date.parse(row.stamp_at)<Date.parse("2026-12-18T00:33:00Z") &&
+    idea?.status==="Generated" && idea.production_mode==="automatic" && idea.production_source==="idea" &&
+    idea.parent_ref===null && Array.isArray(row.parents) && row.parents.length===0 &&
+    row.production_request_outputs.every(o=>o.content_item_id===null && o.platform_output_id===null);
+}
 export function evaluateCommittedPressure(pressure,pending,config,profileId=null,physical=null){
   // The decision and private observation share the same identity gate.
   // A null embed or malformed profile cannot be assumed to belong elsewhere;
@@ -132,11 +147,15 @@ export function evaluateCommittedPressure(pressure,pending,config,profileId=null
   // physical output may overlap a pending family, but never underbudget it.
   // This is still a soft intake gate, not a producer or promotion permission.
   const effectiveGlobal=pressure.global+committedBudget;
-  const effectiveProfile=pressure.profile+committedProfileBudget;
+  const waiting=pending.filter((row,i)=>profileId && reservations[i].profile===profileId &&
+    strandedStamp(row,reservations[i]));
+  const strandedProfileBudget=waiting.length===1 && pending.length<=config.globalLimit
+    ? reservations[pending.indexOf(waiting[0])].count : 0;
+  const effectiveProfile=pressure.profile+committedProfileBudget-strandedProfileBudget;
   const candidateReserve=pressure.admissionReserve??config.admissionReserve;
   const reason=pressure.reason||(effectiveGlobal+candidateReserve>config.globalLimit?"committed_production_pressure":
     effectiveProfile+candidateReserve>config.profileLimit?"committed_profile_production_pressure":null);
-  return {...pressure,unlinkedSubmittedFamilies:pending.length,committedBudget,committedProfileBudget,
+  return {...pressure,unlinkedSubmittedFamilies:pending.length,committedBudget,committedProfileBudget,strandedProfileBudget,
     verifiedCommittedFamilies:reservations.filter(r=>r.verified).length,effectiveGlobal,effectiveProfile,reason,defer:config.mode==="enforce"&&Boolean(reason)};
 }
 // Computed field returns only bounded scalar destinations, exact array size,
@@ -222,7 +241,7 @@ export async function readProductionPressure(env,profileRecordId,read,{observePe
     pressure.idleExceptions=rows.length-active.length;
     pressure.unfinished=rows.length;
     if(!pressure.known)return {mode:config.mode,...pressure};
-    const pendingRows=await read("production_requests?select=id,output_plan_status,pressure_plan:studio_pressure_plan_5098,idea_candidates(content_profile_id),production_request_outputs(id,platform,output_type,enabled,platform_output_id)&request_status=eq.Submitted"
+    const pendingRows=await read("production_requests?select=id,output_plan_status,pressure_plan:studio_pressure_plan_5098,request_status,promoted_content_item_id,step:production_job->>step,route:production_job->>route,detail:production_job->>detail,stamp_at:production_job->>updated_at,parents:content_items!content_items_production_request_id_fkey(id),idea_candidates(content_profile_id,status,production_mode,production_source,parent_ref:payload->>Promoted_Content_Record_ID),production_request_outputs(id,platform,output_type,enabled,platform_output_id,content_item_id)&request_status=eq.Submitted"
       +"&promoted_content_item_id=is.null&production_notes=eq.origin%3Dautonomous"
       // An exactly bounded plan might reserve only one output. One extra
       // family over the whole global limit is sufficient proof of pressure.
