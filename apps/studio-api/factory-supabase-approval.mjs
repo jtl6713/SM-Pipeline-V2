@@ -45,6 +45,10 @@ const FACTORY_APPROVAL_SELECT = [
   "platform_publish_response", "platform_publish_response_text",
 ].join(",");
 const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
+// #5098: the profile reads only need the time zone from platform_setup
+// (~3.3 KB per profile); project its two keys (JSON values, same order).
+const PROFILE_ZONE_FIELDS = "id,airtable_record_id,market_name,tz_upper:platform_setup->Timezone,tz_lower:platform_setup->timezone";
+const setupZone = profile => profile.tz_upper || profile.tz_lower;
 const priorApprovalState = row => ["Approved for Publishing", "Published"].includes(String(row?.output_status || ""))
   || String(row?.review_status || "") === "Approved"
   || String(row?.publish_status || "") === "Published";
@@ -149,14 +153,14 @@ export async function factorySupabaseApprovalRows(env, ids, { bagCache = makeDas
     throw Error("Factory Supabase profile ownership unavailable");
   }
   const profiles = await supabaseRest(env,
-    "content_profiles?id=" + listFilter(profileUuids) + "&select=id,airtable_record_id,market_name,platform_setup&limit=21");
+    "content_profiles?id=" + listFilter(profileUuids) + "&select=" + PROFILE_ZONE_FIELDS + "&limit=21");
   if (!Array.isArray(profiles) || profiles.length !== profileUuids.length) {
     throw Error("Factory Supabase profile ownership incomplete");
   }
   const profileMap = new Map(profiles.map(row => [row.id, row.airtable_record_id]));
   const profileMarkets = new Map(profiles.map(row => [row.id, row.market_name]));
   const profileZones = new Map(profiles.map(row => [row.id, maeNormalizeTimeZone(
-    row.platform_setup?.Timezone || row.platform_setup?.timezone || maeTimeZoneFromTheme(row.market_name),
+    setupZone(row) || maeTimeZoneFromTheme(row.market_name),
   )]));
   const result = new Map();
   for (const id of unique) {
@@ -279,7 +283,7 @@ export async function factorySupabaseReservationRows(env, ids, { rest = (query) 
   if (env.STUDIO_3096_MAE_JOINED_READ_DISABLED === "true")
     return factorySupabaseApprovalRows(env, ids);
   const unique = validIds(ids);
-  const profileFields = "id,airtable_record_id,market_name,platform_setup";
+  const profileFields = PROFILE_ZONE_FIELDS;
   const select = FACTORY_APPROVAL_SELECT
     + ",reservation_content:content_items!platform_outputs_content_item_id_fkey(id,airtable_record_id,content_profile_id,reservation_profile:content_profiles!content_items_content_profile_id_fkey("+profileFields+"))"
     + ",reservation_direct_profile:content_profiles!platform_outputs_content_profile_id_fkey("+profileFields+")";
@@ -290,7 +294,7 @@ export async function factorySupabaseReservationRows(env, ids, { rest = (query) 
   const result = new Map();
   const object = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
   const zoneOf = profile => maeNormalizeTimeZone(
-    profile.platform_setup?.Timezone || profile.platform_setup?.timezone || maeTimeZoneFromTheme(profile.market_name));
+    setupZone(profile) || maeTimeZoneFromTheme(profile.market_name));
   for (const joined of rows) {
     if (!object(joined)) throw Error("MAE canonical output projection invalid");
     const {reservation_content:content,reservation_direct_profile:directProfile,...row} = joined;

@@ -15,7 +15,7 @@ import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
-import { supabaseRest, readSupabaseContentProfile, listSupabaseContentPlatformOutputs, studioSideTableRead as finishedVideoCanonicalRead } from "./supabase-pipeline-reads.mjs";
+import { supabaseRest, readSupabaseContentProfile, listSupabaseContentPlatformOutputs, listSupabaseContentOutputRenderViews, studioSideTableRead as finishedVideoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { stageFinishedVideoGroupMember, finishedVideoStageReceipt, finishedVideoTikTokDraftDelivered } from "./az-finished-staging.mjs";
 import { finishedReservationRecoveryError, recoverFinishedVideoReservation } from "./az-finished-reservation-recovery.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
@@ -14446,7 +14446,7 @@ export async function studioHealPartialRenderStall(env, options = {}) {
       || studioFirstLinkedId(f(row, "Content Items"));
     if (!contentId) continue;
     try {
-      const listed = await listSupabaseContentPlatformOutputs(env, contentId, { limit: 40 });
+      const listed = await listSupabaseContentOutputRenderViews(env, contentId, { limit: 40 });
       const views = (listed || []).map((record) => partialRenderStallOutputView(record, f));
       if (!partialRenderStallDecision(preview, views, now, requestId)) continue;
       const fresh = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
@@ -14455,7 +14455,7 @@ export async function studioHealPartialRenderStall(env, options = {}) {
         continue;
       }
       const job = parseStudioProductionJob(fresh);
-      const liveOutputs = await listSupabaseContentPlatformOutputs(env, contentId, { limit: 40 });
+      const liveOutputs = await listSupabaseContentOutputRenderViews(env, contentId, { limit: 40 });
       const confirmed = partialRenderStallDecision(
         job,
         (liveOutputs || []).map((record) => partialRenderStallOutputView(record, f)),
