@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1377-monitor-proof-4874: preserve open revisions, require complete linked reads for production monitoring and avoid duplicate work on conflicting plans. Includes main through #5277.
+2026-12-20 CT — 0.10.1378-shared-feed-crop-4874: recognize one shared 4:5 feed derivative for two verified placements. Keep all hold and ownership checks.
