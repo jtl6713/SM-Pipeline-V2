@@ -82,7 +82,7 @@ test("unlinked submitted census uses bounded canonical reads and reopens after d
   assert.match(paths[2],/request_status=eq.Submitted/);
   assert.match(paths[2],/promoted_content_item_id=is.null/);
   assert.match(paths[2],/limit=21/);
-  assert.match(paths[2],/production_request_outputs\(id,platform,output_type,enabled,platform_output_id\)/);
+  assert.match(paths[2],/production_request_outputs\(id,platform,output_type,enabled,platform_output_id,content_item_id\)/);
   pending=[];
   assert.equal((await readProductionPressure({},"recProfile",read)).defer,false);
 });
@@ -403,4 +403,20 @@ test("#4874 cap the idle allowance even with a larger inactive backlog",async()=
  const r=await readProductionPressure({},"recProfile",async path=>path.startsWith("content_profiles?")?[{id:P1}]:
    path.startsWith("platform_outputs?")?sample:[]);
  assert.equal(r.idleExceptions,8);assert.equal(r.profile,2);assert.equal(r.global,2);
+});
+
+test("#4874 a single pre-incident stranded stamp retains global capacity and immediately counts again on progress",()=>{
+ const items=["Instagram","Facebook","TikTok","YouTube"].map(platform=>({platform,output_type:"Video"}));
+ const family={id:P2,request_status:"Submitted",promoted_content_item_id:null,parents:[],step:"stamp",
+   stamp_at:"2026-12-17T17:09:50Z",route:"uploaded:photo_sequence",detail:"Waiting for complete committed platform destination handoff",
+   idea_candidates:{content_profile_id:P1,status:"Generated",production_mode:"automatic",production_source:"idea",parent_ref:null},
+   output_plan_status:"Ready",output_plan:{items},production_request_outputs:items.map((x,i)=>({...x,id:uuidForLabel("link"+i),enabled:true,content_item_id:null,platform_output_id:null}))};
+ const run=(row,b=1)=>evaluateCommittedPressure(evaluateProductionPressure(rows(5,b),P1,enforce,5),[row],enforce,P1);
+ const ok=run(family);assert.equal(ok.defer,false);assert.equal(ok.strandedProfileBudget,4);
+ assert.equal(ok.effectiveGlobal,10);assert.equal(ok.effectiveProfile,5);
+ assert.equal(run(family,7).defer,true);
+ for(const patch of [{parents:[{id:P3}]},{parents:null},{stamp_at:"2026-12-20T00:00:00Z"},{step:"render"},
+    {idea_candidates:{...family.idea_candidates,status:"Approved"}},{promoted_content_item_id:P3},
+    {production_request_outputs:family.production_request_outputs.map(o=>({...o,content_item_id:P3}))}])
+    assert.equal(run({...family,...patch}).defer,true);
 });
