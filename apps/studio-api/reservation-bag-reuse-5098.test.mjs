@@ -75,3 +75,36 @@ test("invalid version or stored mismatch never reuses bags", async () => {
   const s2 = { current: makeRow(801) }; const m2 = mock(s2);
   assert.deepEqual(await factorySupabaseReservationRows(env, [ID], { rest: m2.rest, bagCache: cache, now: Date.now() }), await plain(s2));
 });
+
+test("approval read reuses unchanged bags and returns exactly the original result", async () => {
+  const { factorySupabaseApprovalRows } = await import("./factory-supabase-approval.mjs");
+  const env2 = { STUDIO_WRITE_SOURCE: "supabase", STUDIO_PHASE6_WRITE_SOURCE: "supabase", SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "mock-only" };
+  let current = makeRow(900); current.row.content_item_id = null;
+  const log = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = new URL(String(url)); const select = u.searchParams.get("select") || "";
+    if (u.pathname.endsWith("/content_profiles")) return Response.json([profile]);
+    if (!u.pathname.endsWith("/platform_outputs")) return Response.json([]);
+    log.push(select);
+    if (select.startsWith("airtable_record_id,studio_row_version,")) return Response.json([{ airtable_record_id: ID, studio_row_version: current.version, error_messages: current.row.error_messages, selected_assets: current.row.selected_assets, render_clip_list: current.row.render_clip_list }]);
+    const top = select.split(","); const out = {};
+    for (const f of FIELDS) if (top.includes(f)) out[f] = current.row[f];
+    if (top.includes("studio_row_version")) out.studio_row_version = current.version;
+    return Response.json([out]);
+  };
+  try {
+    const cache = memCache(), t0 = Date.parse("2026-12-20T17:00:00Z");
+    const plainResult = await factorySupabaseApprovalRows(env2, [ID], { bagCache: null });
+    log.length = 0;
+    assert.deepEqual(await factorySupabaseApprovalRows(env2, [ID], { bagCache: cache, now: t0 }), plainResult);
+    assert.equal(log.length, 2);
+    log.length = 0;
+    assert.deepEqual(await factorySupabaseApprovalRows(env2, [ID], { bagCache: cache, now: t0 + 60000 }), plainResult);
+    assert.deepEqual(log.length, 1); assert.doesNotMatch(log[0], /error_messages|selected_assets|render_clip_list/);
+    current = makeRow(901, "z"); current.row.content_item_id = null; log.length = 0;
+    const changed = await factorySupabaseApprovalRows(env2, [ID], { bagCache: cache, now: t0 + 120000 });
+    assert.deepEqual(changed, await factorySupabaseApprovalRows(env2, [ID], { bagCache: null }));
+    assert.equal(changed.get(ID).row.error_messages.Studio_3096_Historical_Qualification.note, "z");
+  } finally { globalThis.fetch = original; }
+});
