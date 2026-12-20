@@ -1,0 +1,128 @@
+name: Supabase egress hourly report (#5098)
+
+# Read-only. Reads the Worker's own compacted hourly egress totals from R2
+# (written by apps/studio-api/egress-rollup-5098.mjs) and keeps ONE rolling
+# comment on #5098 up to date. No database reads, no Worker or provider log
+# queries, no deploys, no secrets printed.
+on:
+  schedule:
+    - cron: "20 * * * *"
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: "Completed hours to show (1-24)"
+        required: false
+        default: "8"
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: supabase-egress-hourly-5098
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER_VERSION: 4.123.0
+      PREFIX: studio/state/egress-rollup-5098/v1/hours
+      HOURS: ${{ github.event.inputs.hours || '8' }}
+    steps:
+      - name: Resolve the Worker's STUDIO_MEDIA bucket (read-only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$HOURS" =~ ^([1-9]|1[0-9]|2[0-4])$ ]] || { echo "hours must be 1-24"; exit 1; }
+          curl -fsS --max-time 25 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/chicagoshining-studio-api/settings" \
+            -o /tmp/settings.json
+          bucket=$(jq -er '[.result.bindings[]|select(.name=="STUDIO_MEDIA")][0]|(.bucket_name // .bucket)' /tmp/settings.json)
+          [[ "$bucket" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { echo "unexpected bucket identity"; exit 1; }
+          echo "$bucket" > /tmp/bucket.txt
+
+      - name: Install pinned Wrangler
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/wr && cd /tmp/wr
+          npm init -y >/dev/null 2>&1
+          npm install --no-save "wrangler@$WRANGLER_VERSION" >/dev/null 2>&1
+          test "$(./node_modules/.bin/wrangler --version | tr -d '\r\n')" = "$WRANGLER_VERSION"
+
+      - name: Read completed hourly reports from R2 (read-only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bucket=$(cat /tmp/bucket.txt)
+          mkdir -p /tmp/hours
+          now_hour=$(( $(date -u +%s) / 3600 ))
+          found=0
+          for i in $(seq 1 "$HOURS"); do
+            h=$(( now_hour - i ))
+            if (cd /tmp/wr && ./node_modules/.bin/wrangler r2 object get "$bucket/$PREFIX/$h.json" --remote --pipe) \
+                 >"/tmp/hours/$h.json" 2>/tmp/wr-err.txt && jq -e '.schema==1' "/tmp/hours/$h.json" >/dev/null 2>&1; then
+              found=$((found+1))
+            else
+              rm -f "/tmp/hours/$h.json"
+            fi
+          done
+          echo "hours_found=$found of $HOURS"
+
+      - name: Build the report
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, glob, os
+          names = {
+            "projected:89002adb": "Factory approval read",
+            "projected:0b387037": "Factory reservation read",
+            "projected:e3b94789": "production_requests full rows",
+            "projected:f810afc8": "ready automatic-library drafts",
+            "projected:c776723b": "Home dashboard narrow scan",
+            "projected:c947a4a0": "past-due heal (full)",
+            "projected:2fd8600f": "Home 7-day history (full)",
+            "projected:03634b53": "management output read",
+            "projected:f1858782": "media library read",
+          }
+          hours = sorted((json.load(open(p)) for p in glob.glob("/tmp/hours/*.json")), key=lambda r: r["hour"], reverse=True)
+          lines = ["<!-- egress-hourly-5098 -->", "**Supabase egress, hourly (Worker self-reported)**", "",
+                   "Lower bound of bytes the Studio Worker received from Supabase REST (all isolates that persisted). Not billed egress; the Supabase usage page is authoritative. Updated hourly by `supabase-egress-hourly-5098.yml`.", ""]
+          if not hours:
+            lines.append("_No completed hourly reports yet (first report appears about 70 minutes after deploy)._")
+          else:
+            lines += ["| Hour (UTC) | MB/min | ≈ GB/day | minutes observed | isolate files |", "|---|---:|---:|---:|---:|"]
+            for r in hours:
+              mbm = r["decoded_utf8_lower_bound"] / 60 / 1e6
+              lines.append(f'| {r["start"][:13].replace("T"," ")}:00 | {mbm:.2f} | {mbm*1440/1000:.1f} | {r["minutes_observed"]} | {r["raw_objects"]} |')
+            latest = hours[0]
+            lines += ["", f'**Top reads, {latest["start"][:13].replace("T"," ")}:00 UTC**', "",
+                      "| MB/min | responses | rows | B/row | read | endpoint | lane |", "|---:|---:|---:|---:|---|---|---|"]
+            for g in latest["groups"][:15]:
+              b = g["decoded_utf8_lower_bound"]; rows = g["returned_array_rows"]
+              label = names.get(g["projection"], "`" + str(g["projection"]).replace("projected:", "") + "`")
+              lines.append(f'| {b/60/1e6:.3f} | {g["completed_responses"]} | {rows} | {round(b/max(rows,1))} | {label} | {g["endpoint"]} | {g["lane"]} |')
+          open("/tmp/report.md", "w").write("\n".join(lines) + "\n")
+          PY
+          cat /tmp/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "Update the rolling #5098 comment"
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          id=$(gh api --paginate "repos/$REPO/issues/5098/comments?per_page=100" \
+                 --jq '.[]|select(.user.login=="github-actions[bot]" and (.body|startswith("<!-- egress-hourly-5098 -->")))|.id' | tail -1)
+          if [[ -n "$id" ]]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@/tmp/report.md >/dev/null
+            echo "updated comment $id"
+          else
+            gh api -X POST "repos/$REPO/issues/5098/comments" -F body=@/tmp/report.md --jq .html_url
+          fi
