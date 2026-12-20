@@ -69,9 +69,17 @@ jobs:
               found=$((found+1))
             else
               rm -f "/tmp/hours/$h.json"
+              # Fixed categories and numeric codes only; never echo error text.
+              if grep -qiE "not found|NoSuchKey|does not exist|\b404\b|10007" /tmp/wr-err.txt; then
+                echo "hour $h: not_found"
+              else
+                echo "hour $h: r2_read_error codes=$(grep -oE '\b[0-9]{4,5}\b' /tmp/wr-err.txt | sort -u | head -3 | tr '\n' ',')"
+                errors=$((${errors:-0}+1))
+              fi
             fi
           done
           echo "hours_found=$found of $HOURS"
+          if [[ "$found" == "0" && "${errors:-0}" -gt 0 ]]; then echo "R2 reads failed (not just missing)"; exit 1; fi
 
       - name: Build the report
         shell: bash
