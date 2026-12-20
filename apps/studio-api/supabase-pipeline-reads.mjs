@@ -2148,7 +2148,9 @@ const OVERVIEW_OUTPUT_SELECT = [
   "fb_publish_status", "ig_carousel_status", "ig_carousel_next_retry_at",
   "ig_carousel_child_count", "ig_carousel_children_ready_count", "fb_resolved_publish_mode",
   // Only Home uses the canonical server-side read projection; no receipt is mutated.
-  "error_messages:studio_home_overview_error_messages",
+  // #5098: the Home-only projection also drops 10 large receipts no Home/overview
+  // path reads (home-dashboard-error-messages-5098.test.mjs guards this).
+  "error_messages:studio_home_dashboard_error_messages",
   "created_at",
 ].join(",");
 

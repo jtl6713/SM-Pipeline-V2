@@ -158,7 +158,7 @@ test("Home reads bounded pages using only the lean computed error projection",as
     if(p.pathname.endsWith("/platform_outputs")){
       pageCalls.push(p);
       assert.equal(p.searchParams.get("limit"),"250");
-      assert.ok(p.searchParams.get("select").split(",").includes("error_messages:studio_home_overview_error_messages"));
+      assert.ok(p.searchParams.get("select").split(",").includes("error_messages:studio_home_dashboard_error_messages"));
       assert.ok(!p.searchParams.get("select").split(",").includes("error_messages"));
       const rows=Number(p.searchParams.get("offset"))===0?Array.from({length:250},(_,i)=>({airtable_record_id:"rec"+String(i).padStart(14,"0"),content_profile_id:uuid,platform:"Facebook",output_status:"Approved for Publishing"})):[];
       return {ok:true,text:async()=>JSON.stringify(rows)};
