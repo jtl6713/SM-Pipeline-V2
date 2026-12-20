@@ -519,7 +519,7 @@ test("#2574 obsolete missing destination retry is revived exactly once", async (
 test("#2574 overdue photo-ready priority does not bypass backoff or monitoring", async () => {
   const src = await readFile(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
   assert.match(src, /const overdueReadyIds = enqueued/);
-  assert.match(src, /priorityIdeaIds: \[\.\.\.new Set\(\[\.\.\.priorityVibeIdeaIds, \.\.\.overdueReadyIds\]\)\]/);
+  assert.match(src, /priorityIdeaIds: \[\.\.\.new Set\(\[\.\.\.priorityVibeIdeaIds, \.\.\.overdueReadyIds, \.\.\.selectedReadyIds\]\)\]/);
   const now = Date.parse("2026-11-22T01:00:00Z");
   const jobs = [
     { idea_id:"older", profile_id:"nyc", status:"queued", next_attempt_ms:0, created_at:"2026-11-01T00:00:00Z" },
@@ -1183,4 +1183,16 @@ test("#4874 overdue retries outside new-Idea discovery share the oldest-due lane
     assert.deepEqual(select({...old,...patch}),["fresh","review"]);
  const committed={...old,idea_id:"bound",stage:"awaiting_i4",production_request_id:"recBound",next_attempt_ms:now-1};
  assert.deepEqual(select(old,[committed]),["bound","review"]);
+});
+
+test("#4874 accepted narrated first turn survives discovery rotation and preserves commitments and limits",()=>{
+ const nowMs=200000, selected={status:"queued",stage:"discovered",next_attempt_ms:0,attempts:0,
+   idea_id:"new",profile_id:"ny",production_request_id:"recReadyReq000001",selected_photo_revision:"bc95ff59-9c38-4795-9934-eb7e2b709771"};
+ const retry={idea_id:"older",profile_id:"ny",status:"retry_wait",next_attempt_ms:1};
+ const pick=(job,extra=[])=>readyProductionSelectJobs([retry,job,...extra],{nowMs,priorityIdeaIds:["older"]}).map(x=>x.idea_id);
+ assert.deepEqual(pick(selected,[{idea_id:"monitor",profile_id:"la",status:"awaiting_review"}]),["new","monitor"]);
+ assert.deepEqual(pick(selected,[{...retry,idea_id:"commit",stage:"awaiting_i4",production_request_id:"recBound"}]),["commit"]);
+ for(const patch of [{selected_photo_revision:"bad"},{production_request_id:null},{next_attempt_ms:nowMs+1},
+   {next_attempt_ms:100,consecutive_admission_deferrals:1},{status:"blocked"}])
+   assert.deepEqual(pick({...selected,...patch}),["older"]);
 });

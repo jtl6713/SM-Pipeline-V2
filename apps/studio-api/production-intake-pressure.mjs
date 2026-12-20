@@ -159,7 +159,20 @@ export function createProductionPressureReadCoalescer(read){
   };
 }
 
-export async function readProductionPressure(env,profileRecordId,read,{observePending,readyDraft}={}){
+// Draft preparation only. The caller already validated ordered canonical
+// assets and profile. Reserve one primary per platform plus BOTH possible
+// Story extras for non-Photo Sets. The saved plan and enabled rows still
+// require independent parity before promotion. Keep all existing gates.
+function preparationReserve(selection,fallback){
+  const platforms=selection?.platforms,ids=selection?.ids;
+  if(!selection || selection.request_id || !["Photo Set","Feed Post","Carousel"].includes(selection.content_type) ||
+      !Array.isArray(platforms) || !platforms.length || new Set(platforms).size!==platforms.length ||
+      platforms.some(p=>!["Instagram","Facebook","YouTube","TikTok"].includes(p)) ||
+      !Array.isArray(ids) || ids.length<2 || ids.length>50 || new Set(ids).size!==ids.length ||
+      ids.some(id=>!/^rec[A-Za-z0-9]{14}$/.test(id)))return fallback;
+  return platforms.length+(selection.content_type==="Photo Set"?0:2);
+}
+export async function readProductionPressure(env,profileRecordId,read,{observePending,readyDraft,validatedSelection}={}){
   const config=productionPressureConfig(env);
   if(config.mode==="off")return {mode:config.mode,known:false,defer:false,reason:null};
   try{
@@ -176,7 +189,7 @@ export async function readProductionPressure(env,profileRecordId,read,{observePe
       +"&limit="+(config.globalLimit+1));
     if(!Array.isArray(rows)||rows.some(row=>!canonicalUuid(row?.content_profile_id)))
       throw Error("output profile identity unavailable");
-    let reservation={count:config.admissionReserve,verified:false};
+    let reservation={count:preparationReserve(validatedSelection,config.admissionReserve),verified:false};
     if(readyDraft){
       if(!/^rec[A-Za-z0-9]{14}$/.test(String(readyDraft.recordId||"")))throw Error("draft identity unavailable");
       const draftRows=await read("production_requests?airtable_record_id=eq."+encodeURIComponent(readyDraft.recordId)

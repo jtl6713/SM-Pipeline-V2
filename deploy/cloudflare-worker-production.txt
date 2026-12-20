@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1379-fanout-turn-4874: allow a newly reserved turn to reach the next guarded slot. No immediate retry, lease authority, extra poll or capacity change.
+2026-12-20 CT — 0.10.1380-photo-admission-4874: prioritize selected photos on first dispatch and reserve bounded package capacity. Preserve global, profile, lease and review gates.
