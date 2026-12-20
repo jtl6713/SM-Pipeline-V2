@@ -39,7 +39,7 @@ test("pressure is bounded and reopens when active inventory drains",async()=>{
   const read=async path=>{queries.push(path);return path.startsWith("content_profiles?")?[{id:P1}]:path.startsWith("production_requests?")?[]:rows(n);};
   const env={STUDIO_4632_BACKPRESSURE_MODE:"enforce"};
   assert.equal((await readProductionPressure(env,"recProfile",read)).defer,true);
-  assert.match(queries[1],/limit=21/);
+  assert.match(queries[1],/limit=29/);
   assert.match(queries[1],/do_not_publish=eq.false/);
   assert.match(queries[1],/output_caption.is.null/);
   assert.doesNotMatch(queries[1],/render_status\.not\.in/);
@@ -318,7 +318,7 @@ test("count only exact partially materialized links already in the physical inve
      return [asPressureRow(request)];
    },{observePending:value=>{observed=value}});
    assert.equal(paths.length,3);
-   assert.match(paths[1],/parent:content_items\(request:production_request_id\)/);
+   assert.match(paths[1],/parent:content_items\(request:production_request_id,producer:production_requests!content_items_production_request_id_fkey\(id,request_status,step:production_job->>step\)\)/);
    assert.equal(observed.families[0].reservedDestinations,res.committedBudget);
    return res;
  };
@@ -363,4 +363,44 @@ test("#4874 native preparation reserves primaries and possible extras without ne
  for(const bad of [undefined,{...selection,ids:[]},{...selection,request_id:"existing"},
    {...selection,platforms:["TikTok","TikTok"]},{...selection,content_type:"Video"}])
    assert.equal((await check(bad)).defer,true);
+});
+
+test("#4874 separate only positively idle exceptions on a complete inventory, without extra requests",async()=>{
+ const request=uuidForLabel("request"), parent={request,producer:{id:request,request_status:"Promoted",step:"escalated"}};
+ const idle={id:uuidForLabel("idle"),content_profile_id:P1,output_status:"In Production",parent,
+   remotion_job_id:null,open_claims:[],render_status:"Native Photo Route"};
+ const run=async (patch={},count=14)=>{
+   const calls=[];
+   const result=await readProductionPressure({},"recProfile",async path=>{
+     calls.push(path);
+     if(path.startsWith("content_profiles?"))return [{id:P1}];
+     if(path.startsWith("platform_outputs?"))return [...rows(0,count).map((r,i)=>({...r,id:uuidForLabel("active"+i)})),{...idle,...patch}];
+     return [];
+   });
+   assert.equal(calls.length,3);
+   assert.match(calls[1],/open_claims.state=in\.\(claimed,attached\)/);
+   assert.doesNotMatch(calls[1],/select=\*|error_messages|production_job,/);
+   return result;
+ };
+ const r=await run();
+ assert.equal(r.defer,false);assert.equal(r.unfinished,15);assert.equal(r.global,14);
+ assert.equal(r.idleExceptions,1);assert.equal(r.profile,0);
+ assert.equal((await run({render_status:"Blocked",parent:{request,producer:{...parent.producer,step:"render"}}})).defer,false);
+ for(const patch of [{remotion_job_id:"bound"},{open_claims:[{state:"attached"}]},{open_claims:[{state:"claimed"}]},
+   {open_claims:null},{parent:null},{parent:{...parent,request:uuidForLabel("other")}},
+   {parent:{request,producer:{...parent.producer,request_status:"Submitted"}}},
+   {parent:{request,producer:{...parent.producer,step:"render"}}},{render_status:"Rendering"},
+   {render_status:"Waiting in Render Queue"},{id:uuidForLabel("active0")},{output_status:"Ready for Review"}])
+    assert.equal((await run(patch)).defer,true);
+ assert.equal((await run({},28)).idleExceptions,0);
+});
+
+test("#4874 cap the idle allowance even with a larger inactive backlog",async()=>{
+ const request=uuidForLabel("owner");
+ const sample=Array.from({length:10},(_,i)=>({id:uuidForLabel("blocked"+i),content_profile_id:P1,
+   output_status:"In Production",render_status:"Blocked",remotion_job_id:null,open_claims:[],
+   parent:{request,producer:{id:request,request_status:"Promoted",step:"render"}}}));
+ const r=await readProductionPressure({},"recProfile",async path=>path.startsWith("content_profiles?")?[{id:P1}]:
+   path.startsWith("platform_outputs?")?sample:[]);
+ assert.equal(r.idleExceptions,8);assert.equal(r.profile,2);assert.equal(r.global,2);
 });
