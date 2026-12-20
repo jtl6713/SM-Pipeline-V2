@@ -19527,7 +19527,7 @@ function timedScriptAssetLabel(asset, index) {
       ? `<div class="subtle">Asset plan: ${escapeHtml(r.asset_readiness)}${sourceLabel ? " · " + escapeHtml(sourceLabel) : ""}${checklist.length ? " · Capture: " + escapeHtml(checklist.join("; ")) : ""}</div>`
       : "";
     const watchMarkup = ideaInlineWatchHtml(r,{showProgress:false,compact:true});
-    const progress=studioSession?.permissions?.tenant_admin&&r.production_mode==="automatic"
+    const progress=typeof studioSession!=="undefined"&&studioSession?.permissions?.tenant_admin&&r.production_mode==="automatic"
       ? `<div class="subtle"><button type="button" class="manage-button" data-idea-diagnostic="${escapeHtml(r.id)}">Check production progress</button><div role="status" aria-live="polite" data-idea-diagnostic-result></div></div>` : "";
     const secondary = deleteAction+promote+timeline;
     const more = secondary ? `<details class="idea-more-actions"><summary aria-label="More actions" title="More actions">⋯</summary><div class="idea-more-panel">${secondary}</div></details>` : "";
