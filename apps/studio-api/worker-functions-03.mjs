@@ -1,4 +1,4 @@
-import {distinctHighPhotoCount} from './existing-library-auto-selection.mjs';
+import {distinctHighPhotoCount,automaticPhotoDiscoveryCount} from './existing-library-auto-selection.mjs';
 import { ordinaryPhotoReadyDraft, photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
 import { stagedMetaGallery4522, metaGalleryStageFields4522, completedMetaGallery4522, producerOwnsMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
@@ -868,7 +868,7 @@ export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false
     f(idea,"Studio_Production_Mode")==="automatic"&&f(idea,"Studio_Production_Source")==="idea"&&
     f(idea,"Asset_Sourcing_Mode")==="existing"&&f(idea,"Studio_Photo_Wait_Status")==="Waiting"&&
     f(idea,"Studio_Candidate_Manual_Selection")!==true&&!f(idea,"Studio_Hold_At")&&!f(idea,"Test_Run_ID")&&
-    ["Carousel","Photo Set","Feed Post"].includes(f(idea,"Production_Content_Type"));
+    ["Carousel","Photo Set","Feed Post","Vertical Short Video"].includes(f(idea,"Production_Content_Type"));
   const minimum=automaticOriginalPhotos&&f(idea,"Production_Carousel_Slide_Count_Mode")==="Exact"?Math.max(configuredMinimum,Number(f(idea,"Production_Carousel_Slide_Count"))||1):configuredMinimum;
   const loadPage = offset => listSupabaseAssetLibraryRecords(env, {
     limit: scanLimit, searchTokens: filterKeys, kind: "photo",automaticOriginalPhotos,
@@ -940,7 +940,8 @@ export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false
   };
   rankPage(records);
   // Keep DB load bounded. A truncated candidate scan is not proof of shortage.
-  const qualifiedCount=()=>candidateOnly?distinctHighPhotoCount(ranked):ranked.length;
+  const qualifiedCount=()=>automaticOriginalPhotos ? automaticPhotoDiscoveryCount(idea.fields,ranked,profileId,ideaLibraryRejectReason)
+    : candidateOnly?distinctHighPhotoCount(ranked):ranked.length;
   if (packed?.has_more && qualifiedCount() < minimum && packed.offset) {
     const nextOffset = packed.offset;
     requireHealthy();
@@ -1536,7 +1537,7 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
   // ownership. Match within that scope rather than repeatedly selecting
   // assets that the downstream gate correctly refuses.
   const candidateOnly = f(idea,"Studio_Production_Mode")==="automatic" && f(idea,"Studio_Production_Source")==="idea";
-  const matches = await ideaPhotoWaitStage("rank_stills", () => rankStillsForIdeaPhotoWait(env, idea,{candidateOnly}));
+  const matches = await ideaPhotoWaitStage("rank_stills", () => rankStillsForIdeaPhotoWait(env, idea,{candidateOnly,automaticDiscovery:!force&&!rematch&&!requestRecord}));
   // An explicit Find images now bypasses incomplete intake batches. Do not
   // perform up to 20 serial Airtable batch scans for a forced request: they can
   // exhaust its Worker budget before the already-classified photos attach.

@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1371-submitted-parent-wait-4874: keep #5255 listener ownership checks and separate parentless Submitted stamp waits from committed I4 priority. No I3 replay or additional discovery.
+2026-12-20 CT — 0.10.1372-existing-photo-discovery-4874: prefer eligible original photos for automatic Use Existing discovery including vertical shorts. Preserve bounded pagination, exact selection checks and expose ordinary Runner deferrals without spending attempts.

@@ -386,8 +386,9 @@ def worker_shared_workload_lease():
         return jsonify({"ok": False, "error": "invalid_lease_identity"}), 422
     try:
         recovery_probe = False
+        denial = []
         if action == "claim":
-            granted = workload_governor.claim_worker_heavy(idea_id, token)
+            granted = workload_governor.claim_worker_heavy(idea_id, token, denial=denial)
         elif action == "claim_autonomous_library_fanout":
             granted = workload_governor.claim_worker_fanout_heavy(idea_id, token)
         elif action in {"claim_selected_vo", "claim_selected_photo_fanout"}:
@@ -434,7 +435,10 @@ def worker_shared_workload_lease():
         return jsonify({"ok": False, "error": "admission_store_unavailable"}), 503
     # All errors and lack of capacity fail closed; no side effects to source
     # idea status, R2 queues, Supabase or provider publication.
-    response = jsonify({"ok": True, "admitted": granted, "retry_after_seconds": 30, "recovery_probe": recovery_probe})
+    result = {"ok": True, "admitted": granted, "retry_after_seconds": 30, "recovery_probe": recovery_probe}
+    if not granted and denial:
+        result["denial_reason"] = denial[0]
+    response = jsonify(result)
     response.headers["Cache-Control"] = "no-store"
     if not granted:
         response.headers["Retry-After"] = "30"

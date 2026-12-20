@@ -53,3 +53,16 @@ export function existingLibraryNativeSelection(fields,matches,profileId,options)
 export function existingLibraryNarratedSelection(fields,matches,profileId,options){
  return selectExistingLibraryPhotos(fields,matches,profileId,options,true);
 }
+
+// A nearby but unrelated still may be high confidence for a name search
+// yet fail the exact narrated location check. Never let it stop page two.
+export function automaticPhotoDiscoveryCount(fields,rows,profileId,rejectReason){
+ const narrated=fields.Production_Content_Type==='Vertical Short Video';
+ const place=locality(fields.Primary_Location);
+ const rejected=new Set(productionPhotoWaitRejectedIds(fields.Production_Config_Notes));
+ return distinctHighPhotoCount(rows.filter(m=>{
+   if(!id(m?.id)||m.record?.id!==m.id||m.confidence!=='high'||rejected.has(m.id))return false;
+   if(narrated&&(!place||place!==locality(m.record.fields?.Location)))return false;
+   return qualifyAutomaticIdeaPhoto(m.record,profileId,{rejectReason,requireRawRole:true,requireExplicitEligibility:true}).ok;
+ }));
+}

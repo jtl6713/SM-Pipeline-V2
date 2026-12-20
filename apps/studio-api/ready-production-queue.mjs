@@ -1,3 +1,4 @@
+import { WORKER_CLAIM_DENIALS } from "./worker-shared-admission.mjs";
 import { formalFactoryApprovalReady } from "./review-package-readiness.mjs";
 /**
  * Durable Ready-to-produce dispatcher state.
@@ -419,6 +420,7 @@ export async function readyProductionRead(bucket, ideaId) {
  * a lease, retry, identity, human gate or terminal outcome.
  */
 const ADMISSION_DEFERRAL_REASONS = new Set([
+  ...WORKER_CLAIM_DENIALS,
   "capacity_or_circuit", "global_rpc_unconfirmed", "global_capacity_denied",
   "invalid_lease_identity", "shared_admission_not_configured",
   "broker_redirect_rejected", "broker_auth_denied", "broker_request_rejected",

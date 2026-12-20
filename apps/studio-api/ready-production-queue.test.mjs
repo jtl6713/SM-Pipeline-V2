@@ -674,7 +674,7 @@ test("#3094 admission deferral receipts distinguish broker failures, preserve wa
 
 test("#3094 dispatcher journals all three preclaim denial branches and exposes read-only diagnostics", async () => {
   const source = await readFile(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
-  assert.match(source, /await deferAdmission\(job, admission\.reason\)/);
+  assert.match(source, /await deferAdmission\(job, admission\.denial_reason \|\| admission\.reason\)/);
   assert.match(source, /await deferAdmission\(job, "global_rpc_unconfirmed"\)/);
   assert.match(source, /await deferAdmission\(job, "global_capacity_denied"\)/);
   assert.match(source, /admission_deferrals: outcome\.admission_deferrals/);
@@ -1155,4 +1155,15 @@ test("#4874 due I4 commitments drain before prepared Drafts without overriding l
   assert.deepEqual(readyProductionSelectJobs([draft,monitor,backed,leased,unbound,submitted],opts).map(x=>x.idea_id),["submitted","monitor"]);
   assert.deepEqual(readyProductionSelectJobs([draft,monitor,backed,leased,unbound],opts).map(x=>x.idea_id),["draft","monitor"]);
   assert.deepEqual(readyProductionSelectJobs([draft,monitor,{...leased,lease_expires_ms:now-1}],opts).map(x=>x.idea_id),["leased","monitor"]);
+});
+
+test("precise governor reasons survive deferral without spending a production attempt", async()=>{
+  for (const reason of ["database_circuit","lease_conflict","fanout_turn_reserved","worker_capacity","maintenance_active"]) {
+    const bucket = new FakeR2();
+    const {job}=await readyProductionEnqueue(bucket,{ideaId:"recReadyIdea000003",profileId:"recReadyProfile001"});
+    const result=await readyProductionRecordAdmissionDeferral(bucket,job,reason,100_000);
+    assert.equal(result.last_admission_denial,reason);
+    assert.equal(result.attempts,0);
+    assert.equal(result.next_attempt_ms,190_000);
+  }
 });
