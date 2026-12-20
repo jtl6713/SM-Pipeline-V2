@@ -1,3 +1,4 @@
+import { scanDashboardOutputs, makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
 import {recordSupabaseEgressSample,withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import {FACTORY_2593_IDS,factory2593InspectionSourceRow} from "./factory-creative-qa-2593.mjs";
 import {historicalTikTokCatchupIds} from "./historical-backlog-mae.mjs";
@@ -5402,6 +5403,28 @@ export async function listSupabaseContentItems(env, { profileAirtableId, limit =
   };
 }
 
+/**
+ * #5098: the overview's original paging (250-row offset pages ordered by
+ * output_number desc, airtable_record_id asc, 10,000-row ceiling), for any select.
+ */
+export async function overviewOffsetScan(get,path,{outCeiling,signal=null,onProgress=()=>{}}){
+  const rows=[];
+  let offset=0;
+  while(rows.length<outCeiling){
+    if(signal?.aborted) throw new Error("Home source scan aborted");
+    const limit=Math.min(250,outCeiling-rows.length);
+    onProgress({offset,completed:rows.length});
+    const page=await get(`${path}&order=output_number.desc.nullslast,airtable_record_id.asc&limit=${limit}&offset=${offset}`);
+    if(!Array.isArray(page)||page.length>limit) throw new Error("Supabase overview output page is not an array or exceeds limit");
+    rows.push(...page);
+    onProgress({offset,completed:rows.length});
+    if(page.length<limit)break;
+    offset+=page.length;
+  }
+  if(rows.length>=outCeiling)throw new Error("Profiles overview outputs exceeded complete-scan safety ceiling");
+  return rows;
+}
+
 export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], outputLimit = 10000, ideaLimit = 10000, includeIdeas = true, observation = null } = {}) {
   const ids = (profileAirtableIds || []).map((id) => String(id || "").trim()).filter(Boolean);
   if (!ids.length) return { outputs: [], ideas: [], profilesMissing: true };
@@ -5463,29 +5486,37 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
     // profiles, filters, paging and Factory evidence; a failed page never
     // becomes an empty profile. A single deadline cancels every sibling read.
     const progress = new Map();
+    const overviewRowCache = observation ? null : makeDashboardRowCache(env, "overview");
     const outputPromise = (async()=>{
       const outputGroups=[];
       for(let index=0;index<ids.length;index+=2){
         if(signal.aborted) throw new Error("Home source scan aborted");
         const group=await Promise.all(ids.slice(index,index+2).map(async profileId=>{
-          const rows=[];
           const uuid=profileUuidByAirtable.get(profileId);
+          if(!observation){
+            // #5098: changes-only scan. Same filter, select, page order and
+            // ceiling; unchanged rows come from R2, full rescan hourly.
+            const result=await scanDashboardOutputs({
+              get:path=>supabaseRest(env,path,{headers:pageHeaders,signal}),
+              scan:(get,path)=>overviewOffsetScan(get,path,{outCeiling,signal,onProgress:state=>progress.set(profileId,state)}),
+              basePath:`platform_outputs?content_profile_id=eq.${uuid}&${openOutputFilter}`,
+              select:OVERVIEW_OUTPUT_SELECT,ownerPart:"",profileUuid:uuid,cache:overviewRowCache,
+            });
+            return result.rows;
+          }
+          const rows=[];
           let offset=0;
           while(rows.length<outCeiling){
             if(signal.aborted) throw new Error("Home source scan aborted");
             const limit=Math.min(250,outCeiling-rows.length);
             progress.set(profileId,{offset,completed:rows.length});
-            const page=observation
-              ? await listSupabaseExceptionObservationPage(env,observation,{scope:"home",profileId,offset,limit,signal})
-              : await supabaseRest(env,
-                `platform_outputs?content_profile_id=eq.${uuid}&${openOutputFilter}&select=${OVERVIEW_OUTPUT_SELECT}&order=output_number.desc.nullslast,airtable_record_id.asc&limit=${limit}&offset=${offset}`,
-                {headers:pageHeaders,signal});
-            const records=observation?page.records:page;
+            const page=await listSupabaseExceptionObservationPage(env,observation,{scope:"home",profileId,offset,limit,signal});
+            const records=page.records;
             if(!Array.isArray(records)||records.length>limit) throw new Error("Supabase overview output page is not an array or exceeds limit");
             rows.push(...records);
             progress.set(profileId,{offset,completed:rows.length});
-            if(observation ? page.offset===null : records.length<limit)break;
-            offset=observation?page.offset:offset+records.length;
+            if(page.offset===null)break;
+            offset=page.offset;
           }
           if(rows.length>=outCeiling)throw new Error("Profiles overview outputs exceeded complete-scan safety ceiling");
           return rows;

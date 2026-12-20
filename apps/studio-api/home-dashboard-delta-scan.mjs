@@ -32,19 +32,25 @@ export function deltaSelectKey(select) {
   return (h >>> 0).toString(16).padStart(8, "0") + ":" + select.length;
 }
 
-/** R2-backed per-profile row cache. Never throws; a failure is a cache miss. */
-export function makeDashboardRowCache(env) {
+/**
+ * R2-backed per-profile row cache. Never throws; a failure is a cache miss.
+ * Each caller with a different filter/select owns its own namespace so two
+ * scans never overwrite each other's cache.
+ */
+export function makeDashboardRowCache(env, namespace = "") {
   const bucket = env?.STUDIO_MEDIA;
   if (env?.STUDIO_HOME_DELTA_SCAN === "false" || !bucket?.get || !bucket?.put) return null;
+  if (namespace && !/^[a-z0-9-]+$/.test(namespace)) throw new Error("Invalid delta cache namespace");
+  const prefix = CACHE_PREFIX + (namespace ? namespace + "/" : "");
   return {
     async load(profileUuid) {
       try {
-        const object = await bucket.get(CACHE_PREFIX + profileUuid + ".json");
+        const object = await bucket.get(prefix + profileUuid + ".json");
         return object ? JSON.parse(await object.text()) : null;
       } catch { return null; }
     },
     async save(profileUuid, data) {
-      try { await bucket.put(CACHE_PREFIX + profileUuid + ".json", JSON.stringify(data)); return true; } catch { return false; }
+      try { await bucket.put(prefix + profileUuid + ".json", JSON.stringify(data)); return true; } catch { return false; }
     },
   };
 }
@@ -66,10 +72,11 @@ function usableCache(cached, profileUuid, selectKey, now) {
 }
 
 /**
- * @param scan strictDashboardScan (keyset paging, identity and ceiling checks)
+ * @param scan (get, path, {profileUuid}) => rows: the caller's own paging,
+ *   ordering, identity and ceiling checks; result order follows it
  * @param basePath 'platform_outputs?<scope and open filters>' without select
  * @param select the ordinary full select
- * @param ownerPart the embed fields of `select` re-read on every scan
+ * @param ownerPart the embed fields of `select` re-read on every scan ("" if none)
  * @returns {Promise<{rows:object[], mode:string, fetched:number}>}
  */
 export async function scanDashboardOutputs({ get, scan, basePath, select, ownerPart, profileUuid, cache, now = Date.now() }) {
@@ -94,7 +101,7 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
 
   let narrow;
   try {
-    narrow = await scan(get, basePath + "&select=airtable_record_id,content_profile_id," + VERSION + "," + ownerPart, { profileUuid });
+    narrow = await scan(get, basePath + "&select=airtable_record_id,content_profile_id," + VERSION + (ownerPart ? "," + ownerPart : ""), { profileUuid });
   } catch { return full("full_after_narrow_failure"); }
   if (!narrow.every((row) => version(row[VERSION]))) return full("full_after_invalid_version");
 

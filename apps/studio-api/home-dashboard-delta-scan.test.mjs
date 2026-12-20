@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { scanDashboardOutputs, makeDashboardRowCache, deltaSelectKey, DELTA_FULL_SCAN_MS } from "./home-dashboard-delta-scan.mjs";
 import { strictDashboardScan } from "./home-dashboard-source.mjs";
+import { overviewOffsetScan } from "./supabase-pipeline-reads.mjs";
 
 const P = "11111111-1111-4111-8111-111111111111";
 const OTHER = "22222222-2222-4222-8222-222222222222";
@@ -38,7 +39,9 @@ function fakeDb({ versioned = true } = {}) {
     const f = q.get("airtable_record_id");
     if (f?.startsWith("gt.")) list = list.filter((r) => r.airtable_record_id > f.slice(3));
     if (f?.startsWith("in.(")) { const ids = new Set(f.slice(4, -1).split(",")); list = list.filter((r) => ids.has(r.airtable_record_id)); }
-    list = list.slice(0, Number(q.get("limit")));
+    if (q.get("order")?.startsWith("output_number.desc")) list.sort((a, b) => (b.output_number ?? -1) - (a.output_number ?? -1) || a.airtable_record_id.localeCompare(b.airtable_record_id));
+    const offset = Number(q.get("offset") || 0);
+    list = list.slice(offset, offset + Number(q.get("limit")));
     const fields = topFields(select);
     const page = list.map((r) => Object.fromEntries(fields.map(({ key, src }) => [key, structuredClone(r[src] ?? r[key] ?? null)])));
     if (select.includes("output_status")) db.fullSelectRows += page.length;
@@ -160,4 +163,46 @@ test("Home dashboard source uses the delta scan with the full open filter and ow
   const sql = fs.readFileSync(new URL("./migrations/20261220_home_delta_row_version_5098.sql", import.meta.url), "utf8");
   assert.match(sql, /grant execute on function public\.studio_row_version\(public\.platform_outputs\) to service_role/);
   assert.doesNotMatch(sql, /alter table|create trigger/i);
+});
+
+const V1_SELECT = "airtable_record_id,output_number,content_profile_id,output_status,error_messages:studio_home_overview_error_messages,created_at";
+const v1Scan = (db, cache, now) => scanDashboardOutputs({ get: db.get, scan: (get, path) => overviewOffsetScan(get, path, { outCeiling: 10000 }), basePath: BASE, select: V1_SELECT, ownerPart: "", profileUuid: P, cache, now });
+const v1Truth = (db) => overviewOffsetScan(db.get, BASE + "&select=" + V1_SELECT, { outCeiling: 10000 });
+
+test("v1 overview: delta keeps the original output_number order across pages and changes", async () => {
+  const db = fakeDb(), cache = memoryCache();
+  for (let n = 1; n <= 600; n++) db.put(n, { output_number: (n * 37) % 613 });
+  assert.equal((await v1Scan(db, cache, 1e12)).mode, "full_refresh");
+  db.put(5, { output_number: 9999, output_status: "Failed" });
+  db.put(601, { output_number: 1 });
+  db.rows.delete(rid(400));
+  db.fullSelectRows = 0;
+  const result = await v1Scan(db, cache, 1e12 + 60000);
+  assert.equal(result.mode, "delta");
+  assert.equal(result.fetched, 2);
+  assert.equal(db.fullSelectRows, 2);
+  assert.deepEqual(result.rows, await v1Truth(db));
+  assert.equal(result.rows[0].airtable_record_id, rid(5));
+  assert.ok(db.requests.some((p) => p.includes("select=airtable_record_id,content_profile_id,studio_row_version&order=output_number.desc")));
+});
+
+test("v1 overview ceiling still fails closed", async () => {
+  const db = fakeDb(); for (let n = 1; n <= 5; n++) db.put(n, { output_number: n });
+  await assert.rejects(overviewOffsetScan(db.get, BASE + "&select=" + V1_SELECT, { outCeiling: 5 }), /exceeded complete-scan safety ceiling/);
+});
+
+test("cache namespaces keep the Home and overview caches apart", async () => {
+  const keys = [];
+  const bucket = { get: async (k) => { keys.push(k); return null; }, put: async (k) => { keys.push(k); return {}; } };
+  await makeDashboardRowCache({ STUDIO_MEDIA: bucket }).load(P);
+  await makeDashboardRowCache({ STUDIO_MEDIA: bucket }, "overview").load(P);
+  assert.deepEqual(keys, ["studio-home-delta-5098/v1/" + P + ".json", "studio-home-delta-5098/v1/overview/" + P + ".json"]);
+  assert.throws(() => makeDashboardRowCache({ STUDIO_MEDIA: bucket }, "../x"), /namespace/);
+});
+
+test("v1 overview pack uses the delta scan only outside frozen audit observations", () => {
+  const src = fs.readFileSync(new URL("./supabase-pipeline-reads.mjs", import.meta.url), "utf8");
+  assert.match(src, /const overviewRowCache = observation \? null : makeDashboardRowCache\(env, "overview"\);/);
+  assert.match(src, /if\(!observation\)\{[\s\S]{0,200}scanDashboardOutputs\(\{[\s\S]{0,400}basePath:`platform_outputs\?content_profile_id=eq\.\$\{uuid\}&\$\{openOutputFilter\}`,\s*select:OVERVIEW_OUTPUT_SELECT,ownerPart:"",profileUuid:uuid,cache:overviewRowCache/);
+  assert.match(src, /listSupabaseExceptionObservationPage\(env,observation,\{scope:"home",profileId,offset,limit,signal\}\)/);
 });
