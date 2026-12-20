@@ -5,7 +5,7 @@ import { scopedAutonomousHandoffHealth } from "./autonomous-handoff-health-4632.
 import { readProductionPressure, createProductionPressureReadCoalescer } from "./production-intake-pressure.mjs";
 import { recordCommittedFamilyObservation } from "./recovery-shadow-family-observation.mjs";
 import { recordIdeaQualificationObservations } from "./recovery-shadow-idea-qualification.mjs";
-import { automaticSelectedIdeaAdmission, automaticSelectedDraftCandidate, automaticSelectedDraftAdmission, verifyEmptySelectedDraftRequest, qualifyAutomaticSelection, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
+import { automaticSelectedIdeaAdmission, automaticSelectedDraftCandidate, automaticSelectedDraftAdmission, verifyEmptySelectedDraftRequest, qualifyAutomaticSelection, nativeSelectionIdentity, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
 import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl, preparedLibraryDraftPriority } from "./ready-production-delivery.mjs";
 import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
@@ -149,6 +149,7 @@ import {
   readyProductionSelectJobs,
   overduePhotoReadyClaim,
   readyProductionRecoverPhotoReadyRematch,
+  readyProductionAssetWaitOnSameSelection,
 } from "./ready-production-queue.mjs";
 import { factoryGlobalPolicy, factoryGlobalAcceptsOutput } from "./factory-batch-global-policy.mjs";
 import {
@@ -11912,6 +11913,10 @@ async function discoverReadyProductionIdeas(env, { limit = 100 } = {}) {
         if(!productionModeRoutingEnabled(env)||!automaticSelectedDraftCandidate(idea.fields)||recoveryReads>=8)continue;
         recoveryReads++;
         try{
+          const candidate=automaticSelectedDraftCandidate(idea.fields);
+          const prior=await readyProductionRead(env.STUDIO_MEDIA,idea.id).catch(()=>null);
+          if(readyProductionAssetWaitOnSameSelection(prior,nativeSelectionIdentity(candidate),
+            firstLinkedRecordId(f(idea,"Content_Profile"))))continue;
           const existing=await readyProductionRequestForIdea(env,idea);
           if(automaticSelectedDraftAdmission(idea,existing)&&await verifyEmptySelectedDraftRequest(env,idea,existing,{rest:supabaseRest}))
             eligible.push(idea);
@@ -12010,6 +12015,9 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
         completed_reason: "awaiting_final_approval",
         production_request_id: requestRecord.id,
         output_count: monitored.output_count,
+        expected_output_count: monitored.expected_output_count,
+        plan_check_reason: monitored.plan_check_reason,
+        missing_output_routes: [],pending_output_routes: [],
       });
     }
     if (monitored.blocked) {
@@ -12018,6 +12026,9 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
         stage: "human_revision",
         completed_reason: monitored.reason,
         production_request_id: requestRecord.id,
+        output_count: monitored.output_count,expected_output_count: monitored.expected_output_count,
+        plan_check_reason: monitored.plan_check_reason,
+        missing_output_routes: monitored.missing_output_routes,pending_output_routes: monitored.pending_output_routes,
       });
     }
     return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
@@ -12025,6 +12036,9 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       stage: "production_render_qa",
       production_request_id: requestRecord.id,
       output_count: monitored.output_count,
+      expected_output_count: monitored.expected_output_count,
+      plan_check_reason: monitored.plan_check_reason,
+      missing_output_routes: monitored.missing_output_routes,pending_output_routes: monitored.pending_output_routes,
       produce_step: monitored.produce_step,
     });
   }
@@ -12047,9 +12061,9 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       || linkedRecordIds(f(idea, "Content Items"))[0]
       || null;
     return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
-      status: promoted ? "completed" : "blocked",
-      stage: promoted ? "promoted_elsewhere" : "no_longer_eligible",
-      completed_reason: promoted ? "promoted_elsewhere" : "no_longer_eligible",
+      status: "blocked",
+      stage: promoted ? "promoted_request_unverified" : "no_longer_eligible",
+      completed_reason: promoted ? "promoted_request_unverified" : "no_longer_eligible",
       production_request_id: requestRecord?.id || null,
     });
   }
@@ -12246,6 +12260,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
         profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
         selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
         canonicalIdeaDiscovery:studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),
+        nativeSelectionIdentity:nativeSelectionIdentity(automaticSelectedIdeaAdmission(idea.fields)||automaticSelectedDraftCandidate(idea.fields)),
         createdAt: f(idea, "Create_Date") || idea.createdTime || null,
       });
       // A verified newer match should not sit on the obsolete error's
@@ -12598,7 +12613,9 @@ export async function getStudioReadyProductionDiagnostic(request, env, url) {
     throw new HttpError(400, "Supply one to twelve valid Airtable idea IDs");
   }
   let heartbeat = null;
-  try {
+  const exactJobOnly=url.searchParams.get("job_only")==="1";
+  if(exactJobOnly&&(!rawIds||ids.length!==1))throw new HttpError(400,"Supply exactly one idea ID");
+  if(!exactJobOnly)try {
     const object = await env.STUDIO_MEDIA.get("studio/state/ready-production/v1/last-run.json");
     if (object) heartbeat = JSON.parse(await object.text());
   } catch (error) {
@@ -12617,7 +12634,15 @@ export async function getStudioReadyProductionDiagnostic(request, env, url) {
         last_pressure_deferral_at: job.last_pressure_deferral_at || null,
         last_admission_denial: job.last_admission_denial || null,
         last_admission_denied_at: job.last_admission_denied_at || null,
-        last_error: String(job.last_error || "").slice(0, 220) || null,
+        last_error: String(job.last_error || "").slice(0, 500) || null,
+        completed_reason:job.completed_reason||null,
+        pressure_reason:job.pressure_reason||null,
+        repeated_asset_blocker_count:Number(job.asset_wait?.count||0),
+        expected_output_count:job.expected_output_count??null,
+        output_count:job.output_count??null,
+        plan_check_reason:job.plan_check_reason||null,
+        missing_output_routes:Array.isArray(job.missing_output_routes)?job.missing_output_routes.slice(0,20):[],
+        pending_output_routes:Array.isArray(job.pending_output_routes)?job.pending_output_routes.slice(0,20):[],
         production_request_id: job.production_request_id || null,
         updated_at: job.updated_at || null, next_attempt_ms: Number(job.next_attempt_ms || 0),
         lease_expires_ms: Number(job.lease_expires_ms || 0),

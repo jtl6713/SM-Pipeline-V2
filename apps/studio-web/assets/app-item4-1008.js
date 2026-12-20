@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1216-creative-advisory-3334";
+  const BUILD_ID = "item4-0.6.1217-production-progress-3334";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -19467,6 +19467,38 @@ function timedScriptAssetLabel(asset, index) {
       (p.warning?'<div class="idea-workflow-warning">'+escapeHtml(p.warning)+'</div>':'')+'</div>';
   }
 
+  // Explicit diagnostic only: no polling, no global list, no retry/mutation.
+  async function checkIdeaProductionProgress(button) {
+    const id=button.dataset.ideaDiagnostic;
+    const result=button.parentElement?.querySelector("[data-idea-diagnostic-result]");
+    if(!result||!/^rec[A-Za-z0-9]{14}$/.test(id||"")||button.disabled)return;
+    button.disabled=true;
+    result.textContent="Checking saved production progress…";
+    try {
+      const data=await api("/api/admin/ready-production-diagnostic?ideas="+encodeURIComponent(id)+"&job_only=1",{timeoutMs:10000,retries:0});
+      const job=Array.isArray(data?.jobs)?data.jobs.find(row=>row.idea_id===id):null;
+      if(!result.isConnected)return;
+      if(!job||!job.found) {result.textContent=job?.read_error||"No dispatcher receipt found. Production progress is not verified yet.";return;}
+      const readable=value=>String(value||"").replaceAll("_"," ");
+      const lines=[readable(job.status)+(job.stage?" — "+readable(job.stage):"")];
+      if(job.last_error)lines.push((job.status==="running"?"Previous error: ":"Reason: ")+job.last_error);
+      else if(job.completed_reason)lines.push("Reason: "+readable(job.completed_reason));
+      else if(job.stage==="production_backpressure"&&job.pressure_reason)lines.push("Reason: "+readable(job.pressure_reason));
+      else if(job.consecutive_admission_deferrals>0&&job.last_admission_denial)lines.push("Reason: "+readable(job.last_admission_denial));
+      if(job.plan_check_reason)lines.push("Plan: "+readable(job.plan_check_reason));
+      if(Number.isInteger(job.expected_output_count)&&Number.isInteger(job.output_count))
+        lines.push(job.output_count+" / "+job.expected_output_count+" physical outputs");
+      if(job.missing_output_routes?.length)lines.push("Missing: "+job.missing_output_routes.join(", "));
+      if(job.pending_output_routes?.length)lines.push("Not at final review: "+job.pending_output_routes.join(", "));
+      if(job.repeated_asset_blocker_count>1)lines.push("Unchanged asset blocker: "+job.repeated_asset_blocker_count+" checks; revalidation slowed");
+      if(job.next_attempt_ms>Date.now()&&["retry_wait","awaiting_review","queued"].includes(job.status))
+        lines.push("Next eligible check: "+formatStudioDateTime(new Date(job.next_attempt_ms).toISOString()));
+      if(job.updated_at)lines.push("Receipt: "+formatStudioDateTime(job.updated_at));
+      result.textContent=lines.join(" · ");
+    }catch(error){if(result.isConnected)result.textContent=error?.message||"Production diagnostic unavailable.";}
+    finally{button.disabled=false;}
+  }
+
   function ideaRowHtml(r) {
     const promote = ideaShowPromoteAction(r)
       ? `<button type="button" class="manage-button promote-row-button" data-idea-id="${escapeHtml(r.id)}" data-idea-action="promote">Promote</button>`
@@ -19495,9 +19527,11 @@ function timedScriptAssetLabel(asset, index) {
       ? `<div class="subtle">Asset plan: ${escapeHtml(r.asset_readiness)}${sourceLabel ? " · " + escapeHtml(sourceLabel) : ""}${checklist.length ? " · Capture: " + escapeHtml(checklist.join("; ")) : ""}</div>`
       : "";
     const watchMarkup = ideaInlineWatchHtml(r,{showProgress:false,compact:true});
+    const progress=typeof studioSession!=="undefined"&&studioSession?.permissions?.tenant_admin&&r.production_mode==="automatic"
+      ? `<div class="subtle"><button type="button" class="manage-button" data-idea-diagnostic="${escapeHtml(r.id)}">Check production progress</button><div role="status" aria-live="polite" data-idea-diagnostic-result></div></div>` : "";
     const secondary = deleteAction+promote+timeline;
     const more = secondary ? `<details class="idea-more-actions"><summary aria-label="More actions" title="More actions">⋯</summary><div class="idea-more-panel">${secondary}</div></details>` : "";
-    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="idea-card-meta">${numericId ? `<span>#${numericId}</span>` : ""}<span class="idea-card-status">${badge(ideaStatusLabel(r))}</span></div><div class="title-cell">${title}</div>${ideaWorkflowMarkup(r,{watchMarkup})}${ideaDetailsHtml(r, assetPlan)}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${findImages}${more}</div></div></td></tr>`;
+    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="idea-card-meta">${numericId ? `<span>#${numericId}</span>` : ""}<span class="idea-card-status">${badge(ideaStatusLabel(r))}</span></div><div class="title-cell">${title}</div>${ideaWorkflowMarkup(r,{watchMarkup})}${ideaDetailsHtml(r, assetPlan)}${progress}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${findImages}${more}</div></div></td></tr>`;
   }
 
   function upsertIdeaInCache(record) {
@@ -19604,6 +19638,9 @@ function timedScriptAssetLabel(asset, index) {
         if (details.open) expandedIdeaDetails.add(details.dataset.ideaDetails);
         else expandedIdeaDetails.delete(details.dataset.ideaDetails);
       });
+    });
+    scope.querySelectorAll("[data-idea-diagnostic]").forEach(button => {
+      button.addEventListener("click",event=>{event.preventDefault();event.stopPropagation();void checkIdeaProductionProgress(button);});
     });
     scope.querySelectorAll("[data-idea-mode]").forEach(input => {
       input.addEventListener("change", event => {

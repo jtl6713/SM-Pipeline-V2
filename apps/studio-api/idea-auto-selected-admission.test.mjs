@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import { automaticIdeaRouteDefaults, automaticSelectedIdeaAdmission, validateExistingCandidateAssignment, qualifyAutomaticSelection, validateAutomaticSelection } from "./idea-auto-selected-admission.mjs";
+import { automaticIdeaRouteDefaults, automaticSelectedIdeaAdmission, validateExistingCandidateAssignment, qualifyAutomaticSelection, validateAutomaticSelection, nativeSelectionIdentity, monitorReadyProductionRequest } from "./idea-auto-selected-admission.mjs";
 const ids=Array.from({length:9},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
 const broad={Candidate_Status:"Generated",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Studio_Photo_Wait_Status:"Not Needed",Studio_Candidate_Manual_Selection:true,Studio_Matched_Media_Assets:ids,Production_Config_Notes:"media_asset_ids="+ids.join(","),Suggested_Format:["Thread"],Suggested_Platforms:["Threads","X"],Asset_Sourcing_Mode:"existing",Asset_Readiness:"Needs new media"};
 test("Broad-style committed selection uses supported automatic format and destinations",()=>{
@@ -175,4 +175,29 @@ test("real library guard admits explicit creative advisories and transport forwa
  const dispatch=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
  assert.ok(dispatch.includes("selectedResume.ids,authorization,{allowLowQuality:qualification.allowLowQuality===true}"));
  assert.ok(dispatch.includes("plan.libraryIds, authorization,{allowLowQuality:plan.allowLowQuality===true}"));
+});
+
+test("monitor does not retire an incomplete plan even when the single materialized output is ready",async()=>{
+ const request={id:"recPlan",fields:{Studio_Output_Plan_Status:"Ready",Studio_Output_Plan_JSON:JSON.stringify({schema_version:"item4.output-plan.1",production_request_record_id:"recPlan",items:[{platform:"Instagram",output_type:"Carousel"},{platform:"TikTok",output_type:"Multi-Photo"}]})}};
+ const ig={id:"recIg",fields:{Platform:"Instagram",Studio_Output_Type:"Carousel"}},tt={id:"recTt",fields:{Platform:"TikTok",Studio_Output_Type:"Multi-Photo"}};
+ let outputs=[ig],advances=0,reads=0;
+ const deps={f:(r,k)=>r.fields[k],listStudioContinuationCandidates:async()=>{reads++;return outputs;},readyProductionOutputsAwaitingFinalApproval:()=>true,
+   productionNotesRevisionOpen:()=>false,parseStudioProductionJob:()=>({step:"done"}),enqueueStudioProductionJob:async()=>{},
+   advanceStudioProductionOutputs:async()=>{advances++;}};
+ const partial=await monitorReadyProductionRequest({},request,deps);
+ assert.equal(partial.complete,false);
+ assert.deepEqual(partial.missing_output_routes,["TikTok / Multi-Photo"]);
+ assert.equal(advances,1);
+ assert.equal(reads,1);
+ outputs=[ig,tt];
+ assert.equal((await monitorReadyProductionRequest({},request,deps)).complete,true);
+ assert.equal(advances,1);
+ assert.equal(reads,2);
+});
+test("native selection wake identity changes only with material selection, route, owner receipt or request",()=>{
+ const base={ids:ids.slice(0,5),platforms:["Instagram","TikTok"],content_type:"Carousel",allowLowQuality:true};
+ assert.equal(nativeSelectionIdentity(base),nativeSelectionIdentity({...base,unrelated:"changed"}));
+ for(const patch of [{ids:[...base.ids].reverse()},{platforms:["Instagram"]},{allowLowQuality:false},{request_id:ids[8]}])
+   assert.notEqual(nativeSelectionIdentity(base),nativeSelectionIdentity({...base,...patch}));
+ assert.equal(nativeSelectionIdentity(null),null);
 });

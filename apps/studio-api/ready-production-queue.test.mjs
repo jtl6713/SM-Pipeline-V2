@@ -15,6 +15,8 @@ import {
   readyProductionFinishClaim,
   readyProductionList,
   readyProductionOutputsAwaitingFinalApproval,
+  readyProductionPlanCoverage,
+  readyProductionAssetWaitOnSameSelection,
   readyProductionRetryDelayMs,
   readyProductionSelectJobs,
   overduePhotoReadyClaim,
@@ -1029,4 +1031,106 @@ test("#5098 same owner and refunded attempt cannot finish or establish witness o
   const final=await readyProductionFinishClaim(bucket,second,{...outcome,pressure_denial_observation:staleProof},2700);
   assert.equal(final.pressure_denial_witness,null);
   assert.equal(final.attempts,0);
+});
+
+test("deterministic native asset blockers slow repeat qualification without suppressing real recovery",async()=>{
+  const bucket=new FakeR2(),ideaId="rec00000000000001",profileId="rec00000000000002";
+  const now=1000000,selection="ordered source set A",asset="rec00000000000003";
+  await readyProductionEnqueue(bucket,{ideaId,profileId,now:new Date(now).toISOString()});
+  const failure={status:"retry_wait",stage:"waiting_assets",retry_delay_ms:300000,last_error:"Photo A: uncleared rights",
+    asset_blocker:{code:"rights_unverified",asset_id:asset,selection_identity:selection}};
+  let at=now,job;
+  for(const [count,delay] of [[1,300000],[2,1800000],[3,7200000],[4,7200000]]){
+    const lease=await readyProductionClaim(bucket,ideaId,"owner",at);
+    job=await readyProductionFinishClaim(bucket,lease,failure,at+1);
+    assert.equal(job.asset_wait.count,count);
+    assert.equal(job.next_attempt_ms,at+1+delay);
+    assert.equal(readyProductionAssetWaitOnSameSelection(job,selection,profileId,at+2),true);
+    assert.equal(readyProductionClaimDue(job,at+2),false);
+    at=job.next_attempt_ms;
+  }
+  const before=job.next_attempt_ms-1000;
+  for(const options of [{canonicalIdeaDiscovery:true,nativeSelectionIdentity:selection},
+    {canonicalIdeaDiscovery:false,nativeSelectionIdentity:"B"},{canonicalIdeaDiscovery:true,nativeSelectionIdentity:null}]){
+    const same=await readyProductionEnqueue(bucket,{ideaId,profileId,...options,now:new Date(before).toISOString()});
+    assert.equal(same.job.next_attempt_ms,job.next_attempt_ms);
+    assert.equal(same.revived??false,false);
+  }
+  const wake=await readyProductionEnqueue(bucket,{ideaId,profileId,canonicalIdeaDiscovery:true,nativeSelectionIdentity:"B",now:new Date(before).toISOString()});
+  assert.equal(wake.revived,true);
+  assert.equal(wake.job.status,"queued");
+  assert.equal(wake.job.asset_wait,null);
+  assert.equal(wake.job.attempts,4);
+  const lease=await readyProductionClaim(bucket,ideaId,"owner2",before);
+  const changed=await readyProductionFinishClaim(bucket,lease,{...failure,asset_blocker:{...failure.asset_blocker,selection_identity:"B"}},before+1);
+  assert.equal(changed.asset_wait.count,1);
+  assert.equal(changed.next_attempt_ms,before+1+300000);
+  const next=await readyProductionClaim(bucket,ideaId,"owner3",changed.next_attempt_ms);
+  const transport=await readyProductionFinishClaim(bucket,next,{status:"retry_wait",stage:"retry",last_error:"service unavailable",retry_delay_ms:120000},changed.next_attempt_ms+1);
+  assert.equal(transport.asset_wait,null);
+  assert.equal(transport.next_attempt_ms,changed.next_attempt_ms+1+120000);
+});
+
+test("material blocker change resets delay; a technical classification error never uses catalog backoff",async()=>{
+  const bucket=new FakeR2(),ideaId="rec00000000000011",profileId="rec00000000000012";
+  await readyProductionEnqueue(bucket,{ideaId,profileId,now:new Date(10000).toISOString()});
+  const failure={status:"retry_wait",stage:"waiting_assets",retry_delay_ms:300000,last_error:"classification needed",
+    asset_blocker:{code:"classification_required",asset_id:"rec00000000000013",selection_identity:"A"}};
+  let l=await readyProductionClaim(bucket,ideaId,"owner",10000);
+  let j=await readyProductionFinishClaim(bucket,l,failure,10001);
+  l=await readyProductionClaim(bucket,ideaId,"owner",j.next_attempt_ms);
+  j=await readyProductionFinishClaim(bucket,l,{...failure,last_error:"source unavailable",asset_blocker:{...failure.asset_blocker,code:"master_missing"}},j.next_attempt_ms+1);
+  assert.equal(j.asset_wait.count,1);
+  l=await readyProductionClaim(bucket,ideaId,"owner",j.next_attempt_ms);
+  const ambiguous=await readyProductionFinishClaim(bucket,l,{...failure,asset_blocker:{...failure.asset_blocker,code:"asset_unverified"}},j.next_attempt_ms+1);
+  assert.equal(ambiguous.asset_wait,null);
+});
+
+test("production completion reconciles exact saved plan with distinct Factory-ready destinations",()=>{
+  const request={id:"recPlan",fields:{Studio_Output_Plan_Status:"Ready",Studio_Output_Plan_JSON:JSON.stringify({
+    schema_version:"item4.output-plan.1",production_request_record_id:"recPlan",
+    items:[{platform:"Instagram",output_type:"Carousel"},{platform:"TikTok",output_type:"Multi-Photo"}]
+  })}};
+  const f=(record,key)=>record.fields[key];
+  const make=(id,platform,type,extra={})=>({id,fields:{Platform:platform,Studio_Output_Type:type,Output_Status:"Ready for Review",
+    Review_Status:"Review Sent",Publish_Status:"Not Ready",Render_Status:"Native Photo Route",Output_Caption:"Complete copy",
+    Selected_Clip_Count:2,Studio_Preview_URL:"https://media.chicagoshining.com/studio/previews/photo.jpg",
+    Thumbnail_URL:"https://media.chicagoshining.com/studio/previews/cover.jpg",...extra}});
+  const ig=make("recIg","Instagram","Carousel"),tt=make("recTt","TikTok","Multi-Photo");
+  const check=(rows,req=request)=>readyProductionPlanCoverage(req,rows,f);
+  assert.equal(check([ig,tt]).complete,true);
+  assert.deepEqual(check([ig]).missing_output_routes,["TikTok / Multi-Photo"]);
+  assert.equal(check([ig]).complete,false);
+  assert.equal(check([ig,ig]).output_count,1);
+  assert.equal(check([ig,ig]).plan_check_reason,"output_identity_or_route_conflict");
+  assert.equal(check([ig,make("recWrong","TikTok","Video Draft")]).complete,false);
+  assert.equal(check([ig,tt,make("recExtra","YouTube","Short")]).complete,false);
+  const pending=make("recTt","TikTok","Multi-Photo",{Output_Status:"In Production"});
+  assert.deepEqual(check([ig,pending]).pending_output_routes,["TikTok / Multi-Photo"]);
+  assert.equal(check([ig,pending]).complete,false);
+  const held=make("recTt","TikTok","Multi-Photo",{Do_Not_Publish:true});
+  assert.equal(check([ig,held]).complete,false);
+  assert.equal(check([ig,tt],{...request,fields:{...request.fields,Studio_Output_Plan_JSON:"{}"}}).complete,false);
+  assert.equal(check([ig,tt],{...request,id:"recOther"}).complete,false);
+  const stamp="2026-12-20T06:00:00.000Z";
+  const approved=make("recIg","Instagram","Carousel",{Output_Status:"Approved for Publishing",Review_Status:"Approved",
+    Publish_Status:"Ready to Schedule",Review_Decision_At:stamp,Review_Notes:"Studio Pipeline approved for publishing at "+stamp+"."});
+  assert.equal(check([approved,tt]).complete,true);
+  assert.equal(check([{...approved,fields:{...approved.fields,Review_Notes:""}},tt]).complete,false);
+  assert.equal(check([{...approved,fields:{...approved.fields,Do_Not_Publish:true}},tt]).complete,false);
+  assert.equal(check([approved]).complete,false);
+});
+
+test("Idea diagnostic is explicitly clicked, exact-ID, read-only and no automatic polling",async()=>{
+ const web=await readFile(new URL("../studio-web/assets/app-item4-1008.js",import.meta.url),"utf8");
+ const start=web.indexOf("async function checkIdeaProductionProgress(");
+ const end=web.indexOf("function ideaRowHtml(",start);
+ const reader=web.slice(start,end);
+ assert.match(reader,/ready-production-diagnostic\?ideas=/);
+ assert.match(reader,/retries:0/);
+ assert.match(reader,/textContent/);
+ assert.match(reader,/missing_output_routes/);
+ assert.doesNotMatch(reader,/setInterval|setTimeout|method:\s*["']POST|innerHTML/);
+ assert.match(web,/\[data-idea-diagnostic\]/);
+ assert.match(web,/studioSession\?\.permissions\?\.tenant_admin&&r\.production_mode==="automatic"/);
 });

@@ -17,6 +17,33 @@ export const READY_PRODUCTION_RETRY_MAX_MS = 30 * 60 * 1000;
 
 const ID = /^rec[A-Za-z0-9]+$/;
 const ACTIVE = new Set(["queued", "retry_wait", "running", "awaiting_review"]);
+// Only verified catalog failures, never transport ambiguity, capacity, or
+// render/QA errors. Recheck at a bounded cadence if a catalog-only correction
+// has no Idea change event. An explicit material selection change wakes early.
+const ASSET_WAIT_CODES = new Set(["profile_mismatch","not_photo","not_original","asset_disabled",
+  "classification_required","asset_unavailable","source_ineligible","rights_unverified",
+  "master_missing","library_restricted","duplicate_master"]);
+const assetWaitIdentity = value => typeof value==="string" && value.length>0 && value.length<=2000;
+function assetWaitDescriptor(value) {
+  if (!value || !ASSET_WAIT_CODES.has(value.code) || !/^rec[A-Za-z0-9]{14}$/.test(value.asset_id||"") ||
+      !assetWaitIdentity(value.selection_identity)) return null;
+  return {code:value.code,asset_id:value.asset_id,selection_identity:value.selection_identity};
+}
+function assetWaitDelay(count) {
+  return count<=1 ? 5*60_000 : count===2 ? 30*60_000 : 120*60_000;
+}
+export function readyProductionAssetWaitOnSameSelection(value,identity,profileId,nowMs=Date.now()) {
+  return Boolean(value?.status==="retry_wait"&&value.stage==="waiting_assets"&&!value.owner&&value.lease_expires_ms===0&&
+    value.selected_photo_revision===undefined&&value.profile_id===profileId&&assetWaitDescriptor(value.asset_wait)&&
+    assetWaitIdentity(identity)&&value.asset_wait.selection_identity===identity&&value.next_attempt_ms>nowMs);
+}
+function assetWaitCanWake(value, options, profileId, nowMs) {
+  return options.canonicalIdeaDiscovery===true && value.status==="retry_wait" && value.stage==="waiting_assets" &&
+    !value.owner && value.lease_expires_ms===0 && value.selected_photo_revision===undefined &&
+    value.profile_id===profileId && assetWaitDescriptor(value.asset_wait) &&
+    assetWaitIdentity(options.nativeSelectionIdentity) &&
+    value.asset_wait.selection_identity!==options.nativeSelectionIdentity && value.next_attempt_ms>nowMs;
+}
 // This exact failure is a fail-closed canonical GET, not an unconfirmed write.
 // Lifetime attempts can be hundreds after a previously repaired defect. Do not
 // turn a single recovered read outage into another half-hour idle period.
@@ -151,6 +178,20 @@ export async function readyProductionEnqueue(bucket, options) {
     if (!selectedPhotoJobMatches(adopted,options.selectedPhotoIdentity,job.profile_id))
       throw Error("Selected-photo delivery binding requires reconciliation");
     return {job:adopted,created:false,revived:true};
+  }
+  // Existing bounded canonical Idea discovery has the exact saved selection.
+  // A material change is a wake, not authorization or a second producer.
+  const observedAt=Date.parse(job.updated_at);
+  if (assetWaitCanWake(prior.value,options,job.profile_id,observedAt)) {
+    const next=await cas(bucket,key,value=>{
+      if (!assetWaitCanWake(value,options,job.profile_id,observedAt) ||
+          value.updated_at!==prior.value.updated_at || value.attempts!==prior.value.attempts ||
+          value.production_request_id!==prior.value.production_request_id ||
+          value.next_attempt_ms!==prior.value.next_attempt_ms) return null;
+      return {...value,status:"queued",stage:"selected_media_changed",next_attempt_ms:0,
+        asset_wait:null,last_error:null,updated_at:job.updated_at};
+    });
+    return {job:next,created:false,revived:next.status==="queued"&&next.stage==="selected_media_changed"};
   }
   // Reconcile the exact old read-only failure's excessive retry delay during
   // ordinary eligible discovery. Preserve its failure evidence and attempts;
@@ -614,7 +655,7 @@ export function readyProductionFailure(error) {
 export async function readyProductionFinishClaim(bucket, lease, outcome = {}, nowMs = Date.now()) {
   if (!lease?.key || !lease?.owner) return null;
   const status = String(outcome.status || "retry_wait");
-  const {pressure_denial_observation: denialObservation, ...safeOutcome}=outcome;
+  const {pressure_denial_observation: denialObservation, asset_blocker:assetBlocker, ...safeOutcome}=outcome;
   // A late ordinary pressure denial is not a completion by a current owner.
   // Return an explicit unconfirmed result instead of echoing newer R2 state.
   const ordinaryPressureOutcome = status==="retry_wait" && outcome.stage==="production_backpressure"
@@ -643,14 +684,22 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
       && value.status === "running" && Number(value.lease_expires_ms || 0) > nowMs
       && Number.isSafeInteger(value.attempts) && value.attempts > 0
       && value.attempts === lease.job?.attempts && !outcome.production_request_id;
+    const deterministic = status==="retry_wait" && outcome.stage==="waiting_assets"
+      && value.selected_photo_revision===undefined ? assetWaitDescriptor(assetBlocker) : null;
+    const oldWait = value.asset_wait;
+    const sameFailure = deterministic && oldWait && deterministic.code===oldWait.code &&
+      deterministic.asset_id===oldWait.asset_id && deterministic.selection_identity===oldWait.selection_identity &&
+      String(outcome.last_error||"").slice(0,500)===value.last_error;
+    const count = deterministic ? (sameFailure ? Math.min(1000,Math.max(1,Number(oldWait.count)||1)+1) : 1) : 0;
     const retryDelay = status === "retry_wait"
-      ? Number(outcome.retry_delay_ms || readyProductionRetryDelayMs(value.attempts))
+      ? (deterministic ? assetWaitDelay(count) : Number(outcome.retry_delay_ms || readyProductionRetryDelayMs(value.attempts)))
       : status === "awaiting_review"
         ? Math.max(60 * 1000, Math.min(5 * 60 * 1000, Number(outcome.review_poll_delay_ms) || 3 * 60 * 1000))
         : 0;
     const next = {
       ...value,
       ...safeOutcome,
+      ...(deterministic || value.asset_wait!==undefined ? {asset_wait: deterministic ? {...deterministic,count} : null} : {}),
       pressure_change_witness:null,
       pressure_denial_witness:null,
       ...(pressureDeferral ? {
@@ -790,3 +839,58 @@ export function readyProductionOutputsAwaitingFinalApproval(outputs) {
   });
 }
 
+
+// An output that the owner has already formally approved has crossed the
+// review boundary. Require the actual approval receipt, not an Approved label.
+// This is retirement evidence only; it never authorizes a publish or hold release.
+function readyProductionPriorApproval(row) {
+  const a=row?.fields||row||{};
+  const read=(k)=>a[k]??a[k.toLowerCase()];
+  const stamp=Date.parse(read("Review_Decision_At")||"");
+  if(!row?.id||!Number.isFinite(stamp)||read("Review_Status")!=="Approved"||
+      !["Approved for Publishing","Published"].includes(read("Output_Status"))||
+      read("Do_Not_Publish")===true||read("Studio_Render_Review_Hold_Active")===true||read("Test_Run_ID"))return false;
+  return String(read("Review_Notes")||"").split(/\r?\n/).some(line=>{
+    const found=/^Studio Pipeline approved for publishing at (.+)\.$/.exec(line.trim());
+    return found&&Date.parse(found[1])===stamp;
+  });
+}
+
+// Reconcile the already-loaded immutable saved plan against the request's
+// linked physical outputs. A partial, duplicate, unexpected, absent, or
+// malformed route must not retire its production monitor. No additional reads.
+export function readyProductionPlanCoverage(requestRecord, outputs, getField, isReady=readyProductionOutputsAwaitingFinalApproval) {
+  const rows=Array.isArray(outputs)?outputs:[];
+  const ids=new Set(rows.map(row=>row?.id).filter(Boolean));
+  const result={complete:false,output_count:ids.size,expected_output_count:null,missing_output_routes:[],pending_output_routes:[],plan_check_reason:"plan_unverified"};
+  let plan;
+  try {const raw=getField(requestRecord,"Studio_Output_Plan_JSON");plan=typeof raw==="string"?JSON.parse(raw):raw;}catch{return result;}
+  if(getField(requestRecord,"Studio_Output_Plan_Status")!=="Ready" ||
+      plan?.schema_version!=="item4.output-plan.1" || plan.production_request_record_id!==requestRecord?.id ||
+      !Array.isArray(plan.items)||!plan.items.length||plan.items.length>20)return result;
+  const clean=v=>typeof v==="string"?v.trim():"";
+  const route=(platform,type)=>{const p=clean(platform),t=clean(type);return p&&t?{key:JSON.stringify([p.toLowerCase(),t.toLowerCase()]),label:p+" / "+t}:null;};
+  const planned=new Map();
+  for(const item of plan.items){
+    const r=route(item?.platform,item?.output_type);
+    if(!r||planned.has(r.key))return {...result,plan_check_reason:"plan_route_missing_or_duplicate"};
+    planned.set(r.key,r.label);
+  }
+  result.expected_output_count=planned.size;
+  const present=new Map();
+  let ambiguous=ids.size!==rows.length;
+  for(const row of rows){
+    const source=row?.fields||row||{};
+    const r=route(source.Platform??source.platform,source.Studio_Output_Type||source.studio_output_type||source.Format||source.format);
+    if(!row?.id||!r||!planned.has(r.key)||present.has(r.key)){ambiguous=true;continue;}
+    present.set(r.key,row);
+  }
+  for(const [key,label] of planned){
+    if(!present.has(key))result.missing_output_routes.push(label);
+    else if(!isReady([present.get(key)])&&!readyProductionPriorApproval(present.get(key)))result.pending_output_routes.push(label);
+  }
+  result.plan_check_reason=ambiguous?"output_identity_or_route_conflict":result.missing_output_routes.length?"planned_output_missing":
+    result.pending_output_routes.length?"planned_output_not_factory_ready":"all_planned_outputs_factory_ready";
+  result.complete=result.plan_check_reason==="all_planned_outputs_factory_ready";
+  return result;
+}
