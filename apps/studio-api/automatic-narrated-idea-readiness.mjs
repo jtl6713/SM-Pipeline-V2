@@ -1,5 +1,5 @@
 import {qualifyAutomaticIdeaPhoto} from "./idea-photo-source-readiness.mjs";
-import {candidateMediaEligible,candidateMediaIds,candidateRequiresNewMedia,candidateAssetIsNew,candidateWatchLocationMatches,commitCandidateMedia} from "./idea-candidate-media.mjs";
+import {candidateMediaEligible,candidateMediaIds,candidateRequiresNewMedia,candidateAssetIsNew,candidateWatchLocationMatches,commitCandidateMedia,verifiedExistingPhotoAttributes} from "./idea-candidate-media.mjs";
 import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds,parseIdeaNotedMediaIds,ideaLibraryHasToken} from "./idea-photo-wait.mjs";
 import {selectedVoCandidate,SELECTED_VO_MAX,SELECTED_VO_MIN} from "./selected-voiceover-intake.mjs";
 import {buildSelectedVoIntent,PENDING_SELECT} from "./selected-voiceover-pending.mjs";
@@ -77,18 +77,16 @@ export function automaticNarratedAsset(fields,asset,profileId,rejectReason){
     !list(fields.Studio_Candidate_Auto_Assigned_Ids).includes(asset?.id);
   if(!asset?.id||productionPhotoWaitRejectedIds(fields.Production_Config_Notes).includes(asset.id)||
       (!ownerSelected && !candidateAssetIsNew(fields,asset)))return null;
-  // The ordinary existing-library selection can contain fully qualified
-  // legacy catalog originals with detailed locality ("Prospect Park,
-  // Brooklyn, New York City"). Require the complete named place in the
-  // classified Location, not equality with the whole address or a filename.
-  // Do not let an adjacent venue, asset title, or generic token stand in for
-  // the requested place. Acquisition retains its stricter existing contract.
+  // Same-profile ordinary owner choices are creative direction. Do not
+  // block them for place-label mismatch or missing place classification.
+  // Machine-assigned and new-acquisition photos retain their locality gate;
+  // source ownership, rights, classification and exclusions still apply.
   const acquisition=candidateRequiresNewMedia(fields);
-  const target=locality(fields.Primary_Location);
-  if(acquisition?!candidateWatchLocationMatches(fields,asset):
-      (!target||!String(a.Location||"").split(",").some(component=>ideaLibraryHasToken(locality(component),target))))return null;
   const ordinaryOwnerOriginal=!acquisition&&ownerSelected&&fields.Asset_Sourcing_Mode==="existing"&&
       fields.Studio_Production_Mode==="automatic"&&fields.Studio_Production_Source==="idea";
+  const target=locality(fields.Primary_Location);
+  if(acquisition?!candidateWatchLocationMatches(fields,asset):
+      (!ordinaryOwnerOriginal&&(!target||!String(a.Location||"").split(",").some(component=>ideaLibraryHasToken(locality(component),target)))))return null;
   const qualified=qualifyAutomaticIdeaPhoto(asset,profileId,{rejectReason,allowLowQuality:ownerSelected,
     requireRawRole:ordinaryOwnerOriginal,requireExplicitEligibility:!ordinaryOwnerOriginal});
   return qualified.ok?{id:qualified.id,drive:qualified.drive,preferred:qualified.preferred}:null;
@@ -242,6 +240,10 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
                 candidate.fields.Studio_Selected_VO_Receipt||!equal(ids,chosen))throw conflict("Automatic readiness changed");
             const intent=buildSelectedVoIntent({idea:candidate,authorization,ids,profileId,id:uuid(),now:new Date(now()).toISOString()});
             return {Production_Content_Type:route.content_type,Production_Target_Platforms:route.platforms,Production_Include_Voiceover:"Yes",Studio_Selected_VO_Pending:intent,
+              ...(!ready.acquisition?verifiedExistingPhotoAttributes(ids):{}),
+              // Keep provenance across the internal CAS. It is not a human
+              // selection merely because the same owner used the media editor.
+              Studio_Candidate_Auto_Assigned_Ids:Array.isArray(fields.Studio_Candidate_Auto_Assigned_Ids)?ids.filter(id=>fields.Studio_Candidate_Auto_Assigned_Ids.includes(id)):null,
               Studio_Automatic_Selected_VO_Source:{schema:"studio.automatic-selected-vo-source.1",intent_id:intent.id,source_revision:row.updated_at,collected_ids:original,selected_ids:ids,excluded_ids:original.filter(id=>!ids.includes(id)),required:qualification.required,selection_policy:"eligible-distinct-originals-quality-first-stable-order"}};
           }});
         if(selected?.fields?.Studio_Selected_VO_Pending?.status==="queued")result.queued++;
