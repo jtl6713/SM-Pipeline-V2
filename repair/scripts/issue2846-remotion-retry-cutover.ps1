@@ -14,7 +14,7 @@ $floorCpu=if($AdaptiveThreeTrial){6}else{4}
 $floorRam=if($AdaptiveThreeTrial){10GB}else{8GB}
 $floorDisk=if($AdaptiveThreeTrial){35GB}else{30GB}
 $priorVersion=if($AdaptiveTwoTrial){'2026-12-09-4403-concurrent-memory-v1'}else{'2026-12-06-4090-interrupted-recovery-v1'}
-$priorCommit=if($SameCapThreeRelease){'43abd5b7240f56ecda4e7118ace04458aa9a2c36'}elseif($AdaptiveThreeTrial){'92089794a6a2d6d9dfdf43a984c3e991e185ed59'}elseif($AdaptiveTwoTrial){'107ad3bae4af918f1269f2888d2233cb25f1da63'}else{'747fbfdec8b68a195004b82d6e59f251a88213c2'}
+$priorCommit=if($SameCapThreeRelease){'48b8bd76e8410c8e1cc1fe490e811c8e17cb4020'}elseif($AdaptiveThreeTrial){'92089794a6a2d6d9dfdf43a984c3e991e185ed59'}elseif($AdaptiveTwoTrial){'107ad3bae4af918f1269f2888d2233cb25f1da63'}else{'747fbfdec8b68a195004b82d6e59f251a88213c2'}
 $expectedCap=if($SameCapThreeRelease -or $AdaptiveThreeTrial){3}elseif($AdaptiveTwoTrial){2}else{1}
 $handoffArgs=@();if($AdaptiveTwoTrial){$handoffArgs=@('--current-release')};if($SameCapThreeRelease){$handoffArgs+='--durable-same-capacity'}
 $base='D:\Content Creation\ChicagoShining Pipeline'
