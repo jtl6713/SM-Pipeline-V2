@@ -252,6 +252,8 @@ PENDING_5274 = {
     "2810": "reclWRgrGRtczbdia"
 }
 
+PHOTO_5300 = {k: {**BATCH, **PENDING_5274}[k] for k in ("2731","2734","2800","2806","2726","2779","2730")}
+
 def batch_status(raw, expected):
     if not isinstance(raw,dict) or raw.get("idea_id") != expected:
         return {"state":"unverified"}
@@ -276,6 +278,8 @@ class BatchTests(unittest.TestCase):
 
 
     def test_exact_non_sensitive(self):
+        self.assertEqual(len(set(PHOTO_5300.values())),7)
+        self.assertTrue(all(re.fullmatch(r"rec[A-Za-z0-9]{14}",v) for v in PHOTO_5300.values()))
         self.assertEqual(len(set(BATCH.values())),33)
         self.assertEqual(len(set(PENDING_5274.values())),9)
         self.assertTrue(all(re.fullmatch(r"rec[A-Za-z0-9]{14}",v) for v in PENDING_5274.values()))
@@ -420,6 +424,9 @@ def main():
         if verified:
             # Exactly once, after two distinct scheduled cycles under the same
             # deployed release. This is queue progress, never approval proof.
+            if m["source_release_run"] == "50676740934":
+                pins()
+                queue_snapshot(PHOTO_5300)
             if m["source_release_run"] == "50659044804":
                 pins()
                 queue_snapshot(PENDING_5274)
