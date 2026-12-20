@@ -285,6 +285,68 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(batch_status(raw,"x"),{"status":"queued","attempts":3})
         self.assertEqual(batch_status(raw,"y"),{"state":"unverified"})
 
+PROFILES = sorted(["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recpNlNn6U6eq0M9r","recgtK8Z7eNADNtVy"])
+HOME_SCOPE = ",".join(PROFILES)
+METRICS = ("attention.failed","attention.past_due","production.total","factory.total","factory.approval","ideas.total")
+TRACKED = {13324,13325,13326,13367,13365,13374,13375,13384,13385,13329,13351,13352}
+
+def home_summary(head, index, now):
+    if (any(r.get("schema")!=1 or r.get("scope")!=HOME_SCOPE for r in (head,index))
+            or not head.get("base") or head["base"]!=index.get("base")
+            or not integer(head.get("observedAt")) or head["observedAt"]!=index.get("observedAt")
+            or not 0<=now-head["observedAt"]<600000):
+        raise ValueError("home_generation_unverified")
+    members=index["members"]
+    summary={"observedAt":head["observedAt"],"counts":{},"outputs":{}}
+    for key in METRICS:
+        ids=members.get(key)
+        if not isinstance(ids,list) or len(ids)>100 or len(ids)!=len(set(ids)):
+            raise ValueError("home_members_unverified")
+        summary["counts"][key]=len(ids)
+        if key=="ideas.total":
+            continue
+        for ident in ids:
+            row=index["records"][ident]
+            if (row.get("entity")!="output" or row.get("id")!=ident or row.get("profileId") not in PROFILES
+                    or not re.fullmatch(r"rec[A-Za-z0-9]{14}",ident)):
+                raise ValueError("home_record_unverified")
+            number=str(row.get("number"))
+            if not number.isdigit() or len(number)>9:
+                continue
+            if int(number) not in TRACKED and not key.startswith("attention."):
+                continue
+            out=summary["outputs"].setdefault(number,{"id":ident,"members":[]})
+            if out["id"]!=ident:
+                raise ValueError("home_identity_conflict")
+            out["members"].append(key)
+            for field in ("platform","renderStatus","reviewStatus","publishStatus","status"):
+                value=row.get(field)
+                if isinstance(value,str) and re.fullmatch("[a-zA-Z0-9 _-]{1,48}",value):
+                    out[field]=value
+    if summary["counts"]["attention.past_due"]!=head.get("homePastDueCount"):
+        raise ValueError("home_count_mismatch")
+    return summary
+
+class HomeTests(unittest.TestCase):
+    def test_scoped_generation(self):
+        head=dict(schema=1,scope=HOME_SCOPE,base="pinned",observedAt=123,homePastDueCount=0)
+        key="rec00000000000001"
+        row=dict(id=key,entity="output",number=13365,profileId=PROFILES[0],title="private",reason="private")
+        index=dict(head,records={key:row},members={k:[] for k in METRICS})
+        index["members"]["factory.total"]=[key]
+        summary=home_summary(head,index,456)
+        self.assertEqual(summary["outputs"]["13365"]["members"],["factory.total"])
+        self.assertNotIn("private",json.dumps(summary))
+        for patch in (dict(scope="other"),dict(base="old"),dict(observedAt=1)):
+            with self.assertRaises(ValueError):
+                home_summary(head,{**index,**patch},456)
+        with self.assertRaises(ValueError):
+            home_summary(head,index,600123)
+        index["members"]["factory.total"].append(key)
+        with self.assertRaises(ValueError):
+            home_summary(head,index,456)
+
+
 def main():
     if os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME")!="push":
         raise ValueError("protected_context_required")
@@ -361,6 +423,23 @@ def main():
             if m["source_release_run"] == "50659044804":
                 pins()
                 queue_snapshot(PENDING_5274)
+            if m["source_release_run"] == "50666578992":
+                import hashlib
+                # The existing #2776 thirty-minute cooldown lasts through 19:21:53 UTC.
+                # Wait once for its next ordinary slot, without additional reads.
+                time.sleep(max(0,min(150,(1797794610000-now_ms())/1000)))
+                pins()
+                queue_snapshot({k:v for k,v in PENDING_5274.items() if k!="2770"})
+                # Two fixed, bounded cache objects. Never refresh or list.
+                key="studio/state/home-dashboard-v3/"+hashlib.sha256(HOME_SCOPE.encode()).hexdigest()
+                head=get(prefix+quote(key+"/head.json",safe=""),262144)
+                if not re.fullmatch(r"[0-9]{13}-[a-f0-9-]{36}",head.get("base","")):
+                    raise ValueError("home_head_unverified")
+                slot=int(head["base"][:13])//60000%60
+                index=get(prefix+quote(key+"/index/"+str(slot)+".json",safe=""),2097152)
+                summary=home_summary(head,index,now_ms())
+                pins()
+                print("HOME_4874="+json.dumps(summary,separators=(",",":")),flush=True)
             return
         time.sleep(15)
     raise ValueError("fresh_distinct_native_receipts_unverified")
