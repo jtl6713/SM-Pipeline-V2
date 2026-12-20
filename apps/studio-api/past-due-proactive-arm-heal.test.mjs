@@ -1551,3 +1551,62 @@ test("#5098 projected row rebuilds the lean bag without alias columns or nulls",
   assert.deepEqual(pastDueArmRowFromProjection({ airtable_record_id: "recB", ...projectedBag({}) }).error_messages, {});
   assert.match(pastDueArmBagSelect(), /^b0:error_messages->Clip_1_URL,b1:error_messages->FB_Photo_IDs,/);
 });
+
+test("#5098 changes-only past-due scan heals exactly like the full read and skips unchanged rows", async () => {
+  const rid = (n) => "recPD" + String(n).padStart(12, "0");
+  const db = new Map();
+  const put = (n, patch = {}) => {
+    const prev = db.get(rid(n));
+    db.set(rid(n), {
+      airtable_record_id: rid(n), content_profile_id: "11111111-1111-4111-8111-111111111111", output_number: 7000 + n,
+      platform: "Facebook", platform_output_type: "Facebook Story", review_status: "Approved",
+      output_status: "Approved for Publishing", publish_status: "Ready to Publish", do_not_publish: false,
+      published_at: null, platform_post_url: null,
+      scheduled_post_date: new Date(NOW - (n + 1) * 3600000).toISOString(),
+      studio_scheduled_at: new Date(NOW - (n + 1) * 3600000).toISOString(),
+      auto_publish_enabled: true, publish_asset_url: URL, studio_preview_url: URL,
+      ...projectedBag({ Studio_Publish_Dispatch_Count: 1, Studio_Publish_Dispatch_At: "2026-10-20T02:24:29.807Z" }),
+      ...prev, ...patch, studio_row_version: (prev?.studio_row_version ?? 500 + n) + (prev ? 1 : 0),
+    });
+  };
+  for (let n = 1; n <= 30; n++) put(n);
+  let fullRows = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const href = String(url);
+    if (!href.includes("/platform_outputs?")) return new Response(null, { status: 204 });
+    const q = new globalThis.URL(href).searchParams;
+    const fields = q.get("select").split(",").map((f) => f.split(":")[0]);
+    let list = [...db.values()].sort((a, b) => a.scheduled_post_date.localeCompare(b.scheduled_post_date) || a.airtable_record_id.localeCompare(b.airtable_record_id));
+    const ids = q.get("airtable_record_id");
+    if (ids?.startsWith("in.(")) list = list.filter((r) => ids.slice(4, -1).split(",").includes(r.airtable_record_id));
+    list = list.slice(0, Number(q.get("limit")));
+    if (fields.includes("b0")) fullRows += list.length;
+    return new Response(JSON.stringify(list.map((r) => Object.fromEntries(fields.map((f) => [f, structuredClone(r[f] ?? null)])))), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const env = { SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "test-key" };
+  const store = new Map();
+  const deltaCache = { load: async (k) => (store.has(k) ? JSON.parse(store.get(k)) : null), save: async (k, v) => { store.set(k, JSON.stringify(v)); return true; } };
+  try {
+    const plain = await studioHealPastDueProactiveArm(env, { nowMs: NOW, limit: 24, deltaCache: null });
+    assert.ok(plain.healed.length > 0);
+    assert.deepEqual(await studioHealPastDueProactiveArm(env, { nowMs: NOW, limit: 24, deltaCache }), plain);
+    fullRows = 0;
+    assert.deepEqual(await studioHealPastDueProactiveArm(env, { nowMs: NOW + 60000, limit: 24, deltaCache }),
+      await (async () => { const n = fullRows; const r = await studioHealPastDueProactiveArm(env, { nowMs: NOW + 60000, limit: 24, deltaCache: null }); assert.equal(n, 0, "unchanged rows are not re-read in full"); return r; })());
+    put(4, { publish_status: "Publishing" });
+    db.delete(rid(9));
+    fullRows = 0;
+    const viaDelta = await studioHealPastDueProactiveArm(env, { nowMs: NOW + 120000, limit: 24, deltaCache });
+    assert.equal(fullRows, 1, "only the changed row is read in full");
+    assert.deepEqual(viaDelta, await studioHealPastDueProactiveArm(env, { nowMs: NOW + 120000, limit: 24, deltaCache: null }));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("#5098 past-due heal uses its own delta cache namespace", () => {
+  const source = readFileSync(new globalThis.URL("./past-due-proactive-arm-heal.mjs", import.meta.url), "utf8");
+  assert.match(source, /makeDashboardRowCache\(env, "past-due-heal"\)/);
+  assert.match(source, /cacheKey: "latest"/);
+});
