@@ -1422,7 +1422,7 @@ export async function listSupabaseAssetLibraryRecords(env, {
       const batch = unique.slice(i, i + 40);
       const orParts = batch.map((id) => `airtable_record_id.eq.${id}`).join(",");
       const rows = await supabaseRest(
-        env,
+        withSupabaseEgressLane(env, "media_library_ids"),
         `media_assets?or=(${orParts})&select=${MEDIA_LIBRARY_SELECT}&limit=${batch.length}`,
       );
       for (const row of rows || []) {
@@ -1505,7 +1505,7 @@ export async function listSupabaseAssetLibraryRecords(env, {
   if (Array.isArray(searchTokens)) order += ",airtable_record_id.asc";
   const path = `media_assets?${filters.join("&")}&select=${MEDIA_LIBRARY_SELECT}`
     + `&order=${order}&limit=${fetchLimit}&offset=${skip}`;
-  const rows = await supabaseRest(env, path);
+  const rows = await supabaseRest(withSupabaseEgressLane(env, "media_library_search"), path);
   if (!Array.isArray(rows)) throw new Error("Invalid media asset library response");
   const page = rows.filter((row) => row?.airtable_record_id).slice(0, capped);
   const hasMore = (rows || []).length > capped;
@@ -1557,7 +1557,7 @@ export async function listSupabaseA3ClassifyMedia(env, { limit = 25 } = {}) {
   const cap = Math.max(1, Math.min(100, Number(limit) || 25));
   const filter = MEDIA_SIDE_VIEW_FILTERS.viwf6dxUJrMx2yNoe;
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "media_classify"),
     `media_assets?${filter}`
       + `&select=${MEDIA_LIBRARY_SELECT}&order=created_at.desc.nullslast&limit=${cap}`,
   ).catch(() => null);
@@ -1575,7 +1575,7 @@ export async function listSupabaseUnfinishedIntakeBatches(env, batchIds, { limit
     .map((id) => `metadata->>intake_batch_id.eq.${encodeURIComponent(id)}`)
     .join(",");
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "media_intake"),
     `media_assets?or=(${orParts})`
       + `&or=(metadata->>classification_status.eq.Needs%20Classification,metadata->>classification_status.eq.Processing)`
       + `&select=${MEDIA_LIBRARY_SELECT}&limit=${cap}`,
@@ -1744,7 +1744,7 @@ export async function listSupabaseMediaByFormula(env, formula, { limit = 25, vie
   }
   if (viewFilter && cleaned) filter = `${viewFilter}&${filter}`;
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "media_formula"),
     `media_assets?${filter}&select=${MEDIA_LIBRARY_SELECT}&order=created_at.desc.nullslast&limit=${cap}`,
   ).catch(() => null);
   if (!Array.isArray(rows)) return null;
@@ -1757,7 +1757,7 @@ export async function listSupabaseOversizedMedia(env, { limit = 50 } = {}) {
   const cap = Math.max(1, Math.min(100, Number(limit) || 50));
   const minBytes = Math.ceil(95.36 * 1024 * 1024);
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "media_oversized"),
     `media_assets?active=eq.true&file_size_bytes=gt.${minBytes}`
       + `&google_drive_file_id=neq.&or=(media_class.eq.Video,mime_type.like.video/*)`
       + `&select=${MEDIA_LIBRARY_SELECT}&order=file_size_bytes.desc.nullslast&limit=${cap}`,
@@ -1863,7 +1863,7 @@ export async function listSupabaseMusicRecords(env, { limit = 100, ids = null } 
       const batch = unique.slice(i, i + 40);
       const orParts = batch.map((id) => `airtable_record_id.eq.${id}`).join(",");
       const rows = await supabaseRest(
-        env,
+        withSupabaseEgressLane(env, "media_music_ids"),
         `media_assets?or=(${orParts})&asset_role=eq.Music&select=${MEDIA_MUSIC_SELECT}&limit=${batch.length}`,
       );
       for (const row of rows || []) {
@@ -1878,7 +1878,7 @@ export async function listSupabaseMusicRecords(env, { limit = 100, ids = null } 
   // Music-role page so studio-library uploads missing from the view still appear.
   const fetchLimit = Math.min(500, Math.max(capped, capped * 2));
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "media_music_list"),
     `media_assets?asset_role=eq.Music&select=${MEDIA_MUSIC_SELECT}`
       + `&order=studio_favorite.desc,asset_name.asc.nullslast&limit=${fetchLimit}`,
   );
@@ -9662,7 +9662,7 @@ async function readRequestRow(env, id) {
 
 async function readMediaRow(env, id) {
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "media_row"),
     `media_assets?airtable_record_id=eq.${encodeURIComponent(id)}&select=${MEDIA_LIBRARY_SELECT}&limit=1`,
   ).catch(() => null);
   const row = Array.isArray(rows) ? rows[0] : null;
