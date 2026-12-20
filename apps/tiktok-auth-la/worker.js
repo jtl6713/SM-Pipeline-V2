@@ -23,7 +23,16 @@
  *   is retained without changing the TTD1 request contract.
  */
 
-const WORKER_VERSION = "v5.2-la-draft-error-boundary";
+const WORKER_VERSION = "v5.3-la-oauth-scope-gate-2554";
+const POSTING_SCOPES = ["user.info.basic", "video.publish", "video.upload"];
+const ANALYTICS_SCOPE = "video.list";
+
+// An existing grant can be requested again without enlarging consent. For a
+// new analytics grant, require explicit confirmation of app-level approval.
+function analyticsScopeRequestEnabled(env, tokens) {
+  return String(env.TIKTOK_ANALYTICS_SCOPE_APPROVED || "").trim().toLowerCase() === "true" ||
+    Boolean(tokens?.access_token && tokens?.refresh_token && parseScopes(tokens.scope).includes(ANALYTICS_SCOPE));
+}
 const PIPELINE_SECRET_SHA256 = "206163e803094104e8de49871a138636b2978653a9935feea94f85e2454d666e";
 
 const REDIRECT_URI =
@@ -376,11 +385,15 @@ async function homePage(env) {
 
 async function startOAuth(env) {
   const state = await createState(env);
+  const existingTokens = await readJson(env.TIKTOK_AUTH, TOKEN_KEY);
+  const requestedScopes = analyticsScopeRequestEnabled(env, existingTokens)
+    ? [...POSTING_SCOPES, ANALYTICS_SCOPE]
+    : POSTING_SCOPES;
 
   const params = new URLSearchParams({
     client_key: env.TIKTOK_CLIENT_KEY,
     response_type: "code",
-    scope: "user.info.basic,video.publish,video.upload,video.list",
+    scope: requestedScopes.join(","),
     redirect_uri: REDIRECT_URI,
     state,
     disable_auto_auth: "1",
@@ -480,6 +493,26 @@ async function handleCallback(url, env) {
 
   const stored =
     normalizeTokenResponse(tokenData);
+  const scopes = parseScopes(stored.scope);
+  const missingPosting = POSTING_SCOPES.filter((scope) => !scopes.includes(scope));
+  const existingTokens = await readJson(env.TIKTOK_AUTH, TOKEN_KEY);
+  const existingAnalytics = Boolean(existingTokens?.access_token && existingTokens?.refresh_token &&
+    parseScopes(existingTokens.scope).includes(ANALYTICS_SCOPE));
+  // Validate before replacing a stored credential or querying creator info.
+  // Missing optional analytics alone must not prevent first-time publishing.
+  // But a reconnect may not silently downgrade an existing analytics grant.
+  if (!stored.access_token || !stored.refresh_token || missingPosting.length ||
+      (existingAnalytics && !scopes.includes(ANALYTICS_SCOPE))) {
+    const missing = [...missingPosting, ...(existingAnalytics && !scopes.includes(ANALYTICS_SCOPE) ? [ANALYTICS_SCOPE] : [])];
+    return htmlResult(
+      "TikTok authorization incomplete",
+      missing.length ? `Missing permission(s): ${missing.join(", ")}. Previous local authorization was retained; confirm app approval before reconnecting.` : "TikTok returned incomplete credentials. Previous local authorization was retained.",
+      false,
+      400,
+      "/tiktok/connect",
+      "Reconnect TikTok",
+    );
+  }
 
   await env.TIKTOK_AUTH.put(
     TOKEN_KEY,
@@ -502,31 +535,6 @@ async function handleCallback(url, env) {
     console.warn(
       "Creator info query after OAuth failed",
       error,
-    );
-  }
-
-  const scopes = parseScopes(stored.scope);
-
-  const requiredScopes = [
-    "user.info.basic",
-    "video.publish",
-    "video.upload",
-    "video.list",
-  ];
-
-  const missingScopes =
-    requiredScopes.filter(
-      (scope) => !scopes.includes(scope),
-    );
-
-  if (missingScopes.length) {
-    return htmlResult(
-      "TikTok connected with missing permissions",
-      `Missing required permission(s): ${missingScopes.join(", ")}.`,
-      false,
-      400,
-      "/tiktok/connect",
-      "Reconnect TikTok",
     );
   }
 
@@ -1313,16 +1321,12 @@ async function publicStatus(env) {
     inbox_draft_scopes_granted:
       ["user.info.basic", "video.upload"].every((scope) => scopes.includes(scope)),
 
-    required_scopes_granted:
-      [
-        "user.info.basic",
-        "video.publish",
-        "video.upload",
-        "video.list",
-      ].every(
-        (scope) =>
-          scopes.includes(scope),
-      ),
+    posting_scopes_granted: POSTING_SCOPES.every((scope) => scopes.includes(scope)),
+    analytics_scope_granted: scopes.includes(ANALYTICS_SCOPE),
+    analytics_scope_request_enabled: analyticsScopeRequestEnabled(env, tokens),
+
+    // Retain the existing full-grant status contract for Insights callers.
+    required_scopes_granted: [...POSTING_SCOPES, ANALYTICS_SCOPE].every((scope) => scopes.includes(scope)),
 
     access_token_expires_at:
       tokens
