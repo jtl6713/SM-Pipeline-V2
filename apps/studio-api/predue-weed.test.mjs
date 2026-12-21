@@ -609,3 +609,17 @@ test("native IG carousel identity repair refuses a Drive mismatch", async () => 
   });
   assert.equal(identity.ok, false);
 });
+
+test("4874 pre-due cannot rearm a Facebook photo set with unresolved delivery",()=>{
+  const tip=item({reasons:["ready_to_schedule_unarmed"]});
+  const row={publish_status:"Ready to Schedule",fb_publish_status:"Photo Media Ready",
+    publish_asset_url:"https://cdn.example/photo.jpg"};
+  const type="Facebook Photo Set";
+  assert.equal(preDueWeedRepairable(entry({type,row}),tip,NOW).ok,true);
+  for (const bag of [{Publish_Error_Stage:"FB2R_RECONCILE"},{FB_Publish_Status:"Reconcile Pending"},
+      {Publish_Error_Message:"native_gallery_existing_provider_media_requires_reconciliation"}]){
+    const original=entry({type,row,bag});
+    assert.deepEqual(preDueWeedRepairable(original,tip,NOW),{ok:false,reason:"fb_photo_reconciliation_required"});
+    assert.equal(buildPreDueWeedPatch(original,tip,NOW),null);
+  }
+});

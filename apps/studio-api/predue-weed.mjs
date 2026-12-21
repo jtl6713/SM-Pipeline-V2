@@ -1,3 +1,4 @@
+import {fbPhotoRequiresReconciliation} from "./fb-photo-reconciliation.mjs";
 /**
  * #4038 pre-due weed: schedule-only corrections well before tip.
  * Never pulses providers / fresh-video / Graph / YouTube upload.
@@ -340,6 +341,7 @@ export function preDueWeedRepairable(entry, item, nowMs = Date.now()) {
   if (!Number.isFinite(due) || due <= nowMs) return { ok: false, reason: "not_pre_due" };
   const reasons = Array.isArray(item?.reasons) ? item.reasons : [];
   const bag = bagOf(entry);
+  if (fbPhotoRequiresReconciliation(row,bag)) return { ok:false, reason:"fb_photo_reconciliation_required" };
   const actions = [];
 
   if (reasons.includes("wrong_fb_video_stage")) {
@@ -811,7 +813,7 @@ export async function runPreDueWeedRepair(env, {
         "yt_stage_not_wrong", "tiktok_already_typed", "tiktok_handoff_incomplete",
         "caption_unrecoverable", "video_pointer_unrecoverable", "caption_present",
         "video_pointer_present", "graph_stage_not_stale", "graph_has_live_evidence",
-        "not_pre_due", "no_weed_action"].includes(reason)) {
+        "not_pre_due", "no_weed_action", "fb_photo_reconciliation_required"].includes(reason)) {
         // Unrecoverable caption/media/graph/gallery still fall through to 2h desk below.
         continue;
       }

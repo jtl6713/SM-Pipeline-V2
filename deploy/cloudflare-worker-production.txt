@@ -25,3 +25,5 @@
 2026-12-21 CT — 0.10.1403-committed-selection-4874: Check committed selected-photo delivery against its actual parent, ordered narration and prepared masters.
 
 2026-12-21 CT — 0.10.1404-selected-finalizer-4874: Apply the committed selection check through the dispatcher and existing finalizer for previously accepted selected-photo work.
+
+2026-12-21 CT — 0.10.1405-photo-reconciliation-4874: Preserve ambiguous Facebook photo delivery evidence before and after due time. Initialize the legacy readiness owner without claiming a repair.

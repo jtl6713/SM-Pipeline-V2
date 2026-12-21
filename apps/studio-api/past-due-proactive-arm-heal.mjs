@@ -1,3 +1,4 @@
+import {fbPhotoRequiresReconciliation} from "./fb-photo-reconciliation.mjs";
 import { scanDashboardOutputs, makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 /**
@@ -211,17 +212,6 @@ function futureRetryMs(row, bag) {
   const bagRetry = Date.parse(String(bag.IG_Carousel_Next_Retry_At || bag.Publish_Next_Retry_At || ""));
   const pub = Date.parse(String(row.publish_next_retry_at || ""));
   return [typed, bagRetry, pub].filter((ms) => Number.isFinite(ms));
-}
-
-// Reconciliation evidence can outlive the local ready status. Inspect both
-// representations independently so a later status cannot erase the fence.
-function fbPhotoRequiresReconciliation(row) {
-  if (row?.platform !== "Facebook" ||
-      !/Photo Set|Multi-Image/i.test([row.platform_output_type,row.studio_output_type,row.format].join(" "))) return false;
-  const bag = bagOf(row);
-  if ([row.fb_publish_status, bag.FB_Publish_Status].some(v => /^Reconcile Pending$/i.test(String(v || "").trim()))) return true;
-  return [row.publish_error_stage, bag.Publish_Error_Stage, row.publish_error_message, bag.Publish_Error_Message]
-    .some(v => /FB2_ALREADY_POSTED|FB2R_|FB2R found no exact|already posted|1366051|native_gallery_existing_provider_media_requires_reconciliation/i.test(String(v || "")));
 }
 
 export function pastDueReadyToScheduleArmCandidate(row, nowMs = Date.now()) {
