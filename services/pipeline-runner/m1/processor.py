@@ -55,8 +55,17 @@ def process_request(*, dry_run: bool = False) -> dict[str, Any]:
         PLATFORM_OUTPUTS_TABLE,
         formula=stale_render_formula(base_url),
         max_records=M1_MAX_RECORDS,
-        fields=["Output_ID"],
+        fields=["Output_ID", "Remotion_Status_URL", "Render_Server_URL"],
     )
+    # Keyed R5 jobs must use the local renderer, even when the public
+    # renderer URL differs. M1 cannot destroy their admission receipts.
+    from render.selected_photo_harvest import BASE
+    def obsolete(row):
+        values = row.get("fields") or {}
+        urls = [str(values.get(k) or "").strip() for k in ("Remotion_Status_URL", "Render_Server_URL")]
+        return all(urls) and not any(url.startswith(BASE + "/") for url in urls)
+
+    rows = [row for row in rows if obsolete(row)]
     preview["matched_ids"] = [row["id"] for row in rows]
     preview["matched_count"] = len(rows)
     if dry_run:
