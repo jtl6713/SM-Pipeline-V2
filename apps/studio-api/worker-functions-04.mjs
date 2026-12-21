@@ -11688,7 +11688,7 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
       ? payload.platforms
       : (Array.isArray(f(idea, "Production_Target_Platforms")) && f(idea, "Production_Target_Platforms").length
         ? f(idea, "Production_Target_Platforms")
-        : (Array.isArray(f(idea, "Suggested_Platforms")) ? f(idea, "Suggested_Platforms") : AUTONOMOUS_STANDARD_PLATFORMS))
+        : AUTONOMOUS_STANDARD_PLATFORMS)
   ), { fallback: !explicitlySelectedPlatforms });
   if (!platforms.length) throw new HttpError(400, "Choose at least one target platform");
 

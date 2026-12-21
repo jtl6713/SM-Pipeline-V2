@@ -113,15 +113,15 @@ test("changed ready receipt is proof only for exact untouched request and absent
 test("photo-ready video suggestions retain YouTube Shorts as canonical YouTube Short",()=>{
   const suggested={...idea,Production_Content_Type:"Vertical Short Video",Suggested_Platforms:["Instagram","TikTok","YouTube Shorts"]};
   const p=photoReadyRoutePlan(route(suggested));
-  assert.deepEqual(p.platforms,["Instagram","TikTok","YouTube"]);
-  assert.deepEqual(p.expected,[{platform:"Instagram",output_type:"Reel"},{platform:"TikTok",output_type:"Video Draft"},{platform:"YouTube",output_type:"Short"},{platform:"Instagram",output_type:"Story"}]);
+  assert.deepEqual(p.platforms,["Instagram","Facebook","TikTok","YouTube"]);
+  assert.deepEqual(p.expected,[{platform:"Instagram",output_type:"Reel"},{platform:"Facebook",output_type:"Reel"},{platform:"TikTok",output_type:"Video Draft"},{platform:"YouTube",output_type:"Short"},{platform:"Instagram",output_type:"Story"},{platform:"Facebook",output_type:"Story"}]);
   const complete=p.expected.map(row=>({...row,companion:row.output_type==="Story"}));
   assert.equal(photoReadyRoutePlanMatches(complete,p),true);
   assert.equal(photoReadyRoutePlanMatches(complete.filter(row=>row.platform!=="YouTube"),p),false);
   assert.deepEqual(route({...suggested,Production_Target_Platforms:["Instagram","YouTube Shorts"]}).platforms,["Instagram","YouTube"]);
   assert.throws(()=>route({...suggested,Production_Target_Platforms:["YouTube Shorts","YouTube"]}),/destinations/);
   assert.throws(()=>route({...suggested,Production_Target_Platforms:["Instagram","Threads","YouTube Shorts"]}),/destinations/);
-  assert.deepEqual(route({...suggested,Suggested_Platforms:["Instagram","Threads","YouTube Shorts"]}).platforms,["Instagram","YouTube"]);
+  assert.deepEqual(route({...suggested,Suggested_Platforms:["Instagram","Threads","YouTube Shorts"]}).platforms,["Instagram","Facebook","TikTok","YouTube"]);
   assert.deepEqual(route({...idea,Suggested_Platforms:["Instagram","YouTube Shorts","Facebook"]}).platforms,["Instagram","Facebook"]);
 });
 

@@ -367,7 +367,7 @@ test("P0 #907 never treats an empty Ready plan as complete", async () => {
   assert.match(queued, /if \(!autonomousHasUsableItem4Plan\(requestRecord\)\)/,
     "linked Draft with an empty Ready plan must be rebuilt before preparing variants");
   const finish = autonomous.slice(autonomous.indexOf("export async function finishAutonomousProductionRequest("), autonomous.indexOf("/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/"));
-  assert.match(finish, /if \(!autonomousHasUsableItem4Plan\(current\) \|\| ownerPlanMismatch \|\| photoReadyMismatch\)/,
+  assert.match(finish, /if \(!autonomousHasUsableItem4Plan\(current\) \|\| ownerPlanMismatch \|\| photoReadyMismatch \|\| partialVideo\)/,
     "automatic continuation must rebuild invalid Ready plans and both types of mismatched destinations");
   assert.match(queued, /if \(!autonomousHasUsableItem4Plan\(requestRecord\)\) \{[\s\S]*?if \(!listenerOwned\) \{/,
     "listener-owned empty plans delegate to the same guarded finish path");

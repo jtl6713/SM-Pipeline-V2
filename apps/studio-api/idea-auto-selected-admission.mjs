@@ -10,7 +10,7 @@ export function automaticIdeaRouteDefaults(fields = {}) {
   const configured = String(fields.Production_Content_Type || "").trim();
   const platforms = Array.isArray(fields.Production_Target_Platforms) && fields.Production_Target_Platforms.length
     ? autonomousItem4Platforms(fields.Production_Target_Platforms, {fallback:false})
-    : autonomousItem4Platforms(fields.Suggested_Platforms);
+    : autonomousItem4Platforms(configured==="Vertical Short Video" ? [] : fields.Suggested_Platforms);
   return {
     content_type: configured || ideaAutoListenContentType({suggestedFormats: fields.Suggested_Format}),
     platforms,
@@ -143,9 +143,7 @@ export function readyProductionIdeaPlan(idea, requestRecord, {f,canonicalProduct
       ? f(idea, "Production_Target_Platforms")
       : ((Array.isArray(f(requestRecord, "Target_Platforms")) && f(requestRecord, "Target_Platforms").length)
         ? f(requestRecord, "Target_Platforms")
-        : ((Array.isArray(f(idea, "Suggested_Platforms")) && f(idea, "Suggested_Platforms").length)
-          ? f(idea, "Suggested_Platforms")
-          : AUTONOMOUS_STANDARD_PLATFORMS))
+        : AUTONOMOUS_STANDARD_PLATFORMS)
   ).filter((platform) => PR_PLATFORMS.has(platform)));
   const contentType = String(f(idea, "Production_Content_Type") || f(requestRecord, "Master_Content_Type") || "Vertical Short Video").trim()
     || "Vertical Short Video";

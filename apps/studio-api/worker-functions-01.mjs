@@ -4539,7 +4539,9 @@ export async function createIdea(request, env, authorization, ctx = null) {
     Production_Include_Thumbnail: "Yes",
     // Persist waiting in the SAME create write. If kickoff fails, the fair
     // background queue can recover this Idea without another operator click.
-    Production_Content_Type: "Carousel",
+    Production_Content_Type: modeSource === "idea" ? "Vertical Short Video" : "Carousel",
+    ...(modeSource === "idea" && !atomicPhotoWaitFields && !atomicEzIntakeFields
+      ? {Production_Target_Platforms:[...AUTONOMOUS_STANDARD_PLATFORMS]} : {}),
     Production_Carousel_Image_Mode: "Manual Upload",
     Production_Carousel_Slide_Count_Mode: "Target range",
     Production_Carousel_Slide_Count_Min: 5,
@@ -10343,7 +10345,10 @@ export async function buildItem4OutputPlan(request, env, url, authorization) {
       const chosen = item4PlanChoice(extra.platform, extra.output_type, photoCount, { hasVideo });
       items.push(item4PlanItemFromChoice(extra.platform, chosen, photoCount, mappingIndex, { companion: extra.companion }));
       if (!items[items.length - 1].aspect_ratio) needsReview = true;
-    } catch {
+    } catch (error) {
+      if (packageId === "video" && extra.output_type === "Story" && !studioIsVibeCut(record) &&
+          studioFinishedOriginKind(record) !== "finished-video")
+        throw new HttpError(409, extra.platform + " Story could not be planned. No partial plan was saved.");
       continue;
     }
   }
@@ -10360,6 +10365,16 @@ export async function buildItem4OutputPlan(request, env, url, authorization) {
   // this as incomplete and repeatedly retries without a recoverable diagnosis.
   if (!plannedItems.length) {
     throw new HttpError(409, "No supported platform output destinations in plan. Choose Instagram, Facebook, TikTok or YouTube.");
+  }
+  // Reject a partial standard video plan before synchronizing any rows.
+  if (packageId==="video" && !finishedVideo && !vibeCut && !acceptedEz &&
+      platforms.length===4 && AUTONOMOUS_STANDARD_PLATFORMS.every(p=>platforms.includes(p)) &&
+      AUTONOMOUS_STANDARD_PLATFORMS.every(p=>!overrides[p] || overrides[p]===autonomousPlanOverrides()[p])) {
+    const expected=Object.entries(autonomousPlanOverrides()).map(([platform,output_type])=>({platform,output_type})).concat(autonomousPlanExtras());
+    for (const route of expected) {
+      if (plannedItems.filter(item=>item.platform===route.platform && item.output_type===route.output_type).length!==1)
+        throw new HttpError(409, route.platform+" "+route.output_type+" missing or duplicated. No partial plan was saved.");
+    }
   }
   let plan={schema_version:"item4.output-plan.1",generated_at:new Date().toISOString(),production_request_record_id:recordId,source_asset_count:photoCount,photo_count_kind:item4PhotoCountKind(photoCount),items:plannedItems};
   const approvedSourceProof = reconcileApprovedStoryFirstSourcePlan(
