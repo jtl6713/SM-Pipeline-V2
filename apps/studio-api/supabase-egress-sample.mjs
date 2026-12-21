@@ -8,7 +8,8 @@ const ENDPOINTS=new Set(["platform_outputs","production_requests","content_items
 // Fixed internal attribution only. Never derive a label from request data.
 const AGENT_LANES=new Set(["shared_recovery_scope","ideas_agent","ideas_legacy","production_agent","production_legacy","past_due_legacy","failed_quality_census","failed_quality_due","factory_desk_management","management_formula","quality_home_witness","quality_empty_output","ready_idea_discovery","ready_vibe_discovery","ready_draft_discovery",
  // #5098: media_assets read callers (one shared projection, f1858782).
- "media_library_ids","media_library_search","media_classify","media_intake","media_formula","media_oversized","media_music_ids","media_music_list","media_row"]);
+ "media_library_ids","media_library_search","media_classify","media_intake","media_formula","media_oversized","media_music_ids","media_music_list","media_row",
+ "request_by_ids","request_open_for_idea","request_with_job","request_desk","request_exact","request_row","request_autonomous_draft","request_revision_open","request_manual","request_by_formula","request_delta"]);
 const AGENT_LANE=Symbol("supabase-agent-egress-lane");
 export function withSupabaseEgressLane(env,lane){
  if(!AGENT_LANES.has(lane))throw Error("unknown internal egress lane");
