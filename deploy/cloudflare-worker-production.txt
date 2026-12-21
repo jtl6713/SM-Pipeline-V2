@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1391-unspent-producer-turn-4874: Preserve one producer enqueue opportunity across confirmed pre-enqueue waits.
+2026-12-20 CT — 0.10.1392-parentless-observation-4874: Back off identical read-only parentless waits while preserving the original request and the committed fanout lane.
