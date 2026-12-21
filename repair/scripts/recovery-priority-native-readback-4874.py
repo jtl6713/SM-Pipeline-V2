@@ -708,6 +708,19 @@ def main():
                 item["queue"]={"state":"missing" if str(exc)=="cloudflare_read_http_404" else "unverified"}
         raw=limited_object(PREFIX+"asset_ready_ideas.json",16384)
         report["ideasAgent"]=receipt(raw,LANES[0],phase,now_ms(),min_at) or safe_status(raw)
+        if m.get("verify_home_counts") is True:
+            # Existing fixed-size aggregate head only: never read a full
+            # record index or refresh the dashboard to produce a count.
+            import hashlib
+            key="studio/state/home-dashboard-v3/"+hashlib.sha256(HOME_SCOPE.encode()).hexdigest()+"/head.json"
+            try:
+                head=limited_object(key,262144)
+                if not IDEA_BASE.fullmatch(str(head.get("base",""))):
+                    raise ValueError("home_head_unverified")
+                report["home"]=head_counts(head,now_ms())
+            except (ValueError,KeyError,TypeError,AttributeError) as exc:
+                reason=str(exc)
+                report["home"]={"status":"home_unverified","reason":reason if re.fullmatch(r"(home_[a-z_]+|cloudflare_[a-z_0-9]+|response_too_large)",reason) else "schema"}
         pins()
         out={"schema":1,"operation":"idea_qualification_receipts_only","sourceVersion":expected_source,
              "targetVersion":expected_target,"supabaseReads":0,"report":report}
