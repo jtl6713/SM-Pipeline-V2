@@ -5,3 +5,5 @@
 2026-12-20 CT — 0.10.1393-factory-continuation-fairness-4874: Preserve one overdue same-profile Factory continuation turn and back off unchanged parentless observations.
 
 2026-12-20 CT — 0.10.1394-operator-hold-observation-4874: Preserve incomplete exact operator-held families without redundant producer/continuation work.
+
+2026-12-20 CT — 0.10.1395-stamped-photo-finalization-4874: Route verified ordinary photo parents to existing guarded finalization. Preserve missing-parent waits.

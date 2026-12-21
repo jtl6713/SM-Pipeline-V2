@@ -12137,7 +12137,9 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
      !submittedJob.error && !submittedJob.heal?.selected_photo_escalation &&
      submittedJob.heal?.recovery_class!=="review_required") {
     const parentCommitted=promotionCompleted(idea);
-    return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
+    // A verified ordinary photo parent must reach the fenced finalizer below.
+    // Missing parents and other submission owners remain observation-only.
+    if(!parentCommitted || !committedPhoto) return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
       status:"retry_wait",stage:parentCommitted?"awaiting_i4":"awaiting_i4_parent",retry_delay_ms:5*60*1000,
       production_request_id:requestRecord.id,
       last_error:parentCommitted
