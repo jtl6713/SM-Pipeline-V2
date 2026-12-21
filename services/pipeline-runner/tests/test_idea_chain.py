@@ -262,7 +262,7 @@ def test_i1_generated_photo_capable_ideas_auto_listen_for_library_photos():
     assert "Production_Carousel_Image_Mode" not in text_only
 
 
-def test_i1_automatic_profile_mix_preserves_editorial_suggestions(monkeypatch):
+def test_i1_automatic_video_defaults_preserves_editorial_suggestions(monkeypatch):
     from i1 import processor
     monkeypatch.setattr(processor, "production_mode_capture_enabled", lambda: True)
     profile = {"id": "recPROFILE", "fields": {
@@ -284,12 +284,9 @@ def test_i1_automatic_profile_mix_preserves_editorial_suggestions(monkeypatch):
         assert fields["Studio_Photo_Wait_Status"] == "Waiting"
         assert fields["Production_Carousel_Slide_Count_Min"] == 5
         ideas.append(fields)
-    assert [f["Production_Content_Type"] for f in ideas] == [
-        "Vertical Short Video", "Carousel", "Vertical Short Video", "Carousel",
-    ]
-    assert ideas[0]["Production_Target_Platforms"] == ["Instagram", "TikTok", "YouTube", "Facebook"]
-    assert ideas[1]["Production_Target_Platforms"] == ["Instagram", "TikTok", "Facebook"]
-    assert "YouTube" not in ideas[1]["Production_Target_Platforms"]
+    for fields in ideas:
+        assert fields["Production_Content_Type"] == "Vertical Short Video"
+        assert fields["Production_Target_Platforms"] == ["Instagram", "TikTok", "YouTube", "Facebook"]
 
 
 def test_i1_profile_route_safety_and_legacy_default(monkeypatch):
@@ -300,7 +297,7 @@ def test_i1_profile_route_safety_and_legacy_default(monkeypatch):
                 formats=["Carousel", "Photo Set", "Feed Post", "Vertical Short Video"], profile_id="profile",
                 index=0, batch_size=4)
     assert automatic_profile_route({"suggested_format": ["Feed Post"]}, **base) == (
-        "Feed Post", ["Instagram", "Facebook"])
+        "Vertical Short Video", ["Instagram", "Facebook", "TikTok", "YouTube"])
     assert automatic_profile_route({"suggested_format": ["Vertical Short Video"]}, **{
         **base, "platforms": ["Instagram", "Facebook"], "formats": ["Vertical Short Video"]
     }) == ("Vertical Short Video", ["Instagram", "Facebook"])
@@ -309,7 +306,7 @@ def test_i1_profile_route_safety_and_legacy_default(monkeypatch):
     }) == ("Carousel", ["Instagram", "Facebook", "TikTok"])
     assert automatic_profile_route({"suggested_format": ["Photo Set"]}, **{
         **base, "index": 1
-    }) == ("Photo Set", ["Instagram", "Facebook"])
+    }) == ("Vertical Short Video", ["Instagram", "Facebook", "TikTok", "YouTube"])
     assert automatic_profile_route({"suggested_format": ["Vertical Short Video"]}, **{
         **base, "formats": ["Feed Post"]
     }) is None
@@ -317,10 +314,12 @@ def test_i1_profile_route_safety_and_legacy_default(monkeypatch):
         **base, "platforms": ["Threads", "X"]
     }) is None
     for fmt in ["Thread", "Text Post", "Longform Video", "Story", "Thumbnail / Promo Still"]:
-        assert automatic_profile_route({"suggested_format": [fmt]}, **base) is None
+        assert automatic_profile_route({"suggested_format": [fmt]}, **base) == (
+            "Vertical Short Video", ["Instagram", "Facebook", "TikTok", "YouTube"])
     # Singleton pulls are stable across retries without a history scan.
     one = {"candidate_title": "Historic architecture", "suggested_format": ["Carousel"]}
     first = automatic_profile_route(one, **{**base, "batch_size": 1})
+    assert first == ("Vertical Short Video", ["Instagram", "Facebook", "TikTok", "YouTube"])
     assert first == automatic_profile_route(one, **{**base, "batch_size": 1})
     # Unknown profile defaults do not cause a broad supported-platform fallback
     # by this new policy; the existing legacy behavior remains intact.
