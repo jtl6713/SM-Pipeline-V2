@@ -564,3 +564,17 @@ test("#3466 deterministic TTD0 dependencies cannot enter the generic retry heale
     Platform: "TikTok", Publish_Error_Stage: "TTD0_ROUTE", Platform_Post_ID: "existing",
   })), "publication_evidence");
 });
+
+test("4874 terminal AP3P evidence overrides generic parent recovery and prevents dispatch",()=>{
+  for (const fields of [
+    {Publish_Error_Message:"AP3P parent container terminal state or poll timeout. Status: ERROR; attempts: 1."},
+    {IG_Carousel_Error_Message:"QA-IG-AP3P-RECONCILIATION-REQUIRED",Publish_Error_Message:"AP3P parent container terminal state"},
+    {Publish_Error_Stage:"QA-IG-AP3P-RECONCILIATION-REQUIRED"},
+  ]) {
+    const row=record("recParent",{Platform:"Instagram",Publish_Status:"Failed",Auto_Publish_Enabled:true,...fields});
+    assert.equal(failedOutputRetryGate(row),"parent_reconciliation_required");
+    assert.equal(describeFailedOutput(row).recovery,"reconcile");
+    assert.equal(failedOutputRetryGate({...row,fields:{...row.fields,Platform_Post_ID:"saved"}}),"publication_evidence");
+    assert.equal(failedOutputRetryGate({...row,fields:{...row.fields,Do_Not_Publish:true}}),"publication_held");
+  }
+});
