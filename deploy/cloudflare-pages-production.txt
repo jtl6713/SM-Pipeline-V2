@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.6.1224-render-memory Available memory and renderer thresholds.
+2026-12-20 CT — 0.6.1225-first-render Monitor the two parallel render thresholds.
