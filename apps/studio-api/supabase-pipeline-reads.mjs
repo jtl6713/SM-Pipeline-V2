@@ -2294,7 +2294,7 @@ export async function listSupabaseFocusedExceptionOutputs(env, {
   const seen = new Set();
   let complete = false;
   for (let offset = 0; offset < maxCandidates; offset += pageSize) {
-    const page = await supabaseRest(env, "platform_outputs?content_profile_id=eq."
+    const page = await supabaseRest(withSupabaseEgressLane(env, "lean_focused_exception"), "platform_outputs?content_profile_id=eq."
       + encodeURIComponent(profileId) + "&" + filter
       + "&select=" + HOME_LEAN_OUTPUT_SELECT
       + "&order=output_number.desc.nullslast,airtable_record_id.asc"
@@ -2356,14 +2356,14 @@ export async function listSupabaseManualActionOutputs(env, { profileAirtableId, 
       // Focused owner queue cannot silently return an empty or truncated
       // census. Read deterministic bounded pages; fail visibly if incomplete.
       for (let offset = 0; offset < 2000; offset += capped) {
-        const page = await supabaseRest(env, path + "&offset=" + offset);
+        const page = await supabaseRest(withSupabaseEgressLane(env, "lean_manual_action"), path + "&offset=" + offset);
         if (!Array.isArray(page)) throw new Error("Manual action census unavailable");
         rows.push(...page);
         if (page.length < capped) break;
         if (offset + capped >= 2000) throw new Error("Manual action census exceeds safe scan budget");
       }
     } else {
-      rows = await supabaseRest(env, path);
+      rows = await supabaseRest(withSupabaseEgressLane(env, "lean_manual_action"), path);
     }
   } catch (error) {
     if (strict) throw error;
@@ -2413,7 +2413,7 @@ export async function listSupabasePipelineContentPage(env, {
   if (createdFrom && createdTo && createdFrom > createdTo) throw new Error("Creation date range is reversed");
   // Resolve the profile's market to its IANA zone; never treat local calendar
   // days as UTC days (DST boundaries can have 23 or 25 hours).
-  const profileRows = await supabaseRest(env,
+  const profileRows = await supabaseRest(withSupabaseEgressLane(env, "lean_content_page"),
     `content_profiles?id=eq.${profileId}&select=profile_name,market_name&limit=1`);
   const market = String(profileRows?.[0]?.market_name || profileRows?.[0]?.profile_name || "").toLowerCase();
   const zone = /los angeles|\bla\b/.test(market) ? "America/Los_Angeles"
@@ -2428,7 +2428,7 @@ export async function listSupabasePipelineContentPage(env, {
       .toISOString().slice(0, 10);
     filter += `&created_at=lt.${encodeURIComponent(localMidnightUtc(nextDay))}`;
   }
-  const contents = await supabaseRest(env,
+  const contents = await supabaseRest(withSupabaseEgressLane(env, "lean_content_page"),
     `content_items?${filter}&select=id,airtable_record_id,content_number,content_title,created_at,production_request_id,platform_output_count`
     + `&order=content_number.desc.nullslast,id.desc&limit=${size + 1}&offset=${skip}`);
   const page = (contents || []).slice(0, size);
@@ -2436,10 +2436,10 @@ export async function listSupabasePipelineContentPage(env, {
   const requestById = new Map();
   const planProgressByRequest = new Map();
   if (requestIds.length) {
-    const requestRows = await supabaseRest(env,
+    const requestRows = await supabaseRest(withSupabaseEgressLane(env, "lean_content_page"),
       `production_requests?id=in.(${requestIds.join(",")})&select=id,request_status,production_job&limit=${requestIds.length}`);
     for (const row of requestRows || []) requestById.set(row.id, row);
-    const planRows = await supabaseRest(env,
+    const planRows = await supabaseRest(withSupabaseEgressLane(env, "lean_content_page"),
       `production_request_outputs?production_request_id=in.(${requestIds.join(",")})&enabled=eq.true`
       + `&select=production_request_id,platform_output_id&limit=500`);
     for (const row of planRows || []) {
@@ -2458,7 +2458,7 @@ export async function listSupabasePipelineContentPage(env, {
   if (uuids.length) {
     // Query every output of the selected content IDs, not a fixed output count per page.
     // Fail closed on unusually large groups rather than silently truncate them.
-    const rows = await supabaseRest(env,
+    const rows = await supabaseRest(withSupabaseEgressLane(env, "lean_content_page"),
       `platform_outputs?content_item_id=in.(${uuids.join(",")})&test_run_id=is.null`
       + `&select=${HOME_LEAN_OUTPUT_SELECT}&order=output_number.desc.nullslast,id.desc&limit=2001`);
     if (rows.length > 2000) throw new Error("Pipeline content page exceeds output safety bound");
@@ -2538,8 +2538,7 @@ export async function listSupabasePipelineOutputs(env, { profileAirtableId, limi
     filter += `&do_not_publish=eq.false&or=(output_status.eq.Ready%20for%20Review,review_status.eq.Review%20Sent)&review_status=neq.Approved&output_status=neq.Approved%20for%20Publishing&output_status=neq.Published`;
   }
 
-  const newest = await supabaseRest(
-    env,
+  const newest = await supabaseRest(withSupabaseEgressLane(env, "lean_pipeline_outputs"),
     `platform_outputs?${filter}&select=${HOME_LEAN_OUTPUT_SELECT}&order=created_at.desc.nullslast&limit=${Math.max(1, Math.min(500, Number(limit) || 250))}`,
   );
 
@@ -2549,8 +2548,7 @@ export async function listSupabasePipelineOutputs(env, { profileAirtableId, limi
     // blank Output_Status; dropping them left Home Manual counts with an empty
     // Pipeline click-through once they aged past newest-250.
     const openStatus = "or=(output_status.is.null,and(output_status.neq.Published,output_status.neq.Cancelled))";
-    const openRaw = await supabaseRest(
-      env,
+    const openRaw = await supabaseRest(withSupabaseEgressLane(env, "lean_pipeline_outputs"),
       `platform_outputs?content_profile_id=eq.${profileId}&do_not_publish=eq.false&${openStatus}&select=${HOME_LEAN_OUTPUT_SELECT}&order=output_number.desc.nullslast&limit=1000`,
     ).catch(() => []);
     open = (openRaw || []).filter((row) => !String(row?.test_run_id || "").trim());
@@ -2561,8 +2559,7 @@ export async function listSupabasePipelineOutputs(env, { profileAirtableId, limi
   // a hidden/unavailable recovery set is an error, not "no work".
   let heldMetaRepairs = [];
   if (!reviewOnly) {
-    const recoveryRows = await supabaseRestAll(
-      env,
+    const recoveryRows = await supabaseRestAll(withSupabaseEgressLane(env, "lean_pipeline_outputs"),
       `platform_outputs?content_profile_id=eq.${profileId}&do_not_publish=eq.true`
         + `&or=(platform.eq.Facebook,platform.eq.Instagram)`
         + `&error_messages->>SM_False_Changes_Requested_Recovery_2563=not.is.null`
@@ -2686,18 +2683,18 @@ export async function listSupabasePipelineGlobalSearch(env, {
   let matchedBy = null;
 
   if (numericId != null) {
-    contentRows = await supabaseRest(env,
+    contentRows = await supabaseRest(withSupabaseEgressLane(env, "lean_global_search"),
       `content_items?content_profile_id=eq.${profileId}&content_number=eq.${numericId}`
       + `&select=id,airtable_record_id,content_number,content_title,created_at,production_request_id,platform_output_count`
       + `&order=content_number.desc.nullslast&limit=${cappedGroups}`);
     if ((contentRows || []).length) matchedBy = "content_id";
     else {
-      const hitOutputs = await supabaseRest(env,
+      const hitOutputs = await supabaseRest(withSupabaseEgressLane(env, "lean_global_search"),
         `platform_outputs?content_profile_id=eq.${profileId}&output_number=eq.${numericId}&test_run_id=is.null`
         + `&select=content_item_id&limit=20`);
       const uuids = [...new Set((hitOutputs || []).map((row) => row.content_item_id).filter(Boolean))];
       if (uuids.length) {
-        contentRows = await supabaseRest(env,
+        contentRows = await supabaseRest(withSupabaseEgressLane(env, "lean_global_search"),
           `content_items?id=in.(${uuids.join(",")})&content_profile_id=eq.${profileId}`
           + `&select=id,airtable_record_id,content_number,content_title,created_at,production_request_id,platform_output_count`
           + `&order=content_number.desc.nullslast&limit=${cappedGroups}`);
@@ -2708,20 +2705,20 @@ export async function listSupabasePipelineGlobalSearch(env, {
 
   if (!(contentRows || []).length && like) {
     const pattern = encodeURIComponent(like);
-    const titleContents = await supabaseRest(env,
+    const titleContents = await supabaseRest(withSupabaseEgressLane(env, "lean_global_search"),
       `content_items?content_profile_id=eq.${profileId}&content_title=ilike.${pattern}`
       + `&select=id,airtable_record_id,content_number,content_title,created_at,production_request_id,platform_output_count`
       + `&order=content_number.desc.nullslast&limit=${cappedGroups}`);
     let titleOutputUuids = [];
     try {
-      const titleOutputs = await supabaseRest(env,
+      const titleOutputs = await supabaseRest(withSupabaseEgressLane(env, "lean_global_search"),
         `platform_outputs?content_profile_id=eq.${profileId}&test_run_id=is.null`
         + `&or=(output_title.ilike.${pattern},content_items.content_title.ilike.${pattern})`
         + `&select=content_item_id&order=output_number.desc.nullslast&limit=200`);
       titleOutputUuids = [...new Set((titleOutputs || []).map((row) => row.content_item_id).filter(Boolean))];
     } catch (error) {
       console.warn("pipeline global title search embed failed; retrying output title", error);
-      const titleOutputs = await supabaseRest(env,
+      const titleOutputs = await supabaseRest(withSupabaseEgressLane(env, "lean_global_search"),
         `platform_outputs?content_profile_id=eq.${profileId}&test_run_id=is.null&output_title=ilike.${pattern}`
         + `&select=content_item_id&order=output_number.desc.nullslast&limit=200`);
       titleOutputUuids = [...new Set((titleOutputs || []).map((row) => row.content_item_id).filter(Boolean))];
@@ -2729,7 +2726,7 @@ export async function listSupabasePipelineGlobalSearch(env, {
     const byId = new Map((titleContents || []).map((row) => [row.id, row]));
     const missing = titleOutputUuids.filter((id) => !byId.has(id)).slice(0, cappedGroups);
     if (missing.length) {
-      const extra = await supabaseRest(env,
+      const extra = await supabaseRest(withSupabaseEgressLane(env, "lean_global_search"),
         `content_items?id=in.(${missing.join(",")})&content_profile_id=eq.${profileId}`
         + `&select=id,airtable_record_id,content_number,content_title,created_at,production_request_id,platform_output_count`
         + `&limit=${missing.length}`);
@@ -2753,10 +2750,10 @@ export async function listSupabasePipelineGlobalSearch(env, {
   const requestById = new Map();
   const planProgressByRequest = new Map();
   if (requestIds.length) {
-    const requestRows = await supabaseRest(env,
+    const requestRows = await supabaseRest(withSupabaseEgressLane(env, "lean_global_search"),
       `production_requests?id=in.(${requestIds.join(",")})&select=id,request_status,production_job&limit=${requestIds.length}`);
     for (const row of requestRows || []) requestById.set(row.id, row);
-    const planRows = await supabaseRest(env,
+    const planRows = await supabaseRest(withSupabaseEgressLane(env, "lean_global_search"),
       `production_request_outputs?production_request_id=in.(${requestIds.join(",")})&enabled=eq.true`
       + `&select=production_request_id,platform_output_id&limit=500`);
     for (const row of planRows || []) {
@@ -2777,7 +2774,7 @@ export async function listSupabasePipelineGlobalSearch(env, {
   const uuids = page.map((c) => c.id);
   let outputs = [];
   if (uuids.length) {
-    const rows = await supabaseRest(env,
+    const rows = await supabaseRest(withSupabaseEgressLane(env, "lean_global_search"),
       `platform_outputs?content_item_id=in.(${uuids.join(",")})&test_run_id=is.null`
       + `&select=${HOME_LEAN_OUTPUT_SELECT}&order=output_number.desc.nullslast,id.desc&limit=2001`);
     if ((rows || []).length > 2000) throw new Error("Pipeline search exceeds output safety bound");
@@ -2814,13 +2811,12 @@ export async function listSupabasePipelineTitleSearch(env, { profileAirtableId, 
   const scoped = `platform_outputs?content_profile_id=eq.${profileId}`;
   let rows;
   try {
-    rows = await supabaseRest(
-      env,
+    rows = await supabaseRest(withSupabaseEgressLane(env, "lean_title_search"),
       `${scoped}&or=(output_title.ilike.${pattern},content_items.content_title.ilike.${pattern})${select}`,
     );
   } catch (error) {
     console.warn("pipeline title search embed failed; retrying output title", error);
-    rows = await supabaseRest(env, `${scoped}&output_title=ilike.${pattern}${select}`);
+    rows = await supabaseRest(withSupabaseEgressLane(env, "lean_title_search"), `${scoped}&output_title=ilike.${pattern}${select}`);
   }
   return {
     profileMissing: false,
@@ -5413,19 +5409,16 @@ export async function listSupabaseContentItems(env, { profileAirtableId, limit =
   // Review is not proof of a complete review package: LA outputs can retain
   // that status while awaiting render and still count as production on Home.
   const [newest, openOutputs, activeProductionOutputs] = await Promise.all([
-    supabaseRest(
-      env,
+    supabaseRest(withSupabaseEgressLane(env, "lean_content_items"),
       `content_items?content_profile_id=eq.${profileId}&select=${CONTENT_SELECT}`
         + `&order=created_at.desc.nullslast&limit=${capped}`,
     ),
-    supabaseRest(
-      env,
+    supabaseRest(withSupabaseEgressLane(env, "lean_content_items"),
       `platform_outputs?content_profile_id=eq.${profileId}&do_not_publish=eq.false`
         + `&output_status=neq.Published&output_status=neq.Cancelled`
         + `&select=${HOME_LEAN_OUTPUT_SELECT}&order=output_number.desc.nullslast&limit=1000`,
     ).catch(() => []),
-    supabaseRest(
-      env,
+    supabaseRest(withSupabaseEgressLane(env, "lean_content_items"),
       `platform_outputs?content_profile_id=eq.${profileId}&do_not_publish=eq.false`
         + `&output_status=in.(In%20Production,Ready%20for%20Render,Rendering,Rendered,Ready%20for%20Review,Preparing%20Assets,Queued,Blocked,Changes%20Requested,Review%20Held)`
         + `&select=${HOME_LEAN_OUTPUT_SELECT}&order=updated_at.desc.nullslast&limit=500`,
@@ -5452,8 +5445,7 @@ export async function listSupabaseContentItems(env, { profileAirtableId, limit =
     for (let i = 0; i < missing.length; i += 40) {
       const batch = missing.slice(i, i + 40);
       const orParts = batch.map((id) => `airtable_record_id.eq.${id}`).join(",");
-      const extra = await supabaseRest(
-        env,
+      const extra = await supabaseRest(withSupabaseEgressLane(env, "lean_content_items"),
         `content_items?or=(${orParts})&select=${CONTENT_SELECT}&limit=${batch.length}`,
       ).catch(() => []);
       for (const row of extra || []) {
@@ -5462,8 +5454,7 @@ export async function listSupabaseContentItems(env, { profileAirtableId, limit =
     }
   }
 
-  const recentOutputs = await supabaseRest(
-    env,
+  const recentOutputs = await supabaseRest(withSupabaseEgressLane(env, "lean_content_items"),
     `platform_outputs?content_profile_id=eq.${profileId}&select=${HOME_LEAN_OUTPUT_SELECT}`
       + `&order=output_number.desc.nullslast&limit=200`,
   ).catch(() => []);
@@ -5482,8 +5473,7 @@ export async function listSupabaseContentItems(env, { profileAirtableId, limit =
   const missingOutputIds = missingLinkedOutputIdsForContentRows([...byId.values()], [...outputById.values()]);
   for (let index = 0; index < missingOutputIds.length; index += 40) {
     const batch = missingOutputIds.slice(index, index + 40);
-    const siblings = await supabaseRest(
-      env,
+    const siblings = await supabaseRest(withSupabaseEgressLane(env, "lean_content_items"),
       `platform_outputs?content_profile_id=eq.${profileId}&airtable_record_id=in.(${batch.map(encodeURIComponent).join(",")})`
         + `&select=${HOME_LEAN_OUTPUT_SELECT}&limit=${batch.length}`,
     );
@@ -6610,8 +6600,7 @@ export async function listSupabaseOpsPublishOutputs(env, { lane, limit = 50 } = 
   } else {
     throw new Error("Unknown ops publish lane");
   }
-  const rows = await supabaseRest(
-    env,
+  const rows = await supabaseRest(withSupabaseEgressLane(env, "lean_ops_publish"),
     `platform_outputs?select=${HOME_LEAN_OUTPUT_SELECT}&${filter}`
       + `&order=output_number.desc.nullslast&limit=${cap}`,
   ).catch(() => null);
@@ -10276,8 +10265,7 @@ export async function listProfileSummaryRecords(env, tableId, options = {}) {
   const outputTable = String(env?.AIRTABLE_OUTPUT_TABLE_ID || "");
   const limit = Math.max(1, Math.min(50000, Number(options.limit) || 50000));
   if (outputTable && String(tableId) === outputTable) {
-    const rows = await supabaseRestAll(
-      env,
+    const rows = await supabaseRestAll(withSupabaseEgressLane(env, "lean_profile_summary"),
       `platform_outputs?content_profile_id=eq.${profileUuid}`
         + "&and=(or(output_status.is.null,output_status.neq.Published),or(publish_status.is.null,publish_status.neq.Published))"
         + `&select=${HOME_LEAN_OUTPUT_SELECT}&order=output_number.desc`,
@@ -10287,8 +10275,7 @@ export async function listProfileSummaryRecords(env, tableId, options = {}) {
     return (rows || []).map((row) => projectHomeFactoryReviewInventory(airtableShapedOutputFromSupabase(flattenOutputRow(row)),inventory)).filter((row) => row?.id);
   }
   if (String(tableId) === ideaTable) {
-    const rows = await supabaseRestAll(
-      env,
+    const rows = await supabaseRestAll(withSupabaseEgressLane(env, "lean_profile_summary"),
       `idea_candidates?content_profile_id=eq.${profileUuid}`
         + "&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,content_profiles(airtable_record_id)" + ideaProductionModeSelect(env)
         + "&order=created_at.desc",
@@ -10310,12 +10297,10 @@ export async function readProfileSummaryDirtyBatch(env, kind, ids) {
   if (!clean.length || !studioSupabaseConfigured(env) || studioWriteSource(env) !== "supabase") return null;
   const quoted = clean.map(encodeURIComponent).join(",");
   const rows = kind === "idea"
-    ? await supabaseRest(
-      env,
+    ? await supabaseRest(withSupabaseEgressLane(env, "lean_profile_dirty"),
       `idea_candidates?airtable_record_id=in.(${quoted})&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,content_profiles(airtable_record_id)${ideaProductionModeSelect(env)}`,
     )
-    : await supabaseRest(
-      env,
+    : await supabaseRest(withSupabaseEgressLane(env, "lean_profile_dirty"),
       `platform_outputs?airtable_record_id=in.(${quoted})&select=${HOME_LEAN_OUTPUT_SELECT}`,
     );
   const inventory=kind==="idea" ? new Map() : await readHomeFactoryReviewInventory(env,rows);

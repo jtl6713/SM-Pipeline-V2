@@ -789,6 +789,7 @@ test("4604 Pipeline omits cancelled empty duplicates but retains cancelled paren
     {id:"next",content_number:2399}];
   const ctx={studioSupabaseConfigured:()=>true,resolveSupabaseProfileId:async()=>"profile",
     flattenOutputRow:r=>r,airtableShapedOutputFromSupabase:r=>r,OUTPUT_SELECT:"id",HOME_LEAN_OUTPUT_SELECT:"id",
+    withSupabaseEgressLane:env=>env,
     supabaseRest:async(_env,url)=>{
       if(url.startsWith("content_profiles?"))return [{market_name:"Chicago"}];
       if(url.startsWith("content_items?"))return contents;
