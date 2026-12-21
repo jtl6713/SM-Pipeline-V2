@@ -8,6 +8,14 @@ const cases=new Map([
 ]);
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const requireProof=(ok,code)=>{if(!ok)throw Error("stamp_4874_"+code)};
+// Only rank a due historical handoff. This grants no claim or write authority.
+export function interruptedStampTurn(job){
+ const c=cases.get(job?.production_request_id);
+ return !!c && job.idea_id===c.idea && job.status==="retry_wait" &&
+  job.stage==="awaiting_i4_parent" && !job.owner && job.lease_expires_ms===0 &&
+  Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
+  Number.isSafeInteger(job.consecutive_parent_wait_observations) && job.consecutive_parent_wait_observations>0;
+}
 export function historicalStamp(idea,request,lease){
  const c=cases.get(request?.id);
  return Boolean(c && c.idea===idea?.id && request.fields?.Request_Status==="Submitted" &&

@@ -17,3 +17,5 @@
 2026-12-20 CT — 0.10.1399-landmark-match-4874: Accept exact named landmark evidence within matching city and area for existing library video; preserve source and quality checks.
 
 2026-12-20 CT — 0.10.1400-wait-preserve-resume-5272: Settings saves never resend photos or re-arm the photo wait while a selected-photo revision owns the selection; resume the same blocked revision that owns its empty Draft (#5272).
+
+2026-12-21 CT — 0.10.1401-interrupted-turn-4874: Give two verified overdue interrupted handoffs a normal committed turn. Keep all admission checks and lease limits.

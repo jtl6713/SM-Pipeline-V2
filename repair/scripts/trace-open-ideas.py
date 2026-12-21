@@ -52,6 +52,8 @@ def queue_evidence(job,key,expected_request=None):
     if type(deadline) is int and 0<deadline<10**13:
         from datetime import datetime,timezone
         result["eligible_utc"]=datetime.fromtimestamp(deadline/1000,timezone.utc).isoformat()
+    if job.get("stage")=="awaiting_i4_parent":
+        result["unspent_observation"]=job.get("last_error")=="I4 Content Item not yet committed; existing Submitted request preserved"
     result["tags"]=classify(job.get("last_error"))
     return result
 
