@@ -330,3 +330,28 @@ test('4874 quiet readiness never overwrites a concurrent owner or blocks unrelat
  await runLegacyReadiness(b,at,ready,()=>true,()=>{calls++;},{now:()=>at});
  assert.deepEqual([puts,calls],[1,1]);
 });
+
+test('guarded agent only takes a fresh settled restricted cycle, retains exclusions and never replays',async()=>{
+ const b=await seeded(),policy=PRIORITY_OWNERS[PROD],opts={guardedProduction:true};
+ const legacy=async()=>({status:'adapter_returned'});
+ const t=tick+540000;let calls=0;
+ const agent=async scope=>{assert.deepEqual(scope,{postIncidentOnly:true});calls++;return {status:'scan_unavailable'};};
+ const invoke=time=>run(b,PROD,'agent',time,agent,policy,opts);
+ await restricted(b,tick,legacy);
+ assert.equal((await invoke(tick+240000)).status,'draining');
+ await restricted(b,tick+300000,legacy);
+ assert.equal((await invoke(t+300000)).status,'draining');
+ assert.equal((await run(b,PROD,'agent',t,agent,policy)).status,'draining');
+ assert.equal(await preflightPriorityAdmissionDenial(b,PROD,'agent',t,{...opts,now:()=>t}),null);
+ const results=await Promise.all([invoke(t),invoke(t)]);
+ assert.equal(results.filter(r=>r.status==='ownership_transferred').length,1);
+ assert.equal((await restricted(b,t+60000,agent)).status,'not_owner');
+ assert.equal(calls,0);
+ assert.equal((await invoke(t+300000)).status,'returned');
+ assert.equal(calls,1);
+ assert.deepEqual((await (await b.get(incidentKey)).json()).quarantine.original,evidence());
+ const failed=await run(b,PROD,'agent',t+600000,async()=>{throw Error('unknown')},policy,opts);
+ assert.equal(failed.status,'execution_unconfirmed');
+ assert.equal((await invoke(t+900000)).status,'unsettled');
+ assert.equal(calls,1);
+});

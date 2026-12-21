@@ -18,9 +18,9 @@ test('receipt cannot certify an absent/incomplete scan or duplicate producer att
 });
 test('source adapter preflights authorization before ownership and requests only the existing guarded producer evaluation',()=>{
  const s=fs.readFileSync(new URL('./recovery-priority-adapters.mjs',import.meta.url),'utf8').split('export async function runRecoveryPriorityProduction')[1];
- assert.ok(s.indexOf('if(actor===\'agent\')try{if(!await verifyAgentAuthorization())')<s.indexOf("runPriorityAdmission(env.STUDIO_MEDIA,'stuck_production'"));
+ assert.ok(s.indexOf('if(!await verifyAgentAuthorization())')>=0&&s.indexOf('if(!await verifyAgentAuthorization())')<s.indexOf("runPriorityAdmission(env.STUDIO_MEDIA,'stuck_production'"));
  assert.match(s,/if\(!await verifyAgentAuthorization\(\)\)return \{status:'scope_or_health_unverified'\}/);
- assert.match(s,/guardedSelectedPhotoOnly:true,\s*agentRecoveryProfiles:PRODUCTION_AGENT_PROFILE_IDS/);
+ assert.match(s,/guardedSelectedPhotoOnly:true,\s*postIncidentOnly:scope\?\.postIncidentOnly===true,agentRecoveryProfiles:PRODUCTION_AGENT_PROFILE_IDS/);
  const f=fs.readFileSync(new URL('./worker-functions-03.mjs',import.meta.url),'utf8').split('export async function studioHealPromotedMissingFanout')[1].split('/*__STUDIO_WORKER_END:studioHealPromotedMissingFanout__*/')[0];
  assert.match(f,/if\(!scanVerified\)return \{status:'scan_unavailable'\}/);
  assert.match(f,/scopedProductionPair\(agentRecoveryProfiles,f\(idea,'Content_Profile'\),f\(parent,'Content_Profile'\)\)/);
