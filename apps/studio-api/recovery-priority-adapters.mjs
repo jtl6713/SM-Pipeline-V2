@@ -1,6 +1,7 @@
 import {resumeRepairedStamp} from './repaired-stamp-4874.mjs';
 import {PRIORITY_OWNERS} from './recovery-priority-admission.mjs';
-import {repairPreDue} from './recovery-prevention.mjs';
+import {repairPreDue,runPreDueNativeRepair,preDueFacebookReadinessEntrySafe} from './recovery-prevention.mjs';
+import {notifyStudioProfileSummary} from './profile-summary-controller.mjs';
 import {readRecoveryShadowInventory} from './home-dashboard-cache.mjs';
 import {validPredueObservation} from './recovery-shadow-predue.mjs';
 import {PRE_DUE_KEY} from './predue-readiness.mjs';
@@ -122,14 +123,26 @@ export async function runRecoveryPreDue(env,scheduledAt){
  const policy=PRIORITY_OWNERS.past_due;
  if(policy.owner!=='agent')return {status:'not_owner',...policy};
  env=withSupabaseEgressLane(effective(env),'past_due_agent');
- const healthy=()=>env.RECOVERY_PREDUE_CANARY==='true'&&canonicalHealthy(env)&&
+ const healthy=()=>env.RECOVERY_PREDUE_CANARY==='true'&&env.STUDIO_PREDUE_READINESS_DISABLED!=='true'&&canonicalHealthy(env)&&
    windowsOutageGuardedScheduler()&&agentTick(scheduledAt)&&Date.now()>=scheduledAt&&Date.now()-scheduledAt<60000;
  const bucket=env.STUDIO_MEDIA;
+ // Prove live scope before even transferring ownership, but do not add a
+ // database lookup to each idle epoch-2 tick. A real eligible correction
+ // repeats the exact scope check inside the existing native lease.
+ try{
+   if(!healthy())return {status:'unavailable'};
+   const denial=await preflightPriorityAdmissionDenial(bucket,'past_due','agent',scheduledAt);
+   if(denial)return denial;
+   const ownership=await readPriorityOwnership(bucket,'past_due');
+   if(!ownership||ownership.inFlight)return {status:'unavailable'};
+   if(ownership.owner!==policy.owner||ownership.epoch!==policy.epoch){
+     if(!await exactAgentScope(env)||!healthy())return {status:'unavailable'};
+   }
+ }catch{return {status:'unavailable'};}
  return repairPreDue({
    healthy,
    admit:execute=>runPriorityAdmission(bucket,'past_due','agent',scheduledAt,execute,{healthy}),
    readSnapshot:async()=>{
-     if(!await exactAgentScope(env))throw Error('scope_unverified');
      // readRecoveryShadowInventory checks the complete pinned Home membership.
      const snapshot=await readRecoveryShadowInventory(bucket,PROFILES.split(',').map(id=>({id})));
      if(!validPredueObservation(snapshot.predueObservation,snapshot.profiles,Date.now()))
@@ -137,19 +150,26 @@ export async function runRecoveryPreDue(env,scheduledAt){
      return snapshot;
    },
    readReadiness:async()=> (await bucket.get(PRE_DUE_KEY))?.json(),
-   repair:readiness=>runPreDueWeedRepair(env,{
+   repair:readiness=>runPreDueNativeRepair({
      readiness,healthy,
-     ticket:async()=>({ok:false}),ticketBlocked:async()=>({ok:false}),
-     read:async id=>{
-       const [item]=readiness.items;
-       if(!healthy()||item.id!==id)return null;
-       const entry=(await factorySupabaseApprovalRows(env,[id])).get(id);
-       const row=entry?.row;
-       if(!healthy()||row?.airtable_record_id!==id||row.platform!=='Facebook'||
-         row.content_profile_id!==item.profile||row.output_number!==item.output||
-         row.publish_hold_set_at||row.platform_post_id||row.publish_error_stage||
-         Date.parse(row.scheduled_post_date)!==Date.parse(item.due)||Date.parse(item.due)<=Date.now())return null;
-       return entry;
+     acquire:fn=>runIdeasNativeBusyRetry(scheduledAt,()=>runNormalCapacityMaintenance(bucket,'predue',fn,{healthy}),{healthy}),
+     readReadiness:async()=> (await bucket.get(PRE_DUE_KEY))?.json(),
+     rest:(query,options)=>supabaseRest(env,query,options),
+     notify:id=>notifyStudioProfileSummary(env,env.AIRTABLE_OUTPUT_TABLE_ID,'PATCH',{records:[{id}]}),
+     execute:async(readiness,rest)=>{
+       try{if(!healthy()||!await exactAgentScope(env)||!healthy())return {status:'unavailable',provider_calls:0,output_writes:0};}
+       catch{return {status:'unavailable',provider_calls:0,output_writes:0};}
+       return runPreDueWeedRepair(env,{
+         readiness,healthy,rest,
+         ticket:async()=>({ok:false}),ticketBlocked:async()=>({ok:false}),
+         read:async id=>{
+           const [item]=readiness.items;
+           if(!healthy()||item.id!==id)return null;
+           const entry=(await factorySupabaseApprovalRows(env,[id])).get(id);
+           if(!healthy()||!preDueFacebookReadinessEntrySafe(entry,item,Date.now()))return null;
+           return entry;
+         }
+       });
      }
    })
  });

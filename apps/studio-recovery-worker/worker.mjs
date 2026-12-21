@@ -97,7 +97,9 @@ export class RecoveryShadowState {
     const interventions={};
     if(receipt.status==='observed')for(const agent of enabled){
       if(!receipt.agents?.some(a=>a.agent===agent&&a.status==='shadow'))continue;
-      if(agent==='past_due'&&!preventionPlan(snapshot,Date.now()).past_due.checkReadiness)continue;
+      // When independently activated, Past Due must establish ownership and
+      // settle natural idle ticks even with no candidate. The source's pinned
+      // policy, scope, R2 claim and native lease still decide any correction.
       const r=await invokePriorityIntervention(this.env,agent,scheduledTime);
       if(r){await this.storage.put(interventionKey(agent),r);interventions[agent]=r;}
     }
