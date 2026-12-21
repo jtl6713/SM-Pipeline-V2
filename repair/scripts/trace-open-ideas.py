@@ -1,4 +1,4 @@
-"""Single protected R2 read per exact unresolved handoff. No error text leaves CI."""
+"""Bounded protected reads for handoffs and their replay fences. No error text leaves CI."""
 import json,os,re,sys,runpy
 from urllib.request import Request,urlopen
 from urllib.parse import quote
@@ -126,6 +126,14 @@ def main():
             batch[n]={"state":"missing"}
             continue
         batch[n]=queue_evidence(job,key,EXPECTED_REQUESTS.get(n))
+        marker={"2726":"spj-c0c373598ab1","2730":"spj-6a93f0452f05"}.get(n)
+        if marker:
+            try:
+                get(prefix+quote("recovery/4874/submitted-stamp/"+marker+".json",safe=""),16384)
+                batch[n]["fenced"]=True
+            except ValueError as e:
+                if str(e)!="cloudflare_read_http_404":raise
+                batch[n]["fenced"]=False
     pin(SOURCE,expected_source)
     print("TRACE_SOURCE_VERSION="+expected_source)
     print("EVIDENCE="+json.dumps(batch))
