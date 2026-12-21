@@ -13,7 +13,7 @@ for(const [parent,proof,waiting,stage,calls] of [
  [true,'blocked',false,'submitted_photo_hold_or_revision',0],
 ]) test('stamp '+[parent,proof,waiting,stage].join(' '),async()=>{
  let count=0;
- const result=await run({requestRecord:{id:'original',Request_Status:'Submitted',Active:true},
+ const result=await run({historicalStamp:()=>false,requestRecord:{id:'original',Request_Status:'Submitted',Active:true},
  idea:{Studio_Production_Mode:'automatic',Studio_Production_Source:'idea',Candidate_Status:'Approved'},
  f:(r,k)=>r[k],env:{},authorization:null,ctx:null,deferProduce:true,lease:{job:{production_request_id:'original'}},
  item4AssetManifest:()=>[],photoReadyCommittedContinuation:()=>proof==='blocked'?{blocked:true,reason:stage}:proof?{stage:'awaiting_i4'}:null,
