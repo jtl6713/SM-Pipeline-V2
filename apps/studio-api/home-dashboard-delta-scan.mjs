@@ -21,8 +21,16 @@
 // change falls back to the ordinary full scan, and a full scan is forced once
 // an hour regardless. The result has exactly the same shape and order as the
 // full scan (airtable_record_id ascending).
+//
+// The forced rescan is every six hours instead when the versions cover the
+// whole select: every embed in it is an ownerPart item (re-read on every scan,
+// or, with ownerVersionPart, only over tables whose versions are read). Every
+// computed field on platform_outputs reads only its own row, so its xmin
+// changes with it. A computed-field definition change without a select change
+// must bump CACHE_PREFIX.
 
 export const DELTA_FULL_SCAN_MS = 60 * 60 * 1000;
+export const DELTA_COVERED_FULL_SCAN_MS = 6 * 60 * 60 * 1000;
 const CACHE_PREFIX = "studio-home-delta-5098/v1/";
 const CHUNK = 100;
 const VERSION = "studio_row_version";
@@ -37,6 +45,23 @@ function topLevelFields(select) {
     else { field += ch; if (ch === "(") depth++; if (ch === ")") depth--; }
   }
   return fields.filter(Boolean);
+}
+function topLevelItems(select) {
+  let depth = 0, item = "", items = [];
+  for (const ch of select + ",") {
+    if (ch === "," && depth === 0) { if (item) items.push(item); item = ""; }
+    else { item += ch; if (ch === "(") depth++; if (ch === ")") depth--; }
+  }
+  return items;
+}
+const embedTables = (s) => [...s.matchAll(/(?:^|[,(:])([A-Za-z_][A-Za-z0-9_]*)(?:![A-Za-z0-9_]+)?\(/g)].map((m) => m[1]);
+/** True when row and owner versions detect every change to what `select` returns. */
+export function versionsCoverSelect(select, ownerPart = "", ownerVersionPart = "") {
+  const owned = new Set(topLevelItems(ownerPart));
+  if (!topLevelItems(select).filter((item) => item.includes("(")).every((item) => owned.has(item))) return false;
+  if (!ownerVersionPart) return true;
+  const versioned = new Set(embedTables(ownerVersionPart));
+  return embedTables(ownerPart).every((table) => versioned.has(table));
 }
 function completeRows(rows, profileUuid, fields) {
   const ids = new Set();
@@ -84,9 +109,9 @@ const sameOwnerVersion = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(
 // checked against the request instead of a profile.
 const ownedBy = (row, profileUuid) => profileUuid === null || row.content_profile_id === profileUuid;
 
-function usableCache(cached, profileUuid, cacheKey, selectKey, now, ownerVersion = "") {
+function usableCache(cached, profileUuid, cacheKey, selectKey, now, ownerVersion = "", fullScanMs = DELTA_FULL_SCAN_MS) {
   if (!cached || cached.schema !== 1 || cached.profileUuid !== cacheKey || cached.selectKey !== selectKey) return null;
-  if (!Number.isFinite(cached.savedAt) || cached.savedAt > now || now - cached.savedAt >= DELTA_FULL_SCAN_MS) return null;
+  if (!Number.isFinite(cached.savedAt) || cached.savedAt > now || now - cached.savedAt >= fullScanMs) return null;
   if (!Array.isArray(cached.rows)) return null;
   const byId = new Map();
   for (const row of cached.rows) {
@@ -137,7 +162,8 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
     return { rows, mode: cache ? "full_unversioned" : "full_disabled", fetched: rows.length, ...(homeWitness ? {witnessComplete: !cache && completeRows(rows, profileUuid, expectedFields)} : {}) };
   };
   if (!cache) return full("full_disabled");
-  const cached = usableCache(await cache.load(cacheKey), profileUuid, cacheKey, selectKey, now, OWNER_VERSION);
+  const fullScanMs = versionsCoverSelect(select, ownerPart, OWNER_VERSION ? ownerVersionPart : "") ? DELTA_COVERED_FULL_SCAN_MS : DELTA_FULL_SCAN_MS;
+  const cached = usableCache(await cache.load(cacheKey), profileUuid, cacheKey, selectKey, now, OWNER_VERSION, fullScanMs);
   if (!cached) return full("full_refresh");
   const cachedById = cached.byId;
 
@@ -187,7 +213,7 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
     rows.push(merged);
   }
   // Unchanged rows need no write: extra cached rows are ignored and the embed is
-  // always overlaid. savedAt is kept so the hourly full rescan still happens.
+  // always overlaid. savedAt is kept so the periodic full rescan still happens.
   if (fetched.size) await cache.save(cacheKey, { schema: 1, profileUuid: cacheKey, selectKey, savedAt: cached.savedAt, rows });
   return { rows: stripVersion(rows, OWNER_VERSION), mode: "delta", fetched: fetched.size, ...(homeWitness ? {witnessComplete} : {}) };
 }
