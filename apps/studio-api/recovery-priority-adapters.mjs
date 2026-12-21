@@ -1,6 +1,6 @@
 import {resumeRepairedStamp} from './repaired-stamp-4874.mjs';
 import {PRIORITY_OWNERS} from './recovery-priority-admission.mjs';
-import {repairPreDue,runPreDueNativeRepair,preDueFacebookReadinessEntrySafe} from './recovery-prevention.mjs';
+import {repairPreDue,runPreDueNativeRepair,preDueFacebookReadinessEntrySafe,pastDueTransferProtocolAllowed,unarmedPastDueDenial} from './recovery-prevention.mjs';
 import {notifyStudioProfileSummary} from './profile-summary-controller.mjs';
 import {readRecoveryShadowInventory} from './home-dashboard-cache.mjs';
 import {validPredueObservation} from './recovery-shadow-predue.mjs';
@@ -117,13 +117,15 @@ export async function readRecoveryPriorityOwnership(env){
  return Object.fromEntries(await Promise.all(['asset_ready_ideas','stuck_production'].map(async lane=>[lane,await readPriorityOwnership(env.STUDIO_MEDIA,lane)])));
 }
 
-// Dormant until legacy admission has been fenced in a separate protected
-// release. No runtime variable alone can transfer ownership or arm a write.
-export async function runRecoveryPreDue(env,scheduledAt){
+// The old target cannot initiate transfer. The separately protected target
+// release must present the exact source protocol; the durable owner still
+// drains and CASes the named lane on a natural tick, without executing it.
+export async function runRecoveryPreDue(env,scheduledAt,transferProtocol=null){
  const policy=PRIORITY_OWNERS.past_due;
- if(policy.owner!=='agent')return {status:'not_owner',...policy};
+ if(policy.owner!=='agent'||!pastDueTransferProtocolAllowed(transferProtocol))
+   return unarmedPastDueDenial(await readPriorityOwnership(env.STUDIO_MEDIA,'past_due'));
  env=withSupabaseEgressLane(effective(env),'past_due_agent');
- const healthy=()=>env.RECOVERY_PREDUE_CANARY==='true'&&env.STUDIO_PREDUE_READINESS_DISABLED!=='true'&&canonicalHealthy(env)&&
+ const healthy=()=>env.STUDIO_PREDUE_READINESS_DISABLED!=='true'&&canonicalHealthy(env)&&
    windowsOutageGuardedScheduler()&&agentTick(scheduledAt)&&Date.now()>=scheduledAt&&Date.now()-scheduledAt<60000;
  const bucket=env.STUDIO_MEDIA;
  // Prove live scope before even transferring ownership, but do not add a

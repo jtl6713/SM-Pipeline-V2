@@ -158,3 +158,9 @@ export function preDueFacebookReadinessEntrySafe(entry,item,now){
      Number(bag.Studio_Publish_Dispatch_Count||0)!==0)return false;
   return ![row.publish_next_retry_at,bag.Publish_Next_Retry_At].some(x=>Date.parse(x)>now);
 }
+
+export const PAST_DUE_TRANSFER_PROTOCOL='past-due-readiness-agent-epoch2-v1';
+export const pastDueTransferProtocolAllowed=value=>value===PAST_DUE_TRANSFER_PROTOCOL;
+export function unarmedPastDueDenial(row){
+  return row?.owner==='legacy'&&row.epoch===1?{status:'not_owner',owner:'legacy',epoch:1}:{status:'unavailable'};
+}
