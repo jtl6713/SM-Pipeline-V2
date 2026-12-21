@@ -3511,7 +3511,7 @@ export async function listSupabaseProductionRequestsByIds(env, ids) {
   for (let index = 0; index < wanted.length; index += 40) {
     const chunk = wanted.slice(index, index + 40);
     const page = (await exactRequestRows(env, chunk, 40)) || await supabaseRest(
-      env,
+      withSupabaseEgressLane(env, "request_by_ids"),
       `production_requests?airtable_record_id=in.(${chunk.map(encodeURIComponent).join(",")})`
         + `&select=${REQUEST_SELECT}&limit=40`,
     ).catch(() => null);
@@ -3559,7 +3559,7 @@ async function readOpenProductionRequestRowsForIdea(env, ideaAirtableId, select)
   // No resolved canonical Idea identity is not proof of absent ownership.
   if (!ideaUuid) return null;
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "request_open_for_idea"),
     `production_requests?idea_candidate_id=eq.${encodeURIComponent(ideaUuid)}`
       // Include Promoted so ready-claim / sibling cleanup see the Idea owner
       // when the reciprocal Production Requests bag is hollow under Phase 6.
@@ -3685,7 +3685,7 @@ export async function listSupabaseRequestsWithProductionJob(env, { limit = 50, s
     ? "production_job->>updated_at.asc.nullsfirst,id.asc"
     : "updated_at.desc.nullslast";
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "request_with_job"),
     `production_requests?production_job=not.is.null${statusFilter}${watchdogFilter}${createdFilter}`
       + `&select=${REQUEST_SELECT}&order=${order}&limit=${cap}`,
   ).catch(() => null);
@@ -4850,7 +4850,7 @@ export async function listSupabaseDeskInventoryRequests(env, { kind, limit = 8 }
   const capped = Math.max(1, Math.min(40, Number(limit) || 8));
   const order = kind === "inventory_produce" ? "created_at.desc.nullslast" : "updated_at.desc.nullslast";
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "request_desk"),
     `production_requests?${deskRequestFilter(kind)}&select=${REQUEST_SELECT}&order=${order}&limit=${capped}`,
   );
   return (Array.isArray(rows) ? rows : [])
@@ -9647,13 +9647,13 @@ async function readIdeaRow(env, id) {
 // column is live. Any doubt makes the original single read.
 const REQUEST_BAGS = ["master_assets", "output_plan", "variant_manifest"];
 function exactRequestRows(env, ids, limit) {
-  return readExactRowsReusingBags({ get: (path) => supabaseRest(env, path), table: "production_requests", ids, select: REQUEST_SELECT,
+  return readExactRowsReusingBags({ get: (path) => supabaseRest(withSupabaseEgressLane(env, "request_exact"), path), table: "production_requests", ids, select: REQUEST_SELECT,
     bags: REQUEST_BAGS, cache: makeDashboardRowCache(env, "request-bags"), limit }).catch(() => null);
 }
 
 async function readRequestRow(env, id) {
   const rows = (await exactRequestRows(env, [String(id || "")], 1)) || await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "request_row"),
     `production_requests?airtable_record_id=eq.${encodeURIComponent(id)}&select=${REQUEST_SELECT}&limit=1`,
   ).catch(() => null);
   const row = Array.isArray(rows) ? rows[0] : null;
@@ -9686,9 +9686,9 @@ export async function listSupabaseAutonomousDraftRequests(env, { limit = 50 } = 
   const oldestLimit = Math.max(0, cap - recentLimit);
   const readyUrl = `${base}&master_asset_status=eq.Ready`;
   const [recent, oldest] = await Promise.all([
-    supabaseRest(env, `${readyUrl}&order=created_at.desc.nullslast&limit=${recentLimit}`).catch(() => null),
+    supabaseRest(withSupabaseEgressLane(env, "request_autonomous_draft"), `${readyUrl}&order=created_at.desc.nullslast&limit=${recentLimit}`).catch(() => null),
     oldestLimit
-      ? supabaseRest(env, `${readyUrl}&order=created_at.asc.nullslast&limit=${oldestLimit}`).catch(() => null)
+      ? supabaseRest(withSupabaseEgressLane(env, "request_autonomous_draft"), `${readyUrl}&order=created_at.asc.nullslast&limit=${oldestLimit}`).catch(() => null)
       : Promise.resolve([]),
   ]);
   if (!Array.isArray(recent) || !Array.isArray(oldest)) return null;
@@ -9705,7 +9705,7 @@ export async function listSupabaseAutonomousDraftRequests(env, { limit = 50 } = 
 
   // Only when no asset-ready work exists, allow a bounded pass over old
   // incomplete drafts to park/heal them. Never let them crowd out ready Ideas.
-  const unready = await supabaseRest(env,
+  const unready = await supabaseRest(withSupabaseEgressLane(env, "request_autonomous_draft"),
     `${base}&order=created_at.asc.nullslast&limit=${Math.min(cap, 10)}`,
   ).catch(() => null);
   if (!Array.isArray(unready)) return null;
@@ -9856,7 +9856,7 @@ export async function listSupabaseRevisionOpenProductionRequests(env, { limit = 
   if (!studioSupabaseConfigured(env)) return [];
   const cap = Math.max(1, Math.min(100, Number(limit) || 100));
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "request_revision_open"),
     // A sent-back Promoted request becomes Draft. Keep that revision visible
     // even after the status transition; the explicit Factory marker, not an
     // arbitrary Draft, is the authorization to show an existing promoted item.
@@ -9883,7 +9883,7 @@ export async function listSupabaseManualProductionRequests(env, {profileId,organ
   ]);
   const scope={profileUuid,organizationUuid,brandUuids};
   const query=manualProductionListQuery({scope,requestSelect:REQUEST_SELECT,limit});
-  const rows=await supabaseRest(env,query);
+  const rows=await supabaseRest(withSupabaseEgressLane(env, "request_manual"),query);
   if (!Array.isArray(rows)) throw new Error("Manual Production list unavailable");
   return rows.filter(row=>manualProductionRowVerified(row,scope)).map(row=>{
     const shaped=airtableShapedProductionRequestFromSupabase(row);
@@ -9912,7 +9912,7 @@ export async function listSupabaseProductionRequestsByFormulaDelta(env, formula,
   const cap = Math.max(1, Math.min(100, Number(limit) || 50));
   try {
     const { rows } = await scanDashboardOutputs({
-      get: (path) => supabaseRest(env, path),
+      get: (path) => supabaseRest(withSupabaseEgressLane(env, "request_delta"), path),
       scan: async (get, path) => {
         const page = await get(path + "&order=updated_at.desc.nullslast&limit=" + cap);
         if (!Array.isArray(page) || page.length > cap) throw new Error("Invalid request discovery page");
@@ -9936,7 +9936,7 @@ export async function listSupabaseProductionRequestsByFormula(env, formula, { li
   if (!filter) return null;
   const cap = Math.max(1, Math.min(100, Number(limit) || 50));
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "request_by_formula"),
     `production_requests?${filter}&select=${REQUEST_SELECT}&order=updated_at.desc.nullslast&limit=${cap}`,
   ).catch(() => null);
   if (!Array.isArray(rows)) return null;
