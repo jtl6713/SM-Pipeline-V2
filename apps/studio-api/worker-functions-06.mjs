@@ -1,4 +1,4 @@
-import { photoReadyCommittedContinuation, ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, recordVerifiedPhotoReadySelection } from "./photo-ready-auto-route.mjs";
+import { selectedCommittedRoute, photoReadyCommittedContinuation, ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, recordVerifiedPhotoReadySelection } from "./photo-ready-auto-route.mjs";
 import { readProductionPressure, ordinaryDraftPressureCandidate } from "./production-intake-pressure.mjs";
 import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
@@ -1380,7 +1380,8 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
   // format, not the legacy autonomous reels default. Recheck original source
   // evidence before any plan or promotion work (also on hourly resume).
   let photoReadyPlan = null, photoReadyRoute = null;
-  if (ordinaryPhotoReadyDraft(idea.fields,requestRecord.fields,item4AssetManifest(requestRecord))) {
+  if (ordinaryPhotoReadyDraft(idea.fields,requestRecord.fields,item4AssetManifest(requestRecord)) ||
+      selectedCommittedRoute(idea,requestRecord,item4AssetManifest(requestRecord))) {
     const canonical = await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
     if (!Array.isArray(canonical)||canonical.length!==1||canonical[0].id!==requestId)
       throw new HttpError(409,"Photo-ready canonical request ownership requires reconciliation");
