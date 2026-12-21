@@ -1,4 +1,4 @@
-name: Trace six open Idea handoffs
+name: Trace twelve exact Idea handoffs and plan coverage
 on:
   pull_request:
     paths: ['repair/scripts/trace-open-ideas.py','.github/workflows/trace-open-ideas.yml']
