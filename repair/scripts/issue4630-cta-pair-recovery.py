@@ -61,7 +61,8 @@ def main(h,q):
     from dotenv import load_dotenv
     from PIL import Image
     base=Path.cwd()/'Services'/'pipeline-runner'/'service';load_dotenv(base/'.env',override=False)
-    os.environ.setdefault('PORT','3350');sys.path.insert(0,str(base))
+    if not os.environ.get('PORT','').strip():os.environ['PORT']='3350'
+    sys.path.insert(0,str(base))
     need(os.environ['SUPABASE_URL'].rstrip('/')==q.PROJECT,'wrong_project')
     from integrations.google_drive import GoogleDriveClient
     from integrations.r2_upload import R2UploadClient
