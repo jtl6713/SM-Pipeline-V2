@@ -16,10 +16,28 @@ def classify(error):
         for n,line in enumerate(f.read_text().splitlines(),1):
             if not ('throw ' in line or 'Error(' in line):continue
             for lit in re.findall(r"""["'` ]([^"'`$]{14,180})["'`$]""",line):
-                if lit.strip() and lit.strip().lower() in error.lower():
+                if len(lit.strip())>=14 and lit.strip().lower() in error.lower():
                     matches.append(f.name+"#"+str(n))
     return matches[:16]
+def queue_evidence(job,key):
+    result=batch_status(job,key)
+    if not isinstance(job,dict) or job.get("idea_id")!=key:return result
+    # The general observer omits stage names containing digits, notably I4.
+    if job.get("stage") in ("awaiting_i4","awaiting_i4_parent"):
+        result["stage"]=job["stage"]
+    result["request_bound"]=bool(re.fullmatch(r"rec[A-Za-z0-9]{14}",str(job.get("production_request_id") or "")))
+    result["revision_bound"]=bool(re.fullmatch(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",str(job.get("selected_photo_revision") or ""),re.I))
+    result["tags"]=classify(job.get("last_error"))
+    return result
+
 def main():
+    key=SCOPE["2806"]
+    for stage in ("awaiting_i4","awaiting_i4_parent","rediscovered"):
+        out=queue_evidence({"idea_id":key,"stage":stage,"production_request_id":"rec00000000000001","selected_photo_revision":"12345678-1234-4234-8234-123456789012"},key)
+        assert out["stage"]==stage and out["request_bound"] and out["revision_bound"]
+        assert "rec00000000000001" not in str(out) and "12345678" not in str(out)
+    assert queue_evidence({"idea_id":"wrong"},key)=={"state":"unverified"}
+
     assert classify("not defined PII")==["not defined"]
     assert len(SCOPE)==6 and len(set(SCOPE.values()))==6
     if "--check" in sys.argv:return
@@ -60,8 +78,7 @@ def main():
             if str(e)!="cloudflare_read_http_404":raise
             batch[n]={"state":"missing"}
             continue
-        batch[n]=batch_status(job,key)
-        if job.get("idea_id")==key:batch[n]["tags"]=classify(job.get("last_error"))
+        batch[n]=queue_evidence(job,key)
     pin(SOURCE,expected_source)
     print("EVIDENCE="+json.dumps(batch))
 if __name__=="__main__":main()
