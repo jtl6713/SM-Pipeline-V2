@@ -72,7 +72,10 @@ def validate(t,row):
         need(t['preflight']['no_provider_call_executed'] is True and t['attempts']==t['dispatches']==0 and t['started'] is None and t['mismatch_hold'] is True and t['visual_required'] is True,'fb_preprovider')
     selected=row['selected_assets'];clips=selected.get('selected_clips');render=row['render_clip_list']
     need(selected.get('authority')=='studio_owner_uploaded_exact_source' and selected.get('production_request_record_id')==t['request'] and selected.get('aspect_ratio')=='4:5' and row['selected_clip_count']==row['image_count']==4 and row['image_output_selected'] is True and row['aspect_ratio']=='4:5' and isinstance(clips,list) and isinstance(render,list) and len(clips)==len(render)==4,'old_manifest')
-    refs=[clip_ref(c) for c in clips];need([x[:4] for x in refs]==[clip_ref(c)[:4] for c in render] and all(all(v for v in x[:4]) for x in refs),'old_manifest_drift')
+    refs=[clip_ref(c) for c in clips];render_refs=[clip_ref(c) for c in render]
+    # Render serialization omits source_asset_id; require the same Drive, variant,
+    # URL, filename and order, and reject any conflicting source ID if present.
+    need(all(all(v for v in x) and x[1:]==y[1:] and y[0] in (None,x[0]) and clips[i-1].get('order')==render[i-1].get('order')==i and clips[i-1].get('aspect_ratio')=='4:5' and x[3]==f"https://media.chicagoshining.com/studio/previews/lettered/{t['rid']}/{i-1}.jpg" for i,(x,y) in enumerate(zip(refs,render_refs),1)),'old_manifest_drift')
     pattern={'gcm':r'beach|torrance|manhattan|santa.monica','hollywood':r'walk.of.fame','beach':r'union.station'}[t['group']]
     need(all(re.search(pattern,str(x[4] or ''),re.I) for x in refs),'wrong_original_source_not_proven')
     return refs
@@ -132,15 +135,15 @@ def selftest():
         for k,v in ((PREVIOUS,t['marker']),(PREFLIGHT,t['preflight']),(LANE,t['lane']),(AUDIT,t['audit']),(MISMATCH,t['mismatch']),(OLD_HELD,t['old_held']),(FLAG,t['mismatch_hold']),(REASON,t['mismatch_reason']),(VISUAL,t['visual_required']),('Publish_Started_At',t['started']),('Publish_Locked_At',t['locked']),('Last_Publish_Attempt_At',t['attempted']),('Studio_Publish_Dispatch_At',t['dispatch']),('Publish_Attempt_Count',t['attempts']),('Studio_Publish_Dispatch_Count',t['dispatches']),('IG_Carousel_Error_Stage',t['error_stage']),('IG_Carousel_Error_Message',t['error_message']),('IG_Carousel_Last_Completed_Stage',t['last_stage'])):
             if k in bag:bag[k]=v
         wrong={'gcm':'Santa-Monica-Beach','hollywood':'Walk-of-Fame','beach':'Union-Station'}[t['group']]
-        cs=[{'source_asset_id':f'old{i}','media_asset_record_id':f'rec{i:014d}','google_drive_file_id':f'old_drive_{i}','url':f'https://media.chicagoshining.com/studio/previews/old/{i}.jpg','asset_name':wrong+str(i)} for i in range(1,5)]
+        cs=[{'source_asset_id':f'old{i}','media_asset_record_id':f'rec{i:014d}','google_drive_file_id':f'old_drive_{i}','url':f"https://media.chicagoshining.com/studio/previews/lettered/{t['rid']}/{i-1}.jpg",'asset_name':wrong+str(i),'order':i,'aspect_ratio':'4:5'} for i in range(1,5)]
         row={'id':t['id'],'airtable_record_id':t['rid'],'output_number':t['n'],'platform':t['platform'],'platform_output_type':t['type'],'content_item_id':t['parent'],'content_profile_id':t['profile'],'updated_at':t['revision'],'output_status':'In Production','render_status':'Native Photo Route','review_status':None,'publish_status':'Not Ready','do_not_publish':True,'auto_publish_enabled':False,'publish_retry_eligible':False,'production_approved_at':t['production_approved_at'],'output_title':None,'output_caption':t['old_caption'],'output_hashtags':t['old_hashtags'],'selected_clip_count':4,'image_count':4,'image_output_selected':True,'aspect_ratio':'4:5','selected_assets':{'authority':'studio_owner_uploaded_exact_source','production_request_record_id':t['request'],'aspect_ratio':'4:5','selected_clips':cs},'render_clip_list':cs,'error_messages':bag}
-        refs=validate(t,row);parent='rec12345678901234'
+        row['render_clip_list']=[{k:v for k,v in c.items() if k!='source_asset_id'} for c in cs];refs=validate(t,row);parent='rec12345678901234'
         prepared=[{'order':i,'asset_name':s['name'],'media_asset_record_id':s['record'],'google_drive_file_id':s['id'],'source_asset_id':s['source'],'is_cover':i==1,'sha256':s['sha256'],'url':f"https://media.chicagoshining.com/studio/previews/watermarked/studio-gallery-2873/{parent}/{s['sha256']}.jpg"} for i,s in enumerate(GROUPS[t['group']],1)]
         ss,body=build(t,row,refs,prepared,parent,'rec98765432101234','2026-12-21T14:20:00Z')
         assert len(ss)==4 and all(s['fields']['Approved For Final'] is False and s['fields']['Shared_Asset_Approved'] is False for s in ss) and body['auto_publish_enabled'] is False and body['publish_retry_eligible'] is False and body['output_status']=='Ready for Review'
         assert all(body['error_messages'].get(k)==bag.get(k) for k in ('Publish_Started_At','Publish_Locked_At','Last_Publish_Attempt_At','Publish_Attempt_Count','Studio_Publish_Dispatch_Count','Studio_Publish_Dispatch_At',PREFLIGHT,LANE,AUDIT,PREVIOUS))
         assert not any(k in body for k in ('scheduled_post_date','studio_scheduled_at','published_at','production_approved_at'))
-        for bad in ({**row,'publish_hold_source':'owner'},{**row,'error_messages':{**bag,'Platform_Post_ID':'unknown'}},{**row,'selected_assets':{**row['selected_assets'],'production_request_record_id':'not-original'}},{**row,'render_clip_list':cs[::-1]}):
+        for bad in ({**row,'publish_hold_source':'owner'},{**row,'error_messages':{**bag,'Platform_Post_ID':'unknown'}},{**row,'selected_assets':{**row['selected_assets'],'production_request_record_id':'not-original'}},{**row,'render_clip_list':cs[::-1]},{**row,'render_clip_list':[{**c,'source_asset_id':'conflicting'} for c in cs]}):
             try:validate(t,bad)
             except RuntimeError:pass
             else:raise AssertionError('unsafe_admission')
