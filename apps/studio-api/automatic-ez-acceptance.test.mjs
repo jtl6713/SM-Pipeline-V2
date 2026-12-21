@@ -65,7 +65,11 @@ test("saved output plan must match every accepted destination without duplicates
 test("both producer plan paths use accepted formats and Item4 fences writes before creating destinations",()=>{
  const producer=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
  const claim=producer.slice(producer.indexOf("async function processReadyProductionClaim("),producer.indexOf("async function studioReadyProductionCronResume("));
- const finish=producer.slice(producer.indexOf("export async function finishAutonomousProductionRequest("));
+ const autonomous=readFileSync(new URL("./worker-functions-06.mjs",import.meta.url),"utf8");
+ const start=autonomous.indexOf("export async function finishAutonomousProductionRequest(");
+ const end=autonomous.indexOf("/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/",start);
+ assert.ok(start>=0&&end>start);
+ const finish=autonomous.slice(start,end);
  for(const path of [claim,finish]){
   assert.match(path,/overrides: acceptedEz\?acceptedEz\.destination\.overrides/);
   assert.match(path,/extras: acceptedEz\?acceptedEz\.destination\.extras/);

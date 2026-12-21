@@ -23,7 +23,8 @@ function fixture({reply,eligible=true,held=true,profile="recChicago"}={}) {
   const candidateStart=app.indexOf("  function automaticSelectedVoCandidate(");
   const candidateEnd=app.indexOf("  // The API maps this field",candidateStart);
   assert.ok(candidateStart>=0&&candidateEnd>candidateStart);
-  vm.createContext(ctx);vm.runInContext(source+app.slice(candidateStart,candidateEnd),ctx);
+  const progress=app.slice(app.indexOf("  function ideaAutomaticProgressText("),app.indexOf("  function updateIdeaDrawer("));
+  vm.createContext(ctx);vm.runInContext(source+app.slice(candidateStart,candidateEnd)+progress,ctx);
   return {ctx,calls,messages,rows,button:{disabled:false,textContent:"Listen for photos: Off"},get idea(){return idea;}};
 }
 for(const profile of ["recChicago","recLA","recMiami","recNYC"]) for(const held of [true,false]) test(profile+" held="+held+" inline scoped toggle",async()=>{
@@ -152,7 +153,7 @@ test("live legacy Woodstock and Frankfort shape names the available narrated-pho
   assert.doesNotMatch(label({...idea,candidate_media_editable:false}),/Available workflow/);
   f.ctx.ordinaryEditorGuardActive=false;
   assert.doesNotMatch(label(idea),/Available workflow/);
-  const list=app.slice(app.indexOf("  async function loadIdeas()"),app.indexOf("  function productionPageActive()"));
+  const list=app.slice(app.indexOf("  async function loadIdeasOnce("),app.indexOf("  function productionPageActive()"));
   assert.ok(list.indexOf("ordinaryEditorGuardActive=caps?.ok===true")>=0);
   assert.ok(list.indexOf("ordinaryEditorGuardActive=caps?.ok===true")<list.indexOf("renderIdeasTable(target, records)"));
 });
@@ -212,7 +213,9 @@ test("compact layout presents both media types, verified progress and warnings",
  assert.match(render({...base,library_asset_kinds:{rec1:"photo",rec2:"photo",rec3:"clip"}}),/class="idea-workflow-warning">Saved clips require a clip-capable workflow/);
  assert.match(render({}),/data-media-capability="unknown".*data-media-icon="unknown".*Not verified/);
  assert.doesNotMatch(render({...base,library_asset_kinds:{}}),/<progress/);
- assert.match(render({...base,library_asset_kinds:{}}),/Photo count unverified/);
+ assert.match(render({...base,library_asset_kinds:{}}),/Saved media · confirming photo types/);
+ assert.match(render({...base,library_asset_kinds:{}}),/3 assigned assets/);
+ assert.doesNotMatch(render({...base,library_asset_kinds:{}}),/0 confirmed stills/);
  assert.match(render({...base,production_source:"finished_video"}),/Finished video only/);
  assert.doesNotMatch(render({...base,production_source:"finished_video"}),/aria-label="Clips: supported"/);
  assert.doesNotMatch(f.ctx.ideaInlineWatchHtml(base,{showProgress:false}),/assigned photos/);

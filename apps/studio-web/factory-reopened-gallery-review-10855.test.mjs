@@ -65,7 +65,11 @@ test("submitted review-ready cards disappear synchronously, remain hidden throug
   const ctx={state,Date,recentFactoryAccepted:()=>accepted,pendingFactoryApproval:()=>pendingIds.size?{ids:[...pendingIds]}:null,
     factoryRecoveryEntries:()=>recovery,factoryActivityRows:()=>[{items}],
     canReviewActions:()=>true,canReviewHeldOutput:c=>c.do_not_publish===true,canRejectHeldOutput:()=>false};
-  const visible=vm.runInNewContext(source.slice(start,visibleEnd)+"\nfactoryVisibleNeedsEyes",ctx);
+  const recoveryStart=source.indexOf("  function isProductionRecoveryHold(");
+  const recoveryEnd=source.indexOf("\n  }",recoveryStart);
+  assert.ok(recoveryStart>=0 && recoveryEnd>recoveryStart);
+  const recoveryHelper=source.slice(recoveryStart,recoveryEnd+4);
+  const visible=vm.runInNewContext(recoveryHelper+"\n"+source.slice(start,visibleEnd)+"\nfactoryVisibleNeedsEyes",ctx);
   const other={...card,id:"recOtherOutput001"};
   const both=()=>Array.from(visible([card,other]),c=>c.id);
   assert.deepEqual(both(),[id,other.id]);

@@ -22,7 +22,7 @@ test("ordinary selected-photo seed skips atomic reservation, existing clock rele
  const end=s.indexOf("/*__STUDIO_WORKER_END:platformOutputSeedFields__*/",start);
  const seed=s.slice(start,end);
  assert.match(seed,/selectedPhotoReview \? reviewSeedFields\(\) : \{\}/);
- assert.match(seed,/if \(selectedPhotoReview\) return \{\};/);
+ assert.match(seed,/if \(selectedPhotoReview \|\| storyboardReview \|\| stagedMetaGallery \|\| ordinaryTikTokNative\) return \{\};/);
  const fanout=s.slice(s.indexOf("export async function fanoutProductionRequestOutputsToContentItems"),s.indexOf("/*__STUDIO_WORKER_END:fanoutProductionRequestOutputsToContentItems__*/"));
  assert.match(fanout,/nativeParent\.content_profile_id/);
  assert.match(fanout,/!safeUnapprovedSeed\(row,requestRows\[0\]\)/);

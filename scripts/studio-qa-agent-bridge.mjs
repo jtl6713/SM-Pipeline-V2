@@ -10,7 +10,7 @@ export default {
   if(path==="/health"&&request.method==="GET")return Response.json({ok:true},{headers:diagnostic});
   if(!path.startsWith("/api/internal/qa-agent/")||!["GET","POST"].includes(request.method))
     return new Response("Not found",{status:404});
-  const media=request.method==="GET"&&/^\/api\/internal\/qa-agent\/corrective-media\/rec[A-Za-z0-9]{14}\/preview$/.test(path);
+  const media=request.method==="GET"&&(/^\/api\/internal\/qa-agent\/corrective-media\/rec[A-Za-z0-9]{14}\/preview$/.test(path)||/^\/api\/internal\/qa-agent\/narration-4891\/rec[A-Za-z0-9]{14}\/[a-f0-9-]{36}\/preview$/.test(path));
   const headers=new Headers({Accept:media?"video/mp4":"application/json"});
   // Avoid edge interpretation of GitHub OIDC as a Cloudflare Access token.
   // The backend still verifies its exact signature and claims independently.

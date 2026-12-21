@@ -18,6 +18,36 @@ test("fresh exact approved video and committed reservation only",()=>{
   // #4038: virgin Past Due remains publishable past the 5-minute due window.
   const virgin=freshVideoEntryGate(fixture(),at+300000);
   assert.equal(virgin.ok,true);assert.equal(virgin.virginPastDue,true);
+  const armed=fixture();
+  armed.row.platform="Instagram";
+  armed.row.platform_output_type="Instagram Story";
+  armed.record.fields.Platform="Instagram";
+  armed.record.fields.Platform_Output_Type="Instagram Story";
+  armed.record.fields.Studio_Publish_Dispatch_Note="past-due-arm: IG Story RTP + CDN → AP1-IGS create";
+  armed.record.fields.Studio_Publish_Dispatch_Count=1;
+  armed.record.fields.Studio_Publish_Dispatch_At="2026-10-22T00:11:48.580Z";
+  const armedGate=freshVideoEntryGate(armed,at+600000);
+  assert.equal(armedGate.ok,true);
+  assert.equal(armedGate.virginPastDue,true);
+  const story=structuredClone(armed);
+  story.row.platform="Facebook";
+  story.row.platform_output_type="Facebook Story";
+  story.record.fields.Platform="Facebook";
+  story.record.fields.Platform_Output_Type="Facebook Story";
+  story.record.fields.Publish_Asset_URL="https://media.chicagoshining.com/studio/previews/recAAAAAAAAAAAAAA/current.mp4";
+  story.record.fields.Final_File_URL=story.record.fields.Publish_Asset_URL;
+  story.row.final_file_url=story.record.fields.Publish_Asset_URL;
+  story.record.fields.Studio_Publish_Dispatch_Note="past-due-arm: FB Story RTP + CDN → Ready for Assets for FB-STORY-GRAPH";
+  assert.equal(freshVideoEntryGate(story,at+600000).ok,false);
+  const unsent=structuredClone(story);
+  unsent.record.fields.Studio_Publish_Dispatch_Count=0;
+  unsent.row.publish_asset_url=unsent.record.fields.Publish_Asset_URL;
+  const unsentGate=freshVideoEntryGate(unsent,at+600000);
+  assert.equal(unsentGate.ok,true);
+  assert.equal(unsentGate.virginPastDue,true);
+  const attempted=structuredClone(armed);
+  attempted.record.fields.Publish_Attempt_Count=15;
+  assert.equal(freshVideoEntryGate(attempted,at+600000).ok,false);
   assert.equal(freshVideoEntryGate(fixture(),at+72*60*60*1000+1).ok,false);
   assert.equal(freshVideoEntryGate(fixture(),at-300000).ok,false);
   for(const modify of [
@@ -291,6 +321,13 @@ test("3096 durable due admission is exclusively new authenticated original-sched
    e=>e.record.fields.SM_Factory_Supabase_Approval_Receipt.approved_at="2026-11-28T14:00:00Z",
    e=>e.record.fields.Studio_3096_Historical_Qualification={},
  ]){const x=structuredClone(e);change(x);const g=freshVideoEntryGate(x,d+600000);assert.equal(g.ok,true);assert.equal(g.ordinaryVideo,undefined);assert.equal(g.virginPastDue,true);}
+ const missingClock=structuredClone(e);
+ missingClock.record.fields.SM_Factory_Supabase_Approval_Receipt.approved_at="2026-11-28T14:00:00Z";
+ delete missingClock.record.fields.Studio_Scheduled_At;
+ missingClock.row.studio_scheduled_at=null;
+ const missing=freshVideoEntryGate(missingClock,d+600000);
+ assert.equal(missing.ok,true);
+ assert.equal(missing.virginPastDue,true);
  const blocked=[
    e=>e.record.fields.SM_Factory_Supabase_Approval_Receipt.actor_provenance=null,
    e=>e.record.fields.SM_3159_Outage_MAE_Receipt={state:"committed"},
@@ -315,6 +352,7 @@ test("3159 ordinary grace discovery preserves normal due priority, immutable ini
  assert.ok(queries[1].includes("actor_provenance=eq.authenticated_factory_submission"));
  assert.ok(!queries[2].includes("Studio_Publish_Dispatch_"));
  assert.ok(queries[2].includes("scheduled_post_date=lte."));
+ assert.ok(!queries[2].includes("studio_scheduled_at=not.is.null"));
  assert.ok(queries[3].includes("Studio_3096_Historical_MAE_Receipt->>state=eq.committed"));
  assert.ok(queries[3].includes("scheduled_post_date=gte."));
  assert.ok(queries[3].includes("studio_scheduled_at=not.is.null"));
@@ -364,6 +402,18 @@ test("#3096 lease contention and failed candidate reads do not starve untouched 
  h.deps.read=async rid=>{if(rid===bad)throw Error("unavailable");return fixture();};
  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
  assert.equal(h.calls(),1);assert.equal(h.storage.has(FRESH_VIDEO_FENCE_PREFIX+bad+".json"),false);
+});
+test("arm note with no provider id still dispatches",async()=>{
+  const h=harness();
+  h.deps.read=async()=>{
+    const e=fixture();
+    e.record.fields.Studio_Publish_Dispatch_Note="past-due-arm: IG Story RTP + CDN → AP1-IGS create";
+    e.record.fields.Studio_Publish_Dispatch_Count=1;
+    e.record.fields.Studio_Publish_Dispatch_At="2026-10-22T00:11:48.580Z";
+    return e;
+  };
+  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
+  assert.equal(h.calls(),1);
 });
 test("#3096 never enter fresh video dispatch with any recorded dispatch note or counter",async()=>{
  for(const fields of [{Studio_Publish_Dispatch_Count:1},{Studio_Publish_Dispatch_Note:"held until "+due},{Studio_Publish_Dispatch_At:due}]){

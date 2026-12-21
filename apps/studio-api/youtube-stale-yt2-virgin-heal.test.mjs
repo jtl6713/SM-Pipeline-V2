@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   youtubeStaleYt2VirginCandidate,
   youtubeStaleYt2VirginPatch,
@@ -34,12 +35,29 @@ test("youtubeStaleYt2VirginCandidate matches YT2 without job/video", () => {
   assert.equal(youtubeStaleYt2VirginCandidate(tip, now), true);
   assert.equal(youtubeStaleYt2VirginCandidate({
     ...tip,
+    error_messages: {},
+    youtube_upload_job_id: "job-typed",
+    youtube_video_id: "video-typed",
+    publish_attempt_count: 4,
+  }, now), true);
+  assert.equal(youtubeStaleYt2VirginCandidate({
+    ...tip,
+    error_messages: { ...tip.error_messages, Studio_Publish_Dispatch_Count: 1 },
+  }, now), false);
+  assert.equal(youtubeStaleYt2VirginCandidate({
+    ...tip,
     error_messages: { ...tip.error_messages, YouTube_Upload_Job_ID: "job-1" },
   }, now), false);
   assert.equal(youtubeStaleYt2VirginCandidate({
     ...tip,
     youtube_stage: "YT0",
   }, now), false);
+});
+
+test("YT2 heal reads bag evidence only and does not select missing typed columns", () => {
+  const source = readFileSync(new URL("./youtube-stale-yt2-virgin-heal.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /row\.(youtube_upload_job_id|youtube_video_id|publish_attempt_count)/);
+  assert.doesNotMatch(source, /"(youtube_upload_job_id|youtube_video_id|publish_attempt_count)"/);
 });
 
 test("youtubeStaleYt2VirginPatch clears youtube_stage", () => {

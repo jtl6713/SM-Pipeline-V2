@@ -268,6 +268,13 @@ if ($down.Count -eq 0) {
     foreach ($row in $down) {
         $svc = $row.service
         if (-not $svc) { $svc = $row.id }
+        if ($svc -eq 'pipeline-runner') {
+            . (Join-Path $PSScriptRoot 'Runner-SupervisorControl.ps1')
+            if (Test-RunnerSupervisorActivated) {
+                try { Invoke-RunnerSupervisorObservation } catch { Write-Warning 'Supervisor recovery not verified; no legacy restart' }
+                continue
+            }
+        }
         Write-Host "Hidden start $svc"
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $HiddenStart -Service $svc -StopFirst
         if ($LASTEXITCODE -ne 0) {

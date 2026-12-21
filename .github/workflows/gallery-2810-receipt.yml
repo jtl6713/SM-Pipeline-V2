@@ -1,0 +1,73 @@
+name: Read original gallery 2810 operation receipt
+on:
+  pull_request:
+    paths: ['.github/workflows/gallery-2810-receipt.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/gallery-2810-receipt.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          python - <<'PY'
+          from pathlib import Path
+          body=Path('.github/workflows/gallery-2810-receipt.yml').read_text().split('\n  receipt:\n',1)[1]
+          assert 'POST' not in body and '/shell' not in body and 'PATCH' not in body
+          assert body.count('https://ops.chicagoshining.com/api/jobs/3f3eb157-7cb7-4dad-9c89-88c750ee62db')==1
+          assert body.count('curl ')==2
+          PY
+  receipt:
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - name: Authenticate existing Operations control
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            [ -n "$candidate" ] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/ops-catalog.json -w '%{http_code}' \
+              -H "Authorization: Bearer $candidate" "https://ops.chicagoshining.com/api/catalog" || true)
+            if [ "$code" = 200 ] && jq -e '.ok==true' /tmp/ops-catalog.json >/dev/null 2>&1; then
+              echo "::add-mask::$candidate"
+              echo "OPS_RUN_TOKEN=$candidate" >> "$GITHUB_ENV"
+              echo "authorized_ops=PASS"
+              exit 0
+            fi
+          done
+          echo "authorized_ops=FAILED"
+          exit 1
+      - name: Read only the admitted operation and classify, without exposing its log
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 20 --max-filesize 1048576 -H "Authorization: Bearer $OPS_RUN_TOKEN" \
+            'https://ops.chicagoshining.com/api/jobs/3f3eb157-7cb7-4dad-9c89-88c750ee62db' -o /tmp/receipt.json
+          python - <<'PY'
+          import json,re
+          data=json.load(open('/tmp/receipt.json'))
+          job=data['job']
+          assert job['id']=='3f3eb157-7cb7-4dad-9c89-88c750ee62db'
+          assert job['status'] in ('ok','failed','running','queued')
+          print('ops_state='+job['status'])
+          for label,record in [('job',job),('root',data)]:
+              for key in ('log','stdout','output','result','stderr','error','message','logs','tail','logTail'):
+                  if not record.get(key): continue
+                  value=record[key]
+                  lines=(value if isinstance(value,str) else str(value)).splitlines()
+                  found=[k for k in ('request_unverified','request_or_job_changed','family_changed','ownership_changed','sibling_changed','output_fenced','output_progressed','platform_changed','exact_resume_not_accepted','runner_source_not_verified','stuck_gallery_scope_ok=true','stuck_gallery_resume_accepted=true','already exists','Bad Request','401 Unauthorized','CommandNotFoundException','ParserError','PropertyNotFoundException','InvalidOperation','cannot be found','not recognized','The remote server returned an error') if any(k in s and len(s)<300 and 'throw ' not in s and 'Write-Output' not in s for s in lines)]
+                  exact=sum(bool(re.search(r'(?:^|\s)stuck_gallery_resume_accepted=true request=recnwvx7pnwTDO71P\s*$',s)) for s in lines)
+                  print(json.dumps(dict(field=label+'.'+key,lines=len(lines),signals=found,accepted=exact)))
+          PY

@@ -11,7 +11,8 @@ const css = readFileSync(new URL("./assets/story-first-workspace.css", import.me
 test("Script a Short retains image and uploaded-media choices while adding opt-in AI video", () => {
   assert.match(ui, /Generate this AI image/);
   assert.match(ui, /Generate AI Image or Video/);
-  assert.match(ui, /Review Video Cost & Generate/);
+  assert.match(ui, /Generate video/);
+  assert.doesNotMatch(ui, /Review Video Cost & Generate/);
   assert.match(ui, /\[4,6,8\]/);
   assert.match(ui, /Array\.from\(\{length:27\}/);
   assert.match(ui, /bytedance-seedance-v2\.5/);
@@ -28,10 +29,11 @@ test("Script a Short retains image and uploaded-media choices while adding opt-i
   assert.match(ui, /I.ll Supply the Media/);
 });
 
-test("paid video requires a reviewed quote and direct human authorization", () => {
+test("paid video requires an exact-clip confirmation and direct human authorization", () => {
   assert.match(ui, /sceneUrl\(index, "video\/quote"\)/);
-  assert.match(ui, /estimated_credits/);
-  assert.match(ui, /Estimated cost:/);
+  assert.match(ui, /ElevenLabs does not return a credit cost/);
+  assert.doesNotMatch(ui, /estimated_credits/);
+  assert.doesNotMatch(ui, /Estimated cost:/);
   assert.match(ui, /Generate this video/);
   assert.match(ui, /Don't generate/);
   assert.match(ui, /story-first-video-cost-overlay/);
@@ -192,4 +194,16 @@ test("acceptance errors refresh the real R2 status without retrying paid generat
   assert.ok(ui.includes("Acceptance Needs Reconciliation"));
   assert.ok(ui.includes("Recover Existing Video"));
   assert.ok(ui.includes("No new ElevenLabs charge"));
+});
+
+
+test("Approved storyboard video status is a read-only snapshot; edits and provider polling stay fenced",()=>{
+  const source=server.slice(server.indexOf("export async function storyFirstSceneMediaRoute("));
+  assert.match(source,/const approvedStatusRead = action === "video\/status" && request.method === "GET"/);
+  assert.match(source,/if \(!approvedStatusRead\) \{\s*assertIdeaUnpromoted\(idea, "Scene media editing"\);\s*assertIdeaNotApproved\(idea, "Scene media editing"\);/);
+  const status=source.slice(source.indexOf('if (videoAction === "status")'),source.indexOf('if (videoAction === "preview")'));
+  assert.ok(status.indexOf("Video job owner mismatch")<status.indexOf("if (approvedStatusRead) return"));
+  assert.ok(status.indexOf("if (approvedStatusRead) return")<status.indexOf("await writeJob"));
+  assert.ok(status.indexOf("if (approvedStatusRead) return")<status.indexOf("await readStoryVideo"));
+  assert.match(ui,/if \(result.read_only === true \|\| current.record\?\.status === "Approved"\) return;/);
 });

@@ -12,6 +12,7 @@ import {
   pastDueFbReelVideoReadyCdnCandidate,
   pastDueTikTokEmailHandoffPublishedCandidate,
   pastDueIgStoryContainerPollArmCandidate,
+  pastDueIgStoryPublishedUnverifiedRestoreCandidate,
   pastDueIgStoryRtpCdnCreateArmCandidate,
   pastDueFbStoryMediaIdPublishedCandidate,
   pastDueFbStoryCdnPreviewArmCandidate,
@@ -26,13 +27,43 @@ import {
   pastDueIgReelMediaIdPollArmCandidate,
   pastDueYoutubePackageReadyYt0ArmCandidate,
   pastDueIgCarouselAp0cRearmCandidate,
+  pastDueIgCarouselExpiredChildrenCandidate,
+  pastDueIgCarouselStaleLockCandidate,
+  pastDueFbStoryCountedNoMediaCandidate,
+  pastDueSafetyHoldManualCandidate,
+  pastDueUnverifiedRetryFenceCandidate,
+  PAST_DUE_UNVERIFIED_RETRY_FENCE_HOLD,
+  pastDueIgReelStaleLockCandidate,
+  pastDueIgReelCdnPreviewArmCandidate,
+  pastDueFbPhotoStaleLockCandidate,
+  pastDueFbPhotoIdsReadyCandidate,
+  pastDueFbPhotoSavedSetIncomplete,
+  parseFbPhotoIdsJson,
+  pastDueIgStoryStillOnlyHoldCandidate,
+  pastDueIgStoryStillOnly,
+  pastDueIgReelAmbiguousErrorRequeueCandidate,
+  pastDueTikTokCdnBlankDraftCandidate,
+  pastDueTikTokInboxIdProcessingCandidate,
   pastDueProactiveArmPatch,
+  pastDueArmErrorMessageDelta,
   studioHealPastDueProactiveArm,
   PAST_DUE_PROACTIVE_ARM_RECEIPT,
+  PAST_DUE_ARM_BAG_KEYS,
+  pastDueArmBagSelect,
+  pastDueArmRowFromProjection,
 } from "./past-due-proactive-arm-heal.mjs";
+import { igStoryContainerIsDead } from "./past-due-guarded-finish.mjs";
+import { predueRecoverableMediaUrl } from "./predue-hygiene.mjs";
+import { readFileSync } from "node:fs";
 
 const NOW = Date.parse("2026-12-08T02:00:00.000Z");
 const URL = "https://media.chicagoshining.com/studio/previews/rec0oZrahg6RoTtP3/jobs/job.mp4";
+
+function projectedBag(bag) {
+  const out = {};
+  PAST_DUE_ARM_BAG_KEYS.forEach((key, i) => { out[`b${i}`] = key in bag ? bag[key] : null; });
+  return out;
+}
 
 function row(overrides = {}) {
   return {
@@ -257,6 +288,354 @@ test("TikTok emailed handoff parks Manual Needed — never premature Published",
   assert.match(patch.body.tiktok_draft_status, /Draft Delivered/);
   assert.equal(patch.body.published_at, undefined);
   assert.notEqual(patch.body.publish_status, "Published");
+});
+
+test("TikTok Draft Delivered + inbox id parks Manual Needed without email stamp (11615)", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Ready to Publish",
+    tiktok_draft_status: "Draft Delivered — Manual Action Required",
+    error_messages: { TikTok_Draft_Publish_ID: "v_inbox_url~v2.7718330597445404703" },
+  });
+  assert.equal(pastDueTikTokEmailHandoffPublishedCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_EMAIL_HANDOFF_MANUAL");
+  assert.equal(patch.body.publish_status, "Manual Publish Required");
+  assert.ok(patch.body.error_messages.TikTok_Draft_Email_Sent_At);
+  assert.notEqual(patch.body.publish_status, "Published");
+});
+
+test("native_ig_gallery_manifest_incomplete rebooks +24h (not AP0C storm)", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Carousel",
+    format: "Carousel",
+    publish_status: "Ready to Publish",
+    ig_carousel_status: "Retry Pending",
+    ig_carousel_children_ready_count: 0,
+    error_messages: {
+      Publish_Error_Stage: "native_ig_gallery_manifest_incomplete",
+      Publish_Error_Message: "IG Carousel AP1C native_ig_gallery_manifest_incomplete after AP0C; rebooked +24h",
+      Selected_Clip_1_URL: "https://media.chicagoshining.com/a.jpg",
+      Selected_Clip_2_URL: "https://media.chicagoshining.com/b.jpg",
+    },
+    render_clip_list: [
+      { url: "https://media.chicagoshining.com/a.jpg" },
+      { url: "https://media.chicagoshining.com/b.jpg" },
+    ],
+  });
+  assert.equal(pastDueAssetHoldRebookCandidate(r, NOW), true);
+  assert.equal(pastDueIgCarouselAp0cRearmCandidate(r, NOW), false);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_ASSET_HOLD_REBOOK");
+  assert.ok(Date.parse(patch.body.scheduled_post_date) > NOW);
+});
+
+test("IG carousel slide-fence error rebooks +24h even when publish stage is blank", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Carousel",
+    publish_status: "Ready to Publish",
+    ig_carousel_status: "Assets Ready",
+    ig_carousel_children_ready_count: 0,
+    error_messages: {
+      IG_Carousel_Error_Message: "QA-IG-AP1C-NATIVE-PREFLIGHT: native_ig_gallery_canonical_slides_missing_or_partial QA-IG-AP1C-RETRY-FENCED: inspect exact slide identities before rearming.",
+      Selected_Clip_1_URL: "https://media.chicagoshining.com/a.jpg",
+      Selected_Clip_2_URL: "https://media.chicagoshining.com/b.jpg",
+      IG_Carousel_Next_Retry_At: "2099-01-01T00:00:00.000Z",
+    },
+  });
+  assert.equal(pastDueAssetHoldRebookCandidate(r, NOW), true);
+  assert.equal(pastDueIgCarouselAp0cRearmCandidate(r, NOW), false);
+  assert.equal(pastDueIgCarouselAp1cNotDueCandidate(r, NOW), false);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_ASSET_HOLD_REBOOK");
+  assert.ok(Date.parse(patch.body.scheduled_post_date) > NOW);
+  assert.notEqual(patch.body.publish_status, "Published");
+});
+
+test("counted FB Story with no media id is parked Failed and is not replayed", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Story",
+    publish_status: "Ready to Publish",
+    publish_asset_url: URL,
+    error_messages: {
+      Studio_Publish_Dispatch_Count: 1,
+      Studio_Publish_Dispatch_At: "2026-10-22T19:42:32.051Z",
+      Studio_Publish_Dispatch_Note: "past-due-arm: FB Story RTP + CDN → Ready for Assets for FB-STORY-GRAPH",
+    },
+  });
+  assert.equal(pastDueFbStoryCountedNoMediaCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_STORY_COUNTED_NO_MEDIA");
+  assert.equal(patch.body.publish_status, "Failed");
+  assert.equal(patch.body.auto_publish_enabled, false);
+  assert.equal(patch.body.error_messages.Publish_Error_Stage, "FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING");
+  assert.equal(patch.body.published_at, undefined);
+  assert.equal(patch.body.platform_post_url, undefined);
+  const firstSend = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Story",
+    publish_status: "Ready to Publish",
+    publish_asset_url: URL,
+    error_messages: { Studio_Publish_Dispatch_Count: 0 },
+  });
+  assert.equal(pastDueFbStoryCountedNoMediaCandidate(firstSend, NOW), false);
+});
+
+test("an unverified 2099 retry fence becomes a Home hold and is not republished", () => {
+  const r = row({
+    output_number: 4999,
+    platform: "Facebook",
+    platform_output_type: "Facebook Reel",
+    publish_status: "Ready to Publish",
+    auto_publish_enabled: true,
+    publish_next_retry_at: "2099-01-01T00:00:00.000Z",
+    error_messages: {
+      Studio_Publish_Dispatch_Count: 2,
+      FB_Slideshow_Status: "Video Ready",
+      Studio_Overdue_Evidence_Audit_20261120: {
+        automatic_provider_retry_authorized: false,
+        provider_verification: "NOT VERIFIED",
+      },
+    },
+  });
+  assert.equal(pastDueUnverifiedRetryFenceCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_UNVERIFIED_RETRY_FENCE");
+  assert.equal(patch.body.publish_hold_reason, PAST_DUE_UNVERIFIED_RETRY_FENCE_HOLD);
+  assert.equal(patch.body.auto_publish_enabled, false);
+  assert.equal(patch.body.publish_retry_eligible, false);
+  assert.equal(patch.body.publish_next_retry_at, undefined);
+  assert.equal(patch.body.publish_status, undefined);
+  assert.equal(patch.body.published_at, undefined);
+  assert.equal(patch.body.scheduled_post_date, undefined);
+  assert.equal(pastDueUnverifiedRetryFenceCandidate({ ...r, publish_hold_reason: PAST_DUE_UNVERIFIED_RETRY_FENCE_HOLD }, NOW), false);
+  assert.equal(pastDueUnverifiedRetryFenceCandidate({ ...r, publish_next_retry_at: null }, NOW), false);
+  assert.equal(pastDueUnverifiedRetryFenceCandidate({
+    ...r,
+    error_messages: { ...r.error_messages, Platform_Media_ID: "123" },
+  }, NOW), false);
+});
+
+test("a safety hold turns auto publish off and is not stamped Published", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Ready to Publish",
+    auto_publish_enabled: true,
+    publish_hold_reason: "Recovery fanout requires separate safety verification before publishing.",
+  });
+  assert.equal(pastDueSafetyHoldManualCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_SAFETY_HOLD_MANUAL");
+  assert.equal(patch.body.auto_publish_enabled, false);
+  assert.equal(patch.body.publish_status, undefined);
+  assert.equal(patch.body.published_at, undefined);
+  assert.equal(patch.body.platform_post_url, undefined);
+  assert.equal(pastDueSafetyHoldManualCandidate({ ...r, auto_publish_enabled: false }, NOW), false);
+});
+
+test("a dead IG Story container is not re-armed for poll", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Story",
+    publish_status: "Publishing",
+    error_messages: {
+      IG_Story_Container_ID: "17915033532575604",
+      IG_Story_Status: "Publishing",
+      IG_Story_Error_Message: "IG Story container processing failed or expired. Status HTTP ERROR. Response: Error: Media upload has failed with error code 2207085",
+    },
+  });
+  assert.equal(pastDueIgStoryContainerPollArmCandidate(r, NOW), false);
+});
+
+test("a stale IG Reel Publish_Started_At is cleared for AP1-IG create", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Reel",
+    studio_output_type: "Reel",
+    publish_status: "Ready to Publish",
+    publish_asset_url: URL,
+    error_messages: {
+      Publish_Started_At: "2026-12-14T04:47:21Z",
+    },
+  });
+  assert.equal(pastDueIgReelStaleLockCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_REEL_STALE_LOCK");
+  assert.equal(patch.body.error_messages.Publish_Started_At, null);
+  assert.equal(patch.body.error_messages.Publish_Locked_By, "");
+  assert.equal(patch.body.published_at, undefined);
+  assert.equal(pastDueIgReelStaleLockCandidate({
+    ...r,
+    error_messages: { Publish_Started_At: new Date(NOW - 60 * 1000).toISOString() },
+  }, NOW), false);
+});
+
+test("a past-due IG Reel left Publishing with a stale lock returns to Ready to Publish", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Reel",
+    studio_output_type: "Reel",
+    publish_status: "Publishing",
+    publish_asset_url: URL,
+    error_messages: {
+      Publish_Started_At: "2026-10-29T23:55:09.000Z",
+      Publish_Locked_At: "2026-10-29T23:55:09.000Z",
+      Publish_Locked_By: "AP1-IG",
+    },
+  });
+  assert.equal(pastDueIgReelStaleLockCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_REEL_STALE_LOCK");
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+  assert.equal(patch.body.error_messages.Publish_Locked_By, "");
+  assert.equal(patch.body.error_messages.Publish_Started_At, null);
+  assert.equal(patch.body.published_at, undefined);
+  assert.equal(pastDueIgReelStaleLockCandidate({
+    ...r,
+    error_messages: {
+      ...r.error_messages,
+      Platform_Media_ID: "18132625594917943",
+    },
+  }, NOW), false);
+});
+
+test("Graph-PUBLISHED Story without a public id is not re-armed and restores the stage", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Story",
+    publish_status: "Publishing",
+    error_messages: {
+      IG_Story_Container_ID: "18138836587783117",
+      IG_Story_Status: "Publishing",
+      IG_Story_Error_Message: "IG Story container 18138836587783117 reports PUBLISHED. Public Story ID is not confirmed.",
+      IG_Story_Response_JSON: "{'id': '18138836587783117', 'status_code': 'PUBLISHED'}",
+    },
+  });
+  assert.equal(pastDueIgStoryContainerPollArmCandidate(r, NOW), false);
+  assert.equal(pastDueIgStoryPublishedUnverifiedRestoreCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_STORY_PUBLISHED_UNVERIFIED_RESTORE");
+  assert.equal(patch.body.error_messages.Publish_Error_Stage, "AP1_IGS_PUBLISHED_UNVERIFIED");
+  assert.equal(patch.body.published_at, undefined);
+});
+
+test("FB Photo Publishing with no post id returns to Ready for Assets", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Publishing",
+    image_output_selected: true,
+    error_messages: {
+      FB_Publish_Status: "Ready for Assets",
+      Publish_Locked_By: "FB2",
+      Publish_Locked_At: "2026-12-07T08:32:39Z",
+    },
+  });
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_PHOTO_PUBLISHING_NO_POST");
+  assert.equal(patch.body.fb_publish_status, "Ready for Assets");
+  assert.equal(patch.body.error_messages.Publish_Locked_By, "");
+  assert.equal(patch.body.error_messages.Publish_Locked_At, null);
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+  assert.notEqual(patch.body.publish_status, "Published");
+  const withPost = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Publishing",
+    fb_publish_status: "Published Pending Finalize",
+    error_messages: { Platform_Post_ID: "1344485802076021_122135777931474000" },
+  });
+  const kept = pastDueProactiveArmPatch(withPost, NOW);
+  assert.notEqual(kept?.key, "PAST_DUE_FB_PHOTO_PUBLISHING_NO_POST");
+});
+
+test("approved_manifest_source_invalid FB Photo rebooks +24h", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Ready to Publish",
+    error_messages: {
+      Publish_Error_Stage: "approved_manifest_source_invalid",
+      Publish_Error_Message: "FB0 approved_manifest_source_invalid; rebooked +24h for creative retarget",
+    },
+  });
+  assert.equal(pastDueAssetHoldRebookCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_ASSET_HOLD_REBOOK");
+});
+
+test("IG Reel CDN preview with blank Publish_Asset_URL arms AP1-IG (12873)", () => {
+  const preview = "https://media.chicagoshining.com/studio/previews/rec1IOVNqGDAAQM5P/jobs/job.mp4";
+  const r = row({
+    output_number: 12873,
+    publish_status: "Ready to Publish",
+    publish_asset_url: null,
+    studio_preview_url: preview,
+    final_file_url: "https://drive.google.com/file/d/1R_P5gb73et_6ovdtRpjxQABMH0Zpp9bP/view",
+    error_messages: {},
+  });
+  assert.equal(pastDueIgReelCdnPreviewArmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_REEL_CDN_PREVIEW_ARM");
+  assert.equal(patch.body.publish_asset_url, preview);
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+  assert.equal(patch.body.error_messages.Publish_Asset_URL, preview);
+  assert.equal(pastDueIgReelCdnPreviewArmCandidate({
+    ...r,
+    publish_asset_url: preview,
+  }, NOW), false);
+  assert.equal(pastDueIgReelCdnPreviewArmCandidate({
+    ...r,
+    studio_preview_url: "https://drive.google.com/file/d/1R_P5gb73et_6ovdtRpjxQABMH0Zpp9bP/view",
+  }, NOW), false);
+  assert.equal(pastDueIgReelCdnPreviewArmCandidate({
+    ...r,
+    error_messages: { Platform_Media_ID: "17914677609575604" },
+  }, NOW), false);
+});
+
+test("IG Story Selected_Clip CDN arms AP1-IGS create when preview blank (9889)", () => {
+  const clip = "https://media.chicagoshining.com/studio/previews/item4/recX/teaser.mp4";
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Story",
+    format: "Story",
+    publish_status: "Ready to Publish",
+    publish_asset_url: null,
+    studio_preview_url: null,
+    final_file_url: "https://drive.google.com/file/d/1abc/view",
+    error_messages: { Selected_Clip_1_URL: clip },
+  });
+  assert.equal(pastDueIgStoryRtpCdnCreateArmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_STORY_RTP_CDN_CREATE_ARM");
+  assert.equal(patch.body.publish_asset_url, clip);
+});
+
+test("FB Photo blank FB status + clips arms Ready for Assets (10927)", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Ready to Publish",
+    fb_publish_status: null,
+    image_output_selected: false,
+    error_messages: { Selected_Clip_1_URL: "https://media.chicagoshining.com/a.jpg" },
+    render_clip_list: [
+      { url: "https://media.chicagoshining.com/a.jpg" },
+      { url: "https://media.chicagoshining.com/b.jpg" },
+    ],
+  });
+  assert.equal(pastDueFbPhotoImageOutputSelectedCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_PHOTO_IMAGE_OUTPUT_SELECTED");
+  assert.equal(patch.body.fb_publish_status, "Ready for Assets");
+  assert.equal(patch.body.image_output_selected, true);
 });
 
 test("TikTok emailed handoff already Manual Needed is a no-op (URL entry stays open)", () => {
@@ -561,6 +940,100 @@ test("YouTube Short package without video id forces YT0", () => {
   const patch = pastDueProactiveArmPatch(r, NOW);
   assert.equal(patch.key, "PAST_DUE_YOUTUBE_PACKAGE_READY_YT0_ARM");
   assert.equal(patch.body.error_messages.YouTube_Stage, "YT0");
+  assert.equal(patch.body.youtube_stage, "YT0");
+  assert.equal(pastDueYoutubePackageReadyYt0ArmCandidate(row({
+    platform: "YouTube",
+    platform_output_type: "YouTube Short",
+    publish_status: "Ready to Publish",
+    publish_asset_url: URL,
+    error_messages: { YouTube_Stage: "YT1", YouTube_Upload_Job_ID: "c57edc6b-ba15-4bb7-8c08" },
+  }), NOW), false);
+});
+
+test("IG Carousel Children Ready with month-old children rearms AP1C and clears the stale lock", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Carousel",
+    publish_status: "Ready to Publish",
+    auto_publish_enabled: true,
+    ig_carousel_status: "Children Ready",
+    ig_carousel_children_ready_count: 4,
+    scheduled_post_date: "2026-12-08T00:29:39.000Z",
+    error_messages: {
+      IG_Carousel_Status: "Children Ready",
+      IG_Carousel_Parent_Status: "Not Created",
+      IG_Carousel_Children_JSON: "{\"created_count\":4,\"verified_at\":\"2026-11-22T03:02:36Z\"}",
+      Publish_Locked_At: "2026-11-22T03:02:37Z",
+      Publish_Started_At: "2026-11-22T03:02:37Z",
+    },
+  });
+  assert.equal(pastDueIgCarouselExpiredChildrenCandidate(r, NOW), true);
+  assert.equal(pastDueIgCarouselStaleLockCandidate(r, NOW), false);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_CAROUSEL_EXPIRED_CHILDREN");
+  assert.equal(patch.body.ig_carousel_status, "Assets Ready");
+  assert.equal(patch.body.ig_carousel_children_ready_count, 0);
+  assert.equal(patch.body.error_messages.IG_Carousel_Error_Stage, "AP4C Parent Publishing");
+  assert.match(patch.body.error_messages.IG_Carousel_Error_Message, /expired media/);
+  assert.equal(patch.body.error_messages.Publish_Locked_At, null);
+  assert.equal(patch.body.error_messages.Platform_Post_ID, undefined);
+});
+
+test("IG Carousel Children Ready with fresh children only clears a stale lock", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Carousel",
+    publish_status: "Ready to Publish",
+    auto_publish_enabled: true,
+    ig_carousel_status: "Children Ready",
+    ig_carousel_children_ready_count: 4,
+    error_messages: {
+      IG_Carousel_Status: "Children Ready",
+      IG_Carousel_Children_JSON: "{\"created_count\":4,\"verified_at\":\"2026-12-08T01:30:00.000Z\"}",
+      Publish_Locked_At: "2026-12-08T01:30:00.000Z",
+    },
+  });
+  assert.equal(pastDueIgCarouselExpiredChildrenCandidate(r, NOW), false);
+  assert.equal(pastDueIgCarouselStaleLockCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_CAROUSEL_STALE_LOCK");
+  assert.equal(patch.body.ig_carousel_status, undefined);
+  assert.equal(patch.body.error_messages.Publish_Locked_At, null);
+});
+
+test("IG Carousel expired-children arm refuses a saved parent, a hold, and a fresh lock", () => {
+  const base = {
+    platform: "Instagram",
+    platform_output_type: "Instagram Carousel",
+    publish_status: "Ready to Publish",
+    auto_publish_enabled: true,
+    ig_carousel_status: "Children Ready",
+    ig_carousel_children_ready_count: 4,
+    error_messages: {
+      IG_Carousel_Children_JSON: "{\"created_count\":4,\"verified_at\":\"2026-11-22T03:02:36Z\"}",
+      Publish_Locked_At: "2026-11-22T03:02:37Z",
+    },
+  };
+  assert.equal(pastDueIgCarouselExpiredChildrenCandidate(row({
+    ...base,
+    error_messages: { ...base.error_messages, IG_Carousel_Parent_Container_ID: "1789" },
+  }), NOW), false);
+  assert.equal(pastDueIgCarouselExpiredChildrenCandidate(row({
+    ...base,
+    publish_hold_reason: "QA hold",
+  }), NOW), false);
+  assert.equal(pastDueIgCarouselStaleLockCandidate(row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Carousel",
+    publish_status: "Ready to Publish",
+    auto_publish_enabled: true,
+    ig_carousel_status: "Children Ready",
+    ig_carousel_children_ready_count: 4,
+    error_messages: {
+      IG_Carousel_Children_JSON: "{\"created_count\":4,\"verified_at\":\"2026-12-08T01:55:00.000Z\"}",
+      Publish_Locked_At: "2026-12-08T01:55:00.000Z",
+    },
+  }), NOW), false);
 });
 
 test("IG Carousel Retry Pending children_ready=0 rearms AP0C", () => {
@@ -582,4 +1055,558 @@ test("studio heal no-ops without Supabase", async () => {
   assert.deepEqual(await studioHealPastDueProactiveArm({}), {
     healed: [], dirtyIds: [], scanned: 0, matched: 0, failed: [],
   });
+});
+
+test("arm bag delta keeps unchanged receipts and records deleted retry keys", () => {
+  const delta = pastDueArmErrorMessageDelta(
+    {
+      Studio_Publish_Dispatch_Count: 1,
+      IG_Carousel_Next_Retry_At: "2026-12-18T22:00:00.000Z",
+      Historical_Receipt: { keep: true },
+    },
+    {
+      Studio_Publish_Dispatch_Count: 1,
+      Historical_Receipt: { keep: true },
+      Publish_Error_Stage: "FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING",
+    },
+  );
+  assert.deepEqual(delta.remove, ["IG_Carousel_Next_Retry_At"]);
+  assert.equal(delta.set.Publish_Error_Stage, "FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING");
+  assert.equal(delta.set.Historical_Receipt, undefined);
+  assert.equal(delta.set.Studio_Publish_Dispatch_Count, undefined);
+});
+
+test("arm scan uses lean receipts and merges changed keys instead of replacing the bag", async () => {
+  const source = readFileSync(new globalThis.URL("./past-due-proactive-arm-heal.mjs", import.meta.url), "utf8");
+  // #5098: the scan projects only the listed bag keys, not the whole lean bag.
+  assert.match(source, /pastDueArmBagSelect\(\), "ig_carousel_status"/);
+  assert.match(source, /projected\.map\(pastDueArmRowFromProjection\)/);
+  assert.match(source, /rpc\/studio_past_due_arm_write/);
+  assert.doesNotMatch(source, /method: "PATCH", body: patch\.body/);
+
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method || "GET", body: init.body || null });
+    if (String(url).includes("/platform_outputs?")) {
+      return new Response(JSON.stringify([{
+        airtable_record_id: "recVvL6fKZJmsKKlp",
+        output_number: 7133,
+        platform: "Facebook",
+        platform_output_type: "Facebook Story",
+        review_status: "Approved",
+        output_status: "Approved for Publishing",
+        publish_status: "Ready to Publish",
+        do_not_publish: false,
+        published_at: null,
+        platform_post_url: null,
+        scheduled_post_date: "2026-12-08T01:00:00.000Z",
+        studio_scheduled_at: "2026-12-08T01:00:00.000Z",
+        auto_publish_enabled: true,
+        publish_asset_url: URL,
+        studio_preview_url: URL,
+        // PostgREST returns the projected bag keys as aliased columns b0..bN.
+        ...projectedBag({
+          Studio_Publish_Dispatch_Count: 1,
+          Studio_Publish_Dispatch_At: "2026-10-20T02:24:29.807Z",
+        }),
+      }]), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Response(null, { status: 204 });
+  };
+  try {
+    const result = await studioHealPastDueProactiveArm({
+      SUPABASE_URL: "https://example.supabase.co",
+      SUPABASE_SERVICE_ROLE_KEY: "test-key",
+    }, { nowMs: NOW, limit: 1 });
+    assert.equal(result.healed.length, 1);
+    assert.equal(result.healed[0].key, "PAST_DUE_FB_STORY_COUNTED_NO_MEDIA");
+    const scan = calls.find((call) => call.url.includes("/platform_outputs?"));
+    assert.ok(scan);
+    const scanSelect = decodeURIComponent(new globalThis.URL(scan.url).searchParams.get("select"));
+    // Only the listed bag keys travel; never the whole receipt bag (#5098).
+    assert.equal(scanSelect.includes("studio_home_overview_error_messages"), false);
+    assert.equal(/(?:^|,)error_messages(?:,|$)/.test(scanSelect), false);
+    assert.ok(scanSelect.includes(pastDueArmBagSelect()));
+    const write = calls.find((call) => call.url.includes("/rpc/studio_past_due_arm_write"));
+    assert.ok(write);
+    const body = JSON.parse(write.body);
+    assert.equal(body.p_record_id, "recVvL6fKZJmsKKlp");
+    assert.equal(body.p_columns.publish_status, "Failed");
+    assert.equal(body.p_columns.error_messages, undefined);
+    assert.equal(body.p_error_set.Publish_Error_Stage, "FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING");
+    assert.equal(body.p_error_set.Studio_Publish_Dispatch_Count, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("stale FB2 lock on a Ready for Assets photo is cleared for FB0", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    auto_publish_enabled: true,
+    error_messages: {
+      Publish_Locked_By: "FB2",
+      Publish_Locked_At: "2026-12-07T14:32:00.000Z",
+    },
+  });
+  assert.equal(pastDueFbPhotoStaleLockCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_PHOTO_STALE_LOCK");
+  assert.equal(patch.body.error_messages.Publish_Locked_By, "");
+  assert.equal(patch.body.error_messages.Publish_Started_At, null);
+  assert.equal(patch.body.fb_publish_status, "Ready for Assets");
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+});
+
+test("a stale FB photo Publish_Started_At without Locked_By is cleared for FB0", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    auto_publish_enabled: true,
+    image_output_selected: true,
+    error_messages: {
+      Publish_Started_At: "2026-12-13T08:32:39Z",
+      Publish_Locked_By: "",
+    },
+  });
+  assert.equal(pastDueFbPhotoStaleLockCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_PHOTO_STALE_LOCK");
+  assert.equal(patch.body.error_messages.Publish_Started_At, null);
+});
+
+test("FB_Photo_IDs_JSON on Ready for Assets advances to Photo Media Ready for FB2", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    auto_publish_enabled: true,
+    image_output_selected: true,
+    selected_clip_count: 4,
+    image_count: 4,
+    error_messages: {
+      FB_Photo_IDs_JSON: '["122136090741476558","122136090801476558","122136090849476558","122136090897476558"]',
+      FB_Photo_Count: 4,
+      Publish_Started_At: "2026-12-13T08:32:39Z",
+    },
+  });
+  assert.equal(parseFbPhotoIdsJson(r.error_messages.FB_Photo_IDs_JSON).length, 4);
+  assert.equal(pastDueFbPhotoIdsReadyCandidate(r, NOW), true);
+  assert.equal(pastDueFbPhotoStaleLockCandidate(r, NOW), false);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_PHOTO_IDS_READY");
+  assert.equal(patch.body.fb_publish_status, "Photo Media Ready");
+  assert.equal(patch.body.error_messages.Publish_Started_At, null);
+  assert.equal(patch.body.error_messages.FB_Photo_Count, 4);
+});
+
+test("Invalid parameter / already-posted never arm Photo Media Ready", () => {
+  const nycIds = '["122136253881474000","122136253935474000","122136253983474000","122136254043474000"]';
+  // NYC Page photo ids often end in 000; that alone must still be armable.
+  const nycOk = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    auto_publish_enabled: true,
+    selected_clip_count: 4,
+    error_messages: { FB_Photo_IDs_JSON: nycIds, FB_Photo_Count: 4 },
+  });
+  assert.equal(pastDueFbPhotoIdsReadyCandidate(nycOk, NOW), true);
+  const invalid = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Retry Pending",
+    auto_publish_enabled: true,
+    error_messages: {
+      FB_Photo_IDs_JSON: '["122136090741476558","122136090801476558","122136090849476558","122136090897476558"]',
+      Publish_Error_Stage: "FB2_PUBLISH",
+      Publish_Error_Message: "FB2 Attached Media publish failed. HTTP 400: Invalid parameter",
+    },
+  });
+  assert.equal(pastDueFbPhotoIdsReadyCandidate(invalid, NOW), false);
+  const already = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Publishing",
+    fb_publish_status: "Reconcile Pending",
+    auto_publish_enabled: true,
+    error_messages: {
+      FB_Photo_IDs_JSON: '["122136090741476558","122136090801476558"]',
+      Publish_Error_Stage: "FB2_ALREADY_POSTED",
+      Publish_Error_Message: "These photos were already posted. subcode=1366051",
+    },
+  });
+  assert.equal(pastDueFbPhotoIdsReadyCandidate(already, NOW), false);
+});
+
+test("IG Story with only JPG CDN rebooks +24h instead of create/poll", () => {
+  const still = "https://media.chicagoshining.com/studio/previews/item4/x.jpg";
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Story",
+    publish_status: "Publishing",
+    auto_publish_enabled: true,
+    publish_asset_url: still,
+    studio_preview_url: null,
+    final_file_url: "https://drive.google.com/file/d/1abc/view",
+    error_messages: {
+      IG_Story_Container_ID: "17915193873575604",
+      IG_Story_Status: "Publishing",
+      Studio_Preview_URL: still,
+      Selected_Clip_1_URL: still,
+    },
+  });
+  assert.equal(pastDueIgStoryStillOnly(r), true);
+  assert.equal(pastDueIgStoryStillOnlyHoldCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_STORY_STILL_ONLY_HOLD");
+  assert.equal(patch.body.publish_status, "Ready to Schedule");
+  assert.equal(patch.body.error_messages.IG_Story_Container_ID, "");
+  assert.match(String(patch.body.scheduled_post_date), /^2026-12-09/);
+});
+
+test("IG Reel ERROR media id with CDN preview requeues one create", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Reel",
+    publish_status: "Publishing",
+    auto_publish_enabled: true,
+    studio_preview_url: URL,
+    error_messages: {
+      Platform_Media_ID: "18121736576139610",
+      Studio_Publish_Dispatch_Note: "IG_REEL_AMBIGUOUS_RECONCILE: poll existing media_id (no Graph create)",
+      Output_Notes: "Status code: ERROR\nStatus: Error: Media upload has failed with error code 2207076",
+    },
+  });
+  assert.equal(pastDueIgReelAmbiguousErrorRequeueCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_REEL_AMBIGUOUS_ERROR_REQUEUE");
+  assert.equal(patch.body.error_messages.Platform_Media_ID, "");
+  assert.equal(patch.body.publish_asset_url, URL);
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+});
+
+test("held Failed IG Reel ERROR with R2 key requeues before safety_hold_manual", () => {
+  const r2 = "studio/previews/recv2FiOR2Cirmjq2/jobs/job-20261125132612-6ac29309.mp4";
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Reel",
+    publish_status: "Failed",
+    auto_publish_enabled: false,
+    publish_hold_reason: "Music duration not verified; repair before rendering.",
+    publish_asset_url: "https://drive.google.com/file/d/1Li-6FcUa5UtNHw9MrCKSfBeDJY-7Nh68/view",
+    studio_preview_url: null,
+    final_file_url: null,
+    error_messages: {
+      Platform_Media_ID: "18132209932917943",
+      Publish_Error_Message: "Instagram Reel result ambiguous; provider reconciliation required. Meta status_code: ERROR. Status: Error: Media upload has failed with error code 2207076",
+      Studio_Publish_Dispatch_Note: "past-due-arm: safety hold stays unpublished",
+      Studio_Preview_R2_Key: r2,
+      Final_File_Storage_Status: "Uploaded",
+    },
+  });
+  assert.equal(pastDueIgReelAmbiguousErrorRequeueCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_REEL_AMBIGUOUS_ERROR_REQUEUE");
+  assert.equal(patch.body.auto_publish_enabled, true);
+  assert.equal(patch.body.publish_hold_reason, null);
+  assert.equal(patch.body.error_messages.Platform_Media_ID, "");
+  assert.equal(patch.body.publish_asset_url, `https://media.chicagoshining.com/${r2}`);
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+});
+
+test("a fresh FB photo lock is left in place", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    error_messages: {
+      Publish_Locked_By: "FB2",
+      Publish_Locked_At: new Date(NOW - 60 * 1000).toISOString(),
+    },
+  });
+  assert.equal(pastDueFbPhotoStaleLockCandidate(r, NOW), false);
+});
+
+test("TikTok video with a CDN mp4 and a blank draft becomes Ready for Assets", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Ready to Publish",
+    tiktok_draft_status: "",
+    auto_publish_enabled: true,
+  });
+  assert.equal(pastDueTikTokCdnBlankDraftCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_CDN_BLANK_DRAFT");
+  assert.equal(patch.body.tiktok_draft_status, "Ready for Assets");
+  assert.equal(patch.body.error_messages.TikTok_Draft_Status, "Ready for Assets");
+});
+
+test("TikTok Preparing Assets with CDN and a stale TTD0 lock advances to Ready for Assets", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Ready to Publish",
+    tiktok_draft_status: "Preparing Assets",
+    auto_publish_enabled: true,
+    publish_asset_url: URL,
+    error_messages: {
+      Publish_Locked_By: "TTD0",
+      Publish_Locked_At: "2026-12-07T04:01:52.000Z",
+    },
+  });
+  assert.equal(pastDueTikTokCdnBlankDraftCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_CDN_BLANK_DRAFT");
+  assert.equal(patch.body.tiktok_draft_status, "Ready for Assets");
+  assert.equal(patch.body.error_messages.Publish_Locked_By, "");
+  assert.notEqual(patch.body.publish_status, "Published");
+  const fresh = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Ready to Publish",
+    tiktok_draft_status: "Preparing Assets",
+    publish_asset_url: URL,
+    error_messages: {
+      Publish_Locked_By: "TTD0",
+      Publish_Locked_At: new Date(NOW - 60 * 1000).toISOString(),
+    },
+  });
+  assert.equal(pastDueTikTokCdnBlankDraftCandidate(fresh, NOW), false);
+});
+
+test("TikTok Initializing with a stale TTD1 lock and no inbox id resumes at Ready for Delivery", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Publishing",
+    tiktok_draft_status: "Initializing",
+    auto_publish_enabled: true,
+    error_messages: {
+      Publish_Locked_By: "TTD1",
+      Publish_Locked_At: "2026-12-07T14:19:00.000Z",
+    },
+  });
+  assert.equal(pastDueTikTokCdnBlankDraftCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.body.tiktok_draft_status, "Ready for Delivery");
+  assert.equal(patch.body.error_messages.Publish_Locked_By, "");
+  const fresh = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Publishing",
+    tiktok_draft_status: "Initializing",
+    error_messages: {
+      Publish_Locked_By: "TTD1",
+      Publish_Locked_At: new Date(NOW - 60 * 1000).toISOString(),
+    },
+  });
+  assert.equal(pastDueTikTokCdnBlankDraftCandidate(fresh, NOW), false);
+});
+
+test("TikTok CDN preview still arms when the final file is a Drive link", () => {
+  const preview = "https://media.chicagoshining.com/studio/previews/recK4xhesLaGCT84i/jobs/job.mp4";
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Ready to Publish",
+    tiktok_draft_status: "",
+    publish_asset_url: "",
+    final_file_url: "https://drive.google.com/file/d/1m75CqQllWfvH8pcWU8DYlkGn5XblG5EY/view",
+    studio_preview_url: preview,
+    auto_publish_enabled: true,
+  });
+  assert.equal(pastDueTikTokCdnBlankDraftCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_CDN_BLANK_DRAFT");
+  assert.equal(patch.body.publish_asset_url, preview);
+  assert.equal(patch.body.tiktok_draft_status, "Ready for Assets");
+  assert.notEqual(patch.body.publish_status, "Published");
+});
+
+test("TikTok inbox id stuck on Ready for Assets moves to Processing", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Publishing",
+    tiktok_draft_status: "Ready for Assets",
+    auto_publish_enabled: true,
+    error_messages: { TikTok_Draft_Publish_ID: "v_inbox_url~v2.7719213772346247198" },
+  });
+  assert.equal(pastDueTikTokInboxIdProcessingCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_INBOX_ID_PROCESSING");
+  assert.equal(patch.body.tiktok_draft_status, "Processing");
+  assert.equal(patch.body.publish_status, undefined);
+  assert.notEqual(patch.body.publish_status, "Published");
+});
+
+test("a publish hold is not re-armed for an IG Story create", () => {
+  const r = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Story",
+    publish_status: "Ready to Publish",
+    auto_publish_enabled: true,
+    publish_hold_reason: "Recovery fanout requires separate safety verification before publishing.",
+    error_messages: { Selected_Clip_1_URL: URL },
+  });
+  assert.equal(pastDueIgStoryRtpCdnCreateArmCandidate(r, NOW), false);
+  assert.equal(pastDueProactiveArmPatch(r, NOW).key, "PAST_DUE_SAFETY_HOLD_MANUAL");
+  const parked = pastDueProactiveArmPatch({ ...r, auto_publish_enabled: false }, NOW);
+  assert.equal(parked, null);
+});
+
+test("FB2 partial saved IDs never rearm #9777 or fall through to another proactive arm", () => {
+  const ids = Array.from({length: 8}, (_, i) => String(123456780 + i));
+  const failed = row({
+    platform: "Facebook", platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post", publish_status: "Failed",
+    fb_publish_status: "Retry Pending", auto_publish_enabled: true,
+    selected_clip_count: 8, image_count: 8,
+    error_messages: {
+      FB_Photo_IDs_JSON: JSON.stringify(ids.slice(0, 7)),
+      FB_Photo_Count: 7, Selected_Clip_Count: 8,
+      Publish_Error_Stage: "FB2_PUBLISH",
+      Publish_Error_Message: "FB2 expected 8 ready Facebook photo IDs; found 7.",
+    },
+  });
+  const prior = structuredClone(failed);
+  assert.equal(pastDueFbPhotoSavedSetIncomplete(failed, NOW), true);
+  assert.equal(pastDueFbPhotoIdsReadyCandidate(failed, NOW), false);
+  assert.equal(pastDueProactiveArmPatch(failed, NOW), null);
+  assert.equal(pastDueProactiveArmPatch({...failed, publish_status: "Ready to Schedule"}, NOW), null);
+  assert.deepEqual(failed, prior);
+  // Live after first release: eight saved objects, but seven ready. A
+  // stale mismatch diagnostic cannot be overridden by cardinality alone.
+  const completeSaved = {...failed, error_messages: {...failed.error_messages, FB_Photo_IDs_JSON: JSON.stringify(ids), FB_Photo_Count: 8}};
+  assert.equal(pastDueFbPhotoSavedSetIncomplete(completeSaved, NOW), true);
+  assert.equal(pastDueFbPhotoIdsReadyCandidate(completeSaved, NOW), false);
+  assert.equal(pastDueProactiveArmPatch(completeSaved, NOW), null);
+  // Only the native repair owner can reconcile readiness and clear the error.
+  const complete = {...completeSaved, error_messages: {...completeSaved.error_messages, Publish_Error_Message: "", Publish_Error_Stage: ""}};
+  assert.equal(pastDueFbPhotoSavedSetIncomplete(complete, NOW), false);
+  assert.equal(pastDueFbPhotoIdsReadyCandidate(complete, NOW), true);
+  assert.equal(pastDueProactiveArmPatch(complete, NOW).key, "PAST_DUE_FB_PHOTO_IDS_READY");
+  const duplicate = {...complete, error_messages: {...complete.error_messages, FB_Photo_IDs_JSON: JSON.stringify([...ids.slice(0, 7), ids[0]])}};
+  assert.equal(pastDueProactiveArmPatch(duplicate, NOW), null);
+  // No typed/selected expectation: FB_Photo_Count alone is a mutable receipt.
+  const unknown = {...complete, selected_clip_count: null, image_count: null,
+    error_messages: {FB_Photo_IDs_JSON: JSON.stringify(ids), FB_Photo_Count: 8}};
+  assert.equal(pastDueProactiveArmPatch(unknown, NOW), null);
+  // A saved post still belongs to the existing finalize path, not this guard.
+  const post = {...failed, publish_status: "Publishing", fb_publish_status: "Published Pending Finalize",
+    error_messages: {...failed.error_messages, Platform_Post_ID: "123456_234567"}};
+  assert.equal(pastDueFbPhotoSavedSetIncomplete(post, NOW), false);
+  assert.equal(pastDueProactiveArmPatch(post, NOW).key, "PAST_DUE_FB_PHOTO_PENDING_FINALIZE");
+});
+
+test("#5098 bag projection lists every error_messages key the heal and its helpers read", () => {
+  const listed = new Set(PAST_DUE_ARM_BAG_KEYS);
+  assert.equal(listed.size, PAST_DUE_ARM_BAG_KEYS.length, "no duplicate keys");
+  const src = readFileSync(new globalThis.URL("./past-due-proactive-arm-heal.mjs", import.meta.url), "utf8");
+  const used = new Set();
+  for (const m of src.matchAll(/\b(?:bag|nextBag)\.([A-Z][A-Za-z0-9_]*)/g)) used.add(m[1]);
+  // Constant keys: every exported *_RECEIPT string used as bag[CONST].
+  for (const m of src.matchAll(/\[([A-Z][A-Z0-9_]+)\]/g)) {
+    const def = src.match(new RegExp(`const ${m[1]} = "([^"]+)"`));
+    if (def) used.add(def[1]);
+  }
+  // Imported helpers that read the bag.
+  for (const fn of [igStoryContainerIsDead, predueRecoverableMediaUrl]) {
+    const body = String(fn);
+    for (const m of body.matchAll(/\bbag\.([A-Z][A-Za-z0-9_]*)/g)) used.add(m[1]);
+    for (const m of body.matchAll(/"([A-Z][A-Za-z0-9_]*_(?:URL|ID|JSON))"/g)) used.add(m[1]);
+  }
+  const missing = [...used].filter((key) => !listed.has(key)).sort();
+  assert.deepEqual(missing, [], "add these keys to PAST_DUE_ARM_BAG_KEYS");
+  // The lean Home projection strips these; they must stay out here too.
+  for (const key of ["SM_Scheduling_Approval_Preflight_v1",
+    "Studio_3466_Owner_Creative_Copy_Repair_v1", "Studio_3466_Grand_Central_Rights_Responsibility_v1"]) {
+    assert.equal(listed.has(key), false);
+  }
+});
+
+test("#5098 projected row rebuilds the lean bag without alias columns or nulls", () => {
+  const row = pastDueArmRowFromProjection({
+    airtable_record_id: "recA",
+    ...projectedBag({ Publish_Locked_By: "FB2", IG_Carousel_Children_JSON: { n: 4 } }),
+  });
+  assert.deepEqual(row.error_messages, { Publish_Locked_By: "FB2", IG_Carousel_Children_JSON: { n: 4 } });
+  assert.equal(Object.keys(row).some((key) => /^b\d+$/.test(key)), false);
+  assert.deepEqual(pastDueArmRowFromProjection({ airtable_record_id: "recB", ...projectedBag({}) }).error_messages, {});
+  assert.match(pastDueArmBagSelect(), /^b0:error_messages->Clip_1_URL,b1:error_messages->FB_Photo_IDs,/);
+});
+
+test("#5098 changes-only past-due scan heals exactly like the full read and skips unchanged rows", async () => {
+  const rid = (n) => "recPD" + String(n).padStart(12, "0");
+  const db = new Map();
+  const put = (n, patch = {}) => {
+    const prev = db.get(rid(n));
+    db.set(rid(n), {
+      airtable_record_id: rid(n), content_profile_id: "11111111-1111-4111-8111-111111111111", output_number: 7000 + n,
+      platform: "Facebook", platform_output_type: "Facebook Story", review_status: "Approved",
+      output_status: "Approved for Publishing", publish_status: "Ready to Publish", do_not_publish: false,
+      published_at: null, platform_post_url: null,
+      scheduled_post_date: new Date(NOW - (n + 1) * 3600000).toISOString(),
+      studio_scheduled_at: new Date(NOW - (n + 1) * 3600000).toISOString(),
+      auto_publish_enabled: true, publish_asset_url: URL, studio_preview_url: URL,
+      ...projectedBag({ Studio_Publish_Dispatch_Count: 1, Studio_Publish_Dispatch_At: "2026-10-20T02:24:29.807Z" }),
+      ...prev, ...patch, studio_row_version: (prev?.studio_row_version ?? 500 + n) + (prev ? 1 : 0),
+    });
+  };
+  for (let n = 1; n <= 30; n++) put(n);
+  let fullRows = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const href = String(url);
+    if (!href.includes("/platform_outputs?")) return new Response(null, { status: 204 });
+    const q = new globalThis.URL(href).searchParams;
+    const fields = q.get("select").split(",").map((f) => f.split(":")[0]);
+    let list = [...db.values()].sort((a, b) => a.scheduled_post_date.localeCompare(b.scheduled_post_date) || a.airtable_record_id.localeCompare(b.airtable_record_id));
+    const ids = q.get("airtable_record_id");
+    if (ids?.startsWith("in.(")) list = list.filter((r) => ids.slice(4, -1).split(",").includes(r.airtable_record_id));
+    list = list.slice(0, Number(q.get("limit")));
+    if (fields.includes("b0")) fullRows += list.length;
+    return new Response(JSON.stringify(list.map((r) => Object.fromEntries(fields.map((f) => [f, structuredClone(r[f] ?? null)])))), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const env = { SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "test-key" };
+  const store = new Map();
+  const deltaCache = { load: async (k) => (store.has(k) ? JSON.parse(store.get(k)) : null), save: async (k, v) => { store.set(k, JSON.stringify(v)); return true; } };
+  try {
+    const plain = await studioHealPastDueProactiveArm(env, { nowMs: NOW, limit: 24, deltaCache: null });
+    assert.ok(plain.healed.length > 0);
+    assert.deepEqual(await studioHealPastDueProactiveArm(env, { nowMs: NOW, limit: 24, deltaCache }), plain);
+    fullRows = 0;
+    assert.deepEqual(await studioHealPastDueProactiveArm(env, { nowMs: NOW + 60000, limit: 24, deltaCache }),
+      await (async () => { const n = fullRows; const r = await studioHealPastDueProactiveArm(env, { nowMs: NOW + 60000, limit: 24, deltaCache: null }); assert.equal(n, 0, "unchanged rows are not re-read in full"); return r; })());
+    put(4, { publish_status: "Publishing" });
+    db.delete(rid(9));
+    fullRows = 0;
+    const viaDelta = await studioHealPastDueProactiveArm(env, { nowMs: NOW + 120000, limit: 24, deltaCache });
+    assert.equal(fullRows, 1, "only the changed row is read in full");
+    assert.deepEqual(viaDelta, await studioHealPastDueProactiveArm(env, { nowMs: NOW + 120000, limit: 24, deltaCache: null }));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("#5098 past-due heal uses its own delta cache namespace", () => {
+  const source = readFileSync(new globalThis.URL("./past-due-proactive-arm-heal.mjs", import.meta.url), "utf8");
+  assert.match(source, /makeDashboardRowCache\(env, "past-due-heal"\)/);
+  assert.match(source, /cacheKey: "latest"/);
 });

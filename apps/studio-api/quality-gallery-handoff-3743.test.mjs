@@ -17,7 +17,9 @@ test("historical approval is not a new approval; only an already prepared later 
 function harness({bytes=true,active=false,ambiguous=false,change=false,partial=false}={}){
  let row=fixture(),writes=[],reads=0,ledger=new Map(),locks=0;
  const slides=clips.map((c,i)=>({id:uuid(i+5),airtable_record_id:"rec"+String(i+1).padStart(14,"0"),current_order:i+1,deleted_from_carousel:false,fields:{"Platform Output":[id],PO_Output_ID:[row.output_number],"Final Image URL":c.url,"Is Cover":i===0,Asset_4x5_Public_Status:"Ready",Asset_4x5_Public_URL:c.url,[key]:{request_id:rid,package_sha256:sha,sha256:sha,owned_media_verified:true,human_approval_required:true}}}));
+ const paths=[];
  const read=async path=>{
+   paths.push(path);
    if(path.startsWith("platform_outputs?airtable_record_id=")){reads++;return [row]}
    if(path.startsWith("platform_outputs?"))return [row];
    if(path.startsWith("carousel_slides?"))return partial?null:slides;
@@ -28,7 +30,7 @@ function harness({bytes=true,active=false,ambiguous=false,change=false,partial=f
    throw Error(path);
  };
  const opts={read,patch:async(path,body)=>{writes.push({path,body});if(ambiguous)throw Error("timeout");row={...row,...body};return [row]},bucket:{get:async k=>ledger.get(k),put:async(k,v)=>{ledger.set(k,v);return {etag:"test"}}},lock:async(_id,fn)=>{locks++;return fn()},preflight:async r=>{assert.equal(r.review_status,"Review Sent");return {studioOwned:true,pending:2,slides}},claimSafe:async()=>!active,claim:async()=>({admitted:true}),release:async()=>{},heartbeat:()=>({assertOwned(){},stop:async()=>{}}),checkBytes:async()=>{if(change)row={...row,updated_at:"2026-12-02T12:03:00Z"};return bytes},now:()=>new Date("2026-12-02T12:05:00Z")};
- return {opts,writes,ledger,get row(){return row},get locks(){return locks}};
+ return {opts,writes,ledger,paths,get row(){return row},get locks(){return locks}};
 }
 test("one verified status-only repair retains media and historical receipt, never approves or schedules",async()=>{
  const h=harness(),original=h.row;
@@ -39,6 +41,12 @@ test("one verified status-only repair retains media and historical receipt, neve
  assert.deepEqual(h.row.selected_assets,original.selected_assets);
  assert.deepEqual(h.row.error_messages.SM_Factory_Supabase_Approval_Receipt,original.error_messages.SM_Factory_Supabase_Approval_Receipt);
  assert.equal(r.approval_actions+r.schedule_actions+r.publish_actions,0);
+ const candidate=h.paths.find(path=>path.includes("error_messages->"+key+"->>complete=eq.true"));
+ const exact=h.paths.find(path=>path.startsWith("platform_outputs?airtable_record_id="));
+ assert.match(candidate,/error_messages:studio_home_overview_error_messages/);
+ assert.doesNotMatch(candidate,/,error_messages,/);
+ assert.match(exact,/,error_messages,/);
+ assert.doesNotMatch(exact,/studio_home_overview_error_messages/);
  assert.equal((await runQualityGalleryHandoff({},h.opts)).status,"checked");
  assert.equal(h.writes.length,1);
 });

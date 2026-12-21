@@ -4,10 +4,11 @@ import {WINDOWS_OUTAGE_RESUMED_AT} from "./windows-outage-control.mjs";
 import {HISTORICAL_RECEIPT,historicalEvidence,historicalRecordEvidence,historicalLedgerMatches,historicalTikTokCatchupScope} from "./historical-backlog-mae.mjs";
 // #3159 fresh, already-approved video admission. Never a backlog drain.
 import { REVIEWED_REPAIR_ID, REVIEWED_REPAIR_KEY, reviewedRepairEvidence, reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
-import { assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
+import { armNoteUnpublishedFirstSend, assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { maeZonedDateTimeParts, maeZonedWallToUtcMs } from "./mae-schedule.mjs";
 import { CALENDAR_PAST_DUE_RECEIPT } from "./calendar-past-due-mae.mjs";
+import {explicitPublishNowApprovalAligned,explicitPublishNowReceiptAligned,PUBLISH_NOW_RECEIPT} from "./publish-now-command.mjs";
 export const FRESH_VIDEO_CUTOFF = Date.parse("2026-11-29T01:15:00Z");
 export const FRESH_VIDEO_FENCE_PREFIX = "studio/state/initial-publish-fence/v1/";
 export const FRESH_VIDEO_TICK_PREFIX = "studio/state/3159-gallery-v1/tick/";
@@ -44,7 +45,7 @@ export function ordinaryTikTokSchedule(record,nowMs=Date.now()){
    a?.authority==="supabase"&&a.actor_provenance==="authenticated_factory_submission"&&id(a.approval_actor_record_id)&&
    a.output_record_id===record.id&&a.scheduled===true&&a.published===false&&
    Array.isArray(f.Content_Profile)&&f.Content_Profile.length===1&&a.profile_record_id===f.Content_Profile[0]&&
-   Number.isFinite(approved)&&approved>=ms(WINDOWS_OUTAGE_RESUMED_AT)&&approved<=due&&ms(a.scheduled_for)===due&&
+   Number.isFinite(approved)&&approved>=ms(WINDOWS_OUTAGE_RESUMED_AT)&&approved<=due&&(ms(a.scheduled_for)===due||explicitPublishNowApprovalAligned(record))&&
    [HISTORICAL_RECEIPT,"Studio_3096_Historical_Qualification","Studio_3096_TikTok_Original_Links_v1","Studio_Overdue_MAE_Recovery_Receipt","SM_3159_Outage_MAE_Receipt",REVIEWED_REPAIR_KEY].every(k=>f[k]==null);
 }
 export function ordinaryTikTokTickKey(slot,profile,type){
@@ -62,7 +63,7 @@ export function ordinaryFreshVideoSchedule(record){
     a?.authority==="supabase"&&a.actor_provenance==="authenticated_factory_submission"&&id(a.approval_actor_record_id)&&
     a.output_record_id===record.id&&a.scheduled===true&&a.published===false&&has(a.request_id)&&
     Array.isArray(f.Content_Profile)&&f.Content_Profile.length===1&&id(f.Content_Profile[0])&&a.profile_record_id===f.Content_Profile[0]&&
-    Number.isFinite(approved)&&approved>=ms(WINDOWS_OUTAGE_RESUMED_AT)&&approved<=due&&ms(a.scheduled_for)===due&&ms(f.Studio_Scheduled_At)===due&&
+    Number.isFinite(approved)&&approved>=ms(WINDOWS_OUTAGE_RESUMED_AT)&&approved<=due&&(ms(a.scheduled_for)===due||explicitPublishNowApprovalAligned(record))&&ms(f.Studio_Scheduled_At)===due&&
     [HISTORICAL_RECEIPT,"Studio_3096_Historical_Qualification","Studio_Overdue_MAE_Recovery_Receipt","SM_3159_Outage_MAE_Receipt",REVIEWED_REPAIR_KEY,
      "Studio_Archived_Hold_Evidence_3096","Studio_Early_Hold_Recovery_Proof"].every(k=>f[k]==null)&&
     !has(f.Studio_Publish_Dispatch_At)&&!has(f.Studio_Publish_Dispatch_Note)&&Number(f.Studio_Publish_Dispatch_Count||0)===0&&Number(f.Publish_Attempt_Count||0)===0;
@@ -95,15 +96,19 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   const committedCatchup=committedHistoricalSameDay(record,due,nowMs);
   // Untouched approved tips that already missed the 5-minute due window must
   // still publish (LA 6783/6543). Do not require another far MAE rebook first.
+  const untouchedDispatch=Number(f.Studio_Publish_Dispatch_Count||0)===0&&Number(f.Publish_Attempt_Count||0)===0
+    &&!has(f.Studio_Publish_Dispatch_Note)&&!has(f.Studio_Publish_Dispatch_At);
   const virginPastDue=Number.isFinite(due)&&Number.isFinite(nowMs)&&due<=nowMs
     && nowMs-due<VIRGIN_PAST_DUE_LOOKBACK_MS&&due>FRESH_VIDEO_CUTOFF
-    && Number(f.Studio_Publish_Dispatch_Count||0)===0&&Number(f.Publish_Attempt_Count||0)===0
-    &&!has(f.Studio_Publish_Dispatch_Note)&&!has(f.Studio_Publish_Dispatch_At)
+    && (untouchedDispatch || armNoteUnpublishedFirstSend(record))
     &&["Facebook","Instagram","YouTube"].includes(f.Platform);
   if(route[1]==="FB-STORY-GRAPH"&&!/^https:\/\/media\.chicagoshining\.com\//.test(String(f.Publish_Asset_URL||f.Studio_Preview_URL||"")))
     return no("facebook_story_public_preview_required");
+  // A blank studio clock is not a different due time. Requiring it kept
+  // approved Stories out of the virgin scan after the scheduled date passed.
+  const studioClockPresent=has(f.Studio_Scheduled_At);
   if(!Number.isFinite(nowMs)||!Number.isFinite(due)||due<=FRESH_VIDEO_CUTOFF||
-    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&!ordinaryVideo&&!committedCatchup&&!virginPastDue&&nowMs-due>=300000)))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
+    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&!ordinaryVideo&&!committedCatchup&&!virginPastDue&&nowMs-due>=300000)))||(studioClockPresent&&due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!studioClockPresent)))
     return no("outside_fresh_due_window");
   const a=f.SM_Factory_Supabase_Approval_Receipt, rebook=f.SM_3159_Outage_MAE_Receipt;
   const calendarRebook=f[CALENDAR_PAST_DUE_RECEIPT];
@@ -142,7 +147,7 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
     if(a.authority!=="supabase"||a.scheduled!==true||a.published!==false||
       a.output_record_id!==record.id||a.profile_record_id!==profile||
       (!actorVerified&&!legacy)||!has(a.request_id)||!Number.isFinite(approved)||approved>due||
-      (ms(a.scheduled_for)!==due&&!scheduleRebookAligned(rebook)&&!scheduleRebookAligned(calendarRebook)))
+      (ms(a.scheduled_for)!==due&&!scheduleRebookAligned(rebook)&&!scheduleRebookAligned(calendarRebook)&&!explicitPublishNowApprovalAligned(record)))
       return no("exact_factory_approval_required");
     if(Number.isFinite(release)&&approved<release)return no("approval_predates_hold_release");
   }
@@ -166,7 +171,7 @@ export function freshVideoEntryGate(entry,nowMs=Date.now()){
     r.output_status!=="Approved for Publishing"||r.review_status!=="Approved"||
     r.published_at||r.platform_post_url||r.publish_hold_reason||
     r.platform_publish_response&&Object.keys(r.platform_publish_response).length||
-    ms(r.scheduled_post_date)!==g.due||(ms(r.studio_scheduled_at)!==g.due&&!(g.originalHold&&!has(r.studio_scheduled_at)))||
+    ms(r.scheduled_post_date)!==g.due||((!has(r.studio_scheduled_at)!==!has(record.fields.Studio_Scheduled_At)||(has(r.studio_scheduled_at)&&ms(r.studio_scheduled_at)!==g.due))&&!(g.originalHold&&!has(r.studio_scheduled_at)))||
     (r.platform==="YouTube"&&ms(r.youtube_scheduled_publish_at)!==g.due)||
     (g.auditedYt0&&(r.youtube_stage!=="YT1"||r.publish_asset_url!==record.fields.Publish_Asset_URL||r.studio_preview_url!==record.fields.Studio_Preview_URL||r.output_caption!==record.fields.Output_Caption||r.output_title!==record.fields.Output_Title||r.platform_publish_response_text))||
     (!g.photoCount&&r.final_file_url!==record.fields.Final_File_URL)||
@@ -350,6 +355,16 @@ export function freshVideoReservationMatches(entry,lane,{existingTikTok=false}={
     return proof.ok&&!!reviewedRepairLedgerReceipt(entry,lane,proof.receipt);
   }
   const matches=lane.recent_reservations.filter(x=>x.platform_output_record_id===r.airtable_record_id);
+  // An authenticated explicit command must have its own exact committed
+  // ledger entry; never use a stale Factory slot or virgin bypass.
+  if(explicitPublishNowReceiptAligned(entry.record)){
+    const command=entry.record.fields[PUBLISH_NOW_RECEIPT];
+    return !lane.lock?.owner_operation_id&&matches.filter(x=>
+      x.output_type===r.platform_output_type&&x.content_item_id===r.content_item_airtable_id&&
+      ms(x.scheduled_iso)===ms(r.scheduled_post_date)&&
+      x.reservation_id===r.airtable_record_id+"::"+command.operation_id&&
+      Number(x.fencing_generation)>0&&Number.isFinite(ms(x.committed_timestamp))).length===1;
+  }
   if(matches.length===0)return originalLegacyScheduleAuthority(entry,lane,{existingTikTok});
   // Chicago/calendar MAE can leave several ledger rows for one output. Admit when
   // exactly one row matches the current due (3519/2885 chicago@01:23 + due@03:27).

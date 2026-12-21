@@ -44,6 +44,35 @@ export function exactOriginalScheduledHold(row, { existingTikTok = false } = {})
     read("SM_3159_Outage_MAE_Receipt","sm_3159_outage_mae_receipt")==null&&
     read("Studio_Overdue_MAE_Recovery_Receipt","studio_overdue_mae_recovery_receipt")==null;
 }
+const ARM_NOTE = /^(past-due-arm:|predue-weed:|fb-reel-ready-public:)/;
+
+/**
+ * The minute arm rewrites a dispatch note onto tips that still have no
+ * provider id. That note is not a Graph/TikTok/YouTube attempt. A Facebook
+ * Story with a dispatch counter and no saved media id stays out: that can
+ * be a Graph create that did not persist its video id, and it is not replayed.
+ * A preparation note with a zero counter has not called Graph yet.
+ */
+export function armNoteUnpublishedFirstSend(row) {
+  const read = (name, snake) => field(row, name, snake);
+  const note = str(read("Studio_Publish_Dispatch_Note", "studio_publish_dispatch_note"));
+  if (!ARM_NOTE.test(note)) return false;
+  if (Number(read("Publish_Attempt_Count", "publish_attempt_count") || 0) !== 0) return false;
+  const platform = str(read("Platform", "platform"));
+  const outputType = str(read("Platform_Output_Type", "platform_output_type"));
+  if (platform === "Facebook" && /Story/i.test(outputType)
+      && Number(read("Studio_Publish_Dispatch_Count", "studio_publish_dispatch_count") || 0) !== 0) return false;
+  const blocked = [
+    "Publish_Error_Stage", "Publish_Error_Message",
+    "Platform_Post_ID", "Platform_Media_ID",
+    "YouTube_Video_ID", "YouTube_Upload_Job_ID",
+    "IG_Story_Container_ID", "IG_Story_Post_ID", "IG_Story_Response_JSON",
+    "FB_Slideshow_Meta_Video_ID", "TikTok_Draft_Publish_ID",
+    "Instagram_Reel_Container_ID",
+  ];
+  return blocked.every((name) => !present(read(name, name.toLowerCase())));
+}
+
 export function assessFreshSupabasePublish(row, { nowMs = Date.now(), originalFutureHoldCutoff = null, allowTikTokCatchup = false } = {}) {
   return assess(row, nowMs, false, originalFutureHoldCutoff, allowTikTokCatchup);
 }
@@ -55,6 +84,12 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
   if (!Number.isFinite(nowMs)) return block("invalid_clock");
   if (present(read("Test_Run_ID", "test_run_id"))) return block("test_output");
   if (checked(read("Do_Not_Publish", "do_not_publish"))) return block("do_not_publish");
+  // Typed null is authoritative over a stale compatibility receipt; do not
+  // let an old bag revive a genuinely released hold.
+  const retainedHold = Object.hasOwn(row, "publish_hold_reason") ? row.publish_hold_reason
+    : Object.hasOwn(row?.fields || {}, "Publish_Hold_Reason") ? row.fields.Publish_Hold_Reason
+    : read("Publish_Hold_Reason", "publish_hold_reason");
+  if (present(retainedHold)) return block("retained_publish_hold");
   if (!checked(read("Auto_Publish_Enabled", "auto_publish_enabled"))) return block("auto_publish_disabled");
   if (str(read("Review_Status", "review_status")) !== "Approved" ||
       str(read("Output_Status", "output_status")) !== "Approved for Publishing") return block("not_final_approved");
@@ -152,8 +187,9 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
   const originalFutureHold=Number.isFinite(originalFutureHoldCutoff)&&slotAt!==null&&
     slotAt>originalFutureHoldCutoff&&slotAt<=nowMs&&nowMs-slotAt<300000&&exactOriginalScheduledHold(row);
   const auditedEarlyHold = originalFutureHold || originalProof && (receiptValid || originalSlot === slotAt);
+  const armFirst = armNoteUnpublishedFirstSend(row);
   if (!Number.isFinite(dispatchCount) || !Number.isFinite(providerAttempts) ||
-      (!historicalRecovered && !auditedYt0 && (providerAttempts !== 0 || (dispatchCount !== 0 && !auditedEarlyHold))))
+      (!historicalRecovered && !auditedYt0 && !armFirst && (providerAttempts !== 0 || (dispatchCount !== 0 && !auditedEarlyHold))))
     return block("previous_attempt_requires_provider_reconciliation");
   const platform = str(read("Platform", "platform"));
   const outputType = str(read("Platform_Output_Type", "platform_output_type"));
@@ -222,6 +258,7 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
     if(historicalRecovered&&["Studio_Publish_Dispatch_At","Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At"].includes(name))continue;
     if (name === "Studio_Publish_Dispatch_At" && auditedEarlyHold) continue;
     if (auditedYt0 && ["Studio_Publish_Dispatch_At","Publish_Started_At","Last_Publish_Attempt_At"].includes(name)) continue;
+    if (armFirst && ["Studio_Publish_Dispatch_At","Publish_Started_At","Last_Publish_Attempt_At"].includes(name)) continue;
     if (virginCounters && ["Publish_Started_At", "Last_Publish_Attempt_At"].includes(name)) continue;
     if (present(read(name, name.toLowerCase()))) return block("prior_provider_or_dispatch_identity");
   }
@@ -274,8 +311,16 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
     archive.approved_caption===read("Output_Caption","output_caption") &&
     asset===str(read("FB_Slideshow_Public_URL","fb_slideshow_public_url")) &&
     /^https:\/\/media\.chicagoshining\.com\/studio\/previews\/rec[A-Za-z0-9]{14}\/(?:current\.mp4|jobs\/job-[A-Za-z0-9-]+\.mp4)$/.test(asset);
+  // Ordinary healed Reels (9109) may publish from Video Ready + matching CDN.
+  // Archived #3096 holds keep their own proof and old-slot fence.
+  const localReelVideoReady = outputType === "Facebook Reel" && platform === "Facebook"
+    && fbSlide === "Video Ready"
+    && archive == null
+    && asset && asset === str(read("FB_Slideshow_Public_URL", "fb_slideshow_public_url"))
+    && /^https:\/\/media\.chicagoshining\.com\//i.test(asset);
   if (outputType === "Facebook Reel" && fbSlide && !["Not Required", "Ready to Render"].includes(fbSlide)
     && !archivedReelReady
+    && !localReelVideoReady
     && !(historicalRecovered&&fbSlide==="Video Ready"&&platform==="Facebook"&&asset===str(read("FB_Slideshow_Public_URL","fb_slideshow_public_url"))))
     return block("facebook_slideshow_stage_not_fresh");
 

@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   buildIdeaLibraryKeys,
+  acquisitionPhotoLocationMatches,
   exploreIdeaNeedsApproval,
   photoMatchSkippableOverlayReview,
   ideaAutoListenContentType,
@@ -16,6 +17,7 @@ import {
   selectLegacyIdeaListenerCandidates,
   ideaManagePhotoPauseUntil,
   ideaProductionConfigFields,
+  assertCandidateSelectionWrite,
   mergeIdeaProductionNotes,
   parseIdeaNotedMediaIds,
   mergeProductionRequestNotes,
@@ -712,4 +714,135 @@ test("empty Manage destination controls never emit a destructive route update (#
   assert.equal(Object.hasOwn(fields,"Production_Content_Type"),false);
   assert.equal(Object.hasOwn(fields,"Production_Target_Platforms"),false);
   assert.equal(fields.Production_Config_Notes,"Updated notes");
+});
+
+
+test("#4273 confirmed candidate media survives Prepare settings save with legacy AI image-mode default", () => {
+  const ids = Array.from({length:9},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
+  const notes = "media_asset_ids="+ids.join(",");
+  const prior = {Studio_Candidate_Manual_Selection:true,Studio_Matched_Media_Assets:ids,Studio_Photo_Wait_Status:"Not Needed",Production_Config_Notes:notes};
+  const payload = {save_production_config:true,content_type:"Feed Post",platforms:["Instagram","Facebook","TikTok","YouTube"],carousel_slide_count:5,carousel_slide_count_mode:"Exact",carousel_image_mode:"Make AI Generated",production_notes:"Updated notes"};
+  for (const imageMode of ["Make AI Generated","Wait for matching photos","Manual Upload"]) {
+    const fields=ideaProductionConfigFields({...payload,carousel_image_mode:imageMode},notes,{status:"Not Needed",selectedAssetCount:9,preserveCandidateMedia:true});
+    assert.deepEqual(parseIdeaNotedMediaIds(fields.Production_Config_Notes),ids);
+    assert.equal(fields.Production_Content_Type,"Feed Post");
+    assert.deepEqual(fields.Production_Target_Platforms,payload.platforms);
+    for(const key of ["Studio_Matched_Media_Assets","Studio_Photo_Wait_Status","Studio_Photo_Match_JSON"]) assert.equal(Object.hasOwn(fields,key),false);
+    assert.doesNotThrow(()=>assertCandidateSelectionWrite(prior,fields));
+  }
+  const legacy=ideaProductionConfigFields(payload,notes,{status:"Not Needed",selectedAssetCount:9});
+  assert.deepEqual(legacy.Studio_Matched_Media_Assets,[]);
+  assert.throws(()=>assertCandidateSelectionWrite(prior,legacy));
+});
+
+test("legacy escaped machine-note separators preserve all ordered media and canonicalize on save", () => {
+  const ids = ["rec00000000000001","rec00000000000002","rec00000000000003"];
+  const notes = "media_asset_ids="+ids.join(",")+"\\nez-photo-manage-pause=2026-12-12T06:47:21.613Z\\norigin=prepare-to-review";
+  assert.deepEqual(parseIdeaNotedMediaIds(notes), ids);
+  assert.equal(ideaManagePhotoPauseActive(notes, Date.parse("2026-12-12T06:00:00Z")), true);
+  assert.equal(ideaManagePhotoPauseActive(notes, Date.parse("2026-12-14T03:00:00Z")), false);
+  const saved=mergeIdeaProductionNotes(notes, undefined, ids);
+  assert.equal(saved, "media_asset_ids="+ids.join(",")+"\nez-photo-manage-pause=2026-12-12T06:47:21.613Z\norigin=prepare-to-review");
+  assert.equal(mergeIdeaProductionNotes("Human brief: keep literal \\norigin=as text",undefined,ids),
+    "media_asset_ids="+ids.join(",")+"\nHuman brief: keep literal \\norigin=as text");
+});
+
+
+test("automatic photo readiness requires actual named-place evidence across profiles", () => {
+  const cases = [
+    ["Chicago Cultural Center", "360 CHICAGO, John Hancock Center, Chicago", "Chicago Cultural Center, The Loop, Chicago"],
+    ["16th Street Murals", "Wicker Park, Chicago", "16th Street, Pilsen, Chicago"],
+    ["Getty Villa", "Getty Center, Los Angeles", "Getty Villa, Pacific Palisades, Los Angeles"],
+    ["Echo Park Lake", "Silver Lake, Los Angeles", "Echo Park Lake, Los Angeles"],
+    ["Grand Central Terminal", "Bethesda Terrace, Central Park, Manhattan", "Grand Central Terminal, Manhattan"],
+    ["Coney Island Boardwalk", "City Island, Bronx, New York", "Coney Island, Brooklyn, New York"],
+    ["The High Line", "Central Park, Manhattan", "High Line, Chelsea, Manhattan"],
+    ["Ocean Drive", "South Beach, Miami Beach", "Ocean Drive, South Beach, Miami Beach"],
+    ["Union Station", "Los Angeles, Downtown", "Los Angeles Union Station, Los Angeles"],
+  ];
+  for (const [target, wrong, right] of cases) {
+    const idea = {Primary_Location:target};
+    assert.equal(acquisitionPhotoLocationMatches(idea,{Location:wrong,"Asset Name":target}),false,target);
+    assert.equal(acquisitionPhotoLocationMatches(idea,{Location:right,"Asset Name":target}),true,target);
+  }
+  assert.equal(acquisitionPhotoLocationMatches({Primary_Location:"16th Street Murals"},{Location:"16th Street, Pilsen, Chicago","Asset Name":"Street traffic"}),false);
+  assert.equal(acquisitionPhotoLocationMatches({Primary_Location:"Chicago citywide"},{Location:"Chicago, Pilsen"}),true);
+  assert.equal(acquisitionPhotoLocationMatches({Primary_Location:"Forest Hills",Initiative:"Shining Beyond Downtown"},{Location:"Forest Hills, Queens"}),true);
+  assert.equal(acquisitionPhotoLocationMatches({Primary_Location:"Forest Hills",Initiative:"Shining Beyond Downtown"},{Location:"Forest Hills Gardens, Queens"}),false);
+});
+
+test("Pilsen broad mural brief admits only classified Pilsen mural subjects, not other Chicago murals",()=>{
+  const brief={Primary_Location:"16th Street Murals",Neighborhood_or_Area:"Pilsen",Candidate_Title:"Pilsen Mural Color Blast",Idea_Summary:"A fast-cut tour of striking Pilsen murals and textures."};
+  const correct={Location:"Pilsen, Chicago", "Asset Name":"Photo 1",Asset_Description:"Colorful painted mural"};
+  assert.equal(acquisitionPhotoLocationMatches(brief,correct),true);
+  assert.equal(acquisitionPhotoLocationMatches(brief,{...correct,Location:"Wicker Park, Chicago"}),false);
+  assert.equal(acquisitionPhotoLocationMatches(brief,{...correct,Asset_Description:"Unrelated building"}),false);
+  assert.equal(acquisitionPhotoLocationMatches(brief,{...correct,Location:"Pilsen, Prague"}),false);
+  assert.equal(acquisitionPhotoLocationMatches({...brief,Idea_Summary:"Show murals on 16th Street."},correct),false);
+  assert.equal(acquisitionPhotoLocationMatches({...brief,Idea_Summary:"Show murals on 16th Street."},{...correct,Location:"16th Street Murals, Pilsen, Chicago"}),true);
+});
+test("Tiffany Dome brief needs actual dome subject at the Cultural Center",()=>{
+  const brief={Primary_Location:"Chicago Cultural Center",Candidate_Title:"Tiffany Dome Secret"};
+  assert.equal(acquisitionPhotoLocationMatches(brief,{Location:"Chicago Cultural Center, The Loop",Asset_Description:"Tiffany glass dome"}),true);
+  assert.equal(acquisitionPhotoLocationMatches(brief,{Location:"Chicago Cultural Center, The Loop",Asset_Description:"Building entrance"}),false);
+  assert.equal(acquisitionPhotoLocationMatches(brief,{Location:"360 Chicago, John Hancock Center",Asset_Description:"Dome"}),false);
+});
+
+
+test("3334: broad Koreatown nightscape brief accepts classified source photos without literal intersection metadata", () => {
+  const brief = {
+    Primary_Location: "Wilshire and Normandie", Neighborhood_or_Area: "Koreatown",
+    Candidate_Title: "K-Town Neon Nightscape", Idea_Summary: "Photo set of Koreatown neon signs and late-night energy.",
+    Required_Assets: "Neon signs, street scenes, detail shots.",
+    Suggested_Visuals: "Signage close-ups, street glow, food storefronts.",
+    Asset_Sourcing_Mode: "existing", Content_Profile: ["recLA"],
+  };
+  const location = "Koreatown, Los Angeles, California";
+  const source = { Location: location, Content_Profile: ["recLA"], Media_Class: "Image",
+    Asset_Role: "Raw Photo", Classification_Status: "Classified", Rights_Status: "Owned" };
+  // Real catalog descriptions from the December 17 read-only inventory of #2711.
+  const assets = [
+    ["recLhFKKnkUblLF6q", "Koreatown 20", "Nighttime photo of a colorful Koreatown street in Los Angeles with hanging paper lanterns."],
+    ["recNHPM4Fe25l6TY7", "Koreatown 16", "Nighttime photo of a Koreatown storefront with a red neon OB BEAR sign and lit awning."],
+    ["recjU1synsaLXVaPb", "Koreatown 13", "Night street scene in Koreatown featuring The Wiltern theater's neon sign."],
+    ["rec0ktOAaldOVifXE", "Koreatown 22", "Night street scene in Koreatown showing The Wiltern neon marquee."],
+    ["reczKYti5jqhxd7Xr", "Koreatown 19", "Neon-lit close-up of a bar shelf with liquor bottles and stacked glassware."],
+    ["reczW479okdZ8yaKn", "Koreatown 21", "Nighttime cityscape from Koreatown looking toward the downtown Los Angeles skyline."],
+    ["rec04CIH5VCOm7gma", "Koreatown 17", "Low-angle night photo of a columned rotunda-style building in Koreatown."],
+  ];
+  const keys = buildIdeaLibraryKeys({ primaryLocation: brief.Primary_Location, neighborhood: brief.Neighborhood_or_Area,
+    title: brief.Candidate_Title, summary: brief.Idea_Summary });
+  const matches = assets.map(([id, name, description]) => {
+    assert.equal(acquisitionPhotoLocationMatches(brief, {...source, "Asset Name":name, Asset_Description:description}), true, id);
+    const ranked = rankIdeaLibraryFields({...keys, location, name, haystack: [location,name,description].join(" ")});
+    assert.equal(ranked?.confidence, "high", id);
+    return {...ranked, id, intake_date:"2026-12-17"};
+  });
+  const result = selectMatchedPhotos({matches, min:5, max:10, force:true});
+  assert.equal(result.action,"ready");
+  assert.equal(result.selected.length,7);
+
+  const photo = {...source, "Asset Name":"Koreatown 13", Asset_Description:"Night street scene and neon marquee"};
+  for (const variant of [
+    { ...photo, Location:"Silver Lake, Los Angeles" },
+    { ...photo, Location:"Koreatown, New York City" },
+    { ...photo, Content_Profile:["recNYC"] },
+    { ...photo, Content_Profile:[] },
+    { ...photo, Media_Class:"Graphic", Asset_Role:"Final Output" },
+    { ...photo, Rights_Status:"Unknown" },
+    { ...photo, Classification_Status:"Needs Review" },
+    { ...photo, Asset_Description:"Daytime architecture, bright sunshine" },
+  ]) assert.equal(acquisitionPhotoLocationMatches(brief, variant),false,JSON.stringify(variant));
+
+  for (const variant of [
+    { ...brief, Idea_Summary:"Visit Wilshire and Normandie for Koreatown neon signs." },
+    { ...brief, Required_Assets:"Neon signage at the intersection." },
+    { ...brief, Primary_Location:"Another Street and Avenue" },
+    { ...brief, Candidate_Title:"Nightscape", Idea_Summary:"Photo set of neon signs." },
+    { ...brief, Asset_Sourcing_Mode:"explore" },
+    { ...brief, Required_New_Image_Count:5 },
+    { ...brief, Initiative:"Shining Beyond Downtown" },
+  ]) assert.equal(acquisitionPhotoLocationMatches(variant,photo),false,JSON.stringify(variant));
+  assert.equal(acquisitionPhotoLocationMatches({...brief,Idea_Summary:"Night photos specifically at Wilshire and Normandie"},
+    {...photo,Location:"Wilshire and Normandie, Koreatown, Los Angeles"}),true);
 });

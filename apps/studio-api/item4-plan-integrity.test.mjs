@@ -70,9 +70,9 @@ test("#2574 producer verifies committed destinations before saving Plan Ready", 
   const build = one.slice(one.indexOf("export async function buildItem4OutputPlan("),
     one.indexOf("/*__STUDIO_WORKER_END:buildItem4OutputPlan__*/"));
   assert.ok(build.indexOf("await item4SyncPlanOutputs(") < build.indexOf("Studio_Output_Plan_Status:needsReview"));
-  const four = await readFile(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
-  const finish = four.slice(four.indexOf("export async function finishAutonomousProductionRequest("),
-    four.indexOf("/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/"));
+  const autonomous = await readFile(new URL("./worker-functions-06.mjs", import.meta.url), "utf8");
+  const finish = autonomous.slice(autonomous.indexOf("export async function finishAutonomousProductionRequest("),
+    autonomous.indexOf("/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/"));
   assert.match(finish, /originalUntouchedDraft/);
   assert.match(finish, /await item4SyncPlanOutputs\(env, latest, savedPlan.items\)/);
   assert.ok(finish.indexOf("await item4SyncPlanOutputs(env, latest, savedPlan.items)")

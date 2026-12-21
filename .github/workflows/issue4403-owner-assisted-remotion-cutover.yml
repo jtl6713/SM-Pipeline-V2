@@ -6,7 +6,7 @@ name: Issue 4403 owner-assisted protected renderer release
 # Keep all existing checks, fenced terminal inventory, rollback and cap-one defaults.
 on:
   pull_request:
-    paths: ['.github/workflows/issue4403-owner-assisted-remotion-cutover.yml','deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1','deploy/local-services/test-remotion-owner-assisted-stop.ps1','deploy/local-services/Deploy-SMService.ps1','repair/scripts/issue2846-remotion-retry-cutover.py','repair/scripts/issue2846-remotion-retry-cutover.ps1']
+    paths: ['services/ops-dashboard/test-protected-maintenance-cleanup.ps1','services/ops-dashboard/server.js','services/ops-dashboard/protected-maintenance.cjs','services/ops-dashboard/protected-maintenance-cleanup.ps1','services/ops-dashboard/protected-maintenance.test.cjs','repair/scripts/test-protected-maintenance.py','.github/workflows/issue4403-owner-assisted-remotion-cutover.yml','deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1','deploy/local-services/test-remotion-owner-assisted-stop.ps1','deploy/local-services/Deploy-SMService.ps1','repair/scripts/issue2846-remotion-retry-cutover.py','repair/scripts/issue2846-remotion-retry-cutover.ps1','repair/scripts/issue4891-ops-idle-gate-test.py','deploy/local-services/RemotionDeploymentSafety.ps1','deploy/local-services/test-remotion-deployment-safety.ps1','repair/scripts/issue2846-remotion-terminal-handoff.py','apps/studio-api/migrations/20261219_terminal_consumer_census_4891.sql','apps/studio-api/tests/terminal-consumer-census-4891.sql']
   workflow_dispatch:
     inputs:
       confirm_local_stop:
@@ -16,6 +16,11 @@ on:
         default: false
       confirm_verified_ops_stop:
         description: 'Allow exact same-account and same-session Ops stop for adaptive two only; no elevation'
+        required: false
+        type: boolean
+        default: false
+      same_cap_three:
+        description: 'Release the exact #4756 plus #5137 plus #5222 plus #5284 plus #5329 reviewed renderer source while preserving adaptive cap three; existing drain and terminal inventory checks remain mandatory'
         required: false
         type: boolean
         default: false
@@ -33,33 +38,111 @@ permissions:
   contents: read
   statuses: read
 concurrency:
-  group: production-pipeline-runner
+  # Pull requests execute read-only fixtures on hosted Linux; only real releases share the protected Runner lock.
+  group: ${{ github.event_name == 'pull_request' && format('issue4403-owner-validation-{0}', github.ref) || 'production-pipeline-runner' }}
   cancel-in-progress: false
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require exact two-file delta from the prior reviewed same-cap pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --name-only 83404b4b9499e0c2272b8fca71c177108d0e8d61 78faa27ec9f2f703eff42ff974e3b804f6316f72 -- services/remotion-renderer | sort > /tmp/renderer-delta.txt
+          printf '%s\n' services/remotion-renderer/first-frame-remotion.integration.js services/remotion-renderer/src/ChicagoShiningPhotoSequence.tsx | sort > /tmp/expected-delta.txt
+          diff -u /tmp/expected-delta.txt /tmp/renderer-delta.txt
+          # Same-capacity installation is a source-only release; dependency changes require requalification.
+          git diff --exit-code 43abd5b7240f56ecda4e7118ace04458aa9a2c36 78faa27ec9f2f703eff42ff974e3b804f6316f72 -- services/remotion-renderer/package.json services/remotion-renderer/package-lock.json
+      - name: Require exact reviewed R5 callback delta and unchanged renderer dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --name-only 78faa27ec9f2f703eff42ff974e3b804f6316f72 69970c0ffeef392b1e2e09454f1c253f080b454a -- services/remotion-renderer | sort > /tmp/r5-renderer-delta.txt
+          printf '%s\n' services/remotion-renderer/r5-done-callback.js services/remotion-renderer/r5-done-callback.test.js services/remotion-renderer/render-server.js | sort > /tmp/expected-r5-renderer-delta.txt
+          diff -u /tmp/expected-r5-renderer-delta.txt /tmp/r5-renderer-delta.txt
+          git diff --exit-code 43abd5b7240f56ecda4e7118ace04458aa9a2c36 69970c0ffeef392b1e2e09454f1c253f080b454a -- services/remotion-renderer/package.json services/remotion-renderer/package-lock.json
+      - name: Require exact reviewed R5 redirect-handling delta (#5284) and unchanged renderer dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --name-only 69970c0ffeef392b1e2e09454f1c253f080b454a 38dea7b7b35e8e9a23b78036475c38bcf6ef74f5 -- services/remotion-renderer | sort > /tmp/r5-redirect-delta.txt
+          printf '%s\n' services/remotion-renderer/r5-done-callback.js services/remotion-renderer/r5-done-callback.test.js services/remotion-renderer/render-server.js | sort > /tmp/expected-r5-redirect-delta.txt
+          diff -u /tmp/expected-r5-redirect-delta.txt /tmp/r5-redirect-delta.txt
+          git diff --exit-code 43abd5b7240f56ecda4e7118ace04458aa9a2c36 38dea7b7b35e8e9a23b78036475c38bcf6ef74f5 -- services/remotion-renderer/package.json services/remotion-renderer/package-lock.json
+      - name: Verify exact first-render memory change and unchanged dependencies
+        run: |
+          set -euo pipefail
+          git diff --name-only 38dea7b7b35e8e9a23b78036475c38bcf6ef74f5 caa9a4727b87f8515acac6937f49da3cdcae9ea4 -- services/remotion-renderer | sort > /tmp/memory-delta.txt
+          printf '%s\n' services/remotion-renderer/render-capacity-observer.js services/remotion-renderer/render-capacity-observer.test.js | sort > /tmp/expected-memory-delta.txt
+          diff -u /tmp/expected-memory-delta.txt /tmp/memory-delta.txt
+          git diff --exit-code 38dea7b7b35e8e9a23b78036475c38bcf6ef74f5 caa9a4727b87f8515acac6937f49da3cdcae9ea4 -- services/remotion-renderer/package.json services/remotion-renderer/package-lock.json
+          git diff --exit-code caa9a4727b87f8515acac6937f49da3cdcae9ea4 HEAD -- services/remotion-renderer
+          node --test services/remotion-renderer/render-capacity-observer.test.js services/remotion-renderer/render-execution-capacity.test.js
+      - run: node --test services/remotion-renderer/r5-done-callback.test.js
       - run: python3 -m py_compile repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-terminal-handoff.py
       - run: python3 repair/scripts/issue2846-remotion-terminal-handoff.py --self-test
+      - run: python3 repair/scripts/issue4891-ops-idle-gate-test.py
+      - run: python3 repair/scripts/test-protected-maintenance.py
+      - run: node --test services/ops-dashboard/protected-maintenance.test.cjs
+      - shell: pwsh
+        run: ./services/ops-dashboard/test-protected-maintenance-cleanup.ps1
+      - run: PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -f apps/studio-api/tests/terminal-consumer-census-4891.sql
+      - run: |
+          python3 - <<'PY'
+          import runpy
+          m=runpy.run_path('repair/scripts/issue2846-remotion-retry-cutover.py')
+          token=m['tunnel_api_token']
+          assert token({'CLOUDFLARE_TUNNEL_API_TOKEN':'fake-tunnel','CLOUDFLARE_API_TOKEN':'fake-worker'})=='fake-tunnel'
+          for bad in ({'CLOUDFLARE_API_TOKEN':'fake-worker'}, {'CLOUDFLARE_TUNNEL_API_TOKEN':' fake'}, {'CLOUDFLARE_TUNNEL_API_TOKEN':'fake\n'}):
+              try: token(bad)
+              except RuntimeError: pass
+              else: raise AssertionError('absent or malformed dedicated token accepted')
+          f=m['release_mode']
+          assert f(same_cap_three=True)==(True,m['NEW'],3,3,True)
+          assert f(adaptive_three=True)==(True,m['NEW'],2,3,True)
+          assert f(adaptive_two=True)==(True,m['NEW'],1,2,False)
+          for bad in ({'adaptive_two':True},{'adaptive_three':True},{'owner_assisted_stop':True}):
+              try: f(same_cap_three=True,**bad)
+              except RuntimeError: pass
+              else: raise AssertionError('conflicting release mode accepted')
+          PY
       - shell: pwsh
         run: |
           $errors=$null
           $tokens=$null
-          foreach($path in @('repair/scripts/issue2846-remotion-retry-cutover.ps1','deploy/local-services/Deploy-SMService.ps1','deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1','deploy/local-services/test-remotion-owner-assisted-stop.ps1')){
+          foreach($path in @('services/ops-dashboard/protected-maintenance-cleanup.ps1','repair/scripts/issue2846-remotion-retry-cutover.ps1','deploy/local-services/Deploy-SMService.ps1','deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1','deploy/local-services/test-remotion-owner-assisted-stop.ps1','deploy/local-services/RemotionDeploymentSafety.ps1','deploy/local-services/test-remotion-deployment-safety.ps1')){
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) $path),[ref]$tokens,[ref]$errors)
             if($errors.Count -gt 0){throw 'PowerShell parse failed'}
           }
       - run: node --test services/remotion-renderer/remotion-admission-fence.test.js services/remotion-renderer/remotion-cleanup.test.js services/remotion-renderer/housekeeping-config.test.js services/remotion-renderer/private-render-temp.test.js services/remotion-renderer/render-retry-policy.test.js services/remotion-renderer/terminal-status-handoff.test.js services/remotion-renderer/selected-photo-render-admission.test.js services/remotion-renderer/selected-photo-terminal-journal.test.js services/remotion-renderer/keyed-terminal-lifecycle.test.js services/remotion-renderer/selected-photo-terminal-proof.test.js services/remotion-renderer/selected-photo-execution.test.js services/remotion-renderer/render-capacity-observer.test.js services/remotion-renderer/render-execution-capacity.test.js
       - shell: pwsh
         run: ./deploy/local-services/test-remotion-owner-assisted-stop.ps1
+      - shell: pwsh
+        run: ./deploy/local-services/test-remotion-deployment-safety.ps1
   cutover:
-    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'workflow_dispatch' && (inputs.confirm_local_stop == true || ((inputs.adaptive_two == true || inputs.adaptive_three == true) && inputs.confirm_verified_ops_stop == true)) && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'workflow_dispatch' && (inputs.confirm_local_stop == true || ((inputs.adaptive_two == true || inputs.adaptive_three == true || inputs.same_cap_three == true) && inputs.confirm_verified_ops_stop == true)) && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: check
     runs-on: ubuntu-latest
-    timeout-minutes: 22
+    timeout-minutes: 42
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      # Separate least-privilege account tunnel token; leave Worker token untouched.
+      CLOUDFLARE_TUNNEL_API_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
       OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
@@ -72,10 +155,17 @@ jobs:
       - name: Verify renderer and deployment source unchanged on current main
         run: |
           git fetch --no-tags origin main
-          git diff --exit-code "$GITHUB_SHA" FETCH_HEAD -- services/remotion-renderer deploy/local-services/Deploy-SMService.ps1 repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-retry-cutover.ps1 repair/scripts/issue2846-remotion-terminal-handoff.py deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1 deploy/local-services/Start-ChicagoShiningHidden.ps1 .github/workflows/issue4403-owner-assisted-remotion-cutover.yml
+          git diff --exit-code "$GITHUB_SHA" FETCH_HEAD -- services/ops-dashboard/test-protected-maintenance-cleanup.ps1 services/ops-dashboard/server.js services/ops-dashboard/protected-maintenance.cjs services/ops-dashboard/protected-maintenance-cleanup.ps1 services/ops-dashboard/protected-maintenance.test.cjs repair/scripts/test-protected-maintenance.py services/remotion-renderer deploy/local-services/Deploy-SMService.ps1 repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-retry-cutover.ps1 repair/scripts/issue2846-remotion-terminal-handoff.py repair/scripts/issue4891-ops-idle-gate-test.py deploy/local-services/RemotionDeploymentSafety.ps1 deploy/local-services/test-remotion-deployment-safety.ps1 deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1 deploy/local-services/Start-ChicagoShiningHidden.ps1 apps/studio-api/migrations/20261219_terminal_consumer_census_4891.sql apps/studio-api/tests/terminal-consumer-census-4891.sql .github/workflows/issue4403-owner-assisted-remotion-cutover.yml
       - name: Require unchanged installed renderer for adaptive same-source release
         if: inputs.adaptive_two == true || inputs.adaptive_three == true
         run: git diff --exit-code 107ad3bae4af918f1269f2888d2233cb25f1da63 "$GITHUB_SHA" -- services/remotion-renderer
+      - name: Require exact tested renderer source for same-cap release
+        if: inputs.same_cap_three == true
+        run: git diff --exit-code caa9a4727b87f8515acac6937f49da3cdcae9ea4 "$GITHUB_SHA" -- services/remotion-renderer
+      - name: Require existing verified Runner health for same-cap release
+        if: inputs.same_cap_three == true
+        run: |
+          curl -fsS --max-time 15 'https://pipeline.chicagoshining.com/health' | jq -e '.ok==true and .studio_concurrent_render_trial==true and .studio_concurrent_render_claim_protocol==1 and .studio_write_source=="supabase" and .studio_phase6_write_source=="supabase" and .studio_runner_output_read_source=="supabase" and .studio_runner_content_read_source=="supabase" and .supabase_pipeline_writes==true and .workload_governor_enabled==true and .recovery_read_only==false and .recovery_producer_only_enabled==false' >/dev/null
       - name: Require verified cap-three-compatible production Worker and Runner before activation
         if: inputs.adaptive_three == true
         env:
@@ -86,13 +176,17 @@ jobs:
           curl -fsS --max-time 15 'https://pipeline.chicagoshining.com/health' | jq -e '.ok==true and .studio_concurrent_render_trial==true and .studio_concurrent_render_claim_protocol==1 and .studio_write_source=="supabase" and .studio_phase6_write_source=="supabase" and .studio_runner_output_read_source=="supabase" and .studio_runner_content_read_source=="supabase" and .supabase_pipeline_writes==true and .workload_governor_enabled==true and .recovery_read_only==false and .recovery_producer_only_enabled==false' >/dev/null
       - name: Protected owner-assisted release
         env:
+          SAME_CAP_THREE: ${{ inputs.same_cap_three }}
           ADAPTIVE_TWO: ${{ inputs.adaptive_two }}
           ADAPTIVE_THREE: ${{ inputs.adaptive_three }}
           OWNER_STOP: ${{ inputs.confirm_local_stop }}
           OPS_STOP: ${{ inputs.confirm_verified_ops_stop }}
         run: |
           set -euo pipefail
-          if [[ "$ADAPTIVE_THREE" == true ]]; then
+          if [[ "$SAME_CAP_THREE" == true ]]; then
+            test "$ADAPTIVE_TWO" != true && test "$ADAPTIVE_THREE" != true && test "$OWNER_STOP" != true && test "$OPS_STOP" == true
+            python3 repair/scripts/issue2846-remotion-retry-cutover.py --same-cap-three
+          elif [[ "$ADAPTIVE_THREE" == true ]]; then
             test "$ADAPTIVE_TWO" != true && test "$OWNER_STOP" != true && test "$OPS_STOP" == true
             python3 repair/scripts/issue2846-remotion-retry-cutover.py --adaptive-three
           elif [[ "$ADAPTIVE_TWO" == true ]]; then

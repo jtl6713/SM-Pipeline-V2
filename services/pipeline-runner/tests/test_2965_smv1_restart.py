@@ -240,3 +240,237 @@ def test_provider_reservation_cannot_commit_after_lease_loss(monkeypatch):
         with pytest.raises(RuntimeError,match="reservation changed"):
             rr.reserved_upload(drive,"recCrop","tid","folder","photo.jpg",b"bytes",claim_at=stamp)
     assert drive.uploads==0 and rr.receipt("recCrop")["drive_id"] is None
+
+
+@pytest.mark.parametrize("case", ["valid", "source_drive_mismatch", "generated_drive_mismatch",
+    "missing_source", "ambiguous_media", "typed_conflict", "alias_conflict", "lost_claim", "bad_readback"])
+def test_4874_gallery_completion_typed_lineage_is_same_claim_cas(monkeypatch,case):
+    import supabase_pipeline
+    stamp="2026-12-18T00:00:00+00:00"
+    source="rec"+"s"*14
+    generated="rec"+"g"*14
+    source_uuid="85f7554e-7341-4cc0-a04a-4360bf79d01f"
+    generated_uuid="20dd8cd5-e63e-4f66-ae53-b7117fcf2d5d"
+    prior={"airtable_record_id":"recCrop","source_media_asset_id":None,"generated_media_asset_id":None,
+        "payload":{"asset_kind":"Platform Variant","aspect_ratio":"4:5","transfer_id":"tid",
+        "source_media_asset_id":source,"source_drive_file_id":"original","source_order":7}}
+    if case=="typed_conflict":
+        prior["source_media_asset_id"]=generated_uuid
+    if case=="missing_source":
+        prior["payload"].pop("source_media_asset_id")
+    if case=="alias_conflict":
+        prior["payload"]["media_asset_record_id"]=source
+    writes=[]
+    def rest(settings,path,method,body=None,**kw):
+        if method=="GET" and path.startswith("studio_media_transfer_queue?"):
+            return [prior]
+        if method=="GET" and path.startswith("media_assets?"):
+            is_source=source in path
+            ident,compat,drive=(source_uuid,source,"original") if is_source else (generated_uuid,generated,"derivative")
+            if (is_source and case=="source_drive_mismatch") or (not is_source and case=="generated_drive_mismatch"):
+                drive="wrong"
+            row={"id":ident,"airtable_record_id":compat,"google_drive_file_id":drive}
+            return [row,row] if case=="ambiguous_media" else [row]
+        assert method=="PATCH" and path.startswith("studio_media_transfer_queue?")
+        writes.append((path,body,kw))
+        if case=="lost_claim":
+            return []
+        out={"airtable_record_id":"recCrop",**body}
+        if case=="bad_readback":
+            out["generated_media_asset_id"]=None
+        return [out]
+    monkeypatch.setattr(supabase_pipeline,"_rest",rest)
+    class Client: _settings={}
+    fields={"Transfer_Status":"Ready","Drive_File_ID":"derivative","Media_Asset_Record_ID":generated,
+        "Generated_Media_Asset":[generated]}
+    with g.resource_slot("transfer",key="recCrop",wait_seconds=0):
+        rr.register_claim("recCrop","tid",stamp)
+        if case=="valid":
+            result=rr.finish_claim(Client(),"recCrop","tid",stamp,fields)
+            assert result["source_media_asset_id"]==source_uuid
+            assert result["generated_media_asset_id"]==generated_uuid
+            assert result["payload"]["source_order"]==7
+        else:
+            with pytest.raises(g.AdmissionDeferred):
+                rr.finish_claim(Client(),"recCrop","tid",stamp,fields)
+    if case in ("valid","lost_claim","bad_readback"):
+        assert len(writes)==1
+        path,body,kw=writes[0]
+        assert "status=eq.Processing" in path and "last_attempt_at=eq." in path and "payload=eq." in path
+        assert "source_media_asset_id=is.null" in path and "generated_media_asset_id=is.null" in path
+        assert body["source_media_asset_id"]==source_uuid and body["generated_media_asset_id"]==generated_uuid
+        assert kw["prefer"]=="return=representation"
+    else:
+        assert writes==[]
+
+
+@pytest.mark.parametrize("case,expected", [("valid", True), ("truncated", False), ("small", False), ("png", False), ("rotated", False)])
+def test_4874_gallery_geometry_requires_full_pixel_decode(case, expected):
+    import io
+    from PIL import Image
+    from item4.processor import _gallery_variant_geometry_valid
+
+    size = (720, 900) if case == "small" else (1080, 1350)
+    out = io.BytesIO()
+    im = Image.new("RGB", size, "red")
+    if case == "rotated":
+        exif = im.getexif()
+        exif[274] = 6
+        im.save(out, format="JPEG", exif=exif)
+    else:
+        im.save(out, format="PNG" if case == "png" else "JPEG")
+    data = out.getvalue()
+    if case == "truncated":
+        data = data[:-500]
+        # Header and verify() alone accept this broken JPEG.
+        with Image.open(io.BytesIO(data)) as partial:
+            assert partial.size == (1080, 1350)
+            partial.verify()
+    assert _gallery_variant_geometry_valid(data) is expected
+
+
+@pytest.mark.parametrize("route", ["single", "group", "uploaded"])
+@pytest.mark.parametrize("case", ["valid", "undersized", "unavailable", "partial"])
+def test_4874_existing_gallery_routes_never_reupload(monkeypatch, route, case):
+    import io
+    from PIL import Image
+    from item4 import processor as p
+    from unittest.mock import Mock
+
+    out = io.BytesIO()
+    Image.new("RGB", (720, 900) if case == "undersized" else (1080, 1350)).save(out, format="JPEG")
+    row = {"id": "recCrop", "fields": {
+        "Asset_Kind": "Platform Variant", "Aspect_Ratio": "4:5",
+        "Transfer_Status": "Drive Uploaded" if route == "uploaded" else "Pending",
+        "Transfer_ID": "tid", "Target_Drive_Folder_ID": "folder",
+        "Source_Drive_File_ID": "original", "Drive_File_ID": "derivative",
+        "Media_Asset_Record_ID": "" if case == "partial" else "recMedia",
+    }}
+    client, drive, variant = Mock(), Mock(), Mock()
+    if case == "unavailable":
+        drive.download_file.side_effect = OSError("read failed")
+    else:
+        drive.download_file.return_value = (out.getvalue(), "image/jpeg")
+    claim, finish, ensure = Mock(return_value="stamp"), Mock(), Mock()
+    monkeypatch.setattr(p, "_claim_row", claim)
+    monkeypatch.setattr(p.restart_recovery, "finish_claim", finish)
+    monkeypatch.setattr(p, "ensure_media_asset", ensure)
+    def run():
+        if route == "single":
+            return p._process_variant_pending(client, drive, variant, row)
+        if route == "group":
+            return p.process_variant_group(client, drive, variant, [row])
+        return p._process_variant_drive_uploaded(client, row, drive)
+    if case == "valid":
+        assert run()
+        claim.assert_called_once()
+        finish.assert_called_once()
+        assert finish.call_args.kwargs["verified_existing_drive_id"] == "derivative"
+    else:
+        with pytest.raises(g.AdmissionDeferred):
+            run()
+        claim.assert_not_called()
+        finish.assert_not_called()
+    ensure.assert_not_called()
+    client.update_record.assert_not_called()
+    drive.upload_file.assert_not_called()
+    variant.render.assert_not_called()
+
+
+@pytest.mark.parametrize("status", ["Pending", "Processing", "Drive Uploaded", "Ready"])
+def test_4874_error_fallback_preserves_existing_gallery_receipt(monkeypatch, status):
+    from item4 import processor as p
+    from unittest.mock import Mock
+    client = Mock()
+    fields = {"Asset_Kind": "Platform Variant", "Aspect_Ratio": "4:5",
+              "Transfer_Status": status, "Drive_File_ID": "existing", "Media_Asset_Record_ID": "media"}
+    p._fail_row(client, "recCrop", "timeout", retryable=True, existing_fields=fields)
+    client.update_record.assert_not_called()
+
+
+def test_4874_ungoverned_stale_processing_does_not_certify_or_replay_gallery(monkeypatch):
+    from item4 import processor as p
+    from unittest.mock import Mock
+    client = Mock()
+    client.list_records.return_value = [{"id": "recCrop", "fields": {
+        "Asset_Kind": "Platform Variant", "Aspect_Ratio": "4:5",
+        "Transfer_Status": "Processing", "Drive_File_ID": "existing",
+        "Media_Asset_Record_ID": "media", "Last_Attempt_At": "2020-01-01T00:00:00Z"}}]
+    monkeypatch.setattr(g, "enabled", lambda: False)
+    monkeypatch.setattr(g, "resource_active", lambda *a: False)
+    assert p.requeue_stale_processing(client) == 0
+    client.update_record.assert_not_called()
+
+
+def test_4874_geometry_proof_is_bound_to_existing_drive_identity(monkeypatch):
+    from unittest.mock import Mock
+    import supabase_pipeline
+    prior = {"airtable_record_id": "recCrop", "source_media_asset_id": None,
+             "generated_media_asset_id": None, "payload": {
+                 "asset_kind": "Platform Variant", "aspect_ratio": "4:5",
+                 "drive_file_id": "changed", "transfer_id": "tid"}}
+    monkeypatch.setattr(rr, "read_claim", lambda *a: prior)
+    rest = Mock()
+    monkeypatch.setattr(supabase_pipeline, "_rest", rest)
+    with pytest.raises(g.AdmissionDeferred, match="artifact identity changed"):
+        rr.finish_claim(Mock(), "recCrop", "tid", "stamp", {"Transfer_Status": "Ready"},
+                        verified_existing_drive_id="original")
+    rest.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["valid", "missing_marker", "ambiguous_marker", "wrong_raw",
+    "held_source", "unowned", "missing_master", "duplicate_master", "wrong_master_drive",
+    "wrong_master_media", "wrong_order", "changed_request", "changed_source_asset",
+    "generated_alias", "unavailable_request"])
+def test_4874_watermarked_alias_requires_exact_catalog_and_master_lineage(monkeypatch,case):
+    import supabase_pipeline
+    source="rec"+"s"*14
+    generated="rec"+"g"*14
+    request="rec"+"r"*14
+    suuid="85f7554e-7341-4cc0-a04a-4360bf79d01f"
+    guuid="20dd8cd5-e63e-4f66-ae53-b7117fcf2d5d"
+    prior={"source_media_asset_id":None,"generated_media_asset_id":None,
+        "payload":{"source_media_asset_id":source,"source_drive_file_id":"raw",
+        "source_asset_id":"asset","source_order":7,"production_request_record_id":request}}
+    payload={**prior["payload"],"generated_media_asset_id":generated,
+        "media_asset_record_id":generated,"drive_file_id":"derivative"}
+    catalog={"id":suuid,"airtable_record_id":source,"google_drive_file_id":"branded",
+        "active":True,"do_not_use":False,"asset_status":"Available",
+        "metadata":{"rights_status":"Owned","asset_description":
+        "Owned photo\n[watermarked:ChicagoShining - Chicago] Source master Drive ID: raw"}}
+    master={"id":"asset","order":7,"media_asset_record_id":source,
+        "google_drive_file_id":"branded","source_google_drive_file_id":"raw"}
+    masters=[master]
+    derived={"id":guuid,"airtable_record_id":generated,"google_drive_file_id":"derivative"}
+    if case=="missing_marker": catalog["metadata"]["asset_description"]="Source master Drive ID: raw"
+    if case=="ambiguous_marker": catalog["metadata"]["asset_description"]+="\nSource master Drive ID: other"
+    if case=="wrong_raw": catalog["metadata"]["asset_description"]="[watermarked:Chicago] Source master Drive ID: other"
+    if case=="held_source": catalog["do_not_use"]=True
+    if case=="unowned": catalog["metadata"]["rights_status"]="Unknown"
+    if case=="missing_master": masters=[]
+    if case=="duplicate_master": masters.append(dict(master))
+    if case=="wrong_master_drive": master["google_drive_file_id"]="wrong"
+    if case=="wrong_master_media": master["media_asset_record_id"]=generated
+    if case=="wrong_order": master["order"]=8
+    if case=="changed_request": payload["production_request_record_id"]="rec"+"x"*14
+    if case=="changed_source_asset": payload["source_asset_id"]="changed"
+    if case=="generated_alias":
+        derived={**catalog,"id":guuid,"airtable_record_id":generated}
+        payload["drive_file_id"]="raw"
+    reads=[]
+    def rest(settings,path,method,**kwargs):
+        assert method=="GET"
+        reads.append(path)
+        if path.startswith("media_assets?"):
+            return [catalog if source in path else derived]
+        assert path.startswith("production_requests?")
+        if case=="unavailable_request": raise RuntimeError("unavailable")
+        return [{"airtable_record_id":request,"master_assets":{"assets":masters}}]
+    monkeypatch.setattr(supabase_pipeline,"_rest",rest)
+    if case=="valid":
+        assert rr._ready_gallery_lineage({},prior,payload)=={
+            "source_media_asset_id":suuid,"generated_media_asset_id":guuid}
+        assert len(reads)==3
+    else:
+        with pytest.raises(g.AdmissionDeferred):
+            rr._ready_gallery_lineage({},prior,payload)

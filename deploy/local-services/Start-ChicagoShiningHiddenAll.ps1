@@ -80,6 +80,14 @@ foreach ($svc in $order) {
             continue
         }
     }
+    if ($svc -eq 'pipeline-runner') {
+        . (Join-Path $PSScriptRoot 'Runner-SupervisorControl.ps1')
+        if (Test-RunnerSupervisorActivated) {
+            try { Invoke-RunnerSupervisorObservation }
+            catch { $failed.Add('pipeline-runner supervisor not verified') }
+            continue
+        }
+    }
     $port = [int]$ports[$svc]
     if (Test-PortListening $port) {
         Write-Host "OK $svc already listening on $port" -ForegroundColor Green

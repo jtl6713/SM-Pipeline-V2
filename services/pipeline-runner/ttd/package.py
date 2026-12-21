@@ -131,7 +131,17 @@ def sibling_platform_outputs(client: Any, record: dict[str, Any]) -> list[dict[s
     formula = (
         f'AND({{Test_Run_ID}}=BLANK(),FIND("{content_id}", ARRAYJOIN({{Content_Item}})))'
     )
-    rows = client.list_records(PLATFORM_OUTPUTS_TABLE, formula=formula, max_records=20)
+    # Display only: retain the same canonical sibling selector and order.
+    # Never hydrate provider receipts, manifests or approval JSON to render
+    # email status text. TTD3's own eligibility/claim still use the exact row.
+    rows = client.list_records(
+        PLATFORM_OUTPUTS_TABLE, formula=formula, max_records=20,
+        fields=[
+            "Platform", "Studio_Output_Type", "Format", "Platform_Output_Type",
+            "Platform_Post_URL", "Publish_Status", "Scheduled_Post_Date",
+            "Recommended_Publication_At", "Output_Status",
+        ],
+    )
     current = str(record.get("id") or "")
     return [row for row in rows if str(row.get("id") or "") != current]
 

@@ -551,7 +551,7 @@ def test_3159_new_cached_story_scope_and_no_paid_fallback(monkeypatch, request_i
     row["id"] = target
     url = f"https://media.chicagoshining.com/studio/previews/story-voiceover/{pid}/{'a'*64}.mp3"
     row["fields"].update(Content_Item=[pid], Output_Status="In Production", Render_Status="Blocked",
-                         Review_Status="Pending Review", Remotion_Error_Message=next(iter(story.STORY_CACHE_ERRORS)),
+                         Review_Status="Pending Review", Remotion_Error_Message="Studio Story narration integrity guard: Story narration preparation failed; reconcile its exact attempt",
                          Final_File_URL="", Composition_ID="Story", Render_Clip_List_JSON='[{"durationFrames":300}]')
     proof={"state":"failed","fingerprint":"a"*64,"sha256":"b"*64,"url":url}
     row["fields"][story.RECEIPT]=json.dumps(proof)
@@ -917,7 +917,7 @@ def _reserved_highline_fixture():
     rows={}
     for ident,date in story.HIGHLINE_RESERVED_DATES.items():
         row=output(Content_Item=[p["id"]],Output_Status="In Production",Render_Status="Blocked",
-            Remotion_Error_Message=next(iter(story.STORY_CACHE_ERRORS-{story.STORY_VERIFIED_CACHE_ERROR})),
+            Remotion_Error_Message="Studio Story narration integrity guard: Story narration preparation failed; reconcile its exact attempt",
             Composition_ID="Story",Render_Clip_List_JSON='[{"durationFrames":300}]',
             Scheduled_Post_Date=date,Publish_Status="Ready to Publish",Do_Not_Publish=False,
             Output_Caption=story.HIGHLINE_RESERVED_OLD_CAPTION,
@@ -1076,3 +1076,213 @@ def test_griffith_title_only_story_recovery_is_source_bound(monkeypatch):
         story.rearm_story_sentence_guard(client,row,p)
         client.update_record.assert_called_once()
         assert client.update_record.call_args.args[2]=={"Render_Status":"Ready for Render"}
+
+
+def test_pending_ordinary_story_waits_for_parent_producer_without_writes(monkeypatch):
+    from copy import deepcopy
+    from studio_produce import story_generation_claim as claim
+    from studio_produce.workload_governor import AdmissionDeferred
+    p = parent()
+    p["id"] = "recwN8htxu94afDWK"
+    p["fields"].update(Voiceover_URL="", Voiceover_Script="")
+    row = output(Content_Item=[p["id"]], Output_Status="In Production",
+                 Do_Not_Publish=False, Review_Status="Pending Review")
+    row["id"] = "recABCDEFGHIJKLMN"
+    request_id = "d573ef34-56d9-4a57-a1f1-ba6544a730d1"
+    content = {"id":"parent-uuid","airtable_record_id":p["id"],"production_request_id":request_id,
+               "content_profile_id":"profile","extras":{}}
+    native = {"airtable_record_id":row["id"],"content_item_id":content["id"],
+              "content_profile_id":"profile","studio_output_type":"Story",
+              "output_status":"In Production","review_status":"Pending Review",
+              "do_not_publish":False,"auto_publish_enabled":False}
+    request = {"id":request_id,"promoted_content_item_id":content["id"],"request_status":"Promoted",
+               "production_notes":"origin=autonomous",
+               "production_job":{"job_id":"spj-1","route":"uploaded:photo_sequence","step":"stamp"},
+               "publish_status":{"Script_Mode":"AI decides","Voiceover_Mode":"Yes"}}
+    client = Mock()
+    monkeypatch.setattr(claim,"_authority",lambda *_:{})
+    monkeypatch.setattr(claim,"_exact",lambda _,table,*a:content if table=="content_items" else native)
+    read = Mock(return_value=[request])
+    monkeypatch.setattr(claim,"_rest",read)
+    assert story.pending_parent_story_handoff(client,row,p)
+    # Authored script alone is not evidence the P2/stamp dependency finished.
+    p["fields"]["Voiceover_Script"]="A complete opening sentence."
+    assert story.pending_parent_story_handoff(client,row,p)
+    for key,value in (("step","render"),("paused",True),("error","terminal"),("route","other")):
+        original=deepcopy(request["production_job"])
+        request["production_job"][key]=value
+        assert not story.pending_parent_story_handoff(client,row,p)
+        request["production_job"]=original
+    for key,value in (("do_not_publish",True),("review_status","Approved"),("remotion_job_id","new-job"),
+                      ("content_profile_id","different-profile"),("studio_scheduled_at","future")):
+        original=deepcopy(native)
+        native[key]=value
+        assert not story.pending_parent_story_handoff(client,row,p)
+        native.clear()
+        native.update(original)
+    request["production_notes"]="origin=manual"
+    assert not story.pending_parent_story_handoff(client,row,p)
+    request["production_notes"]="origin=autonomous"
+    read.side_effect=RuntimeError("unavailable")
+    with pytest.raises(AdmissionDeferred):
+        story.pending_parent_story_handoff(client,row,p)
+    p["fields"]["Voiceover_URL"]="https://example.test/ready.mp3"
+    assert not story.pending_parent_story_handoff(client,row,p)
+    client.update_record.assert_not_called()
+
+
+@pytest.mark.parametrize("error",sorted(story.STORY_BINDING_CACHE_ERRORS))
+@pytest.mark.parametrize("state",["prepared","verified"])
+def test_binding_failure_rearm_uses_only_exact_durable_cache(monkeypatch,error,state):
+    import hashlib
+    from copy import deepcopy
+    from contextlib import nullcontext
+    from studio_produce import workload_governor,context,story_generation_claim
+    from p2 import elevenlabs_client
+    from integrations.r2_upload import R2UploadClient
+    from item4 import settings as item_settings
+    p=parent()
+    data=b"normalized"
+    text=story.story_text(p["fields"]["Voiceover_Script"])
+    digest=story.fingerprint(p["id"],"voice-1",text,story.story_seconds(output()))
+    url=f"https://media.chicagoshining.com/studio/previews/story-voiceover/{p['id']}/{digest}.mp3"
+    claim={"fingerprint":digest,"state":state,"url":url,"sha256":hashlib.sha256(data).hexdigest(),
+           "provenance_version":1,"claim_token":"11111111-1111-4111-8111-111111111111"}
+    row=output(Content_Item=[p["id"]],Output_Status="In Production",Render_Status="Blocked",
+               Remotion_Error_Message=error,Composition_ID="Story",Render_Clip_List_JSON='[{"durationFrames":300}]',
+               Do_Not_Publish=False,Review_Status="Pending Review",Auto_Publish_Enabled=False,
+               Studio_Story_Voiceover_Receipt_JSON=json.dumps(claim))
+    # Reject incomplete and changed binding proof before touching storage.
+    assert story.story_sentence_recovery_candidate(row,p,cached_only=True)
+    assert not story.story_sentence_recovery_candidate(row,p,cached_only=False)
+    for key in ("sha256","claim_token","fingerprint","provenance_version","url"):
+        bad=deepcopy(row)
+        invalid=dict(claim)
+        invalid.pop(key)
+        bad["fields"][story.RECEIPT]=json.dumps(invalid)
+        assert not story.story_sentence_recovery_candidate(bad,p,cached_only=True)
+        with pytest.raises(story.StoryVoiceoverError,match="binding recovery receipt"):
+            story.ensure_story_voiceover(Mock(),bad,p)
+    rows={row["id"]:row,p["id"]:p}
+    class Client:
+        def get_record(self,table,rid):
+            return deepcopy(rows[rid])
+        def update_record(self,table,rid,patch,**kw):
+            rows[rid]["fields"].update(patch)
+    client=Client()
+    monkeypatch.setattr(workload_governor,"enabled",lambda:True)
+    monkeypatch.setattr(workload_governor,"resource_slot",lambda *a,**k:nullcontext())
+    monkeypatch.setattr(elevenlabs_client,"resolve_content_voice_id",lambda *a,**k:"voice-1")
+    paid=Mock(side_effect=AssertionError("no second paid attempt"))
+    monkeypatch.setattr(elevenlabs_client,"synthesize_voiceover_by_id",paid)
+    monkeypatch.setattr(context,"load_outputs",lambda *_:[deepcopy(row)])
+    monkeypatch.setattr(item_settings,"pipeline_settings",lambda *_:{})
+    monkeypatch.setattr(R2UploadClient,"read_story_audio",lambda *_:data)
+    monkeypatch.setattr(story,"checked_voice",lambda *_:4.0)
+    provenance=Mock(return_value={})
+    monkeypatch.setattr(story_generation_claim,"verified_cached_provenance",provenance)
+    # Existing bytes alone cannot authorize binding.
+    assert story.rearm_story_sentence_guard(client,deepcopy(row),p)["fields"]["Render_Status"]=="Blocked"
+    provenance.return_value={"provenance_version":1,"claim_token":claim["claim_token"]}
+    result=story.rearm_story_sentence_guard(client,deepcopy(row),p)
+    assert result["fields"]["Render_Status"]=="Ready for Render"
+    assert result["fields"]["Voiceover_URL"]==url
+    assert json.loads(result["fields"][story.RECEIPT])["state"]=="verified"
+    paid.assert_not_called()
+
+
+def test_4632_unscheduled_verified_story_can_reenter_governed_producer(monkeypatch):
+    """A preapproval Story does not need a publishing reservation to recover."""
+    from copy import deepcopy
+    from p2 import elevenlabs_client
+    from studio_produce import story_generation_claim as claim
+    from studio_produce.processor import corrected_story_job_candidate
+    from studio_produce.shared_render import reservation_only_render_candidate
+
+    p = parent()
+    text = story.story_text(p["fields"]["Voiceover_Script"])
+    digest = story.fingerprint(p["id"], "voice-1", text, 10.0)
+    receipt = {
+        "fingerprint": digest, "state": "prepared", "provenance_version": 1,
+        "claim_token": "original-claim", "sha256": "a"*64,
+        "url": f"https://media.chicagoshining.com/studio/previews/story-voiceover/{p['id']}/{digest}.mp3",
+    }
+    row = output(
+        Content_Item=[p["id"]], Platform="Instagram", Output_Status="In Production",
+        Render_Status="Blocked", Remotion_Error_Message="Studio Story narration integrity guard: Story changed before narration binding",
+        Composition_ID="Story", Render_Clip_List_JSON='[{"durationFrames":300}]',
+        Review_Status="Pending Review", Publish_Status="Not Ready",
+        Do_Not_Publish=False, Auto_Publish_Enabled=False,
+        Studio_Story_Voiceover_Receipt_JSON=json.dumps(receipt),
+    )
+    healthy = {"id":"recHealthy","fields":{
+        "Content_Item":[p["id"]], "Output_Status":"Approved for Publishing",
+        "Render_Status":"Rendered", "Final_File_URL":"https://example.test/complete.mp4",
+        "Studio_Preview_URL":"https://example.test/preview.mp4",
+    }}
+    request = {"id":"recRequest","fields":{"Request_Status":"Promoted"}}
+    job = {"job_id":"spj-a","step":"render","updated_at":"2000-01-01T00:00:00Z"}
+    client = Mock()
+    monkeypatch.setattr(elevenlabs_client, "resolve_content_voice_id", lambda *_a, **_k: "voice-1")
+    monkeypatch.setattr(story, "matching_story_claims", lambda *_a, **_k: [receipt])
+    verified = Mock(return_value={"provenance_version": 1})
+    monkeypatch.setattr(claim, "verified_cached_provenance", verified)
+    paid = Mock(side_effect=AssertionError("admission must not synthesize"))
+    monkeypatch.setattr(elevenlabs_client, "synthesize_voiceover_by_id", paid)
+    before = deepcopy([healthy, row])
+    assert corrected_story_job_candidate(request,job,p,[healthy,row],client)
+    verified.assert_called_once()
+    assert [healthy,row] == before
+    client.update_record.assert_not_called()
+    paid.assert_not_called()
+    ready = deepcopy(row)
+    ready["fields"]["Render_Status"] = "Ready for Render"
+    assert not reservation_only_render_candidate(ready)
+    assert reservation_only_render_candidate(ready, allow_unscheduled_story_recovery=True)
+    for change in (
+        {"Do_Not_Publish":True}, {"Auto_Publish_Enabled":True}, {"Auto_Publish_Enabled":None},
+        {"Review_Status":"Approved"}, {"Publish_Hold_Reason":"owner hold"},
+        {"Production_Approved_At":"2026-12-14T20:00:00Z"},
+        {"Studio_Scheduled_At":"2026-12-14T20:00:00Z"},
+        {"YouTube_Scheduled_Publish_At":"2026-12-14T20:00:00Z"},
+        {"Platform_Post_ID":"post"}, {"Platform_Publish_Response":"receipt"},
+        {"Remotion_Job_ID":"job-active"}, {"Final_File_URL":"https://example.test/final.mp4"},
+        {"Studio_Story_Voiceover_Receipt_JSON":""}, {"Studio_Output_Type":"Reel"},
+    ):
+        altered = deepcopy(row)
+        altered["fields"].update(change)
+        assert not corrected_story_job_candidate(request,job,p,[healthy,altered],client),change
+    verified.return_value = None
+    assert not corrected_story_job_candidate(request,job,p,[healthy,row],client)
+    paid.assert_not_called()
+    client.update_record.assert_not_called()
+
+def test_4632_chess_exact_concise_story_preserves_image_and_rejects_drift():
+    from copy import deepcopy
+    parent={"id":story.CHESS_PARENT_4632,"fields":{"Voiceover_Script":story.CHESS_SOURCE_4632}}
+    oid,platform=next(iter(story.CHESS_STORIES_4632.items()))
+    url="https://example.invalid/chess.jpg"
+    row={"id":oid,"fields":{"Content_Item":[story.CHESS_PARENT_4632],"Platform":platform,
+        "Studio_Output_Type":"Story","Output_Title":"Chess Etiquette, Washington Square",
+        "Output_Filename":"studio-chess.mp4","Studio_Effective_Voiceover_Mode":"Yes",
+        "Output_Status":"In Production","Render_Status":"Blocked","Publish_Status":"Ready to Publish",
+        "Do_Not_Publish":False,"Auto_Publish_Enabled":False,"Render_Total_Frames":300,
+        "Selected_Assets_JSON":{"authority":"studio_owner_uploaded_exact_source",
+            "production_request_record_id":story.CHESS_REQUEST_4632,"selection_status":"Selected",
+            "platform":platform,"output_type":"Story","target_total_frames":300,
+            "selected_clips":[{"media_asset_record_id":story.CHESS_ASSET_4632,"source_asset_id":"f1892486407842cc86",
+                "asset_name":"Marine-Park-10__9x16__fill-crop-v2.jpg","url":url}]},
+        "Render_Clip_List_JSON":[{"mediaAssetRecordId":story.CHESS_ASSET_4632,"durationFrames":300,"url":url}]}}
+    original=deepcopy(row)
+    assert story.story_text_for_output(row,parent)==story.CHESS_TEXT_4632
+    assert len(story.CHESS_TEXT_4632.split())<=20
+    assert "Washington" not in story.CHESS_TEXT_4632
+    assert row==original
+    for change in ({"Do_Not_Publish":True},{"Auto_Publish_Enabled":True},{"Scheduled_Post_Date":"2099-01-01"},
+                   {"Render_Total_Frames":301},{"Platform":"TikTok"},{"Final_File_URL":"existing"}):
+        with pytest.raises(story.StoryVoiceoverError):
+            story.story_text_for_output({**row,"fields":{**row["fields"],**change}},parent)
+    changed=deepcopy(row);changed["fields"]["Selected_Assets_JSON"]["selected_clips"][0]["url"]="https://example.invalid/other.jpg"
+    with pytest.raises(story.StoryVoiceoverError):story.story_text_for_output(changed,parent)
+    with pytest.raises(story.StoryVoiceoverError):
+        story.story_text_for_output(row,{"id":parent["id"],"fields":{"Voiceover_Script":"Changed."}})

@@ -126,6 +126,14 @@ def _commit(client, output, *, claim_id, group_key, payload, phase, response=Non
 
 
 def _group(output):
+    # A verified different creative revision cannot inherit or contend with
+    # the held original wrong-location artifact. Keep one open claim per
+    # corrected source group and the global renderer capacity unchanged.
+    from studio_produce import queued_governors_recovery as governors
+    if output.get("id") in governors.TARGETS:
+        if not governors.revised(snapshot(output)):
+            raise RuntimeError("governors_source_revision_unverified")
+        return governors.GROUP
     # Same content and composition grouping as Worker's queue; isolated
     # first-frame / scoped / finished-video / Story work keeps its own identity.
     from studio_produce.shared_render import is_shared_render_eligible, reservation_only_render_candidate

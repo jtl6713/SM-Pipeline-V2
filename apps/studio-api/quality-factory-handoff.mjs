@@ -215,7 +215,7 @@ async function scanNewStoryNarration(read,outputs,readPreview,checkedAt) {
   if(ids.length>192 || !ids.every(rec) || !parents.every(uuid) || !profiles.every(uuid)) return unavailable();
   try {
     const [details,owners,config]=await Promise.all([
-      read("platform_outputs?airtable_record_id=in.("+ids.join(",")+")&select=airtable_record_id,content_item_id,content_profile_id,created_at,output_status,review_status,publish_status,render_status,output_filename,studio_output_type,studio_effective_voiceover_mode,production_approved_at,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,test_run_id,error_messages,remotion_job_id,render_total_frames,studio_preview_url,final_file_url,output_caption&limit="+(ids.length+1)),
+      read("platform_outputs?airtable_record_id=in.("+ids.join(",")+")&select=airtable_record_id,content_item_id,content_profile_id,created_at,output_status,review_status,publish_status,render_status,output_filename,studio_output_type,studio_effective_voiceover_mode,production_approved_at,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,test_run_id,error_messages:studio_home_overview_error_messages,remotion_job_id,render_total_frames,studio_preview_url,final_file_url,output_caption&limit="+(ids.length+1)),
       read("content_items?id=in.("+parents.join(",")+")&select=id,airtable_record_id,content_profile_id&limit="+(parents.length+1)),
       read("content_profiles?id=in.("+profiles.join(",")+")&select=id,platform_setup,market_name&limit="+(profiles.length+1)),
     ]);
@@ -251,8 +251,23 @@ async function scanNewStoryNarration(read,outputs,readPreview,checkedAt) {
 }
 
 function activeJob(request) {
-  return /^(queued|running|rendering|processing|producing|promoting|waiting|admitted|claimed)$/i
+  return /^(queued|running|rendering|processing|producing|promoting|waiting|admitted|claimed|themes|audio|images|ingest|queue_crops|crops|stamp|render)$/i
     .test(str(request?.production_job?.step || request?.production_job?.status));
+}
+
+// Record age is only an inactivity signal, not a verified lease or a render
+// runtime limit. Never launch a replacement job from this diagnostic.
+export function missingRenderStageIssue(row,request,checkedAt,{staleMinutes=15}={}){
+  if(str(row.output_status)!=="In Production" || str(row.render_status) ||
+     row.test_run_id || row.do_not_publish===true || row.review_hold_active ||
+     row.safety_hold_active || terminalOutput(row) || str(row.review_status)==="Approved")return null;
+  const observed=Date.parse(checkedAt);
+  const progress=Date.parse(row.updated_at||row.created_at||"");
+  const parentProgress=activeJob(request)?Date.parse(request?.production_job?.updated_at||""):NaN;
+  const threshold=Math.max(1,Number(staleMinutes)||15)*60000;
+  if(!Number.isFinite(observed)||!Number.isFinite(progress)||observed-progress<threshold)return null;
+  if(activeJob(request)&&(!Number.isFinite(parentProgress)||observed-parentProgress<threshold))return null;
+  return row.remotion_job_id?"missing_render_stage_owned_job_requires_reconciliation":"missing_render_stage_requires_reconciliation";
 }
 function planItems(request) {
   const raw=request?.output_plan;
@@ -276,7 +291,7 @@ const unique = items => new Set(items.map(x=>key(x.platform,x.type))).size===ite
  * automatic production approval/publish/schedule permission.
  */
 export function assessProductionFactoryHandoff({
-  request,outputs,gallerySlides=null,factoryCards=null,
+  request,outputs,gallerySlides=null,factoryCards=null,requestDestinations=null,
   activeSubmissionIds=[],verifiedMediaEvidence=null,
   narrationFindings=null,checkedAt=new Date().toISOString(),
 }={}) {
@@ -286,7 +301,7 @@ export function assessProductionFactoryHandoff({
     request_id:str(request?.airtable_record_id)||null,
     content_item_id:str(request?.promoted_content_item_id)||null,
     checked_at:at,status:"unavailable",stage:"plan",
-    expected_count:null,actual_count:null,ready_count:0,findings:[],
+    expected_count:null,actual_count:null,linked_count:null,ready_count:0,findings:[],
     terminal:"await_human_factory_approval",stop_before_factory_approval:true,
     publishing_authorized:false,schedule_actions:0,publish_actions:0,
   };
@@ -372,22 +387,64 @@ export function assessProductionFactoryHandoff({
   }
   const missing=plan.filter(x=>!(byKey.get(key(x.platform,x.type))||[]).length);
   for(const item of missing) {
-    report.findings.push(incident({stage:"fanout",kind:"production_factory_handoff",reason:"planned_output_missing",remediation:"If producer still active, monitor; otherwise reconcile original I3/I4 job and resume with lease/unique identity after readback",more:{platform:item.platform,output_type:item.type,existing_worker:"studioRecoverEmptyPlatformOutputCron (zero-only, narrowly eligible)"}}));
+    report.findings.push(incident({stage:"fanout",kind:"production_factory_handoff",reason:"planned_output_missing",remediation:"Hold at Production. If exact I3/I4 fanout is only partially committed, resume the original request under its guarded owner and canonical readback; never create a replacement request or use the zero-only healer on a partial set.",more:{platform:item.platform,output_type:item.type,existing_worker:"original I3/I4 partial-fanout continuation (zero-only healer is NOT eligible)"}}));
+  }
+  // #3094: independent PRO links, not just existing PO types. Miami #11903
+  // existed as a PO with a reciprocal owner reference while the authoritative
+  // PRO.platform_output_id was null. A PO-only census would falsely clear it.
+  if(request.output_plan?.schema_version==="item4.output-plan.1") {
+    if(!uuid(request.id) || !Array.isArray(requestDestinations)) {
+      report.findings.push(incident({stage:"fanout",kind:"production_factory_handoff",
+        reason:"committed_destination_inventory_unavailable",
+        remediation:"Retry canonical PRO inventory; never infer complete fanout from PO count alone"}));
+    } else {
+      const enabled=requestDestinations.filter(p=>p?.enabled===true);
+      report.linked_count=enabled.filter(p=>Boolean(p.platform_output_id)).length;
+      const seen=new Set();
+      if(enabled.length!==plan.length || enabled.some(p=>{
+        const token=key(p.platform,p.output_type);
+        if(seen.has(token)||p.production_request_id!==request.id)return true;
+        seen.add(token);return false;
+      })) report.findings.push(incident({stage:"fanout",kind:"production_factory_handoff",
+        reason:"enabled_request_output_plan_mismatch",
+        remediation:"Reconcile the exact enabled PRO set against every planned destination"}));
+      for(const item of plan) {
+        const pro=enabled.filter(p=>key(p.platform,p.output_type)===key(item.platform,item.type));
+        if(pro.length!==1)continue;
+        const p=pro[0], matched=canonical.find(o=>o.id===p.platform_output_id);
+        if(matched&&matched.platform===p.platform&&matched.studio_output_type===p.output_type
+           &&matched.content_item_id===request.promoted_content_item_id
+           &&p.content_item_id===request.promoted_content_item_id)continue;
+        const orphan=(byKey.get(key(item.platform,item.type))||[])[0];
+        if(!orphan)continue; // missing-PO finding is already recorded for this destination
+        report.findings.push(incident({stage:"fanout",kind:"production_factory_handoff",
+          reason:"planned_output_unlinked_or_misowned",output:orphan,
+          remediation:"Reconcile exact existing PO inverse identity with its PRO FK; never duplicate an orphaned PO",
+          more:{platform:item.platform,output_type:item.type,
+            production_request_output_record_id:p.airtable_record_id,
+            linked_output_id:p.platform_output_id||null}}));
+      }
+    }
   }
   if (report.findings.length) {
     report.stage="fanout";
-    report.status=activeJob(request) ? "in_progress" : "repair_required";
+    // A parked stamp is not active fanout indefinitely. Preserve the
+    // unresolved 30-minute stamp reconciliation contract.
+    const stampProgress=Date.parse(request.production_job?.updated_at||"");
+    const observedAt=Date.parse(at);
+    const staleStamp=str(request.production_job?.step)==="stamp" &&
+      Number.isFinite(stampProgress) && Number.isFinite(observedAt) &&
+      observedAt-stampProgress>=30*60000;
+    report.status=activeJob(request) && !staleStamp ? "in_progress" : "repair_required";
     return report;
   }
-  // A promoted parent can still have a running video/media producer.
-  // Never call this a failed render merely because the final file has not
-  // arrived while its OWN verified execution claim remains active.
-  if (activeJob(request) && !canonical.some(row=>staleStoryQueueIssue(row,at) || narrationFindings?.[str(row.airtable_record_id)]) && canonical.some(row => !terminalOutput(row))
-      && !canonical.some(row => /^(failed|error|blocked)$/i.test(str(row.output_status))
-        || /^(failed|error|blocked)$/i.test(str(row.render_status))
-        || approvedPublishFailure(row))) {
-    report.stage="produce";report.status="in_progress";return report;
-  }
+  // #4632: parent activity must not mask completed siblings. Keep the
+  // existing fanout/ownership fences above, but classify each destination.
+  // An unfinished sibling is normal during active production; a completed
+  // artifact with missing review metadata still needs immediate attention.
+  const producerActive=activeJob(request);
+  let pendingProduction=0;
+  report.pending_production_count=0;
   const cards=Array.isArray(factoryCards) ? new Map(factoryCards.map(x=>[str(x.id||x.airtable_record_id),x])) : null;
   const active=new Set(activeSubmissionIds.map(str));
   let missingProof=false, alreadyPastFactory=0;
@@ -451,6 +508,21 @@ export function assessProductionFactoryHandoff({
       || /^(failed|error)$/i.test(str(row.publish_status));
     if(problem){
       report.findings.push(incident({stage:"produce",kind:"production_factory_handoff",reason:"generation_or_render_failed",output:row,remediation:"Diagnose exact typed job/asset/voiceover error; use existing bounded producer/render recovery and verify public result, never restart a provider publish"}));
+      continue;
+    }
+    const missingStage=missingRenderStageIssue(row,request,at);
+    if(missingStage){
+      report.findings.push(incident({stage:"produce",kind:"production_factory_handoff",reason:missingStage,output:row,
+        remediation:"Reconcile canonical source, producer lease, render identity and last meaningful stage event. Resume only the missing stage through the existing producer; never relaunch an owned job.",
+        more:{last_record_change:row.updated_at||row.created_at||null,render_job_present:Boolean(row.remotion_job_id),retry_authorized:false}}));
+      continue;
+    }
+    const artifactReady= nativePhoto(row)
+      ? str(row.output_status)==="Ready for Review" && publicCdn(row.studio_preview_url)
+      : str(row.render_status)==="Rendered" && nonempty(row.final_file_url);
+    if(producerActive && !artifactReady){
+      pendingProduction++;
+      report.pending_production_count=pendingProduction;
       continue;
     }
     if(!nonempty(row.output_caption)){
@@ -547,6 +619,8 @@ export function assessProductionFactoryHandoff({
     const order=["produce","media","holds","factory","publish"];
     report.findings.sort((a,b)=>order.indexOf(a.stage)-order.indexOf(b.stage));
     report.stage=report.findings[0].stage;report.status="repair_required";
+  } else if (pendingProduction>0) {
+    report.stage="produce";report.status="in_progress";
   } else if (missingProof) {
     report.stage="verification";report.status="verification_required";
   } else if (alreadyPastFactory===plan.length) {
@@ -599,8 +673,10 @@ export async function scanRecentProductionFactoryHandoffs({
   if(scope!=="recent"&&!failureScope&&!recoveredScope&&!fanoutScope)throw Error("unknown handoff scan scope");
   const scopeName=fanoutScope?"completed_automatic_library_fanout_recoveries":recoveredScope?"completed_becky_recoveries":failureScope?"unresolved_production_requests":"latest_ready_production_requests";
   const requests=await read("production_requests?request_status="+(fanoutScope?"eq.Promoted":"in.(Promoted,Submitted)")
-    +(failureScope?"&or=(production_job->>step.in.(blocked,failed,error,escalated),and(production_job->>step.eq.stamp,production_job->>route.eq.uploaded%3Aphoto_sequence,production_job->>updated_at.lt."+encodeURIComponent(new Date(Date.parse(checkedAt)-30*60*1000).toISOString())+",production_notes.like."+encodeURIComponent("origin=autonomous cited_trend=library*")+"))":recoveredScope?"&production_job->>step=eq.done&production_job->heal->>resolved_at=not.is.null&output_plan_status=eq.Ready":fanoutScope?"&production_job->>step=eq.done&output_plan_status=eq.Ready&promoted_content_item_id=not.is.null&publish_status->>Studio_Approval_Recovery_Last_Attempt_At=not.is.null&publish_status->>Studio_Approval_Recovery_Error=is.null&production_notes=like."+encodeURIComponent("origin=autonomous cited_trend=library*"):"&output_plan_status=eq.Ready")
-    +"&select=airtable_record_id,promoted_content_item_id,"
+    // Every stalled I3/I4 photo-sequence handoff is a Quality candidate, not only library cited-trend jobs.
+    // Miami 2026-12-12: the ordinary origin=autonomous request had 6 enabled destinations but only 3 links.
+    +(failureScope?"&or=(production_job->>step.in.(blocked,failed,error,escalated),and(production_job->>step.eq.stamp,production_job->>route.eq.uploaded%3Aphoto_sequence,production_job->>updated_at.lt."+encodeURIComponent(new Date(Date.parse(checkedAt)-30*60*1000).toISOString())+"))":recoveredScope?"&production_job->>step=eq.done&production_job->heal->>resolved_at=not.is.null&output_plan_status=eq.Ready":fanoutScope?"&production_job->>step=eq.done&output_plan_status=eq.Ready&promoted_content_item_id=not.is.null&publish_status->>Studio_Approval_Recovery_Last_Attempt_At=not.is.null&publish_status->>Studio_Approval_Recovery_Error=is.null&production_notes=like."+encodeURIComponent("origin=autonomous cited_trend=library*"):"&output_plan_status=eq.Ready")
+    +"&select=id,airtable_record_id,promoted_content_item_id,"
     +"request_status,production_notes,output_plan,production_job,updated_at"
     +"&order="+(fanoutScope?"publish_status->>Studio_Approval_Recovery_Last_Attempt_At":recoveredScope?"production_job->heal->>resolved_at":"updated_at")+"."+(scope.endsWith("_oldest")?"asc":"desc")+",id.asc&limit="+n);
   if(!Array.isArray(requests)||requests.length>n)throw Error("handoff request inventory unavailable");
@@ -619,7 +695,7 @@ export async function scanRecentProductionFactoryHandoffs({
       verification_required_count:reports.filter(r=>r.status==="verification_required").length,
       reports:reports.map(r=>({request_id:r.request_id,content_item_id:r.content_item_id,
         status:r.status,stage:r.stage,expected_count:r.expected_count,
-        actual_count:r.actual_count,ready_count:r.ready_count,
+        actual_count:r.actual_count,linked_count:r.linked_count,ready_count:r.ready_count,pending_production_count:r.pending_production_count??0,
         terminal:r.terminal,publishing_authorized:false})),
       scope:scopeName, 
       note:"No linked content owner in sampled requests; verify promotion before any fanout repair",
@@ -627,7 +703,7 @@ export async function scanRecentProductionFactoryHandoffs({
   }
   const outputLimit=8*24+1;
   const outputs=await read("platform_outputs?content_item_id=in.("+ids.join(",")+")"
-    +"&select=airtable_record_id,output_number,content_item_id,content_profile_id,"
+    +"&select=id,airtable_record_id,output_number,content_item_id,content_profile_id,"
     +"platform,studio_output_type,platform_output_type,output_status,"
     +"render_status,review_status,publish_status,do_not_publish,auto_publish_enabled,tiktok_draft_status,"
     +"output_caption,studio_preview_url,thumbnail_url,final_file_url,updated_at,remotion_job_id,"
@@ -637,10 +713,26 @@ export async function scanRecentProductionFactoryHandoffs({
   if(!Array.isArray(outputs)) throw Error("handoff output inventory unavailable");
   if(outputs.length>=outputLimit)
     throw Error("handoff output inventory truncated; status unknown, not all-clear");
+  // Native FK inventory: never clear production based only on output
+  // existence. This includes orphaned outputs with a missing PRO link.
+  const typedRequests=requests.filter(r=>r.output_plan?.schema_version==="item4.output-plan.1");
+  const proRequestIds=[...new Set(typedRequests.map(r=>r.id).filter(uuid))];
+  const proLimit=8*24+1;
+  let requestDestinations=[];
+  if(proRequestIds.length) {
+    requestDestinations=await read("production_request_outputs?production_request_id=in.("+proRequestIds.join(",")+")"
+      +"&select=id,airtable_record_id,production_request_id,content_item_id,platform_output_id,platform,output_type,enabled"
+      +"&limit="+proLimit);
+    if(!Array.isArray(requestDestinations)||requestDestinations.length>=proLimit)
+      throw Error("PRO inventory unavailable/truncated; no fanout all-clear");
+  }
   const narration=await scanNewStoryNarration(read,outputs,readPreview,checkedAt);
   const narrationFindings=narration.findings;
   const reports=requests.map(request=>assessProductionFactoryHandoff({
-    narrationFindings,checkedAt,request,outputs:outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
+    narrationFindings,checkedAt,request,
+    requestDestinations:request.output_plan?.schema_version==="item4.output-plan.1"&&uuid(request.id)
+      ?requestDestinations.filter(p=>p.production_request_id===request.id):null,
+    outputs:outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
     gallerySlides:null,factoryCards:null,
   }));
   const findings=reports.flatMap(report=>report.findings.map(row=>({
@@ -656,7 +748,7 @@ export async function scanRecentProductionFactoryHandoffs({
     reports:reports.map(r=>({
       request_id:r.request_id,content_item_id:r.content_item_id,
       status:r.status,stage:r.stage,expected_count:r.expected_count,
-      actual_count:r.actual_count,ready_count:r.ready_count,
+      actual_count:r.actual_count,linked_count:r.linked_count,ready_count:r.ready_count,pending_production_count:r.pending_production_count??0,
       terminal:r.terminal,publishing_authorized:false,
     })),
     scope:scopeName,

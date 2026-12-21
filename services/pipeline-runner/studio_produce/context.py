@@ -49,27 +49,111 @@ def _parent_output_ids(parent: dict[str, Any] | None) -> list[str]:
     return linked_ids(field(parent, "Platform Outputs")) or linked_ids(field(parent, "Platform_Outputs"))
 
 
+
+# #4522: do not count or stamp the single retired video artifact after an
+# owner-authorized, audited format correction. Unknown extras stay visible.
+_CITY_REQUEST = "773aae0c-89eb-443d-b738-19f63a05b3e3"
+_CITY_PARENT = "8becb054-6751-40be-ac01-79015a134706"
+_CITY_RETIRED = "d9a296c4-38c9-424b-adeb-430d094005c1"
+_CITY_SCHEMA = "studio.city-island-format-recovery.1"
+
+
+def _city_retirement_proof(receipt, proof):
+    return (isinstance(receipt, dict) and isinstance(proof, dict)
+            and all(receipt.get(k) == proof.get(k) == v for k, v in {
+                "schema": _CITY_SCHEMA, "request_id": _CITY_REQUEST,
+                "content_id": _CITY_PARENT, "retired_output_id": _CITY_RETIRED,
+            }.items()))
+
+
+def _city_retired_native(row, request, parent):
+    return (request.get("id") == _CITY_REQUEST and parent.get("id") == _CITY_PARENT
+            and parent.get("production_request_id") == _CITY_REQUEST
+            and row.get("id") == _CITY_RETIRED and row.get("airtable_record_id") == "recuY71cqPtUJKH4W"
+            and row.get("output_number") == 11908 and row.get("content_item_id") == _CITY_PARENT
+            and row.get("content_profile_id") == parent.get("content_profile_id")
+            and row.get("platform") == "Instagram" and row.get("studio_output_type") == "Reel"
+            and _city_retirement_proof((request.get("publish_status") or {}).get("City_Island_4522_Recovery"),
+                                       (row.get("error_messages") or {}).get("Studio_4522_Retirement"))
+            and row.get("output_status") == "Skipped" and row.get("do_not_publish") is True
+            and row.get("publish_status") == "Not Ready" and row.get("review_status") == "Pending Review"
+            and row.get("auto_publish_enabled") is False and row.get("publish_retry_eligible") is False
+            and not any(row.get(k) for k in ("scheduled_post_date", "studio_scheduled_at",
+                "youtube_scheduled_publish_at", "published_at", "platform_post_url",
+                "remotion_job_id", "render_status", "final_file_url", "publish_asset_url"))
+            and row.get("platform_publish_response") is None)
+
+
+def _active_city_outputs(client, request_id, parent, rows):
+    if request_id != "recJ0BBYDZLaHt6G0" or (parent or {}).get("id") != "recAXUfUCbt9VWvhp":
+        return rows
+    if not any(o.get("id") == "recuY71cqPtUJKH4W" for o in rows):
+        return rows
+    # Verify the exact typed record and its receipt, rather than trusting
+    # compatibility-only field aliases. A failed read leaves the extra row.
+    from supabase_pipeline import _rest
+    try:
+        snapshot = _rest(client._settings,
+            "production_requests?id=eq." + _CITY_REQUEST
+            + "&select=id,publish_status,parent:content_items!content_items_production_request_id_fkey("
+            + "id,production_request_id,content_profile_id,outputs:platform_outputs!platform_outputs_content_item_id_fkey("
+            + "id,airtable_record_id,output_number,content_item_id,content_profile_id,platform,studio_output_type,"
+            + "error_messages,output_status,do_not_publish,publish_status,review_status,auto_publish_enabled,"
+            + "publish_retry_eligible,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,"
+            + "published_at,platform_post_url,platform_publish_response,remotion_job_id,render_status,final_file_url,publish_asset_url))"
+            + "&limit=2", "GET")
+        if not isinstance(snapshot, list) or len(snapshot) != 1:
+            return rows
+        request = snapshot[0]
+        parents = request.get("parent")
+        if not isinstance(parents, list) or len(parents) != 1:
+            return rows
+        canonical = parents[0]
+        retired = [o for o in canonical.get("outputs", []) if _city_retired_native(o, request, canonical)]
+        if len(retired) == 1:
+            return [o for o in rows if o.get("id") != "recuY71cqPtUJKH4W"]
+    except Exception:
+        pass
+    return rows
+
+
 def load_outputs(
     client: AirtableClient,
     request_id: str,
     parent: dict[str, Any] | None = None,
+    exact: bool = False,
 ) -> list[dict[str, Any]]:
+    """Return the family; when exact is required, hydrate each member once."""
     if parent is None:
         parent = load_parent(client, client.get_record(PRODUCTION_REQUESTS_TABLE, request_id))
     ids = _parent_output_ids(parent)
     if ids:
         rows = [client.get_record(PLATFORM_OUTPUTS_TABLE, record_id) for record_id in ids]
         rows.sort(key=lambda row: int(field(row, "Output_ID") or 0), reverse=True)
-        return rows
+        return _active_city_outputs(client, request_id, parent, rows)
     content_id = field(parent, "Content_ID") if parent else None
     parent_id = (parent or {}).get("id")
-    return client.list_records(
+    rows = client.list_records(
         PLATFORM_OUTPUTS_TABLE,
         formula=outputs_formula(request_id, parent_id, content_id),
         max_records=50,
         sort_field="Output_ID",
         sort_direction="desc",
+        **({"fields": ["Output_ID"]} if exact else {}),
     )
+    # The compatibility list projection deliberately omits the full typed
+    # render-claim snapshot. The six audited parked stamp jobs need that
+    # snapshot for their existing no-prior-attempt gate, just as the linked
+    # parent branch above already supplies through single-record reads.
+    from studio_produce.parked_stamp_recovery import SCOPE
+    scope = SCOPE.get(request_id)
+    scoped_exact = (scope and parent_id == scope[1] and len(rows) == 6
+            and len({row.get("id") for row in rows}) == 6
+            and all(row.get("id") for row in rows)
+            and {str(field(row, "Output_ID")) for row in rows} == {str(n) for n in scope[2]})
+    if (exact and all(row.get("id") for row in rows)) or scoped_exact:
+        rows = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in rows]
+    return _active_city_outputs(client, request_id, parent, rows)
 
 
 def load_queue_rows(client: AirtableClient, request_id: str) -> list[dict[str, Any]]:
@@ -208,7 +292,10 @@ def committed_fanout_ready(row: dict, parent_id: str, output_ids: list[str]) -> 
             parent.get("airtable_record_id") != parent_id or not parent.get("content_profile_id")):
         return False
     outputs = parent.get("outputs")
-    if not isinstance(outputs, list) or len(outputs) != len(plans):
+    if not isinstance(outputs, list):
+        return False
+    outputs = [o for o in outputs if not isinstance(o, dict) or not _city_retired_native(o, row, parent)]
+    if len(outputs) != len(plans):
         return False
     by_id = {o.get("id"): o for o in outputs if isinstance(o, dict)}
     if len(by_id) != len(outputs) or None in by_id:
@@ -248,14 +335,17 @@ def read_committed_fanout(client: AirtableClient, request: dict, parent: dict | 
         rest = lambda path: _rest(client._settings, path, "GET")
     path = (
         "production_requests?airtable_record_id=eq." + request_id
-        + "&select=id,request_status,promoted_content_item_id,"
+        + "&select=id,request_status,promoted_content_item_id,publish_status,"
         + "parent:content_items!production_requests_promoted_content_item_id_fkey("
         + "id,airtable_record_id,production_request_id,content_profile_id,"
         + "outputs:platform_outputs!platform_outputs_content_item_id_fkey("
-        + "id,airtable_record_id,content_item_id,content_profile_id,platform,studio_output_type)),"
+        + "id,airtable_record_id,content_item_id,content_profile_id,platform,studio_output_type,"
+        + "output_number,error_messages,output_status,do_not_publish,publish_status,review_status,auto_publish_enabled,"
+        + "publish_retry_eligible,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,"
+        + "published_at,platform_post_url,platform_publish_response,remotion_job_id,render_status,final_file_url,publish_asset_url)),"
         + "plans:production_request_outputs!production_request_outputs_production_request_id_fkey("
         + "enabled,production_request_id,content_item_id,platform_output_id,platform,output_type)"
-        + "&plans.enabled=eq.true&plans.limit=101&parent.outputs.limit=101&limit=2"
+        + "&plans.enabled=eq.true&plans.limit=101&parent.outputs.limit=" + ("102" if request_id == "recJ0BBYDZLaHt6G0" else "101") + "&limit=2"
     )
     rows = rest(path)
     return isinstance(rows, list) and len(rows) == 1 and committed_fanout_ready(

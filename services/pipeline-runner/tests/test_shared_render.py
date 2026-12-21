@@ -661,3 +661,73 @@ def test_4403_durable_share_never_falls_back_on_unverified_atomic_checkpoint(mon
     assert shared_render.propagate_render_result(client,source,[target["id"]]) == []
     commit.assert_called_once_with(client,source,target)
     client.update_record.assert_not_called()
+
+def test_narration_repair_held_reels_do_not_wait_on_completed_tiktok():
+    from copy import deepcopy
+    from unittest.mock import Mock
+    from studio_produce.shared_render import propagate_render_result
+
+    common = dict(Aspect_Ratio="9:16", Composition_ID="ChicagoShiningPhotoSequence",
+                  Render_Clip_List_JSON='[{"url":"https://example.com/still.jpg","durationFrames":90}]',
+                  Voiceover_URL="https://example.com/verified.mp3")
+    source = _output(id="recggwvhfSKio0Hwc", Output_ID=11895, Platform="TikTok",
+        Studio_Output_Type="Video Draft", Render_Status="Rendered",
+        Output_Status="Ready for Review", Remotion_Job_ID="job-exact",
+        Studio_R4_Render_Claim_4403={"state":"settled","job_id":"job-exact"},
+        Final_File_URL="https://example.com/exact.mp4",
+        Studio_Preview_URL="https://example.com/preview.mp4",
+        Studio_Media_Contract_Receipt_JSON='{"version":1}', **common)
+    hold = dict(Do_Not_Publish=True, Publish_Hold_Source="pipeline",
+        Publish_Hold_Reason="Voiceover URL missing; repair before rendering.",
+        Auto_Publish_Enabled=False, Publish_Status="Not Ready",
+        Output_Status="In Production", Render_Status="Ready for Render")
+    ig = _output(id="recW2VkcH90JzQfg3", Output_ID=11879, Platform="Instagram",
+                 Studio_Output_Type="Reel", **hold, **common)
+    fb = _output(id="recMOhu5hzfwlsEpa", Output_ID=11880, Platform="Facebook",
+                 Studio_Output_Type="Reel", **hold, **common)
+    rows = [source, ig, fb]
+    before = deepcopy(rows)
+    plan = build_shared_render_plan(rows)
+    for row in rows:
+        assert plan[row["id"]]["role"] == "solo"
+        assert plan[row["id"]]["canonical_id"] == row["id"]
+    assert rows == before
+    client = Mock()
+    by_id = {r["id"]: r for r in rows}
+    client.get_record.side_effect = lambda _table, ident: by_id[ident]
+    assert propagate_render_result(client, source, [ig["id"], fb["id"]]) == []
+    client.update_record.assert_not_called()
+    # Unheld equivalent outputs keep the existing sharing behavior.
+    for row in (ig, fb):
+        row["fields"].update(Do_Not_Publish=False, Publish_Hold_Source="",
+                             Publish_Hold_Reason="")
+    assert render_equivalence_key(ig) == render_equivalence_key(fb)
+    assert render_equivalence_key(ig) is not None
+
+
+def test_waiting_held_fanout_reel_uses_own_render_without_copying_a_settled_job():
+    from copy import deepcopy
+    from studio_produce.shared_render import _needs_independent_fanout_reel
+    common = dict(Aspect_Ratio="9:16", Composition_ID="ChicagoShiningPhotoSequence",
+                  Render_Clip_List_JSON='[{"url":"https://example.com/frame.jpg","durationFrames":900}]',
+                  Voiceover_URL="https://example.com/original.mp3", Studio_Output_Type="Reel")
+    target = _output(id="fb", Platform="Facebook", Output_Status="In Production", Render_Status="Waiting in Render Queue",
+                     Do_Not_Publish=True, Auto_Publish_Enabled=False, Publish_Status="Not Ready", Publish_Hold_Source="pipeline",
+                     Publish_Hold_Reason="Recovery fanout requires separate safety verification before publishing.", **common)
+    for status in ("Approved for Publishing", "Published"):
+        source = _output(id="ig", Platform="Instagram", Output_Status=status, Render_Status="Rendered",
+                         Final_File_URL="https://example.com/file.mp4", Remotion_Job_ID="original",
+                         Studio_R4_Render_Claim_4403={"state":"settled","job_id":"original"}, **common)
+        before = deepcopy([source, target])
+        plan = build_shared_render_plan([target, source])
+        assert plan["fb"] == {"role":"solo", "canonical_id":"fb", "sibling_ids":[]}
+        assert not plan["ig"]["sibling_ids"]
+        assert [source, target] == before
+        for change in ({"Publish_Hold_Source":"owner"}, {"Publish_Hold_Reason":"Music duration not verified"},
+                       {"Review_Status":"Approved"}, {"Studio_Scheduled_At":"date"}, {"Auto_Publish_Enabled":True},
+                       {"Platform_Post_ID":"post"}, {"Studio_R4_Render_Claim_4403":{"state":"claimed"}},
+                       {"Remotion_Job_ID":"another"}, {"Studio_Preview_URL":"existing"}, {"Publish_Attempt_Count":1}):
+            assert not _needs_independent_fanout_reel(_output(id="fb", **{**target["fields"], **change}), source)
+        assert not _needs_independent_fanout_reel(target, _output(id="ig", **{**source["fields"],"Remotion_Job_ID":"changed"}))
+        normal = _output(id="fb", **{**target["fields"],"Do_Not_Publish":False,"Publish_Hold_Source":"","Publish_Hold_Reason":""})
+        assert build_shared_render_plan([source, normal])["fb"]["role"] == "sibling"

@@ -812,3 +812,251 @@ def test_render_output_detects_canonical_revision_without_output_receipt(monkeyp
     with pytest.raises(SelectedPhotoJobConflict, match="receipt missing"):
         current_render_identity(client, output)
     assert len(seen) == 1
+
+
+def test_output_identity_only_list_projects_no_full_json_or_manifest(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    seen = []
+    def fake_request(method, url, *, headers, json, timeout):
+        seen.append(parse_qs(urlsplit(url).query))
+        return Response([
+            {"airtable_record_id": "recTyped", "output_number": 7, "compat_output_id": 99},
+            {"airtable_record_id": "recLegacy", "output_number": None, "compat_output_id": 8},
+            {"airtable_record_id": "recMissing", "output_number": None, "compat_output_id": None},
+        ])
+    monkeypatch.setattr(requests, "request", fake_request)
+    rows = _client().list_records(PLATFORM_OUTPUTS_TABLE, fields=["Output_ID"], max_records=5,
+                                  sort_field="Output_ID", sort_direction="desc")
+    assert rows == [
+        {"id": "recTyped", "fields": {"Output_ID": 7}},
+        {"id": "recLegacy", "fields": {"Output_ID": 8}},
+        {"id": "recMissing", "fields": {}},
+    ]
+    assert len(seen) == 1
+    assert seen[0]["select"] == ["airtable_record_id,output_number,compat_output_id:error_messages->Output_ID"]
+    assert seen[0]["limit"] == ["5"]
+    assert seen[0]["order"] == ["output_number.desc"]
+
+
+def test_publish_discovery_only_transfers_dispatch_fields_and_promote_notes(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    seen = []
+    def fake_request(method, url, *, headers, json, timeout):
+        seen.append(parse_qs(urlsplit(url).query))
+        return Response([
+            {"airtable_record_id": "recTyped", "output_number": 7, "compat_output_id": 99,
+             "test_run_id": "typed-run", "compat_test_run_id": "stale-run",
+             "compat_replace_transaction_id": "tx", "compat_replace_fingerprint": "fp",
+             "compat_output_notes": "previous note"},
+            {"airtable_record_id": "recLegacy", "compat_output_id": 8,
+             "compat_test_run_id": "legacy-run"},
+        ])
+    monkeypatch.setattr(requests, "request", fake_request)
+    rows = _client().list_records(PLATFORM_OUTPUTS_TABLE,
+        fields=["Output_ID", "Test_Run_ID", "Replace_Transaction_ID", "Replace_Fingerprint"], max_records=2)
+    assert rows == [
+        {"id": "recTyped", "fields": {"Output_ID": 7, "Test_Run_ID": "typed-run",
+                                    "Replace_Transaction_ID": "tx", "Replace_Fingerprint": "fp"}},
+        {"id": "recLegacy", "fields": {"Output_ID": 8, "Test_Run_ID": "legacy-run"}},
+    ]
+    notes = _client().list_records(PLATFORM_OUTPUTS_TABLE, fields=["Output_ID", "Output_Notes"], max_records=2)
+    assert notes[0]["fields"] == {"Output_ID": 7, "Output_Notes": "previous note"}
+    assert notes[1]["fields"] == {"Output_ID": 8}
+    assert len(seen) == 2
+    assert seen[0]["select"] == [
+        "airtable_record_id,output_number,compat_output_id:error_messages->Output_ID,"
+        "test_run_id,compat_test_run_id:error_messages->Test_Run_ID,"
+        "compat_replace_transaction_id:error_messages->Replace_Transaction_ID,"
+        "compat_replace_fingerprint:error_messages->Replace_Fingerprint"
+    ]
+    assert seen[1]["select"] == [
+        "airtable_record_id,output_number,compat_output_id:error_messages->Output_ID,"
+        "compat_output_notes:error_messages->Output_Notes"
+    ]
+    assert all(q["limit"] == ["2"] for q in seen)
+
+
+def test_content_exact_get_projects_only_compatibility_fields(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    seen = []
+    def fake_request(method, url, *, headers, json, timeout):
+        seen.append(parse_qs(urlsplit(url).query))
+        return Response([{
+            "airtable_record_id": "recContent", "content_number": 42,
+            "content_title": "Canonical", "extras": {"Hashtags": "#Chicago", "Content_Title": "stale"},
+            "content_profiles": {"airtable_record_id": "recProfile"},
+        }])
+    monkeypatch.setattr(requests, "request", fake_request)
+    row = _client().get_record(CONTENT_ITEMS_TABLE, "recContent")
+    assert row["fields"]["Content_Title"] == "Canonical"
+    assert row["fields"]["Hashtags"] == "#Chicago"
+    assert row["fields"]["Content_Profile"] == ["recProfile"]
+    assert len(seen) == 1
+    assert seen[0]["select"] == [
+        "airtable_record_id,content_number,content_title,content_status,primary_location,voiceover_status,thumbnail_url,extras,content_profiles(airtable_record_id)"
+    ]
+    assert seen[0]["limit"] == ["1"]
+
+
+def test_ttd3_sibling_display_only_transfers_status_and_schedule(monkeypatch):
+    """A same-family display read cannot transfer or authorize provider receipts."""
+    import json
+    from urllib.parse import parse_qs, urlsplit
+    from supabase_reads import _record_from_row, _TTD_SIBLING_DISPLAY_FIELDS
+    from ttd.package import sibling_platform_outputs, sibling_status_text, sibling_status_line
+
+    seen = []
+    content_id = "rec0123456789ABCD"
+    current = {"id": "recCurrent", "fields": {"Content_Item": [content_id]}}
+    # Exact old management shaper semantics: typed values win when non-null;
+    # legacy fallback, format fallback, and recommended date remain intact.
+    fixtures = [
+        {"airtable_record_id": "recCurrent", "platform": "TikTok"},
+        {"airtable_record_id": "recLive", "platform": "YouTube", "studio_output_type": "Short",
+         "format": "Video", "platform_output_type": "Other", "platform_post_url": "https://example.com/live",
+         "publish_status": "Published privately", "error_messages": {"Platform": "stale", "Publish_Status": "Failed"}},
+        {"airtable_record_id": "recScheduled", "platform": None, "studio_output_type": None,
+         "format": "Carousel", "error_messages": {"Platform": "Instagram",
+         "Recommended_Publication_At": "2026-12-20T15:00:00Z", "Output_Status": "Ready for Review"}},
+        {"airtable_record_id": "recBlocked", "platform": "Facebook", "studio_output_type": "",
+         "format": None, "platform_output_type": "Photo", "publish_status": None,
+         "output_status": "Blocked", "error_messages": {}},
+    ]
+    from supabase_reads import _OUTPUT_FIELDS
+    projected = []
+    for fixture in fixtures:
+        fixture.setdefault("error_messages", {})["unneeded_provider_receipt"] = "x" * 32768
+        narrow = {"airtable_record_id": fixture["airtable_record_id"]}
+        for idx, name in enumerate(_TTD_SIBLING_DISPLAY_FIELDS):
+            column = _OUTPUT_FIELDS.get(name)
+            if column is not None:
+                narrow[column] = fixture.get(column)
+            narrow[f"compat_explicit_{idx}"] = fixture["error_messages"].get(name)
+        projected.append(narrow)
+    def fake_request(method, url, *, headers, json, timeout):
+        assert method == "GET"
+        seen.append(parse_qs(urlsplit(url).query))
+        return Response(projected)
+    monkeypatch.setattr(requests, "request", fake_request)
+    rows = sibling_platform_outputs(_client(), current)
+    expected = [_record_from_row(row, PLATFORM_OUTPUTS_TABLE) for row in fixtures[1:]]
+    assert [x["id"] for x in rows] == [x["id"] for x in expected]
+    assert [sibling_status_text(x) for x in rows] == [sibling_status_text(x) for x in expected]
+    assert [sibling_status_line(x) for x in rows] == [sibling_status_line(x) for x in expected]
+    assert all(set(row["fields"]) <= set(_TTD_SIBLING_DISPLAY_FIELDS) for row in rows)
+    assert len(seen) == 1
+    q = seen[0]
+    assert q["limit"] == ["20"]
+    assert q["order"] == ["airtable_record_id.asc"]
+    assert f"content_item_airtable_id.eq.{content_id}" in str(q)
+    select = q["select"][0]
+    assert "compat_explicit_7:error_messages->Recommended_Publication_At" in select
+    assert "content_items(" not in select and "content_profiles(" not in select
+    assert "studio_management_scan_error_messages" not in select and "*" not in select
+    assert "error_messages" not in select.split(",")
+    assert len(json.dumps(projected).encode()) < len(json.dumps(fixtures).encode()) / 10
+    # Idle/no linked parent: no request, even if a previous call had siblings.
+    assert sibling_platform_outputs(_client(), {"id": "recNoParent", "fields": {}}) == []
+    assert len(seen) == 1
+
+
+def test_ttd3_sibling_display_incomplete_result_is_not_a_full_read_fallback(monkeypatch):
+    from ttd.package import sibling_platform_outputs
+    seen = []
+    def fake_request(method, url, *, headers, json, timeout):
+        seen.append(url)
+        return Response([{"airtable_record_id": "recSibling", "platform": "Instagram"}])
+    monkeypatch.setattr(requests, "request", fake_request)
+    with pytest.raises(RuntimeError, match="Supabase list query"):
+        sibling_platform_outputs(_client(), {"id": "recCurrent", "fields": {
+            "Content_Item": ["rec0123456789ABCD"],
+        }})
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("typed", [None, {}, False, '{"selected_photo_render_identity":{"rev":2}}'])
+def test_r5_discovery_preserves_initial_fences_and_omits_unrelated_payload(monkeypatch, typed):
+    from urllib.parse import parse_qs, urlparse
+    from supabase_reads import R5_DISCOVERY_FIELDS
+    from supabase_reads import _record_from_row
+    from studio_produce.selected_photo_render import source_receipt, render_receipt
+    from render.scoped_mix_4324 import marker
+    names = list(R5_DISCOVERY_FIELDS)
+    legacy = {"Output_ID": 39, "Remotion_Job_ID": "legacy-job",
+              "Remotion_Status_URL": "https://render/status/legacy-job",
+              "Selected_Assets_JSON": {"selected_photo_render_identity": {"rev": 1}},
+              "Remotion_Props_JSON": '{"selected_photo_render_identity":{"rev":1}}',
+              "Studio_Scoped_Mix_4324": '{"state":"attached","source_identity":{"rev":1}}',
+              "Unrelated": "x" * 300000}
+    full = {"airtable_record_id": "recR5", "output_number": None,
+            "remotion_job_id": "typed-job", "selected_assets": typed,
+            "remotion_props": typed, "error_messages": legacy,
+            "creative_render_manifest": {"large": "y" * 300000}}
+    expected = _record_from_row(full, PLATFORM_OUTPUTS_TABLE)
+    projected = {k: full[k] for k in ("airtable_record_id", "output_number",
+                 "remotion_job_id", "selected_assets", "remotion_props")}
+    projected.update({f"compat_explicit_{i}": legacy[name] for i, name in enumerate(names)})
+    urls = []
+    def fake_request(method, url, *, headers, json, timeout):
+        urls.append(url)
+        select = parse_qs(urlparse(url).query)["select"][0]
+        assert "creative_render_manifest" not in select and "content_items(" not in select
+        assert "error_messages:studio_management" not in select
+        assert "selected_assets" in select and "remotion_props" in select
+        assert "compat_explicit_5:error_messages->Studio_Scoped_Mix_4324" in select
+        return Response([projected])
+    monkeypatch.setattr(requests, "request", fake_request)
+    rows = _client().list_records(PLATFORM_OUTPUTS_TABLE, fields=names, max_records=5)
+    assert len(urls) == 1
+    actual = rows[0]
+    assert actual["fields"] == {key: expected["fields"][key] for key in names}
+    assert source_receipt(actual) == source_receipt(expected)
+    assert render_receipt(actual) == render_receipt(expected)
+    assert marker(actual) == marker(expected)
+    assert len(str(projected)) < len(str(full)) / 100
+
+
+def test_r5_discovery_missing_fence_alias_fails_closed(monkeypatch):
+    from supabase_reads import R5_DISCOVERY_FIELDS
+    monkeypatch.setattr(requests, "request", lambda *_a, **_k: Response([{"airtable_record_id": "recR5"}]))
+    with pytest.raises(RuntimeError, match="Supabase list query"):
+        _client().list_records(PLATFORM_OUTPUTS_TABLE, fields=list(R5_DISCOVERY_FIELDS))
+
+
+def test_r5_exact_preliminary_read_preserves_test_identity_and_receipts(monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+    from supabase_reads import _R5_EXACT_DISCOVERY_FIELDS, _record_from_row
+    legacy = {"Output_ID": 7, "Remotion_Job_ID": "legacy", "Remotion_Status_URL": "https://render/status/j",
+              "Selected_Assets_JSON": '{"selected_photo_render_identity":{"rev":1}}',
+              "Remotion_Props_JSON": {"selected_photo_render_identity": {"rev":1}},
+              "Studio_Scoped_Mix_4324": {"state":"attached"}, "Test_Run_ID": "legacy-test"}
+    raw = {"airtable_record_id": "recExact", "output_number": 9, "remotion_job_id": "new",
+           "selected_assets": None, "remotion_props": {}, "test_run_id": None, "error_messages": legacy}
+    projected = {key: raw[key] for key in raw if key != "error_messages"}
+    projected.update({f"compat_explicit_{i}": legacy[name] for i, name in enumerate(_R5_EXACT_DISCOVERY_FIELDS)})
+    calls = []
+    def fake_request(method, url, *, headers, json, timeout):
+        calls.append(url)
+        params = parse_qs(urlparse(url).query)
+        assert params["airtable_record_id"] == ["eq.recExact"] and params["limit"] == ["1"]
+        assert "*" not in params["select"][0] and "content_items(" not in params["select"][0]
+        return Response([projected])
+    monkeypatch.setattr(requests, "request", fake_request)
+    expected = _record_from_row(raw, PLATFORM_OUTPUTS_TABLE)["fields"]
+    actual = _client().get_r5_discovery_record("recExact")
+    assert actual["fields"] == {name: expected[name] for name in _R5_EXACT_DISCOVERY_FIELDS}
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("payload", [[{"airtable_record_id":"wrong"}], [{"airtable_record_id":"recExact"}], {}])
+def test_r5_exact_preliminary_read_rejects_malformed_or_wrong_shape(monkeypatch, payload):
+    monkeypatch.setattr(requests, "request", lambda *_a, **_k: Response(payload))
+    with pytest.raises(RuntimeError, match="R5 discovery authority"):
+        _client().get_r5_discovery_record("recExact")
+
+
+def test_r5_exact_preliminary_missing_record_is_404(monkeypatch):
+    monkeypatch.setattr(requests, "request", lambda *_a, **_k: Response([]))
+    with pytest.raises(requests.HTTPError) as exc:
+        _client().get_r5_discovery_record("recExact")
+    assert exc.value.response.status_code == 404

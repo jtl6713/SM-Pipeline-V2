@@ -38,6 +38,16 @@ jobs:
           STUDIO_SIDE_EFFECT_OUTBOX_ENABLED: "false"
         run: |
           python -m pytest -q tests/test_2670_recovery_read_only.py tests/test_2670_recovery_image_upload.py tests/test_2670_recovery_a3.py tests/test_2670_workload_governor.py tests/test_2670_atomic_transfer_claim.py tests/test_upsert_variant_queue_batch.py tests/test_item4_variant_batch.py
+      - name: Validate staged protected recovery adapter (NO LIVE EXECUTION)
+        run: |
+          python -m py_compile repair/scripts/issue4632-governed-existing-audio-r3.py
+          python repair/scripts/issue4632-governed-existing-audio-r3.py --self-test
+      - name: Test atomic exact R3 preparation turn (NO PUBLISH)
+        working-directory: services/pipeline-runner
+        env:
+          STUDIO_WORKLOAD_GOVERNOR_ENABLED: "false"
+          STUDIO_SIDE_EFFECT_OUTBOX_ENABLED: "false"
+        run: python -m pytest -q tests/test_4632_atomic_preparation_governor.py tests/test_4632_r3_exact_canonical.py
 
 
   windows-db-lease-owner:
@@ -63,6 +73,13 @@ jobs:
           STUDIO_WORKLOAD_GOVERNOR_ENABLED: "false"
           STUDIO_SIDE_EFFECT_OUTBOX_ENABLED: "false"
         run: python -m pytest -q tests/test_2965_smv1_restart.py
+
+      - name: Verify cross-process preparation and stale-owner exclusion on Windows (NO PUBLISH)
+        working-directory: services/pipeline-runner
+        env:
+          STUDIO_WORKLOAD_GOVERNOR_ENABLED: "false"
+          STUDIO_SIDE_EFFECT_OUTBOX_ENABLED: "false"
+        run: python -m pytest -q tests/test_4632_atomic_preparation_governor.py tests/test_4632_r3_exact_canonical.py
 
       - name: Exercise actual PowerShell drain count validation (no live services)
         shell: powershell

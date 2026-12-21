@@ -10,9 +10,10 @@ test("Quality Agent Supabase census keeps all status, timing, profile and public
     "publish_status","do_not_publish","test_run_id","scheduled_post_date",
     "published_at","platform_post_url","publish_next_retry_at",
     "ig_carousel_status","tiktok_draft_status","fb_publish_status",
-    "error_messages","content_items(airtable_record_id","content_profiles(airtable_record_id)"]) {
+    "error_messages:studio_home_overview_error_messages","content_items(airtable_record_id","content_profiles(airtable_record_id)"]) {
     assert.ok(QA_CENSUS_OUTPUT_SELECT.includes(name),name);
   }
+  assert.doesNotMatch(QA_CENSUS_OUTPUT_SELECT, /(?:^|,)error_messages(?:,|$)/);
   for(const name of ["output_caption","output_hashtags","thumbnail_url","studio_preview_url",
     "remotion_job_id","selected_clip_count"]) assert.ok(!fields.includes(name),name);
 });

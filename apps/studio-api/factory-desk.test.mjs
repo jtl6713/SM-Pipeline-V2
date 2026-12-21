@@ -713,3 +713,11 @@ test("#2873: incomplete native photo RFR must stay visible in Repair, never Need
   assert.equal(classifyFactoryLane({ ...base, output_status: "In Production", render_status: "Rendering" }), "auto_high",
     "ongoing render must not become a false manual repair");
 });
+
+ test("Factory exposes the real active hold reason and source, never a stale released reason",()=>{
+ const row={id:"recABCDEFGHIJKLMN",kind:"output",do_not_publish:true,publish_hold_reason:"Recovery fanout requires separate safety verification before publishing.",publish_hold_source:"pipeline"};
+ const card=factoryCardFromRow(row);
+ assert.equal(card.publish_hold_reason,row.publish_hold_reason);
+ assert.equal(card.publish_hold_source,"pipeline");
+ assert.equal(factoryCardFromRow({...row,do_not_publish:false}).publish_hold_reason,null);
+ });

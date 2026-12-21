@@ -112,3 +112,21 @@ test("finished Publish Now can read exact legacy IDs from typed PRO foreign keys
   assert.deepEqual(airtableShapedProOutputFromSupabase({...row,platform_outputs:null}).fields.Platform_Output,[]);
   assert.deepEqual(airtableShapedProOutputFromSupabase({...row,content_items:{...row.content_items,id:"wrong"}}).fields.Content_Item,[]);
 });
+
+test("City Island verified retired Reel is excluded without hiding any other extra row",()=>{
+  const g=good();
+  const requestId="773aae0c-89eb-443d-b738-19f63a05b3e3",contentId="8becb054-6751-40be-ac01-79015a134706",retiredId="d9a296c4-38c9-424b-adeb-430d094005c1";
+  const receipt={schema:"studio.city-island-format-recovery.1",request_id:requestId,content_id:contentId,retired_output_id:retiredId};
+  g.request={id:requestId,publish_status:{City_Island_4522_Recovery:receipt}};
+  g.content={...g.content,id:contentId,production_request_id:requestId};
+  g.plans=g.plans.map(p=>({...p,production_request_id:requestId,content_item_id:contentId}));
+  g.outputs=g.outputs.map(p=>({...p,content_item_id:contentId}));
+  const retired={id:retiredId,airtable_record_id:"recuY71cqPtUJKH4W",output_number:11908,content_item_id:contentId,content_profile_id:g.content.content_profile_id,platform:"Instagram",studio_output_type:"Reel",output_status:"Skipped",do_not_publish:true,publish_status:"Not Ready",review_status:"Pending Review",auto_publish_enabled:false,publish_retry_eligible:false,error_messages:{Studio_4522_Retirement:receipt}};
+  assert.equal(verifyPromotionReadback({...g,outputs:[...g.outputs,retired]}).ok,true);
+  for(const change of [{id:"different"},{output_status:"In Production"},{do_not_publish:false},{published_at:"2026-12-12"},{platform_publish_response:{}},{remotion_job_id:"job"},{publish_retry_eligible:true},{scheduled_post_date:"2026-12-13"},{error_messages:{}}]){
+    assert.equal(verifyPromotionReadback({...g,outputs:[...g.outputs,{...retired,...change}]}).ok,false);
+  }
+  assert.equal(verifyPromotionReadback({...g,request:{...g.request,publish_status:{}},outputs:[...g.outputs,retired]}).ok,false);
+  assert.equal(verifyPromotionReadback({...g,outputs:[...g.outputs,retired,{...retired,id:"unexpected"}]}).ok,false);
+  assert.equal(verifyPromotionReadback({...g,plans:g.plans.map((p,i)=>i? p:{...p,platform_output_id:retiredId}),outputs:[...g.outputs,retired]}).ok,false);
+});

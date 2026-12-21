@@ -223,7 +223,7 @@ test("exact canary publishes classified admission refusal without raw diagnostic
 });
 
 
-test("2853 scheduled scans include older escalated production without widening the query budget",async()=>{
+test("2853 scheduled scans include older escalated and all stalled photo-sequence production within bounded eight-request budget",async()=>{
   const contentId="11111111-1111-4111-8111-111111111111";
   const pr={airtable_record_id:"recR4EQcshFZ4fNL0",promoted_content_item_id:contentId,
     request_status:"Promoted",production_job:{step:"escalated"},output_plan:{items:[
@@ -243,8 +243,9 @@ test("2853 scheduled scans include older escalated production without widening t
     assert.equal(urls.length,2);
     assert.match(urls[0],/or=\(production_job->>step\.in\.\(blocked,failed,error,escalated\),and\(production_job->>step\.eq\.stamp,/);
     assert.match(urls[0],/production_job->>updated_at\.lt\./);
-    assert.match(urls[0],/production_notes\.like\./);
-    assert.match(urls[0],/&limit=4$/);
+    assert.doesNotMatch(urls[0],/production_notes\.like\./);
+    assert.match(urls[0],/production_job->>route\.eq\.uploaded%3Aphoto_sequence/);
+    assert.match(urls[0],/&limit=8$/);
     assert.ok(urls[0].includes("order=updated_at."+order+",id.asc"));
     assert.equal(receipt.repair_required,1);
     assert.equal(receipt.finding_count,2);
@@ -322,3 +323,63 @@ test("guarded scheduler preserves all QA scope rotations and independently reads
   assert.match(guarded,/readPreview: \(key,size\) => readQualityFactoryPreview\(env.STUDIO_MEDIA,key,size\)/);
   assert.doesNotMatch(guarded,/repair:|canaryRecordId:/);
 });
+
+test("3094 claim QA uses authenticated exact preview bytes only when binding unavailable",async()=>{
+  const {readClaimQualityPreview,readAuthenticatedQualityPreview}=await import("./quality-factory-handoff-cron.mjs");
+  const key="studio/previews/recAAAAAAAAAAAAAA/jobs/job-123.mp4";
+  const bytes=new Uint8Array([1,2,3]);
+  const response=(data=bytes,headers={})=>new Response(data,{status:200,headers:{"Content-Type":"video/mp4","Content-Length":"3",...headers}});
+  let calls=0,secrets=0;
+  const fetcher=async(url,options)=>{
+    calls++;
+    const parsed=new URL(url);
+    assert.equal(parsed.origin,"https://chicagoshining-r2-upload.joseph-t-logan.workers.dev");
+    assert.equal(parsed.pathname,"/internal/render-preview");
+    assert.equal(parsed.searchParams.get("key"),key);
+    assert.equal(parsed.searchParams.get("size"),"3");
+    assert.equal(options.method,"GET");
+    assert.equal(options.redirect,"manual");
+    assert.equal(options.headers["x-pipeline-secret"],"test-secret");
+    return response();
+  };
+  const getSecret=async()=>{secrets++;return "test-secret"};
+  const good={head:async()=>({size:3,etag:"a"}),get:async()=>({size:3,body:true,arrayBuffer:async()=>bytes.buffer})};
+  assert.equal(await readClaimQualityPreview(good,key,3,{getSecret,fetcher}),bytes.buffer);
+  assert.equal(calls,0);assert.equal(secrets,0);
+  assert.deepEqual(new Uint8Array(await readClaimQualityPreview({head:async()=>null},key,3,{getSecret,fetcher})),bytes);
+  assert.equal(calls,1);assert.equal(secrets,1);
+  assert.equal(await readClaimQualityPreview(null,"https://other.invalid/file.mp4",3,{getSecret,fetcher}),null);
+  assert.equal(await readClaimQualityPreview(null,key,33*1024*1024,{getSecret,fetcher}),null);
+  assert.equal(calls,1);assert.equal(secrets,1);
+  assert.equal(await readAuthenticatedQualityPreview(key,3,{secret:"",fetcher}),null);
+  const streamed=data=>new Response(new ReadableStream({start(controller){controller.enqueue(data);controller.close();}}),{status:200,headers:{"Content-Type":"video/mp4"}});
+  assert.deepEqual(new Uint8Array(await readAuthenticatedQualityPreview(key,3,{secret:"test-secret",fetcher:async()=>streamed(bytes)})),bytes);
+  for(const data of [new Uint8Array([1,2]),new Uint8Array([1,2,3,4])])assert.equal(await readAuthenticatedQualityPreview(key,3,{secret:"test-secret",fetcher:async()=>streamed(data)}),null);
+  for(const bad of [
+    ()=>new Response(null,{status:403}),
+    ()=>new Response(null,{status:302,headers:{Location:"https://untrusted.invalid/media"}}),
+    ()=>response(bytes,{"Content-Type":"text/html"}),
+    ()=>response(bytes,{"Content-Length":"4"}),
+    ()=>response(new Uint8Array([1,2])),
+    ()=>response(new Uint8Array([1,2,3,4])),
+  ])assert.equal(await readAuthenticatedQualityPreview(key,3,{secret:"test-secret",fetcher:async()=>bad()}),null);
+  const worker=await readFile(new URL("./worker.js",import.meta.url),"utf8");
+  assert.match(worker,/readPreview:\(key,size\)=>readClaimQualityPreview/);
+  assert.match(worker,/\["R2_UPLOAD_WORKER_SECRET"\],undefined,\{requireSupabase:true\}/);
+});
+
+ test("3094 QA uses actual render upload bucket before separate Studio state bucket and transport",async()=>{
+  const {readClaimQualityPreview}=await import("./quality-factory-handoff-cron.mjs");
+  const key="studio/previews/recAAAAAAAAAAAAAA/jobs/job-123.mp4",data=new Uint8Array([1,2,3]);
+  let studioReads=0,secretReads=0,uploadReads=0;
+  const upload={head:async k=>{assert.equal(k,key);return {size:3,etag:"exact"}},get:async(k,opts)=>{uploadReads++;assert.equal(k,key);assert.deepEqual(opts,{onlyIf:{etagMatches:"exact"}});return {size:3,body:true,arrayBuffer:async()=>data.buffer}}};
+  const studio={head:async()=>{studioReads++;return null}};
+  const opts={previewBucket:upload,getSecret:async()=>{secretReads++;throw Error("unnecessary HTTP secret")}};
+  assert.equal(await readClaimQualityPreview(studio,key,3,opts),data.buffer);
+  assert.equal(uploadReads,1);assert.equal(studioReads,0);assert.equal(secretReads,0);
+  assert.equal(await readClaimQualityPreview(upload,key,3,{...opts,previewBucket:studio}),data.buffer);
+  assert.equal(studioReads,1);assert.equal(secretReads,0);
+  const worker=await readFile(new URL("./worker.js",import.meta.url),"utf8");
+  assert.match(worker,/readCorrectiveBytes:\(media,key,size\)=>readClaimQualityPreview\(media,key,size,\{\s*previewBucket:env\.QA_RENDER_PREVIEWS/);
+  assert.match(worker,/readPreview:\(key,size\)=>readClaimQualityPreview\(env\.STUDIO_MEDIA,key,size,\{\s*previewBucket:env\.QA_RENDER_PREVIEWS/);
+ });

@@ -21,6 +21,7 @@ from audio.voiceover_duration import (
 )
 from r4.render_request import choose_render_request, studio_visual_integrity_error, timing_blocks_render, voiceover_is_required, voiceover_url
 from render.fields import field, field_str, first_linked_id
+from render.isolated_narration_4891 import MARKER as ISOLATED_NARRATION_MARKER, owns_staged_output
 from render.remotion_client import RemotionClient
 from render.settings import get_render_server_url, get_render_volumes
 from render.studio_revision import manifest_studio_revision, render_package_revision_error, studio_revision_error
@@ -187,6 +188,8 @@ def render_snapshot_identity(output: dict[str, Any]) -> tuple[str, ...]:
         "Music_URL",
         "Voiceover_URL",
         "Studio_Story_Voiceover_Receipt_JSON",
+        "Studio_Little_Tokyo_Narration_Revision_4632",
+        ISOLATED_NARRATION_MARKER,
         "Voiceover_Render_Volume",
         "Music_Volume",
         "Music_Ducked_Volume",
@@ -248,6 +251,21 @@ def process_one(
             "make_scenario_id": MAKE_SCENARIO_ID,
         }
 
+    # A staged correction has no launch authority; do not touch the parent,
+    # run Story TTS, or adopt an old claim through any ordinary R4 branch.
+    if owns_staged_output(output):
+        return {"processed": False, "reason": "isolated_narration_pending_governed_execution_4891",
+                "output_record_id": output["id"]}
+
+    from studio_produce import queued_governors_recovery as governors
+    if output.get("id") in governors.TARGETS:
+        from render.concurrent_claim import snapshot
+        try:
+            valid=governors.revised(snapshot(output))
+        except RuntimeError:
+            valid=False
+        if not valid:
+            return {"processed":False,"reason":"governors_source_revision_unverified","output_record_id":output["id"]}
     from studio_produce.selected_photo_render import KEY, current_render_identity, render_identity_error
     from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
 
@@ -363,11 +381,19 @@ def process_one(
             "make_scenario_name": MAKE_SCENARIO_NAME,
         }
 
-    from studio_produce.story_voiceover import needs_story_voiceover, ensure_story_voiceover, StoryVoiceoverError
+    from studio_produce.story_voiceover import (
+        needs_story_voiceover, ensure_story_voiceover, StoryVoiceoverError, pending_parent_story_handoff,
+    )
     from studio_produce.workload_governor import AdmissionDeferred
     if needs_story_voiceover(output) and not dry_run:
         try:
-            output = ensure_story_voiceover(client, output, content_item)
+            if pending_parent_story_handoff(client, output, content_item):
+                return {"processed": False, "reason": "waiting_for_story_voiceover", "output_record_id": output["id"]}
+            # Exact paid sibling cache recovery must never create another TTS attempt.
+            if output.get("id")=="receMmWcDlHoD9OyN":
+                output = ensure_story_voiceover(client, output, content_item, allow_generate=False)
+            else:
+                output = ensure_story_voiceover(client, output, content_item)
         except AdmissionDeferred:
             return {"processed": False, "reason": "waiting_for_story_voiceover", "output_record_id": output["id"]}
         except StoryVoiceoverError as exc:

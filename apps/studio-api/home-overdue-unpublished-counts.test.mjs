@@ -238,6 +238,8 @@ test("YTS1 stale jobs receive independent bounded status polling without duplica
   assert.match(publish, /YouTube_Privacy_Status\}="public"/);
   assert.match(publish, /studioPulseYtRecord\(env, "yts2", "YTS2", row\)/);
   assert.match(publish, /studioPulseYtRecord\(env, "yts3", "YTS3", row\)/);
+  assert.match(publish, /deskKind: "youtube_yt0"/);
+  assert.match(publish, /deskKind:"youtube_ytp1"/);
   assert.match(publish, /\{Published_At\}=BLANK\(\),\{Publish_Status\}!="Published",\{YouTube_Stage\}="YT2"/);
   assert.doesNotMatch(publish.slice(publish.indexOf("publicUploads"), publish.indexOf("const scans")), /"yts1"|"ytp1"/);
   assert.match(cron, /STUDIO_WORKER_EXTRACT:studioReconcileYoutubeUploadProcessing/);
@@ -257,7 +259,7 @@ test("Instagram saved Story continuation is fair, bounded, and never re-creates 
   assert.ok(start > 0 && end > start);
   const stage = workerImpl.slice(start, end);
   assert.ok(stage.includes('sortField: "IG_Story_Last_Attempt_At"'));
-  assert.ok(stage.includes('limit = Math.max(1, Math.min(2,'));
+  assert.ok(stage.includes('limit = Math.max(1, Math.min(4,'));
   assert.ok(stage.includes('container !== expected'));
   assert.ok(stage.includes('instagramStoryReplyAllowsContinuation(reply)'));
   assert.ok(stage.includes('instagramStoryRateLimitScratch(errStage, errMsg, dispatchNote)'));
@@ -278,9 +280,24 @@ test("Instagram saved Story continuation is fair, bounded, and never re-creates 
   assert.ok(pulseSrc.includes("studioStampAutomatedPublishMethodIfBlank"));
   assert.ok(pulseSrc.includes('fields: { Publish_Method: "Automated" }'));
   const scheduled = main.slice(main.indexOf("async scheduled(event, env, ctx)"), main.indexOf("class HttpError"));
-  const light = scheduled.indexOf('ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 1 })');
+  const call = 'ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 4 })';
+  const guarded = scheduled.indexOf(call);
+  const stranded = scheduled.indexOf("// #2853: verified independent");
+  const light = scheduled.indexOf(call, guarded + 1);
   const heavy = scheduled.indexOf('if (!cadence.heavy) return;');
-  assert.ok(light > 0 && light < heavy);
-  assert.equal((scheduled.match(/studioReconcilePublishingInstagramStories\(env/g) || []).length, 1);
+  assert.ok(guarded > 0 && stranded > guarded && light > stranded && light < heavy);
+  assert.equal((scheduled.match(/studioReconcilePublishingInstagramStories\(env/g) || []).length, 2);
   assert.ok(scheduled.slice(light - 130, light).includes("!cadence.heavy"));
+});
+
+test("past-due TikTok TTD0/TTD1 admission runs on the guarded minute path", () => {
+  const main = fs.readFileSync(path.join(root, "apps/studio-api/worker.js"), "utf8");
+  const scheduled = main.slice(main.indexOf("async scheduled(event, env, ctx)"), main.indexOf("class HttpError"));
+  const call = "studioReconcileTiktokDrafts(env, { limit: 2, pastDueAdmission: true })";
+  const guarded = scheduled.indexOf(call);
+  const marker = scheduled.indexOf("\n      return;\n    }\n    // #2853");
+  assert.ok(guarded > 0 && marker > guarded);
+  const impl = fs.readFileSync(path.join(root, "apps/studio-api/worker-functions-04.mjs"), "utf8");
+  assert.match(impl, /options\.pastDueAdmission !== true/);
+  assert.match(impl, /scan\.stage === "ttd0" \|\| scan\.stage === "ttd1"/);
 });

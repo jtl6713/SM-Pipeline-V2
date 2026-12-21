@@ -129,4 +129,9 @@ def test_fb0_still_fail_closed_when_manifest_recovery_ineligible(monkeypatch):
         "native_gallery_selected_render_manifest_missing_or_inconsistent",
     }
     assert client.created == []
-    assert client.updates == []
+    assert client.updates == [{
+        "Publish_Error_Stage": result["reason"],
+        "Publish_Error_Message": result["reason"],
+    }]
+    assert "Publish_Attempt_Count" not in client.updates[0]
+    assert "Publish_Locked_By" not in client.updates[0]

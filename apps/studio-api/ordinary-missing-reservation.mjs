@@ -66,6 +66,21 @@ function bagOf(entry) {
   const bag = entry?.row?.error_messages;
   return bag && typeof bag === "object" && !Array.isArray(bag) ? bag : {};
 }
+/** Healed Facebook Reels with a public CDN MP4 are FBS3-ready. Demoting
+ * Video Ready back to Ready to Render parks Home Past Due (Chicago 9109). */
+function facebookReelKeepsLocalVideoReady(entry) {
+  const row = entry?.row || {};
+  if (String(row.platform_output_type || "") !== "Facebook Reel") return false;
+  const bag = bagOf(entry);
+  const fields = entry?.record?.fields || {};
+  if (present(bag.FB_Slideshow_Meta_Video_ID) || present(fields.FB_Slideshow_Meta_Video_ID)) return false;
+  const status = String(fields.FB_Slideshow_Status || bag.FB_Slideshow_Status || "").trim();
+  const publicUrl = String(
+    fields.FB_Slideshow_Public_URL || bag.FB_Slideshow_Public_URL
+    || row.publish_asset_url || fields.Publish_Asset_URL || bag.Publish_Asset_URL || "",
+  ).trim();
+  return status === "Video Ready" && /^https:\/\/media\.chicagoshining\.com\//i.test(publicUrl);
+}
 function noteOf(entry) {
   return String(entry?.record?.fields?.Studio_Publish_Dispatch_Note || bagOf(entry).Studio_Publish_Dispatch_Note || "").trim();
 }
@@ -434,6 +449,7 @@ async function alignCalendarPastDueAlreadyCommitted(env, entry, {
       ...(row.platform_output_type === "Facebook Reel"
         && !present(bagOf(entry).FB_Slideshow_Meta_Video_ID)
         && !present(entry?.record?.fields?.FB_Slideshow_Meta_Video_ID)
+        && !facebookReelKeepsLocalVideoReady(entry)
         ? { FB_Slideshow_Status: "Ready to Render" } : {}),
       IG_Story_Container_ID: "",
       IG_Story_Post_ID: "",
@@ -699,9 +715,11 @@ async function bookNextSlot(env, entry, lane, {
             FB_Slideshow_Error_Message: "",
             // YT0 prep-only JSON is not a provider create — clear so Longform admits.
             YouTube_Response_JSON: "",
-            // Fresh FBS3 admission requires Ready to Render / Not Required — not a stale Video Ready without Meta id.
+            // FBS3 create admits Video Ready + public CDN. Reset only stale
+            // Video Ready that has no Meta id and no public MP4 (9109).
             ...(row.platform_output_type === "Facebook Reel" && !present(bagOf(entry).FB_Slideshow_Meta_Video_ID)
               && !present(entry?.record?.fields?.FB_Slideshow_Meta_Video_ID)
+              && !facebookReelKeepsLocalVideoReady(entry)
               ? { FB_Slideshow_Status: "Ready to Render" } : {}),
             IG_Story_Container_ID: "",
             IG_Story_Post_ID: "",

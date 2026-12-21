@@ -34,6 +34,6 @@ test("checkHealth paints Worker/API without waiting for profile loading", () => 
   assert.ok(paintWorker >= 0, "must paint workerBuildLabel");
   assert.ok(paintApi >= 0, "must paint apiStatus");
   assert.ok(loadProfiles >= 0, "startup must kick profile load");
-  assert.match(app.slice(loadProfiles, loadProfiles + 160), /checkHealth\(\)\.finally\(\(\) => loadDashboard\(\)\)/);
+  assert.match(app.slice(loadProfiles, loadProfiles + 300), /Promise\.allSettled\(\[profilesOnBoot, checkHealth\(\)\]\)/);
   assert.doesNotMatch(fn, /await loadStudioProfiles/);
 });

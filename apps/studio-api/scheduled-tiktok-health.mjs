@@ -18,7 +18,7 @@ export function classifyTikTokMilestone(row,now=Date.now()){
  return "overdue_draft_undelivered";
 }
 export async function readTikTokMilestoneHealth(rest,now=Date.now()){
- const q="platform_outputs?platform=eq.TikTok&platform_output_type=in.(TikTok%20Video,TikTok%20Slideshow)&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&published_at=is.null&platform_post_url=is.null&test_run_id=is.null&scheduled_post_date=lte."+encodeURIComponent(new Date(now).toISOString())+"&select=airtable_record_id,output_number,platform,platform_output_type,review_status,output_status,test_run_id,published_at,platform_post_url,scheduled_post_date,publish_status,auto_publish_enabled,do_not_publish,publish_hold_reason,error_messages&order=scheduled_post_date.asc,airtable_record_id.asc&limit=101";
+ const q="platform_outputs?platform=eq.TikTok&platform_output_type=in.(TikTok%20Video,TikTok%20Slideshow)&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&published_at=is.null&platform_post_url=is.null&test_run_id=is.null&scheduled_post_date=lte."+encodeURIComponent(new Date(now).toISOString())+"&select=airtable_record_id,output_number,platform,platform_output_type,review_status,output_status,test_run_id,published_at,platform_post_url,scheduled_post_date,publish_status,auto_publish_enabled,do_not_publish,publish_hold_reason,error_messages:studio_home_overview_error_messages&order=scheduled_post_date.asc,airtable_record_id.asc&limit=101";
  // Independent bounded actionable scan prevents completed manual handoffs
  // from occupying the oldest 100 slots indefinitely. General summary still
  // catches malformed/contradictory receipts within its explicit bounds.

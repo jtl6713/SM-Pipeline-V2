@@ -52,8 +52,10 @@ test("Approved ready-master requests join idempotent dispatch without overriding
     code.indexOf("function readyProductionIdeaPlan("),
     code.indexOf("async function monitorReadyProductionRequest("),
   );
-  assert.match(plan, /f\(requestRecord, "Target_Platforms"\)/);
-  assert.match(plan, /f\(requestRecord, "Master_Content_Type"\)/);
+  assert.match(plan, /selectedAdmissionPlan\(idea,requestRecord,\{f,canonicalProductionPlatforms,PR_PLATFORMS,/);
+  const implementation = source("idea-auto-selected-admission.mjs");
+  assert.match(implementation, /f\(requestRecord, "Target_Platforms"\)/);
+  assert.match(implementation, /f\(requestRecord, "Master_Content_Type"\)/);
   const claim = code.slice(
     code.indexOf("async function processReadyProductionClaim("),
     code.indexOf("async function studioReadyProductionCronResume("),

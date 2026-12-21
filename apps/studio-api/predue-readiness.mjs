@@ -1,5 +1,6 @@
 // #3159 preventive structural inventory, never publication authorization.
 import { appendPreDueWeedReasons } from "./predue-weed.mjs";
+import { scanDashboardOutputs } from "./home-dashboard-delta-scan.mjs";
 const HOUR=3600000, LIMIT=600;
 export const PRE_DUE_KEY="studio/state/predue-readiness-v1/latest.json";
 const ms=v=>v==null||v===""?NaN:Date.parse(String(v));
@@ -57,7 +58,7 @@ export function classifyPreDue(row,at){
   return {id:row.airtable_record_id,output:row.output_number,profile:row.content_profile_id,
     platform:row.platform,due:row.scheduled_post_date,window:hours<=2?"2h":hours<=24?"24h":"48h",reasons};
 }
-export async function runPreDueReadiness({read,bucket,now=Date.now,healthy=()=>false}={}){
+export async function runPreDueReadiness({read,bucket,now=Date.now,healthy=()=>false,deltaCache=null}={}){
   if(typeof read!=="function"||!bucket?.put||!healthy())return {status:"unavailable"};
   const at=now();
   if(!Number.isFinite(at))return {status:"unavailable"};
@@ -75,12 +76,25 @@ export async function runPreDueReadiness({read,bucket,now=Date.now,healthy=()=>f
     "publish_error_stage:error_messages->>Publish_Error_Stage",
     "ig_carousel_error:error_messages->>IG_Carousel_Error_Message",
     "platform_post_id:error_messages->>Platform_Post_ID"];
-  const query=new URLSearchParams({select:fields.join(","),review_status:"eq.Approved",output_status:"eq.Approved for Publishing",
+  const scope={review_status:"eq.Approved",output_status:"eq.Approved for Publishing",
     do_not_publish:"eq.false",auto_publish_enabled:"eq.true",test_run_id:"is.null",published_at:"is.null",
     publish_status:"not.in.(Published,Failed)",scheduled_post_date:"gt."+new Date(at).toISOString(),
     and:"(scheduled_post_date.lte."+new Date(at+48*HOUR).toISOString()+")",
-    or:"(platform_post_url.is.null,platform_post_url.eq.)",order:"scheduled_post_date.asc,airtable_record_id.asc",limit:String(LIMIT+1)});
-  const rows=await read("platform_outputs?"+query.toString());
+    or:"(platform_post_url.is.null,platform_post_url.eq.)"};
+  const order="scheduled_post_date.asc,airtable_record_id.asc";
+  // #5098: with an R2 cache, read only id/version for the same scope and
+  // fetch full columns for changed rows (identical rows and order; full
+  // rescan hourly or on any doubt). Without one, the original single read.
+  const rows=deltaCache
+    ? (await scanDashboardOutputs({get:read,
+        scan:async(get,path)=>{
+          const page=await get(path+"&order="+order+"&limit="+(LIMIT+1));
+          if(!Array.isArray(page)||page.length>LIMIT+1)throw new Error("Invalid pre-due readiness page");
+          return page;
+        },
+        basePath:"platform_outputs?"+new URLSearchParams(scope).toString(),select:fields.join(","),ownerPart:"",
+        profileUuid:null,cacheKey:"latest",cache:deltaCache,now:at})).rows
+    : await read("platform_outputs?"+new URLSearchParams({select:fields.join(","),...scope,order,limit:String(LIMIT+1)}).toString());
   if(!Array.isArray(rows)||rows.length>LIMIT||!healthy())return {status:"unavailable",reason:"scope_incomplete_or_circuit"};
   const seen=new Set(),items=[];
   for(const row of rows){

@@ -56,7 +56,7 @@ test("staged production never unblocks publishing or other cron inventory", () =
   const worker=readFileSync(new URL("worker.js",import.meta.url),"utf8");
   const block=worker.split('console.info("WINDOWS_OUTAGE_SCHEDULED_ADMISSION_PAUSED");')[1].split("// #2853: verified independent")[0];
   assert.match(block,/collectorCron === "\* \* \* \* \*"/);
-  assert.match(block,/maxCandidates: 4/);
+  assert.match(block,/resumeStaleStudioProductionJobs\(env, \{ maxCandidates: 25,/);
   assert.match(block,/!recoverySupabaseCircuitOpen\(\)/);
   assert.match(block,/ctx\.waitUntil\(resumeStaleStudioProductionJobs/);
   assert.match(block,/ctx\.waitUntil\(studioReadyProductionCronResume/);
@@ -93,7 +93,10 @@ test("stage two restores staggered render and read-only Quality work without pub
   assert.match(stage,/studioReconcileFacebookPhotos\(env, \{ limit: 2 \}\)/);
   assert.match(stage,/studioReconcileFacebookReelFinalizes\(env, \{ limit: 3 \}\)/);
   assert.match(stage,/studioHealIgCarouselChildPollFailure\(env, \{ limit: 4 \}\)/);
-  assert.doesNotMatch(stage,/repair:|canaryRecordId:|studioReconcileApprovedPublishes|studioDispatchApprovedPublish|studioReconcileTiktokDrafts\(env, \{(?! limit: 4, guardedEmailOnly: true \})/);
+  // Email-only drafts and the past-due TTD0/TTD1 admission (limit 2, already
+  // past the slot) are the only TikTok draft calls allowed in this block.
+  assert.match(stage,/studioReconcileTiktokDrafts\(env, \{ limit: 2, pastDueAdmission: true \}\)/);
+  assert.doesNotMatch(stage,/repair:|canaryRecordId:|studioReconcileApprovedPublishes|studioDispatchApprovedPublish|studioReconcileTiktokDrafts\(env, \{(?! limit: 4, guardedEmailOnly: true \}| limit: 2, pastDueAdmission: true \})/);
   assert.equal(windowsOutagePublishBlock(resumed+1,resumed,null),"windows_outage_paused");
   assert.equal(windowsOutageCronInventoryAllowed(["* * * * *"],resumed,null,true),true);
   assert.equal(windowsOutageCronInventoryAllowed(["*/5 * * * *"],resumed,null,true),false);
@@ -122,7 +125,7 @@ test("stage four restores exact original cron inventory only, without lifting pu
   const worker=readFileSync(new URL("worker.js",import.meta.url),"utf8");
   const block=worker.split("const maintenance = windowsOutageMaintenancePlan")[1].split("// #2853: verified independent")[0];
   for(const fn of ["runStudioDailyIdeas","runStudioAutonomousProduce","item4DrainAllPendingWork","runWaitingIdeaPhotoMatches","studioReconcileTiktokProcessing","studioReconcileYoutubeUploadProcessing"])assert.ok(block.includes(fn));
-  assert.doesNotMatch(block,/studioDispatchApprovedPublish|studioReconcileApprovedPublishes|studioReconcileTiktokDrafts\(env, \{(?! limit: 4, guardedEmailOnly: true \})|studioReconcileInstagramCarousels/);
+  assert.doesNotMatch(block,/studioDispatchApprovedPublish|studioReconcileApprovedPublishes|studioReconcileTiktokDrafts\(env, \{(?! limit: 4, guardedEmailOnly: true \}| limit: 2, pastDueAdmission: true \})|studioReconcileInstagramCarousels/);
   assert.match(block,/studioWriteSource\(env\) === "supabase"/);
   assert.match(block,/return;/);
 });

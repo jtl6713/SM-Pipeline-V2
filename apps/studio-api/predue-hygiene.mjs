@@ -260,7 +260,7 @@ export async function runPreDueStampHygiene(env, {
       "platform_output_type", "review_status", "output_status", "do_not_publish",
       "auto_publish_enabled", "publish_method", "publish_status", "scheduled_post_date",
       "published_at", "platform_post_url", "publish_hold_reason", "test_run_id", "updated_at",
-      "error_messages",
+      "error_messages:studio_home_overview_error_messages",
       "platform_post_id:error_messages->>Platform_Post_ID",
       "youtube_video_id:error_messages->>YouTube_Video_ID",
     ];

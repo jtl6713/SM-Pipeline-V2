@@ -1,0 +1,692 @@
+name: Issue 3396 owned Runner supervisor fixtures
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'deploy/local-services/runner-supervisor/**'
+      - 'deploy/local-services/Runner-SupervisorControl.ps1'
+      - 'deploy/local-services/Runner-SupervisorProvision.ps1'
+      - 'deploy/local-services/Recover-RunnerSupervisorActivation.ps1'
+      - 'deploy/local-services/Recover-RunnerDeployment4273.ps1'
+      - 'deploy/local-services/Recover-RunnerDeployment3159.ps1'
+      - 'deploy/local-services/Recover-RunnerDeployment4725.ps1'
+      - 'deploy/local-services/Recover-RunnerDeployment4729.ps1'
+      - 'deploy/local-services/Deploy-SMService.ps1'
+      - 'deploy/local-services/Runner-LimitedControl.ps1'
+      - 'deploy/local-services/Start-ChicagoShiningHidden*.ps1'
+      - 'deploy/local-services/Invoke-OpsDashboardAction.ps1'
+      - 'deploy/local-services/Invoke-DeskCompanion.ps1'
+      - 'deploy/local-services/Run-DeskCompanionHourly.ps1'
+      - '.github/workflows/issue3396-owned-runner-supervisor.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-windows-fixtures:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: deploy/local-services/runner-supervisor
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Compile and run isolated lifecycle and native ownership fixtures
+        run: |
+          python -m compileall -q .
+          python -m unittest -v test_lifecycle test_owned_job test_integration
+
+      - name: Parse protected deployment and fixed supervisor client (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($file in @('../Runner-SupervisorControl.ps1','../Runner-SupervisorProvision.ps1','../Recover-RunnerSupervisorActivation.ps1','../Recover-RunnerDeployment4273.ps1','../Recover-RunnerDeployment3159.ps1','../Recover-RunnerDeployment4725.ps1','../Recover-RunnerDeployment4729.ps1','../Deploy-SMService.ps1','../Runner-LimitedControl.ps1','../Start-ChicagoShiningHidden.ps1','../Start-ChicagoShiningHiddenAll.ps1','../Invoke-OpsDashboardAction.ps1','../Invoke-DeskCompanion.ps1','../Run-DeskCompanionHourly.ps1')){
+            $tokens=$null;$errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
+            if($errors.Count){
+              foreach($e in $errors){
+                Write-Host ("{0}:{1}:{2} {3}: {4}" -f $file,$e.Extent.StartLineNumber,$e.Extent.StartColumnNumber,$e.ErrorId,$e.Message)
+              }
+              throw "PowerShell parser error in $file"
+            }
+            Write-Host "PARSE PASS: $file"
+            if($file -eq '../Runner-SupervisorProvision.ps1'){
+              $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
+              $names=@($ast.ParamBlock.Parameters|ForEach-Object {$_.Name.VariablePath.UserPath})
+              if(($names -join ',') -cne 'Mode,Commit,Source,ConfirmMaintenanceWindow,ConfirmLegacyLaunchersFenced'){throw 'Provisioner parameter contract mismatch'}
+              $definitions=@($ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Assert-Task'},$true))
+              if($definitions.Count -ne 1){throw 'Duplicate provisioner script body'}
+            }
+          }
+          . ../Runner-SupervisorControl.ps1
+          foreach($case in @(@{Operation='stop';Token='bad'},@{Operation='start';Token=('a'*64);Source='main'})){
+            # Invalid calls are refused before any HTTP mutation (or if the
+            # intentionally unprovisioned fixture credential is absent).
+            $refused=$false
+            try{Invoke-RunnerSupervisorControl @case|Out-Null}catch{$refused=$true}
+            if(-not $refused){throw 'invalid supervisor control request accepted'}
+          }
+
+      - name: Distinguish proven pre-stop deferral from unresolved supervisor failure
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Deploy-SMService.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Deployment parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-RunnerProvenPreStopDeferral'},$true))
+          if($defs.Count -ne 1){throw 'Deferral proof fixture ambiguous'}
+          . ([scriptblock]::Create($defs[0].Extent.Text))
+          function New-Fixture {
+            $source='a'*40
+            $owned=@{listener_pid=101;launcher_pid=102;supervisor_pid=103;session=0;inventory_digest=('b'*64)}
+            return @{
+              Before=[pscustomobject]@{state='running';deployment_fenced=$true;source=$source;owned_listener=[pscustomobject]$owned}
+              After=[pscustomobject]@{state='running';deployment_fenced=$false;source=$source;owned_listener=[pscustomobject]$owned.Clone();last_failure=[pscustomobject]@{stage='pre-stop-deferred-incumbent-restored';exception='PreStopDeferred'}}
+              Journal=[pscustomobject]@{schema=1;pending=$false;source=$source}
+              Receipt=[pscustomobject]@{service='pipeline-runner';deployed_commit=$source}
+              PriorSource=$source
+            }
+          }
+          $case=New-Fixture
+          if(-not (Test-RunnerProvenPreStopDeferral @case)){throw 'Verified incumbent deferral rejected'}
+          foreach($mutation in @(
+            {param($c) $c.Before.deployment_fenced=$false},
+            {param($c) $c.After.state='uncertain'},
+            {param($c) $c.After.deployment_fenced=$true},
+            {param($c) $c.After.deployment_fenced='false'},
+            {param($c) $c.After.source='c'*40},
+            {param($c) $c.After.last_failure.stage='verify-stopped'},
+            {param($c) $c.After.last_failure.exception='RuntimeError'},
+            {param($c) $c.After.owned_listener.listener_pid=901},
+            {param($c) $c.After.owned_listener.launcher_pid=902},
+            {param($c) $c.After.owned_listener.supervisor_pid=903},
+            {param($c) $c.After.owned_listener.inventory_digest='c'*64},
+            {param($c) $c.After.owned_listener.session=1},
+            {param($c) $c.Journal.pending=$true},
+            {param($c) $c.Journal.source='c'*40},
+            {param($c) $c.Receipt.deployed_commit='c'*40},
+            {param($c) $c.Receipt.service='other'},
+            {param($c) $c.PriorSource='main'}
+          )){
+            $case=New-Fixture
+            & $mutation $case
+            if(Test-RunnerProvenPreStopDeferral @case){throw 'Unverified stop failure accepted as safe deferral'}
+          }
+          Write-Host 'RUNNER3396_PRESTOP_DEFERRAL_FIXTURES=PASS'
+
+      - name: Exercise the real atomic activation journal replacement on PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Runner-SupervisorProvision.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Provisioner parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','Save-InitialRunnerJournal')},$true))
+          if($defs.Count -ne 2){throw 'Journal fixture function definitions ambiguous'}
+          foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
+          $fixture=Join-Path ([IO.Path]::GetTempPath()) ('smv2-activation-fixture-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $fixture|Out-Null
+          try {
+            $journal=Join-Path $fixture 'intent.json'
+            $candidate=Join-Path $fixture 'initial.json'
+            $original='{"schema":1,"source":null,"pending":false}'
+            $next='{"schema":1,"source":"fixture","pending":false}'
+            [IO.File]::WriteAllText($journal,$original,[Text.Encoding]::ASCII)
+            [IO.File]::WriteAllText($candidate,$next,[Text.Encoding]::ASCII)
+            Save-InitialRunnerJournal $candidate $journal
+            $backups=@(Get-ChildItem -LiteralPath $fixture -Filter 'intent.json.pre-activation-*.bak' -File)
+            if($backups.Count -ne 1 -or [IO.File]::ReadAllText($backups[0].FullName) -cne $original -or [IO.File]::ReadAllText($journal) -cne $next -or (Test-Path -LiteralPath $candidate)){throw 'Atomic activation journal fixture failed'}
+            Write-Host 'RUNNER3396_ATOMIC_ACTIVATION_JOURNAL=PASS'
+          } finally {
+            Remove-Item -LiteralPath $fixture -Recurse -Force
+          }
+
+      - name: Exercise protected nine-counter drain gate on Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null;$errors=$null
+          # Exercise the actual recovery import, not ParseFile on the target.
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerSupervisorActivation.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Recovery parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','GitRead','BlobHash','Read-Approved','Convert-ApprovedScriptText','Get-ApprovedDrainGuard')},$true))
+          if($defs.Count -ne 6){throw 'Recovery source import definitions ambiguous'}
+          foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
+          $repo=(Resolve-Path '../../..').Path
+          $Commit=(& git.exe -C $repo rev-parse HEAD).Trim()
+          if($LASTEXITCODE -ne 0){throw 'Fixture checkout identity unavailable'}
+          [byte[]]$bytes=Read-Approved 'deploy/local-services/Deploy-SMService.ps1'
+          $utf=[Text.UTF8Encoding]::new($false,$true)
+          $legacy=$utf.GetString($bytes)
+          if($legacy[0] -ne [char]0xFEFF){throw 'Original incident BOM fixture missing'}
+          $tokens=$null;$errors=$null
+          $null=[System.Management.Automation.Language.Parser]::ParseInput($legacy,[ref]$tokens,[ref]$errors)
+          if($errors.Count -eq 0){throw 'Original owner parser failure not reproduced'}
+          Write-Host ('RUNNER3396_LEGACY_BOM_PARSE=REPRODUCED '+$errors[0].ErrorId)
+          $text=Convert-ApprovedScriptText $bytes
+          if($text[0] -eq [char]0xFEFF -or $text -cne $legacy.Substring(1)){throw 'BOM decoding modified source'}
+          $guard=Get-ApprovedDrainGuard $bytes
+          $without=Get-ApprovedDrainGuard ($utf.GetBytes($text))
+          if($guard.ToString() -cne $without.ToString()){throw 'BOM/non-BOM drain guards differ'}
+          foreach($bad in @('function Get-RunnerDeploymentDrainCounts {','function Other {}','function Get-RunnerDeploymentDrainCounts {} function Get-RunnerDeploymentDrainCounts {}')){
+            $refused=$false
+            try{Get-ApprovedDrainGuard ($utf.GetBytes($bad))|Out-Null}catch{$refused=$true}
+            if(-not $refused){throw 'Invalid or ambiguous drain guard accepted'}
+          }
+          $control=Convert-ApprovedScriptText (Read-Approved 'deploy/local-services/Runner-SupervisorControl.ps1')
+          $null=[scriptblock]::Create($control)
+          . $guard
+          Write-Host 'RUNNER3396_APPROVED_BYTE_IMPORT=PASS'
+          $names=@('worker_heavy','smv1_drain','photo_group','transfer','ratio','supabase_read','supabase_write','library_image_upload','library_image_classify')
+          $slots=[ordered]@{}
+          foreach($name in $names){$slots[$name]=0}
+          $fixture=[pscustomobject]@{ok=$true;enabled=$true;smv1_maintenance_active=$true;active_jobs=0;active_resource_slots=[pscustomobject]$slots}
+          $counts=Get-RunnerDeploymentDrainCounts $fixture $false
+          if($counts.Count -ne 10 -or @($counts.Values|Where-Object {$_ -ne 0}).Count){throw 'Nine-slot zero fixture failed'}
+          foreach($name in $names){
+            $fixture.active_resource_slots.$name=1
+            $counts=Get-RunnerDeploymentDrainCounts $fixture $false
+            if($counts[$name] -ne 1){throw 'Busy slot lost'}
+            $fixture.active_resource_slots.$name=0
+            $fixture.active_resource_slots.PSObject.Properties.Remove($name)
+            $refused=$false
+            try{Get-RunnerDeploymentDrainCounts $fixture $false|Out-Null}catch{$refused=$true}
+            if(-not $refused){throw 'Missing slot accepted'}
+            $fixture.active_resource_slots|Add-Member -NotePropertyName $name -NotePropertyValue 0
+          }
+          $fixture.active_resource_slots|Add-Member -NotePropertyName future_scope -NotePropertyValue 1
+          $counts=Get-RunnerDeploymentDrainCounts $fixture $false
+          if($counts.future_scope -ne 1){throw 'Future busy slot lost'}
+          Write-Host 'RUNNER3396_NINE_DRAIN_SLOTS=PASS'
+
+      - name: Assert activation and legacy fencing contract
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $files=@{
+            '../Start-ChicagoShiningHidden.ps1'=@('active.json','Invoke-RunnerSupervisorObservation','no generic stop')
+            '../Start-ChicagoShiningHiddenAll.ps1'=@('Test-RunnerSupervisorActivated','Invoke-RunnerSupervisorObservation')
+            '../Runner-LimitedControl.ps1'=@('active.json','Legacy Runner control disabled')
+            '../Invoke-OpsDashboardAction.ps1'=@('Test-RunnerSupervisorActivated','Generic stop/restart refused')
+            '../Invoke-DeskCompanion.ps1'=@('Test-RunnerSupervisorActivated','Invoke-RunnerSupervisorObservation')
+            '../Run-DeskCompanionHourly.ps1'=@('Test-RunnerSupervisorActivated','Start-ChicagoShiningHiddenAll.ps1')
+            '../Runner-SupervisorProvision.ps1'=@('Assert-PortsEmpty','ConfirmLegacyLaunchersFenced','verify_boot_source.py','Disable-ScheduledTask','Assert-RunnerSupervisorTask')
+            '../Deploy-SMService.ps1'=@('Test-RunnerSupervisorActivated','Assert-RunnerSupervisorTask -RequireRunning','Complete-RunnerSupervisorDeployment')
+          }
+          foreach($file in $files.Keys){
+            $text=Get-Content -LiteralPath $file -Raw
+            foreach($needle in $files[$file]){
+              if(-not $text.Contains($needle)){throw "Missing supervisor fence in $file"}
+            }
+          }
+
+      - name: Original activation recovery exact-tree and strict-health fixtures (PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerSupervisorActivation.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Recovery parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','Test-RecoveryConsoleHost','Get-RecoveryTree','TreeStamp','Assert-Health','Get-RecoveryRendererCounts','Assert-RendererIdle')},$true))
+          if($defs.Count -ne 7){throw 'Recovery fixture definitions ambiguous'}
+          foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
+          function Refused([scriptblock]$check){
+            $rejected=$false
+            try{& $check|Out-Null}catch{$rejected=$true}
+            if(-not $rejected){throw 'Unsafe recovery fixture accepted'}
+          }
+          $fixture=Join-Path ([IO.Path]::GetTempPath()) ('smv2-recovery-'+[guid]::NewGuid().ToString('N'))
+          try{
+            $runtime=Join-Path $fixture 'runtime'
+            $code=Join-Path $fixture 'code'
+            $exe='C:\Python314\python.exe'
+            $sid='S-1-5-21-1-2-3-4'
+            $venv=Join-Path $runtime '.venv'
+            New-Item -ItemType Directory -Path $venv -Force|Out-Null
+            Set-Content -LiteralPath (Join-Path $venv 'pyvenv.cfg') -Value 'home = C:\Python314' -Encoding ASCII
+            $launch=Join-Path $venv 'Scripts\python.exe'
+            $entry=Join-Path $code 'supervisor.py'
+            $now=[DateTime]::UtcNow
+            $super=[pscustomobject]@{ProcessId=100;ParentProcessId=1;CreationDate=$now;SessionId=0;ExecutablePath=$exe;CommandLine=('"'+$exe+'" -I -B "'+$entry+'"');Owner=$sid}
+            $launcher=[pscustomobject]@{ProcessId=101;ParentProcessId=100;CreationDate=$now.AddSeconds(1);SessionId=0;ExecutablePath=$launch;CommandLine=('"'+$launch+'" -B app.py');Owner=$sid}
+            $listener=[pscustomobject]@{ProcessId=102;ParentProcessId=101;CreationDate=$now.AddSeconds(2);SessionId=0;ExecutablePath=$exe;CommandLine=('"'+$exe+'" -B app.py');Owner=$sid}
+            $rows=@($super,$launcher,$listener)
+            $runnerIds=@(102)
+            function Get-PortOwners([int]$port){if($port -eq 3350){return $runnerIds};if($port -eq 3351){return 100};throw 'Unexpected port'}
+            function Get-CimInstance{
+              param($ClassName,$ErrorAction,$Filter)
+              if($Filter -match '^ProcessId=(\d+)$'){
+                if($script:replacementConsole){return @()}
+                return @($rows|Where-Object ProcessId -eq ([int]$Matches[1]))
+              }
+              return $rows
+            }
+            $script:signatureValid=$true
+            $script:replacementConsole=$false
+            function Get-AuthenticodeSignature{
+              param($LiteralPath,$ErrorAction)
+              $sigStatus='Valid';if(-not $script:signatureValid){$sigStatus='NotSigned'}
+              return [pscustomobject]@{Status=$sigStatus;SignerCertificate=[pscustomobject]@{Subject='CN=Microsoft Windows, O=Microsoft Corporation'}}
+            }
+            function Invoke-CimMethod{param($InputObject,$MethodName,$ErrorAction) return [pscustomobject]@{ReturnValue=0;Sid=$InputObject.Owner}}
+            $tree=@(Get-RecoveryTree)
+            if($tree.Count -ne 3 -or $tree[2].ProcessId -ne 102){throw 'Exact process fixture failed'}
+            $stamp=TreeStamp $tree
+            $listener.CreationDate=$now.AddSeconds(3)
+            if((TreeStamp (Get-RecoveryTree)) -ceq $stamp){throw 'Replacement creation time not detected'}
+            $listener.SessionId=1;Refused {Get-RecoveryTree};$listener.SessionId=0
+            $listener.Owner='S-1-5-18';Refused {Get-RecoveryTree};$listener.Owner=$sid
+            $listener.ParentProcessId=100;Refused {Get-RecoveryTree};$listener.ParentProcessId=101
+            $listener.CommandLine='"C:\Python314\python.exe" other.py';Refused {Get-RecoveryTree};$listener.CommandLine='"C:\Python314\python.exe" -B app.py'
+            $runnerIds=@(102,103);Refused {Get-RecoveryTree};$runnerIds=@(102)
+            # Actual incident topology: two persistent, signed system console
+            # helpers created with the original parents. Never exempt by name alone.
+            $conhostPath=Join-Path $env:SystemRoot 'System32\conhost.exe'
+            $console1=[pscustomobject]@{ProcessId=104;ParentProcessId=100;Name='conhost.exe';SessionId=0;CreationDate=$super.CreationDate.AddMilliseconds(10);ExecutablePath=$conhostPath;Owner=$sid}
+            $console2=[pscustomobject]@{ProcessId=105;ParentProcessId=101;Name='conhost.exe';SessionId=0;CreationDate=$launcher.CreationDate.AddMilliseconds(10);ExecutablePath=$conhostPath;Owner='S-1-5-18'}
+            $rows+=@($console1,$console2)
+            if(@(Get-RecoveryTree).Count -ne 3){throw 'Verified console infrastructure rejected'}
+            if(@(Get-RecoveryTree -AllowAdditionalChildren -CheckConsoleHosts).Count -ne 3){throw 'Console preflight failed'}
+            $console1.ExecutablePath='C:\Untrusted\conhost.exe';Refused {Get-RecoveryTree};Refused {Get-RecoveryTree -AllowAdditionalChildren -CheckConsoleHosts};$console1.ExecutablePath=$conhostPath
+            $script:signatureValid=$false;Refused {Get-RecoveryTree};$script:signatureValid=$true
+            $console1.Owner='S-1-5-19';Refused {Get-RecoveryTree};$console1.Owner=$sid
+            $console1.SessionId=1;Refused {Get-RecoveryTree};$console1.SessionId=0
+            $console1.CreationDate=$super.CreationDate.AddSeconds(15);Refused {Get-RecoveryTree};$console1.CreationDate=$super.CreationDate.AddMilliseconds(10)
+            $console1.ParentProcessId=102;Refused {Get-RecoveryTree};$console1.ParentProcessId=100
+            $script:replacementConsole=$true;Refused {Get-RecoveryTree};$script:replacementConsole=$false
+            $rows+=@([pscustomobject]@{ProcessId=106;ParentProcessId=104;Name='python.exe'})
+            Refused {Get-RecoveryTree}
+            $rows=@($rows|Where-Object ProcessId -ne 106)
+            $rows+=@([pscustomobject]@{ProcessId=106;ParentProcessId=100;Name='conhost.exe';CreationDate=$super.CreationDate.AddMilliseconds(12)})
+            Refused {Get-RecoveryTree}
+            $rows=@($rows|Where-Object ProcessId -ne 106)
+            if(@(Get-RecoveryTree).Count -ne 3){throw 'Verified console hosts not restored'}
+            Write-Host 'RUNNER3396_VERIFIED_CONSOLE_HOST_FIXTURES=PASS'
+            $rows+=@([pscustomobject]@{ProcessId=103;ParentProcessId=102})
+            Refused {Get-RecoveryTree}
+            if(@(Get-RecoveryTree -AllowAdditionalChildren).Count -ne 3){throw 'Post-start owned tree fixture failed'}
+            $health=[pscustomobject]@{ok=$true;version='v';supabase_pipeline_writes=$true;workload_governor_enabled=$true;studio_concurrent_render_trial=$true;recovery_read_only=$false;recovery_producer_only_enabled=$false;studio_concurrent_render_claim_protocol=1;studio_write_source='supabase';studio_phase6_write_source='supabase';studio_runner_output_read_source='supabase';studio_runner_content_read_source='supabase'}
+            Assert-Health $health 'v'
+            $health.ok='true';Refused {Assert-Health $health 'v'};$health.ok=$true
+            $health.studio_concurrent_render_claim_protocol=$true;Refused {Assert-Health $health 'v'};$health.studio_concurrent_render_claim_protocol=1
+            $health.studio_write_source='legacy';Refused {Assert-Health $health 'v'}
+            # Real preflight renderer count functions: activity is observable,
+            # not authorization to stop; missing/malformed data is refused.
+            $renderer=[pscustomobject]@{ok=$true;remotionActiveRenders=2;remotionInFlightJobs=2;remotionPreparingJobs=0;remotionQueuedRenders=1}
+            function FixedJson([string]$url){
+              if($url -ne 'http://127.0.0.1:3333/health'){throw 'Unexpected fixture URL'}
+              return $renderer
+            }
+            $counts=Get-RecoveryRendererCounts
+            if($counts.remotionActiveRenders -ne 2 -or $counts.remotionQueuedRenders -ne 1){throw 'Busy renderer preflight lost counts'}
+            Refused {Assert-RendererIdle}
+            $renderer.remotionActiveRenders=0;$renderer.remotionInFlightJobs=0;$renderer.remotionQueuedRenders=0
+            Assert-RendererIdle
+            $renderer.remotionPreparingJobs=$false;Refused {Get-RecoveryRendererCounts}
+            $renderer.remotionPreparingJobs=0
+            $renderer.PSObject.Properties.Remove('remotionQueuedRenders');Refused {Get-RecoveryRendererCounts}
+            # Exercise the real read-only return branch from the recovery AST,
+            # with sentinels before/after the mutation boundary.
+            $branch=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -eq '$PreflightOnly'},$true))
+            if($branch.Count -ne 1){throw 'Read-only entry guard ambiguous'}
+            $preflight=$branch[0].Extent.Text
+            $run=[scriptblock]::Create($preflight+[Environment]::NewLine+"throw 'Mutation sentinel reached'")
+            $PreflightOnly=$true
+            $out=@(& $run)
+            if($out.Count -ne 1 -or $out[0] -cne 'RUNNER3396_RECOVERY_READ_ONLY=COMPLETE no_lease=true no_stop=true no_install=true'){throw 'Read-only path did not return'}
+            $PreflightOnly=$false
+            Refused {& $run}
+            $scriptText=$ast.Extent.Text
+            $cut=$scriptText.IndexOf($preflight)
+            $firstLease=$scriptText.IndexOf('$gate=FixedJson')
+            if($cut -lt 0 -or $firstLease -lt $cut){throw 'Read-only guard must precede first mutation'}
+            Write-Host 'RUNNER3396_READ_ONLY_BOUNDARY_FIXTURES=PASS'
+            Write-Host 'RUNNER3396_ORIGINAL_ACTIVATION_RECOVERY_FIXTURES=PASS'
+          }finally{
+            Remove-Item -LiteralPath $fixture -Recurse -Force
+          }
+
+      - name: Exercise actual drain and token cleanup sequence (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerSupervisorActivation.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Recovery parse failed'}
+          $names=@('Need','Get-RecoveryFailureCode','Wait-RecoveryDrain','Confirm-RecoveryMaintenanceReleased','Assert-OpsIdle','Get-RecoveryRendererCounts')
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names},$true))
+          if($defs.Count -ne $names.Count){throw 'Drain sequence definitions ambiguous'}
+          foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
+          $deploy=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Deploy-SMService.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Deployment parser failure'}
+          $guard=@($deploy.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-RunnerDeploymentDrainCounts'},$true))
+          if($guard.Count -ne 1){throw 'Drain guard ambiguous'}
+          . ([scriptblock]::Create($guard[0].Extent.Text))
+          $headers=@{};$opsHeaders=@{}
+          $token='a'*32
+          $stamp='fixture-stamp'
+          $slots=[ordered]@{}
+          foreach($name in @('worker_heavy','smv1_drain','photo_group','transfer','ratio','supabase_read','supabase_write','library_image_upload','library_image_classify')){$slots[$name]=0}
+          $script:fixtureMode='busy_then_child_then_idle'
+          $script:reads=0;$script:sleeps=0;$script:posts=0;$script:opsReads=0
+          $script:clock=[pscustomobject]@{Elapsed=[pscustomobject]@{TotalSeconds=0}}
+          $script:lease=$true
+          $script:foreignLease=$false
+          function FixedJson([string]$url,[string]$method='GET',[hashtable]$headers=@{},$body=$null){
+            switch ($url){
+              'http://127.0.0.1:3361/api/status' {
+                $job=$null
+                $script:opsReads++
+                if($script:fixtureMode -eq 'ops_busy' -or ($script:fixtureMode -eq 'ops_busy_then_idle' -and $script:opsReads -le 2)){$job='fixture-job'}
+                if($script:fixtureMode -eq 'bad_ops'){return [pscustomobject]@{ok=$true;hostname='JOE-GAMING'}}
+                return [pscustomobject]@{ok=$true;hostname='JOE-GAMING';activeJobId=$job}
+              }
+              'http://127.0.0.1:3350/admin/workload' {
+                $script:reads++
+                $active=0
+                if($script:fixtureMode -eq 'busy_then_child_then_idle' -and $script:reads -eq 1){$active=2}
+                if($script:fixtureMode -eq 'timeout'){$active=1}
+                if($script:fixtureMode -eq 'invalid_counter'){$active=$false}
+                return [pscustomobject]@{ok=$true;enabled=$true;smv1_maintenance_active=$script:lease;active_jobs=$active;active_resource_slots=[pscustomobject]$slots}
+              }
+              'http://127.0.0.1:3333/health' {
+                return [pscustomobject]@{ok=$true;remotionActiveRenders=0;remotionInFlightJobs=0;remotionPreparingJobs=0;remotionQueuedRenders=0}
+              }
+              'http://127.0.0.1:3350/admin/workload/smv1-maintenance' {
+                $script:posts++
+                if($method -ne 'POST' -or $body.action -ne 'end' -or $body.token -cne $token){throw 'Wrong maintenance mutation'}
+                if($script:foreignLease){return [pscustomobject]@{ok=$false}}
+                $script:lease=$false
+                return [pscustomobject]@{ok=$true}
+              }
+              default {throw 'Unexpected fixture endpoint'}
+            }
+          }
+          function Get-RecoveryTree([switch]$AllowAdditionalChildren){
+            if(-not $AllowAdditionalChildren -and $script:fixtureMode -eq 'busy_then_child_then_idle' -and $script:reads -eq 2){
+              throw 'Additional child process present; preserve incumbent'
+            }
+            if($script:fixtureMode -eq 'tree_changed'){return 'replacement'}
+            return 'incumbent'
+          }
+          function TreeStamp($tree){if($tree -eq 'incumbent'){return 'fixture-stamp'};return 'different'}
+          function Start-Sleep([int]$Seconds){
+            if($Seconds -ne 3){throw 'Unexpected polling interval'}
+            $script:sleeps++
+            $script:clock.Elapsed.TotalSeconds+=3
+            if($script:fixtureMode -in @('timeout','ops_busy')){$script:clock.Elapsed.TotalSeconds=480}
+          }
+          function Assert-Refusal([scriptblock]$call,[string]$expected){
+            $actual=''
+            try{& $call|Out-Null}catch{$actual=Get-RecoveryFailureCode $_}
+            if($actual -cne $expected){throw "Expected refusal $expected, actual=$actual"}
+          }
+          Wait-RecoveryDrain $script:clock $stamp
+          if($script:reads -ne 3 -or $script:sleeps -ne 2 -or $script:posts -ne 0){throw 'Busy/child/idle sequence failed'}
+          $script:fixtureMode='ops_busy_then_idle';$script:opsReads=0;$script:reads=0;$script:sleeps=0
+          Wait-RecoveryDrain $script:clock $stamp
+          if($script:opsReads -ne 3 -or $script:reads -ne 1 -or $script:sleeps -ne 2 -or $script:posts -ne 0){throw 'Ops busy-to-idle did not recheck all proof'}
+          $script:fixtureMode='ops_busy';Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'ops_busy_timeout'
+          $script:clock.Elapsed.TotalSeconds=0
+          $script:fixtureMode='ops_busy';Assert-Refusal {Assert-OpsIdle} 'ops_busy'
+          $script:fixtureMode='bad_ops';Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'ops_status_unverified'
+          $script:fixtureMode='invalid_counter';Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'counter_invalid'
+          $script:fixtureMode='tree_changed';Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'process_tree_changed'
+          $script:fixtureMode='timeout';Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'drain_timeout'
+          $script:fixtureMode='idle';$script:lease=$false
+          Assert-Refusal {Wait-RecoveryDrain $script:clock $stamp} 'quiescence_unverified'
+          if($script:posts -ne 0){throw 'Drain observation mutated lease'}
+          Confirm-RecoveryMaintenanceReleased $stamp $token
+          if($script:posts -ne 0){throw 'Inactive lease received mutation'}
+          $script:lease=$true;$script:foreignLease=$true
+          Assert-Refusal {Confirm-RecoveryMaintenanceReleased $stamp $token} 'lease_release_unconfirmed'
+          if($script:posts -ne 1 -or -not $script:lease){throw 'Foreign lease changed'}
+          $script:foreignLease=$false
+          Confirm-RecoveryMaintenanceReleased $stamp $token
+          if($script:posts -ne 2 -or $script:lease){throw 'Own lease release/readback failed'}
+          $script:lease=$true;$script:fixtureMode='tree_changed'
+          Assert-Refusal {Confirm-RecoveryMaintenanceReleased $stamp $token} 'process_tree_changed'
+          if($script:posts -ne 2 -or -not $script:lease){throw 'Changed incumbent release attempted'}
+          Assert-Refusal {throw 'fixture-secret-never-print'} 'unclassified'
+          Write-Host 'RUNNER3396_DRAIN_SEQUENCE_AND_RELEASE_FIXTURES=PASS'
+
+      - name: Hosted Session 0 S4U ownership canary
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $id=[Security.Principal.WindowsIdentity]::GetCurrent()
+          $name='SMV2-CI-3396-'+[guid]::NewGuid().ToString('N')
+          $result=Join-Path (Get-Location).Path ($name+'.json')
+          $exe=(Get-Command python.exe -ErrorAction Stop).Source
+          $script=(Resolve-Path './test_s4u.py').Path
+          $action=New-ScheduledTaskAction -Execute $exe -Argument ('-I -B "'+$script+'" "'+$result+'"') -WorkingDirectory (Get-Location).Path
+          $principal=New-ScheduledTaskPrincipal -UserId $id.Name -LogonType S4U -RunLevel Limited
+          $settings=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+          try {
+            Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings|Out-Null
+            $prior=(Get-ScheduledTaskInfo -TaskName $name).LastRunTime
+            Start-ScheduledTask -TaskName $name
+            $deadline=(Get-Date).AddSeconds(100)
+            do {
+              Start-Sleep -Seconds 2
+              $t=Get-ScheduledTask -TaskName $name
+              $i=Get-ScheduledTaskInfo -TaskName $name
+              if($i.LastRunTime -gt $prior -and $t.State -eq 'Ready'){break}
+            }while((Get-Date) -lt $deadline)
+            if($i.LastRunTime -le $prior -or $t.State -ne 'Ready' -or $i.LastTaskResult -ne 0 -or -not (Test-Path -LiteralPath $result)){
+              throw "Hosted S4U fixture failed: result=$($i.LastTaskResult) state=$($t.State)"
+            }
+            $evidence=Get-Content -LiteralPath $result -Raw|ConvertFrom-Json
+            if($evidence.ok -ne $true -or $evidence.session -ne 0 -or $evidence.owned_job_fixture -ne $true -or $evidence.startup_reconciliation_fixture -ne $true){throw 'S4U evidence not verified'}
+            Write-Host 'RUNNER3396_HOSTED_S4U=PASS'
+          } finally {
+            $task=Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+            if($task){Unregister-ScheduledTask -TaskName $name -Confirm:$false}
+            if(Test-Path -LiteralPath $result){Remove-Item -LiteralPath $result -Force}
+          }
+
+      - name: Verify exact interrupted deployment rollback scope without live writes
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $text=Get-Content -LiteralPath '../Recover-RunnerDeployment4273.ps1' -Raw
+          foreach($needle in @('420b2ed09693a5eb71c431e062b0db5fe4c36e2c','aecbd18c1f1bc60e8596e0e0660d2df937d3f1e3','5eb754d6be8f5c92df75a35a329b34abe859c8ca','deployment_fenced -eq $true','Wait-RecoveryDrain','[IO.File]::Replace($temp,$journalPath,$backup)','Journal rollback backup or ACL unverified','New retained ownership not proven')){
+            if(-not $text.Contains($needle)){throw "Missing exact recovery fence: $needle"}
+          }
+          if($text.Contains('Replace-Protected $active') -or $text.Contains('initial_activation_recovery=@{') -or $text.Contains('Replace-Protected (Join-Path $code')){throw 'Unexpected supervisor replacement'}
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerDeployment4273.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Recovery parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','Get-JournalAclIdentity')},$true))
+          if($defs.Count -ne 2){throw 'Journal ACL guard definitions ambiguous'}
+          foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
+          # Exercise the same atomic rollback primitive against an isolated
+          # pending journal; retain exact old bytes and check existing ACL.
+          $root=Join-Path $env:TEMP ('smv2-4273-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root|Out-Null
+          try{
+            $journal=Join-Path $root 'intent.json';$temp=Join-Path $root 'restore.tmp';$backup=Join-Path $root 'pending.bak'
+            $old='{"schema":1,"source":"aecbd18c1f1bc60e8596e0e0660d2df937d3f1e3","pending":true}'
+            $new='{"schema":1,"source":"aecbd18c1f1bc60e8596e0e0660d2df937d3f1e3","pending":false}'
+            [IO.File]::WriteAllText($journal,$old,[Text.Encoding]::ASCII)
+            $originalAcl=Get-Acl -LiteralPath $journal
+            $acl=Get-JournalAclIdentity $originalAcl
+            [IO.File]::WriteAllText($temp,$new,[Text.Encoding]::ASCII)
+            [IO.File]::Replace($temp,$journal,$backup)
+            Set-Acl -LiteralPath $journal -AclObject $originalAcl
+            if([IO.File]::ReadAllText($journal) -cne $new){throw 'Restored journal bytes mismatch'}
+            if([IO.File]::ReadAllText($backup) -cne $old){throw 'Pending journal backup bytes mismatch'}
+            if((Get-JournalAclIdentity (Get-Acl -LiteralPath $journal)) -cne $acl){throw 'Restored journal access rules or ownership mismatch'}
+            $changed=Get-Acl -LiteralPath $journal
+            $changed.SetAccessRuleProtection((-not $changed.AreAccessRulesProtected),$true)
+            if((Get-JournalAclIdentity $changed) -ceq $acl){throw 'Changed ACL inheritance protection accepted'}
+            Write-Host 'RUNNER4273_EXACT_ROLLBACK_FIXTURE=PASS'
+          }finally{Remove-Item -LiteralPath $root -Recurse -Force}
+
+      - name: Verify exact second interrupted deployment rollback scope without live writes
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $text=Get-Content -LiteralPath '../Recover-RunnerDeployment3159.ps1' -Raw
+          foreach($needle in @('b1605f7eb4863006ee7d5cebe9d19b3ca21612fc','9c078a59d42580201e372cf861d6104f615938e6','5eb754d6be8f5c92df75a35a329b34abe859c8ca','deployment_fenced -eq $true','Wait-RecoveryDrain','Prior maintenance still active; no change','intent.json.pre-deploy-3159-49090496427-','[IO.File]::Replace($temp,$journalPath,$backup)','Journal rollback backup or ACL unverified','New retained ownership not proven')){
+            if(-not $text.Contains($needle)){throw "Missing exact recovery fence: $needle"}
+          }
+          if($text.Contains('Replace-Protected $active') -or $text.Contains('initial_activation_recovery=@{') -or $text.Contains('Replace-Protected (Join-Path $code')){throw 'Unexpected supervisor replacement'}
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerDeployment3159.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Recovery parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','Get-JournalAclIdentity')},$true))
+          if($defs.Count -ne 2){throw 'Journal ACL guard definitions ambiguous'}
+          foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
+          # Exercise the same atomic rollback primitive against an isolated
+          # pending journal; retain exact old bytes and check existing ACL.
+          $root=Join-Path $env:TEMP ('smv2-3159-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root|Out-Null
+          try{
+            $journal=Join-Path $root 'intent.json';$temp=Join-Path $root 'restore.tmp';$backup=Join-Path $root 'pending.bak'
+            $old='{"schema":1,"source":"9c078a59d42580201e372cf861d6104f615938e6","pending":true}'
+            $new='{"schema":1,"source":"9c078a59d42580201e372cf861d6104f615938e6","pending":false}'
+            [IO.File]::WriteAllText($journal,$old,[Text.Encoding]::ASCII)
+            $originalAcl=Get-Acl -LiteralPath $journal
+            $acl=Get-JournalAclIdentity $originalAcl
+            [IO.File]::WriteAllText($temp,$new,[Text.Encoding]::ASCII)
+            [IO.File]::Replace($temp,$journal,$backup)
+            Set-Acl -LiteralPath $journal -AclObject $originalAcl
+            if([IO.File]::ReadAllText($journal) -cne $new){throw 'Restored journal bytes mismatch'}
+            if([IO.File]::ReadAllText($backup) -cne $old){throw 'Pending journal backup bytes mismatch'}
+            if((Get-JournalAclIdentity (Get-Acl -LiteralPath $journal)) -cne $acl){throw 'Restored journal access rules or ownership mismatch'}
+            $changed=Get-Acl -LiteralPath $journal
+            $changed.SetAccessRuleProtection((-not $changed.AreAccessRulesProtected),$true)
+            if((Get-JournalAclIdentity $changed) -ceq $acl){throw 'Changed ACL inheritance protection accepted'}
+            Write-Host 'RUNNER3159_EXACT_ROLLBACK_FIXTURE=PASS'
+          }finally{Remove-Item -LiteralPath $root -Recurse -Force}
+
+      - name: Verify exact current interrupted deployment rollback scope without live writes
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $text=Get-Content -LiteralPath '../Recover-RunnerDeployment4725.ps1' -Raw
+          foreach($needle in @('6fa66878e24c0910c52a438c51ba1be6f037754c','8d5e2f17916dbf3faebfd29d74b5863c94dd0743','5eb754d6be8f5c92df75a35a329b34abe859c8ca','deployment_fenced -eq $true','Wait-RecoveryDrain','Prior maintenance still active; no change','intent.json.pre-deploy-4725-49678011135-','[IO.File]::Replace($temp,$journalPath,$backup)','Journal rollback backup or ACL unverified','New retained ownership not proven')){
+            if(-not $text.Contains($needle)){throw "Missing exact recovery fence: $needle"}
+          }
+          if($text.Contains('Replace-Protected $active') -or $text.Contains('initial_activation_recovery=@{') -or $text.Contains('Replace-Protected (Join-Path $code')){throw 'Unexpected supervisor replacement'}
+          if($text.IndexOf('[IO.FileMode]::CreateNew') -lt 0 -or $text.IndexOf('[IO.FileMode]::CreateNew') -gt $text.IndexOf('$handles[2].Kill()')){throw 'Stop-attempt intent missing before stop'}
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerDeployment4725.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Recovery parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','Get-JournalAclIdentity')},$true))
+          if($defs.Count -ne 2){throw 'Journal ACL guard definitions ambiguous'}
+          foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
+          # Exercise the same atomic rollback primitive against an isolated
+          # pending journal; retain exact old bytes and check existing ACL.
+          $root=Join-Path $env:TEMP ('smv2-4632-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root|Out-Null
+          try{
+            $journal=Join-Path $root 'intent.json';$temp=Join-Path $root 'restore.tmp';$backup=Join-Path $root 'pending.bak'
+            $old='{"schema":1,"source":"8d5e2f17916dbf3faebfd29d74b5863c94dd0743","pending":true}'
+            $new='{"schema":1,"source":"8d5e2f17916dbf3faebfd29d74b5863c94dd0743","pending":false}'
+            [IO.File]::WriteAllText($journal,$old,[Text.Encoding]::ASCII)
+            $originalAcl=Get-Acl -LiteralPath $journal
+            $acl=Get-JournalAclIdentity $originalAcl
+            [IO.File]::WriteAllText($temp,$new,[Text.Encoding]::ASCII)
+            [IO.File]::Replace($temp,$journal,$backup)
+            Set-Acl -LiteralPath $journal -AclObject $originalAcl
+            if([IO.File]::ReadAllText($journal) -cne $new){throw 'Restored journal bytes mismatch'}
+            if([IO.File]::ReadAllText($backup) -cne $old){throw 'Pending journal backup bytes mismatch'}
+            if((Get-JournalAclIdentity (Get-Acl -LiteralPath $journal)) -cne $acl){throw 'Restored journal access rules or ownership mismatch'}
+            $changed=Get-Acl -LiteralPath $journal
+            $changed.SetAccessRuleProtection((-not $changed.AreAccessRulesProtected),$true)
+            if((Get-JournalAclIdentity $changed) -ceq $acl){throw 'Changed ACL inheritance protection accepted'}
+            Write-Host 'RUNNER4725_EXACT_ROLLBACK_FIXTURE=PASS'
+          }finally{Remove-Item -LiteralPath $root -Recurse -Force}
+
+
+      - name: Exercise bounded final-drain contention without service mutation
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Recover-RunnerDeployment4725.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Recovery parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Need','Get-RecoveryFailureCode','Wait-RecoveryFinalDrain')},$true))
+          if($defs.Count -ne 3){throw 'Final drain fixture function definitions ambiguous'}
+          foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
+          $clock=[pscustomobject]@{Elapsed=[pscustomobject]@{TotalSeconds=0}}
+          $script:drains=0;$script:proofs=0
+          function Wait-RecoveryDrain($clock,[string]$stamp){
+            if($stamp -cne 'exact-tree'){throw 'Changed test identity'}
+            $script:drains++
+          }
+          function Start-Sleep([int]$Seconds){$clock.Elapsed.TotalSeconds+=$Seconds}
+          # Every retry restarts the full drain and final proof.
+          $busy=@('Final drain no longer proven','Ops job active','Renderer not idle; no interruption','Additional child process present; preserve incumbent')
+          Wait-RecoveryFinalDrain $clock 'exact-tree' {
+            $script:proofs++
+            if($script:proofs -le $busy.Count){throw $busy[$script:proofs-1]}
+          }
+          if($script:drains -ne 5 -or $script:proofs -ne 5 -or $clock.Elapsed.TotalSeconds -ne 12){throw 'Transient final drain did not revalidate'}
+          foreach($failure in @('runner quiescence counters missing or invalid','runner quiescence unverifiable','Process tree changed after source verification','Original source changed during drain','Ops status unverified','Renderer counter not verified')){
+            $script:drains=0;$script:proofs=0;$clock.Elapsed.TotalSeconds=0
+            $refused=$false
+            try{Wait-RecoveryFinalDrain $clock 'exact-tree' {$script:proofs++;throw $failure}}catch{if($_.Exception.Message -ne $failure){throw};$refused=$true}
+            if(-not $refused -or $script:drains -ne 1 -or $script:proofs -ne 1 -or $clock.Elapsed.TotalSeconds -ne 0){throw 'Hard fence was retried'}
+          }
+          $script:drains=0;$script:proofs=0;$clock.Elapsed.TotalSeconds=477
+          $refused=$false
+          try{Wait-RecoveryFinalDrain $clock 'exact-tree' {$script:proofs++;throw 'Final drain no longer proven'}}catch{if($_.Exception.Message -ne 'Workload did not drain within bounded window'){throw};$refused=$true}
+          if(-not $refused -or $script:drains -ne 1 -or $script:proofs -ne 1 -or $clock.Elapsed.TotalSeconds -ne 480){throw 'Original budget replenished'}
+          $script:drains=0;$script:proofs=0;$clock.Elapsed.TotalSeconds=479
+          $refused=$false
+          try{Wait-RecoveryFinalDrain $clock 'exact-tree' {$script:proofs++;$clock.Elapsed.TotalSeconds=481}}catch{if($_.Exception.Message -ne 'Workload did not drain within bounded window'){throw};$refused=$true}
+          if(-not $refused -or $script:proofs -ne 1){throw 'Expired proof accepted'}
+          $text=Get-Content -LiteralPath '../Recover-RunnerDeployment4725.ps1' -Raw
+          if($text.IndexOf('Wait-RecoveryFinalDrain $clock $stamp {') -gt $text.IndexOf('[IO.FileMode]::CreateNew') -or $text.IndexOf('[IO.FileMode]::CreateNew') -gt $text.IndexOf('$handles[2].Kill()')){throw 'Final proof/stop intent order invalid'}
+          Write-Host 'RUNNER4725_FINAL_DRAIN_CONTENTION_FIXTURE=PASS'
+
+      - name: Assert exact repeated-deploy recovery installs reviewed supervisor before boot
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $s=Get-Content -LiteralPath '../Recover-RunnerDeployment4729.ps1' -Raw
+          foreach($required in @('49696789272','e0f7d9fb4578c5f60d2e16a1f81816be5ff5c002','deployment-4725-49678011135-stop-attempted.json','[IO.FileMode]::CreateNew','Get-JournalAclIdentity','Replace-VerifiedSupervisorFile $active','supervisor_commit=$Commit runner_source=$source')){
+            if(-not $s.Contains($required)){throw "Repeated incident recovery contract missing: $required"}
+          }
+          $stop=$s.IndexOf('RUNNER4729_RECOVERY_EXACT_STOP=PASS')
+          $install=$s.IndexOf('$stage=''install-approved-supervisor''')
+          $start=$s.IndexOf('Start-ScheduledTask -TaskName $taskName')
+          if($stop -lt 0 -or $install -le $stop -or $start -le $install){throw 'Unsafe supervisor installation ordering'}
+
+
+      - name: Observed stop submits exactly one control call on success and refusal
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '../Deploy-SMService.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Deployment parser error'}
+          $defs=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-RunnerObservedStop'},$true))
+          if($defs.Count -ne 1){throw 'Observed stop fixture ambiguous'}
+          . ([scriptblock]::Create($defs[0].Extent.Text))
+          $env:SMV2_STOP_FIXTURE=Join-Path $env:TEMP ('smv2-stop-fixture-'+[guid]::NewGuid().ToString('N'))
+          function Get-RunnerDrainObservation { param($Root) throw 'synthetic unavailable observation' }
+          function Invoke-RunnerSupervisorControl {
+            param($Operation,$Token)
+            if($Operation -cne 'stop' -or $Token -cnotmatch '^[a-f0-9]{64}$'){throw 'fixture contract invalid'}
+            Add-Content -LiteralPath $env:SMV2_STOP_FIXTURE -Value 'stop'
+            Start-Sleep -Milliseconds 500
+            if($Token -eq ('b'*64)){throw 'synthetic refused stop'}
+            [pscustomobject]@{state='stopped';deployment_fenced=$true}
+          }
+          try{
+            $state=Invoke-RunnerObservedStop -Token ('a'*64) -Root 'unused'
+            if($state.state -cne 'stopped' -or $state.deployment_fenced -ne $true){throw 'Stop result lost'}
+            $refused=$false
+            try{Invoke-RunnerObservedStop -Token ('b'*64) -Root 'unused' | Out-Null}catch{$refused=$true}
+            if(-not $refused){throw 'Refused stop treated as success'}
+            if(@(Get-Content -LiteralPath $env:SMV2_STOP_FIXTURE).Count -ne 2){throw 'Unexpected duplicate stop'}
+            Write-Host 'RUNNER_OBSERVED_STOP_FIXTURE=PASS'
+          }finally{Remove-Item -LiteralPath $env:SMV2_STOP_FIXTURE -Force -ErrorAction SilentlyContinue}

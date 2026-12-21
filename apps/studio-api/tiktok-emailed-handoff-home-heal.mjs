@@ -17,7 +17,7 @@ import {
   normalizeTikTokDraftStatus,
   TIKTOK_EMAILED_DRAFT_STATUSES,
 } from "./tiktok-emailed-handoff.mjs";
-import { supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
+import { patchOutputReceipts, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
 
 export const TIKTOK_HANDOFF_HOME_HEAL_RECEIPT = "Studio_TikTok_Handoff_Home_Heal_v1";
 export const TIKTOK_HANDOFF_HOME_PAST_DUE_IDS = Object.freeze([
@@ -155,7 +155,8 @@ export async function studioHealTikTokEmailedHandoffPastDue(env, options = {}) {
   const select = [
     "airtable_record_id", "output_number", "platform", "tiktok_draft_status",
     "review_status", "output_status", "do_not_publish", "test_run_id",
-    "published_at", "platform_post_url", "scheduled_post_date", "error_messages",
+    "published_at", "platform_post_url", "scheduled_post_date", "publish_status",
+    "publish_hold_reason", "auto_publish_enabled", "error_messages:studio_home_overview_error_messages",
   ].join(",");
   const rows = await loadHandoffRows(env, { due, select, limit, allow });
 
@@ -166,9 +167,10 @@ export async function studioHealTikTokEmailedHandoffPastDue(env, options = {}) {
     if (!patch) continue;
     const already = Boolean(bagOf(row)[TIKTOK_HANDOFF_HOME_HEAL_RECEIPT]) && !patch.needsStamp;
     if (!already) {
-      await supabaseRest(env,
+      const updated = await patchOutputReceipts(env,
         "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
-        { method: "PATCH", body: patch.body });
+        { method: "PATCH", body: patch.body, scannedBag: row.error_messages, scannedRow: row });
+      if (updated == null) continue;
     }
     dirtyIds.push(row.airtable_record_id);
     healed.push({

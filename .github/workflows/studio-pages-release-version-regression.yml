@@ -12,8 +12,8 @@ permissions:
   contents: read
 jobs:
   release-version-regression:
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,3 +61,10 @@ jobs:
       - name: Manual Production and background operations routing (#4273)
         run: |
           node --test apps/studio-api/manual-production-list.test.mjs apps/studio-api/production-output-diagnostics.test.mjs apps/studio-web/production-boundary-4273.test.mjs apps/studio-web/pages-production-deploy-contract.test.mjs
+      - name: Browser layout verification before merge (same as protected Pages deploy)
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/studio-layout" --no-save playwright@1.56.1
+          "$RUNNER_TEMP/studio-layout/node_modules/.bin/playwright" install chromium
+          STUDIO_LAYOUT_CHROMIUM_ONLY=1 NODE_PATH="$RUNNER_TEMP/studio-layout/node_modules" node apps/studio-web/pipeline-mobile-headings.browser.cjs

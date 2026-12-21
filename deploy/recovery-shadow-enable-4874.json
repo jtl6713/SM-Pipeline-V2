@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "operation": "enable_shadow_only",
+  "target": "studio-recovery-worker",
+  "actions_enabled": false,
+  "crons": ["*/5 * * * *"],
+  "reason": "#4874 first independently verified scheduled read-only observation; existing recovery ownership unchanged."
+}

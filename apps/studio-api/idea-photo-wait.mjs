@@ -152,8 +152,13 @@ export function ideaLibraryNeighborhoodAnchor({ neighborhoodKey, neighborhoodSub
   const normalize = value => String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   const area = ideaLibraryHasToken(normalize(location), neighborhoodKey)
     || ideaLibraryHasToken(normalize(name), neighborhoodKey);
-  return area && (!neighborhoodSubjectKeys.length
-    || ideaLibraryFieldHits(normalize(haystack), neighborhoodSubjectKeys).length > 0);
+  // A nightscape is a nighttime scene, not a literal catalog keyword.
+  // This equivalence is only used after a classified neighborhood hit.
+  const subjectKeys = neighborhoodSubjectKeys.includes("nightscape")
+    ? [...new Set([...neighborhoodSubjectKeys, "night", "nighttime", "nightlife"])]
+    : neighborhoodSubjectKeys;
+  return area && (!subjectKeys.length
+    || ideaLibraryFieldHits(normalize(haystack), subjectKeys).length > 0);
 }
 
 export function buildIdeaLibraryKeys({ primaryLocation = "", neighborhood = "", title = "", summary = "", query = "" } = {}) {
@@ -414,16 +419,91 @@ export function exploreIdeaNeedsApproval({
     && String(candidateStatus || "").trim().toLowerCase() !== "approved";
 }
 
+// A verified intersection may be a suggested shooting anchor rather than a
+// required landmark. Keep the exceptions keyed by geographic alias, not Idea
+// ID. Add new aliases only with classified-location evidence and regression
+// fixtures; arbitrary streets/landmarks must not fall back to their area.
+const IDEA_NEIGHBORHOOD_INTERSECTION_ALIASES = new Map([
+  ["wilshire and normandie", { neighborhood: "koreatown", market: "los angeles", streets: ["wilshire", "normandie"] }],
+  ["wilshire normandie", { neighborhood: "koreatown", market: "los angeles", streets: ["wilshire", "normandie"] }],
+]);
+
+function broaderIntersectionBriefMatches(idea, asset, target, normalize) {
+  const alias = IDEA_NEIGHBORHOOD_INTERSECTION_ALIASES.get(target);
+  if (!alias || normalize(idea.Neighborhood_or_Area) !== alias.neighborhood ||
+      String(idea.Asset_Sourcing_Mode || "").toLowerCase() !== "existing" ||
+      Number(idea.Required_New_Image_Count || 0) > 0 || idea.Initiative) return false;
+  const title = normalize(idea.Candidate_Title);
+  const summary = normalize(idea.Idea_Summary);
+  // The editorial brief must expressly be about the whole area. Any mention
+  // of the specific streets/intersection in editorial requirements wins.
+  const editorial = normalize([idea.Candidate_Title, idea.Idea_Summary,
+    idea.Required_Assets, idea.Suggested_Visuals, idea.Production_Notes].join(" "));
+  if (!ideaLibraryHasToken(title + " " + summary, alias.neighborhood) ||
+      alias.streets.some(street => ideaLibraryHasToken(editorial, street)) ||
+      /\b(intersection|corner|junction|crossroads)\b/.test(editorial)) return false;
+  // Require the same exact profile as well as actual classified locality,
+  // even if a library-wide search is enabled. Names alone are not geography.
+  const ip = idea.Content_Profile, ap = asset.Content_Profile;
+  if (!Array.isArray(ip) || ip.length !== 1 || !ip[0] ||
+      !Array.isArray(ap) || ap.length !== 1 || ip[0] !== ap[0] ||
+      asset.Media_Class !== "Image" || asset.Asset_Role !== "Raw Photo" ||
+      asset.Classification_Status !== "Classified" || asset.Rights_Status !== "Owned") return false;
+  const location = normalize(asset.Location);
+  if (!ideaLibraryHasToken(location, alias.market) ||
+      !ideaLibraryHasToken(location, alias.neighborhood)) return false;
+  const { neighborhoodKey, neighborhoodSubjectKeys } =
+    ideaLibraryNeighborhoodContext(idea.Primary_Location, idea.Neighborhood_or_Area,
+      idea.Candidate_Title, idea.Idea_Summary);
+  if (!neighborhoodKey || !neighborhoodSubjectKeys.length) return false;
+  const subjectEvidence = normalize([asset.Asset_Description, asset.Description,
+    asset.Visible_Subjects, asset.AI_Tags, asset.Time_Of_Day].join(" "));
+  return ideaLibraryNeighborhoodAnchor({ neighborhoodKey, neighborhoodSubjectKeys,
+    location, name: "", haystack: subjectEvidence });
+}
+
 // A named-place acquisition brief requires the actual municipality or neighborhood,
 // not generic words from its checklist or another idea in the same profile.
 export function acquisitionPhotoLocationMatches(ideaFields = {}, assetFields = {}) {
-  if (ideaFields.Initiative !== "Shining Beyond Downtown") return true;
   const norm = value => String(value || "").normalize("NFKD").replace(/\p{M}/gu,"")
     .toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
   const target = norm(String(ideaFields.Primary_Location || "").split(",")[0]);
   const components = String(assetFields.Location || "").split(",").map(norm).filter(Boolean);
-  if (!target || !components.length) return false;
-  return components.includes(target);
+  if (ideaFields.Initiative === "Shining Beyond Downtown") {
+    return Boolean(target && components.length && components.includes(target));
+  }
+  // Fuzzy ranking is a discovery aid, not geographic proof. A structured
+  // location brief needs its distinctive place in the classified Location.
+  // Never count a generic overlap (center, murals, park, island) as proof.
+  // Leave citywide/topic-only and explicit multi-location briefs to their
+  // existing subject matching path; do not narrow manual library search.
+  if (!target || /\b(city\s*wide|multiple locations|various locations|throughout|across)\b/.test(target)) return true;
+  const cityOnly = new Set(["chicago","los angeles","miami","miami beach","new york","new york city","nyc","manhattan","brooklyn","queens","bronx"]);
+  if (cityOnly.has(target)) return true;
+  const geographic = target.split(/\s+/).filter(token =>
+    !["the","a","an","of","at","in","murals","mural","boardwalk","terminal"].includes(token));
+  // No specific named location in a generic one-word brief.
+  if (geographic.length === 0 || (geographic.length === 1 &&
+      (IDEA_LIBRARY_AMBIGUOUS_PLACE_TOKENS.has(geographic[0]) || IDEA_LIBRARY_WEAK_TOKENS.has(geographic[0])))) return true;
+  const location = components.join(" ");
+  const subject = norm([assetFields["Asset Name"], assetFields.Asset_Description, assetFields.Description, assetFields.Location].join(" "));
+  const title = norm(ideaFields.Candidate_Title);
+  const brief = norm([ideaFields.Candidate_Title, ideaFields.Idea_Summary].join(" "));
+  // The Pilsen neighborhood mural brief is broader than its suggested 16th
+  // Street anchor. A street-specific title/summary still needs street evidence.
+  const neighborhoodMural = target === "16th street murals" &&
+    norm(ideaFields.Neighborhood_or_Area) === "pilsen" &&
+    /\bpilsen\b/.test(title) && /\bmurals?\b/.test(brief) &&
+    !/\b(16th|sixteenth|street|avenue|block|intersection)\b/.test(brief) &&
+    components.includes("pilsen") && components.every(x=>["pilsen","chicago","illinois","il","usa","united states"].includes(x));
+  const matchesPlace = geographic.every(token => ideaLibraryHasToken(location, token));
+  if (!matchesPlace && !neighborhoodMural &&
+      !broaderIntersectionBriefMatches(ideaFields, assetFields, target, norm)) return false;
+  if (/\bmurals?\b/.test(target) && !ideaLibraryFieldHits(subject, ["mural"]).length) return false;
+  // Generic Cultural Center photography is not evidence of the dome itself.
+  if (target === "chicago cultural center" && /\btiffany dome\b/.test(title) &&
+      !/\bdome\b/.test(subject)) return false;
+  return true;
 }
 
 export const selectLegacyIdeaListenerCandidates = selectProfileFairIdeaPhotoCandidates;
@@ -480,7 +560,7 @@ export function selectMatchedPhotos({ matches, min, max, pendingBatchIds, force 
 export const IDEA_MANAGE_PHOTO_PAUSE_RE = /^ez-photo-manage-pause=([^\n]+)$/im;
 
 export function ideaManagePhotoPauseUntil(notes) {
-  const match = String(notes || "").match(IDEA_MANAGE_PHOTO_PAUSE_RE);
+  const match = ideaMachineNoteLines(notes).join("\n").match(IDEA_MANAGE_PHOTO_PAUSE_RE);
   if (!match) return null;
   const ms = Date.parse(String(match[1] || "").trim());
   return Number.isFinite(ms) ? ms : null;
@@ -615,10 +695,20 @@ function ideaSaveInt(value, min, max, label) {
 
 export const IDEA_MACHINE_NOTE_PREFIX = /^(origin|media_asset_ids|cited_trend|cluster|ez-input|ez-photo-manage-pause)=/i;
 
+// Some legacy note writes escaped line separators inside a machine-only
+// line. Decode only a separator preceding a recognized machine key; never
+// unescape a human creative brief or arbitrary JSON.
+function ideaMachineNoteLines(notes) {
+  return String(notes || "").split(/\r?\n/).flatMap(line =>
+    IDEA_MACHINE_NOTE_PREFIX.test(line.trim())
+      ? line.split(/\\(?:r\\n|n)(?=(?:origin|media_asset_ids|cited_trend|cluster|ez-input|ez-photo-manage-pause)=)/i)
+      : [line]);
+}
+
 export function parseIdeaMachineNotes(notes) {
   const machine = [];
   const user = [];
-  for (const line of String(notes || "").split(/\r?\n/)) {
+  for (const line of ideaMachineNoteLines(notes)) {
     if (IDEA_MACHINE_NOTE_PREFIX.test(line.trim())) machine.push(line.trim());
     else if (String(line || "").trim()) user.push(line);
   }
@@ -626,7 +716,7 @@ export function parseIdeaMachineNotes(notes) {
 }
 
 export function parseIdeaNotedMediaIds(notes) {
-  const match = String(notes || "").match(/media_asset_ids=([^\n]+)/i);
+  const match = ideaMachineNoteLines(notes).join("\n").match(/media_asset_ids=([^\n]+)/i);
   if (!match) return [];
   return [...new Set(match[1].split(/[,\s]+/).map((value) => String(value || "").trim()).filter((id) => /^rec[A-Za-z0-9]+$/.test(id)))];
 }
@@ -758,6 +848,8 @@ export function ideaProductionConfigFields(payload, existingNotes = "", photoWai
     throw new Error("Minimum photo count cannot exceed maximum");
   }
 
+  // A settings-only save on an explicitly selected ordinary Idea cannot change its media authority.
+  const preserveCandidateMedia = photoWait.preserveCandidateMedia === true && !Object.hasOwn(payload, "library_asset_ids");
   const imageModeRaw = String(payload.carousel_image_mode || "").trim();
   if (imageModeRaw) {
     const imageMode = imageModeRaw === "Wait for matching photos" ? "Manual Upload" : imageModeRaw;
@@ -768,7 +860,9 @@ export function ideaProductionConfigFields(payload, existingNotes = "", photoWai
     if (imageModeRaw === "Wait for matching photos" && !fields.Production_Carousel_Slide_Count_Mode) {
       fields.Production_Carousel_Slide_Count_Mode = "Target range";
     }
-    if (imageModeRaw === "Wait for matching photos") {
+    if (preserveCandidateMedia) {
+      // The scoped candidate media action alone owns the confirmed selection and wait state.
+    } else if (imageModeRaw === "Wait for matching photos") {
       // Re-saving an already-ready photo idea must not silently put it back
       // in Listening for photos. Only re-arm the listener if the current
       // selected assets no longer satisfy the requested minimum.
@@ -791,7 +885,7 @@ export function ideaProductionConfigFields(payload, existingNotes = "", photoWai
   }
 
   const libraryIdsRaw = ideaLibraryAssetIdsFromPayload(payload);
-  const libraryIds = imageModeRaw === "Make AI Generated" ? [] : libraryIdsRaw;
+  const libraryIds = preserveCandidateMedia ? null : imageModeRaw === "Make AI Generated" ? [] : libraryIdsRaw;
   if (libraryIds !== null) {
     fields.Studio_Matched_Media_Assets = libraryIds;
   }

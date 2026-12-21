@@ -1,0 +1,151 @@
+name: Issue 4632 two original narration R3 preparations
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue4632-governed-existing-audio-r3.py'
+      - '.github/workflows/issue4632-existing-audio-r3.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue4632-governed-existing-audio-r3.py'
+      - '.github/workflows/issue4632-existing-audio-r3.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: issue4632-existing-audio-r3
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          python -m py_compile repair/scripts/issue4632-governed-existing-audio-r3.py
+          python repair/scripts/issue4632-governed-existing-audio-r3.py --self-test
+          python - <<'PY'
+          from pathlib import Path
+          s=Path('repair/scripts/issue4632-governed-existing-audio-r3.py').read_text()
+          w=Path('.github/workflows/issue4632-existing-audio-r3.yml').read_text()
+          assert 'deadline=$((SECONDS + 180))' in w and 'while (( SECONDS < deadline ))' in w
+          # Inspect executable recovery body, not this self-referential test.
+          body=w.split('\n  exact-preparation:\n',1)[1]
+          assert body.count('-X POST "$BASE/api/shell"')==1
+          assert 'for attempt in $(seq 1 1); do' in body
+          assert body.index('while (( SECONDS < deadline ))') < body.index('-X POST "$BASE/api/shell"')
+          assert s.index('present=os.path.lexists(marker)') < s.index('process_governed_exact_recovery(TARGETS')
+          assert 'expected_runner_release_unverified' in s and 'local_runner_release_unverified' in s
+          assert '2026-12-16-governors-generated-column-4632' in s
+          assert 'w.get("coordination_store_id")==store_id' in s
+          assert 'capacity_deadline=time.monotonic()+90' in s
+          assert s.count('process_governed_exact_recovery(TARGETS')==1 and 'session.post(' not in s
+          assert 'validate_current=validate_current' in s and 'record_attempt=record_attempt' in s and 'verify_result=verify_result' in s
+          assert 'state(n)==before' in s and 'marker.open("x"' in s
+          assert 'preserve(after)==preserve(before[0])' in s and 'receipt_matches(receipt,identity' in s
+          assert 'read_committed_fanout' in s and 'governor_fence' in s
+          assert 'require(not os.path.lexists(marker),"prior_attempt_reconciliation_required")' in s
+          for token in ('requests.patch','requests.put','requests.delete','/rpc/','/publish','/stages/r4','/jobs/studio-produce/resume','synthesize_voiceover'):
+              assert token not in s
+          PY
+  exact-preparation:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 31
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare two exact original narration destinations through protected Ops
+        shell: bash
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          python - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          source=Path('repair/scripts/issue4632-governed-existing-audio-r3.py')
+          sha=os.environ['GITHUB_SHA']
+          assert re.fullmatch(r'[0-9a-f]{40}',sha)
+          expected=hashlib.sha256(source.read_bytes()).hexdigest()
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('issue4632-governed-existing-audio-r3-'+[guid]::NewGuid().ToString('N')+'.py');"
+            f"Invoke-WebRequest -Uri '{url}' -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};"
+            "try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          # Wait only on authenticated read-only status. Never retry a shell
+          # submission after an uncertain response; the original job and
+          # per-output attempt markers remain authoritative.
+          idle=false
+          deadline=$((SECONDS + 180))
+          while (( SECONDS < deadline )); do
+            curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$BASE/api/status" -o /tmp/ops-idle.json
+            jq -e '.ok==true and has("activeJobId") and (.activeJobId==null or ((.activeJobId|type)=="string" and (.activeJobId|length)>0))' /tmp/ops-idle.json >/dev/null
+            if jq -e '.activeJobId==null' /tmp/ops-idle.json >/dev/null; then idle=true; break; fi
+            echo "OPS_ADMISSION_WAIT: existing protected job active"
+            sleep 10
+          done
+          if [[ "$idle" != true ]]; then echo DIAGNOSTIC_DEFERRED_OPS_BUSY; exit 1; fi
+          job=''
+          for attempt in $(seq 1 1); do
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "audit_ops_http=$code"; exit 1; }
+            sleep 5
+          done
+          test -n "$job"
+          echo "audit_job_id=$job"
+          for attempt in $(seq 1 400); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          lines=job.get('log','').splitlines()
+          proofs=[]
+          for line in lines:
+              if re.fullmatch(r'EXISTING_AUDIO_R3_4632=\{.*\}',line):
+                  value=json.loads(line.split('=',1)[1])
+                  assert set(value)=={'output','status'} and value['output'] in (12892,12911)
+                  assert value['status'] in ('prepared_original_audio','capacity_deferred','prior_attempt_reconciliation_required')
+                  print(line)
+                  proofs.append(value)
+              elif re.fullmatch(r'EXISTING_AUDIO_R3_4632_BLOCKED=[A-Za-z0-9_]+',line): print(line)
+              elif re.fullmatch(r'R3_WORKLOAD_4632=\{.*\}',line):
+                  counts=json.loads(line.split('=',1)[1])
+                  assert set(counts)=={'queued_jobs','runnable_queued_jobs','active_jobs','active_worker_heavy','active_exact_preparation'}
+                  assert counts['runnable_queued_jobs'] <= counts['queued_jobs'] and counts['active_exact_preparation'] <= 1
+                  assert all(type(v) is int and v>=0 for v in counts.values())
+                  print(line)
+              elif re.fullmatch(r'R3_(?:MARKER|STAGE_HTTP)_4632=\{.*\}',line):
+                  value=json.loads(line.split('=',1)[1])
+                  assert value.get('output') in (12892,12911)
+                  if line.startswith('R3_MARKER_'):
+                      assert set(value)=={'output','present'} and type(value['present']) is bool
+                  else:
+                      assert set(value)=={'output','dry_run','http_status'} and type(value['dry_run']) is bool and type(value['http_status']) is int
+                  print(line)
+          assert job['status']=='ok'
+          assert sorted(x['output'] for x in proofs if x.get('status') in ('prepared_original_audio',))==[12892,12911]
+          PY

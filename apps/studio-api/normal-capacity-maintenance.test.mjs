@@ -100,3 +100,22 @@ test("4208 finished-video guarded continuation is a separate durable lease befor
  assert.match(beforeReturn,/resumeAzFinishedVideoRequests\(env, ctx, \{ guarded: true, scheduledTime: scheduledAt \}\)/);
  assert.ok(beforeReturn.indexOf("4208_FINISHED_VIDEO_RESUME")<beforeReturn.lastIndexOf("return;"));
 });
+
+test("4874 candidate watcher releases only its own proven unstarted lease; ambiguous started work remains fenced",async()=>{
+ const b=bucket(),options={now:()=>at,owner:()=>"first"};let checks=0,ran=0;
+ assert.equal((await runNormalCapacityMaintenance(b,"candidate-media-watch",async()=>++ran,{...options,healthy:()=>++checks===1})).status,"unavailable");
+ assert.equal(ran,0);
+ assert.deepEqual(JSON.parse([...b.store.values()][0].body),{owner:null,expires_ms:0});
+ assert.equal((await runNormalCapacityMaintenance(b,"candidate-media-watch",async()=>++ran,{...options,owner:()=>"second"})).status,"returned");
+ assert.equal(ran,1);
+ await assert.rejects(runNormalCapacityMaintenance(b,"candidate-media-watch",async()=>{ran++;throw Error("uncertain after start");},{...options,owner:()=>"third"}));
+ assert.equal((await runNormalCapacityMaintenance(b,"candidate-media-watch",async()=>++ran,{...options,owner:()=>"fourth"})).status,"busy");
+ assert.equal(ran,2);
+});
+test("4874 unstarted release cannot replace another native lease token",async()=>{
+ const b=bucket(),orig=b.get;let gets=0;
+ b.get=async key=>{gets++;if(gets===3){const cur=await orig(key);await b.put(key,JSON.stringify({owner:"unrelated",expires_ms:at+1800000}),{onlyIf:{etagMatches:cur.etag}});}return orig(key);};
+ let checks=0;
+ assert.equal((await runNormalCapacityMaintenance(b,"candidate-media-watch",async()=>assert.fail("must not execute"),{now:()=>at,owner:()=>"first",healthy:()=>++checks===1})).status,"unavailable");
+ assert.equal(JSON.parse([...b.store.values()][0].body).owner,"unrelated");
+});

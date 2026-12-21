@@ -136,6 +136,7 @@ def select_outputs(
     output_record_id: str | None = None,
     test_run_id: str | None = None,
     max_records: int = MAX_RECORDS,
+    identity_only: bool = False,
 ) -> list[dict[str, Any]]:
     if output_record_id:
         formula = lettering_exact_output_formula(output_record_id, test_run_id or "")
@@ -146,6 +147,7 @@ def select_outputs(
         PLATFORM_OUTPUTS_TABLE,
         formula=formula,
         max_records=max_records,
+        **({"fields": ["Output_ID"]} if identity_only else {}),
     )
 
 
@@ -166,6 +168,11 @@ def process_one(
         return {"processed": False, "reason": "no_eligible_platform_output"}
 
     output = outputs[0]
+    # Exact owned Meta galleries use the governed native producer; the legacy
+    # lettering endpoint must never race or rewrite a verified package.
+    from studio_produce.native_gallery import owned_gallery
+    if owned_gallery(output):
+        return {"processed": False, "reason": "native_gallery_owned_by_producer", "output_record_id": output["id"]}
     json_field, clips = _clips_from_output(output)
     if not clips:
         return {
@@ -275,6 +282,9 @@ def process_batch(
         output_record_id=output_record_id,
         test_run_id=test_run_id,
         max_records=max_runs,
+        # Each selected ID is reselected by the original exact formula in
+        # process_one before ownership, clips, or mutation are considered.
+        identity_only=True,
     )
     if not outputs:
         return [{"processed": False, "reason": "no_eligible_platform_output"}]

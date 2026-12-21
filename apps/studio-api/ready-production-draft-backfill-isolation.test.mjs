@@ -32,9 +32,22 @@ test("automatic library recovery uses canonical claim and full readback before m
   assert.match(delivery,/listSupabaseReadyAutomaticLibraryDrafts\(env,\{limit\}\)/);
   assert.match(delivery,/const libraryRecovery=autonomousLibraryRecoveryEvidence\(idea,requestRecord\)/);
   assert.match(delivery,/canonical\.length!==1\|\|canonical\[0\]\.id!==requestRecord\.id/);
-  assert.match(source,/if\(!libraryRecovery\)await attachItem4LibraryAssetIds/);
-  assert.match(source,/reason==="resume_missing_assets"&&autonomousMasterMediaIds/);
-  const hour=source.slice(source.indexOf("  if (harvestThisHour) {"),source.indexOf("  // Manual / dry-run: one idea."));
+  const claim=source.slice(source.indexOf("async function processReadyProductionClaim("),source.indexOf("async function studioReadyProductionCronResume("));
+  assert.match(claim,/const listenerOwned=Boolean\(requestRecord && ordinaryPhotoReadyDraft/);
+  assert.match(claim,/if \(!manualAssetSelection\) \{\s*if\(selectedResume\)\{/);
+  const resume=claim.slice(claim.indexOf("if(selectedResume){"),claim.indexOf("}else if(!libraryRecovery && !listenerOwned)"));
+  assert.match(resume,/await withIdeaDraftAdmissionLease/);
+  assert.match(resume,/await verifyEmptySelectedDraftRequest/);
+  assert.match(resume,/await qualifyAutomaticSelection/);
+  assert.match(resume,/await assertOwned\(\);\s*await attachItem4LibraryAssetIds/);
+  assert.match(claim,/\}else if\(!libraryRecovery && !listenerOwned\)await attachItem4LibraryAssetIds/);
+  assert.match(claim,/await finishAutonomousProductionRequest/);
+  const autonomous=await readFile(new URL("./worker-functions-06.mjs",import.meta.url),"utf8");
+  assert.match(autonomous,/reason==="resume_missing_assets"&&autonomousMasterMediaIds/);
+  const start=autonomous.indexOf("  if (harvestThisHour) {");
+  const end=autonomous.indexOf("  // Manual / dry-run: one idea.",start);
+  assert.ok(start>=0&&end>start);
+  const hour=autonomous.slice(start,end);
   assert.ok(hour.indexOf("await resumeAutonomousDrafts")<hour.indexOf("await fillAutonomousScheduledHour"));
 });
 

@@ -29,11 +29,13 @@ jobs:
           from pathlib import Path
           import re
           names = [Path('apps/studio-api/worker.js'), *sorted(Path('apps/studio-api').glob('worker-functions-*.mjs'))]
-          assert len(names)==5, [str(x) for x in names]
+          assert len(names)>=7, [str(x) for x in names]
+          assert [p.name for p in names[1:]] == [f"worker-functions-{i:02}.mjs" for i in range(1,len(names))], "Worker module numbering must be contiguous"
           for p in names:
               size=p.stat().st_size
               print(f'{p}: {size} bytes')
               assert 0<size<1000000, f'{p} exceeds the GitHub Contents API limit'
+              assert size<850000, f'{p} exceeds the 850 KB engineering budget; extract a cohesive module before growing further'
           worker = names[0].read_text()
           extracts = set(re.findall(r'/\*__STUDIO_WORKER_EXTRACT:([^*]+)__\*/', worker))
           missing = []

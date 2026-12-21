@@ -118,4 +118,5 @@ test("Worker's minute cron owns the bounded Supabase-only repair independently o
   assert.match(worker,/ctx\.waitUntil\(sweepR4TypedMetadataRecovery\(env, \{ limit: 4 \}\)/);
   const source=readFileSync(new URL("./r4-typed-metadata-recovery.mjs",import.meta.url),"utf8");
   assert.doesNotMatch(source,/\b(?:review_status|publish_status|scheduled_post_date|auto_publish_enabled|do_not_publish)\s*:\s*(?:"Approved"|"Ready to Schedule"|true|false)/);
+  assert.match(source,/error_messages:studio_home_overview_error_messages/);
 });

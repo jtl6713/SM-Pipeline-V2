@@ -19,7 +19,7 @@ export function concurrentRunnerReady(h) {
 export async function readConcurrentRunnerReady(fetcher=fetch) {
   try {
     const r=await fetcher("https://pipeline.chicagoshining.com/health", {
-      headers:{Accept:"application/json","Cache-Control":"no-cache"},redirect:"error",signal:AbortSignal.timeout(4000)
+      headers:{Accept:"application/json","Cache-Control":"no-cache"},redirect:"manual",signal:AbortSignal.timeout(4000)
     });
     return r.ok && concurrentRunnerReady(await r.json());
   } catch { return false; }
@@ -35,6 +35,45 @@ export function concurrentRendererSlots(h) {
      c.available<0 || c.available>c.configured-c.reserved ||
      (c.exclusive!==false && !(c.exclusive===true && c.available===0))) return null;
   return c.available;
+}
+// Distinguish an authoritative zero from an unavailable observation. The
+// same exact live predicates remain mandatory; never use cached capacity.
+// One bounded retry on transport/429/5xx only, not on a valid refusal.
+// Workers on the deployed compatibility date reject redirect:"error" before I/O.
+// Manual mode never follows redirects; all non-2xx responses still fail closed.
+export async function readConcurrentCapacity({fetcher=fetch,runnerUrl="https://pipeline.chicagoshining.com",timeoutMs=8000}={}) {
+  const refused=(source,reason)=>({busy:true,available:0,activeCount:null,source,reason});
+  async function read(url,kind) {
+    for(let attempt=0;attempt<2;attempt++){
+      try {
+        const response=await fetcher(url,{
+          headers:{Accept:"application/json","Cache-Control":"no-cache"},
+          redirect:"manual",signal:AbortSignal.timeout(timeoutMs)
+        });
+        if(!response.ok){
+          if(attempt===0&&(response.status===429||response.status>=500))continue;
+          return {reason:kind+"_health_http_"+(Number.isSafeInteger(response.status)?response.status:"unknown")};
+        }
+        let health;
+        try{health=await response.json()}catch{return {reason:kind+"_health_invalid_json"}}
+        return {health};
+      }catch(error){
+        if(attempt===0)continue;
+        return {reason:kind+"_health_"+(error?.name==="TimeoutError"||error?.name==="AbortError"?"timeout":"transport")};
+      }
+    }
+    return {reason:kind+"_health_unavailable"};
+  }
+  const base=String(runnerUrl||"").trim().replace(/\/+$/,"");
+  if(!base)return refused("runner_trial_unverified","runner_health_unconfigured");
+  const runner=await read(base+"/health","runner");
+  if(runner.reason)return refused("runner_trial_unverified",runner.reason);
+  if(!concurrentRunnerReady(runner.health))return refused("runner_trial_unverified","runner_health_contract_rejected");
+  const renderer=await read("https://render.chicagoshining.com/health","renderer");
+  if(renderer.reason)return refused("health_unverified",renderer.reason);
+  const available=concurrentRendererSlots(renderer.health);
+  if(available===null)return refused("health_unverified","renderer_health_contract_rejected");
+  return {busy:available===0,available,activeCount:renderer.health.remotionActiveRenders??null,source:"execution_capacity",reason:available===0?"renderer_capacity_zero":null};
 }
 export function concurrentRenderTrial(env) {
   return env?.STUDIO_CONCURRENT_RENDER_TRIAL === "true";
@@ -84,9 +123,12 @@ export async function fillRenderSlots({capacity,admitOne,assertOwned,maxStarts=3
   let last=null;
   for(let i=0;i<Math.min(3,maxStarts);i++){
     await assertOwned();
-    const slots=await capacity();
+    const observation=await capacity();
+    const slots=typeof observation==="object"&&observation!==null?observation.available:observation;
     if(!Number.isSafeInteger(slots)||slots<1||slots>3){
-      last={admitted:false,reason:"render_capacity_unavailable"};break;
+      last={admitted:false,reason:"render_capacity_unavailable",
+        capacity_reason:typeof observation?.reason==="string"?observation.reason:"capacity_invalid_or_zero"};
+      break;
     }
     // Admission is sequential; the host must reserve each job atomically.
     // Re-read capacity and fair order after every saved receipt.

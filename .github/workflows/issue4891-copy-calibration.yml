@@ -1,0 +1,53 @@
+name: Issue 4891 inherited-copy calibration
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue4891-copy-calibration.yml'
+      - '.github/scripts/issue4891-calibrate.*'
+      - 'repair/scripts/issue4891_calibrate.py'
+      - 'repair/scripts/issue4891_copy_alignment.py'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue4891-copy-calibration.yml'
+      - '.github/scripts/issue4891-calibrate.*'
+      - 'repair/scripts/issue4891_calibrate.py'
+      - 'repair/scripts/issue4891_copy_alignment.py'
+permissions:
+  contents: read
+concurrency:
+  group: issue4891-calibration
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          bash -n .github/scripts/issue4891-calibrate.sh
+          python3 -c "import base64,gzip,json,pathlib; p=pathlib.Path('.github/scripts/issue4891-calibrate.ps1').read_text(); x={k:pathlib.Path(v).read_text() for k,v in [('module','repair/scripts/issue4891_copy_alignment.py'),('driver','repair/scripts/issue4891_calibrate.py')]}; e=base64.b64encode(gzip.compress(json.dumps(x,separators=(',',':')).encode(),mtime=0)).decode(); assert len(p.replace('__PAYLOAD_B64__',e)) <= 8000"
+          python3 -m py_compile repair/scripts/issue4891_calibrate.py repair/scripts/issue4891_copy_alignment.py
+          PYTHONPATH=services/pipeline-runner:repair/scripts python3 repair/scripts/issue4891_calibrate.py --self-test
+      - shell: pwsh
+        run: |
+          $tokens=$null; $errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue4891-calibrate.ps1').Path,[ref]$tokens,[ref]$errors) | Out-Null
+          if($errors.Count){$errors | Out-String | Write-Error; exit 1}
+  calibrate:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Calibrate against fixed independent labels without content writes
+        run: bash .github/scripts/issue4891-calibrate.sh

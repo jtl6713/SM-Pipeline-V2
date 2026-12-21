@@ -63,7 +63,7 @@ test("a saved plan with different formats or missing ratios is not approved", as
 
 test("Approve consults verified persisted plan before rebuilding and does not bypass other gates", () => {
   const startClick = app.indexOf('  $("promoteProductionRequest")?.addEventListener');
-  const endClick = app.indexOf('  async function loadProductionRequests(', startClick);
+  const endClick = app.indexOf('  async function loadProductionRequestsOnce(', startClick);
   assert.ok(startClick>=0 && endClick>startClick);
   const click = app.slice(startClick,endClick);
   const check = click.indexOf("planConfirmed = await item4AdoptReadyPlanFromReadback(approvalRecordId, requestedKeys)");

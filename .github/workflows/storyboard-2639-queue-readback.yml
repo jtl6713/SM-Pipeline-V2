@@ -1,0 +1,87 @@
+name: Exact storyboard 2639 queue readback
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/storyboard-2639-queue-readback.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/storyboard-2639-queue-readback.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate exact read-only scope
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          s=Path('.github/workflows/storyboard-2639-queue-readback.yml').read_text()
+          assert 'wrangler r2 object get' in s and 'recGNOUGSYGfIDiIg.json' in s
+          assert not any(('wrangler r2 object '+op) in s for op in ('put','delete'))
+          PY
+  read-only-queue:
+    needs: validate
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Resolve live R2 binding without printing credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/chicagoshining-studio-api"
+          curl -fsS "$ROOT/deployments" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -o /tmp/deployment.json
+          LIVE=$(jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/deployment.json)
+          curl -fsS "$ROOT/versions/$LIVE" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -o /tmp/live-version.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path('/tmp/live-version.json').read_text())['result']
+          b=next(x for x in r.get('resources',{}).get('bindings',[]) if x.get('name')=='STUDIO_MEDIA')
+          bucket=b.get('bucket_name') or b.get('bucket')
+          if not bucket:
+            raise SystemExit('Live STUDIO_MEDIA R2 binding is missing bucket identifier')
+          Path('/tmp/r2-bucket.txt').write_text(bucket)
+          print('live_r2_binding=available')
+          PY
+      - name: Read exact existing storyboard job only
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --prefix /tmp/story-queue wrangler@4.123.0 >/tmp/wrangler-install.log 2>&1
+          BUCKET=$(cat /tmp/r2-bucket.txt)
+          KEY="studio/state/ready-production/v1/jobs/recGNOUGSYGfIDiIg.json"
+          if /tmp/story-queue/node_modules/.bin/wrangler r2 object get "$BUCKET/$KEY" --remote --file=/tmp/story-job.json >/tmp/story-read.log 2>&1; then
+            python - <<'PY'
+          import json
+          from pathlib import Path
+          j=json.loads(Path('/tmp/story-job.json').read_text())
+          assert j['idea_id']=='recGNOUGSYGfIDiIg'
+          assert j.get('profile_id') in (None,'recT2rbKX3MF7cVFU')
+          assert j.get('production_request_id') in (None,'recQ1IeNnnKIZDC2v')
+          fields=['idea_id','production_request_id','status','stage','attempts','updated_at','next_attempt_ms','lease_expires_ms','last_admission_denial','completed_reason']
+          print('STORYBOARD_QUEUE='+json.dumps({k:j.get(k) for k in fields}))
+          error=str(j.get('last_error') or '')
+          if error:
+            import re
+            error=re.sub(r'https?://\S+','[url]',error)
+            error=re.sub(r'(?i)(bearer|token|secret|key|password)\s*[:= ]\s*\S+','[redacted]',error)
+            print('STORYBOARD_ERROR='+error[:200].replace('\n',' '))
+          PY
+          else
+            echo "STORYBOARD_QUEUE_READ=unverified"
+            exit 1
+          fi

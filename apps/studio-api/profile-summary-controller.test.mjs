@@ -106,7 +106,7 @@ test("Supabase Phase 5 read wall and feature gates remain intact", () => {
   assert.doesNotMatch(home, /if \(false && \(studioReadSource\(env\) === "supabase"/);
   assert.match(home, /STUDIO_HOME_PROFILE_SUMMARY_READS === "true"/);
   assert.match(worker, /STUDIO_PROFILE_SUMMARY_RECONCILE_ENABLED === "true"/);
-  assert.match(home, /STUDIO_REFILL_PROFILE_SUMMARY_READS === "true"/);
+  assert.match(raw("worker-functions-06.mjs"), /STUDIO_REFILL_PROFILE_SUMMARY_READS === "true"/);
 });
 
 test("operator summary reconcile is admitted through the Phase 2A write gate", () => {

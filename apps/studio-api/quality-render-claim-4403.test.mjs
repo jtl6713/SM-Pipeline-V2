@@ -113,3 +113,68 @@ test('explicit memory failure is an actionable QA reason, not an automatic retry
  assert.equal(q.status,"failure_observed");assert.equal(q.reason,"renderer_memory_exhausted");
  assert.equal(q.publishing_authorized,false);
 });
+
+test("3094 rechecks historical transient receipt, preserves exact old evidence in retry RPC",async()=>{
+ const {c,o}=sample();c.qa_checked_at="2026-12-09T00:00:00Z";
+ c.qa_receipt=await inspectSettledRenderClaim(c,o,async()=>null);
+ const writes=[];
+ const read=async path=>{assert.match(path,/^platform_outputs/);return [o]};
+ const write=async(path,body)=>{
+   writes.push({path,body});
+   if(path.endsWith("qa_retry_candidate"))return c;
+   return {accepted:true,receipt:body.p_receipt};
+ };
+ const r=await inspectNextSettledRender({read,write,readPreview:async()=>bytes,recovery:{enabled:true,mode:"retry"}});
+ assert.equal(r.status,"technical_verified");
+ assert.equal(writes.length,2);assert.equal(writes[1].path,"rpc/studio_3094_retry_qa");
+ assert.deepEqual(writes[1].body.p_expected_qa,c.qa_receipt);
+ assert.deepEqual(writes[1].body.p_expected_terminal,c.terminal_proof);
+ assert.deepEqual(writes[1].body.p_expected_output,o);
+ assert.equal(writes[1].body.p_receipt.creative_approval,false);
+});
+test("3094 releases only exact independently verified system recovery output after cover check and readback",async()=>{
+ const {c,o}=sample();
+ Object.assign(o,{do_not_publish:true,publish_hold_source:"pipeline",publish_hold_actor:"system",
+ publish_hold_reason:"Recovery fanout requires separate safety verification before publishing.",
+ output_status:"Ready for Review",publish_status:"Not Ready",auto_publish_enabled:false,
+ thumbnail_url:"https://media.chicagoshining.com/cover.jpg",output_caption:"A caption"});
+ const receipt=await inspectSettledRenderClaim(c,o,async()=>bytes);
+ const {releaseVerifiedRecoveryReview}=await import("./quality-render-claim-4403.mjs");
+ let calls=0;
+ const read=async()=>[{id:o.id,do_not_publish:false,publish_hold_release_actor:"quality-agent-3094",publish_hold_released_at:"2026-12-13T00:00:00Z",
+ error_messages:{SM_3094_Verified_Review_Release:{claim_id:c.claim_id}}}];
+ const write=async(path,body)=>{calls++;assert.equal(path,"rpc/studio_3094_release_verified_review");assert.deepEqual(body.p_expected_output,o);return {accepted:true,output_id:o.id}};
+ const fetcher=async()=>new Response(new Uint8Array([1,2,3]),{headers:{"Content-Type":"image/jpeg"}});
+ const opts={read,write,row:o,receipt,claimId:c.claim_id,fetcher};
+ assert.equal((await releaseVerifiedRecoveryReview({...opts,row:{...o,publish_hold_source:"operator"}})).status,"not_eligible");
+ assert.equal((await releaseVerifiedRecoveryReview({...opts,receipt:{...receipt,preview_bytes_verified:false}})).status,"not_eligible");
+ assert.equal((await releaseVerifiedRecoveryReview({...opts,fetcher:async()=>new Response(null,{status:404})})).status,"cover_unverified");
+ assert.equal(calls,0);
+ assert.equal((await releaseVerifiedRecoveryReview(opts)).status,"released_for_review");assert.equal(calls,1);
+});
+test("3094 independently rechecks existing positive QA without rewriting the receipt",async()=>{
+ const {c,o}=sample();c.qa_receipt=await inspectSettledRenderClaim(c,o,async()=>bytes);
+ const writes=[];
+ const result=await inspectNextSettledRender({read:async()=>[o],write:async(path,body)=>{writes.push(path);return c},
+  readPreview:async()=>bytes,recovery:{enabled:true,mode:"verified"}});
+ assert.equal(result.status,"technical_verified");
+ assert.deepEqual(writes,["rpc/studio_3094_verified_review_candidate"]);
+});
+
+test("missing legacy narration URL alone cannot invalidate exact finished narration media",async()=>{
+ const {c,o,proof}=sample();
+ const url="https://fixture.invalid/narration.mp3";
+ const sha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(url))),b=>b.toString(16).padStart(2,"0")).join("");
+ o.remotion_props.voiceover={url,volume:1};
+ delete o.error_messages.Voiceover_URL;
+ o.do_not_publish=true;o.publish_hold_reason="Voiceover URL missing; repair before rendering.";
+ proof.contract.required_audio.voiceover=true;
+ proof.contract.input_source_hashes={voiceover:sha};
+ Object.assign(proof.encoded,{audio_streams:1,peak_db:-2,mean_db:-16});
+ assert.equal((await inspectSettledRenderClaim(c,o,async()=>bytes)).status,"technical_verified");
+ proof.encoded.mean_db=-60;
+ assert.equal((await inspectSettledRenderClaim(c,o,async()=>bytes)).reason,"encoded_receipt_conflict");
+ proof.encoded.mean_db=-16;
+ o.remotion_props.voiceover.url="https://fixture.invalid/wrong.mp3";
+ assert.equal((await inspectSettledRenderClaim(c,o,async()=>bytes)).reason,"encoded_receipt_conflict");
+});

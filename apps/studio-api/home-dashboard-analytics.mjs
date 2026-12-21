@@ -1,5 +1,6 @@
 // #3289 optional, bounded analytics reads. Never block the core Home inventory
 // on an unavailable secondary ledger; never equate incomplete coverage to zero.
+import {scanDashboardOutputs,makeDashboardRowCache} from './home-dashboard-delta-scan.mjs';
 import {normalizeRecoveryHistory} from './exception-recovery-history.mjs';
 import {windowsOutageState,windowsOutageProductionPaused,windowsOutageGuardedScheduler} from './windows-outage-control.mjs';
 const rid=x=>typeof x==='string'&&/^rec[A-Za-z0-9]{14}$/.test(x);
@@ -45,17 +46,22 @@ export async function dashboardInfrastructure(env,{fetcher=fetch,now=Date.now()}
  }
  return {observedAt:now,runner,outageActive:outage.active,productionPaused:windowsOutageProductionPaused(now),guardedScheduler:windowsOutageGuardedScheduler(now)};
 }
-export async function readDashboardAnalytics(env,{read,profiles,scan,outputFields,mapRows,now=Date.now(),fetcher=fetch}){
+export async function readDashboardAnalytics(env,{read,profiles,scan,outputFields,mapRows,now=Date.now(),fetcher=fetch,ownerPart=null,ownerVersionPart='',rowCacheFor=key=>makeDashboardRowCache(env,'analytics-'+key.replace(/_/g,'-'))}){
  const from=now-7*DAY,to=now,range='gte.'+encodeURIComponent(new Date(from).toISOString()),end='lt.'+encodeURIComponent(new Date(to).toISOString());
- let publication=null,production=null,recovery=null;
+ let publication=null,production=null,recovery=null,sourceVisibilityComplete=true;
  const byUuid=new Map(profiles.map(p=>[p.id,p]));
  const fields=outputFields+',production_approved_at';
  const map=(raw)=>mapRows(raw,byUuid);
  const queryOutputs=async key=>{
   const rows=[];
+  // #5098: 7-day history is mostly settled rows; with an owner embed and an R2
+  // cache, re-read only id/version/embed and fetch full columns for changed rows.
+  const cache=ownerPart===null?null:rowCacheFor(key);
   for(const p of profiles){
-   const path='platform_outputs?content_profile_id=eq.'+p.id+'&test_run_id=is.null&'+key+'='+range+'&'+key+'='+end+'&select='+fields;
-   rows.push(...await scan(read,path,{profileUuid:p.id,limit:1000,pageSize:250}));
+   const base='platform_outputs?content_profile_id=eq.'+p.id+'&test_run_id=is.null&'+key+'='+range+'&'+key+'='+end;
+   const result=await scanDashboardOutputs({get:read,scan:(get,path,o)=>scan(get,path,{...o,limit:1000,pageSize:250}),basePath:base,select:fields,ownerPart:ownerPart||"",ownerVersionPart:ownerPart?ownerVersionPart:"",profileUuid:p.id,cache,now});
+   if(result.witnessComplete!==true)sourceVisibilityComplete=false;
+   rows.push(...result.rows);
   }
   return map(rows);
  };
@@ -78,5 +84,5 @@ export async function readDashboardAnalytics(env,{read,profiles,scan,outputField
   recovery={records,events:events.filter(e=>allowed.has(e.outputId))};
  }catch{}
  const infrastructure=await dashboardInfrastructure(env,{fetcher,now});
- return {from,to,publication,production,recovery,infrastructure};
+ return {from,to,publication,production,recovery,infrastructure,sourceVisibilityComplete:sourceVisibilityComplete&&publication!==null&&production!==null&&recovery!==null};
 }

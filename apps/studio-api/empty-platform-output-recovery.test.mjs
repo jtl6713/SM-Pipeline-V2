@@ -1,3 +1,4 @@
+import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -5,7 +6,9 @@ import vm from "node:vm";
 import { readStudioWorkerSource } from "./worker-source-reader.mjs";
 import {mapAirtableOutputToSupabase,airtableShapedOutputFromSupabase,deskHealOutputFilter} from "./supabase-pipeline-reads.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
+import {stagedMetaGallery4522,metaGalleryStageFields4522} from "./native-gallery-lifecycle-4522.mjs";
 import {selectedPhotoReviewFanout,reviewSeedFields} from "./selected-photo-fanout-review.mjs";
+import {storyFirstReviewFanout,storyboardReviewSeedFields} from "./story-first-automatic-handoff.mjs";
 
 const worker=fs.readFileSync(new URL("./worker.js",import.meta.url),"utf8");
 const code=fs.readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
@@ -79,7 +82,7 @@ test("execute real seed: ordinary recovery cannot arm publication; legacy and te
    f:(r,k)=>r?.fields?.[k],
    HttpError:class extends Error{constructor(status,message){super(message);this.status=status;}},
    productionRequestRevisionOpen:r=>Boolean(r.fields.revision),
-   selectedPhotoReviewFanout,reviewSeedFields,
+   selectedPhotoReviewFanout,reviewSeedFields,storyFirstReviewFanout,storyboardReviewSeedFields,stagedMetaGallery4522,metaGalleryStageFields4522,
    item4PlanItemForOutput:()=>({}),
    studioOutputIsNativePhotoRoute:()=>false,
    storySeedRenderStatus:()=> "Ready for Render",
@@ -209,7 +212,7 @@ test("review-only cron executes exact isolated recovery and refuses unsafe readb
      }}};
    const cron=vm.runInNewContext(source+"\n"+"studioRecoverEmptyPlatformOutputCron",{
      studioWriteSource:()=>"supabase",studioSupabaseConfigured:()=>true,
-     PRODUCTION_REQUEST_TABLE:"requests",listRecords:async()=>[req],
+     PRODUCTION_REQUEST_TABLE:"requests",withSupabaseEgressLane,listSupabaseEscalatedRecoveryCandidateHints:async()=>[{id:req.id,fields:{Request_Status:req.fields.Request_Status,Production_Notes:req.fields.Production_Notes}}],
      parseStudioProductionJob:()=>({step:"escalated",error:"No Platform Outputs found for this Production Request"}),
      f:(r,k)=>r?.fields?.[k],studioFirstLinkedId:a=>a?.[0],arrayOrEmpty:x=>Array.isArray(x)?x:[],
      airtableFetch:async(e,table)=>({requests:req,ideas:idea,contents:parent}[table]),
@@ -260,7 +263,7 @@ test("Geneva paid narration gates exact 2+2+2 fanout, receipt replay, and ordina
      put:async(k,v,o)=>{if(o.onlyIf&&ledger.has(k))return null;ledger.set(k,JSON.parse(v));return {};}}};
  const cron=vm.runInNewContext(section("studioRecoverEmptyPlatformOutputCron").replace(/^export /,"")+"\nstudioRecoverEmptyPlatformOutputCron",{
    studioWriteSource:()=>"supabase",studioSupabaseConfigured:()=>true,PRODUCTION_REQUEST_TABLE:"requests",
-   listRecords:async()=>[req],parseStudioProductionJob:()=>({job_id:"spj-e6b6fb230dec",step:"escalated",error:"voiceover_claim_or_attempt_reconciliation_required"}),
+   withSupabaseEgressLane,listSupabaseEscalatedRecoveryCandidateHints:async()=>[{id:req.id,fields:{Request_Status:req.fields.Request_Status,Production_Notes:req.fields.Production_Notes}}],parseStudioProductionJob:()=>({job_id:"spj-e6b6fb230dec",step:"escalated",error:"voiceover_claim_or_attempt_reconciliation_required"}),
    f:(r,k)=>r?.fields?.[k],studioFirstLinkedId:a=>a?.[0],arrayOrEmpty:x=>Array.isArray(x)?x:[],
    airtableFetch:async(e,t)=>({requests:req,ideas:idea,contents:parent}[t]),
    productionRequestRevisionOpen:()=>false,Headers,console:{info(){},warn(){},error(){}},

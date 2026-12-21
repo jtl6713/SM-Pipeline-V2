@@ -130,6 +130,41 @@ def _row_has_authority(fields: dict[str, Any] | None) -> bool:
     return bool(drive_id and _media_asset_id(fields))
 
 
+def _is_gallery_variant(fields: dict[str, Any] | None) -> bool:
+    fields = fields or {}
+    return (str(fields.get("Asset_Kind") or "").strip() == "Platform Variant"
+            and str(fields.get("Aspect_Ratio") or "").strip() == "4:5")
+
+
+def _has_existing_gallery_identity(fields: dict[str, Any]) -> bool:
+    return _is_gallery_variant(fields) and bool(
+        str(fields.get("Drive_File_ID") or "").strip() or _media_asset_id(fields))
+
+
+def _verify_existing_gallery_bytes(drive: GoogleDriveClient, fields: dict[str, Any]) -> None:
+    """Never turn an unresolved existing artifact into a cache miss or new upload."""
+    if not _is_gallery_variant(fields):
+        return
+    drive_id = str(fields.get("Drive_File_ID") or "").strip()
+    if not drive_id:
+        raise governor.AdmissionDeferred("4:5 existing artifact identity incomplete")
+    try:
+        data, _ = drive.download_file(drive_id)
+        valid = _gallery_variant_geometry_valid(data)
+    except Exception as exc:
+        raise governor.AdmissionDeferred("4:5 existing artifact bytes unavailable") from exc
+    if not valid:
+        raise governor.AdmissionDeferred("4:5 existing artifact geometry invalid; revision-bound repair required")
+
+
+def _verify_gallery_authority_reuse(drive: GoogleDriveClient, fields: dict[str, Any]) -> None:
+    if not _has_existing_gallery_identity(fields):
+        return
+    if not _row_has_authority(fields):
+        raise governor.AdmissionDeferred("4:5 existing artifact lineage incomplete; reconcile before retry")
+    _verify_existing_gallery_bytes(drive, fields)
+
+
 def _fail_row(
     client: AirtableClient,
     record_id: str,
@@ -155,7 +190,15 @@ def _fail_row(
             record = client.get_record(MEDIA_TRANSFER_QUEUE_TABLE, record_id)
             current = record.get("fields") or {}
         except Exception:
-            current = {}
+            # No canonical read means no authority to reset or certify a row.
+            return
+    if _has_existing_gallery_identity(current):
+        # A provider/DB exception is not positive evidence of geometry, and
+        # returning a partial artifact to Pending could create another copy.
+        # Preserve the existing receipt and let exact reconciliation own it.
+        import logging
+        logging.getLogger(__name__).warning("4:5 artifact completion requires reconciliation record=%s: %s", record_id, message)
+        return
     if _row_has_authority(current):
         # A later 503/retry must not hide a crop that already landed in Drive.
         client.update_record(
@@ -207,7 +250,7 @@ def requeue_stale_processing(
     test_run_id: str | None = None,
 ) -> int:
     """Return Processing rows older than 90s to Pending so the SMV1 selector can see them."""
-    clauses = ['{Transfer_Status}="Processing"']
+    clauses = ['{Transfer_Status}="Processing"', 'RECORD_ID()!="rec4874Bryant0001"']
     if production_request_record_id:
         clauses.append(
             f'{{Production_Request_Record_ID}}="{airtable_quote(production_request_record_id)}"'
@@ -221,6 +264,8 @@ def requeue_stale_processing(
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     requeued = 0
     for row in rows:
+        if str(row["id"]) == "rec4874Bryant0001":
+            continue
         if governor.resource_active("transfer", str(row["id"])):
             # An active worker may legitimately need more than the old 90s timeout.
             continue
@@ -254,6 +299,10 @@ def requeue_stale_processing(
         if stamp and (now_ms - stamp) < recovery_age:
             continue
         attempts = int(fields.get("Attempt_Count") or 0)
+        if _has_existing_gallery_identity(fields):
+            # Ungoverned stale recovery has no durable claim/byte proof.
+            # Neither certify Ready nor reset an existing artifact for replay.
+            continue
         if _row_has_authority(fields):
             client.update_record(
                 MEDIA_TRANSFER_QUEUE_TABLE,
@@ -327,7 +376,8 @@ def _claim_row(client: AirtableClient, record_id: str, fields: dict[str, Any]) -
         settings = getattr(client, "_settings", None)
         if not isinstance(settings, dict):
             raise RuntimeError("Supabase settings required for atomic transfer claim")
-        if expected=="Pending" and str(fields.get("Asset_Kind") or "")=="Platform Variant":
+        if str(fields.get("Asset_Kind") or "")=="Platform Variant" and (
+                expected=="Pending" or (expected=="Drive Uploaded" and _is_gallery_variant(fields))):
             restart_recovery.register_claim(record_id,str(fields.get("Transfer_ID") or ""),patch["Last_Attempt_At"])
         rows = _rest(
             settings,
@@ -361,11 +411,13 @@ def select_eligible_rows(
 ) -> list[dict]:
     """Select SMV1 work. Prefer unfinished crops so Ready+Preview rows cannot starve them."""
     limit = max(1, min(int(max_records or 1), 40))
+    def ordinary(formula):
+        return f'AND({formula},RECORD_ID()!=\"rec4874Bryant0001\")'
     if production_request_record_id:
         crop_formula = smv1_pending_crop_formula(production_request_record_id, test_run_id or "")
         crop_rows = client.list_records(
             MEDIA_TRANSFER_QUEUE_TABLE,
-            formula=crop_formula,
+            formula=ordinary(crop_formula),
             max_records=limit,
         )
         if crop_rows or crops_only:
@@ -376,7 +428,7 @@ def select_eligible_rows(
 
         crop_rows = client.list_records(
             MEDIA_TRANSFER_QUEUE_TABLE,
-            formula=f'AND({{Test_Run_ID}}=BLANK(),{SMV1_PENDING_CROP_FORMULA})',
+            formula=ordinary(f'AND({{Test_Run_ID}}=BLANK(),{SMV1_PENDING_CROP_FORMULA})'),
             max_records=limit,
         )
         if crop_rows or crops_only:
@@ -384,7 +436,7 @@ def select_eligible_rows(
         formula = SMV1_PRODUCTION_FORMULA
     return client.list_records(
         MEDIA_TRANSFER_QUEUE_TABLE,
-        formula=formula,
+        formula=ordinary(formula),
         max_records=limit,
     )
 
@@ -410,6 +462,8 @@ def group_pending_variant_rows(rows: list[dict]) -> tuple[dict[str, list[dict]],
     groups: dict[str, list[dict]] = {}
     leftover: list[dict] = []
     for row in rows or []:
+        if str(row.get("id")) == "rec4874Bryant0001":
+            continue
         fields = row.get("fields") or {}
         kind = str(fields.get("Asset_Kind") or "").strip()
         status = str(fields.get("Transfer_Status") or "").strip()
@@ -544,6 +598,10 @@ def _complete_variant_upload(
         watermark_bytes = brand_watermark_bytes(client)
         watermark_sha256 = hashlib.sha256(watermark_bytes).hexdigest()
         rendered = watermark_photo_bytes(rendered, watermark_bytes, output_format="jpeg")
+    # Native 4:5 galleries require a production-size JPEG. Do not persist a
+    # target-dimension receipt for an undersized or wrong-aspect response.
+    if ratio == "4:5" and not _gallery_variant_geometry_valid(rendered):
+        raise RuntimeError("Platform 4:5 variant geometry invalid before upload")
     # Capture real byte identities before upload; this does not call providers.
     asset_fields = dict(fields, _artifact_receipt={
         "source_sha256": source_sha256,
@@ -601,6 +659,26 @@ def _complete_variant_upload(
     }
 
 
+def _gallery_variant_geometry_valid(data: bytes) -> bool:
+    """Check actual JPEG geometry against native gallery's existing floor."""
+    from item4.constants import RATIO_SPECS
+
+    spec = RATIO_SPECS["4:5"]
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            w, h = image.size
+            if (image.format != "JPEG" or image.getexif().get(274, 1) != 1
+                    or w < spec["width"] or h < spec["height"]
+                    or w * spec["height"] != h * spec["width"]):
+                return False
+            # JPEG verify() can accept truncated compressed pixel data.
+            # Require a full decode before treating these bytes as usable.
+            image.load()
+            return True
+    except (OSError, ValueError):
+        return False
+
+
 def _reuse_matching_frame(source: bytes, ratio: str, gravity: str) -> bytes | None:
     """Bypass remote cropping for an exact, production-sized JPEG frame.
 
@@ -625,10 +703,14 @@ def _reuse_matching_frame(source: bytes, ratio: str, gravity: str) -> bytes | No
                 return None
     except (OSError, ValueError):
         return None
+    # The HD shortcut was intentionally for video. Native 4:5 review
+    # requires at least 1080x1350; a 720x900 original is not a finished crop.
+    if str(ratio).strip() == "4:5" and not _gallery_variant_geometry_valid(source):
+        return None
     return source
 
 
-def _find_persistent_variant(client: AirtableClient, row: dict) -> dict | None:
+def _find_persistent_variant(client: AirtableClient, row: dict, drive: GoogleDriveClient | None = None) -> dict | None:
     """Reuse a completed variant from an earlier batch only with strict provenance.
 
     The canonical transfer queue is persistent; do not add a second mutable cache.
@@ -636,6 +718,10 @@ def _find_persistent_variant(client: AirtableClient, row: dict) -> dict | None:
     and resolved brand profile to prevent stale or cross-brand watermarks.
     """
     fields = row.get("fields") or {}
+    # A reviewed immutable repair must create its own reserved artifact,
+    # not bind another transfer's cached physical receipt.
+    if fields.get("Transfer_ID") == "ITEM4-VARIANT-fill-crop-v2-recaiCRhEnpQKD04a-394d44116a4f4e16a3-4x5-r4874-bryant-geometry-v1":
+        return None
     source = str(fields.get("Source_Drive_File_ID") or "").strip()
     ratio = str(fields.get("Aspect_Ratio") or "").strip()
     identity = str(fields.get("Source_Asset_ID") or "").strip()
@@ -679,6 +765,15 @@ def _find_persistent_variant(client: AirtableClient, row: dict) -> dict | None:
                 continue
             if _production_profile(client, other)[0] != profile:
                 continue
+            # Old Ready receipts recorded requested dimensions, not decoded
+            # geometry. Only a positively read, valid 4:5 artifact is reusable.
+            # An unavailable read is not a cache miss; the outer guard defers.
+            if ratio == "4:5":
+                if drive is None:
+                    raise RuntimeError("4:5 cached variant byte authority unavailable")
+                data, _ = drive.download_file(str(other["Drive_File_ID"]))
+                if not _gallery_variant_geometry_valid(data):
+                    continue
             return candidate
     except Exception as exc:
         # A failed canonical lookup is not a verified cache miss. Creating a
@@ -737,14 +832,18 @@ def _process_variant_pending(
     if not folder_id or not source_drive_id or not ratio:
         raise RuntimeError("Platform variant row is missing folder, source drive id, or aspect ratio")
 
-    if governor.enabled():
+    # Check existing bytes before taking a claim, so invalid or unavailable
+    # media cannot transition to Processing or fall through to a new upload.
+    _verify_gallery_authority_reuse(drive, fields)
+    if governor.enabled() and row.get("_bryant_admitted_phase") != "crop":
         # A reused/cached asset still needs a canonical claim before writing
         # Ready, otherwise it can race a concurrent crop worker.
         row["_smv1_claim_at"]=_claim_row(client, record_id, fields)
     if _row_has_authority(fields):
         patch={"Transfer_Status":"Ready","Error_Message":None}
         if governor.enabled():
-            restart_recovery.finish_claim(client,record_id,str(fields.get("Transfer_ID") or ""),row.get("_smv1_claim_at"),patch)
+            restart_recovery.finish_claim(client,record_id,str(fields.get("Transfer_ID") or ""),row.get("_smv1_claim_at"),patch,
+                **({"verified_existing_drive_id": str(fields["Drive_File_ID"]).strip()} if _is_gallery_variant(fields) else {}))
         else:
             client.update_record(MEDIA_TRANSFER_QUEUE_TABLE,record_id,patch)
         return {
@@ -758,7 +857,7 @@ def _process_variant_pending(
         }
 
     journal = restart_recovery.receipt(record_id) if governor.enabled() else None
-    cached = None if journal and journal.get("drive_id") else _find_persistent_variant(client, row)
+    cached = None if journal and journal.get("drive_id") else _find_persistent_variant(client, row, drive)
     if cached:
         return _apply_cached_variant(client, row, cached)
     if not governor.enabled():
@@ -795,6 +894,7 @@ def process_variant_group(
     airtable_lock: threading.Lock | None = None,
 ) -> list[dict[str, Any]]:
     """Download a master once, then crop and upload every pending ratio for that photo."""
+    rows = [row for row in rows if str(row.get("id")) != "rec4874Bryant0001"]
     if not rows:
         return []
     source_drive_id = str((rows[0].get("fields") or {}).get("Source_Drive_File_ID") or "").strip()
@@ -809,12 +909,14 @@ def process_variant_group(
         ratio = str(fields.get("Aspect_Ratio") or "").strip()
         if not folder_id or not ratio:
             raise RuntimeError("Platform variant row is missing folder or aspect ratio")
+        _verify_gallery_authority_reuse(drive, fields)
         if _row_has_authority(fields):
             patch = {"Transfer_Status": "Ready", "Error_Message": None}
             if governor.enabled():
                 try:
                     stamp=_claim_row(client,row["id"],fields)
-                    restart_recovery.finish_claim(client,row["id"],str(fields.get("Transfer_ID") or ""),stamp,patch)
+                    restart_recovery.finish_claim(client,row["id"],str(fields.get("Transfer_ID") or ""),stamp,patch,
+                        **({"verified_existing_drive_id": str(fields["Drive_File_ID"]).strip()} if _is_gallery_variant(fields) else {}))
                 except TransferClaimConflict:
                     continue
             elif airtable_lock:
@@ -847,7 +949,7 @@ def process_variant_group(
     still_pending = []
     for row in pending_rows:
         journal = restart_recovery.receipt(row["id"]) if governor.enabled() else None
-        cached = None if journal and journal.get("drive_id") else _find_persistent_variant(client, row)
+        cached = None if journal and journal.get("drive_id") else _find_persistent_variant(client, row, drive)
         if cached:
             # A Ready write can commit even if the response is lost. Never
             # fall through to rendering/upload after a cache binding attempt.
@@ -964,6 +1066,7 @@ def process_variant_group(
 def _process_variant_drive_uploaded(
     client: AirtableClient,
     row: dict,
+    drive: GoogleDriveClient | None = None,
 ) -> dict[str, Any]:
     record_id = row["id"]
     fields = row.get("fields", {})
@@ -973,22 +1076,32 @@ def _process_variant_drive_uploaded(
     if not drive_id:
         raise RuntimeError("Drive Uploaded variant row is missing Drive_File_ID")
 
-    _claim_row(client, record_id, fields)
-    media_asset_id = ensure_media_asset(
-        client, fields, drive_id, drive_url, transfer_id, kind="Platform Variant"
-    )
-    client.update_record(
-        MEDIA_TRANSFER_QUEUE_TABLE,
-        record_id,
-        {
-            "Transfer_Status": "Ready",
-            "Media_Asset_Record_ID": media_asset_id,
-            "Generated_Media_Asset": [media_asset_id],
-            "Completed_At": _now_iso(),
-            "Error_Message": None,
-            "Preview_Status": "Pending",
-        },
-    )
+    gallery = _is_gallery_variant(fields)
+    if gallery:
+        _verify_existing_gallery_bytes(drive or GoogleDriveClient(), fields)
+        # A legacy uploaded row without an exact media receipt has ambiguous
+        # creation history. Do not mint another media identity on this path.
+        if not _media_asset_id(fields):
+            raise governor.AdmissionDeferred("4:5 uploaded artifact media lineage incomplete")
+    stamp = _claim_row(client, record_id, fields)
+    if gallery:
+        media_asset_id = _media_asset_id(fields)
+    else:
+        media_asset_id = ensure_media_asset(
+            client, fields, drive_id, drive_url, transfer_id, kind="Platform Variant"
+        )
+    patch = {
+        "Transfer_Status": "Ready",
+        "Media_Asset_Record_ID": media_asset_id,
+        "Generated_Media_Asset": [media_asset_id],
+        "Completed_At": _now_iso(),
+        "Error_Message": None,
+        "Preview_Status": "Pending",
+    }
+    if gallery and governor.enabled():
+        restart_recovery.finish_claim(client, record_id, transfer_id, stamp, patch, verified_existing_drive_id=drive_id)
+    else:
+        client.update_record(MEDIA_TRANSFER_QUEUE_TABLE, record_id, patch)
     return {
         "route": "variant_drive_uploaded",
         "queue_record_id": record_id,
@@ -1020,6 +1133,8 @@ def _process_preview_pending(
     else:
         source_bytes, source_mime = drive.download_file(drive_id)
         if kind == "Platform Variant":
+            if _is_gallery_variant(fields) and not _gallery_variant_geometry_valid(source_bytes):
+                raise RuntimeError("4:5 preview artifact geometry invalid; revision-bound repair required")
             preview_bytes = source_bytes
             content_type = "image/jpeg"
             suffix = f"-{drive_id}.jpg"
@@ -1102,7 +1217,10 @@ def _process_preview_pending(
     }
 
 
-def process_queue_row(client: AirtableClient, row: dict) -> dict[str, Any]:
+def process_queue_row(client: AirtableClient, row: dict, *, bryant_phase=None) -> dict[str, Any]:
+    ALIAS = "rec4874Bryant0001"
+    if (str(row["id"]) == ALIAS) != (bryant_phase is not None) or (bryant_phase is not None and not governor.enabled()):
+        raise governor.AdmissionDeferred("protected Bryant phase required")
     if governor.enabled():
         with governor.resource_slot("transfer", key=str(row["id"]), limit=1):
             current = client.get_record(MEDIA_TRANSFER_QUEUE_TABLE, str(row["id"]))
@@ -1112,16 +1230,26 @@ def process_queue_row(client: AirtableClient, row: dict) -> dict[str, Any]:
             if status not in {"Pending", "Drive Uploaded"} and not (status == "Ready" and preview == "Pending"):
                 return {"processed": False, "reason": "no_longer_eligible", "queue_record_id": row["id"]}
             try:
+                if bryant_phase is not None:
+                    from item4.bryant_replacement_4874 import admit_media
+                    stamp = admit_media(client, current, bryant_phase)
+                    current["_bryant_admitted_phase"] = bryant_phase
+                    if bryant_phase == "crop":
+                        current["_smv1_claim_at"] = stamp
                 return _process_queue_row_unlocked(client, current)
             except TransferClaimConflict:
                 return {"processed": False, "reason": "claimed_elsewhere", "queue_record_id": row["id"]}
             finally:
-                if str(fields.get("Asset_Kind") or "")=="Platform Variant" and status=="Pending":
+                if str(fields.get("Asset_Kind") or "")=="Platform Variant" and (
+                        status=="Pending" or (status=="Drive Uploaded" and _is_gallery_variant(fields))):
                     restart_recovery.mark_settled(str(row["id"]))
     return _process_queue_row_unlocked(client, row)
 
 
 def _process_queue_row_unlocked(client: AirtableClient, row: dict) -> dict[str, Any]:
+    ALIAS = "rec4874Bryant0001"
+    if str(row["id"]) == ALIAS and row.get("_bryant_admitted_phase") not in {"crop","preview"}:
+        raise governor.AdmissionDeferred("protected Bryant admission missing")
     settings = pipeline_settings(client)
     drive = GoogleDriveClient()
     variant = VariantServiceClient(settings)
@@ -1142,7 +1270,7 @@ def _process_queue_row_unlocked(client: AirtableClient, row: dict) -> dict[str, 
         return _process_variant_pending(client, drive, variant, row)
 
     if kind == "Platform Variant" and transfer_status == "Drive Uploaded":
-        return _process_variant_drive_uploaded(client, row)
+        return _process_variant_drive_uploaded(client, row, drive)
 
     raise RuntimeError(
         f"Unsupported SMV1 queue state: kind={kind}, transfer={transfer_status}, preview={preview_status}"

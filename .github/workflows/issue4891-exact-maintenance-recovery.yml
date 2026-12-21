@@ -1,0 +1,86 @@
+name: Issue 4891 exact interrupted maintenance recovery
+on:
+  pull_request:
+    paths: ['.github/workflows/issue4891-exact-maintenance-recovery.yml','repair/scripts/issue4891-recover-abandoned-renderer-fence.py','repair/scripts/issue4891-recover-abandoned-renderer-fence-test.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('issue4891-recovery-ci-{0}', github.ref) || 'production-pipeline-runner' }}
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 repair/scripts/issue4891-recover-abandoned-renderer-fence-test.py
+      - name: Require established exact request file distinct from response
+        run: |
+          grep '^          Path' .github/workflows/issue4891-exact-maintenance-recovery.yml | grep -F 'Path("/tmp/issue4891-request.json").write_text'
+          grep -F -- '--data-binary @/tmp/issue4891-request.json' repair/scripts/issue4891-ops-admission.sh
+          grep '^          job=' .github/workflows/issue4891-exact-maintenance-recovery.yml | grep -F 'issue4891_admit_once_when_available "$BASE" "$selected" /tmp/start.json'
+  recover:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare hash-pinned exact abandoned lease recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git diff --exit-code "$GITHUB_SHA" FETCH_HEAD -- repair/scripts/issue4891-recover-abandoned-renderer-fence.py repair/scripts/issue4891-recover-abandoned-renderer-fence-test.py repair/scripts/issue4891-ops-admission.sh .github/workflows/issue4891-exact-maintenance-recovery.yml
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib,json,os,re
+          p=Path("repair/scripts/issue4891-recover-abandoned-renderer-fence.py")
+          sha=os.environ["GITHUB_SHA"];assert re.fullmatch("[a-f0-9]{40}",sha)
+          digest=hashlib.sha256(p.read_bytes()).hexdigest()
+          url=f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{p.as_posix()}"
+          cmd="$ErrorActionPreference='Stop';$tmp=Join-Path $env:TEMP ('4891-fence-recovery-'+[guid]::NewGuid()+'.py');"
+          cmd+=f"Invoke-WebRequest -Uri '{url}' -UseBasicParsing -OutFile $tmp -TimeoutSec 55;"
+          cmd+=f"if((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};"
+          cmd+="try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'exact_recovery_failed'}}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}"
+          Path("/tmp/issue4891-request.json").write_text(json.dumps({"command":cmd,"confirm":True}))
+          PY
+      - name: Admit one protected exact recovery and verify result
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          [[ -n "$selected" ]] || { echo 'protected_ops_unavailable'; exit 1; }
+          test -s /tmp/issue4891-request.json
+          source repair/scripts/issue4891-ops-admission.sh
+          job=$(issue4891_admit_once_when_available "$BASE" "$selected" /tmp/start.json)
+          echo "exact_recovery_job=$job"
+          for attempt in $(seq 1 24); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 5
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          import json,re
+          job=json.loads(Path("/tmp/status.json").read_text())["job"]
+          result=[]
+          for line in job.get("log","").splitlines():
+              if re.fullmatch(r"REMOTION4891_FENCE_RECOVERY=\{.*\}|REMOTION4891_FENCE_BLOCKED=[a-z_]+",line):
+                  print(line)
+                  if line.startswith("REMOTION4891_FENCE_RECOVERY="):result.append(json.loads(line.split("=",1)[1]))
+          assert job["status"]=="ok" and len(result)==1 and result[0]["status"] in ("released","expired","already_absent") and result[0]["job"]=="87468aa0-d96c-43ce-9094-836f7c889010" and result[0]["publishing_authorized"] is False
+          PY

@@ -1,0 +1,31 @@
+name: Observe live triple render capacity (read only)
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue4632-live-triple-capacity.yml']
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Sample existing public health without dispatch or secrets
+        run: |
+          node --input-type=module <<'JS'
+          import { concurrentRunnerReady, concurrentRendererSlots } from './apps/studio-api/render-refill.mjs';
+          async function read(host) {
+            const response=await fetch('https://'+host+'.chicagoshining.com/health',{redirect:'error',signal:AbortSignal.timeout(10000),headers:{Accept:'application/json','Cache-Control':'no-cache'}});
+            if(!response.ok)throw Error(host+' HTTP '+response.status);
+            return response.json();
+          }
+          for(let i=0;i<3;i++){
+            const [runner,renderer]=await Promise.all([read('pipeline'),read('render')]);
+            const capacity=renderer.remotionExecutionCapacity||{};
+            console.log(JSON.stringify({observed_at:new Date().toISOString(),runner_ready:concurrentRunnerReady(runner),renderer_available_for_refill:concurrentRendererSlots(renderer),configured:capacity.configured??null,effective:capacity.effective??null,reserved:capacity.reserved??null,available:capacity.available??null,active:renderer.remotionActiveRenders??null,admission_open:renderer.admissionFence?.admissionClosed===false,capacity_numeric:Object.fromEntries(Object.entries(capacity).filter(([k,v])=>typeof v==='number'||typeof v==='boolean')),reason:typeof capacity.reason==='string'?capacity.reason.slice(0,100):null}));
+            if(i<2)await new Promise(r=>setTimeout(r,10000));
+          }
+          JS

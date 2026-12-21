@@ -1,0 +1,36 @@
+name: Issue 4632 post-deploy GET-only Ops evidence
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue4632-postdeploy-ops-get.yml', '.github/scripts/issue4632-postdeploy-ops-get.mjs']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue4632-postdeploy-ops-get.yml', '.github/scripts/issue4632-postdeploy-ops-get.mjs']
+permissions:
+  contents: read
+concurrency:
+  group: issue4632-postdeploy-ops-get
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: node .github/scripts/issue4632-postdeploy-ops-get.mjs
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: node .github/scripts/issue4632-postdeploy-ops-get.mjs --observe

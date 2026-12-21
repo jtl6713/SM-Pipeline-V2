@@ -1193,3 +1193,486 @@ def test_durable_render_wait_releases_slot_without_erasing_retry_budget(isolated
                    (time.time() - g.MAX_DOWNSTREAM_WAIT_SECONDS - 1, first[0]))
     g.finish_job(*g.claim_next(), requeue=True, downstream_wait=True)
     assert g.producer_queue_state(first[0]) == "paused"
+
+
+def test_committed_stamp_recovery_requires_exhausted_yields_and_is_one_shot(isolated_governor):
+    g=isolated_governor
+    g.enqueue("recStamp")
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=1 WHERE request_id='recStamp'")
+    assert g.rearm_parked_story_job("recStamp","spj-stamp",committed_stamp=True)=="stamp_recovery_yield_budget_not_exhausted"
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET consecutive_yields=8 WHERE request_id='recStamp'")
+    assert g.rearm_parked_story_job("recStamp","spj-stamp",committed_stamp=True)=="rearmed"
+    claim=g.claim_next()
+    assert claim and g.claimed_resume_requested(*claim)
+    assert g.rearm_parked_story_job("recStamp","spj-stamp",committed_stamp=True)=="not_parked"
+    g.finish_job(*claim,requeue=True)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=8 WHERE request_id='recStamp'")
+    assert g.rearm_parked_story_job("recStamp","spj-stamp",committed_stamp=True)=="story_recovery_budget_exhausted"
+    assert g.producer_queue_state("recStamp")=="paused"
+
+
+def test_4632_idle_parked_scan_round_robin_and_durable_cadence(isolated_governor):
+    g = isolated_governor
+    a, b = "rec00000000000001", "rec00000000000002"
+    for rid in (a, b):
+        g.enqueue(rid)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=?", (g.MAX_CONSECUTIVE_YIELDS,))
+    assert g.next_parked_reconciliation_candidate() == a
+    assert g.next_parked_reconciliation_candidate() is None
+    assert g.producer_queue_state(a) == "paused"
+    with g._connect() as db:
+        db.execute("UPDATE producer_parked_scan SET next_at=0")
+    assert g.next_parked_reconciliation_candidate() == b
+    with g._connect() as db:
+        db.execute("UPDATE producer_parked_scan SET next_at=0")
+    assert g.next_parked_reconciliation_candidate() == a
+    assert g.snapshot()["paused_jobs"] == 2
+
+
+def test_4632_idle_parked_scan_preserves_existing_work_and_outage_fences(isolated_governor, monkeypatch):
+    g = isolated_governor
+    rid = "rec00000000000001"
+    g.enqueue(rid)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=? WHERE request_id=?", (g.MAX_CONSECUTIVE_YIELDS,rid))
+    g.enqueue("recQueued")
+    assert g.next_parked_reconciliation_candidate() is None
+    request, token = g.claim_next()
+    g.finish_job(request, token)
+    monkeypatch.setenv("PIPELINE_RUNNER_RECOVERY_READ_ONLY","true")
+    assert g.next_parked_reconciliation_candidate() is None
+    monkeypatch.delenv("PIPELINE_RUNNER_RECOVERY_READ_ONLY")
+    g.trip_database_circuit(cooldown_seconds=60)
+    assert g.next_parked_reconciliation_candidate() is None
+    with g._connect() as db:
+        db.execute("DELETE FROM governor_control WHERE name='database'")
+        db.execute("UPDATE producer_jobs SET token='unverified' WHERE request_id=?", (rid,))
+    assert g.next_parked_reconciliation_candidate() is None
+    assert g.producer_queue_state(rid) == "paused"
+
+
+def test_4632_automatic_parked_preflight_never_enqueues_or_forces_resume(isolated_governor, monkeypatch):
+    from unittest.mock import Mock
+    from studio_produce import processor, parked_stamp_recovery, constants
+    import supabase_pipeline
+
+    g = isolated_governor
+    rid = "rec00000000000001"
+    g.enqueue(rid)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=? WHERE request_id=?", (g.MAX_CONSECUTIVE_YIELDS,rid))
+    request = {"id":rid,"fields":{"Production_Notes":"origin=autonomous"}}
+    job = {"step":"stamp","job_id":"spj-original"}
+    parent = {"id":"recParent"}
+    rows = [{"id":"recOutput"+str(i)} for i in range(6)]
+    client = Mock()
+    client.get_record.side_effect = lambda table, oid: {"id":oid,"fields":{}}
+    monkeypatch.setattr(processor,"AirtableClient",lambda:client)
+    monkeypatch.setattr(supabase_pipeline,"studio_write_source",lambda *_:"supabase")
+    monkeypatch.setattr(processor,"load_request",lambda *_:request)
+    monkeypatch.setattr(processor,"read_job",lambda *_:job)
+    monkeypatch.setattr(processor,"job_is_stale",lambda *_:True)
+    monkeypatch.setattr(processor,"needs_selected_photo_acceptance",lambda *_:False)
+    monkeypatch.setattr(processor,"load_parent",lambda *_:parent)
+    monkeypatch.setattr(processor,"load_outputs",lambda *_:rows)
+    proof = Mock(return_value=False)
+    monkeypatch.setattr(parked_stamp_recovery,"ordinary_committed_stamp_candidate",proof)
+    launch = Mock(side_effect=AssertionError("no new admission"))
+    monkeypatch.setattr(processor,"_launch",launch)
+    assert processor.reconcile_idle_parked_family(rid) == "canonical_candidate_refused"
+    assert g.producer_queue_state(rid) == "paused"
+    proof.return_value = True
+    assert processor.reconcile_idle_parked_family(rid) == "rearmed"
+    assert g.producer_queue_state(rid) == "queued"
+    assert processor.reconcile_idle_parked_family(rid) == "not_eligible"
+    launch.assert_not_called()
+    client.update_record.assert_not_called()
+
+
+def test_4632_wabash_parked_stamp_requires_two_matching_proofs_and_one_shot(isolated_governor, monkeypatch):
+    from unittest.mock import Mock
+    from studio_produce import processor, wabash_native_recovery as wabash
+    import supabase_pipeline
+
+    g = isolated_governor
+    g.enqueue(wabash.REQUEST)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=? WHERE request_id=?", (g.MAX_CONSECUTIVE_YIELDS, wabash.REQUEST))
+    request = {"id": wabash.REQUEST, "fields": {"Production_Notes": "origin=autonomous"}}
+    job = {"step": "stamp", "job_id": wabash.JOB}
+    parent = {"id": wabash.PARENT}
+    rows = [{"id": oid, "fields": {}} for oid in wabash.OUTPUTS]
+    client = Mock()
+    client.get_record.side_effect = lambda table, oid: next(row for row in rows if row["id"] == oid)
+    monkeypatch.setattr(processor, "AirtableClient", lambda: client)
+    monkeypatch.setattr(supabase_pipeline, "studio_write_source", lambda *_: "supabase")
+    monkeypatch.setattr(processor, "load_request", lambda *_: request)
+    monkeypatch.setattr(processor, "read_job", lambda *_: job)
+    monkeypatch.setattr(processor, "job_is_stale", lambda *_: True)
+    monkeypatch.setattr(processor, "needs_selected_photo_acceptance", lambda *_: False)
+    monkeypatch.setattr(processor, "load_parent", lambda *_: parent)
+    monkeypatch.setattr(processor, "load_outputs", lambda *_: rows)
+    proof = Mock(side_effect=[True, False])
+    monkeypatch.setattr(wabash, "candidate", proof)
+    launch = Mock(side_effect=AssertionError("no competing admission"))
+    monkeypatch.setattr(processor, "_launch", launch)
+    assert processor.reconcile_idle_parked_family(wabash.REQUEST) == "family_changed"
+    assert g.producer_queue_state(wabash.REQUEST) == "paused"
+    proof.side_effect = None
+    proof.return_value = True
+    assert processor.reconcile_idle_parked_family(wabash.REQUEST) == "rearmed"
+    assert g.producer_queue_state(wabash.REQUEST) == "queued"
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=? WHERE request_id=?", (g.MAX_CONSECUTIVE_YIELDS, wabash.REQUEST))
+    assert processor.reconcile_idle_parked_family(wabash.REQUEST) == "story_recovery_budget_exhausted"
+    launch.assert_not_called()
+    client.update_record.assert_not_called()
+
+
+def test_4632_idle_render_scan_reuses_corrected_story_guard_and_one_shot_budget(isolated_governor, monkeypatch):
+    from unittest.mock import Mock
+    from studio_produce import processor, parked_stamp_recovery
+    import supabase_pipeline
+
+    g = isolated_governor
+    rid = "rec00000000000002"
+    g.enqueue(rid)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=? WHERE request_id=?", (g.MAX_CONSECUTIVE_YIELDS,rid))
+    request = {"id":rid,"fields":{"Production_Notes":"origin=autonomous"}}
+    job = {"step":"render","job_id":"spj-existing"}
+    parent = {"id":"recParent"}
+    rows = [{"id":"recStory"}]
+    client = Mock()
+    client.get_record.side_effect = lambda table, oid: {"id":oid,"fields":{}}
+    monkeypatch.setattr(processor,"AirtableClient",lambda:client)
+    monkeypatch.setattr(supabase_pipeline,"studio_write_source",lambda *_:"supabase")
+    monkeypatch.setattr(processor,"load_request",lambda *_:request)
+    monkeypatch.setattr(processor,"read_job",lambda *_:job)
+    monkeypatch.setattr(processor,"job_is_stale",lambda *_:True)
+    monkeypatch.setattr(processor,"needs_selected_photo_acceptance",lambda *_:False)
+    monkeypatch.setattr(processor,"load_parent",lambda *_:parent)
+    monkeypatch.setattr(processor,"load_outputs",lambda *_:rows)
+    proof = Mock(return_value=False)
+    monkeypatch.setattr(processor,"corrected_story_job_candidate",proof)
+    stamp = Mock(side_effect=AssertionError("wrong admission lane"))
+    monkeypatch.setattr(parked_stamp_recovery,"ordinary_committed_stamp_candidate",stamp)
+    launch = Mock(side_effect=AssertionError("no new admission"))
+    monkeypatch.setattr(processor,"_launch",launch)
+    assert processor.reconcile_idle_parked_family(rid) == "canonical_candidate_refused"
+    assert g.producer_queue_state(rid) == "paused"
+    proof.side_effect = [True, False]
+    assert processor.reconcile_idle_parked_family(rid) == "family_changed"
+    assert g.producer_queue_state(rid) == "paused"
+    proof.side_effect = None
+    proof.return_value = True
+    assert processor.reconcile_idle_parked_family(rid) == "rearmed"
+    assert g.producer_queue_state(rid) == "queued"
+    assert processor.reconcile_idle_parked_family(rid) == "not_eligible"
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=? WHERE request_id=?", (g.MAX_CONSECUTIVE_YIELDS,rid))
+    assert processor.reconcile_idle_parked_family(rid) == "story_recovery_budget_exhausted"
+    assert g.producer_queue_state(rid) == "paused"
+    with g._connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM producer_story_recovery_admissions").fetchone()[0] == 1
+    stamp.assert_not_called()
+    launch.assert_not_called()
+    client.update_record.assert_not_called()
+
+
+def test_4632_only_unresolved_story_attempts_yield(monkeypatch):
+    from studio_produce import steps
+    monkeypatch.setattr(steps, "_output_file_ready", lambda row: row["id"] == "done")
+    a = {"id": "a", "fields": {"Studio_Output_Type": "Story", "Render_Status": "Blocked",
+        "Remotion_Error_Message": "Studio Story narration integrity guard: Story narration preparation failed; reconcile its exact attempt"}}
+    b = {"id": "b", "fields": {**a["fields"], "Remotion_Error_Message":
+        "Studio Story narration integrity guard: Story narration attempt already recorded on a sibling; reconcile before retrying paid generation"}}
+    done = {"id": "done"}
+    assert steps._only_story_attempt_reconciliation([done, a, b])
+    assert not steps._only_story_attempt_reconciliation([done])
+    for change in ({"Render_Status": "Ready for Render"}, {"Studio_Output_Type": "Reel"},
+                   {"Remotion_Job_ID": "original"}, {"Remotion_Status_URL": "original"},
+                   {"Remotion_Error_Message": "unknown"}, {"Final_File_URL": "original"}):
+        assert not steps._only_story_attempt_reconciliation([a, {"id":"b", "fields":{**b["fields"], **change}}])
+
+
+def test_4632_paid_story_reconciliation_yields_without_sleep_or_progress(isolated_governor, monkeypatch):
+    from studio_produce import processor
+    g = isolated_governor
+    g.enqueue("recStoryBlocked")
+    g.enqueue("recOther")
+    claim = g.claim_next()
+    assert claim and claim[0] == "recStoryBlocked"
+    job = {"job_id":"existing", "step":"render", "attempt":1}
+    request = {"id":claim[0]}
+    monkeypatch.setattr(processor, "AirtableClient", lambda: object())
+    monkeypatch.setattr(processor, "load_request", lambda *_: request)
+    monkeypatch.setattr(processor, "load_parent", lambda *_: {"id":"recParent"})
+    monkeypatch.setattr(processor, "load_outputs", lambda *_: [])
+    monkeypatch.setattr(processor, "load_slides", lambda *_: [])
+    monkeypatch.setattr(processor, "read_job", lambda *_: job)
+    monkeypatch.setattr(processor, "write_job_if_changed", lambda *_: False)
+    monkeypatch.setattr(processor.time, "sleep", lambda *_: pytest.fail("must yield at first exact reconciliation wait"))
+    monkeypatch.setattr(processor, "write_job", lambda *_: pytest.fail("must not change stage"))
+    def wait(*_):
+        raise processor.StoryReconciliationWait("exact paid Story narration reconciliation required")
+    monkeypatch.setitem(processor.STEP_HANDLERS, "render", wait)
+    assert processor._run(claim[0], lease_token=claim[1]) == "yielded"
+    g.finish_job(*claim, requeue=True, progressed=False)
+    with g._connect() as db:
+        row = db.execute("SELECT consecutive_yields,downstream_wait_since FROM producer_jobs WHERE request_id=?", (claim[0],)).fetchone()
+    assert tuple(row) == (1, None)
+    assert g.claim_next()[0] == "recOther"
+
+
+def test_4632_parked_scan_can_inspect_during_fifo_backoff(isolated_governor):
+    g = isolated_governor
+    parked, delayed = "rec00000000000001", "rec00000000000002"
+    g.enqueue(parked)
+    g.enqueue(delayed)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=? WHERE request_id=?", (g.MAX_CONSECUTIVE_YIELDS,parked))
+        db.execute("UPDATE producer_jobs SET available_at=available_at+3600,consecutive_yields=4 WHERE request_id=?", (delayed,))
+        before = tuple(db.execute("SELECT state,token,lease_until,available_at,consecutive_yields FROM producer_jobs WHERE request_id=?", (delayed,)).fetchone())
+    assert g.claim_next() is None
+    assert g.next_parked_reconciliation_candidate() == parked
+    assert g.next_parked_reconciliation_candidate() is None
+    assert g.producer_queue_state(parked) == "paused"
+    with g._connect() as db:
+        after = tuple(db.execute("SELECT state,token,lease_until,available_at,consecutive_yields FROM producer_jobs WHERE request_id=?", (delayed,)).fetchone())
+        assert before == after
+        assert db.execute("SELECT COUNT(*) FROM producer_story_recovery_admissions").fetchone()[0] == 0
+        db.execute("UPDATE producer_parked_scan SET next_at=0")
+        db.execute("UPDATE producer_jobs SET available_at=0 WHERE request_id=?", (delayed,))
+    assert g.next_parked_reconciliation_candidate() is None
+    assert g.claim_next()[0] == delayed
+
+
+def test_recovery_helper_cannot_start_background_dispatcher(isolated_governor):
+    """A short-lived recovery process may enqueue, but never claim."""
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+    script = """
+from studio_produce import workload_governor as g
+calls = []
+g.ensure_dispatcher = lambda *args: calls.append(args)
+from studio_produce import processor as p
+assert calls == [], 'import started dispatcher'
+assert p._launch('recOnlyQueued', resume=True)
+assert g.producer_queue_state('recOnlyQueued') == 'queued'
+assert calls == [], 'temporary helper started dispatcher'
+p.start_service_dispatcher()
+assert len(calls) == 1 and calls[0][0] is p._run_governed
+assert p._launch('recServiceQueued')
+assert len(calls) == 2 and calls[1][0] is p._run_governed
+assert g.producer_queue_state('recServiceQueued') == 'queued'
+"""
+    child = subprocess.run([sys.executable, "-c", script],
+                           cwd=Path(__file__).resolve().parents[1],
+                           env=os.environ.copy(), capture_output=True,
+                           text=True, timeout=30)
+    assert child.returncode == 0, child.stderr + child.stdout
+
+
+def test_explicit_service_entrypoint_owns_background_dispatcher():
+    import ast
+    from pathlib import Path
+    tree = ast.parse((Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8"))
+    main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+    calls = [node for node in ast.walk(main) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id == "start_service_dispatcher"]
+    assert len(calls) == 1
+
+
+def test_response_byte_metrics_keep_unknown_distinct_and_alarm_at_threshold(isolated_governor):
+    g = isolated_governor
+    g.record_db_request("GET", failed=False, decoded_bytes=70_000_000, header_bytes=100)
+    g.record_db_request("GET", failed=True)
+    g.record_db_request("PATCH", failed=False, decoded_bytes=0)
+    status = g.snapshot()["runner_egress"]
+    assert status["requests"] == 3
+    assert status["decoded_response_count"] == 2
+    assert status["decoded_response_bytes"] == 70_000_000
+    assert status["reported_content_length_count"] == 1
+    assert status["reported_content_length_bytes"] == 100
+    assert status["severity"] == "warning"
+    assert status["organization_billed_egress"] is None
+    g.record_db_request("GET", failed=False, decoded_bytes=25_000_000)
+    assert g.snapshot()["runner_egress"]["severity"] == "critical"
+    assert not g.circuit_open()  # local estimates do not stop essential work
+
+
+def test_no_measured_bytes_is_not_a_zero_usage_receipt(isolated_governor):
+    g = isolated_governor
+    g.record_db_request("GET", failed=True)
+    status = g.snapshot()["runner_egress"]
+    assert status["decoded_response_bytes"] is None
+    assert status["severity"] == "unknown"
+
+
+def test_provider_quota_cooldown_blocks_even_ordinary_read_probes(isolated_governor):
+    g = isolated_governor
+    g.trip_database_quota()
+    assert g.snapshot()["supabase_quota_cooldown_until"] > time.time()
+    for scope in ("supabase_read", "supabase_write"):
+        with pytest.raises(g.AdmissionDeferred, match="quota cooldown"):
+            with g.resource_slot(scope, allow_during_circuit=True, wait_seconds=0):
+                pytest.fail("must not admit network request while provider quota is confirmed")
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=0 WHERE name IN ('database_quota','database')")
+    assert g.snapshot()["supabase_quota_cooldown_until"] is None
+    with g.resource_slot("supabase_read", allow_during_circuit=True, wait_seconds=0):
+        pass
+
+
+def test_large_response_sample_has_no_query_values(monkeypatch, caplog):
+    import logging
+    import supabase_pipeline as sp
+    from types import SimpleNamespace
+    monkeypatch.setattr(sp, "_egress_minute", -1)
+    monkeypatch.setattr(sp, "_egress_emitted", 0)
+    monkeypatch.delenv("STUDIO_SUPABASE_EGRESS_SAMPLE_ENABLED", raising=False)
+    with caplog.at_level(logging.INFO, logger=sp.logger.name):
+        sp._sample_egress("platform_outputs?select=id,error_messages&id=eq.recPrivateId", "GET",
+                          SimpleNamespace(status_code=200), 2_000_000, None)
+    assert "SUPABASE_EGRESS_SAMPLE_2670" in caplog.text
+    assert "platform_outputs" in caplog.text
+    assert "recPrivateId" not in caplog.text
+    assert "error_messages" not in caplog.text
+
+
+def test_maintenance_reaps_only_proven_dead_local_leases(isolated_governor, monkeypatch):
+    g = isolated_governor
+    now = 2000000000
+    monkeypatch.setattr(g.time, "time", lambda: now)
+    monkeypatch.setattr(g, "_process_definitely_exited", lambda pid: pid == 101)
+    assert g.enqueue("recWaiting")
+    assert g.set_smv1_maintenance("a"*32, begin=True)
+    with g._connect() as db:
+        for scope in ("supabase_read", "supabase_write", "smv1_drain", "photo_group", "transfer"):
+            for owner, label in ((101, "dead"), (102, "live"), (None, "legacy")):
+                db.execute("""INSERT INTO resource_leases
+                    (scope,lease_key,token,lease_until,owner_pid) VALUES(?,?,?,?,?)""",
+                    (scope,label,label,now+1200,owner))
+    assert g.claim_next() is None
+    assert g.snapshot()["active_resource_slots"]["supabase_read"] == 3
+    now += 119
+    assert g.claim_next() is None
+    assert g.snapshot()["active_resource_slots"]["smv1_drain"] == 3
+    now += 2
+    assert g.claim_next() is None
+    for scope in ("supabase_read", "supabase_write", "smv1_drain", "photo_group", "transfer"):
+        assert g.snapshot()["active_resource_slots"][scope] == 2
+    assert g.snapshot()["queued_jobs"] == 1
+    assert g.set_smv1_maintenance("a"*32, begin=False)
+    assert g.claim_next() is not None
+
+
+@pytest.mark.parametrize("scope", ["external_r3", "parked_producer_scan",
+    "recovery_media_stage", "recovery_idea_promotion"])
+def test_maintenance_fences_independent_root_not_child(isolated_governor, scope):
+    g = isolated_governor
+    with g.resource_slot(scope, wait_seconds=0):
+        assert g.snapshot()["active_resource_slots"][scope] == 1
+        assert g.set_smv1_maintenance("b"*32, begin=True)
+        with pytest.raises(g.AdmissionDeferred):
+            with g.resource_slot(scope, limit=2, wait_seconds=0):
+                pytest.fail("new independent root entered during drain")
+        with g.resource_slot("supabase_read", wait_seconds=0):
+            assert g.snapshot()["active_resource_slots"]["supabase_read"] == 1
+    assert g.snapshot()["active_resource_slots"][scope] == 0
+    assert g.set_smv1_maintenance("b"*32, begin=False)
+
+
+def test_quiescence_counts_unknown_active_but_not_reservations(isolated_governor):
+    g = isolated_governor
+    with g._connect() as db:
+        for scope in ("future_private_scope", g.FANOUT_TURN_SCOPE, g.EXACT_PREPARATION_WAITER_SCOPE):
+            db.execute("INSERT INTO resource_leases(scope,lease_key,token,lease_until) VALUES(?,?,?,?)",
+                       (scope,"singleton","opaque",time.time()+120))
+    counts = g.snapshot()["active_resource_slots"]
+    assert counts["other_active_resources"] == 1
+    assert "future_private_scope" not in counts
+    assert g.FANOUT_TURN_SCOPE not in counts
+    assert g.EXACT_PREPARATION_WAITER_SCOPE not in counts
+
+
+
+@pytest.mark.parametrize("scope", ["supabase_read", "supabase_write", "photo_group",
+    "transfer", "ratio", "rendering_review_auto_dispatch", "native_gallery_c5c6",
+    "i1_durable_consumer", "qa_artifact_release", "future_independent_root"])
+def test_maintenance_idle_fence_blocks_reacquisition_without_touching_queue(isolated_governor, scope):
+    g = isolated_governor
+    assert g.enqueue("recWaiting")
+    assert g.set_smv1_maintenance("c"*32, begin=True)
+    with pytest.raises(g.AdmissionDeferred, match="maintenance isolation"):
+        with g.resource_slot(scope, allow_during_circuit=True, wait_seconds=0):
+            pytest.fail("new admission entered idle maintenance")
+    assert g.snapshot()["queued_jobs"] == 1
+    assert not g.set_smv1_maintenance("d"*32, begin=False)
+    with pytest.raises(g.AdmissionDeferred, match="maintenance isolation"):
+        with g.resource_slot(scope, wait_seconds=0):
+            pytest.fail("wrong token cleared maintenance")
+    assert g.set_smv1_maintenance("c"*32, begin=False)
+    with g.resource_slot(scope, wait_seconds=0):
+        pass
+
+
+def test_maintenance_read_leases_are_not_parent_work_and_settle_naturally(isolated_governor):
+    g = isolated_governor
+    with g.resource_slot("supabase_read", limit=3, wait_seconds=0):
+        assert g.set_smv1_maintenance("e"*32, begin=True)
+        assert g.snapshot()["active_resource_slots"]["supabase_read"] == 1
+        # Existing lease, even if live, does not authorize a new HTTP request.
+        for _ in range(5):
+            with pytest.raises(g.AdmissionDeferred, match="maintenance isolation"):
+                with g.resource_slot("supabase_read", limit=3, allow_during_circuit=True, wait_seconds=0):
+                    pytest.fail("new read admitted")
+        assert g.snapshot()["active_resource_slots"]["supabase_read"] == 1
+    assert g.snapshot()["active_resource_slots"]["supabase_read"] == 0
+    assert g.set_smv1_maintenance("e"*32, begin=False)
+    with g.resource_slot("supabase_read", wait_seconds=0):
+        pass
+
+
+def test_maintenance_active_producer_can_settle_children_then_quiet_stays_quiet(isolated_governor):
+    g = isolated_governor
+    g.enqueue("recDrain")
+    owner = g.claim_next()
+    assert owner
+    assert g.set_smv1_maintenance("f"*32, begin=True)
+    with g.resource_slot("photo_group", wait_seconds=0):
+        with g.resource_slot("supabase_read", wait_seconds=0):
+            pass
+        with pytest.raises(ValueError):
+            with g.resource_slot("supabase_write", wait_seconds=0):
+                raise ValueError("simulated failed operation")
+    g.finish_job(*owner, requeue=True, maintenance_yield=True)
+    for scope in ("supabase_read", "supabase_write", "photo_group"):
+        with pytest.raises(g.AdmissionDeferred, match="maintenance isolation"):
+            with g.resource_slot(scope, wait_seconds=0):
+                pytest.fail("root already drained")
+    assert g.snapshot()["active_jobs"] == 0
+    assert g.snapshot()["queued_jobs"] == 1
+    assert g.set_smv1_maintenance("f"*32, begin=False)
+
+
+def test_maintenance_reservations_and_expired_roots_cannot_authorize_read(isolated_governor):
+    g = isolated_governor
+    assert g.set_smv1_maintenance("1"*32, begin=True)
+    with g._connect() as db:
+        for scope, expiry in ((g.FANOUT_TURN_SCOPE, time.time()+60),
+                              (g.EXACT_PREPARATION_WAITER_SCOPE, time.time()+60),
+                              ("external_r3", time.time()-1)):
+            db.execute("INSERT INTO resource_leases(scope,lease_key,token,lease_until) VALUES(?,?,?,?)",
+                       (scope, "test", "test", expiry))
+    with pytest.raises(g.AdmissionDeferred, match="maintenance isolation"):
+        with g.resource_slot("supabase_read", wait_seconds=0):
+            pytest.fail("reservation authorized read")
+    assert g.set_smv1_maintenance("1"*32, begin=False)

@@ -1,0 +1,67 @@
+name: Recovery Worker 4874 Protected Shadow Readback
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/recovery-shadow-canary-4874*'
+      - 'deploy/recovery-shadow-readback-4874.json'
+      - '.github/workflows/recovery-shadow-4874-readback.yml'
+  push:
+    branches: [main]
+    paths: ['deploy/recovery-shadow-readback-4874.json']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'push' && 'studio-recovery-worker-protected-release' || format('recovery-4874-pr-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          node --test apps/studio-recovery-worker/shadow.test.mjs repair/scripts/recovery-shadow-canary-4874.test.mjs
+          jq -e '.schema==1 and .operation=="verify_existing_shadow_only" and .target=="studio-recovery-worker" and .actions_enabled==false and (.expected_version|test("^[0-9a-f-]{36}$")) and (.activation_at|type=="number") and ((.verify_cycles // 1) == 1 or ((.verify_cycles // 1) == 2 and .min_observed_at>=.activation_at))' deploy/recovery-shadow-readback-4874.json
+  readback:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Confirm exact already-deployed version and natural heartbeats; never deploy or trigger
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          export RECOVERY_SHADOW_ACTIVATION_AT="$(jq -er '.activation_at' deploy/recovery-shadow-readback-4874.json)"
+          export RECOVERY_SHADOW_EXPECTED_VERSION="$(jq -er '.expected_version' deploy/recovery-shadow-readback-4874.json)"
+          export RECOVERY_SHADOW_VERIFY_CYCLES="$(jq -er '.verify_cycles // 1' deploy/recovery-shadow-readback-4874.json)"
+          export RECOVERY_SHADOW_MIN_OBSERVED_AT="$(jq -er '.min_observed_at // 0' deploy/recovery-shadow-readback-4874.json)"
+          export RECOVERY_SHADOW_EXPECTED_SOURCE_VERSION="$(jq -er '.expected_source_version // ""' deploy/recovery-shadow-readback-4874.json)"
+          export RECOVERY_SHADOW_REQUIRE_PRIORITY_TRIAGE="$(jq -r '.require_priority_triage // false' deploy/recovery-shadow-readback-4874.json)"
+          node repair/scripts/recovery-shadow-canary-4874.mjs verify-existing-shadow
+      - name: Independently verify fresh exact canonical source after accepted cycles
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          export RECOVERY_SHADOW_EXPECTED_SOURCE_VERSION="$(jq -er '.expected_source_version // ""' deploy/recovery-shadow-readback-4874.json)"
+          export RECOVERY_SHADOW_REQUIRE_PRIORITY_TRIAGE="$(jq -r '.require_priority_triage // false' deploy/recovery-shadow-readback-4874.json)"
+          export RECOVERY_SHADOW_MIN_OBSERVED_AT="$(jq -er '.min_observed_at // 0' deploy/recovery-shadow-readback-4874.json)"
+          node repair/scripts/recovery-shadow-canary-4874.mjs source-readback
+          if test "$(jq -er '.verify_cycles // 1' deploy/recovery-shadow-readback-4874.json)" = 2; then
+            test "$(jq -er '.sourceVersion' recovery-shadow-4874-verify-existing-shadow.json)" = "$(jq -er '.targetVersion' recovery-shadow-4874-source-readback.json)"
+          fi
+      - name: Retain readback receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: recovery-shadow-4874-readback-receipts
+          path: recovery-shadow-4874-*.json
+          if-no-files-found: warn

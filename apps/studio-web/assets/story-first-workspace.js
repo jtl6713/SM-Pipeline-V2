@@ -134,7 +134,16 @@
     return story;
   }
   function clock(t) { return String(t || "").replace(/-/g, "–") + "s"; }
-  async function refresh(keep = false) {
+  let storyRefreshFlight = null, storyScopeGeneration = 0;
+  function refresh(keep = false) {
+    const profile = profileId();
+    if (storyRefreshFlight?.profile === profile) return storyRefreshFlight.promise;
+    const flight = {profile, promise: refreshOnce(keep, storyScopeGeneration)};
+    storyRefreshFlight = flight;
+    flight.promise.finally(()=>{if(storyRefreshFlight===flight)storyRefreshFlight=null;}).catch(()=>{});
+    return flight.promise;
+  }
+  async function refreshOnce(keep = false, generation) {
     const id = profileId();
     if (!isId(id)) { report("Select a profile to load saved storyboards."); return; }
     let result;
@@ -148,6 +157,7 @@
         lastError = error;
       }
     }
+    if (generation !== storyScopeGeneration || profileId() !== id || !document.getElementById("page-ideas")?.classList.contains("active")) return;
     if (lastError) throw lastError;
     if (result.live !== true || !Array.isArray(result.records)) throw new Error("Saved Ideas could not be verified in Studio.");
     current.ideaRecords = result.records.filter(row =>
@@ -168,6 +178,7 @@
     }
     const story = storyNotesFromRecord(record);
     if (!story?.scenes?.length || story.profile_id !== id) throw new Error("This Idea has no valid story-first storyboard for the selected city.");
+    storyScopeGeneration++; storyRefreshFlight=null;
     current.planRevision += 1;
     current.proposing = false;
     if ($("scriptedShortPropose")) $("scriptedShortPropose").disabled = false;
@@ -207,6 +218,20 @@
     // Per-scene discovery is launched by render() after the complete story is loaded.
     $("storyFirstSaved").value = record.id;
     report("Reopened saved Idea " + (record.candidate_id || record.id) + ". All shot requirements and sourcing choices are preserved.");
+    if(record.status==="Approved") void refreshStoryboardHandoffStatus(record.id,id);
+  }
+  async function refreshStoryboardHandoffStatus(ideaId,profile) {
+    try {
+      const snapshot=await call("/api/ideas/"+encodeURIComponent(ideaId)+"/storyboard-handoff?profile="+encodeURIComponent(profile),{timeoutMs:8000});
+      if(current.record?.id!==ideaId||profileId()!==profile) return;
+      if(snapshot?.ok!==true||snapshot.idea_id!==ideaId||snapshot.publishing!==false)
+        throw new Error("Production status could not be verified");
+      const requestLabel=snapshot.request_number||snapshot.production_request_id||"No Production Request";
+      const queue=snapshot.queue_status?("Queue: "+snapshot.queue_status+(snapshot.queue_stage?" / "+snapshot.queue_stage:"")):"No durable queue receipt";
+      report("Idea "+(current.record.candidate_id||ideaId)+" · "+requestLabel+" · "+(snapshot.request_status||"Not created")+" · "+queue+(snapshot.approval_recorded?" · Storyboard approval recorded.":" · Approval receipt needs reconciliation."));
+    } catch(error) {
+      if(current.record?.id===ideaId&&profileId()===profile) report("Approved storyboard preserved. Production status unavailable: "+error.message,true);
+    }
   }
   // A confirmed Studio response is the save receipt. Updating the local picker
   // must not require another network request (especially on mobile Safari).
@@ -697,6 +722,7 @@
     render();
     if (current.videoTimers[index]) clearTimeout(current.videoTimers[index]);
     delete current.videoTimers[index];
+    if (result.read_only === true || current.record?.status === "Approved") return;
     if (["pending", "generating"].includes(result.state)) {
       current.videoTimers[index] = setTimeout(() => {
         checkSceneVideo(index, true).catch(error => {
@@ -757,7 +783,7 @@
               list.push(field==="images"?{asset_id:asset.id,role}:{asset_id:asset.id});
             }
           }
-          render();report("Reference selected. It will be sent to ElevenLabs ONLY after credit approval.");
+          render();report("Reference selected. It will be sent to ElevenLabs only after you confirm this video.");
         },row);
         matches.appendChild(row);
       }
@@ -771,7 +797,7 @@
   function videoSceneIdentity(index) {
     return String(current.record?.id || "unsaved") + ":" + index;
   }
-  function updateVideoRequestProgress(index, message, busyLabel = "Reviewing video…") {
+  function updateVideoRequestProgress(index, message, busyLabel = "Preparing video…") {
     current.videoRequestStatus[index] = message;
     const progress = $("storyFirstVideoProgress-" + index);
     if (progress) {
@@ -790,7 +816,7 @@
       control.disabled = current.videoRequestBusy || uncertain;
       const activeScene = current.videoRequestBusy && sceneIndex === index;
       control.textContent = activeScene ? busyLabel :
-        uncertain ? "Check existing video job first" : "Review Video Cost & Generate";
+        uncertain ? "Check existing video job first" : "Generate video";
       control.setAttribute("aria-busy", String(activeScene));
     });
     report(message);
@@ -804,22 +830,21 @@
     const card = node("div", "story-first-video-cost");
     card.setAttribute("role", "dialog");
     card.setAttribute("aria-modal", "true");
-    card.setAttribute("aria-label", error ? "AI video cost unavailable" : "AI video cost");
+    card.setAttribute("aria-label", error ? "AI video unavailable" : "Generate AI video");
     if (error) {
-      card.appendChild(node("p", "story-first-video-cost-title", "Video cost could not be checked"));
+      card.appendChild(node("p", "story-first-video-cost-title", "Video was not started"));
       card.appendChild(node("p", "", "No paid generation was started. " + error));
       button("Close", "primary-button", () => overlay.remove(), card);
     } else {
       const quoted = offer.quote;
-      card.appendChild(node("p", "story-first-video-cost-title",
-        "Estimated cost: " + quoted.estimated_credits + " ElevenLabs credits"));
+      card.appendChild(node("p", "story-first-video-cost-title", "Generate this video"));
       card.appendChild(node("p", "",
-        "One " + quoted.duration_secs + "-second " + quoted.aspect_ratio + " " +
+        "ElevenLabs does not return a credit cost before this video starts. One " +
+        quoted.duration_secs + "-second " + quoted.aspect_ratio + " " +
         quoted.resolution + " " + quoted.model_id +
-        (quoted.generate_audio ? " with sound" : " without sound") +
+        (quoted.generate_audio ? " clip with sound" : " clip without sound") +
         (offer.refCount ? ". " + offer.refCount + " reference(s) will be transferred from Asset Manager." : ".") +
-        " Reviewed " + quoted.price_reviewed_at +
-        ". Actual billing may vary. Nothing is charged until you generate this one video."));
+        " Confirming charges your ElevenLabs account for this one clip."));
       const costActions = node("div", "story-first-video-cost-actions");
       button("Generate this video", "primary-button", () =>
         submitApprovedSceneVideo(index).catch(e => report(e.message, true)), costActions);
@@ -859,7 +884,7 @@
     current.videoRequestBusy = true;
     const number = index + 1;
     let offered = false;
-    updateVideoRequestProgress(index, "Scene " + number + ": Saving storyboard before cost review…", "Saving storyboard…");
+    updateVideoRequestProgress(index, "Scene " + number + ": Saving storyboard before generation…", "Saving storyboard…");
     try {
       await save();
       const opts = videoOptions(index), profile = assertProfile();
@@ -867,21 +892,19 @@
         duration_secs: opts.duration_secs, aspect_ratio: opts.aspect_ratio, resolution: opts.resolution,
         generate_audio: opts.generate_audio, negative_prompt: opts.negative_prompt,
         references: opts.references, content_profile_id: profile };
-      updateVideoRequestProgress(index, "Scene " + number + ": Checking ElevenLabs video cost. No paid generation submitted.",
-        "Checking cost…");
+      updateVideoRequestProgress(index, "Scene " + number + ": Checking this clip. No paid generation submitted.",
+        "Checking clip…");
       const quoted = await call(sceneUrl(index, "video/quote") + "?profile=" + encodeURIComponent(profile), {
         method: "POST", body: JSON.stringify(request),
       });
       const quote = quoted.quote;
       if (!quote?.enabled || !quote.quote_id) {
-        throw new Error(quote?.reason || "AI video pricing is unavailable. No paid generation was submitted.");
+        throw new Error(quote?.reason || "AI video is unavailable. No paid generation was submitted.");
       }
       const refCount = Object.values(quote.references || {}).flat().filter(Boolean).length;
-      // Keep the estimate on the page, not inside the scene. A status refresh
-      // rebuilds the scene and was discarding the cost before it could be seen.
       current.videoCostOffer = { index, quote, request, profile, refCount };
-      current.videoRequestStatus[index] = "Scene " + number + ": Estimated cost is " +
-        quote.estimated_credits + " ElevenLabs credits. Approve the cost below. Nothing has been charged.";
+      current.videoRequestStatus[index] = "Scene " + number +
+        ": Confirm generation below. ElevenLabs does not quote credits first. Nothing has been charged.";
       offered = true;
     } catch (error) {
       current.videoCostOffer = null;
@@ -898,7 +921,7 @@
   async function submitApprovedSceneVideo(index) {
     const offer = current.videoCostOffer;
     if (!offer || offer.index !== index || !offer.quote?.quote_id) {
-      throw new Error("Review the video cost again before generating. No paid generation was submitted.");
+      throw new Error("Confirm this video again before generating. No paid generation was submitted.");
     }
     if (current.busy || current.videoRequestBusy ||
       current.videoSubmissionUncertain[videoSceneIdentity(index)]) return;
@@ -1279,8 +1302,13 @@
     $("storyFirstProgress").textContent=selected+" of "+scenes.length+
       " scenes have selected media — "+(scenes.length-selected)+" still need attention.";
     const handoff=$("storyFirstProduction");
-    if(handoff){handoff.hidden=selected!==scenes.length;handoff.disabled=selected!==scenes.length||storyboardHandoffBusy;
-      handoff.title=handoff.disabled?"Select verified media for every scene":"Create editable Production draft";}
+    const approved=current.record?.status==="Approved";
+    const promoted=current.record?.status==="Promoted"||Boolean(current.record?.promoted_content_record_id)||Boolean(current.record?.content_item_links?.length);
+    if(handoff){handoff.hidden=selected!==scenes.length||promoted;handoff.disabled=selected!==scenes.length||storyboardHandoffBusy||promoted;
+      handoff.textContent=approved?"Resume Production Handoff":"Prepare for Production";
+      handoff.title=handoff.disabled?"Select verified media for every scene":approved?"Check and resume the existing approved Production Request without editing media":"Explicitly approve the completed storyboard for Production";}
+    if(approved&&!promoted) $("storyFirstProgress").textContent+=" · Approved — use Resume Production Handoff to check the existing request.";
+    if(promoted) $("storyFirstProgress").textContent+=" · In Production — follow the existing content in Production or Approval Factory.";
     const list=$("storyFirstShots");
     list.replaceChildren();
     function previewAsset(parent, asset, text) {
@@ -1527,10 +1555,6 @@
         }
         if (videoJob && !["none", "declined", "failed"].includes(videoJob.state)) {
           actions.appendChild(node("p", "story-first-asset-heading", videoJobLabel(videoJob)));
-          if (videoJob.estimated_credits) {
-            actions.appendChild(node("p", "subtle", "Approved estimate: " +
-              videoJob.estimated_credits + " ElevenLabs credits · attempt " + videoJob.attempted));
-          }
           if (videoJob.message || videoJob.error) {
             actions.appendChild(node("p", "form-message", videoJob.message || videoJob.error));
           }
@@ -1607,7 +1631,7 @@
           prompt.maxLength=8000;prompt.rows=3;
           prompt.oninput=()=>{shot.ai_prompt=prompt.value;markEditing();};
           if(shot.media==="clip")actions.appendChild(node("p","subtle",
-            "The AI Image button creates a still. Use Review Video Cost & Generate below for real moving footage, or explicitly override the clip requirement when accepting an AI still."));
+            "The AI Image button creates a still. Use Generate video below for real moving footage, or explicitly override the clip requirement when accepting an AI still."));
           button("Generate this AI image","secondary-button",()=>generateSceneImage(index).catch(e=>report(e.message,true)),actions);
           const opts=videoOptions(index);
           const model=label(actions,"ElevenLabs video model","","select");
@@ -1693,14 +1717,14 @@
           }
           actions.appendChild(refPanel);
           actions.appendChild(node("p","subtle",
-            "Model-specific settings. Native sound is optional and may conflict with Studio narration. All references require approval and a matching credit estimate."));
-          const generateButton = button("Review Video Cost & Generate","secondary-button",()=>
+            "Model-specific settings. Native sound is optional and may conflict with Studio narration. References are sent only after you confirm this video."));
+          const generateButton = button("Generate video","secondary-button",()=>
             generateSceneVideo(index).catch(e=>report(e.message,true)),actions);
           generateButton.dataset.storyVideoGenerate = String(index);
           const uncertain = !!current.videoSubmissionUncertain[videoSceneIdentity(index)];
           generateButton.disabled = current.videoRequestBusy || uncertain;
           generateButton.setAttribute("aria-busy", String(current.videoRequestBusy));
-          if (current.videoRequestBusy) generateButton.textContent = "Video review in progress…";
+          if (current.videoRequestBusy) generateButton.textContent = "Preparing video…";
           else if (uncertain) generateButton.textContent = "Check existing video job first";
           const progressMessage = current.videoRequestStatus[index] || (uncertain ?
             "Paid submission may have reached ElevenLabs. Check the existing job; do not resubmit." : "");
@@ -1717,7 +1741,7 @@
           if (!videoJob) button("Check Existing Video Job","secondary-button",()=>
             checkSceneVideo(index).catch(e=>report(e.message,true)),actions);
           else if (videoJob.state==="failed") actions.appendChild(node("p","form-message error-text",
-            "Previous video failed. A new attempt requires fresh credit approval. " + (videoJob.error||"")));
+            "Previous video failed. A new attempt requires a fresh confirmation. " + (videoJob.error||"")));
           else if (videoJob.state==="declined") actions.appendChild(node("p","subtle",
             "Previous clip declined. A new paid generation requires fresh approval."));
           button("I'll Supply the Media","secondary-button",()=>{
@@ -1967,6 +1991,7 @@
   const switchProfile = () => {
     const id = profileId();
     if (!isId(id) || current.profile === id) return;
+    storyScopeGeneration++; storyRefreshFlight=null;
     current.planRevision += 1;
     current.proposing = false;
     if ($("scriptedShortPropose")) $("scriptedShortPropose").disabled = false;
@@ -1980,16 +2005,17 @@
     current.expandedScenes.clear();
     $("storyFirstWorkspace").hidden = true;
     $("storyFirstSaved").replaceChildren(new Option("Choose a saved storyboard…", ""));
-    refresh().catch(e => report(e.message, true));
   };
-  select?.addEventListener("change", switchProfile);
-  document.querySelector('[data-page="ideas"]')?.addEventListener("click", () => {
+  window.StudioStoryFirstProfileChanged = switchProfile;
+  window.StudioEnterStoryFirst = () => {
+    if (!document.getElementById("page-ideas")?.classList.contains("active")) return;
+    switchProfile();
     refresh().then(() => {
       const resume = localStorage.getItem("studio.story_first_resume." + profileId());
       const record = current.ideaRecords.find(row => row.id === resume);
       if (record && current.record?.id !== record.id) openRecord(record);
     }).catch(error => report(error.message, true));
-  });
+  };
   $("storyFirstProduction")?.addEventListener("click", async () => {
     if (storyboardHandoffBusy || current.busy) return;
     storyboardHandoffBusy = true;
@@ -2003,7 +2029,28 @@
       const automatic = caps.storyboard_auto_handoff_enabled === true;
       if (!automatic && caps.ordinary_editor_boundary_enabled === true)
         throw new Error("Automatic storyboard handoff is not available for this account. No Production request was submitted.");
-      const record = await save();
+      let record;
+      const existingId=current.record?.id;
+      // An approved storyboard cannot be PATCHed. Read its canonical state first,
+      // and reconcile the existing handoff through the same idempotent route.
+      if(isId(existingId)) {
+        const fresh=await call("/api/ideas/"+encodeURIComponent(existingId)+"?profile="+encodeURIComponent(targetProfile)+"&fresh=1");
+        if(fresh.record?.id!==existingId||current.record?.id!==existingId||assertProfile()!==targetProfile)
+          throw new Error("Storyboard changed. Reopen the saved Idea.");
+        if(fresh.record.status==="Approved") {
+          if(!automatic) throw new Error("Approved storyboard requires the existing automatic handoff. No media was changed.");
+          current.record=fresh.record;
+          const savedStory=storyNotesFromRecord(fresh.record);
+          if(!savedStory?.scenes?.length) throw new Error("Approved storyboard could not be verified.");
+          current.story=JSON.parse(JSON.stringify(savedStory));
+          record=fresh.record;
+          render();
+        } else if(fresh.record.status==="Promoted"||fresh.record.promoted_content_record_id||fresh.record.content_item_links?.length) {
+          report("Storyboard already handed off. Check Production or Approval Factory.");
+          return;
+        }
+      }
+      if(!record) record=await save();
       if (assertProfile() !== targetProfile || current.record?.id !== record.id)
         throw new Error("Storyboard changed. Reopen the saved Idea.");
       if (automatic) {
@@ -2012,7 +2059,8 @@
         const count = current.story?.scenes?.length || 0;
         if (!count || selectedCount() !== count)
           throw new Error("All scenes need selected media before approval.");
-        if (!confirm("Approve this completed storyboard for automatic Production? Studio will prepare it for Approval Factory. Final human approval is still required before normal publishing.")) return;
+        const resuming=record.status==="Approved";
+        if (!confirm(resuming?"Resume the existing approved storyboard handoff? No selected media will be changed and no duplicate Production Request will be created.":"Approve this completed storyboard for automatic Production? Studio will prepare it for Approval Factory. Final human approval is still required before normal publishing.")) return;
         report("Submitting approved storyboard for automatic Production…");
         const receipt = await call("/api/ideas/" + encodeURIComponent(record.id) + "/storyboard-handoff?profile=" +
           encodeURIComponent(targetProfile), {
@@ -2020,11 +2068,17 @@
         });
         if (receipt?.ok !== true || receipt.idea_id !== record.id || receipt.publishing !== false ||
             !(receipt.already_promoted === true || (receipt.queued === true && isId(receipt.production_request_id))))
-          throw new Error("Automatic handoff was not confirmed. Check the saved Idea and Factory before retrying.");
+          throw new Error(receipt?.already_accepted===true?"The existing approved Production Request was preserved but its queue is "+(receipt.job_status||"unverified")+". Technical reconciliation is required; no new request was created.":"Automatic handoff was not confirmed. Check the saved Idea and Factory before retrying.");
         if (assertProfile() !== targetProfile || current.record?.id !== record.id) return;
+        if(receipt.already_promoted!==true) {
+          current.record={...record,status:"Approved"};
+          rememberSavedIdea(current.record);
+          render();
+        }
         report(receipt.already_promoted === true
-          ? "Storyboard already handed off. Check Approval Factory for its status."
-          : "Storyboard accepted. Studio will complete Production automatically. Review the finished outputs in Approval Factory.");
+          ? "Storyboard already handed off. Check Production or Approval Factory."
+          : "Storyboard handoff accepted"+(receipt.job_status?" · "+receipt.job_status:"")+". Check Production and Approval Factory for progress.");
+        if(receipt.already_promoted!==true) void refreshStoryboardHandoffStatus(record.id,targetProfile);
         return;
       }
       // Legacy route only while the ordinary editor boundary is explicitly off.
@@ -2091,6 +2145,6 @@
   $("storyFirstNewForm").hidden = true;
   if ($("scriptedShortStoryFirstJump")) $("scriptedShortStoryFirstJump").hidden = true;
   if ($("scriptedShortPropose")) $("scriptedShortPropose").textContent = "Generate Script & Storyboard";
-  setInterval(switchProfile, 2500);
   switchProfile();
+  window.StudioEnterStoryFirst();
 })();

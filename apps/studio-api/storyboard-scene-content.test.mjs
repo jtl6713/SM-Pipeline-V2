@@ -149,3 +149,14 @@ test("ITS1 creative-first prompt forbids catalog filenames and planning essays",
   assert.match(processor, /normalize_creative_scenes/);
   assert.match(processor, /if creative_first:/);
 });
+
+test("#4615 selected photo names need not meet creative storyboard shot length",async()=>{
+ const {exactSelectedPhotoScenes}=await import("./storyboard-scene-content.mjs");
+ const catalog=[{id:"rec00000000000001",name:"Woodlawn 5"},{id:"rec00000000000002",name:"Woodlawn 3"}];
+ const scenes=[{media_asset_id:catalog[1].id,suggested_visual:catalog[1].name,voiceover_text:"Stone monuments stand among autumn trees."},{media_asset_id:catalog[0].id,suggested_visual:catalog[0].name,voiceover_text:"Tree-lined streets welcome you to Woodlawn."}];
+ const fixed=exactSelectedPhotoScenes(scenes,catalog);
+ assert.equal(fixed.length,2);assert.equal(fixed[0].voiceover_text,scenes[1].voiceover_text);assert.deepEqual(fixed.map(s=>s.asset_id),catalog.map(a=>a.id));
+ assert.deepEqual(exactSelectedPhotoScenes([scenes[0],scenes[0]],catalog),[]);
+ assert.deepEqual(exactSelectedPhotoScenes([{...scenes[0],suggested_visual:"Other photo"},scenes[1]],catalog),[]);
+ assert.deepEqual(exactSelectedPhotoScenes([{...scenes[0],voiceover_text:"You still need a photo"},scenes[1]],catalog),[]);
+});

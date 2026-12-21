@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { loadVerifiedAutonomousCityScores, mergeAutonomousHourProgress } from "./autonomous-produce.mjs";
 
-const source = readFileSync(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
+const source = readFileSync(new URL("./worker-functions-06.mjs", import.meta.url), "utf8");
 function extract(name) {
   const start = source.indexOf("export async function " + name + "(");
   const end = source.indexOf("/*__STUDIO_WORKER_END:" + name + "__*/", start);
@@ -45,7 +45,11 @@ test("hourly refill invokes actual city creation path with scheduled Worker cont
     autonomousProfileHarvestOrder: p => p,
     autonomousOpenIdeasCreateBudget: (n, c) => 100 - n - c,
     autonomousProfileHourOpen: () => true,
-    console: { warn() {} },
+    readProductionPressure: async (_env, id) => {
+      assert.equal(id, profile.id);
+      return { defer: false, reason: "observe_only" };
+    },
+    console: { warn() {}, info() {} },
   };
   const fill = runInNewContext(extract("fillAutonomousCityIdeas") + "\n" +
     extract("fillAutonomousScheduledHour") + "\nfillAutonomousScheduledHour;", globals);

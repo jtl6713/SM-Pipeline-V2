@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
+import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat, withIdeaDraftAdmissionLease } from "./worker-shared-admission.mjs";
 
 const idea = "recAAAAAAAAAAAAAA";
 const token = "9c495032-b392-4ac1-a098-03289c530e88";
@@ -113,4 +113,156 @@ test("only explicit selected-photo claim carries recovery checkpoint receipt",as
   }});
   assert.deepEqual(result,action==="claim_selected_vo"?{admitted:true,recovery_probe:true}:{admitted:true});
  }
+});
+
+
+test("native automatic draft borrows the dispatcher owner without a second claim or early release", async () => {
+  const job = {idea_id:idea, owner:token, status:"running", lease_expires_ms:2000};
+  const calls=[];
+  let saved=0;
+  const broker=async (_env,action,id,owner)=>{
+    calls.push(action);
+    assert.equal(id,idea);assert.equal(owner,token);
+    // A second claim of the already occupied key would be denied.
+    return {admitted:action==="renew"};
+  };
+  const result=await withIdeaDraftAdmissionLease(env,idea,{
+    existingClaim:{owner:token,job},readClaim:async()=>job,broker,now:()=>1000,
+    uuid:()=>{throw Error("must not mint second token")},
+    work:async assertOwned=>{await assertOwned();saved++;return "request";},
+  });
+  assert.equal(result,"request");assert.equal(saved,1);
+  assert.deepEqual(calls,["renew","renew"]);
+});
+
+test("borrowed native draft fails closed on wrong, expired, changed or lost owner",async()=>{
+  const job={idea_id:idea,owner:token,status:"running",lease_expires_ms:2000};
+  for(const fixture of [
+    {existingClaim:{owner:token,job:{...job,idea_id:"recBBBBBBBBBBBBBB"}}},
+    {existingClaim:{owner:token,job:{...job,lease_expires_ms:999}}},
+    {readClaim:async()=>({...job,status:"completed"})},
+    {readClaim:async()=>({...job,owner:"00000000-0000-4000-8000-000000000000"})},
+    {broker:async()=>({admitted:false})},
+  ]){
+    let saved=0;
+    await assert.rejects(withIdeaDraftAdmissionLease(env,idea,{
+      existingClaim:{owner:token,job},readClaim:async()=>job,
+      broker:async()=>({admitted:true}),now:()=>1000,
+      work:async assertOwned=>{await assertOwned();saved++;},...fixture,
+    }));
+    assert.equal(saved,0);
+  }
+});
+
+test("lease loss between validation and save stops borrowed native draft without releasing caller",async()=>{
+  const job={idea_id:idea,owner:token,status:"running",lease_expires_ms:2000};
+  let reads=0,saved=0;
+  const actions=[];
+  await assert.rejects(withIdeaDraftAdmissionLease(env,idea,{
+    existingClaim:{owner:token,job},now:()=>1000,
+    readClaim:async()=>++reads===1?job:{...job,owner:null},
+    broker:async(_env,action)=>{actions.push(action);return {admitted:true}},
+    work:async assertOwned=>{await assertOwned();saved++;},
+  }),/claim lost/);
+  assert.equal(saved,0);assert.deepEqual(actions,["renew"]);
+});
+
+test("standalone direct draft still claims, renews and releases its own token",async()=>{
+  const actions=[];
+  const options={uuid:()=>token,
+    broker:async(_env,action,id,owner)=>{assert.equal(id,idea);assert.equal(owner,token);actions.push(action);return {admitted:true}},
+    work:async assertOwned=>{await assertOwned();return "request"},
+  };
+  assert.equal(await withIdeaDraftAdmissionLease(env,idea,options),"request");
+  assert.deepEqual(actions,["claim","renew","release"]);
+  actions.length=0;
+  await assert.rejects(withIdeaDraftAdmissionLease(env,idea,{...options,work:async()=>{throw Error("read failed")}}),/read failed/);
+  assert.deepEqual(actions,["claim","release"]);
+});
+
+test("native dispatcher wires its existing R2 claim into the guarded draft path",()=>{
+  const dispatcher=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+  const draft=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
+  assert.match(dispatcher,/expectedAutomaticSelection:selectedAdmission,existingReadyClaim:lease/);
+  assert.match(draft,/existingClaim: existingReadyClaim/);
+  const start=draft.indexOf("export async function createDraftForIdea(");
+  const end=draft.indexOf("/*__STUDIO_WORKER_END:createDraftForIdea__*/",start);
+  const block=draft.slice(start,end);
+  assert.ok(block.includes("listSupabaseOpenProductionRequestIdsForIdea"));
+  assert.ok(block.indexOf("await assertOwned();")<block.lastIndexOf("return await save();"));
+});
+
+test("only allowlisted ordinary 429 claim denials refine the journal reason",async()=>{
+  for(const [action,status,detail,expected] of [
+    ["claim",429,"lease_conflict","lease_conflict"],
+    ["claim",429,"fanout_turn_reserved","fanout_turn_reserved"],
+    ["claim",429,"private text",undefined],
+    ["claim",429,"fanout_turn_created",undefined],
+    ["claim_autonomous_library_fanout",429,"fanout_turn_created","fanout_turn_created"],
+    ["claim_autonomous_library_fanout",429,"database_circuit","database_circuit"],
+    ["claim_autonomous_library_fanout",429,"private text",undefined],
+    ["claim_autonomous_library_fanout",503,"fanout_turn_created",undefined],
+    ["claim",503,"lease_conflict",undefined],
+    ["renew",429,"worker_capacity",undefined],
+  ]){
+    const out=await runnerWorkerLease(env,action,idea,token,{transport:async()=>response(status,{ok:true,admitted:false,denial_reason:detail})});
+    assert.equal(out.admitted,false);
+    assert.equal(out.denial_reason,expected);
+    if(status===429)assert.equal(out.reason,"capacity_or_circuit");
+  }
+});
+
+test("#4874 a single Worker slot serves two selected jobs sequentially with independent fences",async()=>{
+  const src=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+  const start=src.indexOf('stage = "claim";',src.indexOf("async function studioReadyProductionCronResume"));
+  const block=src.slice(start,src.indexOf("const outcome =",start));
+  async function run({jobs=["a","b"],initialResult=null,slow=false,fail=false,release=true,globalRelease=true,deny=false}={}){
+    const events=[];
+    let busy=false;
+    const deps={
+      env:{},authorization:{},ctx:{},selected:jobs.map(idea_id=>({idea_id})),
+      startedAt:new Date(Date.now()-(slow?46000:0)).toISOString(),
+      createProductionPressureReadCoalescer:fn=>fn,
+      runnerWorkerLease:async(_,op,id)=>{
+        events.push(op+id);
+        if(op==="release"){busy=false;return {released:release};}
+        assert.equal(busy,false);
+        if(deny)return {admitted:false,reason:"global_capacity"};
+        busy=true;return {admitted:true};
+      },
+      readyProductionRecordAdmissionDeferral:async(_,job)=>events.push("denied"+job.idea_id),
+      globalWorkloadEnabled:()=>true,globalWorkloadAdmission:async()=>({accepted:true}),
+      globalWorkloadRpc:async()=>({accepted:globalRelease}),
+      readyProductionClaim:async(_,idea_id)=>({job:{idea_id}}),
+      startRunnerWorkerLeaseHeartbeat:()=>({assertOwned(){},stop(){}}),
+      startGlobalWorkloadHeartbeat:()=>({assertOwned(){},stop(){}}),
+      processReadyProductionClaim:async(_e,_a,_c,lease,options)=>{
+        events.push("work"+lease.job.idea_id+options.deferProduce);
+        if(fail)throw Error("read unavailable");
+        if(lease.job.idea_id==="a" && initialResult)return initialResult;
+        return {status:"awaiting_review"};
+      },
+      readyProductionFailure:()=>({message:"read unavailable",transient:true}),
+      readyProductionFinishClaim:async()=>({status:"retry_wait"}),
+      console:{warn(){}}
+    };
+    const dispatch=new Function(...Object.keys(deps),'return (async()=>{let stage;'+block+'})();');
+    await dispatch(...Object.values(deps));
+    return events;
+  }
+  assert.deepEqual(await run({jobs:[]}),[]);
+  const first=["claima","workafalse","releasea"];
+  assert.deepEqual(await run(),[...first,"claimb","workbtrue","releaseb"]);
+  for(const stage of ["awaiting_i4_parent","waiting_assets","waiting_variants","production_backpressure"]){
+    const initialResult={status:"retry_wait",stage};
+    assert.deepEqual(await run({jobs:["a","b","c"],initialResult}),
+      [...first,"claimb","workbfalse","releaseb","claimc","workctrue","releasec"]);
+    assert.deepEqual(await run({initialResult,release:false}),first);
+  }
+  for(const initialResult of [{status:"unknown"},{status:"retry_wait",stage:"awaiting_i4"},
+      {status:"awaiting_review",stage:"waiting_variants"}])
+    assert.deepEqual(await run({initialResult}),[...first,"claimb","workbtrue","releaseb"]);
+  for(const opts of [{slow:true},{fail:true},{release:false},{globalRelease:false}])
+    assert.deepEqual(await run(opts),first);
+  assert.deepEqual(await run({deny:true}),["claima","denieda","claimb","deniedb"]);
 });

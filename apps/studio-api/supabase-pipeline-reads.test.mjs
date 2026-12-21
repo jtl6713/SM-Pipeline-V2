@@ -39,6 +39,7 @@ import {
   listSupabaseFactoryDeskPack,
   listSupabaseRevisionOpenProductionRequests,
   listSupabaseContentPlatformOutputs,
+  listSupabaseScheduleGrid,
   listSupabaseOverviewPack,
   validateExceptionObservation,
   listSupabaseExceptionObservationPage,
@@ -46,6 +47,7 @@ import {
   syncAirtableOutputRowToSupabase,
   readSupabaseMaeOutput,
   listSupabaseDeskHealOutputs,
+  listSupabaseRecoveryScopeIds,
   listSupabaseDeskHealPage,
   mapAirtableCarouselSlideToSupabase,
   airtableShapedCarouselSlide,
@@ -91,6 +93,9 @@ import {
   listSupabaseOversizedMedia,
   listSupabaseIdeaLane,
   listSupabaseAutonomousDraftRequests,
+  listSupabaseOpenProductionRequestsForIdea,
+  listSupabaseOpenProductionRequestIdsForIdea,
+  IDEA_CANDIDATES_TABLE_ID,
   readSupabasePipelineSetting,
   listSupabasePipelineSettingsByNames,
   CONTENT_PROFILES_TABLE_ID,
@@ -219,6 +224,9 @@ test("listSupabaseFactoryDeskPack strips superseded twins before lane filters", 
   const slice = source.slice(start, end);
   assert.match(slice, /stripDeletedDuplicateOutputRecords\(rawShapedOutputs\)/);
   assert.match(slice, /purgeOrphanDuplicateOutputNumbers/);
+  assert.match(slice, /MANAGEMENT_OUTPUT_SELECT/);
+  assert.match(source, /error_messages:studio_management_scan_error_messages/);
+  assert.doesNotMatch(slice, /select=\$\{OUTPUT_SELECT\}/);
 });
 
 
@@ -427,6 +435,8 @@ test("Factory Producer reads six linked outputs from Supabase when reciprocal Co
     assert.ok(rows.every((row) => row.fields.Content_Item[0] === contentId));
     assert.ok(rows.every((row) => row.fields.Output_Status === "Ready for Review"));
     assert.ok(urls.every((href) => href.startsWith("https://example.supabase.co/")));
+    assert.ok(urls.some((href) => href.includes("error_messages:studio_management_scan_error_messages")));
+    assert.ok(urls.every((href) => !href.includes("select=") || !/,error_messages,/.test(href)));
     const source = await readFile(new URL("./worker-functions-02.mjs", import.meta.url), "utf8");
     assert.match(source, /return listSupabaseContentPlatformOutputs\(env, contentId\)/);
   } finally {
@@ -842,10 +852,11 @@ test("overview pack pages open rows and keeps blank statuses", async () => {
     calls.push({ href, prefer: init?.headers?.Prefer || "", signal: init?.signal || null });
     const path = new URL(href).pathname;
     if (path.endsWith("/content_profiles")) {
-      const id = href.includes("recF7UAn0LkMZZrWZ")
-        ? "aa4b857d-e588-46aa-97ba-77cdd3c25dff"
-        : "3d0d5221-9e53-4513-972c-67b70963a97d";
-      return { ok: true, async text() { return JSON.stringify([{ id }]); } };
+      assert.match(href,/airtable_record_id=in\.\(recF7UAn0LkMZZrWZ,recpNlNn6U6eq0M9r\)/);
+      return { ok: true, async text() { return JSON.stringify([
+        {id:"aa4b857d-e588-46aa-97ba-77cdd3c25dff",airtable_record_id:"recF7UAn0LkMZZrWZ"},
+        {id:"65e9071a-d2fd-4898-88a4-111bf8a3bfb5",airtable_record_id:"recpNlNn6U6eq0M9r"},
+      ]); } };
     }
     if (path.endsWith("/platform_outputs")) {
       if (!href.includes("aa4b857d-e588-46aa-97ba-77cdd3c25dff")) {
@@ -891,7 +902,7 @@ test("overview pack pages open rows and keeps blank statuses", async () => {
       },
     );
     const profileCalls = calls.filter((call) => call.href.includes("/content_profiles"));
-    assert.equal(profileCalls.length, 2);
+    assert.equal(profileCalls.length, 1);
     for (const profileCall of profileCalls) {
       assert.equal(profileCall.prefer, "count=none");
       assert.ok(profileCall.signal);
@@ -940,7 +951,7 @@ test("overview pack ideas query excludes promoted status and blank promotion ids
     calls.push(href);
     const path = new URL(href).pathname;
     if (path.endsWith("/content_profiles")) {
-      return { ok: true, async text() { return JSON.stringify([{ id: "aa4b857d-e588-46aa-97ba-77cdd3c25dff" }]); } };
+      return { ok: true, async text() { return JSON.stringify([{ id: "aa4b857d-e588-46aa-97ba-77cdd3c25dff", airtable_record_id:"recF7UAn0LkMZZrWZ" }]); } };
     }
     if (path.endsWith("/platform_outputs")) {
       return {
@@ -1189,7 +1200,7 @@ test("worker wires supabase phase4 reads behind the same flag", async () => {
   assert.match(reads, /status\.neq\.Promoted/);
   assert.match(reads, /payload-%3E%3EPromoted_Content_Record_ID\.is\.null/);
   assert.match(reads, /supabase overview pack timed out after 18s/);
-  assert.match(reads, /const controller = new AbortController\(\);[\s\S]*resolveSupabaseProfileId\(env, airtableId, \{ signal/);
+  assert.match(reads, /const controller = new AbortController\(\);[\s\S]*const resolved = await supabaseRest\(env,[\s\S]*airtable_record_id=in\.[\s\S]*\{ signal, headers: pageHeaders \}/);
   assert.match(reads, /export async function resolveSupabaseProfileId\(env, airtableProfileId, options = \{\}\)/);
   assert.match(reads, /promoted:payload-%3E%3EPromoted_Content_Record_ID/);
   assert.match(reads, /"status"/);
@@ -1492,17 +1503,15 @@ test("held reschedule patch stores the hold and the note for Supabase readback",
         error_messages: { _runner_record_projection: "v1", Output_Notes: "keep" },
       }]); } };
     }
-    if (String(url).includes("do_not_publish,error_messages")) {
+    if (new URL(String(url)).searchParams.get("select")?.includes("studio_notes:error_messages->Studio_Output_Notes")) {
       return { ok: true, async text() { return JSON.stringify([{
         airtable_record_id: "recHeld1",
         platform: "Facebook",
         scheduled_post_date: "2026-11-13T15:00:00.000Z",
         publish_status: "Failed",
         do_not_publish: true,
-        error_messages: {
-          Studio_Output_Notes: "SPAM_COOLDOWN_RESCHEDULE_PENDING_VERIFICATION | 2026-11-13T15:00:00.000Z",
-          Publish_Error_Stage: "FBS3_RATE_LIMIT",
-        },
+        studio_notes: "SPAM_COOLDOWN_RESCHEDULE_PENDING_VERIFICATION | 2026-11-13T15:00:00.000Z",
+        publish_error_stage: "FBS3_RATE_LIMIT",
       }]); } };
     }
     return { ok: true, async text() { return ""; } };
@@ -3569,6 +3578,8 @@ test("studioSideTableRead serves slide and Output list formulas from Supabase", 
     );
     assert.equal(due.records[0].fields.Output_ID, 42);
     assert.ok(urls.some((url) => url.includes("scheduled_post_date.lte.now()")));
+    assert.ok(urls.some((url) => url.includes("platform_outputs?") && url.includes("error_messages:studio_management_scan_error_messages")));
+    assert.ok(urls.every((url) => !url.includes("platform_outputs?") || !/,error_messages,/.test(url)));
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -3719,7 +3730,8 @@ test("Ops A3 classify, oversized media, and idea lanes read from Supabase", asyn
       const href = String(url);
       urls.push(href);
       if (href.includes("/media_assets?")) {
-        if (href.includes("classification_status")) {
+        // Match the A3 filter, not the projected metadata select key (#5098).
+        if (decodeURIComponent(href).includes("metadata->>classification_status")) {
           return new Response(JSON.stringify([{
             airtable_record_id: "recMedia000000001",
             asset_name: "Pier",
@@ -3788,7 +3800,7 @@ test("Ops A3 classify, oversized media, and idea lanes read from Supabase", asyn
   assert.match(ops, /listSupabaseA3ClassifyMedia\(env/);
   assert.match(ops, /listSupabaseOversizedMedia\(env/);
   assert.match(ops, /listSupabaseIdeaLane\(env, \{ lane: "ready_production"/);
-  assert.match(ops, /listSupabaseIdeaLane\(env, \{ lane: "photo_ready"/);
+  assert.match(await readFile(new URL("./worker-functions-06.mjs", import.meta.url), "utf8"), /listSupabaseIdeaLane\(env, \{ lane: "photo_ready"/);
   const factory = await readFile(new URL("./worker-functions-02.mjs", import.meta.url), "utf8");
   assert.match(factory, /listSupabaseIdeaLane\(env, \{ lane: "photo_waiting"/);
 });
@@ -3924,7 +3936,7 @@ test("Phase6 Production Request and Media GETs plus autonomous drafts read from 
     globalThis.fetch = originalFetch;
   }
   const ops = await readFile(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
-  assert.match(ops, /listSupabaseAutonomousDraftRequests\(env, \{ limit \}/);
+  assert.match(await readFile(new URL("./worker-functions-06.mjs", import.meta.url), "utf8"), /listSupabaseAutonomousDraftRequests\(env, \{ limit \}/);
   const side = await readFile(new URL("./supabase-pipeline-reads.mjs", import.meta.url), "utf8");
   assert.match(side, /kind === "request"/);
   assert.match(side, /kind === "media"/);
@@ -5271,7 +5283,7 @@ test("Idea library media scans prefer Supabase asset library under assets-read o
 
 test("Autonomous idea-library harvest prefers paged Supabase asset library under assets-read or Phase6", async () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const wf04 = await readFile(path.join(here, "worker-functions-04.mjs"), "utf8");
+  const wf04 = await readFile(path.join(here, "worker-functions-06.mjs"), "utf8");
   const start = wf04.indexOf("export async function harvestAutonomousLibraryCatalog");
   const end = wf04.indexOf("/*__STUDIO_WORKER_END:harvestAutonomousLibraryCatalog__*/", start);
   const harvest = wf04.slice(start, end);
@@ -6885,7 +6897,7 @@ test("independent production watchdog has a gated minute owner and does not dupl
   assert.match(worker, /env\.STUDIO_PRODUCE_WATCHDOG_INDEPENDENT_ENABLED !== "false"/);
   assert.match(worker, /if \(independentProduceWatchdog && collectorCron === "\* \* \* \* \*" && collectorMinute % 5 === 2\)/);
   assert.match(worker, /if \(!independentProduceWatchdog\) \{\s*try \{\s*await resumeStaleStudioProductionJobs/);
-  assert.match(worker, /resumeStaleStudioProductionJobs\(env, \{\s*maxCandidates: 4,/);
+  assert.match(worker, /resumeStaleStudioProductionJobs\(env, \{\s*maxCandidates: 25,/);
   assert.match(produce, /createdSince: "2026-11-22T12:48:45Z"/);
   assert.match(produce, /ids\.slice\(offset, offset \+ candidateLimit\)/);
   assert.match(produce, /skipped: "request_no_longer_eligible"/);
@@ -6936,4 +6948,374 @@ test("#3096 overdue triage reads authoritative typed hold reason, including expl
   assert.equal(p.records[0].fields.Publish_Hold_Reason,"Retained quality reason");
   assert.equal(p.records[1].fields.Publish_Hold_Reason,null);
  }finally{globalThis.fetch=saved;}
+});
+
+
+test("production watchdog scans 25 per five-minute window and retains admission fences", async () => {
+  const vm = await import("node:vm");
+  const source = await readFile(new URL("./worker-functions-01.mjs", import.meta.url), "utf8");
+  const start = source.indexOf("export async function resumeStaleStudioProductionJobs(");
+  const end = source.indexOf("/*__STUDIO_WORKER_END:resumeStaleStudioProductionJobs__*/", start);
+  assert.ok(start >= 0 && end > start);
+  const rows = Array.from({length: 58}, (_, i) => ({
+    id: "rec" + String(i).padStart(14, "0"),
+    fields: {Request_Status:"Promoted", Test_Run_ID:""},
+    job: {step:"stamp",job_id:"job-" + i,updated_at:"2020-01-01T00:00:00Z"},
+  }));
+  const byId = new Map(rows.map(row => [row.id,row]));
+  const reads=[], calls=[];
+  const paused = new Set();
+  const run = vm.runInNewContext(source.slice(start,end).replace("export async function","async function")
+    + "\n;resumeStaleStudioProductionJobs;",{
+      studioPhase6WriteSource:()=> "supabase",
+      studioSupabaseConfigured:()=>true,
+      listSupabaseRequestsWithProductionJob:async()=>rows,
+      f:(row,key)=>row.fields[key],
+      parseStudioProductionJob:row=>row.job,
+      readOpsQueueControls:async()=>({}),
+      PRODUCTION_REQUEST_TABLE:"canonical-compatibility-requests",
+      airtableFetch:async(_env,_table,id)=>{reads.push(id);return byId.get(id);},
+      jobIsOpsPaused:()=>false,
+      isProducePaused:(_controls,id)=>paused.has(id),
+      studioProduceHealState:()=>({resume_count:0,max_resumes:5}),
+      enqueueStudioProductionJob:async(_env,id,options)=>{
+        calls.push(id);assert.equal(options.resume,false);return {payload:{accepted:true}};
+      },
+      console:{log(){},warn(){}},
+    });
+  const period = 300000, base = period * 6000000;
+  const windows=[];
+  for(let i=0;i<3;i++){
+    reads.length=0;calls.length=0;
+    const result=await run({}, {maxCandidates:25,scheduledTime:base+i*period});
+    assert.equal(result.length,[25,25,8][i]);
+    assert.equal(reads.length,result.length);
+    assert.equal(calls.length,result.length);
+    windows.push(...calls);
+  }
+  assert.deepEqual(windows,rows.map(row=>row.id));
+  reads.length=0;calls.length=0;
+  paused.add(rows[0].id);
+  rows[1].fields.Test_Run_ID="test";
+  const bounded=await run({}, {maxCandidates:1000,scheduledTime:base});
+  assert.equal(bounded.length,25);
+  assert.equal(reads.length,25);
+  assert.equal(calls.length,23);
+  assert.equal(bounded[0].skipped,"ops_paused");
+  assert.equal(bounded[1].skipped,"request_no_longer_eligible");
+  reads.length=0;
+  await run({}, {scheduledTime:base});
+  assert.equal(reads.length,25);
+});
+
+test("automatic existing-photo search uses bounded profile and eligibility filters before pagination; normal browse remains unchanged",async()=>{
+ const calls=[],original=globalThis.fetch,profile="rec12345678901234";
+ globalThis.fetch=async(url)=>{calls.push(new URL(String(url)));return {ok:true,text:async()=>JSON.stringify([])}};
+ try {
+  await listSupabaseAssetLibraryRecords(supabaseEnv,{profileId:profile,kind:"photo",automaticOriginalPhotos:true,searchTokens:["Chinatown","bakery"],limit:100,offset:"100"});
+  const p=calls[0].searchParams;
+  assert.ok(p.getAll("media_class").includes("eq.Image"));
+  assert.equal(p.get("asset_role"),"eq.Raw Photo");
+  assert.equal(p.get("asset_status"),"eq.Available");
+  assert.equal(p.get("metadata->>classification_status"),"eq.Classified");
+  assert.equal(p.get("metadata->>raw_source_eligibility"),"eq.Eligible");
+  assert.equal(p.get("metadata->>content_profile_airtable_id"),"eq."+profile);
+  assert.equal(p.get("google_drive_file_id"),"not.is.null");
+  assert.equal(p.get("limit"),"101");assert.equal(p.get("offset"),"100");
+  assert.ok(p.getAll("or").some(x=>x.includes("rights_status.ilike.Owned")));
+  await listSupabaseAssetLibraryRecords(supabaseEnv,{profileId:profile,kind:"photo"});
+  assert.equal(calls[1].searchParams.get("asset_role"),null);
+  assert.equal(calls[1].searchParams.get("metadata->>raw_source_eligibility"),null);
+  for(const options of [{profileId:""},{kind:"video"},{includeActiveHeld:true},{ids:[profile]}])
+   await assert.rejects(listSupabaseAssetLibraryRecords(supabaseEnv,{profileId:profile,kind:"photo",automaticOriginalPhotos:true,...options}),/exact photo profile scope/);
+  assert.equal(calls.length,2);
+ }finally{globalThis.fetch=original}
+});
+
+
+test("Home past-due candidate scan pushes down exact typed public receipts without dropping any Home exception", async () => {
+  const { listSupabaseOutputCensusPage } = await import("./supabase-pipeline-reads.mjs");
+  const { qaHomePastDueCandidateFormula, QA_HOME_FAILED_CANDIDATE_FORMULA } = await import("./quality-agent-home-parity.mjs");
+  const { homeApprovedExceptionKind } = await import("./profile-summary-classification.mjs");
+  const env = { SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "sb_secret_test" };
+  const now=Date.parse("2026-12-17T21:25:00Z");
+  const base={platform:"Facebook",review_status:"Approved",do_not_publish:false,scheduled_post_date:"2026-12-16T10:00:00Z",output_status:"Approved for Publishing",publish_status:"Ready"};
+  const fixtures=[
+    {...base,airtable_record_id:"rec00000000000001",published_at:"2026-12-16T10:10:00Z",platform_post_url:null},
+    {...base,airtable_record_id:"rec00000000000002",published_at:null,platform_post_url:"https://example.invalid/posted"},
+    {...base,airtable_record_id:"rec00000000000003",published_at:null,platform_post_url:null},
+    {...base,airtable_record_id:"rec00000000000004",published_at:null,platform_post_url:""},
+    {...base,airtable_record_id:"rec00000000000005",published_at:null,platform_post_url:null,publish_status:"Published"},
+    {...base,airtable_record_id:"rec00000000000006",published_at:null,platform_post_url:null,publish_status:"Failed"},
+  ];
+  const paths=[],originalFetch=globalThis.fetch;
+  globalThis.fetch=async(url)=>{
+    const p=new URL(String(url)).searchParams;paths.push(p);
+    const receiptFilter=p.get("published_at")==="is.null" && p.get("or")==="(platform_post_url.is.null,platform_post_url.eq.)";
+    const rows=receiptFilter?fixtures.filter(r=>r.published_at===null && (r.platform_post_url===null||r.platform_post_url==="")):fixtures;
+    return new Response(JSON.stringify(rows),{status:200});
+  };
+  const homeIds=rows=>rows.filter(({fields:f})=>homeApprovedExceptionKind({
+    platform:f.Platform,review_status:f.Review_Status,do_not_publish:f.Do_Not_Publish,
+    scheduled_post_date:f.Scheduled_Post_Date,output_status:f.Output_Status,publish_status:f.Publish_Status,
+    published_at:f.Published_At,platform_post_url:f.Platform_Post_URL,manual_published_url:f.Manual_Published_URL,
+  },now)==="approved_past_due").map(r=>r.id);
+  try{
+    const formula=qaHomePastDueCandidateFormula(now);
+    const broad=await listSupabaseOutputCensusPage(env,{filterFormula:formula});
+    const exact=await listSupabaseOutputCensusPage(env,{filterFormula:formula,homePastDueCandidatesOnly:true});
+    assert.equal(paths[0].get("published_at"),null);
+    assert.equal(paths[0].get("or"),null);
+    assert.equal(paths[1].get("published_at"),"is.null");
+    assert.equal(paths[1].get("or"),"(platform_post_url.is.null,platform_post_url.eq.)");
+    assert.equal(paths[1].get("and"),paths[0].get("and"),"retain original authoritative due/formula constraints");
+    assert.match(paths[0].get("select"),/error_messages:studio_home_overview_error_messages/);
+    assert.doesNotMatch(paths[0].get("select"),/(?:^|,)error_messages(?:,|$)/);
+    assert.match(paths[1].get("select"),/error_messages:studio_home_overview_error_messages/);
+    assert.equal(exact.records.length,4);
+    assert.deepEqual(homeIds(exact.records),homeIds(broad.records));
+    assert.deepEqual(homeIds(exact.records),["rec00000000000003","rec00000000000004"]);
+    // Failed, broad diagnostics, and full Home inventory retain the original scans.
+    await listSupabaseOutputCensusPage(env,{filterFormula:QA_HOME_FAILED_CANDIDATE_FORMULA});
+    assert.equal(paths.at(-1).get("home_failure_candidate"),"eq.true");
+    assert.match(paths.at(-1).get("select"),/error_messages:studio_home_overview_error_messages/);
+    assert.equal(paths.at(-1).get("published_at"),null);
+    await listSupabaseOutputCensusPage(env,{filterFormula:"{Test_Run_ID}=BLANK()"});
+    assert.match(paths.at(-1).get("select"),/error_messages:studio_home_overview_error_messages/);
+    assert.doesNotMatch(paths.at(-1).get("select"),/(?:^|,)error_messages(?:,|$)/);
+    assert.equal(paths.at(-1).get("published_at"),null);
+    await assert.rejects(listSupabaseOutputCensusPage(env,{filterFormula:QA_HOME_FAILED_CANDIDATE_FORMULA,homePastDueCandidatesOnly:true}),/scoped to the Home past-due/);
+  }finally{globalThis.fetch=originalFetch;}
+});
+
+test("only the ordinary QA Home due scan opts into typed publication receipt exclusion", async()=>{
+  const worker=await readFile(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+  const start=worker.indexOf("async function loadStudioFailedOutputSnapshot(");
+  const end=worker.indexOf("/*__STUDIO_WORKER_END:loadStudioFailedOutputSnapshot__*/",start);
+  const source=worker.slice(start,end>start?end:worker.indexOf("\nexport ",start));
+  assert.match(source,/scanOutstandingFailedOutputs\(options => pageOutputs\(\{ \.\.\.options, homePastDueCandidatesOnly: true \}\),\s*\{ filterFormula: qaHomePastDueCandidateFormula\(scanAtMs\), requireUnique: true \}\)/);
+  assert.match(source,/scanOutstandingFailedOutputs\(pageOutputs,\s*\{ filterFormula: QA_HOME_FAILED_CANDIDATE_FORMULA, requireUnique: true \}\)/);
+  assert.equal((source.match(/homePastDueCandidatesOnly: true/g)||[]).length,1);
+  assert.match(source,/classifyQualityAgentHomeBuckets\(rows, overdueScan.records, mapOutput, scanAtMs\)/);
+});
+
+test("#2670 Idea reciprocal-link enrichment uses its canonical UUID and only request identities", async () => {
+  const env = {
+    STUDIO_WRITE_SOURCE:"supabase",STUDIO_PHASE6_WRITE_SOURCE:"supabase",
+    SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"sb_secret_test",
+  };
+  const idea="recIdea0000000001",rid1="recRequest0000001",rid2="recRequest0000002";
+  const uuid="00000000-0000-4000-8000-000000000001";
+  const urls=[];let bag={},unavailable=false,missingUuid=false;
+  const orig=globalThis.fetch;
+  try {
+    globalThis.fetch=async href=>{
+      const u=new URL(String(href));urls.push(u);
+      if(u.pathname.endsWith("/idea_candidates")){
+        return Response.json([{id:missingUuid?null:uuid,airtable_record_id:idea,payload:bag,status:"Generated"}]);
+      }
+      assert.ok(u.pathname.endsWith("/production_requests"));
+      assert.equal(u.searchParams.get("idea_candidate_id"),"eq."+uuid);
+      assert.equal(u.searchParams.get("request_status"),"in.(Draft,Ready,Submitted,Promoted)");
+      assert.equal(u.searchParams.get("order"),"created_at.desc.nullslast");
+      assert.equal(u.searchParams.get("limit"),"40");
+      if(unavailable)return Response.json({message:"unavailable"},{status:503});
+      return Response.json([{airtable_record_id:rid1},{airtable_record_id:rid2}]);
+    };
+    const row=await studioSideTableRead(env,IDEA_CANDIDATES_TABLE_ID,idea);
+    assert.deepEqual(row.fields["Production Requests"],[rid1,rid2]);
+    assert.equal(urls.length,2);
+    assert.ok(urls[0].searchParams.get("select").split(",").includes("id"));
+    assert.equal(urls[1].searchParams.get("select"),"airtable_record_id");
+    // Existing populated link is not overwritten or queried again.
+    urls.length=0;bag={"Production Requests":[rid2]};
+    assert.deepEqual((await studioSideTableRead(env,IDEA_CANDIDATES_TABLE_ID,idea)).fields["Production Requests"],[rid2]);
+    assert.equal(urls.length,1);
+    // No wider fallback on missing/unavailable canonical evidence.
+    bag={};urls.length=0;missingUuid=true;
+    assert.deepEqual((await studioSideTableRead(env,IDEA_CANDIDATES_TABLE_ID,idea)).fields["Production Requests"],[]);
+    assert.equal(urls.length,1);
+    urls.length=0;missingUuid=false;unavailable=true;
+    assert.deepEqual((await studioSideTableRead(env,IDEA_CANDIDATES_TABLE_ID,idea)).fields["Production Requests"],[]);
+    assert.equal(urls.length,2);
+    // Explicit identity callers use the same bounded canonical ownership predicate.
+    urls.length=0;unavailable=false;
+    assert.deepEqual(await listSupabaseOpenProductionRequestIdsForIdea(env,idea),[rid1,rid2]);
+    assert.equal(urls.length,2);
+    assert.equal(urls[1].searchParams.get("select"),"airtable_record_id");
+    // Full explicit native execution reads retain the full request projection.
+    urls.length=0;unavailable=false;
+    await listSupabaseOpenProductionRequestsForIdea(env,idea);
+    assert.equal(urls.length,2);
+    const select=urls[1].searchParams.get("select").split(",");
+    for(const field of ["master_assets","output_plan","variant_manifest","production_job"])assert.ok(select.includes(field));
+  } finally {globalThis.fetch=orig;}
+});
+
+test("#2670 exact settings reads preserve source fence and never download unrelated catalog", async()=>{
+ const env={STUDIO_WRITE_SOURCE:"supabase",SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"sb_secret_test"};
+ const id="recSetting0000001",calls=[];let wrong=false;
+ const orig=globalThis.fetch;
+ try{
+   globalThis.fetch=async href=>{
+     const u=new URL(String(href));calls.push(u);
+     assert.ok(u.pathname.endsWith("/engagement_settings"));
+     assert.equal(u.searchParams.get("airtable_record_id"),"eq."+id);
+     assert.equal(u.searchParams.get("limit"),"1");
+     assert.equal(u.searchParams.get("select"),"airtable_record_id,payload");
+     return Response.json([{airtable_record_id:wrong?"recSetting0000002":id,payload:{Setting_Name:"test",Active:false}}]);
+   };
+   assert.equal((await studioSideTableRead(env,"Pipeline Settings",id)).id,id);
+   assert.equal(calls[0].searchParams.get("payload->>source"),"eq.pipeline");
+   assert.equal((await studioSideTableRead(env,"Engagement Settings",id)).id,id);
+   assert.equal(calls[1].searchParams.get("payload->>source"),"eq.engagement");
+   wrong=true;
+   assert.equal(await studioSideTableRead(env,"Pipeline Settings",id),null);
+   assert.equal(calls.length,3);
+ }finally{globalThis.fetch=orig;}
+});
+
+ test("#2670 gateway 521 and quota 402 use the existing Supabase pressure circuit", () => {
+  try {
+    resetSupabaseCircuitForTests();
+    assert.equal(noteSupabaseCircuitFailure(new Error("Supabase GET production_requests failed 521: upstream")), true);
+    assert.equal(supabaseCircuitOpen(),false);
+    assert.equal(noteSupabaseCircuitFailure(new Error("Supabase GET production_requests failed 402: quota")),true);
+    assert.equal(supabaseCircuitOpen(),true);
+    resetSupabaseCircuitForTests();
+    assert.equal(noteSupabaseCircuitFailure(new Error("Provider failed 402: unrelated")),false);
+    assert.equal(noteSupabaseCircuitFailure(new Error("Supabase GET production_requests failed 402: quota")),true);
+    assert.equal(supabaseCircuitOpen(),true);
+  } finally {resetSupabaseCircuitForTests();}
+});
+
+test("render preparation and queue discovery exclude bulky historical receipts without weakening exact heal reads", async () => {
+  const calls=[];
+  const old=globalThis.fetch;
+  const env={SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"secret"};
+  globalThis.fetch=async url=>{
+    calls.push(new URL(url));
+    return {ok:true,async text(){return JSON.stringify([{
+      airtable_record_id:"rec12345678901234",render_status:"Ready for Render",
+      output_status:"In Production",output_number:41,platform:"Instagram",
+      content_items:{airtable_record_id:"rec11111111111111"},
+      content_profiles:{airtable_record_id:"rec22222222222222"},
+      error_messages:{Composition_ID:"short",Studio_R4_Render_Claim_4403:{state:"pending"},Studio_Scoped_Mix_4324:{id:"owner"}},
+      render_heal_fields:{Timing_Status:"Ready"},render_clip_list:["clip"],render_total_frames:60
+    }]);}};
+  };
+  try {
+    const queue=await listSupabaseDeskHealOutputs(env,{kind:"render_queue",limit:21,admissionOnly:true,queueDiscoveryOnly:true});
+    const projection=calls.at(-1).searchParams.get("select");
+    assert.match(projection,/error_messages:studio_home_overview_error_messages/);
+    assert.doesNotMatch(projection,/render_heal_fields|render_clip_list|render_total_frames/);
+    assert.equal(queue[0].fields.Composition_ID,"short");
+    assert.equal(queue[0].fields.Studio_R4_Render_Claim_4403.state,"pending");
+    assert.equal(queue[0].fields.Studio_Scoped_Mix_4324.id,"owner");
+    assert.deepEqual(queue[0].fields.Content_Item,["rec11111111111111"]);
+    for(const kind of ["render_queue","inprod_blank_render"]){
+      const rows=await listSupabaseDeskHealOutputs(env,{kind,limit:21});
+      const select=calls.at(-1).searchParams.get("select");
+      assert.match(select,/error_messages:studio_home_overview_error_messages/);
+      assert.match(select,/render_heal_fields,render_clip_list,output_filename,render_total_frames/);
+      assert.equal(rows[0].fields.Timing_Status,"Ready");
+    }
+    await listSupabaseDeskHealOutputs(env,{kind:"render_failed",limit:2});
+    assert.match(calls.at(-1).searchParams.get("select"),/error_messages:studio_home_overview_error_messages/);
+    assert.doesNotMatch(calls.at(-1).searchParams.get("select"),/(?:^|,)error_messages(?:,|$)/);
+  } finally {globalThis.fetch=old;}
+});
+
+test("recovering agent reads live active IDs only and refuses incomplete or expanded scope", async () => {
+  const old=globalThis.fetch;
+  const env={SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"secret"};
+  let records=[1,2,3,4].map(i=>({airtable_record_id:"rec"+String(i).padStart(14,"0")}));
+  let calls=0;
+  globalThis.fetch=async url=>{
+    calls++;
+    const q=new URL(url).searchParams;
+    assert.equal(q.get("select"),"airtable_record_id");
+    assert.equal(q.get("active"),"eq.true");
+    assert.equal(q.get("limit"),"5");
+    return {ok:true,async text(){return JSON.stringify(records);}};
+  };
+  try {
+    assert.deepEqual(await listSupabaseRecoveryScopeIds(env,{strict:true}),records.map(r=>({id:r.airtable_record_id})));
+    records.push({airtable_record_id:"rec55555555555555"});
+    assert.equal(await listSupabaseRecoveryScopeIds(env),null);
+    records.pop(); records[3]=records[0];
+    await assert.rejects(listSupabaseRecoveryScopeIds(env,{strict:true}),/scope incomplete/);
+    assert.equal(calls,3);
+  } finally {globalThis.fetch=old;}
+});
+
+
+test("legacy Schedule Grid transfers only the displayed scalar fields and parent title", async () => {
+  const oldFetch = globalThis.fetch;
+  const urls = [];
+  const row = {
+    airtable_record_id: "recABCDEFGHIJKLMN", output_number: 919191,
+    platform: "YouTube", output_title: "Output", scheduled_post_date: "2026-12-19T10:00:00Z",
+    publish_status: "Ready to Publish", output_status: "Ready for Review",
+    content_items: { airtable_record_id: "recABCDEFGHIJKLMO", content_number: 42, content_title: "Parent" },
+  };
+  globalThis.fetch = async (url) => {
+    urls.push(new URL(String(url)));
+    const rows = urls.length === 1 ? [{ id: "profile-uuid" }] : [row];
+    return { ok: true, async text() { return JSON.stringify(rows); } };
+  };
+  try {
+    const result = await listSupabaseScheduleGrid({
+      SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "test_secret",
+    }, { profileAirtableId: "recProfile", startIso: "2026-12-18T00:00:00Z", endIso: "2026-12-20T00:00:00Z" });
+    assert.equal(urls.length, 2);
+    assert.equal(urls[1].searchParams.get("select"),
+      "airtable_record_id,output_number,platform,output_title,scheduled_post_date,publish_status,output_status,content_items(airtable_record_id,content_number,content_title)");
+    assert.equal(urls[1].searchParams.get("limit"), "500");
+    assert.deepEqual(result, { profileMissing: false, records: [{
+      id: row.airtable_record_id, output_id: 919191, platform: "YouTube", output_title: "Output",
+      content_item_id: "recABCDEFGHIJKLMO", content_id: 42, content_title: "Parent",
+      scheduled_post_date: row.scheduled_post_date, publish_status: row.publish_status, output_status: row.output_status,
+    }] });
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+
+test("publishing monitor discovery only returns saved draft identity, not full JSON", async () => {
+  const previous = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async url => {
+    const query = new URL(String(url)).searchParams;
+    seen.push(query);
+    const projection = query.get("select");
+    const rows = projection.includes("draft_publish_id") ? [
+      { airtable_record_id: "recDraftOne", draft_publish_id: "draft-saved" },
+      { airtable_record_id: "recDraftTwo", draft_publish_id: null },
+    ] : projection === "airtable_record_id" ? [{ airtable_record_id: "recEmail" }] : [];
+    return { ok: true, async text() { return JSON.stringify(rows); } };
+  };
+  try {
+    const opts = { kind: "ttd2_processing", limit: 4, sortDirection: "asc", requireAutoPublish: true, ordinaryOnly: true, nowMs: Date.parse("2026-12-18T22:00:00Z") };
+    await listSupabaseDeskHealOutputs(supabaseEnv, opts);
+    const rows = await listSupabaseDeskHealOutputs(supabaseEnv, { ...opts, publishMonitorDiscoveryOnly: true });
+    assert.deepEqual(rows, [
+      { id: "recDraftOne", fields: { TikTok_Draft_Publish_ID: "draft-saved" } },
+      { id: "recDraftTwo", fields: {} },
+    ]);
+    assert.equal(seen[1].get("select"), "airtable_record_id,draft_publish_id:error_messages->TikTok_Draft_Publish_ID");
+    const withoutSelect = query => [...query.entries()].filter(([k]) => k !== "select");
+    assert.deepEqual(withoutSelect(seen[0]), withoutSelect(seen[1]));
+    const email = await listSupabaseDeskHealOutputs(supabaseEnv,
+      { kind: "ttd3_email", limit: 2, sortDirection: "asc", publishMonitorDiscoveryOnly: true });
+    assert.deepEqual(email, [{ id: "recEmail", fields: {} }]);
+    assert.equal(seen[2].get("select"), "airtable_record_id");
+    assert.equal(seen[2].get("limit"), "2");
+    await assert.rejects(listSupabaseDeskHealOutputs(supabaseEnv,
+      { kind: "fresh_publish_ready", publishMonitorDiscoveryOnly: true }), /Unsupported publishing monitor/);
+    assert.equal(seen.length, 3);
+  } finally {
+    globalThis.fetch = previous;
+  }
 });

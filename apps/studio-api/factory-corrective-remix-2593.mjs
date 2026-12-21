@@ -3,15 +3,20 @@
 // resolved catalog assets can produce a corrective revision.
 import {supabaseRest} from "./supabase-pipeline-reads.mjs";
 import {hasProviderEvidence} from "./quality-native-review-repair.mjs";
-// Exact initial canary only. Protected original-media and Factory readback,
-// SQL ACL and fresh Runner inventory are accepted. Expand only after actual
-// independently reviewed corrected media. All other rows remain plan-only.
+// Exact incident originals only. #11035 completed signed technical and creative
+// QA and guarded return to fresh human review. Release its two remaining
+// historical originals without enabling general corrective admission.
 export const CORRECTIVE_REMIX_RELEASE_ENABLED=false;
 export function correctiveRemixReleaseEnabled(row){
- return CORRECTIVE_REMIX_RELEASE_ENABLED ||
-   (row?.airtable_record_id==="rec41qXdPgUTOF3p9"&&row.output_number===11035&&
-    row.remotion_job_id==="job-20261122042645-03be763f"&&
-    row.do_not_publish===true&&row.publish_hold_source==="quality_assurance_2593");
+ if(CORRECTIVE_REMIX_RELEASE_ENABLED)return true;
+ if(!correctiveEligibility(row).eligible)return false;
+ const heldOriginal=row.do_not_publish===true&&row.publish_hold_source==="quality_assurance_2593";
+ return (heldOriginal&&(
+   (row.airtable_record_id==="rec41qXdPgUTOF3p9"&&row.output_number===11035&&row.remotion_job_id==="job-20261122042645-03be763f")||
+   (row.airtable_record_id==="rec85K1JEs728lA8s"&&row.output_number===11036&&row.remotion_job_id==="job-20261122042808-14781746")))||
+   (row.airtable_record_id==="recXlCf1u9NOY5TRK"&&row.output_number===11032&&row.remotion_job_id==="job-20261122034621-5ec6d85a"&&
+    row.output_status==="Changes Requested"&&row.review_status==="Changes Requested"&&row.publish_status==="Not Ready"&&
+    row.do_not_publish===false&&row.auto_publish_enabled!==true&&!row.scheduled_post_date);
 }
 const REC=/^rec[A-Za-z0-9]{14}$/;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;

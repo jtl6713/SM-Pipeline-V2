@@ -1,0 +1,119 @@
+name: Issue 4632 batch original parent narration history
+on:
+  pull_request:
+    branches: [main]
+    paths: ['repair/scripts/issue4632-parent-audio-history.py', '.github/workflows/issue4632-parent-audio-history.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/issue4632-parent-audio-history.py', '.github/workflows/issue4632-parent-audio-history.yml']
+permissions:
+  contents: read
+concurrency:
+  group: chicagoshining-studio-api-production-deploy
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          python -m py_compile repair/scripts/issue4632-parent-audio-history.py
+          python repair/scripts/issue4632-parent-audio-history.py --self-test
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          t=ast.parse(Path('repair/scripts/issue4632-parent-audio-history.py').read_text())
+          calls=[n.func.attr for n in ast.walk(t) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)]
+          assert not set(calls)&{'post','put','patch','delete','request','execute','popen'}
+          # Validate local runner imports against the actual source tree, not
+          # merely syntax-compilation of a script with deferred imports.
+          root=Path('services/pipeline-runner')
+          for n in ast.walk(t):
+              if isinstance(n,ast.ImportFrom) and n.module and n.module.split('.')[0] in {'airtable','p2','studio_produce','render','audio','integrations','supabase_pipeline','config'}:
+                  path=root.joinpath(*n.module.split('.')).with_suffix('.py')
+                  assert path.is_file(), str(path)
+                  module=ast.parse(path.read_text(encoding='utf-8'))
+                  names={node.name for node in module.body if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef))}
+                  for node in module.body:
+                      if isinstance(node,(ast.Assign,ast.AnnAssign)):
+                          targets=node.targets if isinstance(node,ast.Assign) else [node.target]
+                          names.update(x.id for x in targets if isinstance(x,ast.Name))
+                      elif isinstance(node,(ast.Import,ast.ImportFrom)):
+                          names.update(x.asname or x.name.split('.')[0] for x in node.names)
+                  for symbol in n.names:
+                      assert symbol.name in names, f'{n.module}.{symbol.name} absent'
+          PY
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Protected read-only local evidence
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          echo "::add-mask::$selected"
+          curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$BASE/api/status" -o /tmp/ops-idle.json
+          if ! jq -e '.ok==true and has("activeJobId") and .activeJobId==null' /tmp/ops-idle.json >/dev/null; then echo 'DIAGNOSTIC_DEFERRED_OPS_BUSY'; exit 0; fi
+          python - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          source=Path('repair/scripts/issue4632-parent-audio-history.py')
+          sha=os.environ['GITHUB_SHA']
+          assert re.fullmatch(r'[0-9a-f]{40}',sha)
+          expected=hashlib.sha256(source.read_bytes()).hexdigest()
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('issue4632-parent-audio-'+[guid]::NewGuid().ToString('N')+'.py');"
+            f"Invoke-WebRequest -Uri '{url}' -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};"
+            "$exe='D:\\Content Creation\\ChicagoShining Pipeline\\Services\\pipeline-runner\\service\\.venv\\Scripts\\python.exe';"
+            "try{& $exe $tmp;if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
+          if [[ "$code" == 409 ]]; then echo 'DIAGNOSTIC_DEFERRED_OPS_BUSY'; exit 0; fi
+          [[ "$code" == 202 ]] || { echo "audit_ops_http=$code"; exit 1; }
+          job=$(jq -er '.job.id' /tmp/start.json)
+          echo "audit_job_id=$job"
+          for attempt in $(seq 1 145); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 4
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          lines=job.get('log','').splitlines()
+          rows=[]
+          for line in lines:
+              if re.fullmatch(r'PARENT_AUDIO_4632=\{.*\}',line):
+                  row=json.loads(line.split('=',1)[1])
+                  assert row.get('content') in (2503,2517) and row.get('provider_writes')==0 and row.get('production_writes')==0
+                  assert row.get('reason') not in ('ImportError','AttributeError','NameError','TypeError'), 'runtime_programming_error'
+                  assert not any(x.get('reason') in ('ImportError','AttributeError','NameError','TypeError') for x in row.get('scene_exceptions',[])), 'scene_programming_error'
+                  rows.append(row)
+                  print(line)
+          assert job['status']=='ok' and sorted(x['content'] for x in rows)==[2503,2517]
+          assert 'PARENT_AUDIO_4632_COMPLETE=true' in lines
+          PY

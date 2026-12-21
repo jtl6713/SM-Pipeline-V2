@@ -1,72 +1,26 @@
-import assert from "node:assert/strict";
-import "./all-profiles-mobile-scroll.test.mjs";
-import fs from "node:fs";
-import test from "node:test";
-import { fileURLToPath } from "node:url";
-
-const source = fs.readFileSync(fileURLToPath(new URL("./assets/all-profiles-overview-1007.js", import.meta.url)), "utf8");
-
-test("manual Refresh uses protected POST and durable status polling", () => {
-  assert.match(source, /json\("\/api\/profiles\/overview\/refresh", \{/);
-  assert.match(source, /method: "POST"/);
-  assert.match(source, /body: \{\}/);
-  assert.match(source, /\/api\/profiles\/overview\/refresh-status\?_=/);
-  assert.match(source, /REFRESH_POLL_MS = 1800/);
-  assert.match(source, /writeRefreshIntent/);
-  assert.match(source, /readRefreshIntent/);
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const source=readFileSync(new URL('./assets/all-profiles-overview-1007.js',import.meta.url),'utf8');
+test('Home section click never starts or polls the old global refresh operation',()=>{
+ assert.doesNotMatch(source,/api\/profiles\/overview\/refresh|scheduleRefreshStatusPoll|readRefreshIntent\(/);
+ assert.match(source,/void refreshSection\(button.dataset.refreshSection,button\)/);
+ assert.match(source,/json\("\/api\/profiles\/overview\?section="\+encodeURIComponent\(id\)\)/);
+ assert.match(source,/clearRefreshIntent\(\);\s*const start/);
 });
-
-test("refresh preserves prior rows and disables repeated clicks", () => {
-  assert.match(source, /if \(state\.manualRefreshing\) return;/);
-  assert.match(source, /const refreshText = state\.manualRefreshing \? "Refreshing…" : "Refresh"/);
-  assert.match(source, /disabled aria-disabled/);
-  assert.doesNotMatch(source, /state\.rows = \[\].*forceRefresh/s);
+test('initial overview runs once per document, including navigation',()=>{
+ assert.match(source,/if \(state.loading \|\| state.deferred \|\| !overviewViewActive\(\)\) return;/);
+ assert.match(source,/state.deferred = true/);
+ assert.match(source,/window.StudioEnterLegacyHomeOverview = start/);
+ assert.doesNotMatch(source,/setInterval|visibilitychange/);
 });
-
-test("manual success requires the completed generation to be fetched", () => {
-  assert.match(source, /function refreshMatchesSnapshot/);
-  assert.match(source, /generation === state\.snapshotGeneration/);
-  assert.match(source, /await load\(true, String\(refresh\?\.snapshot_generation \|\| ""\)\)/);
-  assert.match(source, /min_generation=\$\{encodeURIComponent\(minGeneration\)\}/);
-  assert.match(source, /if \(!refreshMatchesSnapshot\(refresh\)\)/);
-  assert.match(source, /function snapshotUpdateLabel\(\)/);
-  assert.match(source, /Updated just now/);
-  assert.match(source, /toLocaleTimeString/);
-});
-
-test("failure and cooldown retain old data with compact age messaging", () => {
-  assert.match(source, /Refresh failed · Showing previous data/);
-  assert.match(source, /Refreshing temporarily unavailable · Showing previous data/);
-  assert.match(source, /cacheAgeLabel\(\)/);
-});
-
-test("normal twelve-second polling never calls the force-refresh POST", () => {
-  const loadStart = source.indexOf("async function load(");
-  const loadEnd = source.indexOf("const cachedNow", loadStart);
-  const loadBody = source.slice(loadStart, loadEnd);
-  assert.match(loadBody, /\/api\/profiles\/overview\?_=/);
-  assert.doesNotMatch(loadBody, /profiles\/overview\/refresh"/);
-  assert.match(source, /POLL_MS = 12000/);
-});
-
-test("durable refresh status continues independently of Home visibility", () => {
-  assert.match(source, /Durable refresh[\s\S]*leaving Home does not cancel a refresh/);
-  assert.match(source, /scheduleRefreshStatusPoll/);
-  assert.match(source, /syncRefreshStatus\(\{ quiet: true \}\)/);
-});
-
-
-test("stale browser refresh intent cannot keep Home stuck on Refreshing", () => {
-  assert.match(source, /REFRESH_INTENT_MAX_MS = 150000/);
-  assert.match(source, /Date\.now\(\) - requestedMs >= REFRESH_INTENT_MAX_MS/);
-  assert.match(source, /clearRefreshIntent\(\);\r?\n\s*return null;/);
-});
-
-test("durable completed or failed status overrides stale local operation identity", () => {
-  const start = source.indexOf("async function syncRefreshStatus");
-  const end = source.indexOf("async function forceRefresh", start);
-  const body = source.slice(start, end);
-  assert.match(body, /if \(status === "completed"\)[\s\S]*await finishVerifiedRefresh\(refresh\)/);
-  assert.doesNotMatch(body, /status === "completed"[\s\S]{0,500}intended === operationId/);
-  assert.match(body, /if \(status === "failed"\)[\s\S]*state\.manualRefreshing = false/);
+test('refresh busy, failure and success are isolated per section, source time is not fabricated',()=>{
+ assert.match(source,/sectionBusy.has\(id\)/);
+ assert.match(source,/sectionSnapshots.set\(id,saved\)/);
+ assert.match(source,/if\(id==="pipeline"\)await window.StudioRefreshHomeProductionInventory/);
+ assert.match(source,/renderSection\(id,saved\)/);
+ assert.match(source,/if \(state.section && state.section !== id\) return/);
+ assert.match(source,/at=Number\(data.snapshot_at\)/);
+ assert.match(source,/Refresh unavailable · previous results retained/);
+ assert.doesNotMatch(source,/state.cacheAt = Date.now\(\)/);
 });

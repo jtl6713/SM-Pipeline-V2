@@ -39,6 +39,9 @@ function harness({ writeFails = false, cleanupFails = false } = {}) {
         : { Request_Status: "Submitted", Production_Notes: "" },
     }),
     f: (record, field) => record?.fields?.[field],
+    // Ordinary production fixture: it must never enter finished-upload owner binding.
+    studioFinishedOriginKind: () => "",
+    bindFinishedVideoPromotionOwner: async () => assert.fail("ordinary promotion must not bind a finished-video owner"),
     completeProductionRequestPromotionSideEffects: async (_env, _id, record, _contentId, options) => ({
       requestRecord: record,
       directiveBridge: {},
@@ -137,7 +140,8 @@ test("HTTP handler protects persisted success from best-effort continuation regi
 
 test("selected soundtrack is checked before the first irreversible promotion write", async () => {
   const start=moduleSource.indexOf("  // Validate explicit soundtrack identity before I3");
-  const end=moduleSource.indexOf("  const input = promotionInputFromProductionRequest(requestRecord);",start);
+  // Isolate the soundtrack check; the following Photo Set fence has its own behavioral tests.
+  const end=moduleSource.indexOf("  const photoPrepareConflict = ownerPhotoPreparePromotionConflict",start);
   assert.ok(start>=0 && end>start);
   const submitted=moduleSource.indexOf("  // Mark Submitted before firing I3.",end);
   assert.ok(submitted>end);

@@ -8,6 +8,9 @@ from config import StageRequest, StageResult
 
 def run(request: StageRequest) -> StageResult:
     extra = request.extra or {}
+    market = str(extra.get("market") or "").strip()
+    if not market:
+        return StageResult(stage="its1", status="error", message="ITS1 requires an explicit content-profile market")
     catalog = extra.get("catalog")
     if not isinstance(catalog, list):
         catalog = extra.get("stills") if isinstance(extra.get("stills"), list) else []
@@ -20,7 +23,7 @@ def run(request: StageRequest) -> StageResult:
             "title": str(extra.get("title") or "").strip(),
             "summary": str(extra.get("summary") or "").strip(),
             "location": str(extra.get("location") or extra.get("primary_location") or "").strip(),
-            "market": str(extra.get("market") or "Chicago").strip() or "Chicago",
+            "market": market,
             "catalog": catalog,
             "creative_guidance": extra.get("creative_guidance") if isinstance(extra.get("creative_guidance"), dict) else {},
             "creative_first": bool(extra.get("creative_first")),

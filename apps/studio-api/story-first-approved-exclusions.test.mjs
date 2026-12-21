@@ -102,9 +102,18 @@ test("approved storyboard keeps the seven Golden Hour selections despite soft ca
 });
 
 test("approved storyboard still blocks hard exclusions and unsafe media", () => {
+  assert.equal(reject(asset({ Exclusion_Reasons: ["Wrong Subject"] }), { approvedStoryboard: true }), null);
   assert.match(
-    reject(asset({ Exclusion_Reasons: ["Wrong Subject"] }), { approvedStoryboard: true }) || "",
+    reject(asset({ Exclusion_Reasons: ["Wrong Subject", "Burned-in Text/Captions"] }), { approvedStoryboard: true }) || "",
     /exclusion/i,
+  );
+  assert.match(
+    reject(asset({ Exclusion_Reasons: ["Wrong Subject"], Rights_Status: "Unknown" }), { approvedStoryboard: true }) || "",
+    /uncleared rights/i,
+  );
+  assert.match(
+    reject(asset({ Exclusion_Reasons: ["Wrong Subject"], Raw_Source_Eligibility: "Ineligible" }), { approvedStoryboard: true }) || "",
+    /eligibility/i,
   );
   assert.match(
     reject(asset({ Do_Not_Use: true }), { approvedStoryboard: true }) || "",

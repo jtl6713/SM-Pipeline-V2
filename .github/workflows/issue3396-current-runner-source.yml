@@ -1,0 +1,53 @@
+name: Issue 3396 current Runner source observation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/scripts/issue3396-current-runner-source.ps1'
+      - '.github/scripts/verify-3396-current-runner-source.py'
+      - '.github/scripts/issue3396-current-runner-source.sh'
+      - '.github/workflows/issue3396-current-runner-source.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/scripts/issue3396-current-runner-source.ps1'
+      - '.github/scripts/verify-3396-current-runner-source.py'
+      - '.github/scripts/issue3396-current-runner-source.sh'
+      - '.github/workflows/issue3396-current-runner-source.yml'
+permissions:
+  contents: read
+concurrency:
+  group: issue3396-current-runner-source
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          bash -n .github/scripts/issue3396-current-runner-source.sh
+          python3 -m py_compile .github/scripts/verify-3396-current-runner-source.py
+          python3 .github/scripts/verify-3396-current-runner-source.py --self-test
+      - shell: pwsh
+        run: |
+          $tokens=$null; $errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue3396-current-runner-source.ps1').Path,[ref]$tokens,[ref]$errors) | Out-Null
+          if($errors.Count){$errors | Out-String | Write-Error; exit 1}
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Independently verify current approved runtime, without cutover
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: bash .github/scripts/issue3396-current-runner-source.sh

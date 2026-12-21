@@ -1,0 +1,145 @@
+name: Isolated Factory narration admission 4891
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-api/isolated-narration-admission-4891*'
+      - 'apps/studio-api/tests/isolated-narration-admission-4891.sql'
+      - 'repair/sql/issue4891-review-narration-admission-candidate.sql'
+      - 'repair/sql/issue4891-production-hold-provenance-candidate.sql'
+      - 'repair/sql/issue4891-automated-rework-state-candidate.sql'
+      - 'repair/sql/issue4891-shared-audio-candidate.sql'
+      - 'repair/sql/issue4891-held-caption-candidate.sql'
+      - 'apps/studio-api/tests/isolated-held-caption-4891.sql'
+      - 'apps/studio-api/tests/isolated-narration-audio-4891.sql'
+      - 'services/pipeline-runner/render/isolated_narration_audio_4891.py'
+      - 'services/pipeline-runner/render/isolated_narration_runtime_4891.py'
+      - 'services/pipeline-runner/tests/test_isolated_narration_audio_4891.py'
+      - 'services/pipeline-runner/render/isolated_narration_4891.py'
+      - 'services/pipeline-runner/r4/processor.py'
+      - 'services/pipeline-runner/r4/render_request.py'
+      - 'services/pipeline-runner/tests/test_isolated_narration_4891.py'
+      - 'repair/sql/issue4891-isolated-render-candidate.sql'
+      - 'repair/sql/issue4891-protected-source-review-candidate.sql'
+      - 'apps/studio-api/tests/isolated-narration-source-review-4891.sql'
+      - 'apps/studio-api/tests/isolated-narration-render-4891.sql'
+      - 'apps/studio-api/quality-narration-4891*'
+      - 'services/pipeline-runner/render/isolated_narration_render_4891.py'
+      - 'services/pipeline-runner/render/isolated_narration_scope_4891.py'
+      - 'services/pipeline-runner/tests/test_isolated_narration_scope_4891.py'
+      - 'services/pipeline-runner/tests/test_isolated_narration_activation_4891.py'
+      - 'services/pipeline-runner/app.py'
+      - 'repair/scripts/issue4891-exact-protected-render.py'
+      - 'repair/scripts/issue4891-build-protected-request.py'
+      - 'repair/scripts/issue4891-ops-admission.sh'
+      - 'repair/scripts/test-issue4891-ops-admission.sh'
+      - 'repair/evidence/issue4891-la-protected-source-receipts.json'
+      - '.github/workflows/issue4891-exact-protected-render.yml'
+      - 'services/pipeline-runner/tests/test_isolated_narration_render_4891.py'
+      - 'apps/studio-api/qa-agent-auth.mjs'
+      - 'scripts/studio*qa*'
+      - '.github/workflows/issue4891-isolated-narration-admission-ci.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-ci-only
+          POSTGRES_DB: narration_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d narration_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test apps/studio-api/isolated-copy-correction-4891.test.mjs apps/studio-api/isolated-narration-admission-4891.test.mjs apps/studio-api/quality-narration-4891.test.mjs
+      - name: Disposable PostgreSQL admission and sibling isolation
+        env:
+          PGPASSWORD: synthetic-ci-only
+        run: psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/isolated-narration-admission-4891.sql -f apps/studio-api/tests/isolated-narration-audio-4891.sql -f apps/studio-api/tests/isolated-held-caption-4891.sql -f apps/studio-api/tests/isolated-narration-render-4891.sql -f apps/studio-api/tests/isolated-narration-source-review-4891.sql
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install requests==2.32.3
+      - run: python -m py_compile scripts/studio_narration_qa_4891.py scripts/studio_qa_agent.py repair/scripts/issue4891-exact-protected-render.py services/pipeline-runner/app.py
+      - name: Ordinary Runner fallback and late-marker fence
+        env:
+          PYTHONPATH: services/pipeline-runner
+        run: python -m unittest discover -s services/pipeline-runner/tests -p 'test_isolated_narration*_4891.py' -v
+      - name: Test exact Ops admission busy/rejection handling without network
+        run: bash repair/scripts/test-issue4891-ops-admission.sh
+      - name: Execute exact protected dispatch request builder without credentials or network
+        env:
+          PYTHONPATH: services/pipeline-runner
+        run: |
+          python - <<'PY'
+          import hashlib,json,os,shutil,subprocess,sys,tempfile
+          from pathlib import Path
+          from render.isolated_narration_scope_4891 import SOURCE_FILES,OUTPUTS,GROUPS,PROFILE,VOICE
+          path=Path('/tmp/issue4891-request.json')
+          script='repair/scripts/issue4891-build-protected-request.py'
+          cases=[('source_preflight','all-nine'),('stage_group','ktown-feed'),('audio_launch_group','ktown-story'),('launch_output','13188'),('harvest_output','12977')]
+          for op,target in cases:
+              subprocess.run([sys.executable,script],env={**os.environ,'OPERATION':op,'TARGET':target},check=True)
+              payload=json.loads(path.read_text())
+              assert payload['confirm'] is True
+              assert "--operation '"+op+"' --target '"+target+"'" in payload['command']
+              assert "--run-id '"+os.environ['GITHUB_RUN_ID']+"'" in payload['command']
+              assert os.environ['GITHUB_SHA'] in payload['command']
+              assert hashlib.sha256(Path('repair/scripts/issue4891-exact-protected-render.py').read_bytes()).hexdigest() in payload['command']
+              path.unlink()
+          for env in ({'TARGET':'13157'},{'GITHUB_RUN_ID':"bad'argument"},{'GITHUB_SHA':'invalid'}):
+              result=subprocess.run([sys.executable,script],env={**os.environ,'OPERATION':'launch_output','TARGET':'13188',**env},capture_output=True)
+              assert result.returncode!=0 and not path.exists()
+          root=Path.cwd()
+          # A synthetic reviewed manifest exists only in a disposable fixture
+          # tree. It cannot create or modify the real protected-main evidence.
+          with tempfile.TemporaryDirectory() as work:
+              fixture=Path(work)
+              for rel in [*(f'services/pipeline-runner/{name}' for name in SOURCE_FILES),'repair/scripts/issue4891-exact-protected-render.py']:
+                  dest=fixture/rel;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(root/rel,dest)
+              manifest=fixture/'repair/evidence/issue4891-la-protected-source-receipts.json'
+              manifest.parent.mkdir(parents=True)
+              common={**os.environ,'PYTHONPATH':str(root/'services/pipeline-runner'),'TARGET':'all-nine'}
+              def launch(operation,confirmation):
+                  return subprocess.run([sys.executable,str(root/script)],cwd=fixture,
+                      env={**common,'OPERATION':operation,'LEASE_CONFIRMATION':confirmation},capture_output=True)
+              assert launch('activate_lease','ACTIVATE-EXACT-LA-NINE').returncode!=0 and not path.exists()
+              rows=[{'output_number':int(n),'output_id':o['output_id'],'record_id':o['record_id'],
+                     'content_item_id':o['content_item_id'],'profile_id':PROFILE,'intent':GROUPS[o['group']],
+                     'expected_updated_at':o['expected_updated_at'],'source_sha256':'a'*64,'render_props_sha256':'b'*64,
+                     'cover_sha256':'c'*64,'watermark_sha256':'d'*64,'review_receipt_id':'synthetic-'+n} for n,o in OUTPUTS.items()]
+              evidence={'schema':'studio.4891-protected-source-review.1','status':'owner_reviewed_source_evidence',
+                        'profile_id':PROFILE,'voice_id':VOICE,'source_preflight_run_id':'12345','publishing_authorized':False,'reviews':rows}
+              manifest.write_text(json.dumps(evidence))
+              assert launch('activate_lease','incorrect').returncode!=0 and not path.exists()
+              assert launch('activate_lease','ACTIVATE-EXACT-LA-NINE').returncode==0
+              assert '--manifest-sha '+hashlib.sha256(manifest.read_bytes()).hexdigest() in json.loads(path.read_text())['command']
+              path.unlink()
+              rows[0]['record_id']='invalid'
+              manifest.write_text(json.dumps(evidence))
+              assert launch('activate_lease','ACTIVATE-EXACT-LA-NINE').returncode!=0 and not path.exists()
+              assert launch('deactivate_lease','DEACTIVATE-EXACT-LA-NINE').returncode==0
+              assert '--manifest-sha ' not in json.loads(path.read_text())['command']
+              path.unlink()
+          # Validate the actual committed manifest with the same production
+          # request builder, without executing the resulting command.
+          manifest=root/'repair/evidence/issue4891-la-protected-source-receipts.json'
+          assert manifest.is_file()
+          subprocess.run([sys.executable,script],env={**os.environ,'OPERATION':'activate_lease',
+              'TARGET':'all-nine','LEASE_CONFIRMATION':'ACTIVATE-EXACT-LA-NINE'},check=True)
+          assert '--manifest-sha '+hashlib.sha256(manifest.read_bytes()).hexdigest() in json.loads(path.read_text())['command']
+          path.unlink()
+          print('protected request builder: ordinary actions, lease, committed evidence PASS')
+          PY

@@ -1,3 +1,7 @@
+import {postIncidentProductionRequest} from './recovery-priority-admission.mjs';
+import {distinctHighPhotoCount,automaticPhotoDiscoveryCount} from './existing-library-auto-selection.mjs';
+import { ordinaryPhotoReadyDraft, photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
+import { stagedMetaGallery4522, metaGalleryStageFields4522, completedMetaGallery4522, producerOwnsMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
 import {scopedMixHandoff,scopedMixPending,scopedMixMarker,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
@@ -52,7 +56,8 @@ import { withPhase5SyncLease } from "./supabase-sync-lease.mjs";
 import { homeApprovedExceptionKind, homeIsUnpublishedFailure, homeOutputInProduction, homeOwnerManualActionReason } from "./profile-summary-classification.mjs";
 import { productionDiagnosticsSummary } from "./production-output-diagnostics.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
-import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, autonomousLibraryOrigin, guardedAutonomousLibraryRecoveryEligible, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent } from "./submitted-approval-recovery.mjs";
+import {exactProductionAgentProfiles,scopedProductionPair} from "./recovery-priority-production-contract.mjs";
+import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, verifySubmittedSelectedPhotoOrphan, bindSelectedPhotoOrphanOwnership, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, autonomousLibraryOrigin, autonomousPhotoWaitOrigin, nativeSelectedReviewOrigin, guardedAutonomousLibraryRecoveryEligible, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent, repairPhotoWaitRequestBacklink } from "./submitted-approval-recovery.mjs";
 import {
   studioReadSource,
   studioPipelineReadSource,
@@ -90,6 +95,8 @@ import {
   listSupabaseLibraryBatchExistingNames,
   listSupabaseIdeaLane,
   listSupabaseOpenProductionRequestsForIdea,
+  listSupabaseOpenProductionRequestRefsForIdea,
+  listSupabaseOpenProductionRequestIdsForIdea,
   listSupabaseUnfinishedIntakeBatches,
   listSupabasePipelineSettingsByNames,
   STUDIO_SUPABASE_ASSETS_READ_ROUTES,
@@ -591,7 +598,6 @@ import {
   PHASE6_R3_SCENARIO_ID,
   PHASE6_R4_SCENARIO_ID,
   PHASE6_R5_SCENARIO_ID,
-  STUDIO_R5_DONE_HOOK_TOKEN,
   STUDIO_R2_WORK_FORMULA,
   STUDIO_R3_WORK_FORMULA,
   STUDIO_T1_WORK_FORMULA,
@@ -804,9 +810,9 @@ export async function findDraftProductionRequestForIdea(env, ideaRecordId) {
     ? f(idea, "Production Requests") : [])
     .filter(id => /^rec[A-Za-z0-9]+$/.test(String(id || ""))))];
   if (!ids.length) {
-    const fromFk = await listSupabaseOpenProductionRequestsForIdea(env, ideaRecordId).catch(() => null);
+    const fromFk = await listSupabaseOpenProductionRequestIdsForIdea(env, ideaRecordId).catch(() => null);
     if (Array.isArray(fromFk) && fromFk.length) {
-      ids = fromFk.map((row) => row.id).filter(Boolean);
+      ids = fromFk.filter(Boolean);
     }
   }
   if (!ids.length) return null;
@@ -832,7 +838,9 @@ export async function findDraftProductionRequestForIdea(env, ideaRecordId) {
 }
 /*__STUDIO_WORKER_END:findDraftProductionRequestForIdea__*/
 
-export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false}={}) {
+export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false,automaticDiscovery=false,healthy=()=>true}={}) {
+  const requireHealthy=()=>{if(!healthy())throw new HttpError(503,"Candidate discovery yielded to the dedicated Ideas slot");};
+  requireHealthy();
   const ideaTokens = ideaLibraryTokens([
     f(idea, "Candidate_Title"),
     f(idea, "Idea_Summary"),
@@ -848,13 +856,23 @@ export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false
   const crossScope = candidateOnly ? false : await readLibraryCrossScopeSetting(env);
   const profileId = firstLinkedRecordId(f(idea, "Content_Profile"));
   if (!crossScope && !profileId) throw new HttpError(503, "Idea photo discovery cannot resolve the content profile");
-  const minimum = Math.max(1, Number(f(idea, "Production_Carousel_Slide_Count_Min")) || 1);
+  const configuredMinimum = Math.max(1, Number(f(idea, "Production_Carousel_Slide_Count_Min")) || 1);
   let records = null;
   let packed = null;
   let pages = 0;
   let readSource = "airtable";
+  // Prefer exact eligible originals before the bounded catalog page, not
+  // hundreds of generated/derived or unclassified media. Only the existing
+  // automatic use-existing listener opts in; interactive library browse and
+  // acquisition/owner selection retain their original search behavior.
+  const automaticOriginalPhotos=candidateOnly&&automaticDiscovery&&f(idea,"Candidate_Status")==="Generated"&&
+    f(idea,"Studio_Production_Mode")==="automatic"&&f(idea,"Studio_Production_Source")==="idea"&&
+    f(idea,"Asset_Sourcing_Mode")==="existing"&&f(idea,"Studio_Photo_Wait_Status")==="Waiting"&&
+    f(idea,"Studio_Candidate_Manual_Selection")!==true&&!f(idea,"Studio_Hold_At")&&!f(idea,"Test_Run_ID")&&
+    ["Carousel","Photo Set","Feed Post","Vertical Short Video"].includes(f(idea,"Production_Content_Type"));
+  const minimum=automaticOriginalPhotos&&f(idea,"Production_Carousel_Slide_Count_Mode")==="Exact"?Math.max(configuredMinimum,Number(f(idea,"Production_Carousel_Slide_Count"))||1):configuredMinimum;
   const loadPage = offset => listSupabaseAssetLibraryRecords(env, {
-    limit: scanLimit, searchTokens: filterKeys, kind: "photo",
+    limit: scanLimit, searchTokens: filterKeys, kind: "photo",automaticOriginalPhotos,
     profileId: crossScope ? "" : profileId, sortField: "Added_At",
     sortDirection: "desc", offset,
   });
@@ -863,7 +881,9 @@ export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false
     || (studioWriteSource(env) === "supabase" && studioPhase6WriteSource(env) === "supabase")
   )) {
     try {
+      requireHealthy();
       packed = await loadPage(null);
+      requireHealthy();
       if (!Array.isArray(packed?.records)) throw new Error("Invalid photo candidate page");
       records = packed.records;
       pages = 1;
@@ -921,20 +941,25 @@ export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false
   };
   rankPage(records);
   // Keep DB load bounded. A truncated candidate scan is not proof of shortage.
-  if (packed?.has_more && ranked.length < minimum && packed.offset) {
+  const qualifiedCount=()=>automaticOriginalPhotos ? automaticPhotoDiscoveryCount(idea.fields,ranked,profileId,ideaLibraryRejectReason)
+    : candidateOnly?distinctHighPhotoCount(ranked):ranked.length;
+  if (packed?.has_more && qualifiedCount() < minimum && packed.offset) {
     const nextOffset = packed.offset;
+    requireHealthy();
     packed = await loadPage(nextOffset);
+    requireHealthy();
     if (!Array.isArray(packed?.records)) throw new Error("Invalid photo candidate continuation");
     pages++;
     rankPage(packed.records);
   }
   const incomplete = readSource === "supabase" ? Boolean(packed?.has_more) : records.length >= scanLimit;
-  if (incomplete && ranked.length < minimum) {
+  if (incomplete && qualifiedCount() < minimum) {
     throw new HttpError(503, "Idea photo candidate search incomplete after bounded scan; retry required, not an inventory shortage");
   }
   ranked.scan_diagnostics = { read_source: readSource, candidate_count: seen.size,
     rejected_eligibility: rejectedEligibility, rejected_relevance: rejectedRelevance,
     scan_pages: pages || 1, scan_complete: !incomplete, filter_keys: filterKeys };
+  requireHealthy();
   return ranked;
 }
 /*__STUDIO_WORKER_END:rankStillsForIdeaPhotoWait__*/
@@ -1072,7 +1097,7 @@ export async function unfinishedIntakeBatchIds(env, batchIds) {
 }
 /*__STUDIO_WORKER_END:unfinishedIntakeBatchIds__*/
 
-export async function applyLibraryAssetsToProductionRequest(env, requestRecord, mediaIds, { replaceWaitAssets = false, allowManagePaused = false, replaceAll = false, allowVideo = false, maxWaitAssets = null, minWaitAssets = 1, requireAll = false, approvedStoryboard = false, allowLowQuality = false, selectedPhotoCheckpoint = null } = {}) {
+export async function applyLibraryAssetsToProductionRequest(env, requestRecord, mediaIds, { replaceWaitAssets = false, allowManagePaused = false, replaceAll = false, allowVideo = false, maxWaitAssets = null, minWaitAssets = 1, requireAll = false, approvedStoryboard = false, allowLowQuality = false, selectedPhotoCheckpoint = null, rematchGuard = null } = {}) {
   if (selectedPhotoCheckpoint && (!requireAll || !replaceAll || allowVideo || approvedStoryboard || maxWaitAssets != null))
     throw new HttpError(409, "Selected-photo checkpoint requires the exact all-or-nothing still selection.");
   // Vibe Cut masters must come from the user's uploaded footage. Never
@@ -1095,6 +1120,17 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
     if (already.has(mediaId)) continue;
     if (selectedPhotoCheckpoint) await selectedPhotoCheckpoint.guard();
     let media = await airtableFetch(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, mediaId);
+    if (rematchGuard) {
+      const ownerId=firstLinkedRecordId(f(requestRecord,"Idea_Candidate"));
+      const owner=ownerId && await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,ownerId);
+      if (!owner || !firstLinkedRecordId(f(owner,"Content_Profile")) ||
+          !Array.isArray(f(media,"Content_Profile")) || f(media,"Content_Profile").length!==1 ||
+          firstLinkedRecordId(f(media,"Content_Profile"))!==firstLinkedRecordId(f(owner,"Content_Profile")) ||
+          !acquisitionPhotoLocationMatches(owner.fields,media.fields)) {
+        blockedAssetIds.push(mediaId);
+        continue;
+      }
+    }
     // Check the library policy BEFORE calling the provenance-aware watermark
     // runner. A disqualified image must never be fed to that service.
     if (ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard })) {
@@ -1235,6 +1271,7 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
       || (!allowManagePaused && ideaManagePhotoPauseActive(f(latestIdea, "Production_Config_Notes"))))))) {
     return { record: latest, assets: item4AssetManifest(latest), appended: 0, skipped: true };
   }
+  if (rematchGuard) await rematchGuard(latestIdea,latest);
   const assets = [...existing, ...appended];
   const allReady = assets.length > 0 && assets.every((asset) =>
     String(asset?.google_drive_file_id || "").trim() && String(asset?.media_asset_record_id || "").trim()
@@ -1463,16 +1500,45 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
     return resumeIdeaDirectUploadedAssets(env, idea, exactUploads, {authorization,productionRequest});
   }
 
+  const rematch = item4ParseJson(f(idea,"Studio_Photo_Match_JSON"),{})?.rematch_request_id;
   let requestRecord = productionRequest
     || (authorization ? await ideaPhotoWaitStage("find_authorized_request", () => existingDraftForIdea(env, idea.id, authorization)) : null)
     || await ideaPhotoWaitStage("find_draft_request", () => findDraftProductionRequestForIdea(env, idea.id));
+  const verifyRematchOwner = async (currentIdea,currentRequest) => {
+    if (!rematch) return;
+    const owners=await listSupabaseOpenProductionRequestRefsForIdea(env,currentIdea.id);
+    const profileId=firstLinkedRecordId(f(currentIdea,"Content_Profile"));
+    const profile=profileId && await airtableFetch(env,STUDIO_IDEA_PROFILE_TABLE_ID,profileId);
+    const rows=await outputRowsForProductionRequest(env,rematch,{includeInactive:true});
+    if (currentRequest?.id!==rematch || !Array.isArray(owners) || owners.length!==1 || owners[0].id!==rematch ||
+        !f(profile,"Active") || !f(profile,"Autonomous_Produce_Enabled") ||
+        f(currentIdea,"Studio_Photo_Wait_Status")!=="Waiting" ||
+        item4ParseJson(f(currentIdea,"Studio_Photo_Match_JSON"),{})?.rematch_request_id!==rematch ||
+        f(currentIdea,"Candidate_Status")!=="Generated" || f(currentIdea,"Studio_Candidate_Manual_Selection") ||
+        f(currentIdea,"Studio_Hold_At") || f(currentIdea,"Test_Run_ID") ||
+        f(currentRequest,"Request_Status")!=="Draft" || !f(currentRequest,"Active") || f(currentRequest,"Test_Run_ID") ||
+        !ordinaryPhotoReadyDraft(currentIdea.fields,currentRequest.fields,item4AssetManifest(currentRequest)) ||
+        f(currentIdea,"Promoted_Content_Record_ID") || firstLinkedRecordId(f(currentIdea,"Content Items")) ||
+        firstLinkedRecordId(f(currentRequest,"Promoted_Content_Item")) ||
+        firstLinkedRecordId(f(currentRequest,"Idea_Candidate"))!==currentIdea.id ||
+        productionPhotoWaitAutoOff(f(currentRequest,"Production_Notes")) ||
+        ideaManagePhotoPauseActive(f(currentIdea,"Production_Config_Notes")) ||
+        Object.keys(parseStudioProductionJob(currentRequest)||{}).length ||
+        !photoReadyUnmaterializedPlanRows(rows,rematch))
+      throw new HttpError(409,"Photo-ready rematch changed ownership or entered production");
+  };
+  if (rematch) await verifyRematchOwner(idea,requestRecord);
   if (requestRecord && productionPhotoWaitAutoOff(f(requestRecord, "Production_Notes"))) {
     return { action: "manual", idea, production_request: requestRecord, skipped: true };
   }
 
   const min = Number(f(idea, "Production_Carousel_Slide_Count_Min") || 0);
   const max = Number(f(idea, "Production_Carousel_Slide_Count_Max") || 0);
-  const matches = await ideaPhotoWaitStage("rank_stills", () => rankStillsForIdeaPhotoWait(env, idea));
+  // The automatic photo-ready production gate requires exact profile
+  // ownership. Match within that scope rather than repeatedly selecting
+  // assets that the downstream gate correctly refuses.
+  const candidateOnly = f(idea,"Studio_Production_Mode")==="automatic" && f(idea,"Studio_Production_Source")==="idea";
+  const matches = await ideaPhotoWaitStage("rank_stills", () => rankStillsForIdeaPhotoWait(env, idea,{candidateOnly,automaticDiscovery:!force&&!rematch&&!requestRecord}));
   // An explicit Find images now bypasses incomplete intake batches. Do not
   // perform up to 20 serial Airtable batch scans for a forced request: they can
   // exhaust its Worker budget before the already-classified photos attach.
@@ -1481,6 +1547,7 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
   const evaluatedAt = new Date().toISOString();
   const matchJson = {
     evaluated_at: evaluatedAt,
+    ...(rematch ? {rematch_request_id:rematch} : {}),
     action: decision.action,
     reason: decision.reason,
     high_count: decision.high_count,
@@ -1514,6 +1581,7 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
   if (requestRecord) {
     requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id).catch(() => requestRecord);
   }
+  if (rematch) await verifyRematchOwner(idea,requestRecord);
   const requestNotes = requestRecord ? String(f(requestRecord, "Production_Notes") || "").trim() : "";
   const autoOff = productionPhotoWaitAutoOff(requestNotes);
   if (autoOff) {
@@ -1566,7 +1634,7 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
         requestRecord,
         attachCandidates.map((row) => row.id),
         { replaceWaitAssets: !autoOff, allowManagePaused: force,
-          maxWaitAssets: max, minWaitAssets: min }
+          maxWaitAssets: max, minWaitAssets: min, rematchGuard: rematch ? verifyRematchOwner : null }
       ));
       if (attached.skipped) {
         if (attached.reason !== "insufficient_safe_assets" && attached.reason !== "asset_provenance_review") {
@@ -1596,6 +1664,16 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
       match_reasons: row.match_reasons, intake_date: row.intake_date,
       intake_batch_id: row.intake_batch_id || null,
     }));
+    if (rematch) {
+      // Existing request attachment has committed. Verify the same waiting
+      // owner before writing Ready; never restore an altered operator selection.
+      const latestIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+      const latestRequest=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestRecord.id);
+      await verifyRematchOwner(latestIdea,latestRequest);
+      if (JSON.stringify(item4AssetManifest(latestRequest).map(a=>a.media_asset_record_id))!==JSON.stringify(acceptedRows.map(a=>a.id)))
+        throw new HttpError(409,"Photo-ready rematch attachment changed");
+      delete matchJson.rematch_request_id;
+    }
     const ideaReady = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id, {
       method: "PATCH",
       body: JSON.stringify({
@@ -1771,9 +1849,16 @@ export async function runWaitingIdeaPhotoMatches(env, { limit = 8 } = {}) {
       // failing unscanned ideas monopolize the next 12 slots forever, while
       // their failure is invisible in Studio_Photo_Match_JSON.
       try {
+        const current=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+        if (f(current,"Studio_Photo_Wait_Status")!=="Waiting") {
+          results.push({action:"error",idea_id:idea.id,error:error?.message||String(error)});
+          continue;
+        }
+        const rematch=item4ParseJson(f(current,"Studio_Photo_Match_JSON"),{})?.rematch_request_id;
         await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id, {
           method: "PATCH",
           body: JSON.stringify({ fields: { Studio_Photo_Match_JSON: JSON.stringify({
+            ...(rematch ? {rematch_request_id:rematch} : {}),
             evaluated_at: new Date().toISOString(),
             action: "error",
             reason: "matcher_error",
@@ -10499,42 +10584,55 @@ export function cadenceScheduleSync(ctx, env, options = {}) {
 }
 /*__STUDIO_WORKER_END:cadenceScheduleSync__*/
 
-export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = null, guardedSelectedPhotoOnly = false } = {}) {
+export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = null, guardedSelectedPhotoOnly = false, postIncidentOnly = false, agentRecoveryProfiles = null, agentRecoveryHealthy = () => true } = {}) {
+  if(postIncidentOnly&&!guardedSelectedPhotoOnly)throw Error("Interrupted Production requires guarded discovery");
+  const agentEvaluation=agentRecoveryProfiles!==null?{status:'adapter_evaluated',scanned:0,examined:0,attempted:0,confirmedPromoted:0,deferred:0,scopeWithheld:0,healthDeferred:false}:null;
+  if(agentEvaluation&&(!guardedSelectedPhotoOnly||!exactProductionAgentProfiles(agentRecoveryProfiles)||!agentRecoveryHealthy()))return {status:'scope_or_health_unverified'};
+  let scanVerified=true;
   // Detect ALL stale Submitted approvals, including those whose
   // Promoted_Content_Item backlink was never written. An I4 Idea/Content
   // relationship, not that fallible request backlink, supplies the proof.
+  // Supabase is the SoR for Submitted stamp recovery. Airtable listRecords
+  // cooldown/retirement left ordinary autonomous stamp-waits unscanned forever.
   const pending = await (guardedSelectedPhotoOnly
-    ? Promise.all([supabaseRest(env, "production_requests?request_status=eq.Submitted&publish_status->>Active=eq.true"
-      + "&or=(publish_status->>Test_Run_ID.is.null,publish_status->>Test_Run_ID.eq.)"
-      + "&production_job->>step=eq.stamp&production_job->selected_photo_identity=not.is.null"
-      + "&select=airtable_record_id,request_status,production_notes,production_job,publish_status,created_at,updated_at"
-      + "&order=publish_status->>Studio_Approval_Recovery_Last_Attempt_At.asc.nullsfirst,updated_at.desc.nullslast&limit=8")
-        ,supabaseRest(env, "production_requests?request_status=eq.Submitted&publish_status->>Active=eq.true"
-          + "&or=(publish_status->>Test_Run_ID.is.null,publish_status->>Test_Run_ID.eq.)"
-          + "&production_job->>step=eq.stamp&production_job->>route=eq.uploaded%3Aphoto_sequence"
-          + "&production_notes=like."+encodeURIComponent("origin=autonomous cited_trend=library*")
-          + "&select=airtable_record_id,request_status,production_notes,production_job,publish_status,created_at,updated_at,idea_candidates(airtable_record_id)"
-          + "&order=publish_status->>Studio_Approval_Recovery_Last_Attempt_At.asc.nullsfirst,updated_at.desc.nullslast&limit=8")
-        ]).then(groups => {
-          if (groups.some(rows=>!Array.isArray(rows))) throw new Error("Guarded production recovery scan unverified");
-          return [...new Map(groups.flat().map(row=>[row.airtable_record_id,row])).values()].map(airtableShapedProductionRequestFromSupabase);
+    ? supabaseRest(env, "rpc/studio_guarded_production_discovery", {method:"POST",body:{}}).then(rows => {
+          if (!Array.isArray(rows)||rows.length>24||
+              rows.some(row=>!/^rec[A-Za-z0-9]{14}$/.test(row?.airtable_record_id||""))||
+              new Set(rows.map(row=>row.airtable_record_id)).size!==rows.length)
+            throw new Error("Guarded production recovery scan unverified");
+          return (postIncidentOnly?rows.filter(postIncidentProductionRequest):rows).map(airtableShapedProductionRequestFromSupabase);
         })
-    : listRecords(env, PRODUCTION_REQUEST_TABLE, {
-    limit: Math.min(16, Math.max(4, limit * 2)),
-    sortField: "Submitted_At",
-    sortDirection: "asc",
-    filterFormula: 'AND({Test_Run_ID}=BLANK(),{Active}=1,{Request_Status}="Submitted")',
-  })).catch((error) => {
+    : supabaseRest(env, "production_requests?request_status=eq.Submitted&publish_status->>Active=eq.true"
+      + "&or=(publish_status->>Test_Run_ID.is.null,publish_status->>Test_Run_ID.eq.)"
+      + "&production_job->>step=eq.stamp"
+      + "&production_job->>detail=eq." + encodeURIComponent("Waiting for complete committed platform destination handoff")
+      + "&select=airtable_record_id,request_status,production_notes,production_job,publish_status,created_at,updated_at,idea_candidate_id,promoted_content_item_id"
+      + "&order=publish_status->>Studio_Approval_Recovery_Last_Attempt_At.asc.nullsfirst,publish_status->>Submitted_At.asc.nullslast,updated_at.asc.nullslast"
+      + "&limit=" + encodeURIComponent(String(Math.min(16, Math.max(4, limit * 2))))
+    ).then((rows) => {
+      if (!Array.isArray(rows)) throw new Error("Submitted stamp recovery scan unverified");
+      return rows.map(airtableShapedProductionRequestFromSupabase);
+    })
+  ).catch((error) => {
+    scanVerified=false;
     console.warn("Studio submitted approval recovery scan unavailable", error);
     return [];
   });
+  if(agentEvaluation){if(!scanVerified)return {status:'scan_unavailable'};agentEvaluation.scanned=pending.length;}
   let attemptedSubmitted = false;
-  for (const pendingRequest of orderSubmittedRecoveryRequests(pending, f)) {
+  for (const pendingRequest of orderSubmittedRecoveryRequests(pending, f, {oldestFirst:guardedSelectedPhotoOnly})) {
     if (attemptedSubmitted) break; // one verified fanout attempt per cron tick
-    const libraryRecovery = guardedSelectedPhotoOnly && autonomousLibraryOrigin(f(pendingRequest,"Production_Notes"));
+    if(agentEvaluation){if(!agentRecoveryHealthy()){agentEvaluation.healthDeferred=true;break;}agentEvaluation.examined++;}
+    const photoWaitRecovery = guardedSelectedPhotoOnly && autonomousPhotoWaitOrigin(f(pendingRequest,"Production_Notes"));
+    const nativeSelectedRecovery = guardedSelectedPhotoOnly && nativeSelectedReviewOrigin(f(pendingRequest,"Production_Notes"));
+    // Apply the same cooldown even if an overlapping legacy discovery lane returns the row.
+    const lastNativeAttempt=Date.parse(String(f(pendingRequest,"Studio_Approval_Recovery_Last_Attempt_At")||""));
+    if(nativeSelectedRecovery&&Number.isFinite(lastNativeAttempt)&&Date.now()-lastNativeAttempt<30*60*1000)continue;
+    const libraryRecovery = guardedSelectedPhotoOnly && (autonomousLibraryOrigin(f(pendingRequest,"Production_Notes")) || photoWaitRecovery || nativeSelectedRecovery);
     if (guardedSelectedPhotoOnly && (windowsOutageRetiredRequest(pendingRequest.id)
       || (!libraryRecovery && !selectedPhotoReviewFanout(f(pendingRequest,"Production_Notes"),f(pendingRequest,"Request_Status"))))) continue;
     let leaseIdeaId = null, leaseToken = null, leaseHeartbeat = null, recoveryProbe = false;
+    let scopedProfile=null, scopeVerified=!agentEvaluation;
     const age = submittedApprovalAge(f(pendingRequest, "Submitted_At"));
     // Missing Submitted_At is common in Supabase-origin autonomous requests.
     // Do not silently discard them: the separate two-way I4 ownership proof
@@ -10555,6 +10653,12 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         continue;
       }
       const parent = await airtableFetch(env, env.AIRTABLE_CONTENT_TABLE_ID, candidateParentId);
+      if(agentEvaluation){
+        scopedProfile=scopedProductionPair(agentRecoveryProfiles,f(idea,'Content_Profile'),f(parent,'Content_Profile'));
+        if(!scopedProfile){agentEvaluation.scopeWithheld++;continue;}
+        scopeVerified=true;
+        if(!agentRecoveryHealthy()){agentEvaluation.healthDeferred=true;break;}
+      }
       const ownership = {
         requestId: pendingRequest.id,
         requestStatus: String(f(pendingRequest, "Request_Status") || ""),
@@ -10573,8 +10677,9 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         parentIdeaIds: f(parent, "Source_Candidate"),
       };
       const strictProof = verifySubmittedPromotionOwnership(ownership);
-      const proof = strictProof.safe
-        ? strictProof : verifySubmittedAutonomousOrphan(ownership);
+      const autonomousProof = strictProof.safe ? strictProof : verifySubmittedAutonomousOrphan({...ownership,allowNativeSelected:nativeSelectedRecovery});
+      const proof = autonomousProof.safe || !guardedSelectedPhotoOnly || libraryRecovery
+        ? autonomousProof : verifySubmittedSelectedPhotoOrphan(ownership,idea.fields,parseStudioProductionJob(pendingRequest));
       if (!proof.safe) {
         console.warn("Studio submitted approval ownership recovery withheld", pendingRequest.id, strictProof.reason, proof.reason);
         // A denied proof is also an attempted recovery. Persist its reason and
@@ -10599,8 +10704,17 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
           : await runnerWorkerLease(env, "claim_selected_photo_fanout", leaseIdeaId, leaseToken);
         if (!admission.admitted) {
           attemptedSubmitted = true;
+          // A newly reserved 330-second turn is not a mutation attempt.
+          // Preserve the prior deadline so the next normal five-minute slot
+          // can use it. An already-pending turn takes the usual cooldown.
+          if (nativeSelectedRecovery && admission.http_status===429 &&
+              admission.denial_reason==="fanout_turn_created") {
+            if(agentEvaluation)agentEvaluation.deferred++;
+            console.info("Guarded shared fanout turn reserved",pendingRequest.id);
+            continue;
+          }
           throw new Error(libraryRecovery
-            ? "guarded automatic library admission withheld: " + (admission.reason || "broker_receipt_invalid")
+            ? "guarded automatic library admission withheld: " + (admission.denial_reason || admission.reason || "broker_receipt_invalid")
             : "guarded selected-photo admission withheld: " + (admission.reason || "broker_receipt_invalid"));
         }
         recoveryProbe = admission.recovery_probe === true;
@@ -10609,6 +10723,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
       }
       // Re-read immediately before any mutation to ensure a concurrent
       // finalizer did not complete or change the parent in the meantime.
+      if(agentEvaluation)scopeVerified=false;
       const latest = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, pendingRequest.id);
       if (String(f(latest, "Request_Status") || "") !== "Submitted") continue;
       // Re-read both ends of the I4 relationship as well. A concurrent
@@ -10617,6 +10732,11 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id),
         airtableFetch(env, env.AIRTABLE_CONTENT_TABLE_ID, parent.id),
       ]);
+      if(agentEvaluation){
+        if(scopedProductionPair(agentRecoveryProfiles,f(currentIdea,'Content_Profile'),f(currentParent,'Content_Profile'))!==scopedProfile){agentEvaluation.scopeWithheld++;continue;}
+        scopeVerified=true;
+        if(!agentRecoveryHealthy()){agentEvaluation.healthDeferred=true;break;}
+      }
       const currentOwnership = {
         requestId: latest.id,
         requestStatus: String(f(latest, "Request_Status") || ""),
@@ -10635,8 +10755,9 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         parentIdeaIds: f(currentParent, "Source_Candidate"),
       };
       const latestStrict = verifySubmittedPromotionOwnership(currentOwnership);
-      const latestProof = latestStrict.safe
-        ? latestStrict : verifySubmittedAutonomousOrphan(currentOwnership);
+      const latestAutonomous = latestStrict.safe ? latestStrict : verifySubmittedAutonomousOrphan({...currentOwnership,allowNativeSelected:nativeSelectedRecovery});
+      const latestProof = latestAutonomous.safe || !guardedSelectedPhotoOnly || libraryRecovery
+        ? latestAutonomous : verifySubmittedSelectedPhotoOrphan(currentOwnership,currentIdea.fields,parseStudioProductionJob(latest));
       if (!latestProof.safe) continue;
       attemptedSubmitted = true;
       if (guardedSelectedPhotoOnly) {
@@ -10644,7 +10765,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         // typed request/Idea/parent ownership and immutable accepted selection.
         const requestRows = await supabaseRest(env, "production_requests?airtable_record_id=eq."
           + encodeURIComponent(latest.id) + "&select=*&limit=2");
-        const nativeRequest = requestRows?.[0];
+        let nativeRequest = requestRows?.[0];
         if (requestRows?.length !== 1 || !nativeRequest?.idea_candidate_id || nativeRequest.production_notes !== f(latest,"Production_Notes"))
           throw new Error("Guarded selected-photo canonical request unverified");
         const [nativeIdeas,nativeParents,siblings] = await Promise.all([
@@ -10652,7 +10773,21 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
           supabaseRest(env,"content_items?production_request_id=eq."+encodeURIComponent(nativeRequest.id)+"&select=*&limit=2"),
           supabaseRest(env,"production_requests?idea_candidate_id=eq."+encodeURIComponent(nativeRequest.idea_candidate_id)+"&request_status=in.(Draft,Ready,Submitted)&select=id&limit=2"),
         ]);
-        if (libraryRecovery && latestProof.repairParentOwner && latestProof.repairLink
+        // An owner-approved selected-photo stamp may have lost both I4
+        // backlinks. Only normal shared admission permits identity recovery;
+        // a half-open selected-photo probe alone cannot authorize it.
+        if (!libraryRecovery && latestProof.reason==="selected_photo_orphan_candidate") {
+          if(recoveryProbe||nativeIdeas?.length!==1||nativeIdeas[0].airtable_record_id!==currentIdea.id||
+            nativeParents?.length!==0||siblings?.length!==1||siblings[0].id!==nativeRequest.id)
+            throw new Error("Selected-photo orphan normal shared admission or unique owner unverified");
+          leaseHeartbeat.assertOwned();
+          if(!(await runnerWorkerLease(env,"renew",leaseIdeaId,leaseToken)).admitted)
+            throw new Error("Selected-photo orphan shared production lease lost");
+          const bound=await bindSelectedPhotoOrphanOwnership({request:nativeRequest,idea:nativeIdeas[0],parentId:currentParent.id,
+            rest:(path,options)=>supabaseRest(env,path,options),assertOwned:()=>leaseHeartbeat.assertOwned()});
+          nativeRequest=bound.request;nativeParents.push(bound.parent);
+        }
+        if (libraryRecovery && latestProof.repairParentOwner && !nativeSelectedRecovery && latestProof.repairLink
             && nativeIdeas?.length===1 && nativeIdeas[0].airtable_record_id===currentIdea.id
             && nativeParents?.length===0 && siblings?.length===1 && siblings[0].id===nativeRequest.id) {
           leaseHeartbeat.assertOwned();
@@ -10663,6 +10798,16 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
             rest:(path,options)=>supabaseRest(env,path,options),assertOwned:()=>leaseHeartbeat.assertOwned()
           });
           nativeParents.push(rebound);
+        }
+        if ((photoWaitRecovery || nativeSelectedRecovery) && latestProof.repairLink && nativeRequest.promoted_content_item_id===null &&
+            nativeIdeas?.length===1 && nativeParents?.length===1 && siblings?.length===1 &&
+            siblings[0].id===nativeRequest.id && nativeIdeas[0].airtable_record_id===currentIdea.id &&
+            nativeParents[0].airtable_record_id===currentParent.id) {
+          leaseHeartbeat.assertOwned();
+          if (!(await runnerWorkerLease(env,"renew",leaseIdeaId,leaseToken)).admitted)
+            throw new Error("Automatic photo-wait reciprocal repair lease lost");
+          nativeRequest=await repairPhotoWaitRequestBacklink({request:nativeRequest,idea:nativeIdeas[0],parent:nativeParents[0],
+            rest:(path,options)=>supabaseRest(env,path,options),assertOwned:()=>leaseHeartbeat.assertOwned()});
         }
         if (nativeIdeas?.length!==1 || nativeParents?.length!==1 || siblings?.length!==1 || siblings[0].id!==nativeRequest.id
           || nativeIdeas[0].airtable_record_id!==currentIdea.id || nativeParents[0].airtable_record_id!==currentParent.id
@@ -10744,12 +10889,15 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         if (linked.length !== 1 || linked[0] !== latestProof.parentId)
           throw new Error("Promoted_Content_Item repair failed readback; no fanout performed");
       }
+      if(agentEvaluation&&!agentRecoveryHealthy()){agentEvaluation.healthDeferred=true;break;}
       if (guardedSelectedPhotoOnly) leaseHeartbeat.assertOwned();
       const finalized = libraryRecovery
         ? await finalizeProductionRequestPromotion(env, latest.id, currentIdea, ctx,
-            {recoveryHold:true,recoveryReviewOnly:true,skipDirectiveSync:true})
+            {recoveryHold:true,recoveryReviewOnly:true,skipDirectiveSync:true,
+              resumeExistingProducerOnly:photoWaitRecovery || nativeSelectedRecovery})
         : await finalizeProductionRequestPromotion(env, latest.id, currentIdea, ctx);
       if (String(f(finalized?.requestRecord, "Request_Status") || "") === "Promoted") {
+        if(agentEvaluation)agentEvaluation.confirmedPromoted++;
         // Only a confirmed Promoted readback clears the recovery error.
         await airtableFetch(env, PRODUCTION_REQUEST_TABLE, latest.id, {
           method: "PATCH",
@@ -10763,7 +10911,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         }).catch((diagnosticError) => console.warn("Studio approval recovery success diagnostic failed", latest.id, diagnosticError));
         // I4 already exists. Resume only the existing, now-linked production
         // request; never create another content item or replay I3.
-        if (libraryRecovery || Number(finalized.outputFanout?.routed_count || 0) > 0) {
+        if (!photoWaitRecovery && !nativeSelectedRecovery && (libraryRecovery || Number(finalized.outputFanout?.routed_count || 0) > 0)) {
           try { await enqueueStudioProductionJob(env, latest.id, { resume: true }); } catch {}
         }
         console.info("Studio Submitted approval independently recovered", latest.id, currentParent.id, {
@@ -10772,6 +10920,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         });
       }
     } catch (error) {
+      if(agentEvaluation){agentEvaluation.deferred++;if(!scopeVerified)continue;}
       console.warn("Studio submitted approval recovery deferred", pendingRequest.id, error);
       // Persist why automatic recovery failed. Never alter status/owner
       // and never rerun I3; the next tick can fairly try another request.
@@ -10791,7 +10940,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
     }
   }
   // Guarded scheduling never enters the broad historical Promoted repair lane.
-  if (guardedSelectedPhotoOnly) return [];
+  if (guardedSelectedPhotoOnly) {if(agentEvaluation){agentEvaluation.attempted=attemptedSubmitted?1:0;return agentEvaluation;}return [];}
 
   const requests = await listRecords(env, PRODUCTION_REQUEST_TABLE, {
     limit,
@@ -11089,6 +11238,9 @@ export async function studioContinuationOpenReadyForReview(env, po, reason) {
     return { action: "stop", reason: "terminal" };
   }
   const status = String(f(live, "Output_Status") || "");
+  if (producerOwnsMetaGallery4522(live.fields) && !completedMetaGallery4522(live.fields)) {
+    return { action: "wait_variants", reason: "native_gallery_producer_verification" };
+  }
   if (/^ready for review$/i.test(status)) {
     return { action: "reviewable", reason: reason || "already_ready" };
   }
@@ -11262,13 +11414,24 @@ export async function studioContinuationStampPackage(env, po, context) {
     fields.Output_Notes = az
       ? `origin=az-finished-video; ez-input=finished-video. Story teaser: first ${FINISHED_STORY_TEASER_SECONDS}s of the finished file, keep original audio (keepSourceAudio). Skip P1/voiceover/library music. az-auto-queue=1.${modeStamp}`
       : `origin=ez-wizard; ez-input=finished-video. Story teaser: first ${FINISHED_STORY_TEASER_SECONDS}s of the finished file, keep original audio (keepSourceAudio). Skip P1/voiceover/library music.`;
-  } else if (nativePhoto && (sourcePackage?.clips || []).length) {
+  } else if (nativePhoto && (sourcePackage?.clips || []).length && seed.Output_Status === "Ready for Review") {
     fields.Output_Status = "Ready for Review";
     fields.Render_Status = "Native Photo Route";
     fields.Asset_Selection_Status = null;
     fields.Studio_Preview_URL = seed.Studio_Preview_URL;
     fields.Composition_ID = null;
     fields.Output_Filename = null;
+    if (effective.platform === "TikTok") {
+      for (const key of ["Image_Output_Selected", "Asset_Aspect_Family", "Image_Count", "TikTok_Draft_Type",
+        "Image_Output_Type", "Image_Publish_Mode", "Review_Status", "Publish_Status", "Auto_Publish_Enabled"]) {
+        if (Object.prototype.hasOwnProperty.call(seed, key)) fields[key] = seed[key];
+      }
+    }
+  } else if (stagedMetaGallery4522(effective.platform,effective.output_type,effective.route?.proven_mapping || f(po,"Platform_Output_Type"),sourcePackage)) {
+    Object.assign(fields,metaGalleryStageFields4522(sourcePackage));
+    fields.Composition_ID=null;
+    fields.Output_Filename=null;
+    fields.Asset_Selection_Status=null;
   } else if (nativePhoto) {
     fields.Output_Status = "In Production";
     fields.Render_Status = null;
@@ -11303,6 +11466,16 @@ export async function studioContinuationStampPackage(env, po, context) {
 
 export async function studioContinuationInspectOutput(env, po, cache) {
   if (studioOutputIsTerminalForContinuation(po)) return { action: "stop", reason: "terminal" };
+  if (producerOwnsMetaGallery4522(po.fields)) {
+    if (completedMetaGallery4522(po.fields)) return {action:"reviewable",reason:"verified_native_gallery"};
+    if (String(f(po,"Render_Status")||"")==="Native Photo Route") {
+      // The governed request owner, not the generic lettering watchdog, builds
+      // the gallery. A normal pulse is deduplicated; never reset a terminal job.
+      const context=await studioContinuationLoadContext(env,po,cache).catch(()=>null);
+      if(context?.requestRecord?.id) await item4PulseStudioProduceJob(env,context.requestRecord.id).catch(()=>null);
+      return {action:"wait_variants",reason:"native_gallery_producer_verification"};
+    }
+  }
   // Finished-video Stories render a short teaser via Remotion — not full-file passthrough.
   if (studioIsFinishedVideoFilePassthrough(po) || (
     studioIsFinishedPassthrough(po) && !studioAzIsStory(studioOutputTypeLabel(po))
@@ -11562,6 +11735,10 @@ export async function studioContinuationInspectOutput(env, po, cache) {
 
   if (hasClips || nativePhoto || studioOutputWrongVideoSelectorPath(po) || studioOutputIsPhotoSequenceRoute(po)) {
     await studioContinuationStampPackage(env, po, context);
+    if (stagedMetaGallery4522(context.effective.platform,context.effective.output_type,context.effective.route?.proven_mapping || f(po,"Platform_Output_Type"),sourcePackage)) {
+      if(hasClips) await item4PulseStudioProduceJob(env,context.requestRecord.id).catch(()=>null);
+      return {action:"wait_variants",reason:"native_gallery_producer_verification"};
+    }
     if (nativePhoto && hasClips) {
       const lettering = await item4PulseLetterPython(env, { outputRecordId: po.id }).catch((error) => ({
         error: error instanceof Error ? error.message : String(error),
@@ -11597,10 +11774,23 @@ export async function listStudioContinuationCandidates(env, options = {}) {
   }
   if (requestRecordId && /^rec[A-Za-z0-9]+$/.test(requestRecordId)) {
     const outputRows = await outputRowsForProductionRequest(env, requestRecordId);
-    const ids = outputRows.flatMap((row) => arrayOrEmpty(f(row, "Platform_Output"))).filter((id) => /^rec[A-Za-z0-9]+$/.test(String(id || "")));
+    // Do not mistake a failed read for a missing destination. The monitor
+    // needs the complete linked family before it decides whether to resume.
+    const strict = options.requireCompleteRead === true;
+    const links = outputRows.flatMap((row) => arrayOrEmpty(f(row, "Platform_Output")));
+    const ids = links.filter((id) => /^rec[A-Za-z0-9]+$/.test(String(id || "")));
+    if (strict && (ids.length > limit || ids.length !== links.length))
+      throw new HttpError(409, "Production output links cannot be verified against the plan");
     const records = [];
     for (const id of ids.slice(0, limit)) {
-      try { records.push(await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id)); } catch {}
+      let row;
+      try { row = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id); }
+      catch (error) {
+        if (strict) throw new HttpError(503, "Production output read unavailable during plan verification");
+        continue;
+      }
+      if (strict && row?.id !== id) throw new HttpError(503, "Production output identity unverified during plan verification");
+      records.push(row);
     }
     return records;
   }
@@ -11756,6 +11946,7 @@ export async function pulseStudioContinuationJobs(env, options = {}) {
 
 export async function studioContinuationMediaGate(env, po, cache) {
   if (studioOutputIsTerminalForContinuation(po)) return { action: "stop", reason: "terminal" };
+  if (completedMetaGallery4522(po.fields)) return {action:"media_ok",reason:"verified_native_gallery"};
   const parentId = studioFirstLinkedId(f(po, "Content_Item"));
   if (!parentId) return { action: "skip", reason: "no_parent" };
   if (!cache.parents.has(parentId)) {
@@ -12195,23 +12386,33 @@ export function timingSafeSecretEqual(left, right) {
 }
 /*__STUDIO_WORKER_END:timingSafeSecretEqual__*/
 
-export async function r5DoneCallbackSecret(env) {
-  const fromEnv = String(env.R5_CALLBACK_SECRET || "").trim();
-  if (fromEnv) return fromEnv;
-  const row = await studioSettingsByName(env, "STUDIO_R5_CALLBACK_SECRET").catch(() => null);
-  const fromSettings = String(f(row, "Setting_Value") || "").trim();
-  return fromSettings || STUDIO_R5_DONE_HOOK_TOKEN;
+export function r5DoneCallbackSecret(env) {
+  // Issue #5217: the callback secret lives only in Worker secrets. No
+  // settings-table read and no source fallback, so an unconfigured Worker
+  // rejects before any datastore call.
+  const current = String(env?.R5_CALLBACK_SECRET || "").trim();
+  const previous = String(env?.R5_CALLBACK_SECRET_PREVIOUS || "").trim();
+  return [current, previous].filter(Boolean);
 }
 /*__STUDIO_WORKER_END:r5DoneCallbackSecret__*/
 
 export async function handleR5DoneCallback(request, env, ctx) {
   if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
   const header = String(request.headers.get("Authorization") || "");
-  const bearer = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
-  const queryToken = String(new URL(request.url).searchParams.get("k") || "").trim();
-  const presented = bearer || queryToken;
-  const expected = await r5DoneCallbackSecret(env);
-  if (!expected || !timingSafeSecretEqual(presented, expected)) throw new HttpError(401, "Invalid R5 callback secret");
+  const presented = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
+  const accepted = r5DoneCallbackSecret(env);
+  if (!accepted.length) {
+    if (!globalThis.__studioR5CallbackSecretMissingLogged) {
+      globalThis.__studioR5CallbackSecretMissingLogged = true;
+      console.error("R5 done callback rejected: R5_CALLBACK_SECRET is not configured");
+    }
+    throw new HttpError(503, "R5 callback secret not configured");
+  }
+  let matched = false;
+  for (const expected of accepted) {
+    if (timingSafeSecretEqual(presented, expected)) matched = true;
+  }
+  if (!presented || !matched) throw new HttpError(401, "Invalid R5 callback secret");
   const body = await request.json().catch(() => ({}));
   const jobId = String(body?.jobId || "").trim().replace(/"/g, "");
   const byJob = jobId
@@ -12561,6 +12762,8 @@ export async function phase6AutoVoicePrepForOutput(env, outputRecord, authorizat
 /*__STUDIO_WORKER_END:phase6AutoVoicePrepForOutput__*/
 
 export function studioOutputReadyForPublishApproval(record) {
+  // The typed hold remains authoritative even after a mutable DNP checkbox changes.
+  if (String(f(record, "Publish_Hold_Reason") || "").trim()) return false;
   const reviewStatus = String(f(record, "Review_Status") || "").trim();
   const outputStatus = String(f(record, "Output_Status") || "").trim();
   const publishStatus = String(f(record, "Publish_Status") || "").trim();
@@ -12907,6 +13110,7 @@ export async function studioPulseFacebookPublicMake(env, record) {
 /*__STUDIO_WORKER_END:studioPulseFacebookPublicMake__*/
 
 export function studioPublishDispatchTarget(record) {
+  if (String(f(record, "Publish_Hold_Reason") || "").trim()) return null;
   // The review-owned hold is independent of Do_Not_Publish and remains
   // effective even when new enrollments are disabled or Factory clears DNP.
   if (renderingReviewHoldPresent(field => f(record, field))) return null;
@@ -14512,6 +14716,9 @@ export async function studioEnsureTiktokDraft(env, record) {
 /*__STUDIO_WORKER_END:studioEnsureTiktokDraft__*/
 
 export async function studioPulseFbRecord(env, stagePath, target, record) {
+  // Do not create/stage/publish under a typed hold. Exact provider polling and finalization stay separate.
+  if (["fb0","fb1","fb2"].includes(stagePath) && String(f(record, "Publish_Hold_Reason") || "").trim())
+    return {ok:true,skipped:"retained_publish_hold",target};
   const recordId = String(record?.id || "").trim();
   if (!STUDIO_AP0_RECORD_ID.test(recordId)) return { ok: false, skipped: "bad-id", target };
   const { response, payload } = await item4PulsePipelineStage(env, stagePath, {
@@ -14607,6 +14814,9 @@ export async function studioEnsureFacebookPhotoPublish(env, record) {
 /*__STUDIO_WORKER_END:studioEnsureFacebookPhotoPublish__*/
 
 export async function studioPulseApcRecord(env, stagePath, target, record) {
+  // Do not create/stage/publish under a typed hold. Exact provider polling and finalization stay separate.
+  if (["ap0c","ap1c","ap3c","ap4c"].includes(stagePath) && String(f(record, "Publish_Hold_Reason") || "").trim())
+    return {ok:true,skipped:"retained_publish_hold",target};
   const recordId = String(record?.id || "").trim();
   if (!STUDIO_AP0_RECORD_ID.test(recordId)) return { ok: false, skipped: "bad-id", target };
   const { response, payload } = await item4PulsePipelineStage(env, stagePath, {
@@ -14751,6 +14961,9 @@ export async function studioPulseAp1IgsPoll(env, record) {
   await studioStampAutomatedPublishMethodIfBlank(env, record);
   const { response, payload } = await item4PulsePipelineStage(env, "ap1_igs_poll", {
     output_record_id: recordId,
+    // One Graph GET. wait=true sleeps 60s inside the minute tick and the
+    // status write never lands before the invocation is cut off.
+    extra: { wait: false },
   }, "AP1_IGS");
   if (!response.ok || payload?.status === "error") {
     return {
@@ -14949,6 +15162,7 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
 /*__STUDIO_WORKER_END:studioDispatchOutageFreshVideo__*/
 
 export async function studioDispatchApprovedPublishNow(env, record, outagePermit=null) {
+  if (String(f(record, "Publish_Hold_Reason") || "").trim()) return {ok:true,skipped:"retained_publish_hold",record};
   if (isUnapprovedProductionOutput(record)) return {ok:true,skipped:"scheduled-hold",reason:"final_approval_required",record};
   // #3096 historical YT0 recovery belongs only to the committed, fenced due-time scheduler.
   if(f(record,"Studio_YT0_Preparation_Evidence_3096")!=null)return {ok:false,skipped:"yt0_archive_requires_fenced_due_scheduler"};
@@ -15131,6 +15345,7 @@ export async function studioStampPublishDispatch(env, record, note) {
 /*__STUDIO_WORKER_END:studioStampPublishDispatch__*/
 
 export async function studioDispatchApprovedPublishAndSchedule(ctx, env, record) {
+  if (String(f(record, "Publish_Hold_Reason") || "").trim()) return {ok:true,skipped:"retained_publish_hold",record};
   // #3159: no provider admission during the incident or from an expired reservation.
   // An explicitly requested unscheduled manual path retains its pre-existing
   // authorization after recovery; scheduled auto admission separately requires a date.
@@ -15341,8 +15556,12 @@ export async function storyFirstSceneMediaRoute(request, env, url, authorization
   if (!path) throw new HttpError(404, "Story scene was not found");
   const [, ideaId, sceneNumber, action] = path;
   const idea = await loadAuthorizedIdea(env, ideaId, authorization);
-  assertIdeaUnpromoted(idea, "Scene media editing");
-  assertIdeaNotApproved(idea, "Scene media editing");
+  // Approved storyboards remain readable, but no creative edits or provider polling writes are permitted.
+  const approvedStatusRead = action === "video/status" && request.method === "GET" && String(f(idea, "Candidate_Status") || "").trim() === "Approved";
+  if (!approvedStatusRead) {
+    assertIdeaUnpromoted(idea, "Scene media editing");
+    assertIdeaNotApproved(idea, "Scene media editing");
+  }
   const story = parseStoryFirstNotes(f(idea, "Production_Config_Notes"));
   const index = Number(sceneNumber) - 1;
   if (!story || story.scenes.length <= index || story.scenes[index]?.n !== index + 1) {
@@ -15605,10 +15824,11 @@ export async function storyFirstSceneMediaRoute(request, env, url, authorization
       if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
       const found = await readJob();
       const job = found.job;
-      if (!job) return respond(request, env, visible(null));
+      if (!job) return respond(request, env, approvedStatusRead ? { ...visible(null), read_only: true } : visible(null));
       if (job.profile_id !== profileId || job.idea_id !== ideaId || job.scene_number !== Number(sceneNumber)) {
         throw new HttpError(403, "Video job owner mismatch");
       }
+      if (approvedStatusRead) return respond(request, env, { ...visible(job), read_only: true });
       if (["pending", "generating"].includes(job.state) && job.generation_id &&
         (!job.last_checked_at || Date.now() - Date.parse(job.last_checked_at) >= STORY_VIDEO_POLL_MIN_MS)) {
         // Reserve the polling window via CAS so simultaneous tabs do not

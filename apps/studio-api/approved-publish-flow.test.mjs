@@ -1,5 +1,7 @@
 import "./windows-outage-control.test.mjs";
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {deskHealOutputFilter} from "./supabase-pipeline-reads.mjs";
 import test from "node:test";
 import { assessFreshSupabasePublish, planAuditedEarlyHoldMaeReschedule } from "./approved-publish-flow.mjs";
 import { recoverAuditedOverdueMae } from "./overdue-mae-recovery.mjs";
@@ -122,6 +124,23 @@ test("#4038 cross-platform soft stage keys do not block a healthy Reel/Short", (
   // Chicago 3519: Slideshow Video Ready column with Ready to Render is local prep.
   reel.fields.FB_Publish_Status = "Slideshow Video Ready";
   assert.deepEqual(check(reel), { eligible: true, reason: "fresh_approved_due_unattempted" });
+  // Chicago 9109: healed Video Ready + matching public CDN MP4 is FBS3 prep, not a Graph create.
+  const healed = fresh();
+  healed.fields.Platform = "Facebook";
+  healed.fields.Platform_Output_Type = "Facebook Reel";
+  healed.fields.FB_Publish_Status = "Ready for Assets";
+  healed.fields.FB_Slideshow_Status = "Video Ready";
+  healed.fields.Publish_Asset_URL = "https://media.chicagoshining.com/studio/previews/recJTxzoNdLj10Yan/jobs/job-20261023205912-85d84118.mp4";
+  healed.fields.FB_Slideshow_Public_URL = healed.fields.Publish_Asset_URL;
+  assert.deepEqual(check(healed), { eligible: true, reason: "fresh_approved_due_unattempted" });
+  healed.fields.FB_Slideshow_Public_URL = "https://drive.google.com/file/d/example/view";
+  assert.equal(check(healed).reason, "facebook_slideshow_stage_not_fresh");
+  healed.fields.FB_Slideshow_Public_URL = healed.fields.Publish_Asset_URL;
+  healed.fields.FB_Slideshow_Status = "Uploading";
+  assert.equal(check(healed).reason, "facebook_slideshow_stage_not_fresh");
+  healed.fields.FB_Slideshow_Status = "Video Ready";
+  healed.fields.Studio_Archived_Hold_Evidence_3096 = { version: "issue-3096-archive-hold-v1" };
+  assert.equal(check(healed).reason, "facebook_slideshow_stage_not_fresh");
   // Chicago 2885: YT0 prep-only JSON is not a provider create.
   const longform = fresh();
   longform.fields.Platform = "YouTube";
@@ -448,4 +467,57 @@ test("#3159 original Facebook partial Page side-effects survive new approval and
     row.fields.SM_FB_Original_Photo_Stories_20261122={verified_page_story_ids:["123_456"],combined_album_post_verified:false,do_not_duplicate_parent:true};
     assert.equal(check(row).reason,"prior_provider_or_dispatch_identity");
   }
+});
+
+// #3334: typed hold outranks mutable DNP/auto/approval/scheduled state.
+test("retained pipeline or creative publishing hold denies fresh provider admission", () => {
+  for (const reason of ["Recovery fanout requires separate safety verification before publishing.", "Geographic mismatch"]) {
+    const row = fresh(); row.fields.Publish_Hold_Reason = reason;
+    assert.deepEqual(check(row), { eligible: false, reason: "retained_publish_hold" });
+    row.fields.Publish_Hold_Reason = null;
+    row.error_messages = {Publish_Hold_Reason: reason};
+    assert.equal(check(row).eligible, true);
+  }
+});
+
+test("fresh and carousel-create selectors exclude retained holds without widening any scan", () => {
+  for (const kind of ["fresh_publish_ready","instagram_ap0c_ready","instagram_ap1c_ready"]) {
+    const filter=deskHealOutputFilter(kind,{nowMs});
+    assert.match(filter,/or=\(publish_hold_reason\.is\.null,publish_hold_reason\.eq\.\)/);
+    assert.match(filter,/do_not_publish=eq\.false/);
+  }
+});
+test("retained hold prevents the actual worker approval and native creation entry points", async () => {
+  const worker = (part) => readFileSync(new URL("./worker-functions-"+part+".mjs",import.meta.url),"utf8");
+  const extract = (part,name) => {
+    const src=worker(part);
+    const start=src.indexOf("export ",src.lastIndexOf("\n",src.indexOf("function "+name+"(")));
+    const end=src.indexOf("/*__STUDIO_WORKER_END:"+name+"__*/",start);
+    assert.ok(start>=0&&end>start,name);
+    return src.slice(start,end).replace(/^export /,"").trim();
+  };
+  const lookup=(row,key)=>row.fields[key];
+  const held=fresh(); held.fields.Publish_Hold_Reason="Recovery fanout requires separate safety verification before publishing.";
+  const run = (part,name,extra={}) => {
+    const defines={f:lookup,...extra};
+    return new Function(...Object.keys(defines),extract(part,name)+"\nreturn "+name)(...Object.values(defines));
+  };
+  assert.equal(run("01","studioPublishCanDispatchNow")(held),false);
+  assert.equal(await run("01","studioPromoteDuePublishStatus")({},held),held);
+  assert.equal(run("03","studioOutputReadyForPublishApproval")(held),false);
+  assert.equal(run("03","studioPublishDispatchTarget")(held),null);
+  assert.equal((await run("03","studioDispatchApprovedPublishNow")({},held)).skipped,"retained_publish_hold");
+  assert.equal((await run("03","studioDispatchApprovedPublishAndSchedule")(null,{},held)).skipped,"retained_publish_hold");
+  let pulses=0;
+  const extras={STUDIO_AP0_RECORD_ID:/^rec/,item4PulsePipelineStage:async()=>{pulses++;return {response:{ok:true},payload:{status:"ok"}}}};
+  const carousel=run("03","studioPulseApcRecord",extras);
+  const facebook=run("03","studioPulseFbRecord",extras);
+  for(const stage of ["ap0c","ap1c","ap3c","ap4c"])
+    assert.equal((await carousel({},stage,stage.toUpperCase(),held)).skipped,"retained_publish_hold");
+  for(const stage of ["fb0","fb1","fb2"])
+    assert.equal((await facebook({},stage,stage.toUpperCase(),held)).skipped,"retained_publish_hold");
+  assert.equal(pulses,0);
+  // Existing remote reconciliation and finalization are not fresh creates.
+  await carousel({},"ap5c","AP5C",held);await facebook({},"fb3","FB3",held);
+  assert.equal(pulses,2);
 });

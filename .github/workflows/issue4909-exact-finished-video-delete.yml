@@ -1,0 +1,170 @@
+name: Issue 4909 exact cancelled finished-video storage deletion
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/issue4909-exact-finished-video-delete.yml'
+      - 'repair/scripts/issue4909_delete_preflight*'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue4909-exact-finished-video-delete.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue4909-finished-video-exact-delete
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python -m unittest discover -s repair/scripts -p 'issue4909_delete_preflight_test.py' -v
+  prune:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify exact cancelled request using protected Runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            [ -n "$candidate" ] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog4909 -w '%{http_code}' -H "Authorization: Bearer $candidate" "https://ops.chicagoshining.com/api/catalog" || true)
+            if [ "$code" = 200 ] && jq -e '.ok==true' /tmp/catalog4909 >/dev/null; then
+              echo "::add-mask::$candidate"
+              OPS_TOKEN="$candidate"
+              break
+            fi
+          done
+          test -n "${OPS_TOKEN:-}"
+          cat > /tmp/preflight4909.ps1 <<'PS1'
+          $ErrorActionPreference = "Stop"
+          $health = Invoke-RestMethod -Uri "http://127.0.0.1:3350/health" -TimeoutSec 15
+          if ($health.ok -ne $true -or $health.service -ne "pipeline-runner" -or $health.studio_write_source -ne "supabase") { throw "runner_source_unverified" }
+          $p = Join-Path (Get-Location) "Services\pipeline-runner\service\.env"
+          $settings = @{}
+          Get-Content $p | ForEach-Object {
+            if ($_ -match '^\s*(SUPABASE_URL|SUPABASE_SERVICE_ROLE_KEY)\s*=(.*)$') { $settings[$Matches[1]] = $Matches[2].Trim().Trim('"', "'") }
+          }
+          if (-not $settings['SUPABASE_URL'] -or -not $settings['SUPABASE_SERVICE_ROLE_KEY']) { throw 'runner_canonical_credentials_missing' }
+          $env:SUPABASE_URL = $settings['SUPABASE_URL']
+          $env:SUPABASE_SERVICE_ROLE_KEY = $settings['SUPABASE_SERVICE_ROLE_KEY']
+          python -c "import base64;exec(base64.b64decode('__PREFLIGHT__'))"
+          if ($LASTEXITCODE -ne 0) { throw 'exact_preflight_failed' }
+          Write-Output 'ISSUE_4909_PREFLIGHT_VERIFIED'
+          PS1
+          python - <<'PY'
+          import base64,json,pathlib
+          script=pathlib.Path('repair/scripts/issue4909_delete_preflight.py').read_bytes()
+          command=pathlib.Path('/tmp/preflight4909.ps1').read_text().replace('__PREFLIGHT__',base64.b64encode(script).decode())
+          pathlib.Path('/tmp/preflight4909.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          status=$(curl -sS --max-time 25 -o /tmp/preflight-start4909.json -w '%{http_code}' -X POST 'https://ops.chicagoshining.com/api/shell' -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/preflight4909.json)
+          [ "$status" = 200 ] || [ "$status" = 202 ]
+          job=$(jq -er '.job.id // .jobId' /tmp/preflight-start4909.json)
+          for i in $(seq 1 40); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/preflight-result4909.json
+            status=$(jq -r '.job.status // empty' /tmp/preflight-result4909.json)
+            if [ "$status" = ok ]; then
+              jq -r '.job.log // ""' /tmp/preflight-result4909.json | grep -q ISSUE_4909_PREFLIGHT_VERIFIED
+              echo exact_preflight=PASS
+              exit 0
+            fi
+            [ "$status" != failed ] || { echo exact_preflight=FAILED; exit 1; }
+            sleep 3
+          done
+          echo exact_preflight=UNCONFIRMED
+          exit 1
+      - name: Read-only verification of the three named objects
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          ROOT="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          NAME="qa-purge-4909-${GITHUB_RUN_ID}"
+          cleanup() {
+            curl -sS --max-time 25 -X DELETE "$ROOT/workers/scripts/$NAME" -H "$AUTH" >/dev/null || true
+          }
+          trap cleanup EXIT
+          curl -fsS "$ROOT/workers/scripts/chicagoshining-studio-api/deployments" \
+            -H "$AUTH" -o /tmp/deployments.json
+          echo "checking_deployments_json"
+          VERSION=$(jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/deployments.json)
+          curl -fsS "$ROOT/workers/scripts/chicagoshining-studio-api/versions/$VERSION" \
+            -H "$AUTH" -o /tmp/version.json
+          echo "checking_version_bindings_json"
+          BUCKET=$(jq -er '[.result.resources.bindings[]|select(.name=="STUDIO_MEDIA")][0]|.bucket_name//.bucket' /tmp/version.json)
+          TOKEN=$(openssl rand -hex 32)
+          export BUCKET TOKEN
+          cat > /tmp/worker.js <<'JS'
+          const keys = [
+            "studio/master-assets/rec2Gnk1EiGSfrcQY/38e10757ebf44c93a1-43387C10-A64E-4C1B-9464-5FA4DF67B1EE.mov",
+            "studio/previews/finished-video/rec2Gnk1EiGSfrcQY/38e10757ebf44c93a1.mp4",
+            "studio/previews/clip-posters/rec2Gnk1EiGSfrcQY/38e10757ebf44c93a1.jpg"
+          ];
+          export default {
+            async fetch(req, env) {
+              if (req.method !== "POST" || req.headers.get("x-qa-token") !== env.TOKEN)
+                return new Response("Not found", {status:404});
+              try {
+                const before = await Promise.all(keys.map(k => env.STUDIO_MEDIA.head(k)));
+                return Response.json({ok:true,request:"rec2Gnk1EiGSfrcQY",objects:before.map((o,i)=>({key:keys[i],exists:!!o,size:o?.size??null}))});
+              } catch (e) {
+                return Response.json({ok:false,error:String(e?.message||e)},{status:409});
+              }
+            }
+          };
+          JS
+          node --check /tmp/worker.js
+          python - <<'PY'
+          import json,os
+          meta = {"main_module":"worker.js","compatibility_date":"2026-08-02",
+            "bindings":[
+              {"type":"r2_bucket","name":"STUDIO_MEDIA","bucket_name":os.environ["BUCKET"]},
+              {"type":"plain_text","name":"TOKEN","text":os.environ["TOKEN"]}]}
+          open("/tmp/meta.json","w").write(json.dumps(meta))
+          PY
+          code=$(curl -sS --max-time 90 -o /tmp/upload.json -w '%{http_code}' \
+            -X PUT "$ROOT/workers/scripts/$NAME/content" -H "$AUTH" \
+            -F 'metadata=@/tmp/meta.json;type=application/json' \
+            -F 'worker.js=@/tmp/worker.js;type=application/javascript+module;filename=worker.js')
+          if [[ "$code" -lt 200 || "$code" -ge 300 ]]; then
+            jq '{errors,success}' /tmp/upload.json
+            exit 1
+          fi
+          curl -fsS -X POST "$ROOT/workers/scripts/$NAME/subdomain" -H "$AUTH" \
+            -H 'Content-Type: application/json' --data '{"enabled":true,"previews_enabled":false}' >/tmp/subdomain-enable.json
+          curl -fsS "$ROOT/workers/subdomain" -H "$AUTH" -o /tmp/account.json
+          echo "checking_account_subdomain_json"
+          SUB=$(jq -er '.result.subdomain' /tmp/account.json)
+          status=000
+          for attempt in $(seq 1 8); do
+            status=$(curl -sS --max-time 20 -o /tmp/purge.json -w '%{http_code}' \
+              -X POST -H "x-qa-token: $TOKEN" "https://$NAME.$SUB.workers.dev/" || true)
+            [ "$status" = 200 ] && break
+            sleep 3
+          done
+          echo "r2_probe_http_status=$status"
+          test "$status" = 200
+          jq -c . /tmp/purge.json
+          jq -e '.ok == true and .request == "rec2Gnk1EiGSfrcQY" and (.objects|length)==3' /tmp/purge.json >/dev/null
+          echo "ISSUE_4909_READ_ONLY_OBJECT_PROBE_COMPLETE"

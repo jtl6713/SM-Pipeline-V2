@@ -95,7 +95,11 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --quiet -r services/pipeline-runner/requirements.txt pytest
+          (cd services/pipeline-runner && python -m pytest -q tests/test_inherited_copy_alignment_4891.py)
           (cd services/pipeline-runner && STUDIO_WORKLOAD_GOVERNOR_ENABLED=false python -m pytest -q tests/test_2670_workload_governor.py)
+          (cd services/pipeline-runner && python -m pytest -q tests/test_4632_wabash_native_recovery.py tests/test_4632_caption_production.py tests/test_4632_committed_stamp_readmission.py)
+          (cd services/pipeline-runner && python -m pytest -q tests/test_4632_r3_exact_canonical.py)
+          (cd services/pipeline-runner && STUDIO_WORKLOAD_GOVERNOR_ENABLED=false python -m pytest -q tests/test_4632_atomic_preparation_governor.py tests/test_4632_prepared_parked_admission.py tests/test_4632_queued_native_gallery.py)
           (cd services/pipeline-runner && python -m pytest -q tests/test_2965_smv1_restart.py)
           (cd services/pipeline-runner && python -m pytest -q tests/test_asset_private_preview.py)
           (cd services/pipeline-runner && python -m pytest -q tests/test_2970_story_voiceover.py tests/test_story_voiceover_initialisms.py)
@@ -328,12 +332,19 @@ jobs:
           # Observe this same accepted job for a bounded period. Never submit
           # a second deployment on timeout or ambiguous transport completion.
           deploy_observe_deadline=$((SECONDS + 1800))
+          last_drain_observation=''
           while (( SECONDS < deploy_observe_deadline )); do
             code=$(curl -sS --max-time 20 -o /tmp/job.json -w '%{http_code}' \
               -H "Authorization: Bearer $selected" "$BASE/api/jobs/$JOB" || true)
             if [[ "$code" == "200" ]]; then
               status=$(jq -r '.job.status // empty' /tmp/job.json)
               echo "ops_job_status=$status"
+              # Print only the fixed, counts-only observation, never the raw live job log.
+              drain_observation=$(jq -r '.job.log // ""' /tmp/job.json | tr -d '\r' | grep -E '^RUNNER_DRAIN_OBSERVATION elapsed_seconds=[0-9]+ (unavailable|\{"maintenance":(true|false)(,"[a-z_]+":[0-9]+)+\})$' | tail -1 || true)
+              if [[ -n "$drain_observation" && "$last_drain_observation" != "$drain_observation" ]]; then
+                echo "$drain_observation"
+                last_drain_observation="$drain_observation"
+              fi
               case "$status" in
                 ok)
                   # A version label or green Ops status alone cannot prove the tested source.

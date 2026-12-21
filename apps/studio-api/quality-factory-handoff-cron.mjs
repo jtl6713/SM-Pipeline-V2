@@ -75,7 +75,11 @@ export async function runQualityFactoryHandoffCron({
     logger({signature:"QA-CONCURRENT-RENDER-4403",...result,
       approval_actions:0,publish_actions:0,schedule_actions:0});
   }
-  const report=await scanRecentProductionFactoryHandoffs({read,readPreview,limit,scope});
+  // Eight bounded unresolved requests are inspected per failure tick, enough to
+  // include the original Miami 2026-12-12 8-request stalled stamp cohort.
+  // The ordinary recent and recovered checks keep their previous read budgets.
+  const scopedLimit=scope.startsWith("unresolved_")?Math.max(8,Number(limit)||4):limit;
+  const report=await scanRecentProductionFactoryHandoffs({read,readPreview,limit:scopedLimit,scope});
   const receipt=qualityFactoryHandoffCronReceipt(report);
   logger(receipt);
   // No default write authority. A protected deployment may authorize one
@@ -167,4 +171,69 @@ export async function readQualityFactoryPreview(media,key,size) {
   const object=await media.get(key,{onlyIf:{etagMatches:head.etag}});
   if(!object || object.size!==size || !object.body || typeof object.arrayBuffer!=="function") return null;
   return await object.arrayBuffer();
+}
+
+ 
+// The upload Worker owns the same revision-specific object used by R5. Its
+// authenticated conditional full-byte read is a separate transport from the
+// Studio binding. Never follow redirects with the upload credential, accept
+// arbitrary URLs, or treat a successful GET as a technical QA pass: the
+// caller must still match every byte against the immutable terminal SHA.
+export async function readAuthenticatedQualityPreview(key,size,{secret,fetcher=fetch}={}){
+  if(!/^studio\/previews\/rec[A-Za-z0-9]{14}\/jobs\/job-[A-Za-z0-9-]+\.mp4$/.test(key)
+      || !Number.isSafeInteger(size) || size<1 || size>32*1024*1024
+      || typeof secret!=="string" || !secret.trim()) return null;
+  const url=new URL("https://chicagoshining-r2-upload.joseph-t-logan.workers.dev/internal/render-preview");
+  url.searchParams.set("key",key);
+  url.searchParams.set("size",String(size));
+  // Older Workers reject redirect:error before I/O. Manual mode also
+  // never follows a redirect; the exact HTTP 200 check rejects it.
+  let response,reader;
+  try{
+    response=await fetcher(url.toString(),{method:"GET",redirect:"manual",
+      headers:{"x-pipeline-secret":secret.trim(),"Cache-Control":"no-cache"},
+      signal:AbortSignal.timeout(15000)});
+    // Cloudflare may omit Content-Length for streamed responses. Reject a
+    // contradictory header, but always enforce the exact bounded byte count
+    // below and the independent terminal SHA-256 in the owning QA verifier.
+    const declaredLength=response.headers.get("Content-Length");
+    if(response.status!==200 || response.redirected
+      || response.headers.get("Content-Type")!=="video/mp4"
+      || (declaredLength!==null && declaredLength!==String(size))
+      || !response.body) { await response.body?.cancel(); return null; }
+    reader=response.body.getReader();
+    const bytes=new Uint8Array(size);
+    let offset=0;
+    while(true){
+      const {done,value}=await reader.read();
+      if(done) break;
+      if(!(value instanceof Uint8Array)||offset+value.byteLength>size){
+        await reader.cancel(); return null;
+      }
+      bytes.set(value,offset);
+      offset+=value.byteLength;
+    }
+    return offset===size?bytes.buffer:null;
+  }catch{
+    try{if(reader)await reader.cancel();else await response?.body?.cancel();}catch{}
+    return null;
+  }finally{reader?.releaseLock();}
+}
+
+export async function readClaimQualityPreview(media,key,size,{previewBucket,getSecret,fetcher}={}){
+  if(!/^studio\/previews\/rec[A-Za-z0-9]{14}\/jobs\/job-[A-Za-z0-9-]+\.mp4$/.test(key)
+    || !Number.isSafeInteger(size)||size<1||size>32*1024*1024) return null;
+  // R5 stores the immutable render previews in the upload Worker's bucket.
+  // Studio's separate state/asset bucket must not be substituted for it.
+  // Keep older Studio-only objects readable during migration; never fall back
+  // after a successful full-byte read (the independent SHA check owns conflict).
+  for(const bucket of new Set([previewBucket,media].filter(Boolean))){
+    try{
+      const bytes=await readQualityFactoryPreview(bucket,key,size);
+      if(bytes instanceof ArrayBuffer && bytes.byteLength===size)return bytes;
+    }catch{}
+  }
+  if(typeof getSecret!=="function")return null;
+  try{return await readAuthenticatedQualityPreview(key,size,{secret:await getSecret(),fetcher});}
+  catch{return null;}
 }

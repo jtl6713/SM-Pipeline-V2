@@ -248,12 +248,16 @@
         Number(renderJob.progress_percent||0)===0?'claimed_stalled':null,
     ]);
   }
+  function activeReviewAttempt(session) {
+    return ['queued','rendering','validating'].includes(session?.state) ||
+      session?.factory_review?.status === 'accepted_pending_qa';
+  }
   function watchReview(entry,seenSignature,requestSequence) {
     if(typeof window.setTimeout!=='function')return;
     cancelAttemptPoll();
     state.pollTimer=window.setTimeout(async()=>{
       state.pollTimer=null;
-      if(!root.classList.contains('active')||state.selected!==entry.output_id||
+      if(document.hidden||!root.classList.contains('active')||state.selected!==entry.output_id||
          state.request!==requestSequence)return;
       try{
         const latest=await get('/api/rendering-review/outputs/'+encodeURIComponent(entry.output_id));
@@ -270,17 +274,18 @@
           if($('rrVideo')?.paused===false){
             if(state.progressCheckNode)state.progressCheckNode.textContent=
               'New saved activity detected. Pause the video and select Check latest status to see it.';
-            watchReview(entry,seenSignature,requestSequence);
+            if(activeReviewAttempt(latest.session)) watchReview(entry,seenSignature,requestSequence);
           }else await open(entry);
         }else{
           if(state.progressCheckNode)state.progressCheckNode.textContent=
             'Last verified: '+chicagoTime(new Date().toISOString())+
-            ' · automatic check every 20 seconds while this page is open.';
-          watchReview(entry,seenSignature,requestSequence);
+            ' · '+(activeReviewAttempt(latest.session)?'active attempt check every 20 seconds':'refresh on demand');
+          if(activeReviewAttempt(latest.session)) watchReview(entry,seenSignature,requestSequence);
         }
       }catch(error){
         if(state.progressCheckNode)state.progressCheckNode.textContent=
           'Automatic status check unavailable. Last verified state is retained. Use Check latest status to retry.';
+        // Retain the last verified active attempt; retry at the existing bounded cadence.
         watchReview(entry,seenSignature,requestSequence);
       }
     },20000);
@@ -419,7 +424,7 @@
       activity.append(pending);
     }
     const checked=elem('p','Verified from the saved review session · '+chicagoTime(new Date().toISOString())+
-      ' · auto-check every 20 seconds while this page is open.','rr-progress-checked');
+      ' · '+(activeReviewAttempt(session)?'active attempt check every 20 seconds':'refresh on demand'),'rr-progress-checked');
     state.progressCheckNode=checked;
     activity.append(checked,actionButton('Check latest status',async()=>{await open(entry);}));
     state.lastVerifiedSummary={outputId:entry.output_id,summary};
@@ -1134,7 +1139,7 @@
         if(candidate.stale)draft.append(elem('p','An additional comment was added. Ask the Producer to refresh this plan.','rr-notice'));
         detail.append(draft);
       }
-      watchReview(entry,reviewSignature(session,saved.render_job),seq);
+      if(activeReviewAttempt(session)) watchReview(entry,reviewSignature(session,saved.render_job),seq);
 
     }catch(err){
       if(seq===state.request && state.selected===entry.output_id){

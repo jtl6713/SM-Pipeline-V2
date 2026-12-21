@@ -48,6 +48,12 @@ jobs:
           node --test apps/studio-api/idea-library-restriction-display.test.mjs apps/studio-api/existing-photo-overlay-override.test.mjs
           PYTHONPATH=services/pipeline-runner python -m pytest -q services/pipeline-runner/tests/test_a3_raw_photo_eligibility_3780.py services/pipeline-runner/tests/test_existing_photo_overlay_override_3780.py
 
+      - name: Inherited creative location alignment
+        run: PYTHONPATH=services/pipeline-runner python -m pytest -q services/pipeline-runner/tests/test_inherited_copy_alignment_4891.py
+
+      - name: Exact R3 canonical entry regression
+        run: PYTHONPATH=services/pipeline-runner python -m pytest -q services/pipeline-runner/tests/test_4632_r3_exact_canonical.py
+
       - name: Hermetic packs
         shell: bash
         run: |

@@ -5,6 +5,9 @@ import {
   READY_PRODUCTION_MAX_CONCURRENCY,
   readyProductionClaim,
   readyProductionRecordAdmissionDeferral,
+  readyProductionPressureWitnessDecision,
+  readyProductionRecordPressureWitness,
+  readyProductionWakePressureWitness,
   readyProductionRead,
   readyProductionBindSelectedPhotoClaim,
   readyProductionEnqueue,
@@ -12,8 +15,14 @@ import {
   readyProductionFinishClaim,
   readyProductionList,
   readyProductionOutputsAwaitingFinalApproval,
+  readyProductionPlanCoverage,
+  readyProductionAssetWaitOnSameSelection,
   readyProductionRetryDelayMs,
   readyProductionSelectJobs,
+  overduePhotoReadyClaim,
+  readyProductionClaimDue,
+  readyProductionRecoverPhotoReadyRematch,
+  readyProductionFailure,
 } from "./ready-production-queue.mjs";
 
 class FakeR2 {
@@ -102,17 +111,26 @@ test("Ready-to-produce failures back off and a completed claim releases its leas
   assert.equal(await readyProductionClaim(bucket, "recReadyIdea000002", "owner-b", 3_000), null);
 });
 
-test("Awaiting final approval requires every output to be review-ready and unapproved", () => {
-  assert.equal(readyProductionOutputsAwaitingFinalApproval([
-    { fields: { Output_Status: "Ready for Review", Review_Status: "Review Sent", Render_Status: "Rendered" } },
-    { fields: { Output_Status: "Ready for Review", Review_Status: "", Render_Status: "Native Photo Route" } },
-  ]), true);
-  assert.equal(readyProductionOutputsAwaitingFinalApproval([
-    { fields: { Output_Status: "Ready for Review", Review_Status: "Approved", Render_Status: "Rendered" } },
-  ]), false);
-  assert.equal(readyProductionOutputsAwaitingFinalApproval([
-    { fields: { Output_Status: "In Production", Review_Status: "", Render_Status: "Rendering" } },
-  ]), false);
+test("Awaiting final approval requires complete review metadata, not a status label (#4632)", () => {
+  const video = {id:"recVideo", fields:{ Output_Status:"Ready for Review",Review_Status:"Review Sent",
+    Publish_Status:"Not Ready",Render_Status:"Rendered",Output_Caption:"Complete copy",
+    Final_File_URL:"https://media.chicagoshining.com/studio/previews/video.mp4",
+    Thumbnail_URL:"https://media.chicagoshining.com/studio/previews/cover.jpg" }};
+  const photo = {id:"recPhoto",fields:{Output_Status:"Ready for Review",Review_Status:"",
+    Publish_Status:"Not Ready",Render_Status:"Native Photo Route",Output_Caption:"Complete copy",
+    Selected_Clip_Count:2,Studio_Preview_URL:"https://media.chicagoshining.com/studio/previews/photo.jpg",
+    Thumbnail_URL:"https://media.chicagoshining.com/studio/previews/cover.jpg"}};
+  assert.equal(readyProductionOutputsAwaitingFinalApproval([video,photo]),true);
+  for (const patch of [{Output_Caption:""},{Render_Status:""},{Review_Status:"Approved"},
+    {Output_Status:"In Production",Render_Status:"Rendering"},{Do_Not_Publish:true},
+    {Final_File_URL:""},{Thumbnail_URL:""},{Publish_Status:"Ready to Schedule"}]) {
+    assert.equal(readyProductionOutputsAwaitingFinalApproval([photo,{...video,fields:{...video.fields,...patch}}]),false);
+  }
+  assert.equal(readyProductionOutputsAwaitingFinalApproval([video,null]),false);
+  assert.equal(readyProductionOutputsAwaitingFinalApproval([{id:"canonical",output_status:"Ready for Review",
+    review_status:"Review Sent",publish_status:"Not Ready",render_status:"Rendered",
+    output_caption:"Complete copy",final_file_url:"https://media.chicagoshining.com/studio/previews/video.mp4",
+    thumbnail_url:"https://media.chicagoshining.com/studio/previews/cover.jpg"}]),true);
 });
 
 test("Worker continuously dispatches every Airtable-ready profile but never performs final approval", async () => {
@@ -138,7 +156,9 @@ test("Worker continuously dispatches every Airtable-ready profile but never perf
   assert.match(functions, /Studio_Photo_Wait_Status}='Ready'/);
   const plan = functions.slice(functions.indexOf("function readyProductionIdeaPlan("),
     functions.indexOf("async function monitorReadyProductionRequest("));
-  assert.match(plan, /PR_PLATFORMS\.has\(platform\)/,
+  assert.match(plan, /selectedAdmissionPlan\(idea,requestRecord,\{f,canonicalProductionPlatforms,PR_PLATFORMS,/);
+  const implementation = await readFile(new URL("./idea-auto-selected-admission.mjs", import.meta.url), "utf8");
+  assert.match(implementation, /PR_PLATFORMS\.has\(platform\)/,
     "retired suggestions must never break an existing photo-ready draft");
   const dispatcher = functions.slice(
     functions.indexOf("async function studioReadyProductionCronResume"),
@@ -205,7 +225,9 @@ test("P0 #907 platform filtering imports PR_PLATFORMS across the Worker split", 
     "without this import, every eligible Ready idea fails with ReferenceError");
   const planner = functions.slice(functions.indexOf("function readyProductionIdeaPlan("),
     functions.indexOf("async function monitorReadyProductionRequest("));
-  assert.match(planner, /PR_PLATFORMS\.has\(platform\)/);
+  assert.match(planner, /selectedAdmissionPlan\(idea,requestRecord,\{f,canonicalProductionPlatforms,PR_PLATFORMS,/);
+  const implementation = await readFile(new URL("./idea-auto-selected-admission.mjs", import.meta.url), "utf8");
+  assert.match(implementation, /PR_PLATFORMS\.has\(platform\)/);
 });
 
 test("P0 #907 immediately reclaims only the corrected platform-registry ReferenceError", async () => {
@@ -318,6 +340,7 @@ test("Ready production backfills existing linked asset-ready autonomous drafts w
 test("P0 #907 never treats an empty Ready plan as complete", async () => {
   const worker01 = await readFile(new URL("./worker-functions-01.mjs", import.meta.url), "utf8");
   const worker04 = await readFile(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
+  const autonomous = await readFile(new URL("./worker-functions-06.mjs", import.meta.url), "utf8");
   const item4 = worker01.slice(worker01.indexOf("export async function buildItem4OutputPlan("),
     worker01.indexOf("/*__STUDIO_WORKER_END:buildItem4OutputPlan__*/"));
   assert.match(item4, /if \(!plannedItems\.length\)/);
@@ -328,8 +351,10 @@ test("P0 #907 never treats an empty Ready plan as complete", async () => {
 
   const plan = worker04.slice(worker04.indexOf("function readyProductionIdeaPlan("),
     worker04.indexOf("async function monitorReadyProductionRequest("));
-  assert.match(plan, /autonomousItem4Platforms\(canonicalProductionPlatforms/);
-  assert.match(plan, /PR_PLATFORMS\.has\(platform\)/);
+  assert.match(plan, /selectedAdmissionPlan\(idea,requestRecord,\{f,canonicalProductionPlatforms,PR_PLATFORMS,/);
+  const implementation = await readFile(new URL("./idea-auto-selected-admission.mjs", import.meta.url), "utf8");
+  assert.match(implementation, /autonomousItem4Platforms\(canonicalProductionPlatforms/);
+  assert.match(implementation, /PR_PLATFORMS\.has\(platform\)/);
   assert.match(plan, /plan\.items\.length > 0/);
   const check = worker04.slice(worker04.indexOf("function autonomousHasUsableItem4Plan("),
     worker04.indexOf("async function monitorReadyProductionRequest("));
@@ -341,10 +366,16 @@ test("P0 #907 never treats an empty Ready plan as complete", async () => {
     worker04.indexOf("async function studioReadyProductionCronResume("));
   assert.match(queued, /if \(!autonomousHasUsableItem4Plan\(requestRecord\)\)/,
     "linked Draft with an empty Ready plan must be rebuilt before preparing variants");
-  const finish = worker04.slice(worker04.indexOf("export async function finishAutonomousProductionRequest("),
-    worker04.indexOf("/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/"));
-  assert.match(finish, /if \(!autonomousHasUsableItem4Plan\(current\)\)/,
-    "automatic continuation must not skip invalid Ready plans");
+  const finish = autonomous.slice(autonomous.indexOf("export async function finishAutonomousProductionRequest("), autonomous.indexOf("/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/"));
+  assert.match(finish, /if \(!autonomousHasUsableItem4Plan\(current\) \|\| ownerPlanMismatch \|\| photoReadyMismatch\)/,
+    "automatic continuation must rebuild invalid Ready plans and both types of mismatched destinations");
+  assert.match(queued, /if \(!autonomousHasUsableItem4Plan\(requestRecord\)\) \{[\s\S]*?if \(!listenerOwned\) \{/,
+    "listener-owned empty plans delegate to the same guarded finish path");
+  assert.match(finish, /photoReadyPlan && !autonomousHasUsableItem4Plan\(current\)/,
+    "listener-owned empty plans must pass the untouched-Draft repair fence before rebuilding");
+  assert.match(finish, /await buildItem4OutputPlan\(planCall.request, env, planCall.url, authorization\)/);
+  assert.match(finish, /photoReadyPlan && !photoReadyMatches\(current\)/,
+    "listener-owned rebuilt destinations must be checked before variant preparation");
   const manual = worker04.slice(worker04.indexOf("export async function prepareIdeaToReview("),
     worker04.indexOf("/*__STUDIO_WORKER_END:prepareIdeaToReview__*/"));
   assert.match(manual, /autonomousItem4Platforms\(canonicalProductionPlatforms/);
@@ -643,9 +674,668 @@ test("#3094 admission deferral receipts distinguish broker failures, preserve wa
 
 test("#3094 dispatcher journals all three preclaim denial branches and exposes read-only diagnostics", async () => {
   const source = await readFile(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
-  assert.match(source, /await deferAdmission\(job, admission\.reason\)/);
+  assert.match(source, /await deferAdmission\(job, admission\.denial_reason \|\| admission\.reason\)/);
   assert.match(source, /await deferAdmission\(job, "global_rpc_unconfirmed"\)/);
   assert.match(source, /await deferAdmission\(job, "global_capacity_denied"\)/);
   assert.match(source, /admission_deferrals: outcome\.admission_deferrals/);
   assert.match(source, /last_admission_denial: job\.last_admission_denial/);
+});
+
+test("#4615 stale unbound discovery can yield to exact selected-photo owner; bound or live work cannot",async()=>{
+ const {retireUnownedReadyDiscovery}=await import("./ready-production-queue.mjs");
+ const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001";
+ const first=await readyProductionEnqueue(bucket,{ideaId,profileId});
+ assert.equal((await retireUnownedReadyDiscovery(bucket,{ideaId,profileId:"other",snapshot:first.job})).retired,false);
+ const lease=await readyProductionClaim(bucket,ideaId,"owner",1000,5000);
+ assert.equal((await retireUnownedReadyDiscovery(bucket,{ideaId,profileId,snapshot:lease.job,nowMs:2000})).retired,false);
+ assert.equal((await retireUnownedReadyDiscovery(bucket,{ideaId,profileId,snapshot:first.job,nowMs:7000})).retired,false);
+ const retired=await retireUnownedReadyDiscovery(bucket,{ideaId,profileId,snapshot:lease.job,nowMs:7000});
+ assert.equal(retired.retired,true);assert.equal(retired.job.status,"blocked");
+ const identity={selection_revision:"12345678-1234-4234-8234-123456789012",production_request_id:"rec00000000000001"};
+ const bound=await readyProductionEnqueue(bucket,{ideaId,profileId,selectedPhotoIdentity:identity});
+ assert.equal(bound.job.selected_photo_revision,identity.selection_revision);
+ assert.equal((await retireUnownedReadyDiscovery(bucket,{ideaId,profileId,snapshot:bound.job})).retired,false);
+});
+
+test("#4615 selector cannot spend a slot on a live owner regardless of persisted status",()=>{
+ const now=10000;
+ const jobs=[
+  {idea_id:"held-queued",profile_id:"la",status:"queued",owner:"other",lease_expires_ms:now+1000},
+  {idea_id:"held-review",profile_id:"nyc",status:"awaiting_review",owner:"other",lease_expires_ms:now+1000},
+  {idea_id:"available-la",profile_id:"la",status:"queued"},
+  {idea_id:"available-nyc",profile_id:"nyc",status:"awaiting_review"},
+ ];
+ assert.deepEqual(readyProductionSelectJobs(jobs,{nowMs:now,priorityIdeaIds:["held-queued"]}).map(j=>j.idea_id),["available-la","available-nyc"]);
+ assert.deepEqual(readyProductionSelectJobs(jobs,{nowMs:now+1001}).map(j=>j.idea_id),["held-queued","held-review"]);
+});
+test("#4615 duplicate inventory or second-pass filling cannot select an Idea twice",()=>{
+ const a={idea_id:"a",profile_id:"one",status:"queued"};
+ const b={idea_id:"b",profile_id:"one",status:"awaiting_review"};
+ const c={idea_id:"c",profile_id:"two",status:"queued"};
+ assert.deepEqual(readyProductionSelectJobs([a,a,b,c],{nowMs:10000,maxConcurrency:4,maxPerProfile:3}).map(j=>j.idea_id),["a","c","b"]);
+});
+
+
+test("#3334 an expired running photo-ready claim cannot starve behind ordinary ready drafts",async()=>{
+  const now=Date.parse("2026-12-16T23:44:00Z");
+  const stale={idea_id:"recPilsenExpired01",profile_id:"chicago",status:"running",stage:"production_backpressure",created_at:"2026-12-14T06:30:19Z",owner:"old-owner",lease_expires_ms:now-15*60*60*1000,next_attempt_ms:now-16*60*60*1000};
+  const ordinary={idea_id:"recOrdinaryReady1",profile_id:"chicago",status:"queued",created_at:"2026-12-13T01:00:00Z",lease_expires_ms:0,next_attempt_ms:0};
+  const monitor={idea_id:"recReviewMonitor1",profile_id:"miami",status:"awaiting_review",created_at:"2026-12-13T01:00:00Z"};
+  assert.equal(overduePhotoReadyClaim(stale,now),true);
+  assert.equal(overduePhotoReadyClaim(ordinary,now),true);
+  const jobs=[ordinary,stale,monitor], priorityIdeaIds=jobs.filter(j=>overduePhotoReadyClaim(j,now)).map(j=>j.idea_id);
+  assert.deepEqual(readyProductionSelectJobs(jobs,{nowMs:now,priorityIdeaIds}).map(j=>j.idea_id),[stale.idea_id,monitor.idea_id]);
+  assert.equal(overduePhotoReadyClaim({...stale,lease_expires_ms:now+1},now),false);
+  assert.equal(overduePhotoReadyClaim({...stale,next_attempt_ms:now+1},now),false);
+  assert.equal(overduePhotoReadyClaim({...stale,status:"awaiting_review"},now),false);
+  assert.equal(overduePhotoReadyClaim({...stale,status:"completed"},now),false);
+  assert.equal(readyProductionClaimDue({...ordinary,owner:null,lease_expires_ms:now+1},now),false);
+  assert.equal(readyProductionClaimDue({...ordinary,next_attempt_ms:"not-a-deadline"},now),false);
+  const src=await readFile(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+  assert.match(src,/overduePhotoReadyClaim\(entry\?\.job,priorityNow\)/);
+  assert.match(src,/runnerWorkerLease\(env, "claim", job\.idea_id, owner\)/);
+});
+
+test("#3334 exact R2 CAS reclaims stale ownership only after expiry and exposes the new claim stage",async()=>{
+  const bucket=new FakeR2(),ideaId="recExpiredClaim001",now=Date.now();
+  await readyProductionEnqueue(bucket,{ideaId,profileId:"recProfile0000001",createdAt:new Date(now-3600000).toISOString()});
+  const old=await readyProductionClaim(bucket,ideaId,"old",now,5000);
+  assert.equal(old.job.stage,"claimed");
+  assert.equal(await readyProductionClaim(bucket,ideaId,"new",now+4999,5000),null);
+  const fresh=await readyProductionClaim(bucket,ideaId,"new",now+5001,5000);
+  assert.equal(fresh.job.stage,"claimed");assert.equal(fresh.owner,"new");
+  assert.equal(fresh.job.attempts,2);assert.equal(fresh.job.prior_stage,"claimed");
+  await readyProductionFinishClaim(bucket,old,{status:"completed",stage:"stale_finish"},now+6000);
+  const current=await readyProductionRead(bucket,ideaId);
+  assert.equal(current.owner,"new");assert.equal(current.status,"running");
+});
+
+test("corrected photo match wakes only its superseded catalog error without losing attempts or stealing ownership",async()=>{
+ const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001",requestId="recReadyReq0000001",failed="rec12345678901234";
+ const now=Date.parse("2026-12-17T00:04:30Z"),before=now-60000;
+ await readyProductionEnqueue(bucket,{ideaId,profileId,now:new Date(before-60000).toISOString()});
+ const lease=await readyProductionClaim(bucket,ideaId,"owner",before-5000);
+ const prior=await readyProductionFinishClaim(bucket,lease,{status:"retry_wait",stage:"retry",last_error:"Photo-ready media needs correction: "+failed,production_request_id:requestId,retry_delay_ms:30*60000},before);
+ const proof={idea_id:ideaId,request_id:requestId,profile_id:profileId,failed_asset:failed,receipt_at:new Date(now-2000).toISOString(),request_updated_at:new Date(now-1000).toISOString()};
+ for(const invalid of [{...proof,request_id:"other"},{...proof,receipt_at:prior.updated_at},{...proof,failed_asset:"another"},{...proof,request_updated_at:prior.updated_at}]){
+   assert.equal((await readyProductionRecoverPhotoReadyRematch(bucket,prior,invalid,now)).revived,false);
+ }
+ const recovered=await readyProductionRecoverPhotoReadyRematch(bucket,prior,proof,now);
+ assert.equal(recovered.revived,true);assert.equal(recovered.job.status,"queued");
+ assert.equal(recovered.job.attempts,prior.attempts); assert.equal(recovered.job.production_request_id,requestId);
+ assert.equal(recovered.job.next_attempt_ms,0); assert.equal(recovered.job.last_error,null);
+ assert.equal((await readyProductionRecoverPhotoReadyRematch(bucket,prior,proof,now)).revived,false);
+ const owned=await readyProductionClaim(bucket,ideaId,"next-owner",now+1);
+ assert.ok(owned);assert.equal((await readyProductionRecoverPhotoReadyRematch(bucket,prior,proof,now+2)).revived,false);
+ assert.equal((await readyProductionRead(bucket,ideaId)).owner,"next-owner");
+});
+
+test("canonical GET outage retries promptly without touching unknown writes, active leases or lifetime attempts",async()=>{
+ const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001",requestId="recReadyReq0000001";
+ const msg="Canonical Supabase read unavailable; no legacy archive fallback.",write="Canonical Supabase write uncommitted; no legacy archive fallback.";
+ const now=Date.now(),before=now-3*60000;
+ assert.deepEqual(readyProductionFailure({status:503,message:msg}),{message:msg,transient:true,retryDelayMs:120000});
+ assert.equal(readyProductionFailure({status:503,message:write}).retryDelayMs,undefined);
+ await readyProductionEnqueue(bucket,{ideaId,profileId});
+ const lease=await readyProductionClaim(bucket,ideaId,"owner",before-1000);
+ const prior=await readyProductionFinishClaim(bucket,lease,{status:"retry_wait",stage:"retry",last_error:msg,attempts:206,production_request_id:requestId,retry_delay_ms:30*60000},before);
+ const nondiscovery=await readyProductionEnqueue(bucket,{ideaId,profileId});
+ assert.equal(nondiscovery.job.next_attempt_ms,prior.next_attempt_ms);
+ const recovered=await readyProductionEnqueue(bucket,{ideaId,profileId,canonicalIdeaDiscovery:true});
+ assert.equal(recovered.revived,true);assert.equal(recovered.job.next_attempt_ms,before+120000);
+ assert.equal(recovered.job.attempts,206);assert.equal(recovered.job.last_error,msg);
+ assert.equal(recovered.job.updated_at,prior.updated_at);assert.equal(recovered.job.production_request_id,requestId);
+ const next=await readyProductionClaim(bucket,ideaId,"next-owner",now);
+ assert.ok(next);
+ const observed=await readyProductionEnqueue(bucket,{ideaId,profileId,canonicalIdeaDiscovery:true});
+ assert.equal(observed.job.owner,"next-owner");assert.equal(observed.job.status,"running");
+ const failed=await readyProductionFinishClaim(bucket,next,{status:"retry_wait",last_error:write,retry_delay_ms:30*60000},now);
+ const preserved=await readyProductionEnqueue(bucket,{ideaId,profileId,canonicalIdeaDiscovery:true});
+ assert.equal(preserved.job.next_attempt_ms,failed.next_attempt_ms);
+});
+
+test("#3334 oldest due attempt wins within priority lane instead of repeatedly selecting older deferred Ideas",()=>{
+  const now=Date.parse("2026-12-17T01:18:00Z");
+  const older={idea_id:"older-idea",profile_id:"chicago",status:"retry_wait",stage:"production_backpressure",
+    created_at:"2026-12-10T00:00:00Z",updated_at:"2026-12-17T01:15:59Z",attempts:208,
+    next_attempt_ms:Date.parse("2026-12-17T01:16:59Z"),lease_expires_ms:0};
+  const tiffany={idea_id:"tiffany",profile_id:"chicago",status:"retry_wait",stage:"production_backpressure",
+    created_at:"2026-12-14T06:31:00Z",updated_at:"2026-12-17T00:21:18Z",attempts:189,
+    next_attempt_ms:Date.parse("2026-12-17T00:22:18Z"),lease_expires_ms:0};
+  const monitor={idea_id:"monitor",profile_id:"miami",status:"awaiting_review",
+    created_at:"2026-12-10T00:00:00Z",next_attempt_ms:now-300000};
+  const newerMonitor={...monitor,idea_id:"recent-monitor",profile_id:"miami",next_attempt_ms:now-1000};
+  const backoff={...tiffany,idea_id:"future",profile_id:"nyc",next_attempt_ms:now+1};
+  const live={...tiffany,idea_id:"live",profile_id:"nyc",status:"running",lease_expires_ms:now+1};
+  const jobs=[older,tiffany,newerMonitor,monitor,backoff,live],priorityIdeaIds=[older.idea_id,tiffany.idea_id,backoff.idea_id,live.idea_id];
+  const choose=(a=jobs)=>readyProductionSelectJobs(a,{nowMs:now,priorityIdeaIds}).map(x=>x.idea_id);
+  assert.deepEqual(choose(),["tiffany","monitor"]);
+  const deferred={...tiffany,next_attempt_ms:now+60000};
+  assert.deepEqual(choose([older,deferred,newerMonitor,monitor,backoff,live]),["older-idea","monitor"]);
+  // A still-active lease or future backoff cannot jump the queue.
+  assert.equal(choose().includes("future"),false);
+  assert.equal(choose().includes("live"),false);
+  // Ranking only, no mutation of the exact due snapshots.
+  assert.equal(tiffany.next_attempt_ms,Date.parse("2026-12-17T00:22:18Z"));
+  assert.equal(older.attempts,208);
+});
+
+test("#5098 repeated pressure deferrals preserve durable job but do not charge production attempts", async()=>{
+  const bucket=new FakeR2(),id="recPressureIdea5098",profile="recProfile5098";
+  const now=Date.parse("2026-12-19T03:00:00Z");
+  await readyProductionEnqueue(bucket,{ideaId:id,profileId:profile,now:new Date(now).toISOString()});
+  let tick=now;
+  for(let i=0;i<3;i++){
+    const lease=await readyProductionClaim(bucket,id,"owner-"+i,tick);
+    assert.ok(lease);
+    assert.equal(lease.job.attempts,1);
+    const outcome=await readyProductionFinishClaim(bucket,lease,{
+      status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000,
+      pressure_reason:"global_production_pressure",last_error:null
+    },tick+100);
+    assert.equal(outcome.attempts,0);
+    assert.equal(outcome.consecutive_pressure_deferrals,i+1);
+    assert.equal(outcome.owner,null);
+    assert.equal(outcome.production_request_id,null);
+    assert.equal(await readyProductionClaim(bucket,id,"early",tick+299999),null);
+    tick=outcome.next_attempt_ms;
+  }
+  const eligible=await readyProductionClaim(bucket,id,"eligible",tick);
+  const done=await readyProductionFinishClaim(bucket,eligible,{
+    status:"awaiting_review",stage:"production_render_qa",production_request_id:"recAcceptedRequest5098"
+  },tick+100);
+  assert.equal(done.attempts,1);
+  assert.equal(done.consecutive_pressure_deferrals,0);
+  assert.equal(done.production_request_id,"recAcceptedRequest5098");
+});
+
+test("#5098 pressure accounting cannot undo an existing request or a different claim owner",async()=>{
+  const bucket=new FakeR2(),id="recExisting5098";
+  const now=Date.parse("2026-12-19T03:00:00Z");
+  await readyProductionEnqueue(bucket,{ideaId:id,profileId:"recProfile5098",now:new Date(now).toISOString()});
+  const first=await readyProductionClaim(bucket,id,"first",now);
+  await readyProductionFinishClaim(bucket,first,{status:"retry_wait",stage:"retry",retry_delay_ms:1000,
+    production_request_id:"recExistingRequest5098"},now+100);
+  const existing=await readyProductionClaim(bucket,id,"second",now+1200);
+  const wrong=await readyProductionFinishClaim(bucket,{...existing,owner:"other"},{
+    status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000},now+1300);
+  assert.equal(wrong.owner,"second");
+  assert.equal(wrong.attempts,2);
+  const result=await readyProductionFinishClaim(bucket,existing,{
+    status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000},now+1400);
+  assert.equal(result.attempts,2);
+  assert.equal(result.production_request_id,"recExistingRequest5098");
+  assert.equal(result.consecutive_pressure_deferrals,0);
+});
+
+const proofFor=(job,now,extra={})=>({
+  schema:"studio.ready-pressure-witness.1",idea_id:job.idea_id,profile_id:job.profile_id,
+  complete_material_event_coverage:true,contiguous:true,epoch:"canonical-test",
+  observed_at_ms:now,valid_until_ms:now+60_000,
+  idea_generation:1,profile_generation:1,asset_generation:1,request_generation:1,
+  recovery_owner_generation:1,physical_global_generation:1,physical_profile_generation:1,
+  submitted_global_generation:1,submitted_profile_generation:1,...extra,
+});
+async function pressureFixture() {
+  const bucket=new FakeR2();
+  await readyProductionEnqueue(bucket,{ideaId:"recReadyIdea000001",profileId:"recReadyProfile001"});
+  const lease=await readyProductionClaim(bucket,"recReadyIdea000001","owner-a",1000,10000);
+  const denial=proofFor(lease.job,1500,{denial_kind:"capacity",denial_owner:lease.owner,
+    denial_claim_id:lease.job.claim_id,denial_attempt:lease.job.attempts,denial_reason:"global_production_pressure"});
+  const denied=await readyProductionFinishClaim(bucket,lease,{
+    status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000,
+    pressure_reason:"global_production_pressure",pressure_denial_observation:denial},2000);
+  const recorded=await readyProductionRecordPressureWitness(bucket,denied,proofFor(denied,2000),2000);
+  assert.equal(recorded.recorded,true);
+  return {bucket,denied:recorded.job};
+}
+test("#5098 pressure witness unchanged vs material physical, reservation, eligibility and owner changes",async()=>{
+  const {bucket,denied}=await pressureFixture();
+  const at=3000,seq=bucket.version;
+  assert.equal(readyProductionPressureWitnessDecision(denied,proofFor(denied,at),at),"unchanged");
+  assert.equal(bucket.version,seq);
+  for(const k of ["idea_generation","profile_generation","asset_generation","request_generation",
+  "recovery_owner_generation","physical_global_generation","physical_profile_generation",
+  "submitted_global_generation","submitted_profile_generation"]) {
+    assert.equal(readyProductionPressureWitnessDecision(denied,proofFor(denied,at,{[k]:2}),at),"wake");
+  }
+  const wake=await readyProductionWakePressureWitness(bucket,denied,proofFor(denied,at,{submitted_profile_generation:2}),at);
+  assert.equal(wake.woke,true);
+  assert.equal(wake.job.next_attempt_ms,0);
+  assert.equal(wake.job.status,"retry_wait");
+  assert.equal(wake.job.attempts,denied.attempts);
+  assert.equal(wake.job.owner,null);
+  assert.equal(wake.job.production_request_id,null);
+  assert.equal((await readyProductionWakePressureWitness(bucket,denied,proofFor(denied,at,{submitted_profile_generation:2}),at)).woke,false);
+  assert.ok(await readyProductionClaim(bucket,denied.idea_id,"ordinary-new-owner",at,10000));
+});
+test("#5098 pressure witness missing, stale, incomplete, wrong scope and rollback use normal governed path",async()=>{
+  const {denied}=await pressureFixture(),at=4000;
+  for(const proof of [null,proofFor(denied,at,{contiguous:false}),proofFor(denied,at,{complete_material_event_coverage:false}),
+    proofFor(denied,at,{idea_generation:0}),proofFor(denied,at,{epoch:"other"}),
+    proofFor(denied,at,{valid_until_ms:at}),proofFor(denied,at,{profile_id:"recOther"}),
+    proofFor(denied,at,{submitted_profile_generation:undefined})]) {
+    assert.equal(readyProductionPressureWitnessDecision(denied,proof,at),"normal");
+  }
+  for(const patch of [{owner:"in-flight"},{production_request_id:"recExisting"},{status:"running"},
+    {selected_photo_revision:"selected"},{stage:"human_revision"}]) {
+    assert.equal(readyProductionPressureWitnessDecision({...denied,...patch},proofFor(denied,at),at),"normal");
+  }
+});
+test("#5098 pressure witness CAS loser never overwrites a newer claim",async()=>{
+  const {bucket,denied}=await pressureFixture(),at=3000;
+  const put=bucket.put.bind(bucket);
+  bucket.put=async(key,body,opts)=>{
+    bucket.put=put;
+    await put(key,JSON.stringify({...denied,status:"running",owner:"new-owner",lease_expires_ms:99999}),{});
+    return put(key,body,opts);
+  };
+  const wake=await readyProductionWakePressureWitness(bucket,denied,proofFor(denied,at,{physical_global_generation:2}),at);
+  assert.equal(wake.woke,false);
+  assert.equal((await readyProductionRead(bucket,denied.idea_id)).owner,"new-owner");
+});
+
+test("#5098 pressure witness stale late finish and duplicate ack leave state untouched",async()=>{
+  const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001";
+  await readyProductionEnqueue(bucket,{ideaId,profileId});
+  const outcome={status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000};
+  const expired=await readyProductionClaim(bucket,ideaId,"old",1000,500);
+  const before=bucket.version;
+  assert.equal(await readyProductionFinishClaim(bucket,expired,outcome,1501),null);
+  assert.equal(bucket.version,before);
+  const current=await readyProductionClaim(bucket,ideaId,"new",2000,2000);
+  assert.equal(await readyProductionFinishClaim(bucket,expired,outcome,2100),null);
+  assert.equal((await readyProductionRead(bucket,ideaId)).owner,"new");
+  assert.equal(await readyProductionFinishClaim(bucket,{...current,job:{...current.job,attempts:999}},outcome,2100),null);
+  assert.equal((await readyProductionRead(bucket,ideaId)).status,"running");
+  const finished=await readyProductionFinishClaim(bucket,current,outcome,2200);
+  assert.equal(finished.consecutive_pressure_deferrals,1);
+  const after=bucket.version;
+  assert.equal(await readyProductionFinishClaim(bucket,current,outcome,2300),null);
+  assert.equal(bucket.version,after);
+});
+
+test("#5098 G1 denial followed by G2 before record cannot suppress newly eligible work",async()=>{
+  const bucket=new FakeR2();
+  const ideaId="recReadyIdea000001",profileId="recReadyProfile001";
+  await readyProductionEnqueue(bucket,{ideaId,profileId});
+  const lease=await readyProductionClaim(bucket,ideaId,"owner-a",1000,10000);
+  const observation=proofFor(lease.job,1500,{denial_kind:"capacity",denial_owner:lease.owner,
+    denial_claim_id:lease.job.claim_id,denial_attempt:lease.job.attempts,denial_reason:"global_production_pressure"});
+  const denied=await readyProductionFinishClaim(bucket,lease,{
+    status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000,
+    pressure_reason:"global_production_pressure",pressure_denial_observation:observation},2000);
+  assert.equal(denied.pressure_denial_observation,undefined);
+  assert.equal(readyProductionPressureWitnessDecision(denied,proofFor(denied,3000),3000),"normal");
+  const newer=proofFor(denied,3000,{physical_global_generation:2});
+  assert.equal((await readyProductionRecordPressureWitness(bucket,denied,newer,3000)).reason,"denial_generation_changed");
+  assert.equal(readyProductionPressureWitnessDecision(denied,newer,3000),"wake");
+  const wake=await readyProductionWakePressureWitness(bucket,denied,newer,3000);
+  assert.equal(wake.woke,true);
+  assert.equal(wake.job.pressure_denial_witness,null);
+  assert.ok(await readyProductionClaim(bucket,ideaId,"next-owner",3000,10000));
+});
+test("#5098 unproven denial cannot establish a suppression baseline",async()=>{
+  for (const scenario of ["missing","wrong-owner","stale","unavailable"]) {
+    const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001";
+    await readyProductionEnqueue(bucket,{ideaId,profileId});
+    const lease=await readyProductionClaim(bucket,ideaId,"owner-a",1000,10000);
+    const reason=scenario==="unavailable"?"production_inventory_unavailable":"global_production_pressure";
+    const proof=proofFor(lease.job,scenario==="stale"?999:1500,{
+      denial_kind:"capacity",denial_owner:scenario==="wrong-owner"?"other":lease.owner,
+      denial_claim_id:lease.job.claim_id,denial_attempt:lease.job.attempts,denial_reason:reason});
+    const denied=await readyProductionFinishClaim(bucket,lease,{
+      status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000,
+      pressure_reason:reason,pressure_denial_observation:scenario==="missing"?undefined:proof},2000);
+    assert.equal(denied.pressure_denial_witness,null);
+    const late=proofFor(denied,3000);
+    assert.equal((await readyProductionRecordPressureWitness(bucket,denied,late,3000)).reason,"unverified");
+    assert.equal(readyProductionPressureWitnessDecision({...denied,pressure_change_witness:late},late,3000),"normal");
+  }
+});
+
+test("#5098 complete denial contract covers both physical inventory and submitted reservation capacity",async()=>{
+  for (const reason of ["global_production_pressure","profile_production_pressure",
+    "committed_production_pressure","committed_profile_production_pressure"]) {
+    const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001";
+    await readyProductionEnqueue(bucket,{ideaId,profileId});
+    const lease=await readyProductionClaim(bucket,ideaId,"owner-a",1000,10000);
+    const proof=proofFor(lease.job,1500,{denial_kind:"capacity",denial_owner:lease.owner,
+      denial_claim_id:lease.job.claim_id,denial_attempt:lease.job.attempts,denial_reason:reason});
+    const denied=await readyProductionFinishClaim(bucket,lease,{
+      status:"retry_wait",stage:"production_backpressure",retry_delay_ms:300000,
+      pressure_reason:reason,pressure_denial_observation:proof},2000);
+    const settled=await readyProductionRecordPressureWitness(bucket,denied,proofFor(denied,3000),3000);
+    assert.equal(settled.recorded,true);
+    assert.equal(readyProductionPressureWitnessDecision(settled.job,proofFor(denied,3000),3000),"unchanged");
+  }
+});
+
+
+test("#5098 same owner and refunded attempt cannot finish or establish witness on new claim",async()=>{
+  const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001";
+  await readyProductionEnqueue(bucket,{ideaId,profileId});
+  const first=await readyProductionClaim(bucket,ideaId,"reused",1000,10000);
+  const outcome={status:"retry_wait",stage:"production_backpressure",retry_delay_ms:1000,pressure_reason:"global_production_pressure"};
+  const priorProof=proofFor(first.job,1200,{denial_kind:"capacity",denial_owner:first.owner,denial_claim_id:first.job.claim_id,denial_attempt:first.job.attempts,denial_reason:outcome.pressure_reason});
+  const denied=await readyProductionFinishClaim(bucket,first,outcome,1500);
+  const second=await readyProductionClaim(bucket,ideaId,"reused",denied.next_attempt_ms,10000);
+  assert.equal(first.job.attempts,second.job.attempts);
+  assert.notEqual(first.job.claim_id,second.job.claim_id);
+  const before=bucket.version;
+  assert.equal(await readyProductionFinishClaim(bucket,first,outcome,2600),null);
+  await readyProductionFinishClaim(bucket,first,{status:"completed",stage:"stale_success"},2600);
+  assert.equal(bucket.version,before);
+  assert.equal((await readyProductionRead(bucket,ideaId)).claim_id,second.job.claim_id);
+  const staleProof={...priorProof,observed_at_ms:2600,valid_until_ms:6000};
+  const final=await readyProductionFinishClaim(bucket,second,{...outcome,pressure_denial_observation:staleProof},2700);
+  assert.equal(final.pressure_denial_witness,null);
+  assert.equal(final.attempts,0);
+});
+
+test("deterministic native asset blockers slow repeat qualification without suppressing real recovery",async()=>{
+  const bucket=new FakeR2(),ideaId="rec00000000000001",profileId="rec00000000000002";
+  const now=1000000,selection="ordered source set A",asset="rec00000000000003";
+  await readyProductionEnqueue(bucket,{ideaId,profileId,now:new Date(now).toISOString()});
+  const failure={status:"retry_wait",stage:"waiting_assets",retry_delay_ms:300000,last_error:"Photo A: uncleared rights",
+    asset_blocker:{code:"rights_unverified",asset_id:asset,selection_identity:selection}};
+  let at=now,job;
+  for(const [count,delay] of [[1,300000],[2,1800000],[3,7200000],[4,7200000]]){
+    const lease=await readyProductionClaim(bucket,ideaId,"owner",at);
+    job=await readyProductionFinishClaim(bucket,lease,failure,at+1);
+    assert.equal(job.asset_wait.count,count);
+    assert.equal(job.next_attempt_ms,at+1+delay);
+    assert.equal(readyProductionAssetWaitOnSameSelection(job,selection,profileId,at+2),true);
+    assert.equal(readyProductionClaimDue(job,at+2),false);
+    at=job.next_attempt_ms;
+  }
+  const before=job.next_attempt_ms-1000;
+  for(const options of [{canonicalIdeaDiscovery:true,nativeSelectionIdentity:selection},
+    {canonicalIdeaDiscovery:false,nativeSelectionIdentity:"B"},{canonicalIdeaDiscovery:true,nativeSelectionIdentity:null}]){
+    const same=await readyProductionEnqueue(bucket,{ideaId,profileId,...options,now:new Date(before).toISOString()});
+    assert.equal(same.job.next_attempt_ms,job.next_attempt_ms);
+    assert.equal(same.revived??false,false);
+  }
+  const wake=await readyProductionEnqueue(bucket,{ideaId,profileId,canonicalIdeaDiscovery:true,nativeSelectionIdentity:"B",now:new Date(before).toISOString()});
+  assert.equal(wake.revived,true);
+  assert.equal(wake.job.status,"queued");
+  assert.equal(wake.job.asset_wait,null);
+  assert.equal(wake.job.attempts,4);
+  const lease=await readyProductionClaim(bucket,ideaId,"owner2",before);
+  const changed=await readyProductionFinishClaim(bucket,lease,{...failure,asset_blocker:{...failure.asset_blocker,selection_identity:"B"}},before+1);
+  assert.equal(changed.asset_wait.count,1);
+  assert.equal(changed.next_attempt_ms,before+1+300000);
+  const next=await readyProductionClaim(bucket,ideaId,"owner3",changed.next_attempt_ms);
+  const transport=await readyProductionFinishClaim(bucket,next,{status:"retry_wait",stage:"retry",last_error:"service unavailable",retry_delay_ms:120000},changed.next_attempt_ms+1);
+  assert.equal(transport.asset_wait,null);
+  assert.equal(transport.next_attempt_ms,changed.next_attempt_ms+1+120000);
+});
+
+test("material blocker change resets delay; a technical classification error never uses catalog backoff",async()=>{
+  const bucket=new FakeR2(),ideaId="rec00000000000011",profileId="rec00000000000012";
+  await readyProductionEnqueue(bucket,{ideaId,profileId,now:new Date(10000).toISOString()});
+  const failure={status:"retry_wait",stage:"waiting_assets",retry_delay_ms:300000,last_error:"classification needed",
+    asset_blocker:{code:"classification_required",asset_id:"rec00000000000013",selection_identity:"A"}};
+  let l=await readyProductionClaim(bucket,ideaId,"owner",10000);
+  let j=await readyProductionFinishClaim(bucket,l,failure,10001);
+  l=await readyProductionClaim(bucket,ideaId,"owner",j.next_attempt_ms);
+  j=await readyProductionFinishClaim(bucket,l,{...failure,last_error:"source unavailable",asset_blocker:{...failure.asset_blocker,code:"master_missing"}},j.next_attempt_ms+1);
+  assert.equal(j.asset_wait.count,1);
+  l=await readyProductionClaim(bucket,ideaId,"owner",j.next_attempt_ms);
+  const ambiguous=await readyProductionFinishClaim(bucket,l,{...failure,asset_blocker:{...failure.asset_blocker,code:"asset_unverified"}},j.next_attempt_ms+1);
+  assert.equal(ambiguous.asset_wait,null);
+});
+
+test("production completion reconciles exact saved plan with distinct Factory-ready destinations",()=>{
+  const request={id:"recPlan",fields:{Studio_Output_Plan_Status:"Ready",Studio_Output_Plan_JSON:JSON.stringify({
+    schema_version:"item4.output-plan.1",production_request_record_id:"recPlan",
+    items:[{platform:"Instagram",output_type:"Carousel"},{platform:"TikTok",output_type:"Multi-Photo"}]
+  })}};
+  const f=(record,key)=>record.fields[key];
+  const make=(id,platform,type,extra={})=>({id,fields:{Platform:platform,Studio_Output_Type:type,Output_Status:"Ready for Review",
+    Review_Status:"Review Sent",Publish_Status:"Not Ready",Render_Status:"Native Photo Route",Output_Caption:"Complete copy",
+    Selected_Clip_Count:2,Studio_Preview_URL:"https://media.chicagoshining.com/studio/previews/photo.jpg",
+    Thumbnail_URL:"https://media.chicagoshining.com/studio/previews/cover.jpg",...extra}});
+  const ig=make("recIg","Instagram","Carousel"),tt=make("recTt","TikTok","Multi-Photo");
+  const check=(rows,req=request)=>readyProductionPlanCoverage(req,rows,f);
+  assert.equal(check([ig,tt]).complete,true);
+  assert.deepEqual(check([ig]).missing_output_routes,["TikTok / Multi-Photo"]);
+  assert.equal(check([ig]).complete,false);
+  assert.equal(check([ig,ig]).output_count,1);
+  assert.equal(check([ig,ig]).plan_check_reason,"output_identity_or_route_conflict");
+  assert.equal(check([ig,make("recWrong","TikTok","Video Draft")]).complete,false);
+  assert.equal(check([ig,tt,make("recExtra","YouTube","Short")]).complete,false);
+  const pending=make("recTt","TikTok","Multi-Photo",{Output_Status:"In Production"});
+  assert.deepEqual(check([ig,pending]).pending_output_routes,["TikTok / Multi-Photo"]);
+  assert.equal(check([ig,pending]).complete,false);
+  const held=make("recTt","TikTok","Multi-Photo",{Do_Not_Publish:true});
+  assert.equal(check([ig,held]).complete,false);
+  assert.equal(check([ig,tt],{...request,fields:{...request.fields,Studio_Output_Plan_JSON:"{}"}}).complete,false);
+  assert.equal(check([ig,tt],{...request,id:"recOther"}).complete,false);
+  const stamp="2026-12-20T06:00:00.000Z";
+  const approved=make("recIg","Instagram","Carousel",{Output_Status:"Approved for Publishing",Review_Status:"Approved",
+    Publish_Status:"Ready to Schedule",Review_Decision_At:stamp,Review_Notes:"Studio Pipeline approved for publishing at "+stamp+"."});
+  assert.equal(check([approved,tt]).complete,true);
+  assert.equal(check([{...approved,fields:{...approved.fields,Review_Notes:""}},tt]).complete,false);
+  assert.equal(check([{...approved,fields:{...approved.fields,Do_Not_Publish:true}},tt]).complete,false);
+  assert.equal(check([approved]).complete,false);
+});
+
+test("Idea diagnostic is explicitly clicked, exact-ID, read-only and no automatic polling",async()=>{
+ const web=await readFile(new URL("../studio-web/assets/app-item4-1008.js",import.meta.url),"utf8");
+ const start=web.indexOf("async function checkIdeaProductionProgress(");
+ const end=web.indexOf("function ideaRowHtml(",start);
+ const reader=web.slice(start,end);
+ assert.match(reader,/ready-production-diagnostic\?ideas=/);
+ assert.match(reader,/retries:0/);
+ assert.match(reader,/textContent/);
+ assert.match(reader,/missing_output_routes/);
+ assert.doesNotMatch(reader,/setInterval|setTimeout|method:\s*["']POST|innerHTML/);
+ assert.match(web,/\[data-idea-diagnostic\]/);
+ assert.match(web,/studioSession\?\.permissions\?\.tenant_admin&&r\.production_mode==="automatic"/);
+});
+
+ test("scheduling quarantine is a named deferred stage, not a generic retry",()=>{
+ const message="Scheduling lane requires reconciliation before another reservation can proceed";
+ assert.deepEqual(readyProductionFailure({status:423,message}),{message,transient:false,stage:"awaiting_schedule_reconciliation",retryDelayMs:1800000});
+ });
+
+
+test("#4874 due I4 commitments drain before prepared Drafts without overriding lease, backoff, or monitor lane",()=>{
+  const now=Date.parse("2026-12-20T05:00:00Z");
+  const make=(idea_id,profile_id,status="queued",extra={})=>({idea_id,profile_id,status,next_attempt_ms:0,...extra});
+  const request="recReadyReq000001";
+  const draft=make("draft","one");
+  const submitted=make("submitted","two","retry_wait",{stage:"awaiting_i4",production_request_id:request});
+  const monitor=make("monitor","three","awaiting_review");
+  const backed=make("backed","four","retry_wait",{stage:"awaiting_i4",production_request_id:request,next_attempt_ms:now+1});
+  const leased=make("leased","five","running",{prior_stage:"awaiting_i4",production_request_id:request,lease_expires_ms:now+1});
+  const unbound=make("unbound","six","retry_wait",{stage:"awaiting_i4"});
+  const opts={nowMs:now,maxConcurrency:2,preparedLibraryIdeaIds:["draft"]};
+  assert.deepEqual(readyProductionSelectJobs([draft,monitor,backed,leased,unbound,submitted],opts).map(x=>x.idea_id),["submitted","monitor"]);
+  assert.deepEqual(readyProductionSelectJobs([draft,monitor,backed,leased,unbound],opts).map(x=>x.idea_id),["draft","monitor"]);
+  assert.deepEqual(readyProductionSelectJobs([draft,monitor,{...leased,lease_expires_ms:now-1}],opts).map(x=>x.idea_id),["leased","monitor"]);
+});
+
+test("precise governor reasons survive deferral without spending a production attempt", async()=>{
+  for (const reason of ["database_circuit","lease_conflict","fanout_turn_reserved","worker_capacity","maintenance_active"]) {
+    const bucket = new FakeR2();
+    const {job}=await readyProductionEnqueue(bucket,{ideaId:"recReadyIdea000003",profileId:"recReadyProfile001"});
+    const result=await readyProductionRecordAdmissionDeferral(bucket,job,reason,100_000);
+    assert.equal(result.last_admission_denial,reason);
+    assert.equal(result.attempts,0);
+    assert.equal(result.next_attempt_ms,190_000);
+  }
+});
+
+test("#4874 overdue retries outside new-Idea discovery share the oldest-due lane without extra slots",()=>{
+ const now=Date.parse("2026-12-20T17:38:00Z");
+ const fresh={idea_id:"fresh",profile_id:"A",status:"queued",created_at:new Date(now-60000).toISOString()};
+ const old={idea_id:"old",profile_id:"A",status:"retry_wait",stage:"retry",attempts:1,
+   next_attempt_ms:now-30*60000,lease_expires_ms:0};
+ const monitor={idea_id:"review",profile_id:"B",status:"awaiting_review"};
+ const select=(row,extra=[])=>readyProductionSelectJobs([fresh,row,monitor,...extra],{
+   nowMs:now,maxConcurrency:2,maxPerProfile:1,priorityIdeaIds:["fresh"]}).map(j=>j.idea_id);
+ assert.deepEqual(select(old),["old","review"]);
+ for(const patch of [{next_attempt_ms:now-29*60000},{next_attempt_ms:now+1},{next_attempt_ms:0},
+  {lease_expires_ms:now+1},{lease_expires_ms:now-1},{status:"blocked"},{attempts:0},
+  {stage:"production_backpressure"},{stage:"waiting_assets"},{stage:"awaiting_i4_parent"}])
+    assert.deepEqual(select({...old,...patch}),["fresh","review"]);
+ const committed={...old,idea_id:"bound",stage:"awaiting_i4",production_request_id:"recBound",next_attempt_ms:now-1};
+ assert.deepEqual(select(old,[committed]),["bound","review"]);
+});
+
+test("#4874 accepted narrated first turn survives discovery rotation and preserves commitments and limits",()=>{
+ const nowMs=200000, selected={status:"queued",stage:"discovered",next_attempt_ms:0,attempts:0,
+   idea_id:"new",profile_id:"ny",production_request_id:"recReadyReq000001",selected_photo_revision:"bc95ff59-9c38-4795-9934-eb7e2b709771"};
+ const retry={idea_id:"older",profile_id:"ny",status:"retry_wait",next_attempt_ms:1};
+ const pick=(job,extra=[])=>readyProductionSelectJobs([retry,job,...extra],{nowMs,priorityIdeaIds:["older"]}).map(x=>x.idea_id);
+ assert.deepEqual(pick(selected,[{idea_id:"monitor",profile_id:"la",status:"awaiting_review"}]),["new","monitor"]);
+ assert.deepEqual(pick(selected,[{...retry,idea_id:"commit",stage:"awaiting_i4",production_request_id:"recBound"}]),["commit"]);
+ for(const patch of [{selected_photo_revision:"bad"},{production_request_id:null},{next_attempt_ms:nowMs+1},
+   {next_attempt_ms:100,consecutive_admission_deferrals:1},{status:"blocked"}])
+   assert.deepEqual(pick({...selected,...patch}),["older"]);
+});
+
+test("#4874 newly selected native package joins due planning before unprioritized retries only",()=>{
+ const job={idea_id:"selected",profile_id:"ny",status:"queued",stage:"discovered",next_attempt_ms:0};
+ const old={idea_id:"retry",profile_id:"ny",status:"retry_wait",next_attempt_ms:1};
+ const pick=j=>readyProductionSelectJobs([old,j],{nowMs:10,selectedReadyIds:new Set(["selected"])}).map(x=>x.idea_id);
+ assert.deepEqual(pick(job),["selected"]);
+ assert.deepEqual(pick({...job,next_attempt_ms:11}),["retry"]);
+});
+
+test("#4874 request-bound draft work shares oldest-due planning after discovery rotates",()=>{
+ const nowMs=200000;
+ const fresh={idea_id:"new",profile_id:"NY",status:"queued",stage:"discovered",next_attempt_ms:190000};
+ const draft={idea_id:"draft",profile_id:"NY",status:"retry_wait",stage:"waiting_variants",attempts:1,
+   next_attempt_ms:180000,lease_expires_ms:0,owner:null,production_request_id:"recReadyReq000001"};
+ const monitor={idea_id:"monitor",profile_id:"LA",status:"awaiting_review"};
+ const pick=(patch={},extra=[])=>readyProductionSelectJobs([fresh,monitor,{...draft,...patch},...extra],
+   {nowMs,maxConcurrency:2,maxPerProfile:1,selectedReadyIds:["new"]}).map(j=>j.idea_id);
+ assert.deepEqual(pick(),["draft","monitor"]);
+ assert.deepEqual(pick({stage:"production_backpressure"}),["draft","monitor"]);
+ for(const patch of [{production_request_id:null},{production_request_id:"bad"},{attempts:0},{status:"blocked"},
+    {status:"completed"},{owner:"live",lease_expires_ms:nowMs+10},{next_attempt_ms:nowMs+1},
+    {stage:"waiting_assets"},{stage:"awaiting_i4_parent"},{stage:"awaiting_schedule_reconciliation"},
+    {next_attempt_ms:195000,consecutive_admission_deferrals:1}])
+    assert.deepEqual(pick(patch),["new","monitor"]);
+ assert.deepEqual(pick({},[{...draft,idea_id:"bound",stage:"awaiting_i4",next_attempt_ms:199999}]),["bound","monitor"]);
+ assert.deepEqual(readyProductionSelectJobs([],{nowMs}),[]);
+});
+
+test("#4874 overdue variant check takes one turn ahead of historical retries, then ages anew",()=>{
+ const nowMs=3600000;
+ const old={idea_id:"historical",status:"retry_wait",stage:"retry",profile_id:"NY",attempts:4,
+    lease_expires_ms:0,next_attempt_ms:1000};
+ const draft={...old,idea_id:"draft",production_request_id:"recReadyReq000001",
+   stage:"waiting_variants",next_attempt_ms:nowMs-300000};
+ const pick=(delta={},others=[])=>readyProductionSelectJobs([old,{...draft,...delta},...others],
+   {nowMs,maxPerProfile:1}).map(j=>j.idea_id);
+ assert.deepEqual(pick(),["draft"]);
+ for(const patch of [{next_attempt_ms:nowMs-299999},{next_attempt_ms:nowMs+100},{stage:"waiting_assets"},
+    {stage:"production_backpressure"},{attempts:0},{production_request_id:null},{lease_expires_ms:nowMs+1}])
+   assert.deepEqual(pick(patch),["historical"]);
+ assert.deepEqual(pick({},[{...draft,idea_id:"submitted",stage:"awaiting_i4",next_attempt_ms:nowMs}]),["submitted"]);
+});
+
+test("#4874 adopted accepted narration gets one turn despite earlier unbound attempts",async()=>{
+ const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001";
+ await readyProductionEnqueue(bucket,{ideaId,profileId});
+ const lease=await readyProductionClaim(bucket,ideaId,"old",1000,5000);
+ await readyProductionFinishClaim(bucket,lease,{status:"blocked",completed_reason:"no_longer_eligible"},2000);
+ const selectedPhotoIdentity={selection_revision:"12345678-1234-4234-8234-123456789012",production_request_id:"rec00000000000001"};
+ const {job}=await readyProductionEnqueue(bucket,{ideaId,profileId,selectedPhotoIdentity});
+ assert.equal(job.attempts,1);
+ assert.equal(job.stage,"rediscovered");
+ const old={idea_id:"older",profile_id:profileId,status:"retry_wait",next_attempt_ms:1};
+ const pick=(j,extra=[])=>readyProductionSelectJobs([old,j,...extra],{nowMs:5000,priorityIdeaIds:["older"]}).map(x=>x.idea_id);
+ assert.deepEqual(pick(job),[ideaId]);
+ assert.deepEqual(pick(job,[{...old,idea_id:"commit",stage:"awaiting_i4",production_request_id:"recBound"}]),["commit"]);
+ for(const patch of [{status:"blocked"},{last_error:"held"},{stage:"discovered"},{selected_photo_revision:null},
+  {production_request_id:null},{owner:"other",lease_expires_ms:6000},{next_attempt_ms:6000},
+  {next_attempt_ms:100,consecutive_admission_deferrals:1}])assert.deepEqual(pick({...job,...patch}),["older"]);
+ const first=await readyProductionClaim(bucket,ideaId,"accepted",5000,5000);
+ assert.equal(first.job.attempts,2);
+ assert.deepEqual(pick(first.job),["older"]);
+});
+
+
+test("#4874 unchanged parentless readback does not spend producer attempts or crowd the ready lane",async()=>{
+  const bucket=new FakeR2(),id="recReadyIdea000001",profile="recReadyProfile001",request="recReadyReq000001";
+  const now=Date.parse("2026-12-21T03:00:00Z");
+  const wait={status:"retry_wait",stage:"awaiting_i4_parent",retry_delay_ms:300000,
+      production_request_id:request,last_error:"I4 Content Item not yet committed; existing Submitted request preserved"};
+  await readyProductionEnqueue(bucket,{ideaId:id,profileId:profile});
+  let lease=await readyProductionClaim(bucket,id,"first",now);
+  let job=await readyProductionFinishClaim(bucket,lease,wait,now+100);
+  // First discovery/binding retains history and the normal five-minute wait.
+  assert.equal(job.attempts,1);
+  assert.equal(job.next_attempt_ms,now+100+300000);
+  let tick=job.next_attempt_ms;
+  for(let i=0;i<3;i++){
+    lease=await readyProductionClaim(bucket,id,"observe"+i,tick);
+    assert.equal(lease.job.attempts,2);
+    job=await readyProductionFinishClaim(bucket,lease,wait,tick+100);
+    assert.equal(job.attempts,1);
+    assert.equal(job.production_request_id,request);
+    assert.equal(job.consecutive_parent_wait_observations,i+1);
+    assert.equal(job.next_attempt_ms,tick+100+(i===0?600000:900000));
+    assert.equal(await readyProductionClaim(bucket,id,"early",job.next_attempt_ms-1),null);
+    tick=job.next_attempt_ms;
+  }
+  // Actual committed parent advances normally; no refund and no inherited delay.
+  lease=await readyProductionClaim(bucket,id,"progress",tick);
+  job=await readyProductionFinishClaim(bucket,lease,{...wait,stage:"awaiting_i4",last_error:"I4 parent committed; awaiting guarded destination reconciliation"},tick+100);
+  assert.equal(job.attempts,2);
+  assert.equal(job.consecutive_parent_wait_observations,0);
+  assert.equal(job.next_attempt_ms,tick+100+300000);
+});
+
+test("#4874 a stale or changed parentless observation cannot refund or release a live claim",async()=>{
+  const bucket=new FakeR2(),id="recReadyIdea000001",profile="recReadyProfile001",request="recReadyReq000001";
+  const now=Date.parse("2026-12-21T03:00:00Z");
+  const revision="bc95ff59-9c38-4795-9934-eb7e2b709771";
+  const wait={status:"retry_wait",stage:"awaiting_i4_parent",retry_delay_ms:300000,
+    production_request_id:request,last_error:"I4 Content Item not yet committed; existing Submitted request preserved"};
+  await readyProductionEnqueue(bucket,{ideaId:id,profileId:profile,selectedPhotoIdentity:{production_request_id:request,selection_revision:revision}});
+  let lease=await readyProductionClaim(bucket,id,"first",now);
+  let job=await readyProductionFinishClaim(bucket,lease,wait,now+100);
+  const tick=job.next_attempt_ms;
+  lease=await readyProductionClaim(bucket,id,"original",tick,5000);
+  const stale=await readyProductionFinishClaim(bucket,lease,wait,tick+5000);
+  assert.equal(stale,null);
+  const current=await readyProductionClaim(bucket,id,"current",tick+5001);
+  assert.ok(current);
+  assert.equal(await readyProductionFinishClaim(bucket,lease,wait,tick+5002),null);
+  const unchanged=await readyProductionRead(bucket,id);
+  assert.equal(unchanged.owner,"current");
+  assert.equal(unchanged.attempts,3);
+  const done=await readyProductionFinishClaim(bucket,current,{...wait,last_error:"Unconfirmed transport result"},tick+5003);
+  assert.equal(done.attempts,3);
+  assert.equal(done.selected_photo_revision,revision);
+  assert.equal(done.next_attempt_ms,tick+5003+300000);
+});
+
+
+test("#4874 overdue Factory continuation cannot be starved by the same profile's new planning",()=>{
+  const now=Date.parse("2026-12-21T03:00:00Z");
+  const active={idea_id:"plan-ny",profile_id:"ny",status:"queued",created_at:new Date(now-60_000).toISOString()};
+  const monitor={idea_id:"monitor-ny",profile_id:"ny",status:"awaiting_review",next_attempt_ms:now-15*60_000,lease_expires_ms:0};
+  const other={idea_id:"plan-miami",profile_id:"miami",status:"queued",created_at:new Date(now-20_000).toISOString()};
+  const select=(row,first=active,extra=[other])=>readyProductionSelectJobs([first,row,...extra],{
+    nowMs:now,maxConcurrency:2,maxPerProfile:1,priorityIdeaIds:[first.idea_id]}).map(x=>x.idea_id);
+  assert.deepEqual(select(monitor),["monitor-ny","plan-miami"]);
+  assert.deepEqual(select(monitor,active,[]),["monitor-ny"]);
+  // Recent monitor deadlines, active claims and unproven default timestamps
+  // preserve the ordinary planning-first order.
+  for(const patch of [{next_attempt_ms:now-14*60_000},{next_attempt_ms:0},{next_attempt_ms:now+1},
+      {lease_expires_ms:now+1},{status:"blocked"}])
+    assert.deepEqual(select({...monitor,...patch}),["plan-ny","plan-miami"]);
+  const committed={...active,status:"retry_wait",stage:"awaiting_i4",production_request_id:"recReadyReq000001"};
+  assert.deepEqual(select(monitor,committed),["plan-ny","plan-miami"]);
+  // Monitoring the family sets a fresh deadline; the next turn returns to
+  // due planning without a new scheduler, owner, or additional capacity.
+  assert.deepEqual(select({...monitor,next_attempt_ms:now+180000}),["plan-ny","plan-miami"]);
+  assert.deepEqual(select({...monitor,profile_id:"other"}),["plan-ny","monitor-ny"]);
 });

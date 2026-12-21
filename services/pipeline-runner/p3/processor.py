@@ -36,7 +36,9 @@ from render.fields import field, field_str, first_linked_id
 
 
 def _load_one(client: AirtableClient, table_id: str, formula: str, *, view: str | None = None) -> dict[str, Any] | None:
-    rows = client.list_records(table_id, formula=formula, max_records=1, view=view)
+    # The legacy duplicate check only consumes the matching record ID.
+    projection = {"fields": ["Output_ID"]} if table_id == PLATFORM_OUTPUTS_TABLE else {}
+    rows = client.list_records(table_id, formula=formula, max_records=1, view=view, **projection)
     return rows[0] if rows else None
 
 
@@ -262,6 +264,23 @@ def process_request(
     )
     if studio:
         return _process_studio_parent(client, studio, dry_run=dry_run)
+
+    # A linked Studio parent can be temporarily ineligible while P2 has
+    # saved narration but the producer has not yet built its native cover.
+    # This is not a legacy child. The legacy selector uses Airtable-only
+    # TRUE() and cannot run against the retired archive. Establish ownership
+    # with the typed request FK and the same non-work-item predicate used
+    # above; never create legacy outputs from an incomplete Studio parent.
+    from p3.formulas import p3_studio_owner_formula
+    owner = _load_one(client, CONTENT_ITEMS_TABLE,
+                      p3_studio_owner_formula(content_item_record_id))
+    if owner:
+        return {
+            "processed": False,
+            "reason": "studio_parent_not_yet_eligible",
+            "make_scenario_id": MAKE_SCENARIO_ID,
+            **_preview_parent(owner, route="studio_parent"),
+        }
 
     legacy = _load_one(
         client,

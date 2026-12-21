@@ -44,15 +44,14 @@ function Assert-ProtectedFolder {
             $rule.IdentityReference.Value -notin @('S-1-5-32-544','S-1-5-18')) { throw 'Runner control directory allows unprivileged writes' }
     }
 }
-function Get-NormalizedLauncherSha256([string]$Path) {
-    # A Windows checkout may store CR LF while the protected copy was taken
-    # from an LF blob, or the reverse. Newline bytes are not a different script.
-    # Every other byte still fails closed.
-    $text=[IO.File]::ReadAllText($Path)
-    $normalized=$text.Replace("`r`n","`n").Replace("`r","`n")
-    $bytes=[Text.Encoding]::UTF8.GetBytes($normalized)
+function Get-LauncherCanonicalHash([string]$Path) {
+    # Git for Windows may materialize CRLF in the checkout. Normalize only
+    # CRLF to LF, preserving all other bytes (including BOM, spaces and lone CR).
+    $encoding=[Text.Encoding]::GetEncoding(28591)
+    $bytes=[IO.File]::ReadAllBytes($Path)
+    $canonical=$encoding.GetBytes($encoding.GetString($bytes).Replace("`r`n","`n"))
     $sha=[Security.Cryptography.SHA256]::Create()
-    try { return ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-','') }
+    try { return [BitConverter]::ToString($sha.ComputeHash($canonical)).Replace('-','') }
     finally { $sha.Dispose() }
 }
 function Assert-Launcher {
@@ -67,10 +66,19 @@ function Assert-Launcher {
         if ($rule.AccessControlType -eq 'Allow' -and ($rule.FileSystemRights -band $writeMask) -and
             $rule.IdentityReference.Value -notin @('S-1-5-32-544','S-1-5-18')) { throw 'Runner launcher allows unprivileged writes' }
     }
-    $installedText=Get-NormalizedLauncherSha256 $Launcher
-    $reviewedText=Get-NormalizedLauncherSha256 $Source
-    if ($installedText -cne $reviewedText) {
-        throw "Runner protected launcher differs from reviewed source; owner reinstall required installed=$installedText reviewed=$reviewedText"
+    # The old protected copy intentionally stays unchanged for pre-cutover
+    # rollback. Accept only the previously reviewed exact Git blob (or current
+    # reviewed launcher), never a broad hash bypass.
+    $legacyBytes=[IO.File]::ReadAllBytes($Launcher)
+    $enc=[Text.Encoding]::GetEncoding(28591)
+    $canonical=$enc.GetBytes($enc.GetString($legacyBytes).Replace(([string][char]13+[char]10),[string][char]10))
+    $sha1=[Security.Cryptography.SHA1]::Create()
+    try {
+        $prefix=[Text.Encoding]::ASCII.GetBytes("blob $($canonical.Length)"+[char]0)
+        $legacyBlob=([BitConverter]::ToString($sha1.ComputeHash([byte[]]($prefix+$canonical)))).Replace('-','').ToLowerInvariant()
+    } finally { $sha1.Dispose() }
+    if ((Get-LauncherCanonicalHash $Launcher) -cne (Get-LauncherCanonicalHash $Source) -and $legacyBlob -cne '60cad4d221463dcfff37bbb8164eaf70acb479fa') {
+        throw 'Runner protected launcher differs from reviewed source; owner reinstall required'
     }
 }
 function Get-RunnerPythonImages([string]$RuntimePath) {
@@ -129,6 +137,12 @@ function New-RestrictedAcl([bool]$Directory) {
     }
     return $acl
 }
+if ($Mode -ne 'SelfTest') {
+    $supervisorRoot=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'SM-Pipeline-V2-Runner-Supervisor'
+    if(Test-Path -LiteralPath (Join-Path $supervisorRoot 'active.json')){
+        throw 'Legacy Runner control disabled by supervisor activation fence'
+    }
+}
 if ($Mode -eq 'SelfTest') {
     # Exercise the real venv configuration parser; $HOME is read-only in Windows PowerShell.
     $fixtureRoot=Join-Path ([IO.Path]::GetTempPath()) ('runner3396-fixture-'+[guid]::NewGuid().ToString())
@@ -137,6 +151,18 @@ if ($Mode -eq 'SelfTest') {
         $null=New-Item -ItemType Directory -Path $fixtureVenv -Force
         $fixtureBase=Join-Path $fixtureRoot 'base python'
         Set-Content -LiteralPath (Join-Path $fixtureVenv 'pyvenv.cfg') -Value "home = $fixtureBase" -Encoding ASCII
+        $lfPath=Join-Path $fixtureRoot 'launcher-lf.ps1'
+        $crlfPath=Join-Path $fixtureRoot 'launcher-crlf.ps1'
+        $alteredPath=Join-Path $fixtureRoot 'launcher-altered.ps1'
+        [IO.File]::WriteAllBytes($lfPath,[byte[]](65,10,66,10))
+        [IO.File]::WriteAllBytes($crlfPath,[byte[]](65,13,10,66,13,10))
+        [IO.File]::WriteAllBytes($alteredPath,[byte[]](65,13,10,67,13,10))
+        $canonical=Get-LauncherCanonicalHash $lfPath
+        if ($canonical -cne (Get-LauncherCanonicalHash $crlfPath) -or $canonical -ceq (Get-LauncherCanonicalHash $alteredPath)) {
+            throw 'Runner launcher canonical hash fixture failed'
+        }
+        [IO.File]::WriteAllBytes($alteredPath,[byte[]](239,187,191,65,10,66,10))
+        if ($canonical -ceq (Get-LauncherCanonicalHash $alteredPath)) { throw 'Runner launcher BOM fixture failed' }
         $originalHome=$HOME
         $fixtureImages=@(Get-RunnerPythonImages $fixtureRoot)
         if ($fixtureImages.Count -ne 4 -or (Join-Path $fixtureBase 'python.exe') -notin $fixtureImages -or
@@ -163,20 +189,6 @@ if ($Mode -eq 'SelfTest') {
         $rejected=$false
         try {Assert-TaskContract $copy $Sid $Exe $Arguments $Runtime} catch {$rejected=$true}
         if(-not $rejected){throw "Unsafe task fixture accepted: $case"}
-    }
-    $fixture=Join-Path ([IO.Path]::GetTempPath()) ('runner3396-launcher-'+[guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $fixture | Out-Null
-    try {
-        $lf=Join-Path $fixture 'lf.ps1'
-        $crlf=Join-Path $fixture 'crlf.ps1'
-        $changed=Join-Path $fixture 'changed.ps1'
-        [IO.File]::WriteAllText($lf,"Write-Output 'same'`n")
-        [IO.File]::WriteAllText($crlf,"Write-Output 'same'`r`n")
-        [IO.File]::WriteAllText($changed,"Write-Output 'other'`n")
-        if ((Get-NormalizedLauncherSha256 $lf) -cne (Get-NormalizedLauncherSha256 $crlf)) { throw 'CRLF launcher falsely differs' }
-        if ((Get-NormalizedLauncherSha256 $lf) -ceq (Get-NormalizedLauncherSha256 $changed)) { throw 'Changed launcher falsely matches' }
-    } finally {
-        Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue
     }
     Write-Output 'RUNNER3396_LIMITED_CONTROL_FIXTURES=PASS'
     return

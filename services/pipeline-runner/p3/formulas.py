@@ -24,6 +24,15 @@ def p3_studio_parent_formula(content_record_id: str, test_run_id: str = "") -> s
     )
 
 
+def p3_studio_owner_formula(content_record_id: str) -> str:
+    """Exact linked parent, independent of transient media readiness."""
+    quoted_id = _quote(content_record_id)
+    return (
+        f'AND(RECORD_ID()="{quoted_id}",'
+        f'{{Production_Request}}!=BLANK(),NOT({{Studio_Is_Output_Work_Item}}))'
+    )
+
+
 def p3_legacy_item_formula(content_record_id: str, test_run_id: str = "") -> str:
     quoted_id = _quote(content_record_id)
     return (

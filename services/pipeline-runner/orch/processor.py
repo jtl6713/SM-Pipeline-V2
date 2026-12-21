@@ -107,6 +107,8 @@ def run_tick(
             view=branch.view,
             formula=branch.formula,
             max_records=1,
+            fields=(["Output_ID", "Output_Notes"] if branch.action == "promote"
+                    else ["Output_ID", "Test_Run_ID", "Replace_Transaction_ID", "Replace_Fingerprint"]),
         )
         if not rows:
             runs.append({"branch": branch.name, "stage": branch.stage, "matched": False})

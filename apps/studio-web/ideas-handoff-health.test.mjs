@@ -4,21 +4,29 @@ import { readFile } from "node:fs/promises";
 
 test("#2574 Ideas displays truthful saved autonomous handoff failures separately from the countdown", async () => {
   const page = await readFile(new URL("./index.html", import.meta.url), "utf8");
-  const ui = await readFile(new URL("./assets/autonomous-handoff-health.js", import.meta.url), "utf8");
+  const ui = await readFile(new URL("./assets/autonomous-handoff-health-1201.js", import.meta.url), "utf8");
   assert.match(page, /id="ideasHandoffHealth"/);
-  assert.match(page, /assets\/autonomous-handoff-health\.js/);
+  assert.match(page, /assets\/autonomous-handoff-health-1201\.js/);
   assert.match(page, /id="ideasNextPullCountdown"/);
-  assert.match(ui, /last_autonomous_run/);
+  // #4632: Ideas must read the authorized profile projection, not the
+  // organization-wide historical Operations counter. Keep the countdown
+  // independent and do not treat an unverified response as healthy.
+  assert.match(ui, /\/api\/operations\?handoff_profile_id=/);
+  assert.match(ui, /result\.profile_id!==profile/);
+  assert.match(ui, /result\.handoff/);
+  assert.match(ui, /could not be verified/);
+  assert.doesNotMatch(ui, /result\.last_autonomous_run/);
   assert.match(ui, /No enabled platform destinations were found/);
   assert.match(ui, /Supabase read unavailable/);
   assert.match(ui, /no user action is required/);
-  assert.match(ui, /setInterval\(refresh, 60000\)/);
+  assert.doesNotMatch(ui, /setInterval\([^\n]*refresh/);
+  assert.match(ui, /setInterval\(paintAge, 60000\)/);
   assert.doesNotMatch(ui, /fetch\([^)]*method:\s*["']POST/);
 });
 
 import { runInNewContext } from "node:vm";
 async function classifier() {
-  const source = await readFile(new URL("./assets/autonomous-handoff-health.js", import.meta.url), "utf8");
+  const source = await readFile(new URL("./assets/autonomous-handoff-health-1201.js", import.meta.url), "utf8");
   const window = { location: { origin: "https://studio.example" } };
   runInNewContext(source, {window, document: {readyState: "loading", addEventListener() {}}, setInterval() {}});
   return window.studioAutonomousHandoffSummary;

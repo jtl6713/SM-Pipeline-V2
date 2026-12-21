@@ -20,7 +20,7 @@ from studio_produce.selected_photo_identity import (
 from studio_produce.selected_photo_recovery import (
     blocked_selected_photo_job, selected_photo_resume_reason, prepare_selected_photo_resume,
 )
-from studio_produce.steps import STEP_HANDLERS, DurableRenderWait, StepBlocked, StepWait, pick_resume_step, render_progress_detail
+from studio_produce.steps import STEP_HANDLERS, DurableFanoutWait, DurableRenderWait, StoryReconciliationWait, PreparedRecoveryWait, StepBlocked, StepWait, pick_resume_step, render_progress_detail
 from vibe_cut import is_vibe_cut_notes
 
 logger = logging.getLogger("pipeline-runner.studio-produce")
@@ -89,7 +89,7 @@ def corrected_story_job_candidate(request, job, parent, outputs, client=None):
                 or not story_sentence_recovery_candidate(row,parent,cached_only=cached)):
             return False
         candidate = {**row,"fields":{**row.get("fields",{}),"Render_Status":"Ready for Render"}}
-        if not reservation_only_render_candidate(candidate):
+        if not reservation_only_render_candidate(candidate, allow_unscheduled_story_recovery=cached):
             return False
         unfinished.append(row)
         if cached:
@@ -179,6 +179,95 @@ def seed_mirror_recovery_candidate(request, job, parent, outputs):
                 and reservation_only_render_candidate(target))
 
 
+def reconcile_idle_parked_family(request_id: str) -> str:
+    """Existing bounded stamp or corrected-Story admission, without enqueue fallback.
+
+    The idle dispatcher may inspect only an already parked logical job.
+    A refusal or concurrent state change never creates a new producer job.
+    """
+    if (not governor.enabled() or governor.recovery_read_only_active()
+            or governor.admission_paused() or governor.circuit_open()
+            or governor.maintenance_requested()
+            or governor.producer_queue_state(request_id) != "paused"):
+        return "not_eligible"
+    from studio_produce.parked_stamp_recovery import SCOPE, ordinary_committed_stamp_candidate
+    from studio_produce.constants import PLATFORM_OUTPUTS_TABLE
+    from supabase_pipeline import studio_write_source
+    if request_id in SCOPE:
+        return "special_scope_requires_existing_path"
+    client = AirtableClient()
+    if studio_write_source(client._settings) != "supabase":
+        return "canonical_authority_unavailable"
+    request = load_request(client, request_id)
+    job = read_job(request)
+    from studio_produce import prepared_parked_recovery as prepared
+    versioned=needs_selected_photo_acceptance(request)
+    if (request.get("id") != request_id
+            or (versioned and not prepared.claremont_selected_identity(request,job))
+            or job.get("step") not in {"stamp", "render"} or not job.get("job_id")
+            or job.get("paused") or job.get("error") or not job_is_stale(job)):
+        return "not_ordinary_parked_checkpoint"
+    parent = load_parent(client, request)
+    outputs = load_outputs(client, request_id, parent, True) if parent else []
+    from studio_produce import prepared_parked_recovery as prepared
+    prepared_scope = prepared.scoped_job(request,job)
+    from studio_produce import wabash_native_recovery as wabash
+    wabash_scope = wabash.scoped_job(request,job)
+    if not outputs or not all(row.get("id") for row in outputs):
+        return "family_incomplete"
+    stamp = job["step"] == "stamp"
+    if prepared_scope:
+        candidate = bool(prepared.prove_family(client,request,job,parent,outputs,admission=True))
+    elif wabash_scope and stamp:
+        candidate = wabash.candidate(client,request,job,parent,outputs)
+    elif stamp:
+        candidate = ordinary_committed_stamp_candidate(client, request, job, parent, outputs)
+    else:
+        # Same existing watchdog admission predicate; no generic replay of
+        # durable claims, no new retry budget, no forced resume or new producer.
+        candidate = corrected_story_job_candidate(request, job, parent, outputs, client)
+    if not candidate:
+        return "canonical_candidate_refused"
+    # Do not permit a new logical job to inherit the old admission proof.
+    latest = load_request(client, request_id)
+    if (latest.get("id") != request_id or read_job(latest) != job
+            or latest.get("fields") != request.get("fields")):
+        return "request_changed"
+    # Recheck render authority, including original paid-recovery ownership,
+    # after the potentially slow first preflight. A stale view must not rearm.
+    fresh_parent = load_parent(client, latest)
+    fresh_outputs = load_outputs(client, request_id, fresh_parent, True) if fresh_parent else []
+    if (not fresh_parent or fresh_parent != parent
+            or not all(row.get("id") for row in fresh_outputs)
+            or {row["id"] for row in fresh_outputs} != {row["id"] for row in outputs}
+            or len(fresh_outputs) != len(outputs)):
+        return "family_changed"
+    if ({row["id"]: row for row in fresh_outputs} != {row["id"]: row for row in outputs}
+            or not (prepared.prove_family(client,latest,job,fresh_parent,fresh_outputs,admission=True)
+                    if prepared_scope else wabash.candidate(client,latest,job,fresh_parent,fresh_outputs)
+                    if wabash_scope else ordinary_committed_stamp_candidate(client,latest,job,fresh_parent,fresh_outputs)
+                    if stamp else corrected_story_job_candidate(latest, job, fresh_parent, fresh_outputs, client))):
+        return "family_changed"
+    final_request = load_request(client, request_id)
+    if (final_request.get("id") != request_id or read_job(final_request) != job
+            or final_request.get("fields") != latest.get("fields")):
+        return "request_changed"
+    if prepared_scope and not stamp:
+        from studio_produce import queued_gallery_recovery as gallery
+        if gallery.scoped_job(request,job):
+            return governor.rearm_parked_story_job(request_id,job["job_id"],gallery_cover_reconciliation=True)
+    if prepared_scope and not stamp:
+        from studio_produce import queued_brickell_recovery as brickell, queued_governors_recovery as governors
+        if governors.scoped_job(request,job):
+            revision=governors.admission_revision(job)
+            if revision is None:
+                return "canonical_candidate_refused"
+            return governor.rearm_parked_story_job(request_id,job["job_id"],committed_render=True,source_revision=revision)
+        if brickell.scoped_job(request,job) or prepared.claremont_scoped(request,job):
+            return governor.rearm_parked_story_job(request_id,job["job_id"],committed_render=True)
+    return governor.rearm_parked_story_job(request_id, job["job_id"], committed_stamp=stamp)
+
+
 def start_job(
     production_request_record_id: str, *, resume: bool = False, _governed_prepare: bool = False,
 ) -> dict[str, Any]:
@@ -223,6 +312,18 @@ def start_job(
         # only stale render jobs with newly valid, unheld Story-only work.
         if not resume and governor.producer_queue_state(request_id) == "paused":
             reason = "producer_parked_requires_reconciliation"
+            if job.get("step")=="render":
+                from studio_produce import queued_gallery_recovery as gallery, queued_brickell_recovery as brickell, queued_governors_recovery as governors
+                from studio_produce import prepared_parked_recovery as prepared
+                if gallery.scoped_job(request,job) or brickell.scoped_job(request,job) or governors.scoped_job(request,job) or prepared.claremont_scoped(request,job):
+                    reason=reconcile_idle_parked_family(request_id)
+                    if reason=="rearmed":
+                        _ensure_service_dispatcher()
+                        return {"accepted":True,"already_running":False,"queued":True,
+                                "recovery":("gallery_cover_reconciliation_rearmed" if gallery.scoped_job(request,job) else "prepared_family_rearmed"),"job":job,
+                                "production_request_record_id":request_id}
+                    return {"accepted":False,"already_running":False,"queued":False,
+                            "reason":reason,"job":job,"production_request_record_id":request_id}
             if (not needs_selected_photo_acceptance(request) and job.get("step") == "render"
                     and job.get("job_id") and not job.get("paused") and not job.get("error")
                     and job_is_stale(job)):
@@ -231,9 +332,54 @@ def start_job(
                 if corrected_story_job_candidate(request,job,parent,outputs,client):
                     reason = governor.rearm_parked_story_job(request_id,job["job_id"])
                     if reason == "rearmed":
-                        governor.ensure_dispatcher(_run_governed)
+                        _ensure_service_dispatcher()
                         return {"accepted":True,"already_running":False,"queued":True,
                                 "recovery":"corrected_story_rearmed","job":job,
+                                "production_request_record_id":request_id}
+            if job.get("step") == "stamp":
+                from studio_produce import prepared_parked_recovery as prepared, wabash_native_recovery as wabash
+                if wabash.scoped_job(request,job):
+                    reason = reconcile_idle_parked_family(request_id)
+                    if reason == "rearmed":
+                        _ensure_service_dispatcher()
+                        return {"accepted":True,"already_running":False,"queued":True,
+                                "recovery":"committed_stamp_rearmed","job":job,
+                                "production_request_record_id":request_id}
+                    return {"accepted":False,"already_running":False,"queued":False,
+                            "reason":reason,"job":job,"production_request_record_id":request_id}
+                if prepared.scoped_job(request,job):
+                    reason = reconcile_idle_parked_family(request_id)
+                    if reason == "rearmed":
+                        _ensure_service_dispatcher()
+                        return {"accepted":True,"already_running":False,"queued":True,
+                                "recovery":"prepared_family_rearmed","job":job,
+                                "production_request_record_id":request_id}
+                    return {"accepted":False,"already_running":False,"queued":False,
+                            "reason":reason,"job":job,"production_request_record_id":request_id}
+                from studio_produce.parked_stamp_recovery import (
+                    SCOPE, committed_stamp_candidate,
+                )
+                # Ordinary reconciliation owns its own exact initial read
+                # and independent recheck. Only the special path uses these rows.
+                if request_id in SCOPE:
+                    parent = load_parent(client,request)
+                    outputs = load_outputs(client,request_id,parent) if parent else []
+                    candidate = committed_stamp_candidate(client,request,job,parent,outputs)
+                else:
+                    reason = reconcile_idle_parked_family(request_id)
+                    if reason == "rearmed":
+                        _ensure_service_dispatcher()
+                        return {"accepted":True,"already_running":False,"queued":True,
+                                "recovery":"committed_stamp_rearmed","job":job,
+                                "production_request_record_id":request_id}
+                    candidate = False
+                if candidate:
+                    reason = governor.rearm_parked_story_job(
+                        request_id,job["job_id"],committed_stamp=True)
+                    if reason == "rearmed":
+                        _ensure_service_dispatcher()
+                        return {"accepted":True,"already_running":False,"queued":True,
+                                "recovery":"committed_stamp_rearmed","job":job,
                                 "production_request_record_id":request_id}
             # A concurrent genuine admission wins; do not reset its claim.
             if governor.producer_queue_state(request_id) == "paused":
@@ -247,8 +393,6 @@ def start_job(
     client = AirtableClient()
     request = load_request(client, request_id)
     verify_selected_photo_acceptance(request)
-    parent = load_parent(client, request)
-    outputs = load_outputs(client, request_id, parent)
     job = read_job(request)
     versioned = needs_selected_photo_acceptance(request)
     if versioned:
@@ -270,6 +414,13 @@ def start_job(
         if bound != job:
             _write_owned_job(client, request, bound)
             job = bound
+    # A durable wake of an already routed job only needs the request receipt.
+    # Load the family only for new routing, route correction, or terminal resume.
+    needs_family = (not job or not job.get("job_id") or not job.get("route")
+                    or (vibe_cut and is_finished_route(str(job.get("route") or "")))
+                    or (resume and job_is_terminal(job)))
+    parent = load_parent(client, request) if needs_family else None
+    outputs = load_outputs(client, request_id, parent) if needs_family else []
     if not job or not job.get("job_id"):
         route = derive_route(fields, outputs)
         job = bind_selected_photo_job(request, new_job(route=route, step="themes"))
@@ -338,7 +489,7 @@ def resume_job(production_request_record_id: str) -> dict[str, Any]:
 def _launch(request_id: str, *, resume: bool = False) -> bool:
     if governor.enabled():
         created = governor.enqueue(request_id, resume=resume)
-        governor.ensure_dispatcher(_run_governed)
+        _ensure_service_dispatcher()
         return created
     with _LOCK:
         if request_id in _RUNNING:
@@ -443,6 +594,24 @@ def _run_safe(request_id: str) -> None:
             _RUNNING.discard(request_id)
 
 
+def load_stage_family(client, request_id, request, step):
+    """Stage-local read budget; never prefetch unused media or receipt JSON."""
+    if step in {"queue_crops", "crops"}:
+        # These handlers use the live request and transfer queue only.
+        return None, [], []
+    parent = load_parent(client, request)
+    if step == "images":
+        # C2 loads its own linked slides after its finished/uploaded checks.
+        return parent, [], []
+    if step == "ingest":
+        return parent, [], load_slides(client, parent)
+    outputs = load_outputs(client, request_id, parent)
+    if step == "audio":
+        return parent, outputs, []
+    # Themes, stamp and render retain their existing complete family contract.
+    return parent, outputs, load_slides(client, parent)
+
+
 def _run(
     request_id: str, *, lease_token: str | None = None,
     heartbeat_stopped: threading.Event | None = None,
@@ -471,8 +640,6 @@ def _run(
             return "yielded_progressed" if advanced else "yielded"
         request = load_request(client, request_id)
         verify_selected_photo_acceptance(request)
-        parent = load_parent(client, request)
-        outputs = load_outputs(client, request_id, parent)
         job = read_job(request)
         identity = verify_selected_photo_job(request, job)
         if selected_attempt is not None and (identity, job.get("job_id")) != selected_attempt:
@@ -498,12 +665,16 @@ def _run(
         if not handler:
             _write_owned_job(client, request, blocked(f"Unknown step {step}"))
             return
+        # Each ordinary handler receives only the family it actually consumes.
+        # No cross-iteration cache: stamp/render and scoped recovery keep their
+        # live exact reads, including nested theme preparation within stamp.
+        parent, outputs, slides = load_stage_family(client, request_id, request, step)
         ctx = {
             "request_id": request_id,
             "request": request,
             "parent": parent,
             "outputs": outputs,
-            "slides": load_slides(client, parent),
+            "slides": slides,
             "job": job,
             # Repair adapters may mutate only while this existing producer's
             # local and global lease fences remain valid. No second producer.
@@ -538,11 +709,18 @@ def _run(
                 return "yielded_progressed" if advanced else "yielded"
             assert_current_attempt()
             _write_owned_job_if_changed(client, request, read_job(request), with_step(job, step, detail=str(exc.detail), bump_attempt=False))
-            if (lease_token and probe_epoch is None and isinstance(exc, DurableRenderWait)
+            if (lease_token and probe_epoch is None and isinstance(exc, (DurableRenderWait, DurableFanoutWait))
                     and governor.job_valid(request_id, lease_token)
                     and not (heartbeat_stopped and heartbeat_stopped.is_set())
                     and not (global_lease_stopped and global_lease_stopped.is_set())):
                 return "downstream_wait"
+            if (lease_token and isinstance(exc, (StoryReconciliationWait, PreparedRecoveryWait))
+                    and governor.job_valid(request_id, lease_token)
+                    and not (heartbeat_stopped and heartbeat_stopped.is_set())
+                    and not (global_lease_stopped and global_lease_stopped.is_set())):
+                # No progress credit or extended downstream budget for an
+                # unresolved paid attempt. Preserve the normal park budget.
+                return "yielded"
             wait_streak += 1
             # A render that is waiting on media cannot monopolize the sole
             # half-open probe slot. Give another FIFO request its own fenced
@@ -625,10 +803,28 @@ def _run(
             return "completed_progressed" if advanced else None
     return "yielded_progressed" if advanced else "yielded"
 
-# Restore queued work when the Windows runner restarts (no provider publishing).
-# Misconfigured durable storage must not take read-only Studio endpoints offline.
-if governor.enabled():
-    try:
-        governor.ensure_dispatcher(_run_governed)
-    except Exception:
-        logger.exception("governed producer admission disabled: durable store unavailable")
+# Only the long-lived HTTP Runner may own the background consumer. Importing
+# producer helpers in a protected, temporary recovery process must never start
+# a dispatcher: such a process can claim another job and exit mid-lease.
+_service_dispatch_owner = False
+
+
+def _ensure_service_dispatcher() -> None:
+    if _service_dispatch_owner:
+        governor.ensure_dispatcher(_run_governed, reconcile_idle_parked_family)
+
+
+def start_service_dispatcher() -> None:
+    """Called only at the actual Runner service entry point (app.main).
+
+    An ordinary helper may enqueue durable work but must not consume it.
+    Keep recovery-read-only and storage checks in the same governor.
+    """
+    global _service_dispatch_owner
+    _service_dispatch_owner = True
+    if governor.enabled():
+        try:
+            _ensure_service_dispatcher()
+        except Exception:
+            logger.exception("governed producer admission disabled: durable store unavailable")
+

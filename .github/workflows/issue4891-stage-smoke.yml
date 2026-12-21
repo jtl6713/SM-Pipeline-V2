@@ -1,0 +1,42 @@
+name: Issue 4891 Runner stage smoke
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue4891-stage-smoke.yml'
+      - '.github/scripts/issue4891-stage-smoke.*'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue4891-stage-smoke.yml'
+      - '.github/scripts/issue4891-stage-smoke.*'
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: bash -n .github/scripts/issue4891-stage-smoke.sh
+      - shell: pwsh
+        run: |
+          $tokens=$null; $errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue4891-stage-smoke.ps1').Path,[ref]$tokens,[ref]$errors) | Out-Null
+          if($errors.Count){$errors | Out-String | Write-Error; exit 1}
+  smoke:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify exact Runner stage without model or content writes
+        run: bash .github/scripts/issue4891-stage-smoke.sh

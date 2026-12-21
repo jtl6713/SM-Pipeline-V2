@@ -14,6 +14,18 @@ function assertColumnEqForm(filter, label) {
     `${label} must use column=op.value`);
 }
 
+test("youtube_yt0 uses column=op.value and due unpublished Short gates", () => {
+  const f = deskHealOutputFilter("youtube_yt0");
+  assertColumnEqForm(f, "youtube_yt0");
+  assert.match(f, /platform=eq\.YouTube/);
+  assert.match(f, /auto_publish_enabled=eq\.true/);
+  assert.match(f, /published_at=is\.null/);
+  assert.match(f, /scheduled_post_date=lte\.now\(\)/);
+  assert.match(f, /publish_hold_reason\.is\.null/);
+  assert.match(f, /youtube_stage\.eq\.YT0/);
+  assert.match(f, /Ready%20to%20Publish/);
+});
+
 test("youtube_ytp1 uses column=op.value and past-due YT1 gates", () => {
   const f = deskHealOutputFilter("youtube_ytp1");
   assertColumnEqForm(f, "youtube_ytp1");
@@ -31,8 +43,33 @@ test("facebook_fb0_ready uses column=op.value and quoted or= statuses", () => {
   assert.match(f, /platform=eq\.Facebook/);
   assert.match(f, /auto_publish_enabled=eq\.true/);
   assert.match(f, /scheduled_post_date=lte\.now\(\)/);
-  assert.match(f, /or=\(fb_publish_status\.eq\.%22Ready%20for%20Assets%22/);
+  assert.match(f, /or\(fb_publish_status\.eq\.%22Ready%20for%20Assets%22/);
   assert.match(f, /fb_publish_status\.eq\.%22Retry%20Pending%22/);
+  assert.match(f, /publish_hold_reason\.is\.null/);
+});
+
+test("facebook_fb3_finalize selects Pending Finalize rows that already have a post id", () => {
+  const f = deskHealOutputFilter("facebook_fb3_finalize");
+  assertColumnEqForm(f, "facebook_fb3_finalize");
+  assert.match(f, /fb_publish_status=eq\.Published%20Pending%20Finalize/);
+  assert.doesNotMatch(f, /fb_publish_status=eq\.%22Published%20Pending%20Finalize%22/);
+  assert.match(f, /error_messages->>Platform_Post_ID\.not\.is\.null/);
+  assert.match(f, /publish_status=neq\./);
+});
+
+test("ig_reel_ambiguous_failed admits Failed/Publishing Reels with a saved media id", () => {
+  const f = deskHealOutputFilter("ig_reel_ambiguous_failed");
+  assertColumnEqForm(f, "ig_reel_ambiguous_failed");
+  assert.match(f, /platform=eq\.Instagram/);
+  assert.match(f, /platform_output_type=eq\./);
+  assert.match(f, /publish_status=in\.\(Failed,/);
+  assert.match(f, /Publishing/);
+  // Held + auto_publish=false ERROR Reels must remain visible to the minute heal.
+  assert.doesNotMatch(f, /auto_publish_enabled=eq\.true/);
+  assert.doesNotMatch(f, /publish_hold_reason\.is\.null/);
+  assert.match(f, /Platform_Media_ID=not\.is\.null/);
+  assert.match(f, /2207076/);
+  assert.match(f, /Output_Notes\.ilike/);
 });
 
 test("instagram_ap0c_ready uses column=op.value and quoted carousel statuses", () => {
@@ -70,4 +107,18 @@ test("ig_poll_failure quotes spaced AP2C messages inside or=()", () => {
   assert.match(f, /or=\(error_messages->>IG_Carousel_Error_Message\.ilike\.%22\*AP2C%20verified%20terminal/);
   assert.match(f, /error_messages->>IG_Carousel_Error_Message\.ilike\.%22\*AP2C%20verified%20child-count/);
   assert.doesNotMatch(f, /ilike\.\*AP2C%20verified%20terminal(?!%22)/);
+});
+
+test("instagram_story_container_poll selects a Publishing container with no post id", () => {
+  const f = deskHealOutputFilter("instagram_story_container_poll");
+  assertColumnEqForm(f, "instagram_story_container_poll");
+  assert.match(f, /platform=eq\.Instagram/);
+  assert.match(f, /platform_output_type=eq\.Instagram%20Story/);
+  assert.match(f, /error_messages->>IG_Story_Status=eq\.Publishing/);
+  assert.doesNotMatch(f, /IG_Story_Status=eq\.%22Publishing%22/);
+  assert.match(f, /error_messages->>IG_Story_Container_ID\.not\.is\.null/);
+  assert.match(f, /error_messages->>IG_Story_Post_ID\.is\.null/);
+  assert.match(f, /publish_hold_reason\.is\.null/);
+  assert.match(f, /AP1_IGS_PUBLISHED_UNVERIFIED/);
+  assert.match(f, /IG_Story_Last_Attempt_At\.lt\./);
 });

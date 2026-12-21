@@ -47,9 +47,31 @@ test("slider distinguishes saved mode from effective legacy hold and blocked Aut
  assert.doesNotMatch(h,/value="automatic"[^>]* disabled/);
  h=c.ideaInlineModeHtml({...base,production_mode:null,is_on_hold:true,asset_readiness:"Needs new media",production_mode_auto_eligible:false});
  assert.match(h,/data-mode="manual"/);assert.doesNotMatch(h,/value="manual"[^>]* checked/);
- assert.match(h,/Auto unavailable: new media required/);assert.match(h,/No production mode saved/);
+ assert.match(h,/Auto unavailable: release lifecycle hold in Manage/);assert.doesNotMatch(h,/Auto unavailable: new media required/);assert.match(h,/No production mode saved/);
  assert.match(h,/value="automatic"[^>]* disabled/);
  h=c.ideaInlineModeHtml({...base,production_mode:null});
  assert.match(h,/data-mode="unset"/);
  assert.match(css,/data-mode=automatic.*translateX\(100%\)/);
+});
+
+test("historical media readiness is not a mode denial and saved automatic remains truthful",()=>{
+ const c=vm.createContext({ideaInlineModeAllowed:()=>true,ideaModeInFlight:new Set(),escapeHtml:String});
+ vm.runInContext(mode,c);
+ const base={id:"abc",production_mode:"automatic",production_mode_manual_eligible:true,
+   production_mode_auto_eligible:true,asset_readiness:"Needs new media",candidate_media_requires_new:true};
+ let h=c.ideaInlineModeHtml(base);
+ assert.match(h,/value="automatic"[^>]* checked/);
+ assert.doesNotMatch(h,/value="automatic"[^>]* disabled|Auto unavailable: new media required/);
+ h=c.ideaInlineModeHtml({...base,production_mode_auto_eligible:false});
+ assert.match(h,/value="automatic"[^>]* checked[^>]* disabled/);
+ assert.match(h,/Automatic Production saved; mode change unavailable/);
+ assert.doesNotMatch(h,/Auto unavailable: new media required/);
+ h=c.ideaInlineModeHtml({...base,production_mode_auto_eligible:false,is_on_hold:true});
+ assert.match(h,/value="automatic"[^>]* checked[^>]* disabled/);
+ assert.match(h,/release lifecycle hold in Manage/);
+ assert.match(h,/Lifecycle hold still blocks production/);
+ c.ideaInlineModeAllowed=()=>false;
+ h=c.ideaInlineModeHtml(base);
+ assert.match(h,/Automatic Production saved/);
+ assert.doesNotMatch(h,/type="radio"/);
 });

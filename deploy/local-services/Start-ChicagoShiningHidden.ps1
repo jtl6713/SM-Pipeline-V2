@@ -33,6 +33,15 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Service -eq 'pipeline-runner') {
+    $supervisorRoot=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'SM-Pipeline-V2-Runner-Supervisor'
+    if (Test-Path -LiteralPath (Join-Path $supervisorRoot 'active.json')) {
+        . (Join-Path $RepoRoot 'deploy\local-services\Runner-SupervisorControl.ps1')
+        if ($StopFirst) { throw 'Runner restart requires supervisor deployment lease; no generic stop' }
+        Invoke-RunnerSupervisorObservation
+        exit 0
+    }
+}
 $PortGuard = Join-Path $PipelineRoot 'Source Control\Production-Start-Stop-Verify-Services\_startup_helpers\00-port-guard.ps1'
 
 $Map = @{

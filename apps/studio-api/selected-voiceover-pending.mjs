@@ -1,4 +1,5 @@
-import { exactSelectedVoIds, selectedVoCandidate } from "./selected-voiceover-intake.mjs";
+import { timedScriptFromNotes, ideaTimedScriptReady, exactVoiceoverText } from "./idea-timed-script.mjs";
+import { exactSelectedVoIds, selectedVoCandidate, selectedVoMarkerMatches, selectedVoRevisionMatches, selectedVoSceneIdsMatch } from "./selected-voiceover-intake.mjs";
 
 const ID = /^rec[A-Za-z0-9]{14}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -91,6 +92,8 @@ export async function writeSelectedVoIntent(env, rest, row, next, {releasePhotoW
         !selectedVoPreparationEqual(saved[0].payload.Production_Target_Platforms,productionRoute.platforms))) ||
       !actual || ["schema","id","status","idea_id","profile_id","actor_id","organization_id","actor_email","reason","attempts","selection_revision","queued_at","next_attempt_at","last_attempt_at","admission_detail"].some(key=>actual[key]!==next[key]) ||
       (next.recovery_probe && (actual.recovery_probe?.schema!==next.recovery_probe.schema || actual.recovery_probe?.intent_id!==next.recovery_probe.intent_id || actual.recovery_probe?.token!==next.recovery_probe.token)) ||
+      !selectedVoPreparationEqual(actual.automatic_recovery,next.automatic_recovery) ||
+      actual.last_service_status!==next.last_service_status ||
       !selectedVoPreparationEqual(actual.preparation,next.preparation) ||
       !selectedVoPreparationEqual(actual.preparation_failure,next.preparation_failure) ||
       !Array.isArray(actual.selected_ids) || actual.selected_ids.length!==next.selected_ids.length ||
@@ -129,7 +132,7 @@ export function selectedVoOwnerReviewedSource(intent, {assetId, order, driveId, 
   return true;
 }
 
-const PREPARATION_FAILURES = new Set(["visual_screen_unavailable","overlay_review","asset_policy_rejected","watermark_service_failed","prepared_asset_changed","checkpoint_unconfirmed","preparation_incomplete"]);
+const PREPARATION_FAILURES = new Set(["visual_screen_unavailable","overlay_review","asset_policy_rejected","watermark_service_failed","prepared_asset_changed","checkpoint_unconfirmed","preparation_incomplete","asset_missing","asset_profile_mismatch","asset_rights_unverified","asset_new_media_required","request_ownership_conflict","request_review_unverified"]);
 // Runner currently sends inconclusive screening as 422, just like an actual
 // detected overlay. Retry only fixed known service/response failure evidence;
 // an ambiguous visual observation or detected overlay still requires review.
@@ -140,14 +143,18 @@ export function selectedVoWatermarkFailure(error) {
   if (status===422 && /Asset held for third-party overlay review/i.test(message)) return {code:"overlay_review",status:409};
   return {code:"watermark_service_failed",status:status>=400&&status<=599?status:503};
 }
-export function selectedVoPreparationError(code, assetId, status=409) {
+const reviewAssetName = value => typeof value==="string" ? value.replace(/[\u0000-\u001f\u007f]/g," ").trim().slice(0,120) : "";
+export function selectedVoPreparationError(code, assetId, status=409, assetName="") {
   if (!PREPARATION_FAILURES.has(code)) code="preparation_incomplete";
-  return Object.assign(new Error("Selected-photo preparation: "+code),{status,selectedVoFailure:{code,asset_id:ID.test(String(assetId||""))?assetId:null}});
+  const id=ID.test(String(assetId||""))?assetId:null;
+  const name=id?reviewAssetName(assetName):"";
+  return Object.assign(new Error("Selected-photo preparation: "+code+(name?" ("+name+")":"")),{status,selectedVoFailure:{code,asset_id:id,...(name?{asset_name:name}:{})}});
 }
 function verifiedPreparationFailure(intent, failure) {
   if (!PREPARATION_FAILURES.has(failure?.code)) return null;
   const asset_id=Array.isArray(intent?.selected_ids)&&intent.selected_ids.includes(failure.asset_id)?failure.asset_id:null;
-  return {code:failure.code,asset_id,position:asset_id?intent.selected_ids.indexOf(asset_id)+1:null};
+  const name=asset_id?reviewAssetName(failure.asset_name):"";
+  return {code:failure.code,asset_id,position:asset_id?intent.selected_ids.indexOf(asset_id)+1:null,...(name?{asset_name:name}:{})};
 }
 const REVIEW_ADMISSION = new Set(["invalid_lease_identity","shared_admission_not_configured","broker_redirect_rejected","broker_auth_denied","broker_request_rejected","broker_receipt_invalid"]);
 export function selectedVoRetryDecision(intent,{status=0,admissionReason=null,leaseLost=false,nowMs=Date.now()}={}) {
@@ -162,20 +169,102 @@ export function selectedVoRetryDecision(intent,{status=0,admissionReason=null,le
   const nextAttempt=revisionBound&&!blocked?new Date(nowMs+Math.min(30,2**Math.min(5,attempts-1))*60000).toISOString():null;
   return {reason,blocked,attempts,admissionDetail:TRANSIENT_ADMISSION.has(admissionReason)?admissionReason:null,nextAttempt};
 }
+// #4615: a single additional recovery epoch for explicitly identified transient
+// service faults. The same intent, actor, order and revision remain authoritative.
+// Unknown failures and creative/policy review remain blocked.
+// Only a full, ordered checkpoint may resume the same empty draft. No partial
+// prep, changed script, second request, or new script writer is permitted.
+function preparedRequest(intent) {
+  const id=intent?.preparation?.request_id;
+  if (!id || intent.preparation_failure || intent.admission_detail || intent.last_service_status!==503 ||
+      !Array.isArray(intent.selected_ids) || intent.selected_ids.length<2 || intent.selected_ids.length>10) return null;
+  try {
+    const receipts=selectedVoPreparationReceipts(intent,id);
+    return receipts.length===intent.selected_ids.length &&
+      new Set(receipts.map(a=>a.google_drive_file_id)).size===receipts.length ? id : null;
+  } catch { return null; }
+}
+
+export function verifiedPreparedDraft(intent,idea,requests) {
+  const requestId=preparedRequest(intent), ids=intent?.selected_ids;
+  const fields=idea?.fields, draft=requests?.[0]?.fields, notes=draft?.Production_Notes;
+  if (!requestId || (intent.automatic_recovery && intent.automatic_recovery.prepared_request_id!==requestId) || !Array.isArray(requests) || requests.length!==1 || requests[0]?.id!==requestId ||
+      !fields || !draft || idea.id!==intent.idea_id || fields.Candidate_Status!=="Generated" ||
+      fields.Studio_Production_Mode!=="automatic" || fields.Studio_Production_Source!=="idea" ||
+      !selectedVoCandidate(fields) || fields.Studio_Selected_VO_Receipt ||
+      !selectedVoPreparationEqual(fields["Production Requests"],[requestId]) || fields.Production_Request?.length ||
+      !selectedVoPreparationEqual(draft.Idea_Candidate,[idea.id]) ||
+      !selectedVoPreparationEqual(fields.Content_Profile,[intent.profile_id]) ||
+      !Array.isArray(draft.Content_Profile) ||
+      (draft.Content_Profile.length && !selectedVoPreparationEqual(draft.Content_Profile,[intent.profile_id])) ||
+      draft.Master_Content_Type!=="Vertical Short Video" || draft.Submitted_At ||
+      draft.Active!==true || draft.Test_Run_ID || draft.Request_Status!=="Draft" ||
+      draft.Promoted_Content_Item?.length || draft.Studio_Output_Plan_Status!=="Needs Plan" ||
+      draft.Studio_Master_Asset_Status!=="None" || draft.Studio_Master_Assets_JSON!=="[]" ||
+      !["","{}"].includes(draft.Studio_Production_Job_JSON) ||
+      draft.Script_Mode!=="Force exact" || draft.Voiceover_Mode!=="Yes" ||
+      !selectedVoMarkerMatches(notes,ids) || !selectedVoRevisionMatches(notes,intent.id))return false;
+  const timeline=timedScriptFromNotes(notes);
+  return ideaTimedScriptReady(timeline) && selectedVoSceneIdsMatch(timeline,ids,true) &&
+    exactVoiceoverText(timeline)===draft.Requested_Script;
+}
+
+export function exhaustedSelectedVoRecovery(intent, nowMs=Date.now()) {
+  if(intent?.status!=="blocked" || intent.reason!=="service_recovery_exhausted" ||
+      intent.selection_revision!==intent.id || !UUID.test(String(intent.id||"")) ||
+      intent.automatic_recovery || intent.attempts!==6 || (intent.preparation && !preparedRequest(intent)) || intent.recovery_probe ||
+      intent.operator_overlay_release || !Number.isFinite(Date.parse(intent.last_attempt_at||"")) ||
+      nowMs-Date.parse(intent.last_attempt_at)<30*60000) return null;
+  const failure=intent.preparation_failure;
+  if(failure && !["visual_screen_unavailable","watermark_service_failed"].includes(failure.code))return null;
+  const prepared=preparedRequest(intent);
+  const confirmedTransient=prepared || TRANSIENT_ADMISSION.has(intent.admission_detail) ||
+    (TRANSIENT_STATUS.has(intent.last_service_status) && ["visual_screen_unavailable","watermark_service_failed"].includes(failure?.code));
+  if(!confirmedTransient)return null;
+  const at=new Date(nowMs).toISOString();
+  return {...intent,status:"queued",reason:"service_retry",attempts:prepared?intent.attempts:0,next_attempt_at:at,
+    automatic_recovery:{schema:"studio.selected-vo-recovery.1",...(prepared?{prepared_request_id:prepared}:{}),intent_id:intent.id,rearmed_at:at,prior_attempts:intent.attempts,
+      prior_last_attempt_at:intent.last_attempt_at,prior_admission_detail:intent.admission_detail||null,prior_service_status:intent.last_service_status||null}};
+}
+export async function recoverExhaustedSelectedVo(env,{rest,shape,authorize,verify,now=Date.now}) {
+  if(typeof verify!=="function")return {examined:0};
+  const rows=await rest(env,"idea_candidates?status=eq.Generated&payload->Studio_Selected_VO_Pending->>status=eq.blocked&payload->Studio_Selected_VO_Pending->>reason=eq.service_recovery_exhausted&payload->Studio_Selected_VO_Pending->>automatic_recovery=is.null&select="+PENDING_SELECT+"&order=updated_at.asc&limit=20");
+  if(!Array.isArray(rows))throw Error("selected_vo_recovery_inventory_unavailable");
+  for(const row of rows){
+    const prior=row.payload?.[SELECTED_VO_PENDING],next=exhaustedSelectedVoRecovery(prior,now());
+    if(!next)continue;
+    try{
+      const idea=shape(row),fields=idea.fields;
+      const prepared=next.automatic_recovery.prepared_request_id;
+      if(!selectedVoCandidate(fields)||fields.Studio_Selected_VO_Receipt||fields.Production_Request?.length||
+          (prepared?!selectedVoPreparationEqual(fields["Production Requests"],[prepared]):fields["Production Requests"]?.length))continue;
+      const ids=exactSelectedVoIds(fields,prior.selected_ids),links=fields.Content_Profile;
+      if(!Array.isArray(links)||links.length!==1||links[0]!==prior.profile_id)continue;
+      const auth=await authorize(prior.actor_email);
+      if(!auth?.authorized||!auth.permissions?.ideas_promote||!auth.permissions?.production_configure||
+          !selectedVoIntentMatches(next,auth,ids,idea.id,links[0])||!await verify(row,idea,auth,ids,prepared?prior:null))continue;
+      // The existing CAS is the only queue writer; the next minute uses the
+      // existing governor and admission route. No request or render is created here.
+      await writeSelectedVoIntent(env,rest,row,next);
+      return {examined:1,status:"rearmed",reason:"service_retry"};
+    }catch(error){console.warn("SELECTED_VO_EXHAUSTED_RECOVERY_4615",row.airtable_record_id,Number(error?.status||0));}
+  }
+  return {examined:0};
+}
 // One bounded, due candidate per minute. Never let a cooling-down row at the
 // head prevent unrelated due work. The shared Runner lease remains the only
 // heavy-work admission authority.
-export async function runSelectedVoPending(env, {rest, shape, authorize, execute, now=Date.now}) {
+export async function runSelectedVoPending(env, {rest, shape, authorize, execute, verifyRecovery, now=Date.now}) {
   const nowMs=now(), dueAt=new Date(nowMs).toISOString();
   const dueFilter="&or=(payload->Studio_Selected_VO_Pending->>next_attempt_at.is.null,payload->Studio_Selected_VO_Pending->>next_attempt_at.lte."+encodeURIComponent(dueAt)+")";
   const rows = await rest(env,"idea_candidates?payload->Studio_Selected_VO_Pending->>status=eq.queued"+dueFilter+"&select="+PENDING_SELECT+"&order=updated_at.asc&limit=1");
   if (!Array.isArray(rows)) throw Error("selected_vo_pending_inventory_unavailable");
-  if (!rows.length) return {examined:0};
+  if (!rows.length) return recoverExhaustedSelectedVo(env,{rest,shape,authorize,verify:verifyRecovery,now});
   const row=rows[0], p=row.payload?.[SELECTED_VO_PENDING];
   // Defensive due check even if a storage adapter returns a stale result.
   if (p?.next_attempt_at && !Number.isFinite(Date.parse(p.next_attempt_at))) return {examined:1,status:"unverified",reason:"invalid_retry_receipt"};
   if (p?.next_attempt_at && Date.parse(p.next_attempt_at)>nowMs) return {examined:0,status:"cooldown"};
-  const finish=async (reason,blocked,attempts=p?.attempts||0,admissionDetail=null,nextAttempt=null,failure=null)=>{
+  const finish=async (reason,blocked,attempts=p?.attempts||0,admissionDetail=null,nextAttempt=null,failure=null,serviceStatus=null)=>{
     const fresh=await rest(env,scope(row)+"&select="+PENDING_SELECT+"&limit=2");
     if (!Array.isArray(fresh)||fresh.length!==1) return {examined:1,status:"unverified"};
     const current=fresh[0].payload?.[SELECTED_VO_PENDING];
@@ -185,12 +274,12 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
         current.attempts!==p?.attempts || current.last_attempt_at!==p?.last_attempt_at || current.next_attempt_at!==p?.next_attempt_at)
       return {examined:1,status:"changed"};
     const preparation_failure=verifiedPreparationFailure(current,failure)||current.preparation_failure;
-    await writeSelectedVoIntent(env,rest,fresh[0],{...current,status:blocked?"blocked":"queued",reason,attempts,admission_detail:admissionDetail,last_attempt_at:new Date(now()).toISOString(),next_attempt_at:nextAttempt,...(preparation_failure?{preparation_failure}:{})});
+    await writeSelectedVoIntent(env,rest,fresh[0],{...current,status:blocked?"blocked":"queued",reason,attempts,admission_detail:admissionDetail,last_attempt_at:new Date(now()).toISOString(),next_attempt_at:nextAttempt,last_service_status:TRANSIENT_STATUS.has(serviceStatus)?serviceStatus:null,...(preparation_failure?{preparation_failure}:{})});
     return {examined:1,status:blocked?"blocked":"queued",reason,next_attempt_at:nextAttempt};
   };
   const retry=options=>{
     const decision=selectedVoRetryDecision(p,{...options,nowMs:now()});
-    return finish(decision.reason,decision.blocked,decision.attempts,decision.admissionDetail,decision.nextAttempt,options.failure);
+    return finish(decision.reason,decision.blocked,decision.attempts,decision.admissionDetail,decision.nextAttempt,options.failure,options.status);
   };
   try {
     const idea=shape(row);
@@ -217,8 +306,8 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
     }
     if (response.status===202 && result?.automatic_selected_media===true && result?.queued===true)
       return {examined:1,status:"accepted"};
-    return retry({status:response.status});
+    return retry({status:response.status,...(response.status>=400&&response.status<500?{failure:{code:"request_review_unverified"}}:{})});
   } catch(error) {
-    return retry({status:Number(error?.status||0),leaseLost:error?.message==="shared_workload_lease_lost",failure:error?.selectedVoFailure});
+    return retry({status:Number(error?.status||0),leaseLost:error?.message==="shared_workload_lease_lost",failure:error?.selectedVoFailure||((Number(error?.status)>=400&&Number(error?.status)<500)?{code:"request_review_unverified"}:null)});
   }
 }

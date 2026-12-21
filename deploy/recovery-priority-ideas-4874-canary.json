@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "operation": "ideas_denied_canary_only",
+  "target": "studio-recovery-worker",
+  "actions_enabled": false,
+  "ideas_request_enabled": true,
+  "production_request_enabled": false,
+  "crons": [
+    "*/5 * * * *"
+  ],
+  "expected_worker_version": "5d3eace0-2e87-44fd-aa55-165bd8994b1a",
+  "expected_source_version": "cee07489-aa9d-4009-adf1-cba453af23d9",
+  "source_release_run": "50093168517",
+  "source_min_observed_at": "2026-12-17T15:49:43Z"
+}

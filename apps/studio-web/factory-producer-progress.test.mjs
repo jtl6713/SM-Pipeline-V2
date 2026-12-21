@@ -137,8 +137,11 @@ test("historical owner disposition closes only the exact unconfirmed click witho
   app.setReply({ok:true,record:{id:ID,revision:null,receipt:null,
     historical_disposition:{status:"retired_unconfirmed",started_epoch_second:started}}});
   await app.ui.refresh(true);
-  assert.equal(app.rows()[0].status,"retired_unconfirmed");
-  assert.equal(app.rows()[0].phase,0);
-  assert.match(app.list.innerHTML,/Closed without confirmation/);
+  assert.equal(app.rows().length,0);
+  assert.equal(app.panel.hidden,true);
+  assert.equal(app.list.innerHTML,"");
   assert.doesNotMatch(app.list.innerHTML,/QA passed/);
+  const reloaded=harness(app.store);
+  assert.equal(reloaded.panel.hidden,true);
+  assert.equal(reloaded.rows().length,0);
 });

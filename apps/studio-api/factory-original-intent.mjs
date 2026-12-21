@@ -57,3 +57,18 @@ export function originalIntentCoversGallery(intent, output, proof) {
     proof.slides.every(s => Number.isFinite(stamp(s.updated_at)) &&
       stamp(s.updated_at) <= submitted);
 }
+
+// Outage recovery is not consent renewal. An exact output whose current
+// revision is newer than the accepted click requires a fresh human review.
+// Caller checks exact IDs, current eligibility and canonical success first.
+export function originalIntentCoversSupabaseOutage(intent, output) {
+  if (!intent || !output || !actor.test(String(intent.approvedByUserRecordId || "")) ||
+      !request.test(String(intent.requestId || ""))) return false;
+  const submitted = stamp(intent.submittedAt), updated = stamp(output.updated_at);
+  const released = stamp(output.publish_hold_released_at);
+  return Number.isFinite(submitted) && Number.isFinite(updated) && updated <= submitted &&
+    (!output.publish_hold_released_at || Number.isFinite(released) && released <= submitted) &&
+    output.do_not_publish === false && output.auto_publish_enabled !== true && !output.test_run_id &&
+    !output.published_at && !output.platform_post_url &&
+    !output.scheduled_post_date && !output.studio_scheduled_at && !output.youtube_scheduled_publish_at;
+}
