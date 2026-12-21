@@ -1615,7 +1615,8 @@ export default {
           // Previous release: 0.10.1354-pastdue-ig-reel-publishing-lock-975a
           // Previous release: 0.10.1355-pastdue-carousel-expired-children-975a
           // Previous release: 0.10.1395-stamped-photo-finalization-4874
-          version: "0.10.1396-flagged-draft-swap-5272",
+          // Previous release: 0.10.1396-six-video-defaults-4874
+          version: "0.10.1397-flagged-draft-swap-5272",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,

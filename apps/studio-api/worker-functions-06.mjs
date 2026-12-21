@@ -1516,11 +1516,45 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
       throw new HttpError(409,"Photo-ready plan mismatch; existing production changes preserved");
     current=await alignAutonomousDraftContentType(env,latest,photoReadyRoute.type);
   }
-  if (!autonomousHasUsableItem4Plan(current) || ownerPlanMismatch || photoReadyMismatch) {
+  // A non-empty saved plan is insufficient evidence of a full default video package.
+  const standardVideo = !acceptedEz && !ownerPhotoPlan && !photoReadyPlan &&
+    pick.content_type==="Vertical Short Video" && f(idea,"Studio_Production_Mode")==="automatic" &&
+    f(idea,"Studio_Production_Source")==="idea" && f(current,"Request_Status")==="Draft" &&
+    !/ez-package=|factory-revision/i.test(String(f(current,"Production_Notes")||"")) &&
+    [f(idea,"Production_Target_Platforms"),f(current,"Target_Platforms")].every(values=>
+      !values || (Array.isArray(values) && (!values.length || (values.length===4 &&
+        AUTONOMOUS_STANDARD_PLATFORMS.every(p=>values.includes(p))))));
+  const fullPlan=standardVideo ? photoReadyRoutePlan({type:"Vertical Short Video",platforms:[...AUTONOMOUS_STANDARD_PLATFORMS]}) : null;
+  const fullMatches=record=>!fullPlan || photoReadyRoutePlanMatches(item4ParseJson(f(record,"Studio_Output_Plan_JSON"),null)?.items,fullPlan);
+  const partialVideo=standardVideo && !fullMatches(current) && autonomousHasUsableItem4Plan(current);
+  if (partialVideo) {
+    const latest=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
+    const liveIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+    const rows=await outputRowsForProductionRequest(env,requestId,{includeInactive:true});
+    const oldItems=item4ParseJson(f(current,"Studio_Output_Plan_JSON"),null)?.items;
+    if (!Array.isArray(oldItems) || oldItems.length>=6 ||
+        oldItems.some(item=>!fullPlan.expected.some(x=>x.platform===item.platform && x.output_type===item.output_type)) ||
+        new Set(oldItems.map(item=>item.platform+"/"+item.output_type)).size!==oldItems.length ||
+        !f(latest,"Active") || f(latest,"Request_Status")!=="Draft" ||
+        !/^origin=(autonomous|prepare-to-review)\s*$/m.test(String(f(latest,"Production_Notes")||"")) ||
+        productionRequestRevisionOpen(latest) || promotionCompleted(liveIdea) || f(liveIdea,"Studio_Hold_At") ||
+        f(liveIdea,"Test_Run_ID") || f(latest,"Test_Run_ID") || Object.keys(parseStudioProductionJob(latest)||{}).length ||
+        JSON.stringify(linkedRecordIds(f(latest,"Idea_Candidate")))!==JSON.stringify([idea.id]) ||
+        linkedRecordIds(f(latest,"Promoted_Content_Item")).length ||
+        ["Production_Target_Platforms","Production_Content_Type","Studio_Production_Mode","Studio_Production_Source","Candidate_Status","Production_Config_Notes"].some(k=>JSON.stringify(f(liveIdea,k))!==JSON.stringify(f(idea,k))) ||
+        ["Target_Platforms","Master_Content_Type","Studio_Master_Assets_JSON","Studio_Output_Plan_JSON","Production_Notes","Studio_Variant_Manifest_JSON"].some(k=>JSON.stringify(f(latest,k))!==JSON.stringify(f(current,k))) ||
+        !photoReadyUnmaterializedPlanRows(rows,requestId) || rows.some(row=>!f(row,"Enabled") || f(row,"Scheduled_At")) ||
+        (rows.length && !item4DestinationParity(oldItems,rows.map(row=>({platform:f(row,"Platform"),output_type:f(row,"Output_Type"),enabled:true}))).ok))
+      throw new HttpError(409,"Incomplete six-output video plan. Existing work or changed selections require review.");
+    await verifyAutomaticMode(latest);
+    current=latest;
+  }
+  if (!autonomousHasUsableItem4Plan(current) || ownerPlanMismatch || photoReadyMismatch || partialVideo) {
     const planCall = studioInternalJsonRequest(`/api/production-requests/${requestId}/plan`, {
       platforms: acceptedEz?acceptedEz.destination.platforms:[...AUTONOMOUS_STANDARD_PLATFORMS],
       overrides: acceptedEz?acceptedEz.destination.overrides:autonomousPlanOverrides(pick.content_type),
       extras: acceptedEz?acceptedEz.destination.extras:autonomousPlanExtras(),
+      ...(fullPlan ? {package:"video"} : {}),
       ...(ownerPhotoPlan ? {platforms:ownerPhotoPlan.platforms,package:ownerPhotoPlan.package,overrides:ownerPhotoPlan.overrides,extras:ownerPhotoPlan.extras} : {}),
       ...(photoReadyPlan ? {platforms:photoReadyPlan.platforms,package:photoReadyPlan.package,overrides:photoReadyPlan.overrides,extras:photoReadyPlan.extras} : {}),
       skip_fbs1_guard: true,
@@ -1532,6 +1566,7 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     throw new HttpError(409,"Saved automatic EZ destination plan does not match acceptance");
   if (ownerPhotoPlan && !ownerPhotoSetPlanMatches(item4ParseJson(f(current,"Studio_Output_Plan_JSON"),null)?.items,ownerPhotoPlan.expected))
     throw new HttpError(409,"Photo Set destination plan not verified");
+  if (!fullMatches(current)) throw new HttpError(409,"Expected four short videos and two Stories before promotion");
   if (photoReadyPlan && !photoReadyMatches(current))
     throw new HttpError(409,"Photo-ready destination plan not verified");
   if (pick.content_type && !ownerPhotoPlan && !photoReadyPlan) {
