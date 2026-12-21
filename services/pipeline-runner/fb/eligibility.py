@@ -134,6 +134,14 @@ def fb2_eligibility_reason(
     ):
         return "replace_address_mismatch"
     status = _ci(field_str(record, "FB_Publish_Status"))
+    # A local ready flag can regress after an ambiguous Graph create. Never
+    # re-enter FB2 or reset reconciliation counters from that stale state.
+    stage = _ci(field_str(record, "Publish_Error_Stage"))
+    error = _ci(field_str(record, "Publish_Error_Message"))
+    if (stage.startswith("fb2r_") or stage == "fb2_already_posted"
+            or "fb2r found no exact" in error or "already posted" in error
+            or "1366051" in error):
+        return "facebook_reconciliation_required"
     photo_count = parse_int(field(record, "FB_Photo_Count"), 0) or 0
     image_count = parse_int(field(record, "Image_Count"), 0) or 0
     if status == _ci(STATUS_PHOTO_READY) and photo_count == image_count and photo_count >= 1:

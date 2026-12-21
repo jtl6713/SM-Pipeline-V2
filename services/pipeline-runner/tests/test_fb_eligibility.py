@@ -148,3 +148,18 @@ def test_fb0_repair_is_verified_before_sending_to_graph():
     assert "canonical_doubled_slide_repair" in source
     assert "post-repair linked assets not canonical" in source
     assert '"Platform Output": []' in source
+
+
+def test_4874_photo_ready_cannot_replay_ambiguous_create():
+    ready = dict(Platform="Facebook", FB_Publish_Status="Photo Media Ready",
+                 FB_Photo_Count=3, Image_Count=3, Publish_Attempt_Count=50)
+    for evidence in (dict(Publish_Error_Stage="FB2R_RECONCILE"),
+                     dict(Publish_Error_Stage="FB2R_MULTIPLE_MATCHES"),
+                     dict(Publish_Error_Stage="FB2_ALREADY_POSTED"),
+                     dict(Publish_Error_Message="FB2R found no exact recent Page message match."),
+                     dict(Publish_Error_Message="Graph 1366051 already posted")):
+        row = _record(**ready, **evidence)
+        assert fb2_eligibility_reason(row) == "facebook_reconciliation_required"
+        assert fb2_eligibility_reason(_record(**ready, **evidence, Do_Not_Publish=True)) == "do_not_publish"
+        assert fb2_eligibility_reason(_record(**ready, **evidence, Platform_Post_ID="saved")) == "already_has_platform_post"
+        assert fb2r_eligibility_reason(_record(**{**ready, **evidence, "FB_Publish_Status": "Reconcile Pending"})) is None
