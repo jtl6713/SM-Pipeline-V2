@@ -108,7 +108,7 @@ def safe_status(raw):
             "receiptOwner":r.get("owner") if r.get("owner") in ("agent","legacy") else None,
             "receiptOutcome":r.get("outcome") if r.get("outcome") in ("returned","blocked_before_execution") else None,
             "receiptMatchesSettledSlot":current,
-            "nativeStatus":status if status in ("busy","unavailable","scope_or_health_unverified","unverified","returned","adapter_returned","adapter_evaluated","scan_unavailable","not_executed") else "unknown"}
+            "nativeStatus":status if status in ("legacy_checked","no_verified_repair","readiness_repaired","busy","unavailable","scope_or_health_unverified","unverified","returned","adapter_returned","adapter_evaluated","scan_unavailable","not_executed") else "unknown"}
 
 class Tests(unittest.TestCase):
     def row(self, lane, slot=29959000, phase="ideas_active"):
@@ -371,6 +371,64 @@ class HomeTests(unittest.TestCase):
             home_summary(head,index,456)
 
 
+def head_counts(head,now):
+    if (head.get("schema")!=1 or head.get("scope")!=HOME_SCOPE or not integer(head.get("observedAt"))
+            or not 0<=now-head["observedAt"]<600000):
+        raise ValueError("home_generation_unverified")
+    points=[]
+    for panel in head["aggregate"]["panels"]:
+        points.extend([panel.get("total"),*(panel.get("points") or []),*(panel.get("segments") or []),*(panel.get("extras") or [])])
+    counts={}
+    for metric in ("attention.failed","attention.past_due","production.total","ideas.total"):
+        values=[point.get("count") for point in points if isinstance(point,dict)
+                and (point.get("drilldown") or {}).get("metricId")==metric]
+        if len(values)!=1 or not integer(values[0]) or values[0]<0:
+            raise ValueError("home_metric_unverified")
+        counts[metric]=values[0]
+    if counts["attention.past_due"]!=head.get("homePastDueCount"):
+        raise ValueError("home_count_mismatch")
+    return {"observedAt":head["observedAt"],"inventoryCounts":counts}
+
+def readiness_evidence(snapshot,now):
+    if (snapshot.get("status")!="structural_scan_only" or snapshot.get("publication_authorized") is not False
+        or snapshot.get("output_writes")!=0 or snapshot.get("provider_writes")!=0):
+        raise ValueError("readiness_contract_invalid")
+    at=int(datetime.fromisoformat(snapshot["checked_at"].replace("Z","+00:00")).timestamp()*1000)
+    items=snapshot["items"]
+    if (not 0<=now-at<600000 or not isinstance(items,list) or len(items)>600 or len(items)!=snapshot["scanned"]
+        or len({i["id"] for i in items})!=len(items)):
+        raise ValueError("readiness_snapshot_unverified")
+    due=set()
+    for item in items:
+        if item.get("platform")!="Facebook" or item.get("window")!="2h" or item.get("reasons")!=["ready_to_schedule_unarmed"]:
+            continue
+        clock=int(datetime.fromisoformat(item["due"].replace("Z","+00:00")).timestamp()*1000)
+        if now<clock<=at+3600000 and integer(item["output"]) and item["output"]>0:
+            due.add(item["output"])
+    return {"observedAt":at,"matchingRiskCount":len(due),"firstOutputIds":sorted(due)[:6]}
+
+class ReadinessTests(unittest.TestCase):
+    def test_inventory(self):
+        points=[{"count":1,"drilldown":{"metricId":key}} for key in METRICS]
+        head=dict(schema=1,scope=HOME_SCOPE,observedAt=1000,homePastDueCount=1,aggregate={"panels":[{"points":points}]})
+        self.assertEqual(head_counts(head,1001)["inventoryCounts"]["attention.failed"],1)
+        points.append(points[0])
+        with self.assertRaises(ValueError):
+            head_counts(head,1001)
+
+    def test_readiness(self):
+        now=1800000000000
+        row=dict(id="rec00000000000001",output=111,platform="Facebook",window="2h",
+            reasons=["ready_to_schedule_unarmed"],due="2027-01-15T08:30:00Z")
+        snapshot=dict(status="structural_scan_only",publication_authorized=False,output_writes=0,provider_writes=0,
+            checked_at="2027-01-15T08:00:00Z",scanned=1,items=[row])
+        self.assertEqual(readiness_evidence(snapshot,now)["firstOutputIds"],[111])
+        for change in (dict(scanned=2),dict(publication_authorized=True),dict(scanned=2,items=[row,row])):
+            with self.assertRaises(ValueError):
+                readiness_evidence({**snapshot,**change},now)
+        with self.assertRaises(ValueError):
+            readiness_evidence(snapshot,now+600000)
+
 def main():
     if os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME")!="push":
         raise ValueError("protected_context_required")
@@ -471,19 +529,35 @@ def main():
                 summary=home_summary(head,index,now_ms())
                 pins()
                 print("HOME_4874="+json.dumps(summary,separators=(",",":")),flush=True)
-            if m.get("expected_source_version")=="pinned_release_artifact":
+            if m.get("verify_readiness") is True:
                 # One existing generation only. Missing cache never triggers a refresh.
                 import hashlib
+                try:
+                    risk=readiness_evidence(get(prefix+quote("studio/state/predue-readiness-v1/latest.json",safe=""),262144),now_ms())
+                except (ValueError,KeyError,TypeError,AttributeError):
+                    risk={"status":"readiness_unverified"}
+                print("READINESS_4874="+json.dumps(risk,separators=(",",":")),flush=True)
+                try:
+                    lane=get(prefix+quote(PREFIX+"past_due.json",safe=""),16384)
+                    state=safe_status(lane)
+                    native=(lane.get("lastReceipt") or {}).get("native") or {}
+                    if native.get("status")=="legacy_checked" and state.get("receiptMatchesSettledSlot"):
+                        ids=native.get("committed")
+                        if isinstance(ids,list) and len(ids)<=6 and all(re.fullmatch(r"rec[A-Za-z0-9]{14}",v) for v in ids):
+                            state["uniqueCommittedIds"]=sorted(set(ids))
+                except (ValueError,KeyError,TypeError,AttributeError) as exc:
+                    state={"status":"not_initialized" if str(exc)=="cloudflare_read_http_404" else "unverified"}
+                print("PREDUE_OWNER_4874="+json.dumps(state,separators=(",",":")),flush=True)
                 key="studio/state/home-dashboard-v3/"+hashlib.sha256(HOME_SCOPE.encode()).hexdigest()
                 try:
                     head=get(prefix+quote(key+"/head.json",safe=""),262144)
                     if not re.fullmatch(r"[0-9]{13}-[a-f0-9-]{36}",head.get("base","")):
                         raise ValueError("home_head_unverified")
-                    slot=int(head["base"][:13])//60000%60
-                    index=get(prefix+quote(key+"/index/"+str(slot)+".json",safe=""),2097152)
-                    summary=home_summary(head,index,now_ms())
-                except (ValueError,KeyError,TypeError,AttributeError):
-                    summary={"status":"home_unverified"}
+                    # Counts only. Do not transfer the complete cross-profile record index.
+                    summary=head_counts(head,now_ms())
+                except (ValueError,KeyError,TypeError,AttributeError) as exc:
+                    reason=str(exc)
+                    summary={"status":"home_unverified","reason":reason if re.fullmatch(r"(home_[a-z_]+|cloudflare_[a-z_0-9]+|response_too_large)",reason) else "schema"}
                 pins()
                 print("HOME_4874="+json.dumps(summary,separators=(",",":")),flush=True)
             return
