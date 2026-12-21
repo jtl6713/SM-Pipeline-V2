@@ -26,7 +26,7 @@ test("Scheduled/ready totals include all final-approved, unpublished outputs, ne
   assert.match(source, /"approval", "Factory items awaiting your approval"/);
 });
 
-test("poll and refresh update each section without resetting its horizontal scrollport", () => {
+test("explicit section refresh updates each section without resetting its horizontal scrollport", () => {
   assert.match(source, /host\.querySelectorAll\("\.all-profiles-table-wrap tbody"\)/);
   assert.match(source, /visibleBodies\.length === ids\.length/);
   assert.ok(source.includes("if (oldRows.length !== newRows.length) { tbody.replaceWith(updatedBody); return; }"));
@@ -50,7 +50,7 @@ test("cached authoritative snapshots and intentional navigation remain intact", 
   assert.doesNotMatch(source, /POLL_MS = 12000|setInterval|visibilitychange/);
   assert.match(source,/StudioEnterLegacyHomeOverview/);
   assert.match(source, /validOverviewRows\(rows\)/);
-  assert.match(source, /function refreshMatchesSnapshot/);
+  assert.match(source, /at<\(previous\?\.at\|\|state\.cacheAt\|\|0\)/);
   assert.match(source, /function overviewViewActive/);
   assert.match(source, /studio\.allProfilesOverview\.v8/);
 });

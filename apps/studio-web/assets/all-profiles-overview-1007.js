@@ -8,11 +8,8 @@
   // move with the clock, including while a durable snapshot stays cached.
   const CACHE_KEY = "studio.allProfilesOverview.v8";
   const REFRESH_KEY = "studio.allProfilesOverview.refresh.v1";
-  const REFRESH_POLL_MS = 1800;
-  // The Worker expires abandoned refresh operations after 120s. Keep a small
-  // client grace period, then stop painting "Refreshing…" if browser storage
-  // contains an orphaned operation from another tab/session.
-  const REFRESH_INTENT_MAX_MS = 150000;
+  const sectionSnapshots = new Map();
+  const sectionBusy = new Set();
   const state = {
     rows: [],
     timer: 0,
@@ -121,33 +118,6 @@
     });
     try { localStorage.setItem(CACHE_KEY, payload); } catch { /* ignore quota */ }
     try { sessionStorage.setItem(CACHE_KEY, payload); } catch { /* ignore quota */ }
-  }
-
-  function readRefreshIntent() {
-    try {
-      const raw = localStorage.getItem(REFRESH_KEY) || sessionStorage.getItem(REFRESH_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed?.operationId) return null;
-      const intent = {
-        operationId: String(parsed.operationId),
-        requestedAt: String(parsed.requestedAt || ""),
-      };
-      const requestedMs = Date.parse(intent.requestedAt);
-      if (!Number.isFinite(requestedMs) || Date.now() - requestedMs >= REFRESH_INTENT_MAX_MS) {
-        clearRefreshIntent();
-        return null;
-      }
-      return intent;
-    } catch {
-      return null;
-    }
-  }
-
-  function writeRefreshIntent(operationId, requestedAt = "") {
-    const payload = JSON.stringify({ operationId: String(operationId || ""), requestedAt: String(requestedAt || "") });
-    try { localStorage.setItem(REFRESH_KEY, payload); } catch { /* ignore quota */ }
-    try { sessionStorage.setItem(REFRESH_KEY, payload); } catch { /* ignore quota */ }
   }
 
   function clearRefreshIntent() {
@@ -328,36 +298,19 @@
 
   let renderedProductionSnapshot = null;
   let lastRenderOptions = {};
-  window.StudioHomeProductionChanged = () => {
-    const previous = state.section;
-    state.section = "pipeline";
-    try { render(lastRenderOptions); } finally { state.section = previous; }
-  };
+  function renderSection(id, saved) {
+    const previous = {...state};
+    state.section = id;
+    if (saved) Object.assign(state,{rows:saved.rows,cacheAt:saved.at,ideasAt:saved.ideasAt,publicationHealth:saved.health});
+    try { render(saved?.options || lastRenderOptions); } finally { Object.assign(state,previous); }
+  }
+  window.StudioHomeProductionChanged = () => renderSection("pipeline",sectionSnapshots.get("pipeline"));
   function render({ stale = false, error = "", cooling = false } = {}) {
-    lastRenderOptions = { stale, error, cooling };
-    if (!state.rows.length && !state.manualRefreshing) {
-      host.innerHTML = '<p role="status">No profile snapshot available. Refresh to show results</p>' +
-        ["scheduled","issues","pipeline"].map(id => `<button class="secondary-button" type="button" data-refresh-section="${id}">Refresh ${id}</button>`).join(" ");
-      return;
-    }
-    if (!state.rows.length) {
-      if (state.manualRefreshing) {
-        host.innerHTML = '<div class="all-profiles-loading">Refreshing profile counts…</div>';
-        return;
-      }
-      if (cooling) {
-        host.innerHTML = '<div class="all-profiles-loading">Waiting for the next verified profile snapshot…</div>';
-        return;
-      }
-      host.innerHTML = error
-        ? `<div class="all-profiles-loading error">Profile counts unavailable: ${esc(error)}</div>`
-        : '<div class="all-profiles-loading">Loading profile counts…</div>';
-      return;
-    }
+    if (!state.section) lastRenderOptions = { stale, error, cooling };
     const now = Date.now();
     const inventory = window.StudioHomeProductionSnapshot;
     const matchingScope = inventory?.generation && Array.isArray(inventory.records) && Array.isArray(inventory.profiles) && inventory.profiles.length === state.rows.length && state.rows.every(row => inventory.profiles.some(p => p.id === row.id));
-    renderedProductionSnapshot = matchingScope ? inventory : null;
+    if (!state.section || state.section === "pipeline") renderedProductionSnapshot = matchingScope ? inventory : null;
     const productionCount = (row) => !matchingScope ? null : row.id ? inventory.records.filter(record => record.profileId === row.id).length : inventory.records.length;
     const productionStatus = matchingScope ? `${inventory.stale ? "Cached" : "Verified"} production inventory · ${new Date(inventory.observedAt).toLocaleString()}${inventory.error ? " · refresh unavailable" : ""}` : inventory?.error ? "Production inventory unavailable; refresh to retry." : "Checking production inventory…";
     const total = {
@@ -380,7 +333,7 @@
         total[field] += Number(row[field]) || 0;
       }
     }
-    const profiles = [...state.rows, total];
+    const profiles = state.rows.length ? [...state.rows, total] : [];
     // A stale/incomplete generation cannot establish that an entire active
     // profile is empty. Keep other cached counts, but never imply that the
     // all-profile total is complete until the zero is verified by fresh data.
@@ -419,13 +372,14 @@
     };
     const statusText = [state.section ? state.section + " · " + refreshStatusText({ stale, error, cooling }) : refreshStatusText({ stale, error, cooling }), unknownInventory.length ? `Inventory unverified for ${unknownInventory.map(r=>r.name).join(", ")}; — means unknown, not zero. All-profile totals unavailable.` : ""].filter(Boolean).join(" · ");
     const publicationWarning=publicationHealthText();
-    const sectionControl = id => `<div class="home-v2-view-buttons"><button type="button" class="secondary-button" data-refresh-section="${id}" aria-label="Refresh ${id}">Refresh</button><span role="status" class="subtle">Refresh to show results</span></div>`;
+    const sectionLabel = id => sectionSnapshots.get(id)?.label || (state.cacheAt ? "Saved snapshot · " + new Date(state.cacheAt).toLocaleString() + (stale ? " · cached" : "") : "Never checked · Refresh");
+    const sectionControl = id => `<div class="home-v2-view-buttons"><button type="button" class="secondary-button" data-refresh-section="${id}" aria-label="Refresh ${id}">Refresh</button><span role="status" class="subtle">${esc(sectionLabel(id))}</span></div>`;
     const visibleHeading = host.querySelector(".all-profiles-heading");
     const visibleBodies = [...host.querySelectorAll(".all-profiles-table-wrap tbody")];
     const ids = ["scheduled", "issues", "pipeline"];
 
     // Keep each existing scrollport, button focus, and touch position through
-    // 12-second snapshot polling. Only patch the changed table cells.
+    // explicit section checks. Only patch the changed table cells.
     if (visibleHeading && visibleBodies.length === ids.length) {
       ids.forEach((id, i) => {
         if (state.section && state.section !== id) return;
@@ -454,7 +408,8 @@
       const healthWarning=host.querySelector(".home-publication-health");
       if(healthWarning && (!state.section || state.section==="issues")){healthWarning.textContent=publicationWarning;healthWarning.hidden=!publicationWarning;}
       const currentStatus = visibleHeading.querySelector(".all-profiles-stale");
-      if (!statusText) currentStatus?.remove();
+      if (state.section) { /* unrelated heading and sections retain their own timestamps */ }
+      else if (!statusText) currentStatus?.remove();
       else if (currentStatus) {
         if (currentStatus.textContent !== statusText) currentStatus.textContent = statusText;
       } else {
@@ -465,13 +420,9 @@
         visibleHeading.firstElementChild?.appendChild(status);
       }
       host.querySelectorAll("[data-refresh-section]").forEach(button => {
-        const active = button.dataset.refreshSection === state.section;
-        button.disabled = state.manualRefreshing;
-        button.textContent = active && state.manualRefreshing ? "Refreshing…" : "Refresh";
-        if (active || !state.section) button.nextElementSibling.textContent =
-          active && state.manualRefreshing ? "Checking for updates…" :
-          active && !stale && !error && !cooling ? "Snapshot · " + new Date(state.cacheAt).toLocaleString() :
-          "Refresh to show results";
+        const id=button.dataset.refreshSection;
+        if (state.section && state.section !== id || sectionBusy.has(id)) return;
+        button.nextElementSibling.textContent=sectionLabel(id);
       });
       return;
     }
@@ -517,19 +468,60 @@
       </div>`;
   }
 
-  // Delegate once: unchanged action buttons survive the periodic in-place updates.
+  // Delegate once: unchanged action buttons survive in-place section updates.
   host.addEventListener("click", (event) => {
     const button = event.target?.closest?.("button");
     if (!button || !host.contains(button)) return;
     if (button.dataset.refreshSection) {
-      if (state.manualRefreshing) return;
-      state.section = button.dataset.refreshSection;
-      if (state.section === "pipeline") window.StudioRefreshHomeProductionInventory?.(true);
-      forceRefresh();
+      void refreshSection(button.dataset.refreshSection,button);
     } else if (button.classList.contains("overview-action-count")) {
       openOverviewAction(button.dataset.overviewProfile || "", button.dataset.overviewAction || "", Number(button.textContent));
     }
   });
+
+  const sectionFields={
+    scheduled:["ready_by_platform"],
+    issues:["approved_calendar_slots","approved_missing_date","manual","failed"],
+    pipeline:["ideas","approval"],
+  };
+  function scopedRows(id, records) {
+    if(!Array.isArray(records)||!records.length)return null;
+    const seen=new Set(), validCount=n=>Number.isSafeInteger(n)&&n>=0;
+    for(const row of records){
+      if(!/^rec[A-Za-z0-9]{14}$/.test(row?.id||"")||seen.has(row.id)||!(row.city_label||row.name))return null;
+      seen.add(row.id);
+      for(const key of sectionFields[id]){
+        if(key==="ready_by_platform"){if(!platformOrder.every(p=>validCount(row[key]?.[p])))return null;}
+        else if(key==="approved_calendar_slots"){if(!platformOrder.every(p=>Array.isArray(row[key]?.[p])&&row[key][p].every(n=>Number.isFinite(n)&&n>0)))return null;}
+        else if(!validCount(row[key]))return null;
+      }
+    }
+    // Only selected cells are rendered; empty defaults for unrelated fields
+    // are never presented as counts or persisted to the shared full cache.
+    return mapRows(records.map(row=>({...row,approved_calendar_slots:row.approved_calendar_slots||Object.fromEntries(platformOrder.map(p=>[p,[]])),awaiting_final_by_platform:Object.fromEntries(platformOrder.map(p=>[p,0]))})));
+  }
+  async function refreshSection(id,button) {
+    if(!Object.hasOwn(sectionFields,id)||sectionBusy.has(id))return;
+    if(state.loading){button.nextElementSibling.textContent="Initial snapshot loading · try again";return;}
+    sectionBusy.add(id);button.disabled=true;button.textContent="Refreshing…";
+    const message=button.nextElementSibling, previous=sectionSnapshots.get(id);
+    message.textContent="Checking saved section…";
+    try{
+      const data=await json("/api/profiles/overview?section="+encodeURIComponent(id));
+      const rows=scopedRows(id,data.records),at=Number(data.snapshot_at);
+      if(data.pending||data.section!==id||!rows||!Number.isFinite(at)||at<=0||at<(previous?.at||state.cacheAt||0))throw Error("No newer saved section");
+      const checked=new Date().toLocaleTimeString();
+      const saved={rows,at,ideasAt:Number(data.ideas_at)||0,health:data.publication_health||null,
+        options:{stale:Boolean(data.stale)},label:"Checked "+checked+" · saved snapshot "+new Date(at).toLocaleString()+(data.stale?" · cached":"")};
+      if(id==="pipeline"&&saved.ideasAt)saved.label+=" · Ideas as of "+new Date(saved.ideasAt).toLocaleString();
+      sectionSnapshots.set(id,saved);
+      if(id==="pipeline")await window.StudioRefreshHomeProductionInventory?.(true);
+      renderSection(id,saved);
+      message.textContent=saved.label;
+    }catch(error){
+      message.textContent="Refresh unavailable · previous results retained"+(previous?" · "+previous.label:"");
+    }finally{sectionBusy.delete(id);button.disabled=false;button.textContent="Refresh";}
+  }
 
   function mapRows(rows) {
     return (rows || []).map((row) => ({
@@ -594,175 +586,9 @@
     return page.classList.contains("active") && !host.hidden;
   }
 
-  function refreshMatchesSnapshot(refresh) {
-    const generation = String(refresh?.snapshot_generation || "");
-    const at = Number(refresh?.snapshot_at || 0);
-    if (generation) return generation === state.snapshotGeneration;
-    return at > 0 && state.cacheAt >= at;
-  }
-
-  function scheduleRefreshStatusPoll(delay = REFRESH_POLL_MS) {
-    if (!state.refreshOperationId) return;
-    if (state.refreshDeadline && Date.now() >= state.refreshDeadline) {
-      state.manualRefreshing = false;
-      state.refreshMessage = "Refresh still unconfirmed · check status with Refresh";
-      window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","unverified");
-      render({ stale: true });
-      return; // preserve durable intent, never automatically resubmit
-    }
-    if (state.refreshTimer) window.clearTimeout(state.refreshTimer);
-    state.refreshTimer = window.setTimeout(() => {
-      state.refreshTimer = 0;
-      syncRefreshStatus();
-    }, Math.max(250, Number(delay) || REFRESH_POLL_MS));
-  }
-
-  async function finishVerifiedRefresh(refresh) {
-    await load(true, String(refresh?.snapshot_generation || ""));
-    if (!refreshMatchesSnapshot(refresh)) {
-      state.manualRefreshing = true;
-      state.refreshMessage = "";
-      render({ stale: true });
-      scheduleRefreshStatusPoll();
-      return;
-    }
-    state.manualRefreshing = false;
-    state.refreshOperationId = "";
-    state.refreshMessage = "";
-    state.refreshTone = "ok";
-    window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","verified",state.cacheAt);
-    clearRefreshIntent();
-    render();
-  }
-
-  async function syncRefreshStatus({ quiet = false } = {}) {
-    try {
-      const data = await json(`/api/profiles/overview/refresh-status?_=${Date.now()}`, { timeoutMs: 8000 });
-      const refresh = data?.refresh || {};
-      const status = String(refresh.status || data?.status || "idle");
-      const operationId = String(refresh.operation_id || "");
-
-      if (status === "refreshing") {
-        state.manualRefreshing = true;
-        state.refreshMessage = "";
-        state.refreshOperationId = operationId || state.refreshOperationId;
-        if (state.refreshOperationId) writeRefreshIntent(state.refreshOperationId, refresh.requested_at || "");
-        render({ stale: true });
-        scheduleRefreshStatusPoll();
-        return;
-      }
-
-      if (status === "completed") {
-        // Durable server state is authoritative across tabs and browser restores.
-        // A stale local operation id must never leave Home stuck on "Refreshing…".
-        state.refreshOperationId = operationId || state.refreshOperationId;
-        await finishVerifiedRefresh(refresh);
-        return;
-      }
-
-      if (status === "failed") {
-        state.manualRefreshing = false;
-        state.refreshOperationId = "";
-        state.refreshMessage = `Refresh failed · Showing previous data (${cacheAgeLabel()})`;
-        window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","failed");
-        state.refreshTone = "error";
-        clearRefreshIntent();
-        render({ stale: true });
-        return;
-      }
-
-      if (status === "cooling_down") {
-        state.manualRefreshing = false;
-        state.refreshOperationId = "";
-        state.refreshMessage = `Refreshing temporarily unavailable · Showing previous data (${cacheAgeLabel()})`;
-        window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","unverified");
-        state.refreshTone = "warn";
-        clearRefreshIntent();
-        render({ stale: true, cooling: true });
-        return;
-      }
-
-      if (!quiet && state.manualRefreshing) {
-        state.manualRefreshing = false;
-        state.refreshOperationId = "";
-        state.refreshMessage = `Refresh failed · Showing previous data (${cacheAgeLabel()})`;
-        window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","failed");
-        clearRefreshIntent();
-        render({ stale: true });
-      }
-    } catch (error) {
-      const intent = readRefreshIntent();
-      if (state.manualRefreshing || intent) {
-        if (!intent && state.manualRefreshing) {
-          state.manualRefreshing = false;
-          state.refreshOperationId = "";
-          state.refreshMessage = `Refresh status unavailable · Showing previous data (${cacheAgeLabel()})`;
-          window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","failed");
-          state.refreshTone = "warn";
-          clearRefreshIntent();
-          render({ stale: true });
-          return;
-        }
-        state.manualRefreshing = true;
-        render({ stale: true });
-        scheduleRefreshStatusPoll(3000);
-      }
-    }
-  }
-
-  async function forceRefresh() {
-    if (state.manualRefreshing) return;
-    window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","loading");
-    state.refreshDeadline = Date.now() + 120000;
-    if (state.refreshOperationId || readRefreshIntent()?.operationId) {
-      state.manualRefreshing = true;
-      state.refreshOperationId = state.refreshOperationId || readRefreshIntent().operationId;
-      return syncRefreshStatus();
-    }
-    state.manualRefreshing = true;
-    state.refreshMessage = "";
-    state.refreshTone = "";
-    render({ stale: Boolean(state.cacheAt) });
-    try {
-      const data = await json("/api/profiles/overview/refresh", {
-        timeoutMs: 10000,
-        method: "POST",
-        body: {},
-      });
-      const refresh = data?.refresh || {};
-      const status = String(refresh.status || data?.status || "");
-      if (status === "cooling_down") {
-        state.manualRefreshing = false;
-        state.refreshMessage = `Refreshing temporarily unavailable · Showing previous data (${cacheAgeLabel()})`;
-        window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","unverified");
-        state.refreshTone = "warn";
-        clearRefreshIntent();
-        render({ stale: true, cooling: true });
-        return;
-      }
-      if (status === "completed") {
-        await finishVerifiedRefresh(refresh);
-        return;
-      }
-      const operationId = String(refresh.operation_id || "");
-      if (!operationId) throw new Error("Refresh operation was not accepted");
-      state.refreshOperationId = operationId;
-      writeRefreshIntent(operationId, refresh.requested_at || new Date().toISOString());
-      scheduleRefreshStatusPoll(500);
-    } catch (error) {
-      state.manualRefreshing = false;
-      state.refreshOperationId = "";
-      state.refreshMessage = `Refresh failed · Showing previous data (${cacheAgeLabel()})`;
-        window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","failed");
-      state.refreshTone = "error";
-      clearRefreshIntent();
-      render({ stale: true, error: isOverviewSoftFailure(error) ? "refresh request timed out" : String(error?.message || error || "") });
-    }
-  }
-
   async function load(force = false, minGeneration = "") {
-    if (state.loading) return;
-    if (!force && !overviewViewActive()) return;
+    if (state.loading || state.deferred || !overviewViewActive()) return;
+    state.deferred = true;
     state.loading = true;
     window.StudioDemandRefresh?.note("allProfilesRefreshFeedback","all","loading");
     state.sourceCurrentness="unknown";state.sourceVerifiedAt=null;
@@ -782,7 +608,7 @@
     }
 
     try {
-      // Intentional navigation reads the existing bounded snapshot; explicit Refresh owns reconstruction.
+      // Only the initial document read may load the full saved overview. Later refreshes are section-scoped.
       const minGenerationQuery = minGeneration
         ? `&min_generation=${encodeURIComponent(minGeneration)}`
         : "";
@@ -794,7 +620,7 @@
           render({ cooling: Boolean(data?.cooling), stale: Boolean(state.rows.length) });
           return;
         }
-        if (!state.rows.length) host.innerHTML = '<div class="all-profiles-loading">No Content Profiles returned yet.</div>';
+        if (!state.rows.length) render({stale:true,error:"No saved profile snapshot"});
         return;
       }
 
@@ -835,32 +661,11 @@
     render({ stale: true });
   }
 
-  const intent = readRefreshIntent();
-  if (intent?.operationId) {
-    state.manualRefreshing = true;
-    state.refreshOperationId = intent.operationId;
-    render({ stale: Boolean(state.rows.length) });
-  }
-
-  const start = () => {
-    if (state.deferred) return;
-    state.deferred = true;
-    load();
-    if (state.refreshOperationId) { state.refreshDeadline = Date.now() + 120000; syncRefreshStatus({quiet:true}); }
-  };
-  // Paint the last verified snapshot before any network request starts.
-  const initialCache = readCache();
-  if (initialCache?.rows?.length) {
-    state.rows = initialCache.rows;
-    state.cacheAt = initialCache.at;
-    state.snapshotGeneration = initialCache.generation;
-    state.summaryVersion = initialCache.summaryVersion || 0;
-    state.ideasAt = initialCache.ideasAt;
-    render({ stale: true });
-  }
+  // Old whole-dashboard refresh intents are not resumed by Home. The protected
+  // backend operation, if already accepted, can finish independently.
+  clearRefreshIntent();
+  const start = () => load();
   start();
+  window.StudioEnterLegacyHomeOverview = start;
 
-  // No passive snapshot or visibility reads. The accepted Home entry hook
-  // runs even on a repeat visit to the same view.
-  window.StudioEnterLegacyHomeOverview = () => { if (!state.manualRefreshing) state.section = ""; return load(); };
 })();

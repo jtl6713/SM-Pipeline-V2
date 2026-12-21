@@ -312,3 +312,24 @@ test('typed provider and media holds survive real dashboard source projection an
  assert.equal(recovery.buckets.past_due.rawCount,1);
  assert.deepEqual(recovery.buckets.past_due.rows.map(r=>r.id),[id(503)]);
 });
+
+test('section refresh projects one chart and never requests a rebuild or visibility query',async()=>{
+ const env={STUDIO_MEDIA:bucketFixture()};let queued=0,fences=0,scans=0;
+ const deps={clock:()=>now+600000,ctx:{waitUntil(){queued++}},refresh:async()=>{scans++},readFence:async()=>{fences++;throw Error('section cannot query fence')}};
+ await refreshDashboardCache(env,profiles,{clock:()=>now,readSource:async()=>fixture});
+ const url=new URL('https://example.test/api/profiles/overview/v2?panel=production');
+ const result=await dashboardV2Request(env,url,profiles,deps);
+ assert.equal(result.status,200);assert.deepEqual(result.body.panels.map(p=>p.id),['production']);
+ assert.equal(result.body.sourceCurrentness,'unknown');
+ const point=result.body.panels[0].total;
+ const drill=await dashboardV2Request(env,new URL('https://example.test/api/profiles/overview/v2/records?generation='+encodeURIComponent(result.body.generation)+'&metric='+point.drilldown.metricId),profiles,deps);
+ assert.equal(drill.body.total,point.count);
+ const filtered=await dashboardV2Request(env,new URL('https://example.test/api/profiles/overview/v2?panel=ideas&profile='+miami),profiles,deps);
+ assert.deepEqual(filtered.body.panels.map(p=>p.id),['ideas']);
+ const missing=await dashboardV2Request({STUDIO_MEDIA:bucketFixture()},url,profiles,deps);
+ assert.equal(missing.status,202);
+ for(const bad of ['panel=unknown','panel=production&refresh=1','panel=ideas&panel=production']){
+  assert.equal((await dashboardV2Request(env,new URL('https://example.test/api/profiles/overview/v2?'+bad),profiles,deps)).status,400);
+ }
+ assert.equal(queued,0);assert.equal(scans,0);assert.equal(fences,0);
+});
