@@ -131,6 +131,7 @@ def main():
             batch[n]={"state":"missing"}
             continue
         batch[n]=queue_evidence(job,key,"recMfHh7Mti4htWBx" if n=="2820" else EXPECTED_REQUESTS.get(n))
+        batch[n]["selection_rechecked"]=job.get("committed_selection_rechecked") is True
         batch[n]["owned"]=bool(job.get("owner"))
         batch[n]["committed_stage"]=job.get("stage")=="awaiting_i4"
         marker={"2726":"spj-c0c373598ab1","2730":"spj-6a93f0452f05"}.get(n)
