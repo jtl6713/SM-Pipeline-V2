@@ -107,3 +107,21 @@ test("picker open and cancel do no search or write, rejected save keeps original
  assert.equal(elements["[role=status]"].textContent,"Uncleared rights");
  assert.equal(idea.library_asset_ids[1],"b");
 });
+
+test("resume is offered only for the same blocked revision owning one Draft, never for a flagged photo",()=>{
+ const {selectedVoDraftResume,selectedVoOwnsSelection}=Function(section("selectedVoOwnsSelection","candidateMediaUiAllowed")+
+   section("automaticSelectedVoIds","selectedVoQueueDescription")+";return {selectedVoDraftResume,selectedVoOwnsSelection}")();
+ const ids=["recAAAAAAAAAAAAA1","recAAAAAAAAAAAAA2","recAAAAAAAAAAAAA3"];
+ const base={candidate_media_editable:true,production_mode:"automatic",production_source:"idea",production_request_links:["recDRAFTAAAAAAAAA"],
+   library_asset_ids:ids,photo_wait_status:"Waiting",selected_vo_pending:{status:"blocked",reason:"idea_changed"}};
+ assert.deepEqual(JSON.parse(JSON.stringify(selectedVoDraftResume(base))),{route:"selected-vo",ids,resume:true,releasePhotoWait:true});
+ assert.equal(selectedVoDraftResume({...base,photo_wait_status:"Not Needed"}).releasePhotoWait,false);
+ assert.equal(selectedVoDraftResume({...base,selected_vo_pending:{status:"blocked",preparation_failure:{asset_id:ids[1]}}}),null);
+ assert.equal(selectedVoDraftResume({...base,selected_vo_pending:{status:"queued"}}),null);
+ assert.equal(selectedVoDraftResume({...base,production_request_links:[]}),null);
+ assert.equal(selectedVoDraftResume({...base,production_request_links:["a","b"]}),null);
+ assert.equal(selectedVoDraftResume({...base,production_mode:"manual"}),null);
+ assert.equal(selectedVoDraftResume({...base,library_asset_ids:ids.slice(0,1)}),null);
+ assert.equal(selectedVoOwnsSelection(base),true);
+ assert.equal(selectedVoOwnsSelection({...base,selected_vo_pending:null}),false);
+});

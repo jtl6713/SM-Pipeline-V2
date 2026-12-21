@@ -67,8 +67,11 @@ export function selectedVoPreparedAssetMatches(asset, identity) {
 }
 export async function writeSelectedVoIntent(env, rest, row, next, {releasePhotoWait = false, productionRoute = null} = {}) {
   if (!row.updated_at || !row.payload) throw fail("Idea revision is unavailable; reopen Manage.");
+  const prior=row.payload[SELECTED_VO_PENDING];
+  // Only the same blocked revision may be resumed across a re-armed wait (#5272).
   if (releasePhotoWait && (!["Waiting","Ready"].includes(row.payload.Studio_Photo_Wait_Status) ||
-      row.payload[SELECTED_VO_PENDING] || next.status!=="queued" || next.selection_revision!==next.id))
+      (prior && !(prior.status==="blocked" && prior.id===next.id && prior.selection_revision===next.id)) ||
+      next.status!=="queued" || next.selection_revision!==next.id))
     throw fail("Photo wait changed; reopen Manage.");
   // Record the exact effective route in the same CAS as the first durable queue intent.
   // Retry/checkpoint writers do not own or replace the configuration.

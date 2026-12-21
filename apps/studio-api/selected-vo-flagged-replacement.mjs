@@ -17,7 +17,7 @@
 import { studioSupabaseConfigured, studioWriteSource, studioPhase6WriteSource, supabaseRest, resolveSupabaseProfileId,
   airtableShapedIdeaFromSupabase, listSupabaseOpenProductionRequestRefsForIdea } from "./supabase-pipeline-reads.mjs";
 import { ideaProductionModeSelect } from "./production-mode-capture.mjs";
-import { candidateMediaIds, candidateMediaPatch, validateCandidateSelection } from "./idea-candidate-media.mjs";
+import { candidateMediaEligible, candidateMediaIds, candidateMediaPatch, validateCandidateSelection } from "./idea-candidate-media.mjs";
 import { selectedVoCandidate, selectedVoMarker, selectedVoMarkerMatches, selectedVoRevisionMatches, selectedVoSceneIdsMatch, SELECTED_VO_MARKER } from "./selected-voiceover-intake.mjs";
 import { SELECTED_VO_PENDING, buildSelectedVoIntent, selectedVoPreparationReceipts } from "./selected-voiceover-pending.mjs";
 import { timedScriptFromNotes, timedScriptDirectiveLine } from "./idea-timed-script.mjs";
@@ -29,6 +29,19 @@ const fail = (status, message) => Object.assign(new Error(message), {status});
 const arr = value => Array.isArray(value) ? value : [];
 const same = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
 const REQUEST_SELECT = "id,airtable_record_id,idea_candidate_id,request_status,master_asset_status,output_plan_status,master_assets,production_job,promoted_content_item_id,production_notes,publish_status,updated_at";
+
+/**
+ * A revision-bound selected-photo intent (queued or blocked) owns the exact
+ * saved selection. Settings saves must not resend photos or re-arm the
+ * acquisition wait for such an Idea (#5272: that made a re-queued swap stop
+ * as "idea_changed").
+ */
+export function selectedVoIntentOwnsSelection(fields) {
+  const p = fields?.[SELECTED_VO_PENDING];
+  return Boolean(candidateMediaEligible(fields || {}) && p?.schema === "studio.selected-vo.pending.1" &&
+    ["queued", "blocked"].includes(p.status) && UUID.test(String(p.id || "")) && p.selection_revision === p.id &&
+    same(p.selected_ids, candidateMediaIds(fields)));
+}
 
 /** The blocked intent names exactly this slot as the reason preparation stopped. */
 export function flaggedReplacementSlot(fields, original) {

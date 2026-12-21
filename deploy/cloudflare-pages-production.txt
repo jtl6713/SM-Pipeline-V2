@@ -5,3 +5,5 @@
 2026-12-20: UI 0.6.1228 release-only verification correction; exact already deployed Worker 819e3735, section GET and asset byte parity, no API change.
 
 2026-12-20 CT — UI 0.6.1229-flagged-draft-swap-5272: Replace image on a flagged photo also when automatic preparation already holds its empty Draft; requires verified Worker 0.10.1397 first.
+
+2026-12-20 CT — UI 0.6.1230-wait-preserve-resume-5272: Resume Automatic Production for a blocked selected-photo Draft; drawer settings saves no longer resend owned photos. Requires verified Worker 0.10.1400 first.
