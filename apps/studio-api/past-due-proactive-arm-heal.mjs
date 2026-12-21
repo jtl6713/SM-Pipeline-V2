@@ -1047,7 +1047,7 @@ export function pastDueFbPhotoIdsReadyCandidate(row, nowMs = Date.now()) {
   // FB2R rewrites the stage to FB2R_RECONCILE and drops the already-posted text,
   // so Reconcile Pending must stay on FB2R instead of being rearmed for FB2.
   if (/^FB2_INVALID_MEDIA$|^FB2_ALREADY_POSTED$|^FB2R_/i.test(stage)
-    || /invalid parameter|already posted/i.test(err)) return false;
+    || /invalid parameter|already posted|native_gallery_existing_provider_media_requires_reconciliation/i.test(`${stage} ${err}`)) return false;
   const ids = parseFbPhotoIdsJson(bag.FB_Photo_IDs_JSON || bag.FB_Photo_IDs);
   if (ids.length < 2 || pastDueFbPhotoSavedSetIncomplete(row, nowMs)) return false;
   const fb = String(row.fb_publish_status || bag.FB_Publish_Status || "").trim();

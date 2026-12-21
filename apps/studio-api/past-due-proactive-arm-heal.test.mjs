@@ -1283,6 +1283,23 @@ test("Invalid parameter / already-posted never arm Photo Media Ready", () => {
   });
   assert.equal(pastDueFbPhotoIdsReadyCandidate(reconciling, NOW), false);
   assert.notEqual(pastDueProactiveArmPatch(reconciling, NOW)?.key, "PAST_DUE_FB_PHOTO_IDS_READY");
+  const providerReconcile = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    auto_publish_enabled: true,
+    selected_clip_count: 2,
+    image_count: 2,
+    error_messages: {
+      FB_Photo_IDs_JSON: '["122137296369474000","122137296417474000"]',
+      Publish_Error_Stage: "native_gallery_existing_provider_media_requires_reconciliation",
+      Publish_Error_Message: "native_gallery_existing_provider_media_requires_reconciliation",
+    },
+  });
+  assert.equal(pastDueFbPhotoIdsReadyCandidate(providerReconcile, NOW), false);
+  assert.notEqual(pastDueProactiveArmPatch(providerReconcile, NOW)?.key, "PAST_DUE_FB_PHOTO_IDS_READY");
 });
 
 test("IG Story with only JPG CDN rebooks +24h instead of create/poll", () => {
