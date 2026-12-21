@@ -506,6 +506,21 @@ def main():
             if advance_cycle(cycles,good,at):
                 last_slot=good[LANES[0]]["slot"]
                 row["verifiedCycle"]=cycles[-1]
+                if m["source_release_run"]=="50814640662":
+                    # One bounded, redacted R2 read. No producer action or database access.
+                    key="recovery/4874/stamp-resume/v1/recI6K8qaiHA7e6VU/spj-c0c373598ab1"
+                    try:
+                        proof=get(prefix+quote(key,safe=""),4096)
+                    except ValueError as exc:
+                        if str(exc)!="cloudflare_read_http_404":
+                            raise
+                        proof={}
+                    matches=(proof.get("job_id")=="spj-c0c373598ab1"
+                             and proof.get("request_id")=="recI6K8qaiHA7e6VU"
+                             and proof.get("revision")=="1838beab-56b9-4085-92b0-8313fb2473e0"
+                             and proof.get("outputs")==[13544,13615,13616,13617,13618,13619]
+                             and integer(proof.get("claimedAt")) and min_at<=proof["claimedAt"]<=now_ms())
+                    row["stamp2726"]=proof.get("state") if matches and proof.get("state") in ("reserved","accepted","unconfirmed") else "unverified"
         observations.append(row)
         print(json.dumps(row,separators=(",",":")),flush=True)
         verified=len(cycles)>=m["required_cycles"]
