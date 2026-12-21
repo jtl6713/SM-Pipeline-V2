@@ -1259,3 +1259,60 @@ test("#4874 adopted accepted narration gets one turn despite earlier unbound att
  assert.equal(first.job.attempts,2);
  assert.deepEqual(pick(first.job),["older"]);
 });
+
+
+test("#4874 unchanged parentless readback does not spend producer attempts or crowd the ready lane",async()=>{
+  const bucket=new FakeR2(),id="recReadyIdea000001",profile="recReadyProfile001",request="recReadyReq000001";
+  const now=Date.parse("2026-12-21T03:00:00Z");
+  const wait={status:"retry_wait",stage:"awaiting_i4_parent",retry_delay_ms:300000,
+      production_request_id:request,last_error:"I4 Content Item not yet committed; existing Submitted request preserved"};
+  await readyProductionEnqueue(bucket,{ideaId:id,profileId:profile});
+  let lease=await readyProductionClaim(bucket,id,"first",now);
+  let job=await readyProductionFinishClaim(bucket,lease,wait,now+100);
+  // First discovery/binding retains history and the normal five-minute wait.
+  assert.equal(job.attempts,1);
+  assert.equal(job.next_attempt_ms,now+100+300000);
+  let tick=job.next_attempt_ms;
+  for(let i=0;i<3;i++){
+    lease=await readyProductionClaim(bucket,id,"observe"+i,tick);
+    assert.equal(lease.job.attempts,2);
+    job=await readyProductionFinishClaim(bucket,lease,wait,tick+100);
+    assert.equal(job.attempts,1);
+    assert.equal(job.production_request_id,request);
+    assert.equal(job.consecutive_parent_wait_observations,i+1);
+    assert.equal(job.next_attempt_ms,tick+100+(i===0?600000:900000));
+    assert.equal(await readyProductionClaim(bucket,id,"early",job.next_attempt_ms-1),null);
+    tick=job.next_attempt_ms;
+  }
+  // Actual committed parent advances normally; no refund and no inherited delay.
+  lease=await readyProductionClaim(bucket,id,"progress",tick);
+  job=await readyProductionFinishClaim(bucket,lease,{...wait,stage:"awaiting_i4",last_error:"I4 parent committed; awaiting guarded destination reconciliation"},tick+100);
+  assert.equal(job.attempts,2);
+  assert.equal(job.consecutive_parent_wait_observations,0);
+  assert.equal(job.next_attempt_ms,tick+100+300000);
+});
+
+test("#4874 a stale or changed parentless observation cannot refund or release a live claim",async()=>{
+  const bucket=new FakeR2(),id="recReadyIdea000001",profile="recReadyProfile001",request="recReadyReq000001";
+  const now=Date.parse("2026-12-21T03:00:00Z");
+  const revision="bc95ff59-9c38-4795-9934-eb7e2b709771";
+  const wait={status:"retry_wait",stage:"awaiting_i4_parent",retry_delay_ms:300000,
+    production_request_id:request,last_error:"I4 Content Item not yet committed; existing Submitted request preserved"};
+  await readyProductionEnqueue(bucket,{ideaId:id,profileId:profile,selectedPhotoIdentity:{production_request_id:request,selection_revision:revision}});
+  let lease=await readyProductionClaim(bucket,id,"first",now);
+  let job=await readyProductionFinishClaim(bucket,lease,wait,now+100);
+  const tick=job.next_attempt_ms;
+  lease=await readyProductionClaim(bucket,id,"original",tick,5000);
+  const stale=await readyProductionFinishClaim(bucket,lease,wait,tick+5000);
+  assert.equal(stale,null);
+  const current=await readyProductionClaim(bucket,id,"current",tick+5001);
+  assert.ok(current);
+  assert.equal(await readyProductionFinishClaim(bucket,lease,wait,tick+5002),null);
+  const unchanged=await readyProductionRead(bucket,id);
+  assert.equal(unchanged.owner,"current");
+  assert.equal(unchanged.attempts,3);
+  const done=await readyProductionFinishClaim(bucket,current,{...wait,last_error:"Unconfirmed transport result"},tick+5003);
+  assert.equal(done.attempts,3);
+  assert.equal(done.selected_photo_revision,revision);
+  assert.equal(done.next_attempt_ms,tick+5003+300000);
+});
