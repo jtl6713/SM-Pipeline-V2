@@ -216,7 +216,7 @@ test("#4874 a single Worker slot serves two selected jobs sequentially with inde
   const src=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
   const start=src.indexOf('stage = "claim";',src.indexOf("async function studioReadyProductionCronResume"));
   const block=src.slice(start,src.indexOf("const outcome =",start));
-  async function run({jobs=["a","b"],slow=false,fail=false,release=true,globalRelease=true,deny=false}={}){
+  async function run({jobs=["a","b"],initialResult=null,slow=false,fail=false,release=true,globalRelease=true,deny=false}={}){
     const events=[];
     let busy=false;
     const deps={
@@ -239,6 +239,7 @@ test("#4874 a single Worker slot serves two selected jobs sequentially with inde
       processReadyProductionClaim:async(_e,_a,_c,lease,options)=>{
         events.push("work"+lease.job.idea_id+options.deferProduce);
         if(fail)throw Error("read unavailable");
+        if(lease.job.idea_id==="a" && initialResult)return initialResult;
         return {status:"awaiting_review"};
       },
       readyProductionFailure:()=>({message:"read unavailable",transient:true}),
@@ -252,6 +253,15 @@ test("#4874 a single Worker slot serves two selected jobs sequentially with inde
   assert.deepEqual(await run({jobs:[]}),[]);
   const first=["claima","workafalse","releasea"];
   assert.deepEqual(await run(),[...first,"claimb","workbtrue","releaseb"]);
+  for(const stage of ["awaiting_i4_parent","waiting_assets","waiting_variants","production_backpressure"]){
+    const initialResult={status:"retry_wait",stage};
+    assert.deepEqual(await run({jobs:["a","b","c"],initialResult}),
+      [...first,"claimb","workbfalse","releaseb","claimc","workctrue","releasec"]);
+    assert.deepEqual(await run({initialResult,release:false}),first);
+  }
+  for(const initialResult of [{status:"unknown"},{status:"retry_wait",stage:"awaiting_i4"},
+      {status:"awaiting_review",stage:"waiting_variants"}])
+    assert.deepEqual(await run({initialResult}),[...first,"claimb","workbtrue","releaseb"]);
   for(const opts of [{slow:true},{fail:true},{release:false},{globalRelease:false}])
     assert.deepEqual(await run(opts),first);
   assert.deepEqual(await run({deny:true}),["claima","denieda","claimb","deniedb"]);
