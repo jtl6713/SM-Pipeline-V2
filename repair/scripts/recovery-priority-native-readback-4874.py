@@ -446,6 +446,13 @@ def attach_idea_qualification(report,envelope,route,now):
             matched+=1
     return "matched_partial" if matched else "no_fresh_revision_match"
 
+def validate_tracked_ideas(value):
+    if (not isinstance(value,list) or not 1<=len(value)<=10
+            or any(not isinstance(v,str) or not IDEA_ID.fullmatch(v) for v in value)
+            or len(set(value))!=len(value)):
+        raise ValueError("exact_idea_scope_invalid")
+    return value
+
 def idea_queue_status(raw,expected,now):
     report=batch_status(raw,expected)
     if report.get("state")=="unverified": return report
@@ -493,6 +500,11 @@ class IdeaBlockerTests(unittest.TestCase):
             with self.assertRaises(ValueError): idea_blocker_inventory(head,{**index,**patch},now+1)
         with self.assertRaises(ValueError): idea_blocker_inventory(head,index,now+600000)
         with self.assertRaises(ValueError): idea_blocker_inventory({**head,"aggregate":{"panels":[]}},index,now)
+    def test_exact_queue_scope_is_bounded_and_unique(self):
+        ids=["rec"+str(i).zfill(14) for i in range(10)]
+        self.assertEqual(validate_tracked_ideas(ids),ids)
+        for invalid in (None,[],ids+[ids[0]],ids[:2]+[ids[0]],["wrong"],[123]):
+            with self.assertRaises(ValueError): validate_tracked_ideas(invalid)
     def test_queue_redaction(self):
         now,key,head,index,q=self.fixture()
         out=idea_queue_status(dict(idea_id=key,status="retry_wait",stage="retry",last_error="asset unavailable private",attempts=12,
@@ -688,6 +700,26 @@ def main():
     if len(bs)!=1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",bs[0].get("bucket_name","")):
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
+    if m.get("verify_exact_idea_queue_only") is True:
+        # Durable known-ID observation after qualification freshness expires.
+        # Exactly the marker-scoped queue keys, no enumeration, database
+        # access, provider call or source mutation; result is not approval.
+        ids=validate_tracked_ideas(m.get("tracked_idea_ids"))
+        results=[]
+        for idea in ids:
+            try:
+                raw=get(prefix+quote("studio/state/ready-production/v1/jobs/"+idea+".json",safe=""),16384)
+                state=idea_queue_status(raw,idea,now_ms())
+            except ValueError as exc:
+                state={"state":"missing" if str(exc)=="cloudflare_read_http_404" else "unverified"}
+            results.append({"id":idea,"queue":state})
+        pins()
+        out={"schema":1,"operation":"exact_idea_queue_receipts_only","sourceVersion":expected_source,
+             "targetVersion":expected_target,"supabaseReads":0,"observedAt":now_ms(),"count":len(ids),"ideas":results}
+        with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as f:
+            json.dump(out,f,indent=2)
+        print("IDEA_EXACT_QUEUE_4874="+json.dumps(out,separators=(",",":")),flush=True)
+        return
     if m.get("verify_idea_qualification_only") is True:
         # Explicit alternative after bounded full Home index response failed.
         # No Home read, no retry/widen, no scanning: only the two pre-existing
