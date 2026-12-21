@@ -72,3 +72,25 @@ test('city-qualified brief uses only existing verified landmark alias; broader a
  assert.equal(automaticPhotoDiscoveryCount(video,rows,profile,()=>null),2);
  assert.deepEqual(existingLibraryNarratedSelection(video,rows,profile,{rejectReason:()=>null}),[id(1),id(2)]);
 });
+
+test('qualified full location is consistent at discovery, selection and handoff (4874)',()=>{
+ const cases=[
+  ['Sierra Madre, Los Angeles County, California','Sierra Madre, Los Angeles County, CA','Sierra Madre, Other County, California'],
+  ['Downtown Los Angeles, California','Downtown Los Angeles, CA','Downtown Los Angeles, Nevada'],
+  ['Monrovia, Los Angeles County, California','Monrovia, Los Angeles County, CA','Monrovia, Los Angeles County, New York'],
+  ['Woodstock, Illinois','Woodstock, IL','Woodstock, New York'],
+ ];
+ for(const [location,alias,wrong] of cases){
+   const video={...fields,Production_Content_Type:'Vertical Short Video',Primary_Location:location,Production_Carousel_Slide_Count_Min:2,Production_Carousel_Slide_Count_Max:3};
+   const valid=[match(1,{Location:location}),match(2,{Location:alias+' , USA'})];
+   const bad=[match(3,{Location:wrong}),match(4,{Location:location,Rights_Status:'Unknown'}),match(5,{Location:location,Content_Profile:[id(70)]}),
+     match(6,{Location:location,'Google Drive File ID':'drive1'}),match(7,{Location:location,Asset_Status:'Retired'}),match(8,{Location:location},{confidence:'medium'})];
+   const rows=[...bad,...valid],reject=()=>null;
+   assert.equal(automaticPhotoDiscoveryCount(video,rows,profile,reject),2,location);
+   const selected=existingLibraryNarratedSelection(video,rows,profile,{rejectReason:reject});
+   assert.deepEqual(selected,[id(1),id(2)],location);
+   const committed={...video,Studio_Candidate_Manual_Selection:true,Studio_Candidate_Auto_Assigned_Ids:selected,Studio_Photo_Wait_Status:'Not Needed'};
+   for(const photo of valid)assert.equal(automaticNarratedAsset(committed,photo.record,profile,reject)?.id,photo.id,location);
+   for(const photo of [bad[0],bad[1],bad[2],bad[4]])assert.equal(automaticNarratedAsset({...committed,Studio_Candidate_Auto_Assigned_Ids:[photo.id]},photo.record,profile,reject),null,location);
+ }
+});
