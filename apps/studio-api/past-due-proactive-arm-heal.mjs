@@ -625,8 +625,15 @@ export function pastDueFbPhotoPublishingNoPostCandidate(row, nowMs = Date.now())
   }
   const bag = bagOf(row);
   if (String(bag.Platform_Post_ID || bag.Platform_Media_ID || "").trim()) return false;
-  const pub = String(row.publish_status || "").trim();
+  const stage = String(bag.Publish_Error_Stage || "").trim();
+  const err = String(bag.Publish_Error_Message || "").trim();
   const fbStatus = String(row.fb_publish_status || bag.FB_Publish_Status || "").trim();
+  // Already-posted photos stay on FB2R. Rewinding to FB0 would clear the saved
+  // photo ids and risk a second Page post.
+  if (/^Reconcile Pending$/i.test(fbStatus)
+    || /^FB2_ALREADY_POSTED$|^FB2R_/i.test(stage)
+    || /already posted/i.test(err)) return false;
+  const pub = String(row.publish_status || "").trim();
   return /^Publishing$/i.test(pub) || /^Publishing$/i.test(fbStatus);
 }
 
@@ -1037,13 +1044,16 @@ export function pastDueFbPhotoIdsReadyCandidate(row, nowMs = Date.now()) {
   const stage = String(bag.Publish_Error_Stage || "").trim();
   const err = String(bag.Publish_Error_Message || "").trim();
   // Already-posted → FB2R. Other Invalid parameter → FB0/FB1 recreate. Never FB2.
-  if (/^FB2_INVALID_MEDIA$|^FB2_ALREADY_POSTED$/i.test(stage)
+  // FB2R rewrites the stage to FB2R_RECONCILE and drops the already-posted text,
+  // so Reconcile Pending must stay on FB2R instead of being rearmed for FB2.
+  if (/^FB2_INVALID_MEDIA$|^FB2_ALREADY_POSTED$|^FB2R_/i.test(stage)
     || /invalid parameter|already posted/i.test(err)) return false;
   const ids = parseFbPhotoIdsJson(bag.FB_Photo_IDs_JSON || bag.FB_Photo_IDs);
   if (ids.length < 2 || pastDueFbPhotoSavedSetIncomplete(row, nowMs)) return false;
   const fb = String(row.fb_publish_status || bag.FB_Publish_Status || "").trim();
   if (/^Photo Media Ready$/i.test(fb)) return false;
   if (/^Published Pending Finalize$/i.test(fb)) return false;
+  if (/^Reconcile Pending$/i.test(fb)) return false;
   const pub = String(row.publish_status || "").trim();
   return /^(Ready to Publish|Ready to Schedule|Publishing)$/i.test(pub)
     || /^(Ready for Assets|Ready for Photo Media|Preparing|Retry Pending)$/i.test(fb);

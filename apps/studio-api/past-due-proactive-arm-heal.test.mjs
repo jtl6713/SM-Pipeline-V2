@@ -36,6 +36,7 @@ import {
   pastDueIgReelStaleLockCandidate,
   pastDueIgReelCdnPreviewArmCandidate,
   pastDueFbPhotoStaleLockCandidate,
+  pastDueFbPhotoPublishingNoPostCandidate,
   pastDueFbPhotoIdsReadyCandidate,
   pastDueFbPhotoSavedSetIncomplete,
   parseFbPhotoIdsJson,
@@ -553,6 +554,21 @@ test("FB Photo Publishing with no post id returns to Ready for Assets", () => {
   });
   const kept = pastDueProactiveArmPatch(withPost, NOW);
   assert.notEqual(kept?.key, "PAST_DUE_FB_PHOTO_PUBLISHING_NO_POST");
+  const alreadyPosted = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Publishing",
+    fb_publish_status: "Reconcile Pending",
+    auto_publish_enabled: true,
+    error_messages: {
+      FB_Photo_IDs_JSON: '["122137296369474000","122137296417474000"]',
+      Publish_Error_Stage: "FB2_ALREADY_POSTED",
+      Publish_Error_Message: "These photos were already posted. subcode=1366051",
+    },
+  });
+  assert.equal(pastDueFbPhotoPublishingNoPostCandidate(alreadyPosted, NOW), false);
+  assert.notEqual(pastDueProactiveArmPatch(alreadyPosted, NOW)?.key, "PAST_DUE_FB_PHOTO_PUBLISHING_NO_POST");
 });
 
 test("approved_manifest_source_invalid FB Photo rebooks +24h", () => {
@@ -1250,6 +1266,23 @@ test("Invalid parameter / already-posted never arm Photo Media Ready", () => {
     },
   });
   assert.equal(pastDueFbPhotoIdsReadyCandidate(already, NOW), false);
+  const reconciling = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Publishing",
+    fb_publish_status: "Reconcile Pending",
+    auto_publish_enabled: true,
+    selected_clip_count: 2,
+    image_count: 2,
+    error_messages: {
+      FB_Photo_IDs_JSON: '["122136090741476558","122136090801476558"]',
+      Publish_Error_Stage: "FB2R_RECONCILE",
+      Publish_Error_Message: "FB2R found no exact recent Page message match. Reconciliation attempt 1.",
+    },
+  });
+  assert.equal(pastDueFbPhotoIdsReadyCandidate(reconciling, NOW), false);
+  assert.notEqual(pastDueProactiveArmPatch(reconciling, NOW)?.key, "PAST_DUE_FB_PHOTO_IDS_READY");
 });
 
 test("IG Story with only JPG CDN rebooks +24h instead of create/poll", () => {
