@@ -7,7 +7,7 @@ from pathlib import Path
 SOURCE="chicagoshining-studio-api"
 # Exact original seven and five unresolved, separately tracked families. No list.
 SCOPE={"2612":"rec8NSGmpRxgTJxg3","2726":"recJzPmXMsh8v5CK7","2730":"recjuTZF0yTuriG6R","2731":"recIV4WRgXrVMDYlt","2732":"rece9O5Xsnyxf00xr","2734":"recaqxmhGEcRY2RBw","2736":"reczGgyAGWBYU8twq","2771":"recaLiomwDRC2CUhu","2794":"recnWmPeJG9nIE5nG","2800":"recbEwC9KhJAGptb6","2806":"recdt8DCLLH6VdNVu","2810":"reclWRgrGRtczbdia"}
-EXPECTED_REQUESTS={"2612":"recmwY7jYYQ2284eC","2726":"recI6K8qaiHA7e6VU","2730":"recZpCyI1d6oVWFxQ","2731":"recquOnbdLBmq8xQm","2732":"recuhWyU87N7adsoh","2734":"rec3hyPPD130IQbqE","2736":"recKSOGHbVaWpSsb8","2771":"rec52Aulk3HJegJCU","2794":"recGRguoq1bpdSPL4"}
+EXPECTED_REQUESTS={"2820":"recMfHh7Mti4htWBx","2612":"recmwY7jYYQ2284eC","2726":"recI6K8qaiHA7e6VU","2730":"recZpCyI1d6oVWFxQ","2731":"recquOnbdLBmq8xQm","2732":"recuhWyU87N7adsoh","2734":"rec3hyPPD130IQbqE","2736":"recKSOGHbVaWpSsb8","2771":"rec52Aulk3HJegJCU","2794":"recGRguoq1bpdSPL4"}
 batch_status=runpy.run_path("repair/scripts/recovery-priority-native-readback-4874.py")["batch_status"]
 def classify(error):
     if not isinstance(error,str) or not error:return []
@@ -129,8 +129,9 @@ def main():
         marker={"2726":"spj-c0c373598ab1","2730":"spj-6a93f0452f05"}.get(n)
         if marker:
             try:
-                get(prefix+quote("recovery/4874/submitted-stamp/"+marker+".json",safe=""),16384)
+                receipt=get(prefix+quote("recovery/4874/submitted-stamp/"+marker+".json",safe=""),16384)
                 batch[n]["fenced"]=True
+                batch[n]["receipt_matches"]=isinstance(receipt,dict) and receipt.get("idea")==key and receipt.get("job")==marker and receipt.get("request")==EXPECTED_REQUESTS[n]
             except ValueError as e:
                 if str(e)!="cloudflare_read_http_404":raise
                 batch[n]["fenced"]=False
