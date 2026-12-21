@@ -48,6 +48,10 @@ def queue_evidence(job,key,expected_request=None):
         result["parent_wait_observation_count"]=count
     if job.get("last_error") in {"stamp_4874_"+v for v in ("owner","already_reserved","idea","request","snapshot","plan","canonical_owner","destinations_or_parent","lease","concurrent","handoff_unconfirmed","preflight")}:
         result["stamp_check"]=job["last_error"]
+    deadline=job.get("next_attempt_ms")
+    if type(deadline) is int and 0<deadline<10**13:
+        from datetime import datetime,timezone
+        result["eligible_utc"]=datetime.fromtimestamp(deadline/1000,timezone.utc).isoformat()
     result["tags"]=classify(job.get("last_error"))
     return result
 

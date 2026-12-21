@@ -2377,7 +2377,9 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
     if unresolved_launches:
         # Do not infer completion or propagate any unresolved media. Avoid
         # two full family re-reads on this still-pending path.
-        raise StepWait("Rendering (selected_photo_launch_requires_reconciliation)")
+        # Release the governed producer immediately. An ambiguous launch has
+        # no verified downstream owner, so retain the ordinary retry budget.
+        raise PreparedRecoveryWait("Rendering (selected_photo_launch_requires_reconciliation)")
     ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in ctx["outputs"]]
     # Rebuild after T1/R5 mutations so a Pending YouTube Short that was solo at
     # plan time can still inherit the Instagram Final_File_URL.
