@@ -11,6 +11,7 @@ import { committedItem4FamilyIssue } from "./quality-committed-fanout-20261213.m
 import {
   supabaseRest, airtableShapedOutputFromSupabase,
 } from "./supabase-pipeline-reads.mjs";
+import { makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
 import { evaluateReviewPackage, formalFactoryApprovalReady, verifyReviewImages } from "./review-package-readiness.mjs";
 import { ordinaryTikTokPhotoSnapshot } from "./ordinary-tiktok-photo-guard.mjs";
 import {
@@ -44,6 +45,10 @@ const FACTORY_APPROVAL_SELECT = [
   "platform_publish_response", "platform_publish_response_text",
 ].join(",");
 const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
+// #5098: the profile reads only need the time zone from platform_setup
+// (~3.3 KB per profile); project its two keys (JSON values, same order).
+const PROFILE_ZONE_FIELDS = "id,airtable_record_id,market_name,tz_upper:platform_setup->Timezone,tz_lower:platform_setup->timezone";
+const setupZone = profile => profile.tz_upper || profile.tz_lower;
 const priorApprovalState = row => ["Approved for Publishing", "Published"].includes(String(row?.output_status || ""))
   || String(row?.review_status || "") === "Approved"
   || String(row?.publish_status || "") === "Published";
@@ -77,9 +82,13 @@ const validIds = ids => {
 };
 const listFilter = values => "in.(" + [...new Set(values)].map(encodeURIComponent).join(",") + ")";
 
-export async function factorySupabaseApprovalRows(env, ids) {
+export async function factorySupabaseApprovalRows(env, ids, { bagCache = makeDashboardRowCache(env, "reservation-bags"), now = Date.now() } = {}) {
   const unique = validIds(ids);
-  const rows = await supabaseRest(env,
+  // #5098: identical rows; unchanged JSON bags reused by row version (see
+  // reservationRowsReusingBags), otherwise the original single read.
+  const rest = query => supabaseRest(env, query);
+  const reused = bagCache ? await reservationRowsReusingBags(rest, unique, FACTORY_APPROVAL_SELECT, bagCache, now).catch(() => null) : null;
+  const rows = reused || await rest(
     "platform_outputs?airtable_record_id=" + listFilter(unique) + "&select=" + FACTORY_APPROVAL_SELECT + "&limit=21");
   if (!Array.isArray(rows) || rows.length !== unique.length) {
     throw Error("Factory Supabase output selection missing or ambiguous; no approval accepted");
@@ -144,14 +153,14 @@ export async function factorySupabaseApprovalRows(env, ids) {
     throw Error("Factory Supabase profile ownership unavailable");
   }
   const profiles = await supabaseRest(env,
-    "content_profiles?id=" + listFilter(profileUuids) + "&select=id,airtable_record_id,market_name,platform_setup&limit=21");
+    "content_profiles?id=" + listFilter(profileUuids) + "&select=" + PROFILE_ZONE_FIELDS + "&limit=21");
   if (!Array.isArray(profiles) || profiles.length !== profileUuids.length) {
     throw Error("Factory Supabase profile ownership incomplete");
   }
   const profileMap = new Map(profiles.map(row => [row.id, row.airtable_record_id]));
   const profileMarkets = new Map(profiles.map(row => [row.id, row.market_name]));
   const profileZones = new Map(profiles.map(row => [row.id, maeNormalizeTimeZone(
-    row.platform_setup?.Timezone || row.platform_setup?.timezone || maeTimeZoneFromTheme(row.market_name),
+    setupZone(row) || maeTimeZoneFromTheme(row.market_name),
   )]));
   const result = new Map();
   for (const id of unique) {
@@ -224,21 +233,68 @@ export async function factorySupabaseApprovalReceiptRows(env, ids, {
 // canonical PostgreSQL snapshot, retaining the complete exact CAS projection.
 // Explicit FK hints are intentional; an ambiguous or missing relationship
 // fails closed. No occupancy/result caching and no fallback after mutation.
-export async function factorySupabaseReservationRows(env, ids, { rest = (query) => supabaseRest(env,query) } = {}) {
+// #5098: the one exception is byte reuse, not result caching. Every column and
+// embed is read live in the same snapshot as before; only the three large
+// JSON bags of a row whose studio_row_version is unchanged since they were
+// stored are reused (same version = no UPDATE since = identical bytes), and
+// at most for an hour. Any doubt makes the original single full read.
+const RESERVATION_BAGS = ["error_messages", "selected_assets", "render_clip_list"];
+const BAG_REUSE_MS = 60 * 60 * 1000;
+const bagVersion = value => Number.isSafeInteger(value) && value > 0;
+async function reservationRowsReusingBags(rest, unique, select, cache, now) {
+  const fields = FACTORY_APPROVAL_SELECT.split(",");
+  const live = select.split(",").filter(field => !RESERVATION_BAGS.includes(field)).join(",");
+  if (live.split(",").length !== select.split(",").length - RESERVATION_BAGS.length) return null;
+  const rows = await rest("platform_outputs?airtable_record_id="+listFilter(unique)+"&select="+live+",studio_row_version&limit=21");
+  if (!Array.isArray(rows) || rows.length !== unique.length) return null;
+  const bags = new Map(), missing = [];
+  for (const row of rows) {
+    const id = row?.airtable_record_id;
+    if (!unique.includes(id) || bags.has(id) || !bagVersion(row.studio_row_version)) return null;
+    const stored = await cache.load(id);
+    const fresh = stored && stored.schema === 1 && stored.id === id && stored.version === row.studio_row_version
+      && Number.isFinite(stored.savedAt) && stored.savedAt <= now && now - stored.savedAt < BAG_REUSE_MS
+      && stored.bags && RESERVATION_BAGS.every(key => Object.hasOwn(stored.bags, key));
+    if (fresh) bags.set(id, stored.bags); else { bags.set(id, null); missing.push(id); }
+  }
+  if (missing.length) {
+    const page = await rest("platform_outputs?airtable_record_id="+listFilter(missing)+"&select=airtable_record_id,studio_row_version,"+RESERVATION_BAGS.join(",")+"&limit=21");
+    if (!Array.isArray(page) || page.length !== missing.length) return null;
+    for (const item of page) {
+      const id = item?.airtable_record_id, row = rows.find(r => r.airtable_record_id === id);
+      // Changed between the two reads: not one snapshot, use the original read.
+      if (!missing.includes(id) || bags.get(id) !== null || !row || item.studio_row_version !== row.studio_row_version) return null;
+      const value = Object.fromEntries(RESERVATION_BAGS.map(key => [key, item[key] ?? null]));
+      bags.set(id, value);
+      await cache.save(id, { schema: 1, id, version: item.studio_row_version, savedAt: now, bags: value });
+    }
+  }
+  // Rebuild each row in the original select order.
+  return rows.map(row => {
+    const out = {};
+    for (const field of fields) out[field] = RESERVATION_BAGS.includes(field) ? bags.get(row.airtable_record_id)[field] : row[field];
+    // Embeds (reservation read only) follow the columns, as in the original select.
+    for (const key of Object.keys(row)) if (!(key in out) && key !== "studio_row_version") out[key] = row[key];
+    return out;
+  });
+}
+
+export async function factorySupabaseReservationRows(env, ids, { rest = (query) => supabaseRest(env,query), bagCache = makeDashboardRowCache(env, "reservation-bags"), now = Date.now() } = {}) {
   if (env.STUDIO_3096_MAE_JOINED_READ_DISABLED === "true")
     return factorySupabaseApprovalRows(env, ids);
   const unique = validIds(ids);
-  const profileFields = "id,airtable_record_id,market_name,platform_setup";
+  const profileFields = PROFILE_ZONE_FIELDS;
   const select = FACTORY_APPROVAL_SELECT
     + ",reservation_content:content_items!platform_outputs_content_item_id_fkey(id,airtable_record_id,content_profile_id,reservation_profile:content_profiles!content_items_content_profile_id_fkey("+profileFields+"))"
     + ",reservation_direct_profile:content_profiles!platform_outputs_content_profile_id_fkey("+profileFields+")";
-  const rows = await rest("platform_outputs?airtable_record_id="+listFilter(unique)+"&select="+select+"&limit=21");
+  const reused = bagCache ? await reservationRowsReusingBags(rest, unique, select, bagCache, now).catch(() => null) : null;
+  const rows = reused || await rest("platform_outputs?airtable_record_id="+listFilter(unique)+"&select="+select+"&limit=21");
   if (!Array.isArray(rows) || rows.length !== unique.length)
     throw Error("MAE canonical output selection missing or ambiguous");
   const result = new Map();
   const object = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
   const zoneOf = profile => maeNormalizeTimeZone(
-    profile.platform_setup?.Timezone || profile.platform_setup?.timezone || maeTimeZoneFromTheme(profile.market_name));
+    setupZone(profile) || maeTimeZoneFromTheme(profile.market_name));
   for (const joined of rows) {
     if (!object(joined)) throw Error("MAE canonical output projection invalid");
     const {reservation_content:content,reservation_direct_profile:directProfile,...row} = joined;

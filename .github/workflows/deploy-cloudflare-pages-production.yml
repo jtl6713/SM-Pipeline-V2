@@ -253,9 +253,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ! grep -Eq '0\.6\.1111-owner-manual-action-3255|0\.6\.1129-existing-photo-override|0\.6\.1184-story-remix-4324|0\.6\.1164-scoped-mix-4324|0\.6\.1166-factory-reconcile-2847|0\.6\.1170-idea-photo-requirements|0\.6\.1172-idea-mixed-media-progress|0\.6\.1179-verified-library-media|0\.6\.1192-photo-set-resume-4522|0\.6\.1194-recovery-hold-clarity|0\.6\.1200-profile-handoff-4632|0\.6\.1201-profile-handoff-4632|0\.6\.1202-hialeah-photo-picker-3334|0\.6\.1203-existing-photo-selection' apps/studio-web/index.html; then exit 0; fi
+          if ! grep -Eq '0\.6\.1111-owner-manual-action-3255|0\.6\.1129-existing-photo-override|0\.6\.1184-story-remix-4324|0\.6\.1164-scoped-mix-4324|0\.6\.1166-factory-reconcile-2847|0\.6\.1170-idea-photo-requirements|0\.6\.1172-idea-mixed-media-progress|0\.6\.1179-verified-library-media|0\.6\.1192-photo-set-resume-4522|0\.6\.1194-recovery-hold-clarity|0\.6\.1200-profile-handoff-4632|0\.6\.1201-profile-handoff-4632|0\.6\.1202-hialeah-photo-picker-3334|0\.6\.1203-existing-photo-selection|0\.6\.1226-render-history|0\.6\.1227-home-section-refresh' apps/studio-web/index.html; then exit 0; fi
           attempts=60
-          if grep -Eq '0\.6\.1184-story-remix-4324|0\.6\.1164-scoped-mix-4324|0\.6\.1166-factory-reconcile-2847|0\.6\.1170-idea-photo-requirements|0\.6\.1172-idea-mixed-media-progress|0\.6\.1179-verified-library-media|0\.6\.1192-photo-set-resume-4522|0\.6\.1194-recovery-hold-clarity|0\.6\.1200-profile-handoff-4632|0\.6\.1201-profile-handoff-4632|0\.6\.1202-hialeah-photo-picker-3334|0\.6\.1203-existing-photo-selection' apps/studio-web/index.html; then attempts=300; fi
+          if grep -Eq '0\.6\.1184-story-remix-4324|0\.6\.1164-scoped-mix-4324|0\.6\.1166-factory-reconcile-2847|0\.6\.1170-idea-photo-requirements|0\.6\.1172-idea-mixed-media-progress|0\.6\.1179-verified-library-media|0\.6\.1192-photo-set-resume-4522|0\.6\.1194-recovery-hold-clarity|0\.6\.1200-profile-handoff-4632|0\.6\.1201-profile-handoff-4632|0\.6\.1202-hialeah-photo-picker-3334|0\.6\.1203-existing-photo-selection|0\.6\.1226-render-history|0\.6\.1227-home-section-refresh' apps/studio-web/index.html; then attempts=300; fi
           for attempt in $(seq 1 "$attempts"); do
             state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" \
               --jq '[.statuses[] | select(.context=="production/studio-api-worker")][0].state // "pending"')
@@ -271,6 +271,23 @@ jobs:
           done
           echo "Exact Worker deployment not verified; refusing Pages upload." >&2
           exit 1
+
+      - name: Require exact verified #5348 Worker before section-refresh Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! grep -Fq '0.6.1228-home-section-refresh' apps/studio-web/index.html; then exit 0; fi
+          worker_sha=819e373518621e624c76d22c2b0746179979dc49
+          git fetch --no-tags --depth=1 origin "$worker_sha"
+          if ! git diff --quiet "$worker_sha" "$GITHUB_SHA" -- apps/studio-api ':(exclude)apps/studio-api/profiles-overview-deployment-contract.test.mjs'; then
+            echo "Worker source changed since the exact #5348 release; refusing Pages upload." >&2
+            exit 1
+          fi
+          state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$worker_sha/status" --jq '[.statuses[] | select(.context=="production/studio-api-worker")][0].state // "pending"')
+          test "$state" = success
+          echo "home_section_worker_verified=$worker_sha"
 
       - name: Require exact verified #4615 Worker before mode-media Pages
         env:
@@ -508,9 +525,11 @@ jobs:
               OVERVIEW_CODE=$(curl -sS -L -o /tmp/live-overview.js -w '%{http_code}' "$LATEST_URL$EXPECTED_OVERVIEW_URL" || true)
             fi
             test "$OVERVIEW_CODE" = "200"
-            require_match '/api/profiles/overview/refresh' /tmp/live-overview.js "pages.dev force-refresh route"
-            require_match 'min_generation=' /tmp/live-overview.js "pages.dev generation barrier"
-            require_match 'Updated just now' /tmp/live-overview.js "pages.dev authoritative refresh status"
+            require_match '/api/profiles/overview?section=' /tmp/live-overview.js "pages.dev scoped section route"
+            require_match 'sectionSnapshots.set(id,saved)' /tmp/live-overview.js "pages.dev independent section snapshot"
+            require_match 'state.deferred = true' /tmp/live-overview.js "pages.dev initial-load-only guard"
+            if grep -Fq '/api/profiles/overview/refresh' /tmp/live-overview.js; then echo "Obsolete whole Home refresh route served" >&2; exit 1; fi
+            cmp "apps/studio-web$EXPECTED_OVERVIEW_PATH" /tmp/live-overview.js
             CSS_CODE=$(curl -sS -L "${ACCESS_HEADERS[@]}" -o /tmp/live-home-density.css -w '%{http_code}' "$LATEST_URL$EXPECTED_DENSITY_CSS_URL" || true)
             if [[ "$CSS_CODE" != "200" ]]; then
               CSS_CODE=$(curl -sS -L -o /tmp/live-home-density.css -w '%{http_code}' "$LATEST_URL$EXPECTED_DENSITY_CSS_URL" || true)
@@ -571,9 +590,11 @@ jobs:
             -w '%{http_code}' \
             "$CUSTOM_URL$EXPECTED_OVERVIEW_URL" || true)
           test "$CUSTOM_OVERVIEW_CODE" = "200"
-          require_match '/api/profiles/overview/refresh' /tmp/custom-overview.js "custom-domain force-refresh route"
-          require_match 'min_generation=' /tmp/custom-overview.js "custom-domain generation barrier"
-          require_match 'Updated just now' /tmp/custom-overview.js "custom-domain authoritative refresh status"
+          require_match '/api/profiles/overview?section=' /tmp/custom-overview.js "custom-domain scoped section route"
+          require_match 'sectionSnapshots.set(id,saved)' /tmp/custom-overview.js "custom-domain independent section snapshot"
+          require_match 'state.deferred = true' /tmp/custom-overview.js "custom-domain initial-load-only guard"
+          if grep -Fq '/api/profiles/overview/refresh' /tmp/custom-overview.js; then echo "Obsolete whole Home refresh route served" >&2; exit 1; fi
+          cmp "apps/studio-web$EXPECTED_OVERVIEW_PATH" /tmp/custom-overview.js
           CUSTOM_CSS_CODE=$(curl -sS \
             "${ACCESS_HEADERS[@]}" \
             -o /tmp/custom-home-density.css \
@@ -651,6 +672,25 @@ jobs:
             cmp apps/studio-web/assets/autonomous-handoff-health-1201.js /tmp/custom-ideas-handoff.js
             echo "ideas_handoff_custom_domain_exact_bytes=PASS"
             echo "ideas_handoff_custom_domain_asset_verify=PASS"
+          fi
+          if [[ "$EXPECTED_LABEL" == "0.6.1226" ]]; then
+            for asset in work-activity.mjs work-activity.css; do
+              url="/assets/$asset?v=0.6.1226-render-history"
+              require_match "$url" /tmp/custom-index.html "Render history cache-busted asset"
+              curl -fsS "${ACCESS_HEADERS[@]}" "$CUSTOM_URL$url" -o "/tmp/custom-$asset"
+              cmp "apps/studio-web/assets/$asset" "/tmp/custom-$asset"
+            done
+            echo "render_history_custom_domain_assets=PASS"
+          fi
+          if [[ "$EXPECTED_LABEL" == "0.6.1227" || "$EXPECTED_LABEL" == "0.6.1228" ]]; then
+            for asset in home-dashboard-v2.mjs all-profiles-overview-1007.js; do
+              url=$(grep -oE "/assets/$asset\\?v=0\\.6\\.122[78]-home-section-refresh[^\"[:space:]]*" apps/studio-web/index.html | head -n 1)
+              test -n "$url"
+              require_match "$url" /tmp/custom-index.html "Section refresh cache-busted asset"
+              curl -fsS "${ACCESS_HEADERS[@]}" "$CUSTOM_URL$url" -o "/tmp/custom-$asset"
+              cmp "apps/studio-web/assets/$asset" "/tmp/custom-$asset"
+            done
+            echo "home_section_refresh_custom_domain_assets=PASS"
           fi
           echo "custom_domain_verified_ui=$EXPECTED_LABEL"
           echo "custom_domain_verified_build_id=$EXPECTED_BUILD_ID"

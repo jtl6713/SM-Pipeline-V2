@@ -54,6 +54,9 @@ function buildR5DoneCallbackRequest(job, env = process.env) {
         url,
         init: {
             method: 'POST',
+            // #5217: never follow a redirect (e.g. a Cloudflare Access login
+            // page); it would be logged as a successful callback.
+            redirect: 'manual',
             headers: {
                 Authorization: `Bearer ${secret}`,
                 'Content-Type': 'application/json',
@@ -71,8 +74,21 @@ function buildR5DoneCallbackRequest(job, env = process.env) {
     };
 }
 
+// Log line for the callback response. Only a 2xx from Studio is delivered;
+// a redirect (manual 3xx or opaque redirect) means the request never reached
+// the Worker. Never includes headers, the Location target or the secret.
+function describeR5CallbackResponse(response) {
+    const status = Number(response?.status) || 0;
+    if (response?.type === 'opaqueredirect' || (status >= 300 && status < 400)) {
+        return `Studio R5 ping redirected (HTTP ${status}); not delivered, the scheduled R5 poll will collect this render`;
+    }
+    if (status >= 200 && status < 300) return `Studio R5 ping HTTP ${status}`;
+    return `Studio R5 ping rejected (HTTP ${status}); the scheduled R5 poll will collect this render`;
+}
+
 module.exports = {
     DEFAULT_R5_DONE_CALLBACK_URL,
     buildR5DoneCallbackRequest,
+    describeR5CallbackResponse,
     loadR5CallbackSecretFromEnvFile,
 };

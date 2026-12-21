@@ -47,6 +47,7 @@ on:
     branches: [main]
     paths:
       - 'deploy/cloudflare-worker-production.txt'
+      - 'deploy/home-source-activation-5098.json'
       - 'deploy/mae-profile-wave-3159.json'
       - 'deploy/quality-native-rebuild-canary.json'
       - 'deploy/issue2593-ferry-typed-resume.txt'
@@ -56,6 +57,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   statuses: write
 
 concurrency:
@@ -81,9 +83,57 @@ jobs:
       BOOTSTRAP_CONFIRMATION: ${{ inputs.bootstrap_confirmation || '' }}
       ENABLE_PROFILE_SUMMARY_SHADOW: ${{ inputs.enable_profile_summary_shadow || 'false' }}
       PROFILE_SUMMARY_SHADOW_CONFIRMATION: ${{ inputs.profile_summary_shadow_confirmation || '' }}
+      HOME_SOURCE_ACTIVATION_5098: 'false'
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+      - name: Determine exact one-shot Home source activation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest=deploy/home-source-activation-5098.json
+          source=apps/studio-api/home-visibility-fence-5098.mjs
+          enabled=false
+          if grep -Fxq 'export const HOME_VISIBILITY_FENCE_5098_ENABLED=true;' "$source"; then enabled=true; fi
+          if [[ ! -f "$manifest" ]]; then
+            test "$enabled" = false
+            exit 0
+          fi
+          git fetch --quiet --depth=2 origin "$GITHUB_SHA"
+          if git diff --name-only "$GITHUB_SHA^1" "$GITHUB_SHA" -- "$manifest" | grep -Fxq "$manifest"; then
+            echo 'HOME_SOURCE_ACTIVATION_5098=true' >> "$GITHUB_ENV"
+            # One push-triggered protected release, never a dispatch or re-run.
+            test "$GITHUB_EVENT_NAME" = push
+            test "$GITHUB_RUN_ATTEMPT" = 1
+            test "$enabled" = true
+            # This commit is only the approved source switch plus immutable marker.
+            test "$(git diff --name-only "$GITHUB_SHA^1" "$GITHUB_SHA" | sort)" = "$(printf '%s\n' "$source" "$manifest" | sort)"
+            test "$STUDIO_PRODUCTION_SUPABASE_PROJECT_REF" = vkwvscgisqsbuwagdvtb
+            jq -e '.schema=="home-source-activation-5098-v1" and .action=="activate" and .project_ref=="vkwvscgisqsbuwagdvtb" and .sql_blob=="735c63cac72de4a270b0981d4b85124e01951515" and (.migration_receipt_comment_id|type=="number" and .>0)' "$manifest" >/dev/null
+            test "$(git hash-object docs/supabase-migration/phase1-demand-refresh/001_home_visibility_fence.sql)" = 735c63cac72de4a270b0981d4b85124e01951515
+            # GitHub's path history may identify the PR content commit rather
+            # than this main merge. Record both receipt identities, never guess.
+            marker_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=$GITHUB_SHA&path=$manifest&per_page=1" --jq '.[0].sha')
+            [[ "$marker_commit" =~ ^[0-9a-f]{40}$ ]]
+            printf '%s' "$marker_commit" >/tmp/home-5098-marker-commit.txt
+            echo 'home_source_activation_5098=exact_reviewed_manifest'
+          elif [[ "$enabled" == true ]]; then
+            # Do not let another deploy silently reactivate a failed version.
+            # The marker is an immutable activation event, not desired state.
+            activation=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=$GITHUB_SHA&path=$manifest&per_page=1" --jq '.[0].sha')
+            test -n "$activation"
+            gh api "repos/$GITHUB_REPOSITORY/commits/$activation/status" --jq '.statuses' > /tmp/home-5098-activation-status.json
+            target=$(jq -er 'map(select(.context=="production/studio-home-source-5098")) | .[0] | select(.state=="success") | .target_url' /tmp/home-5098-activation-status.json)
+            prefix="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/"
+            [[ "$target" == "$prefix"* ]]
+            activation_run=${target#"$prefix"}
+            [[ "$activation_run" =~ ^[0-9]+$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$activation_run" > /tmp/home-5098-activation-run.json
+            jq -e '.name=="Deploy Studio API Worker Production" and .event=="push" and .head_branch=="main" and .run_attempt==1 and .status=="completed" and .conclusion=="success"' /tmp/home-5098-activation-run.json >/dev/null
+          fi
+
       - name: Require verified initial scoped mix release before activation
         env:
           GH_TOKEN: ${{ github.token }}
@@ -804,6 +854,7 @@ jobs:
           test -n "$ACTIVE"
           test "$ACTIVE" != "$BEFORE"
           printf '%s' "$ACTIVE" >/tmp/active-after.txt
+          if [[ "$HOME_SOURCE_ACTIVATION_5098" == true ]]; then date +%s%3N >/tmp/home-5098-active-at.txt; fi
           version_ok=0
           for i in 1 2 3 4 5; do
             if curl -fsS "$API/versions/$ACTIVE" -H "$AUTH" -o /tmp/version-after.json; then
@@ -1101,6 +1152,20 @@ jobs:
                     checked_profiles:r.checked_profiles,status:r.status,finding_count:Array.isArray(r.findings)?r.findings.length:null},
                     {headers:{"Cache-Control":"no-store"}});
                 }catch{return Response.json({ok:false,status:"unavailable"},{status:503});}
+              }
+              // Home source activation canary: exactly one owner-authorized GET,
+              // no refresh, query forwarding, private head token or row payload.
+              if (url.pathname === "/$TOKEN/home-source-proof-5098") {
+                if(request.method!=="GET"||url.search)return new Response("Invalid proof request",{status:400});
+                const internal=new Request("https://studio.chicagoshining.com/api/profiles/overview/v2?proof_only=1",{
+                  method:"GET",headers:{"Cf-Access-Authenticated-User-Email":"joseph.t.logan@gmail.com","Origin":"https://studio.chicagoshining.com","Accept":"application/json"}
+                });
+                const response=await env.STUDIO_API.fetch(internal);
+                const d=await response.json().catch(()=>({}));
+                return Response.json({ok:d.ok===true,proofOnly:d.proofOnly===true,refreshRequested:d.refreshRequested,
+                  source:d.source,sourceCurrentness:d.sourceCurrentness,sourceVerifiedAt:d.sourceVerifiedAt,
+                  generation:d.generation,observedAt:d.observedAt,authorizedProfileCount:d.authorizedProfileCount,
+                  scopeMatched:d.scopeMatched,reason:d.reason},{status:response.status,headers:{"Cache-Control":"no-store"}});
               }
               const scriptedFeedbackProbe = url.pathname === "/$TOKEN/scripted-short-revise-probe";
               const scriptedMulti = scriptedFeedbackProbe && url.searchParams.get("mode") === "multi";
@@ -1607,6 +1672,7 @@ jobs:
 
       - name: Verify authoritative All Profiles force refresh through service binding
         id: verify_home_overview_refresh
+        if: env.HOME_SOURCE_ACTIVATION_5098 != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -1828,6 +1894,33 @@ jobs:
           ' /tmp/overview-after.json >/dev/null
           echo 'verified=true' >> "$GITHUB_OUTPUT"
           echo "overview_force_refresh_production=PASS generation=$GENERATION profiles=$(jq '.records|length' /tmp/overview-after.json) snapshot_at=$SNAPSHOT_AT"
+
+      - name: Verify Home source currentness on a naturally admitted generation (5098)
+        id: verify_home_source_5098
+        if: env.HOME_SOURCE_ACTIVATION_5098 == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'verified=false' >> "$GITHUB_OUTPUT"
+          API_ROOT="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          curl -fsS "$API_ROOT/workers/subdomain" -H "$AUTH" -o /tmp/account-subdomain-overview.json
+          SUBDOMAIN=$(jq -er '.result.subdomain' /tmp/account-subdomain-overview.json)
+          TOKEN=$(cat /tmp/verify-token.txt)
+          ACTIVE_AT=$(cat /tmp/home-5098-active-at.txt)
+          # The existing 5-minute warmer has a 60s lease. Wait once, with no
+          # polling or admission. Missing/different proof ⇒ release failure.
+          NOW=$(date +%s%3N)
+          REMAINING=$(( (ACTIVE_AT + 360000 - NOW + 999) / 1000 ))
+          if (( REMAINING > 0 )); then sleep "$REMAINING"; fi
+          curl -fsS "$API_ROOT/workers/scripts/$TARGET_WORKER/deployments" -H "$AUTH" -o /tmp/home-5098-deployment.json
+          jq -e --arg version "$(cat /tmp/active-after.txt)" '.result.deployments[0].versions | length==1 and .[0].version_id==$version and .[0].percentage==100' /tmp/home-5098-deployment.json >/dev/null
+          CODE=$(curl -sS --max-time 20 -o /tmp/home-source-proof-5098.json -w '%{http_code}' "https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN/home-source-proof-5098" || true)
+          echo "home_source_proof_5098_http=$CODE"
+          test "$CODE" = 200
+          jq -e --argjson active "$ACTIVE_AT" '.ok==true and .proofOnly==true and .refreshRequested==false and .source=="supabase" and .sourceCurrentness=="unchanged" and .scopeMatched==true and .authorizedProfileCount==4 and (.generation|type=="string") and (.observedAt|type=="number") and .observedAt>=$active and (.sourceVerifiedAt|type=="number") and .sourceVerifiedAt>=.observedAt' /tmp/home-source-proof-5098.json >/dev/null
+          jq -c '{ok,proofOnly,refreshRequested,source,sourceCurrentness,sourceVerifiedAt,generation,observedAt,authorizedProfileCount,scopeMatched}' /tmp/home-source-proof-5098.json
+          echo 'verified=true' >> "$GITHUB_OUTPUT"
 
       - name: Verify Factory batch rollout via read-only Worker status
         shell: bash
@@ -2209,6 +2302,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEPLOY_JOB_STATUS: ${{ job.status }}
           HOME_OVERVIEW_VERIFIED: ${{ steps.verify_home_overview_refresh.outputs.verified }}
+          HOME_SOURCE_VERIFIED: ${{ steps.verify_home_source_5098.outputs.verified }}
         run: |
           set -euo pipefail
           STATE="failure"
@@ -2217,7 +2311,11 @@ jobs:
           DESCRIPTION="Studio API deploy failed or was rolled back"
           if [[ "$DEPLOY_JOB_STATUS" == "success" ]]; then
             STATE="success"
-            if [[ "$HOME_OVERVIEW_VERIFIED" == "true" ]]; then
+            if [[ "$HOME_SOURCE_ACTIVATION_5098" == true && "$HOME_SOURCE_VERIFIED" == true ]]; then
+              DESCRIPTION="Studio API deployed; Home source-only same-scope proof passed"
+              HOME_STATE="pending"
+              HOME_DESCRIPTION="Ordinary force-refresh not exercised by source-only activation"
+            elif [[ "$HOME_OVERVIEW_VERIFIED" == "true" ]]; then
               DESCRIPTION="Studio API deployed; Home overview force-refresh canary passed"
               HOME_STATE="success"
               HOME_DESCRIPTION="Home overview fresh generation verified"
@@ -2237,6 +2335,25 @@ jobs:
           HOME_PAYLOAD=$(jq -nc --arg state "$HOME_STATE" --arg context "production/studio-home-overview" --arg description "$HOME_DESCRIPTION" '{state:$state,context:$context,description:$description}')
           curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -d "$HOME_PAYLOAD" >/tmp/github-home-overview-status.json
           jq -e --arg state "$HOME_STATE" '.context=="production/studio-home-overview" and .state==$state' /tmp/github-home-overview-status.json >/dev/null
+          if [[ "$HOME_SOURCE_ACTIVATION_5098" == true ]]; then
+            SOURCE_STATE=failure
+            SOURCE_DESCRIPTION="Home source proof failed or deployment rolled back"
+            if [[ "$DEPLOY_JOB_STATUS" == success && "$HOME_SOURCE_VERIFIED" == true ]]; then
+              SOURCE_STATE=success
+              SOURCE_DESCRIPTION="Home source unchanged on exact authorized natural generation"
+            fi
+            SOURCE_PAYLOAD=$(jq -nc --arg state "$SOURCE_STATE" --arg context "production/studio-home-source-5098" --arg description "$SOURCE_DESCRIPTION" --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" '{state:$state,context:$context,description:$description,target_url:$url}')
+            receipt_commits=("$GITHUB_SHA")
+            if [[ -s /tmp/home-5098-marker-commit.txt ]]; then
+              marker_commit=$(cat /tmp/home-5098-marker-commit.txt)
+              [[ "$marker_commit" =~ ^[0-9a-f]{40}$ ]]
+              if [[ "$marker_commit" != "$GITHUB_SHA" ]]; then receipt_commits+=("$marker_commit"); fi
+            fi
+            for commit in "${receipt_commits[@]}"; do
+              curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/json' "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$commit" -d "$SOURCE_PAYLOAD" >/tmp/github-home-source-5098-status.json
+              jq -e --arg state "$SOURCE_STATE" '.context=="production/studio-home-source-5098" and .state==$state' /tmp/github-home-source-5098-status.json >/dev/null
+            done
+          fi
 
       - name: Roll back to captured production version on any failure
         if: failure() && steps.capture.outcome == 'success'
@@ -2248,6 +2365,13 @@ jobs:
           BEFORE=$(cat /tmp/active-before.txt)
           curl -fsS "$API/deployments" -H "$AUTH" -o /tmp/current-deployments.json
           CURRENT=$(jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/current-deployments.json)
+          if [[ "$HOME_SOURCE_ACTIVATION_5098" == true && "$CURRENT" != "$BEFORE" ]]; then
+            # Do not roll back an independently activated version or guess after
+            # an ambiguous activation. The source switch remains gated by a
+            # successful receipt and must be reverted OFF if proof fails.
+            test -s /tmp/active-after.txt
+            test "$CURRENT" = "$(cat /tmp/active-after.txt)"
+          fi
           curl -fsS "$API/versions/$CURRENT" -H "$AUTH" -o /tmp/rollback-current-version.json
           python - <<'PY'
           import json
@@ -2279,6 +2403,10 @@ jobs:
             exit 0
           fi
           if [[ "$ACTION" == "skip_lifecycle" ]]; then
+            if [[ "$HOME_SOURCE_ACTIVATION_5098" == true ]]; then
+              echo 'Home witness rollback lifecycle changed; fail closed, do not attempt an unrelated rollback' >&2
+              exit 1
+            fi
             # Cloudflare cannot roll a Worker back across either
             # STUDIO_SCHEDULE_RESERVATIONS or STUDIO_PROFILE_SUMMARIES becoming
             # present. Keep the new dormant namespaces, verify Home/refill reads
@@ -2320,6 +2448,7 @@ jobs:
             /tmp/overview-before.json
             /tmp/overview-refresh-status.json
             /tmp/overview-after.json
+            /tmp/home-source-proof-5098.json
             /tmp/ready-production-diagnostic.json
             /tmp/rollback-decision.json
             /tmp/wrangler-deploy-sanitized.json

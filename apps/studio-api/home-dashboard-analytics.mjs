@@ -46,9 +46,9 @@ export async function dashboardInfrastructure(env,{fetcher=fetch,now=Date.now()}
  }
  return {observedAt:now,runner,outageActive:outage.active,productionPaused:windowsOutageProductionPaused(now),guardedScheduler:windowsOutageGuardedScheduler(now)};
 }
-export async function readDashboardAnalytics(env,{read,profiles,scan,outputFields,mapRows,now=Date.now(),fetcher=fetch,ownerPart=null,rowCacheFor=key=>makeDashboardRowCache(env,'analytics-'+key.replace(/_/g,'-'))}){
+export async function readDashboardAnalytics(env,{read,profiles,scan,outputFields,mapRows,now=Date.now(),fetcher=fetch,ownerPart=null,ownerVersionPart='',rowCacheFor=key=>makeDashboardRowCache(env,'analytics-'+key.replace(/_/g,'-'))}){
  const from=now-7*DAY,to=now,range='gte.'+encodeURIComponent(new Date(from).toISOString()),end='lt.'+encodeURIComponent(new Date(to).toISOString());
- let publication=null,production=null,recovery=null;
+ let publication=null,production=null,recovery=null,sourceVisibilityComplete=true;
  const byUuid=new Map(profiles.map(p=>[p.id,p]));
  const fields=outputFields+',production_approved_at';
  const map=(raw)=>mapRows(raw,byUuid);
@@ -59,9 +59,9 @@ export async function readDashboardAnalytics(env,{read,profiles,scan,outputField
   const cache=ownerPart===null?null:rowCacheFor(key);
   for(const p of profiles){
    const base='platform_outputs?content_profile_id=eq.'+p.id+'&test_run_id=is.null&'+key+'='+range+'&'+key+'='+end;
-   rows.push(...(cache
-    ?(await scanDashboardOutputs({get:read,scan:(get,path,o)=>scan(get,path,{...o,limit:1000,pageSize:250}),basePath:base,select:fields,ownerPart,profileUuid:p.id,cache,now})).rows
-    :await scan(read,base+'&select='+fields,{profileUuid:p.id,limit:1000,pageSize:250})));
+   const result=await scanDashboardOutputs({get:read,scan:(get,path,o)=>scan(get,path,{...o,limit:1000,pageSize:250}),basePath:base,select:fields,ownerPart:ownerPart||"",ownerVersionPart:ownerPart?ownerVersionPart:"",profileUuid:p.id,cache,now});
+   if(result.witnessComplete!==true)sourceVisibilityComplete=false;
+   rows.push(...result.rows);
   }
   return map(rows);
  };
@@ -84,5 +84,5 @@ export async function readDashboardAnalytics(env,{read,profiles,scan,outputField
   recovery={records,events:events.filter(e=>allowed.has(e.outputId))};
  }catch{}
  const infrastructure=await dashboardInfrastructure(env,{fetcher,now});
- return {from,to,publication,production,recovery,infrastructure};
+ return {from,to,publication,production,recovery,infrastructure,sourceVisibilityComplete:sourceVisibilityComplete&&publication!==null&&production!==null&&recovery!==null};
 }

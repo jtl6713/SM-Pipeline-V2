@@ -386,10 +386,11 @@ def worker_shared_workload_lease():
         return jsonify({"ok": False, "error": "invalid_lease_identity"}), 422
     try:
         recovery_probe = False
+        denial = []
         if action == "claim":
-            granted = workload_governor.claim_worker_heavy(idea_id, token)
+            granted = workload_governor.claim_worker_heavy(idea_id, token, denial=denial)
         elif action == "claim_autonomous_library_fanout":
-            granted = workload_governor.claim_worker_fanout_heavy(idea_id, token)
+            granted = workload_governor.claim_worker_fanout_heavy(idea_id, token, denial=denial)
         elif action in {"claim_selected_vo", "claim_selected_photo_fanout"}:
             # Same single SQLite probe slot, same cap, Python priority and epoch.
             granted, recovery_probe = workload_governor.claim_selected_vo_heavy(idea_id, token)
@@ -434,7 +435,10 @@ def worker_shared_workload_lease():
         return jsonify({"ok": False, "error": "admission_store_unavailable"}), 503
     # All errors and lack of capacity fail closed; no side effects to source
     # idea status, R2 queues, Supabase or provider publication.
-    response = jsonify({"ok": True, "admitted": granted, "retry_after_seconds": 30, "recovery_probe": recovery_probe})
+    result = {"ok": True, "admitted": granted, "retry_after_seconds": 30, "recovery_probe": recovery_probe}
+    if not granted and denial:
+        result["denial_reason"] = denial[0]
+    response = jsonify(result)
     response.headers["Cache-Control"] = "no-store"
     if not granted:
         response.headers["Retry-After"] = "30"
@@ -467,6 +471,33 @@ def quality_native_media_rebuild():
         return jsonify(ok=False, error="rebuild_unverified"), 503
 
 
+def _available_physical_memory():
+    """Windows available physical bytes, matching the local renderer's os.freemem()."""
+    import ctypes
+    import sys
+
+    if sys.platform != "win32":
+        return None
+
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [
+            ("length", ctypes.c_uint32), ("load", ctypes.c_uint32),
+            ("total_physical", ctypes.c_uint64), ("available_physical", ctypes.c_uint64),
+            ("total_page", ctypes.c_uint64), ("available_page", ctypes.c_uint64),
+            ("total_virtual", ctypes.c_uint64), ("available_virtual", ctypes.c_uint64),
+            ("extended_virtual", ctypes.c_uint64),
+        ]
+
+    info = MemoryStatus()
+    info.length = ctypes.sizeof(info)
+    try:
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(info)):
+            return info.available_physical
+    except (AttributeError, OSError):
+        pass
+    return None
+
+
 @app.get("/internal/workload/snapshot")
 def shared_workload_readonly_snapshot():
     """Authenticated and bounded Worker QA proxy; no queue/Supabase writes."""
@@ -480,7 +511,7 @@ def shared_workload_readonly_snapshot():
     except (OSError, RuntimeError, ValueError):
         logger.exception("shared workload snapshot unavailable")
         return jsonify({"ok": False, "error": "governor_diagnostics_unavailable"}), 503
-    response = jsonify({"ok": True, **state})
+    response = jsonify({"ok": True, **state, "available_physical_bytes": _available_physical_memory()})
     response.headers["Cache-Control"] = "private, no-store"
     return response, 200
 

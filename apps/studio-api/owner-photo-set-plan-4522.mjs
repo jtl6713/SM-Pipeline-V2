@@ -98,6 +98,27 @@ export async function enqueueOwnerPhotoPrepare(env, idea, request, {f,item4Parse
 /** Fail closed at the last pre-I3 boundary. A prepared still selection may
  * never be submitted under a stale video master or destination plan. This
  * guard does not authorize promotion, change records, or reopen submitted work. */
+// A prepared automatic draft can inherit the supported suggestions. Only
+// accept that fallback when ownership and both saved destination sets agree.
+function preparedPhotoTargets(idea, request, f) {
+  const explicit=f(idea,"Production_Target_Platforms");
+  if (explicit!=null && !(Array.isArray(explicit)&&!explicit.length)) return explicit;
+  const links=recordIds(f(idea,"Production Requests")), owners=recordIds(f(request,"Idea_Candidate"));
+  if (links.length!==1 || links[0]!==request.id || owners.length!==1 || owners[0]!==idea.id ||
+      f(idea,"Studio_Production_Mode")!=="automatic" || f(idea,"Studio_Production_Source")!=="idea" ||
+      f(idea,"Studio_Candidate_Manual_Selection")!==true || f(idea,"Asset_Sourcing_Mode")!=="existing" ||
+      !["Generated","Approved"].includes(f(idea,"Candidate_Status")) ||
+      f(idea,"Studio_Hold_At") || f(idea,"Test_Run_ID") || f(request,"Test_Run_ID") ||
+      f(request,"Active")!==true || f(request,"Request_Status")!=="Draft" ||
+      f(request,"Studio_Master_Asset_Status")!=="Ready" || f(request,"Promoted_Content_Item")?.length ||
+      f(idea,"Content Items")?.length || f(idea,"Promoted_Content_Record_ID")) return null;
+  const suggested=f(idea,"Suggested_Platforms"), targets=f(request,"Target_Platforms");
+  if (!Array.isArray(suggested) || !suggested.every(p=>typeof p==="string") ||
+      !Array.isArray(targets) || new Set(targets).size!==targets.length) return null;
+  const expected=new Set(suggested.filter(p=>Object.hasOwn(PHOTO_TYPES,p)));
+  return expected.size===targets.length && targets.every(p=>expected.has(p)) ? targets : null;
+}
+
 export function ownerPhotoPreparePromotionConflict(idea, request, rows, f, parseJson) {
   if (f(idea,"Production_Content_Type") !== "Photo Set" ||
       !prepareMarker(f(request,"Production_Notes"))) return null;
@@ -108,7 +129,7 @@ export function ownerPhotoPreparePromotionConflict(idea, request, rows, f, parse
     return "Photo Set master photographs are not verified. Existing selection preserved.";
   let plan;
   try {
-    plan=ownerPhotoSetPlan("Photo Set",f(idea,"Production_Target_Platforms"),masters.length);
+    plan=ownerPhotoSetPlan("Photo Set",preparedPhotoTargets(idea,request,f),masters.length);
   } catch {
     return "Photo Set target platforms need reconciliation. Existing selection preserved.";
   }

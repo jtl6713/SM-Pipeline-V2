@@ -1,0 +1,23 @@
+name: Trace twelve exact Idea handoffs and plan coverage
+on:
+  pull_request:
+    paths: ['repair/scripts/trace-open-ideas.py','.github/workflows/trace-open-ideas.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/trace-open-ideas.py']
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python repair/scripts/trace-open-ideas.py --check
+      - if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.run_attempt == 1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: python repair/scripts/trace-open-ideas.py

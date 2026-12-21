@@ -205,3 +205,19 @@ export async function recordVerifiedPhotoReadySelection(env,idea,request,masters
   idea.revision=saved[0].updated_at;
   return true;
 }
+
+// A committed photo-listener request is not an editable draft. Preserve its
+// original owner, plan and assets; only the existing I3/I4 readback can advance it.
+// No new query, claim, I3 submit or production mutation is authorized here.
+export function photoReadyCommittedContinuation(idea,request,masters,{boundRequestId=null,now=Date.now()}={}) {
+  const i=idea?.fields||{},r=request?.fields||{};
+  if(r.Request_Status!=="Submitted"||!ordinaryPhotoReadyDraft(i,r,masters))return null;
+  const fail=(reason)=>({blocked:true,reason});
+  if(!/^rec[A-Za-z0-9]{14}$/.test(idea?.id||"")||!/^rec[A-Za-z0-9]{14}$/.test(request?.id||"")||
+     (boundRequestId&&boundRequestId!==request.id)||!same(list(r.Idea_Candidate),[idea.id])||r.Active!==true)
+    return fail("submitted_photo_owner_unverified");
+  if(!["Generated","Approved","Promoted"].includes(i.Candidate_Status)||i.Studio_Hold_At||i.Test_Run_ID||r.Test_Run_ID||
+     productionPhotoWaitAutoOff(r.Production_Notes)||ideaManagePhotoPauseActive(i.Production_Config_Notes,now)||/\[factory-revision/i.test(text(r.Production_Notes)))
+    return fail("submitted_photo_hold_or_revision");
+  return {blocked:false,request_id:request.id,stage:"awaiting_i4",retry_delay_ms:30*60*1000};
+}

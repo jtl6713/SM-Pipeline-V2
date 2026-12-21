@@ -129,7 +129,7 @@ function mockSupabase(t, seed, { timeZone = "America/Chicago", missingSlides = f
     if (u.pathname.endsWith("/content_profiles")) {
       return Response.json([{ id: PROFILE_UUID, airtable_record_id: PROFILE_ID,
         market_name: timeZone === "America/Los_Angeles" ? "Los Angeles" : "Chicago",
-        platform_setup: { Timezone: timeZone } }]);
+        tz_upper: timeZone, tz_lower: null }]);
     }
     throw Error("Unexpected Supabase endpoint: " + u.pathname);
   };
@@ -584,7 +584,7 @@ test("#3096 approved reservation read preserves exact Factory projection in one 
   row.error_messages={Studio_Publish_Dispatch_Count:1,Studio_Archived_Hold_Evidence_3096:{version:"test-proof"}};
   const mock=mockSupabase(t,[row],{timeZone:"America/Los_Angeles"});
   const legacy=(await factorySupabaseApprovalRows(env,[IDS[0]])).get(IDS[0]);
-  const profile={id:PROFILE_UUID,airtable_record_id:PROFILE_ID,market_name:"Los Angeles",platform_setup:{Timezone:"America/Los_Angeles"}};
+  const profile={id:PROFILE_UUID,airtable_record_id:PROFILE_ID,market_name:"Los Angeles",tz_upper:"America/Los_Angeles",tz_lower:null};
   const joined={...row,reservation_direct_profile:profile,reservation_content:{id:CONTENT_UUID,airtable_record_id:CONTENT_ID,content_profile_id:PROFILE_UUID,reservation_profile:profile}};
   const queries=[];
   const actual=(await factorySupabaseReservationRows(env,[IDS[0]],{rest:async q=>{queries.push(q);return [structuredClone(joined)];}})).get(IDS[0]);
@@ -606,7 +606,7 @@ test("#3096 approved reservation read preserves exact Factory projection in one 
     x=>x.reservation_direct_profile.id="wrong",
     x=>x.reservation_content.reservation_profile=null,
     x=>x.reservation_content.reservation_profile={...x.reservation_direct_profile,airtable_record_id:"rec00000000000000"},
-    x=>x.reservation_content.reservation_profile={...x.reservation_direct_profile,platform_setup:{Timezone:"America/New_York"}},
+    x=>x.reservation_content.reservation_profile={...x.reservation_direct_profile,tz_upper:"America/New_York"},
     x=>x.airtable_record_id=IDS[1],
   ]){
     const copy=structuredClone(joined);corrupt(copy);

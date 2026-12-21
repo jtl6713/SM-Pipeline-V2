@@ -1,6 +1,6 @@
 import {readHomeVisibilityFence,sealHomeVisibilityFence,checkHomeVisibilityFence,homeVisibilityFenceEnabled} from "./home-visibility-fence-5098.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
-import { ordinaryPhotoReadyDraft, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof } from "./photo-ready-auto-route.mjs";
+import { ordinaryPhotoReadyDraft, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof, photoReadyCommittedContinuation } from "./photo-ready-auto-route.mjs";
 import { scopedAutonomousHandoffHealth } from "./autonomous-handoff-health-4632.mjs";
 import { readProductionPressure, createProductionPressureReadCoalescer } from "./production-intake-pressure.mjs";
 import { recordCommittedFamilyObservation } from "./recovery-shadow-family-observation.mjs";
@@ -8,6 +8,7 @@ import { recordIdeaQualificationObservations } from "./recovery-shadow-idea-qual
 import { automaticSelectedIdeaAdmission, automaticSelectedDraftCandidate, automaticSelectedDraftAdmission, verifyEmptySelectedDraftRequest, qualifyAutomaticSelection, nativeSelectionIdentity, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
 import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl, preparedLibraryDraftPriority } from "./ready-production-delivery.mjs";
+import { makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
 import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
 import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
@@ -208,6 +209,7 @@ import {
   listSupabaseIdeaLane,
   listSupabaseAutonomousDraftRequests,
   listSupabaseReadyAutomaticLibraryDrafts,
+  listSupabaseProductionRequestsByFormulaDelta,
   listOpenSupabaseIdeaBatches,
   listSupabaseOpenProductionRequestsForIdea,
   listSupabaseOpenProductionRequestRefsForIdea,
@@ -5887,6 +5889,7 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
         outputRows = pack.outputs || [];
         supabaseIdeaRows = Array.isArray(pack.ideas) ? pack.ideas : [];
         supabaseIdeasUsable = missingIdeaCounts && pack.ideas_incomplete !== true;
+        if(options.visibilityEvidence)options.visibilityEvidence.complete=pack.sourceVisibilityComplete===true&&supabaseIdeasUsable;
         usedSupabaseOutputs = true;
         readSource = "supabase";
       }
@@ -6452,7 +6455,33 @@ async function studioHomeVerifiedIdeasRows(env, records) {
     } : row;
   });
 }
-export async function profilesOverview(request, env, authorization, ctx) {
+export async function profilesOverview(request, env, authorization, ctx, sectionProfileIds = null) {
+  const sectionUrl = new URL(request.url);
+  if (sectionUrl.searchParams.has("section")) {
+    const section = sectionUrl.searchParams.get("section");
+    const fields = {
+      scheduled: ["ready_by_platform"],
+      issues: ["approved_calendar_slots", "approved_missing_date", "manual", "failed"],
+      pipeline: ["ideas", "approval"],
+    }[section];
+    if (!fields || !["scheduled","issues","pipeline"].includes(section) || [...sectionUrl.searchParams.keys()].length !== 1)
+      return respond(request, env, {ok:false,error:"Invalid Home section"}, 400);
+    // Read only the last committed canonical snapshot; never schedule a rebuild,
+    // reconcile Ideas, read a visibility fence, or start a force-refresh receipt.
+    const saved = await readStudioProfilesOverviewSnapshot(env, {});
+    const ids = new Set(sectionProfileIds || []);
+    const rows = saved?.rows || [];
+    if (!saved?.complete || saved.schemaVersion !== 6 || studioProfilesOverviewReadSource(saved) !== "supabase" ||
+        !ids.size || rows.length !== ids.size || rows.some(row=>!ids.has(row.id)) ||
+        new Set(rows.map(row=>row.id)).size !== ids.size || !Number.isFinite(saved.at) || saved.at <= 0)
+      return respond(request, env, {ok:true,section,records:[],pending:true,stale:true}, 200);
+    return respond(request, env, {
+      ok:true,section,cached:true,stale:Date.now()-saved.at>=studioProfilesOverviewFreshMs(saved),
+      snapshot:true,snapshot_at:saved.at,snapshot_generation:saved.generation,sourceCurrentness:"unknown",
+      ideas_at:saved.ideasAt||null,
+      records:rows.map(row=>Object.fromEntries(["id","name","city_label",...fields].map(key=>[key,row[key]]))),
+    });
+  }
   if (env?.STUDIO_HOME_PROFILE_SUMMARY_READS === "true") {
     try {
       const summary = await readStudioProfileSummary(env);
@@ -6710,6 +6739,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       }
     }
     const canonicalHome = studioHomeReadSource(env)==="supabase";
+    const visibilityEvidence={complete:false};
     const readFence=()=>readHomeVisibilityFence(env,(path,options)=>supabaseRest(env,path,options));
     const beforeFence=canonicalHome&&!auditObservation&&homeVisibilityFenceEnabled(env)
       ?(resolvedProfiles?initialVisibilityFence:await readFence()):null;
@@ -6732,7 +6762,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       }
       return observation
         ? buildStudioProfilesOverviewRows(env, profiles, {forceIdeas:true,commitIdeas:false,preferSupabase:true,observation})
-        : buildStudioProfilesOverviewRows(env, profiles, { forceIdeas: true, commitIdeas: false, preferSupabase: true, atMs: manualObservedAt });
+        : buildStudioProfilesOverviewRows(env, profiles, { forceIdeas: true, commitIdeas: false, preferSupabase: true, atMs: manualObservedAt, visibilityEvidence });
     })();
     const trackedBuild = build.finally(() => {
       if (cache.inflight === trackedBuild) cache.inflight = null;
@@ -6743,7 +6773,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
     const snapshotAt = observation ? Date.parse(observation.observed_at)
       : manualObservedAt;
     const afterFence=beforeFence?await readFence():null;
-    const visibilityFence=beforeFence&&afterFence&&rows.every(row=>row.read_source==="supabase"&&row.ideas_source==="supabase")
+    const visibilityFence=visibilityEvidence.complete===true&&beforeFence&&afterFence&&rows.every(row=>row.read_source==="supabase"&&row.ideas_source==="supabase")
       ?sealHomeVisibilityFence(beforeFence,afterFence,studioProfilesOverviewAuthKey(profiles),snapshotAt):null;
     if(snapshotAt<=Number(refreshState?.baseline_snapshot_at||0))
       throw new Error("Frozen observation is not newer than previous Home generation");
@@ -11992,7 +12022,8 @@ async function discoverReadyProductionIdeas(env, { limit = 100 } = {}) {
  */
 async function discoverAssetReadyProductionDrafts(env, options = {}) {
   env=withSupabaseEgressLane(env,"ready_draft_discovery");
-  return discoverAssetReadyProductionDraftsImpl(env,options,{studioSupabaseConfigured,studioWriteSource,listSupabaseReadyAutomaticLibraryDrafts,listRecords,PRODUCTION_REQUEST_TABLE});
+  return discoverAssetReadyProductionDraftsImpl(env,options,{studioSupabaseConfigured,studioWriteSource,listSupabaseReadyAutomaticLibraryDrafts,listRecords,PRODUCTION_REQUEST_TABLE,
+    listDraftsDelta:(e,formula,o)=>listSupabaseProductionRequestsByFormulaDelta(e,formula,{...o,cache:makeDashboardRowCache(e,"ready-drafts")})});
 }
 
 async function discoverReadyVibeProductionDrafts(env, { limit = 25 } = {}) {
@@ -12087,26 +12118,42 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       status: "blocked", stage: "selected_vo_acceptance_unverified",
       completed_reason: "selected_vo_acceptance_unverified", production_request_id: requestRecord.id,
     });
+  // Already submitted listener-owned work cannot reenter draft attachment or
+  // plan repair. Reuse this claim and the existing fenced I4 readback/owner.
+  const committedPhoto=requestRecord&&photoReadyCommittedContinuation(idea,requestRecord,item4AssetManifest(requestRecord),{boundRequestId:lease.job.production_request_id});
+  if(committedPhoto?.blocked)return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
+      status:"blocked",stage:committedPhoto.reason,completed_reason:committedPhoto.reason,production_request_id:lease.job.production_request_id||requestRecord.id});
   // A committed photo-sequence stamp is not a Draft. Read back its parent
   // identity; the existing guarded fanout owner routes the committed family.
   // Do not rerun media attachment, plan preparation or I3 on a Submitted job.
   const submittedJob=requestRecord?parseStudioProductionJob(requestRecord):null;
   if(requestRecord && f(requestRecord,"Request_Status")==="Submitted" && f(requestRecord,"Active") &&
      f(idea,"Studio_Production_Mode")==="automatic" && f(idea,"Studio_Production_Source")==="idea" &&
-     ["Approved","Promoted"].includes(f(idea,"Candidate_Status")) && !f(idea,"Studio_Hold_At") &&
+     ["Generated","Approved","Promoted"].includes(f(idea,"Candidate_Status")) && !f(idea,"Studio_Hold_At") &&
      !f(idea,"Test_Run_ID") && !f(requestRecord,"Test_Run_ID") &&
      !productionNotesRevisionOpen(f(requestRecord,"Production_Notes")) &&
      submittedJob?.step==="stamp" && submittedJob.route==="uploaded:photo_sequence" &&
      submittedJob.detail==="Waiting for complete committed platform destination handoff" &&
      !submittedJob.error && !submittedJob.heal?.selected_photo_escalation &&
      submittedJob.heal?.recovery_class!=="review_required") {
+    const parentCommitted=promotionCompleted(idea);
     return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
-      status:"retry_wait",stage:"awaiting_i4",retry_delay_ms:5*60*1000,
+      status:"retry_wait",stage:parentCommitted?"awaiting_i4":"awaiting_i4_parent",retry_delay_ms:5*60*1000,
       production_request_id:requestRecord.id,
-      last_error:promotionCompleted(idea)
+      last_error:parentCommitted
         ?"I4 parent committed; awaiting guarded destination reconciliation"
         :"I4 Content Item not yet committed; existing Submitted request preserved",
     });
+  }
+  if(committedPhoto){
+    if(promotionCompleted(idea)){
+      const resumed=await finishAutonomousProductionRequest(env,authorization,ctx,idea,requestRecord,{media_asset_ids:[]},{awaitFinish:true,scheduled:true,deferProduce});
+      if(!resumed.waiting)return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
+        status:"awaiting_review",stage:"production_render_qa",production_request_id:requestRecord.id,last_error:null});
+    }
+    return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
+      status:"retry_wait",stage:committedPhoto.stage,retry_delay_ms:committedPhoto.retry_delay_ms,
+      production_request_id:requestRecord.id,last_error:null});
   }
   if (!readyProductionIdeaEligible(idea, requestRecord,env)) {
     const promoted = String(f(idea, "Promoted_Content_Record_ID") || "").trim()
@@ -12188,7 +12235,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
         && f(idea,"Studio_Production_Source")==="idea" && !manualAssetSelection && !acceptedEz) {
       let familyObservation=null;
       const pressure=await readProductionPressure(env,firstLinkedRecordId(f(idea,"Content_Profile")),
-        pressureRead,{observePending:receipt=>{familyObservation=receipt;}});
+        pressureRead,{validatedSelection:selectedAdmission,observePending:receipt=>{familyObservation=receipt;}});
       if(familyObservation&&ctx?.waitUntil)try{ctx.waitUntil(recordCommittedFamilyObservation(env.STUDIO_MEDIA,familyObservation).catch(()=>console.warn("RECOVERY_FAMILY_OBSERVATION_4874 unavailable")));}catch{/* observation cannot block ready claim */}
       console.info("4632 automatic intake pressure",JSON.stringify(pressure));
       if(pressure.defer)return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
@@ -12274,7 +12321,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     stage: finished.waiting
       ? (finished.waiting_reason === "production_backpressure" ? "production_backpressure" : finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : finished.waiting_reason === "waiting_assets" ? "waiting_assets" : "waiting_variants")
       : "production_render_qa",
-    retry_delay_ms: finished.waiting ? (["waiting_assets","production_backpressure"].includes(finished.waiting_reason) ? 5 * 60 * 1000 : 60 * 1000) : 0,
+    retry_delay_ms: finished.waiting ? (finished.retry_delay_ms===30*60*1000&&finished.waiting_reason==="awaiting_i4"?finished.retry_delay_ms:(["waiting_assets","production_backpressure"].includes(finished.waiting_reason) ? 5 * 60 * 1000 : 60 * 1000)) : 0,
     production_request_id: finished.production_request_id || requestRecord.id,
     pressure_reason:finished.pressure_reason??null,
     pressure_global:finished.pressure_global??null,
@@ -12307,15 +12354,17 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   const discovered = await discoverReadyProductionIdeas(env, { limit: options.discoveryLimit || 100 });
   stage = "enqueue";
   const enqueued = [];
+  const selectedReadyIds = new Set();
   let correctedMatchReads=0;
   for (const idea of discovered) {
     try {
+      const nativeCandidate=automaticSelectedIdeaAdmission(idea.fields)||automaticSelectedDraftCandidate(idea.fields);
       let result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
         ideaId: idea.id,
         profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
         selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
         canonicalIdeaDiscovery:studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),
-        nativeSelectionIdentity:nativeSelectionIdentity(automaticSelectedIdeaAdmission(idea.fields)||automaticSelectedDraftCandidate(idea.fields)),
+        nativeSelectionIdentity:nativeSelectionIdentity(nativeCandidate),
         createdAt: f(idea, "Create_Date") || idea.createdTime || null,
       });
       // A verified newer match should not sit on the obsolete error's
@@ -12342,6 +12391,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           console.warn("Photo-ready corrected match wake deferred",idea.id,String(error?.message||error).slice(0,150));
         }
       }
+      if(nativeCandidate && result.job?.status==="queued" && result.job.stage==="discovered")
+        selectedReadyIds.add(idea.id);
       enqueued.push({ idea_id: idea.id, created: result.created, revived: Boolean(result.revived), job: result.job });
     } catch (error) {
       // A conflicting selected-photo delivery must not stall other profiles.
@@ -12462,6 +12513,11 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       if (result.created || result.revived) {
         backfilled += 1;
         jobs.push(result.job);
+      } else if (!prior && result.job?.idea_id===ideaId && result.job.production_request_id===draft.id &&
+          result.job.status==="retry_wait" && result.job.stage==="waiting_variants") {
+        // The rotating page missed this existing request. Enqueue already
+        // returned its durable state. Reuse it without a second read or write.
+        jobs.push(result.job);
       }
       known.set(ideaId, result.job);
       if (preparedLibrary && result.job && (!result.job.production_request_id || result.job.production_request_id===draft.id)) priorityLibraryIdeaIds.push(ideaId);
@@ -12493,6 +12549,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
     priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds])],
+    selectedReadyIds,
     preparedLibraryIdeaIds: [...new Set(priorityLibraryIdeaIds)],
   });
   stage = "claim";
@@ -12508,13 +12565,21 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       console.warn("Ready-production denial journal unavailable", job.idea_id);
     }
   };
+  // Runner reserves one heavy slot for Python. Finish and release each
+  // Worker turn before requesting another, never queue behind our own lease.
+  const settled = [];
+  const pressureRead = createProductionPressureReadCoalescer(path=>supabaseRest(env,path));
+  let releaseConfirmed = true;
   for (const job of selected) {
+    if (!releaseConfirmed || (settled.length && (Date.now()-Date.parse(startedAt)>=45000 ||
+        settled.at(-1).error || settled.at(-1).status==="deferred"))) break;
+    stage = "claim";
     const owner = crypto.randomUUID();
     // The Windows runner is the existing local shared limiter. Its durable
     // claim is obtained before any R2 Ready-production claim.
     const admission = await runnerWorkerLease(env, "claim", job.idea_id, owner);
     if (!admission.admitted) {
-      await deferAdmission(job, admission.reason);
+      await deferAdmission(job, admission.denial_reason || admission.reason);
       continue;
     }
     let lease = null;
@@ -12531,7 +12596,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           );
         } catch {
           await deferAdmission(job, "global_rpc_unconfirmed");
-          continue;
+          break;
         }
         if (!globalClaim.accepted) {
           await deferAdmission(job, "global_capacity_denied");
@@ -12545,23 +12610,27 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       if (!lease) {
         if (globalClaim?.accepted) {
           try {
-            await globalWorkloadRpc(env, "release", {
+            const receipt = await globalWorkloadRpc(env, "release", {
               scope: globalClaim.scope, key: globalClaim.key,
               fence: globalClaim.fence, verifiedProgress: false,
             });
+            releaseConfirmed = receipt?.accepted === true;
           } catch {
             // A stale/uncertain lease expires remotely. Never retry admission
             // or write a synthetic R2 completion to hide a release failure.
+            releaseConfirmed = false;
             console.warn("Ready-production global lease release unconfirmed");
           }
         }
-        await runnerWorkerLease(env, "release", job.idea_id, owner);
+        const local = await runnerWorkerLease(env, "release", job.idea_id, owner);
+        releaseConfirmed = releaseConfirmed && local?.released === true;
       }
     }
+    if (!lease) continue;
+    stage = "process";
+    settled.push(await processClaim(lease, owner, globalClaim, settled.length));
   }
-  stage = "process";
-  const pressureRead = createProductionPressureReadCoalescer(path=>supabaseRest(env,path));
-  const settled = await Promise.all(claims.map(async ({ lease, owner, globalClaim }, index) => {
+  async function processClaim(lease, owner, globalClaim, index) {
     const heartbeat = startRunnerWorkerLeaseHeartbeat(env, lease.job.idea_id, owner);
     let globalHeartbeat = null;
     try {
@@ -12573,9 +12642,12 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       heartbeat.assertOwned();
       globalHeartbeat?.assertOwned();
       const job = await processReadyProductionClaim(env, authorization, ctx, lease, {
-        // Only one new heavy produce enqueue per pass; existing render queue
-        // and later ticks advance the other durable R2 jobs safely.
-        deferProduce: index > 0,
+        // Keep one enqueue per pass. A confirmed wait before the producer
+        // handoff did not use it. Unknown outcomes still consume the turn.
+        deferProduce: index > 0 && settled.some(prior =>
+          prior.status !== "retry_wait" || !["awaiting_i4_parent","waiting_assets",
+            "waiting_variants","production_backpressure"].includes(prior.stage)),
+
         pressureRead,
       });
       heartbeat.assertOwned();
@@ -12604,17 +12676,20 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       if (globalHeartbeat) await globalHeartbeat.stop();
       if (globalClaim?.accepted) {
         try {
-          await globalWorkloadRpc(env, "release", {
+          const receipt = await globalWorkloadRpc(env, "release", {
             scope: globalClaim.scope, key: globalClaim.key,
             fence: globalClaim.fence, verifiedProgress: false,
           });
+          releaseConfirmed = receipt?.accepted === true;
         } catch {
+          releaseConfirmed = false;
           console.warn("Ready-production global lease release unconfirmed");
         }
       }
-      await runnerWorkerLease(env, "release", lease.job.idea_id, owner);
+      const local = await runnerWorkerLease(env, "release", lease.job.idea_id, owner);
+      releaseConfirmed = releaseConfirmed && local?.released === true;
     }
-  }));
+  }
   const outcome = {
     ok: true,
     discovered: discovered.length,

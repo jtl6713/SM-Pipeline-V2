@@ -1,4 +1,5 @@
-import {distinctHighPhotoCount} from './existing-library-auto-selection.mjs';
+import {postIncidentProductionRequest} from './recovery-priority-admission.mjs';
+import {distinctHighPhotoCount,automaticPhotoDiscoveryCount} from './existing-library-auto-selection.mjs';
 import { ordinaryPhotoReadyDraft, photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
 import { stagedMetaGallery4522, metaGalleryStageFields4522, completedMetaGallery4522, producerOwnsMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
@@ -868,7 +869,7 @@ export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false
     f(idea,"Studio_Production_Mode")==="automatic"&&f(idea,"Studio_Production_Source")==="idea"&&
     f(idea,"Asset_Sourcing_Mode")==="existing"&&f(idea,"Studio_Photo_Wait_Status")==="Waiting"&&
     f(idea,"Studio_Candidate_Manual_Selection")!==true&&!f(idea,"Studio_Hold_At")&&!f(idea,"Test_Run_ID")&&
-    ["Carousel","Photo Set","Feed Post"].includes(f(idea,"Production_Content_Type"));
+    ["Carousel","Photo Set","Feed Post","Vertical Short Video"].includes(f(idea,"Production_Content_Type"));
   const minimum=automaticOriginalPhotos&&f(idea,"Production_Carousel_Slide_Count_Mode")==="Exact"?Math.max(configuredMinimum,Number(f(idea,"Production_Carousel_Slide_Count"))||1):configuredMinimum;
   const loadPage = offset => listSupabaseAssetLibraryRecords(env, {
     limit: scanLimit, searchTokens: filterKeys, kind: "photo",automaticOriginalPhotos,
@@ -940,7 +941,8 @@ export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false
   };
   rankPage(records);
   // Keep DB load bounded. A truncated candidate scan is not proof of shortage.
-  const qualifiedCount=()=>candidateOnly?distinctHighPhotoCount(ranked):ranked.length;
+  const qualifiedCount=()=>automaticOriginalPhotos ? automaticPhotoDiscoveryCount(idea.fields,ranked,profileId,ideaLibraryRejectReason)
+    : candidateOnly?distinctHighPhotoCount(ranked):ranked.length;
   if (packed?.has_more && qualifiedCount() < minimum && packed.offset) {
     const nextOffset = packed.offset;
     requireHealthy();
@@ -1536,7 +1538,7 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
   // ownership. Match within that scope rather than repeatedly selecting
   // assets that the downstream gate correctly refuses.
   const candidateOnly = f(idea,"Studio_Production_Mode")==="automatic" && f(idea,"Studio_Production_Source")==="idea";
-  const matches = await ideaPhotoWaitStage("rank_stills", () => rankStillsForIdeaPhotoWait(env, idea,{candidateOnly}));
+  const matches = await ideaPhotoWaitStage("rank_stills", () => rankStillsForIdeaPhotoWait(env, idea,{candidateOnly,automaticDiscovery:!force&&!rematch&&!requestRecord}));
   // An explicit Find images now bypasses incomplete intake batches. Do not
   // perform up to 20 serial Airtable batch scans for a forced request: they can
   // exhaust its Worker budget before the already-classified photos attach.
@@ -10582,7 +10584,8 @@ export function cadenceScheduleSync(ctx, env, options = {}) {
 }
 /*__STUDIO_WORKER_END:cadenceScheduleSync__*/
 
-export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = null, guardedSelectedPhotoOnly = false, agentRecoveryProfiles = null, agentRecoveryHealthy = () => true } = {}) {
+export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = null, guardedSelectedPhotoOnly = false, postIncidentOnly = false, agentRecoveryProfiles = null, agentRecoveryHealthy = () => true } = {}) {
+  if(postIncidentOnly&&!guardedSelectedPhotoOnly)throw Error("Interrupted Production requires guarded discovery");
   const agentEvaluation=agentRecoveryProfiles!==null?{status:'adapter_evaluated',scanned:0,examined:0,attempted:0,confirmedPromoted:0,deferred:0,scopeWithheld:0,healthDeferred:false}:null;
   if(agentEvaluation&&(!guardedSelectedPhotoOnly||!exactProductionAgentProfiles(agentRecoveryProfiles)||!agentRecoveryHealthy()))return {status:'scope_or_health_unverified'};
   let scanVerified=true;
@@ -10597,7 +10600,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
               rows.some(row=>!/^rec[A-Za-z0-9]{14}$/.test(row?.airtable_record_id||""))||
               new Set(rows.map(row=>row.airtable_record_id)).size!==rows.length)
             throw new Error("Guarded production recovery scan unverified");
-          return rows.map(airtableShapedProductionRequestFromSupabase);
+          return (postIncidentOnly?rows.filter(postIncidentProductionRequest):rows).map(airtableShapedProductionRequestFromSupabase);
         })
     : supabaseRest(env, "production_requests?request_status=eq.Submitted&publish_status->>Active=eq.true"
       + "&or=(publish_status->>Test_Run_ID.is.null,publish_status->>Test_Run_ID.eq.)"
@@ -10701,8 +10704,17 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
           : await runnerWorkerLease(env, "claim_selected_photo_fanout", leaseIdeaId, leaseToken);
         if (!admission.admitted) {
           attemptedSubmitted = true;
+          // A newly reserved 330-second turn is not a mutation attempt.
+          // Preserve the prior deadline so the next normal five-minute slot
+          // can use it. An already-pending turn takes the usual cooldown.
+          if (nativeSelectedRecovery && admission.http_status===429 &&
+              admission.denial_reason==="fanout_turn_created") {
+            if(agentEvaluation)agentEvaluation.deferred++;
+            console.info("Guarded shared fanout turn reserved",pendingRequest.id);
+            continue;
+          }
           throw new Error(libraryRecovery
-            ? "guarded automatic library admission withheld: " + (admission.reason || "broker_receipt_invalid")
+            ? "guarded automatic library admission withheld: " + (admission.denial_reason || admission.reason || "broker_receipt_invalid")
             : "guarded selected-photo admission withheld: " + (admission.reason || "broker_receipt_invalid"));
         }
         recoveryProbe = admission.recovery_probe === true;
@@ -11762,10 +11774,23 @@ export async function listStudioContinuationCandidates(env, options = {}) {
   }
   if (requestRecordId && /^rec[A-Za-z0-9]+$/.test(requestRecordId)) {
     const outputRows = await outputRowsForProductionRequest(env, requestRecordId);
-    const ids = outputRows.flatMap((row) => arrayOrEmpty(f(row, "Platform_Output"))).filter((id) => /^rec[A-Za-z0-9]+$/.test(String(id || "")));
+    // Do not mistake a failed read for a missing destination. The monitor
+    // needs the complete linked family before it decides whether to resume.
+    const strict = options.requireCompleteRead === true;
+    const links = outputRows.flatMap((row) => arrayOrEmpty(f(row, "Platform_Output")));
+    const ids = links.filter((id) => /^rec[A-Za-z0-9]+$/.test(String(id || "")));
+    if (strict && (ids.length > limit || ids.length !== links.length))
+      throw new HttpError(409, "Production output links cannot be verified against the plan");
     const records = [];
     for (const id of ids.slice(0, limit)) {
-      try { records.push(await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id)); } catch {}
+      let row;
+      try { row = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id); }
+      catch (error) {
+        if (strict) throw new HttpError(503, "Production output read unavailable during plan verification");
+        continue;
+      }
+      if (strict && row?.id !== id) throw new HttpError(503, "Production output identity unverified during plan verification");
+      records.push(row);
     }
     return records;
   }

@@ -10,13 +10,13 @@ import { runPublishedReservationRecovery } from "./published-reservation-recover
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { concurrentRenderReleaseEnv, concurrentRenderTrial, CONCURRENT_RENDER_MAX } from "./render-refill.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron, CANDIDATE_WATCH_MINUTE_RANK_LIMIT } from "./idea-candidate-media.mjs";
-import { runSelectedVoPending } from "./selected-voiceover-pending.mjs";
+import { runSelectedVoPending, verifiedPreparedDraft } from "./selected-voiceover-pending.mjs";
 import { automaticNarratedAsset } from "./automatic-narrated-idea-readiness.mjs";
 import {runRecoveryPriorityIdeas,runRecoveryPriorityProduction} from "./recovery-priority-adapters.mjs";
 import {openIdeasAgentWatchWindow} from "./recovery-priority-admission.mjs";
 import { readSupabaseContentProfile as recoveryReadProfile4615, resolveSupabaseProfileId as recoveryResolveProfile4615, listSupabaseOpenProductionRequestsForIdea as recoveryOpenRequests4615 } from "./supabase-pipeline-reads.mjs";
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
-import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
+import { dashboardV2Request, resolveProtectedHomeProofProfiles } from "./home-dashboard-v2-http.mjs";
 import { refreshDashboardCache, readDashboardHead } from "./home-dashboard-cache.mjs";
 import { recordDashboardWarmReceipt, warmOutcome } from "./recovery-shadow-warm-receipt.mjs";
 import { recordPastDueHealth, recordGalleryHealth, readPublicationHealth, postHomePastDueDeskIncident } from "./publication-health-3096.mjs";
@@ -27,6 +27,7 @@ import { studioScheduleHorizonDays as nycGalleryScheduleHorizonDays } from "./wo
 import { runStagedGalleryRecovery } from "./staged-gallery-recovery.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
 import { runExpiredHoldRebook, scheduleMissCommittedIds } from "./schedule-miss-rebook.mjs";
+import { persistEgressRollup, compactEgressRollupHour } from "./egress-rollup-5098.mjs";
 import { runOutageMaeRebookCron, MAE_PROFILE_WAVE_RELEASE } from "./overdue-mae-recovery.mjs";
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED, windowsOutageGuardedScheduler, windowsOutagePublishBlock } from "./windows-outage-control.mjs";
 import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
@@ -1084,6 +1085,7 @@ const STUDIO_DEFAULT_DUCKED_MUSIC_VOLUME = 0.0504;
 
 export default {
   async fetch(request, env, ctx) {
+    try { ctx?.waitUntil?.(persistEgressRollup(env).catch(() => {})); } catch {}
     env = concurrentRenderReleaseEnv(productionModeReleaseEnv(env));
     try {
       const url = new URL(request.url);
@@ -1517,12 +1519,12 @@ export default {
 
       if (url.pathname === "/api/hooks/r5-done") {
         requireConfig(env);
-        return handleR5DoneCallback(request, env, ctx);
+        return await handleR5DoneCallback(request, env, ctx);
       }
 
       if (url.pathname === "/api/hooks/rr2") {
         requireConfig(env);
-        return handleRr2ReviewDecision(request, env, url);
+        return await handleRr2ReviewDecision(request, env, url);
       }
 
       if (url.pathname === "/api/hooks/ttd4" || url.pathname === "/studio/tiktok/complete") {
@@ -1612,7 +1614,7 @@ export default {
           // Previous release: 0.10.1353-pressure-family-identity-5098
           // Previous release: 0.10.1354-pastdue-ig-reel-publishing-lock-975a
           // Previous release: 0.10.1355-pastdue-carousel-expired-children-975a
-          version: "0.10.1369-committed-fanout-discovery-4874",
+          version: "0.10.1393-factory-continuation-fairness-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -4188,6 +4190,18 @@ export default {
       if (url.pathname === "/api/profiles/overview/v2" || url.pathname === "/api/profiles/overview/v2/records" || url.pathname === "/api/profiles/overview/v2/capacity") {
         if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
         requireAnyPermission(authorization, ["tenant_admin", "publishing_control", "production_configure", "outputs_review"]);
+        // Protected Home source proof never enters the broad profile settings
+        // path, or admits a refresh. Ordinary v2 requests remain unchanged.
+        if(url.searchParams.has("proof_only")){
+          if(url.pathname!=="/api/profiles/overview/v2"||url.searchParams.get("proof_only")!=="1"||[...url.searchParams.keys()].length!==1)
+            throw new HttpError(400,"Invalid Home proof-only request");
+          requirePermission(authorization,"tenant_admin");
+          if(!studioSupabaseConfigured(env)||studioWriteSource(env)!=="supabase")throw new HttpError(503,"Canonical Home proof unavailable");
+          const profiles=await resolveProtectedHomeProofProfiles(env,authorization,membershipAllowsBrand,mapDashboardProfile);
+          if(!profiles?.length)throw new HttpError(503,"Home proof scope unavailable");
+          const result=await dashboardV2Request(env,url,profiles,{});
+          return respond(request,env,result.body,result.status);
+        }
         const scoped = await resolveFactoryReviewResolveAuthorization(env, authorization);
         const profiles = (await reviewAuthorizedProfiles(env, scoped))
           .filter(p => scoped.authorized_profile_ids.includes(p.id))
@@ -4198,8 +4212,16 @@ export default {
 
       if (url.pathname === "/api/profiles/overview") {
         if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
-        const response=await profilesOverview(request, env, authorization, ctx);
-        if(!response.ok)return response;
+        const section=url.searchParams.get("section");
+        let sectionProfileIds=null;
+        if(url.searchParams.has("section")){
+          if(!["scheduled","issues","pipeline"].includes(section)||[...url.searchParams.keys()].length!==1)
+            throw new HttpError(400,"Invalid Home section");
+          const scoped=await resolveFactoryReviewResolveAuthorization(env,authorization);
+          sectionProfileIds=scoped.authorized_profile_ids;
+        }
+        const response=await profilesOverview(request, env, authorization, ctx, sectionProfileIds);
+        if(!response.ok||section&&section!=="issues")return response;
         try{
           const body=await response.clone().json();
           const health=await readPublicationHealth(env.STUDIO_MEDIA,(body.records||[]).map(row=>row.id));
@@ -4979,6 +5001,8 @@ export default {
   },
   async scheduled(event, env, ctx) {
     env = concurrentRenderReleaseEnv(productionModeReleaseEnv(env));
+    // #5098: persist this isolate's hourly egress totals (R2 only, telemetry).
+    ctx.waitUntil(persistEgressRollup(env).catch(() => {}));
     // Airtable-retirement evidence: the existing every-minute cron writes
     // one positive durable heartbeat at five-minute cadence. This is
     // independent of GitHub's best-effort hourly schedule and never invokes
@@ -4987,6 +5011,11 @@ export default {
     const scheduledAt = Number(event?.scheduledTime);
     const collectorMinute = new Date(Number.isFinite(scheduledAt) &&
       scheduledAt > 1e12 ? scheduledAt : Date.now()).getUTCMinutes();
+    if (collectorCron === "* * * * *" && collectorMinute === 10) {
+      const hour = Math.floor((Number.isFinite(scheduledAt) && scheduledAt > 1e12 ? scheduledAt : Date.now()) / 3600000) - 1;
+      ctx.waitUntil(compactEgressRollupHour(env, hour).catch(error =>
+        console.warn("egress_rollup_5098_compaction_unavailable", String(error?.message || error).slice(0, 120))));
+    }
     if (collectorCron === "* * * * *" && collectorMinute % 5 === 0) {
       ctx.waitUntil(recordStudioAirtableCollectorHeartbeat(env).catch(error =>
         console.warn("airtable_retirement_collector_heartbeat_unavailable",
@@ -5091,7 +5120,7 @@ export default {
       ctx.waitUntil(runSelectedVoPending(env,{
         rest:selectedVoPendingRest,shape:selectedVoPendingShape,
         authorize:email=>resolveAuthorization({headers:{get:name=>String(name).toLowerCase()==="cf-access-authenticated-user-email"?email:""}},env),
-        verifyRecovery:async(row,idea,authorization,ids)=>{
+        verifyRecovery:async(row,idea,authorization,ids,prepared)=>{
           if(windowsOutageState().active||windowsOutageProductionPaused()||recoverySupabaseCircuitOpen()||
               env.STUDIO_PRODUCTION_MODE_ROUTING!=="true")return false;
           const profileId=idea.fields.Content_Profile[0];
@@ -5101,7 +5130,7 @@ export default {
           const profile=await recoveryReadProfile4615(env,profileId);
           if(profile?.fields?.Active!==true||profile.fields.Autonomous_Produce_Enabled!==true)return false;
           const requests=await recoveryOpenRequests4615(env,idea.id);
-          if(!Array.isArray(requests)||requests.length)return false;
+          if(prepared ? !verifiedPreparedDraft(prepared,idea,requests) : (!Array.isArray(requests)||requests.length))return false;
           const drives=new Set();
           for(const id of ids){
             const asset=await studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id);
@@ -8707,6 +8736,7 @@ const STUDIO_INSIGHTS_CTA_PATTERN = /\b(follow|save|link in bio|link|tap|comment
 /*__STUDIO_WORKER_EXTRACT:studioInsightsSaveObservationsStore__*/
 /*__STUDIO_WORKER_EXTRACT:studioInsightsFindObservation__*/
 /*__STUDIO_WORKER_EXTRACT:studioInsightsUpsertObservation__*/
+/*__STUDIO_WORKER_EXTRACT:studioInsightsUpsertObservationFieldsBatch__*/
 /*__STUDIO_WORKER_EXTRACT:studioInsightsUpsertObservations__*/
 /*__STUDIO_WORKER_EXTRACT:studioInsightsLoadObservations__*/
 /*__STUDIO_WORKER_EXTRACT:parseSimilarAccountStatusCache__*/

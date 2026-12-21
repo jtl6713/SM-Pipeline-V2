@@ -1,3 +1,4 @@
+import {addEgressSummary} from "./egress-rollup-5098.mjs";
 // #2670: sampled, best-effort client payload telemetry. No new DB/network
 // calls, no query values, raw URLs, credentials, bodies or personal data in logs.
 const ENDPOINTS=new Set(["platform_outputs","production_requests","content_items","content_profiles",
@@ -5,7 +6,9 @@ const ENDPOINTS=new Set(["platform_outputs","production_requests","content_items
  "studio_media_transfer_queue","studio_media_transfer_targets","studio_users","studio_memberships",
  "organizations","brands","idea_batches","quality_agent_recovery_events","rpc"]);
 // Fixed internal attribution only. Never derive a label from request data.
-const AGENT_LANES=new Set(["shared_recovery_scope","ideas_agent","ideas_legacy","production_agent","production_legacy","past_due_legacy","failed_quality_census","failed_quality_due","factory_desk_management","management_formula","quality_home_witness","quality_empty_output","ready_idea_discovery","ready_vibe_discovery","ready_draft_discovery"]);
+const AGENT_LANES=new Set(["shared_recovery_scope","ideas_agent","ideas_legacy","production_agent","production_legacy","past_due_legacy","failed_quality_census","failed_quality_due","factory_desk_management","management_formula","quality_home_witness","quality_empty_output","ready_idea_discovery","ready_vibe_discovery","ready_draft_discovery",
+ // #5098: media_assets read callers (one shared projection, f1858782).
+ "media_library_ids","media_library_search","media_classify","media_intake","media_formula","media_oversized","media_music_ids","media_music_list","media_row"]);
 const AGENT_LANE=Symbol("supabase-agent-egress-lane");
 export function withSupabaseEgressLane(env,lane){
  if(!AGENT_LANES.has(lane))throw Error("unknown internal egress lane");
@@ -54,7 +57,7 @@ export function buildSupabaseEgressSample({url,method,response,text,parsed}){
 export function makeSupabaseEgressSampler({random=Math.random,now=Date.now,log=entry=>console.info("SUPABASE_EGRESS_SAMPLE_2670",JSON.stringify(entry)),
  burstLog=entry=>console.warn("SUPABASE_EGRESS_BURST_2670",JSON.stringify(entry)),
  laneLog=entry=>console.info("SUPABASE_AGENT_EGRESS_5098",JSON.stringify(entry)),
- summaryLog=entry=>console.info("SUPABASE_WORKER_EGRESS_SUMMARY_5098",JSON.stringify(entry))}={}){
+ summaryLog=entry=>{console.info("SUPABASE_WORKER_EGRESS_SUMMARY_5098",JSON.stringify(entry));addEgressSummary(entry);}}={}){
  let minute=-1,emitted=0,randomEmitted=0;
  const bursts=new Map(),lanes=new Map(),groups=new Map();
  return (env,input)=>{

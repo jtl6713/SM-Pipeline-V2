@@ -1,1 +1,5 @@
-2026-12-20 CT — 0.10.1369-committed-fanout-discovery-4874: parent-evidenced oldest-first guarded fanout discovery and read-only Submitted stamp waits. Existing governor, bounded recovery and human Factory approval unchanged. Apply reviewed discovery migration after CI and before protected Worker deployment if possible.
+2026-12-20 CT — 0.10.1391-unspent-producer-turn-4874: Preserve one producer enqueue opportunity across confirmed pre-enqueue waits.
+
+2026-12-20: release independent Home section refresh (Worker 0.10.1392, UI 0.6.1227); exact Worker verification before Pages.
+
+2026-12-20 CT — 0.10.1393-factory-continuation-fairness-4874: Preserve one overdue same-profile Factory continuation turn and back off unchanged parentless observations.

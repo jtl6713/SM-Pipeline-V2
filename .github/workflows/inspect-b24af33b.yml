@@ -1,0 +1,37 @@
+name: Inspect release b24af33b without changes
+on:
+  pull_request:
+    branches: [main]
+    paths: ['repair/scripts/inspect-b24af33b.py', '.github/workflows/inspect-b24af33b.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/inspect-b24af33b.py']
+permissions:
+  contents: read
+concurrency:
+  group: chicagoshining-studio-api-production-deploy
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python repair/scripts/inspect-b24af33b.py --check
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Read exact maintenance and renderer status
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: python repair/scripts/inspect-b24af33b.py

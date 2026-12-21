@@ -66,8 +66,8 @@ jobs:
           assert len(buckets)==1
           enabled=plain.get('STUDIO_SCHEDULE_RESERVATION_AUTHORITY_ENABLED')=='true'
           lanes=set(x.strip() for x in (plain.get('STUDIO_SCHEDULE_RESERVATION_LANE_ALLOWLIST') or '').split(','))
-          exact=[[12925,"rectRcm1Lbp8Ht6gw","recpNlNn6U6eq0M9r","instagram"],[12932,"recoAfzH56VazUKFQ","recT2rbKX3MF7cVFU","instagram"]]
-          assert len(exact)==2 and {x[0] for x in exact}=={12925,12932} and len({x[1] for x in exact})==2 and len({x[2] for x in exact})==2 and all(x[3]=='instagram' for x in exact),'exact_two_preapproval_scope_required'
+          exact=[[13324,"recIEwTo7U137FazY","recT2rbKX3MF7cVFU","tiktok"],[13325,"recMD5FxeGesPmeud","recT2rbKX3MF7cVFU","youtube"]]
+          assert len(exact)==2 and {x[0] for x in exact}=={13324,13325} and len({x[1] for x in exact})==2 and {x[2] for x in exact}=={"recT2rbKX3MF7cVFU"} and {x[3] for x in exact}=={"tiktok","youtube"},'exact_two_preapproval_scope_required'
           # Account token cannot read R2 REST objects (403). Resolve the exact
           # production R2 binding and use a short-lived, scoped HEAD-only helper.
           import pathlib,secrets,subprocess,tempfile

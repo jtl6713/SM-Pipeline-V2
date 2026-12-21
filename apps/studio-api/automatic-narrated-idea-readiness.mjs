@@ -1,3 +1,4 @@
+import {selectedPhotoNarrationCandidate,selectedPhotoNarrationEnabled} from "./production-mode-policy.mjs";
 import {qualifyAutomaticIdeaPhoto} from "./idea-photo-source-readiness.mjs";
 import {candidateMediaEligible,candidateMediaIds,candidateRequiresNewMedia,candidateAssetIsNew,candidateWatchLocationMatches,commitCandidateMedia,verifiedExistingPhotoAttributes} from "./idea-candidate-media.mjs";
 import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds,parseIdeaNotedMediaIds,ideaLibraryHasToken} from "./idea-photo-wait.mjs";
@@ -32,9 +33,11 @@ export function automaticNarratedCandidate(fields={},now=Date.now()){
   if(!acquisition&&configured==="Vertical Short Video"&&fields.Asset_Sourcing_Mode==="existing"&&
       fields.Studio_Production_Mode==="automatic"&&fields.Studio_Production_Source==="idea"&&
       fields.Studio_Candidate_Manual_Selection===true&&fields.Studio_Photo_Wait_Status==="Not Needed"&&
-      ["","Yes"].includes(text(fields.Production_Include_Voiceover))){
+      selectedPhotoNarrationCandidate(fields.Production_Include_Voiceover)){
     const mode=fields.Production_Carousel_Slide_Count_Mode,exact=Number(fields.Production_Carousel_Slide_Count);
-    const required=mode==="Exact"?exact:Number(fields.Production_Carousel_Slide_Count_Min);
+    const minimum=mode==="Exact"?exact:Number(fields.Production_Carousel_Slide_Count_Min);
+    // A 1–4 brief permits a narrated sequence of 2–4. Never expand the maximum or an exact count.
+    const required=mode==="Target range"&&minimum===1?SELECTED_VO_MIN:minimum;
     const max=mode==="Exact"?exact:Number(fields.Production_Carousel_Slide_Count_Max);
     const matched=list(fields.Studio_Matched_Media_Assets),noted=parseIdeaNotedMediaIds(fields.Production_Config_Notes);
     if(["Exact","Target range"].includes(mode)&&Number.isInteger(required)&&Number.isInteger(max)&&
@@ -60,6 +63,8 @@ export function automaticNarratedCandidate(fields={},now=Date.now()){
 
 export function automaticNarratedRoute(fields,profile){
   if(profile?.fields?.Active!==true || profile.fields.Autonomous_Produce_Enabled!==true)return null;
+  if(fields.Studio_Production_Mode==="automatic"&&fields.Studio_Production_Source==="idea"&&fields.Asset_Sourcing_Mode==="existing"&&
+      fields.Production_Content_Type==="Vertical Short Video"&&!selectedPhotoNarrationEnabled(fields.Production_Include_Voiceover,profile.fields))return null;
   const explicit=list(fields.Production_Target_Platforms);
   const inherited=list(fields.Suggested_Platforms);
   const inheritedSupported=autonomousItem4Platforms(inherited,{fallback:false});
@@ -128,7 +133,10 @@ export async function qualifyAutomaticNarratedSelection(env,row,idea,{
   // read. The optional old resolver is retained for injected contract tests.
   if(resolveProfile&&await resolveProfile(env,profileId)!==row.content_profile_id)return result("identity_unverified");
   const profile=await readProfile(env,profileId,{expectedUuid:row.content_profile_id}),route=automaticNarratedRoute(fields,profile);
-  if(profile?.id!==profileId||!route)return result("route_unavailable");
+  if(profile?.id!==profileId)return result("route_unavailable");
+  if(!ready.acquisition&&profile.fields?.Active===true&&profile.fields?.Autonomous_Produce_Enabled===true&&
+      !selectedPhotoNarrationEnabled(fields.Production_Include_Voiceover,profile.fields))return result("route_unavailable",{reason:"profile_voiceover_disabled_or_unverified"});
+  if(!route)return result("route_unavailable");
   const requests=await openRequests(env,idea.id);
   if(!Array.isArray(requests))return result("request_scope_unavailable");
   if(requests.length)return result("existing_request",{requestCount:requests.length});

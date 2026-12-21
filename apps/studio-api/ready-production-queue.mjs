@@ -1,3 +1,4 @@
+import { WORKER_CLAIM_DENIALS } from "./worker-shared-admission.mjs";
 import { formalFactoryApprovalReady } from "./review-package-readiness.mjs";
 /**
  * Durable Ready-to-produce dispatcher state.
@@ -49,6 +50,14 @@ function assetWaitCanWake(value, options, profileId, nowMs) {
 // turn a single recovered read outage into another half-hour idle period.
 const CANONICAL_READ_UNAVAILABLE="Canonical Supabase read unavailable; no legacy archive fallback.";
 const CANONICAL_READ_RETRY_MS=2*60*1000;
+// The exact Submitted read-only parent wait in processReadyProductionClaim.
+// Committed-parent discovery still runs independently; an unchanged missing
+// parent is not another producer attempt. Keep a periodic fallback read.
+const PARENT_WAIT_UNCHANGED="I4 Content Item not yet committed; existing Submitted request preserved";
+const parentWaitOutcome = outcome => outcome?.status==="retry_wait" &&
+  outcome.stage==="awaiting_i4_parent" && outcome.last_error===PARENT_WAIT_UNCHANGED &&
+  /^rec[A-Za-z0-9]{14}$/.test(String(outcome.production_request_id||""));
+const parentWaitDelay = count => Math.min(15,5+5*count)*60_000;
 function boundedCanonicalReadRetry(value) {
   const failedAt=Date.parse(value?.updated_at||"");
   if (value?.status!=="retry_wait" || value.last_error!==CANONICAL_READ_UNAVAILABLE ||
@@ -419,6 +428,7 @@ export async function readyProductionRead(bucket, ideaId) {
  * a lease, retry, identity, human gate or terminal outcome.
  */
 const ADMISSION_DEFERRAL_REASONS = new Set([
+  ...WORKER_CLAIM_DENIALS,
   "capacity_or_circuit", "global_rpc_unconfirmed", "global_capacity_denied",
   "invalid_lease_identity", "shared_admission_not_configured",
   "broker_redirect_rejected", "broker_auth_denied", "broker_request_rejected",
@@ -537,6 +547,7 @@ export function readyProductionSelectJobs(jobs, {
   maxConcurrency = READY_PRODUCTION_MAX_CONCURRENCY,
   maxPerProfile = READY_PRODUCTION_MAX_PER_PROFILE,
   priorityIdeaIds = [],
+  selectedReadyIds = [],
   preparedLibraryIdeaIds = [],
 } = {}) {
   const selected = [];
@@ -545,14 +556,49 @@ export function readyProductionSelectJobs(jobs, {
   // A newly verified user-uploaded Vibe must not wait indefinitely behind
   // older photo-ready planning claims. Priority changes scheduling order only:
   // the same lease, eligibility, media, revision and human-approval gates apply.
-  const priority = new Set(priorityIdeaIds || []);
+  const priority = new Set([...(priorityIdeaIds || []), ...(selectedReadyIds || [])]);
   const preparedLibrary = new Set(preparedLibraryIdeaIds || []);
   // A due I4 commitment has already consumed the intake reservation.
   // Drain it before admitting another draft; exact request/owner checks
   // still run when the job is claimed. Keep overdue owner-upload priority.
   const committed = job => ID.test(String(job.production_request_id || "")) &&
     (job.stage === "awaiting_i4" || (job.status === "running" && job.prior_stage === "awaiting_i4"));
-  const rank = job => committed(job) ? 4 : priority.has(job.idea_id)
+  // Promoted Ideas leave new-Idea discovery. A transient pre-monitor
+  // failure can therefore leave the same due job below fresh drafts forever.
+  // Age the actual retry deadline, never the original Idea or its attempt count.
+  const agedRetry = job => job.status==="retry_wait" && job.stage==="retry" &&
+    Number.isSafeInteger(job.attempts) && job.attempts>0 &&
+    Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
+    readyProductionDueSince(job)<=nowMs-30*60_000;
+  // A revision-bound accepted narration can leave the discovery page before
+  // its first claim. Give it one first turn, then share oldest-due ordering
+  // on denial. This changes neither the claim gate nor its deadline.
+  // A newly accepted revision may adopt an old unbound discovery key.
+  // Its previous attempt count belongs to discovery. Preserve that count
+  // and give the verified handoff one turn until claim changes its stage.
+  const acceptedFirst = job => job.status==="queued" && !job.owner &&
+    ((job.stage==="discovered" && job.attempts===0) ||
+     (job.stage==="rediscovered" && Number.isSafeInteger(job.attempts) && job.attempts>=0 &&
+      job.lease_expires_ms===0 && job.completed_reason===null && job.last_error===null)) &&
+    validSelectedPhotoIdentity({
+      selection_revision:job.selected_photo_revision, production_request_id:job.production_request_id
+    });
+  // Attaching masters takes a selected Idea out of new-Idea discovery.
+  // Keep its existing request in oldest-due planning across that transition.
+  // A denial moves the deadline forward, so other due work gets a turn.
+  // Ranking alone cannot certify variants or authorize a promotion.
+  const continuingDraft = job => job.status==="retry_wait" && !job.owner &&
+    job.lease_expires_ms===0 && Number.isSafeInteger(job.attempts) && job.attempts>0 &&
+    Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
+    /^rec[A-Za-z0-9]{14}$/.test(String(job.production_request_id||"")) &&
+    (job.stage==="waiting_variants" || job.stage==="production_backpressure");
+  // A variant-completion check should not sit behind an endless stream
+  // of unrelated historical retries. Age the current deadline only. After
+  // any fresh wait/denial it must age again, even on a very old Idea.
+  const overdueVariants = job => continuingDraft(job) && job.stage==="waiting_variants" &&
+    readyProductionDueSince(job)<=nowMs-5*60_000;
+  const rank = job => committed(job) ? 4 : overdueVariants(job) ? 3 : acceptedFirst(job) ?
+    (job.next_attempt_ms===0 && !job.consecutive_admission_deferrals ? 3 : 2) : (priority.has(job.idea_id) || agedRetry(job) || continuingDraft(job))
     ? job.status==="running" && overduePhotoReadyClaim(job,nowMs) ? 3 : 2
     : preparedLibrary.has(job.idea_id) ? 1 : 0;
   const cap = Math.max(0, Math.min(8, Math.trunc(maxConcurrency) || 0));
@@ -578,8 +624,23 @@ export function readyProductionSelectJobs(jobs, {
     }
   };
   if (planning.length && monitoring.length && cap >= 2) {
-    take(planning, cap - 1);
-    take(monitoring, 1);
+    // With the normal one-claim-per-profile cap, planning first could starve
+    // a due QA/Factory continuation of the same profile indefinitely. Give
+    // one demonstrably overdue monitor its turn (then plan other profiles),
+    // but never preempt an exact committed I4 handoff. A successful monitor
+    // receives its existing next deadline, allowing planning to resume.
+    const firstPlan=planning[0];
+    const blockedMonitor=profileCap===1 && !committed(firstPlan) && monitoring.find(job=>
+      String(job.profile_id||"unscoped")===String(firstPlan.profile_id||"unscoped") &&
+      Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
+      readyProductionDueSince(job)<=nowMs-15*60_000);
+    if (blockedMonitor) {
+      take([blockedMonitor],1);
+      take(planning,cap-1);
+    } else {
+      take(planning,cap-1);
+      take(monitoring,1);
+    }
     take(planning, cap);
     take(monitoring, cap);
   } else {
@@ -670,11 +731,29 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
   const ordinaryPressureOutcome = status==="retry_wait" && outcome.stage==="production_backpressure"
     && !lease.job?.production_request_id && !lease.job?.selected_photo_revision && !outcome.production_request_id;
   let stalePressure = false;
+  // Only subsequent identical observations on an already bound request are
+  // eligible. Never refund initial binding, an uncertain response, or I4
+  // destination progress. The original request and revision stay untouched.
+  const repeatedParentWait=parentWaitOutcome(outcome) &&
+    lease.job?.prior_stage==="awaiting_i4_parent" &&
+    lease.job?.last_error===PARENT_WAIT_UNCHANGED &&
+    lease.job?.production_request_id===outcome.production_request_id;
+  let staleParentWait=false;
   const completed = await cas(bucket, lease.key, (value) => {
     if (ordinaryPressureOutcome && (!sameReadyProductionClaim(value,lease) || value.status!=="running" ||
         Number(value.lease_expires_ms||0)<=nowMs || value.production_request_id || value.selected_photo_revision ||
         !Number.isSafeInteger(value.attempts) || value.attempts<=0 || value.attempts!==lease.job?.attempts)) {
       stalePressure = true;
+      return null;
+    }
+    if (repeatedParentWait && (!sameReadyProductionClaim(value,lease) ||
+        value.status!=="running" || value.prior_stage!=="awaiting_i4_parent" ||
+        value.last_error!==PARENT_WAIT_UNCHANGED ||
+        Number(value.lease_expires_ms||0)<=nowMs ||
+        value.production_request_id!==outcome.production_request_id ||
+        value.selected_photo_revision!==lease.job.selected_photo_revision ||
+        !Number.isSafeInteger(value.attempts) || value.attempts<=0 || value.attempts!==lease.job.attempts)) {
+      staleParentWait=true;
       return null;
     }
     if (!sameReadyProductionClaim(value,lease)) return null;
@@ -700,8 +779,11 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
       deterministic.asset_id===oldWait.asset_id && deterministic.selection_identity===oldWait.selection_identity &&
       String(outcome.last_error||"").slice(0,500)===value.last_error;
     const count = deterministic ? (sameFailure ? Math.min(1000,Math.max(1,Number(oldWait.count)||1)+1) : 1) : 0;
+    const parentWaitCount=repeatedParentWait
+      ? Math.min(1000, Math.max(0, Number.isSafeInteger(value.consecutive_parent_wait_observations)
+          ? value.consecutive_parent_wait_observations : 0)+1) : 0;
     const retryDelay = status === "retry_wait"
-      ? (deterministic ? assetWaitDelay(count) : Number(outcome.retry_delay_ms || readyProductionRetryDelayMs(value.attempts)))
+      ? (repeatedParentWait ? parentWaitDelay(parentWaitCount) : deterministic ? assetWaitDelay(count) : Number(outcome.retry_delay_ms || readyProductionRetryDelayMs(value.attempts)))
       : status === "awaiting_review"
         ? Math.max(60 * 1000, Math.min(5 * 60 * 1000, Number(outcome.review_poll_delay_ms) || 3 * 60 * 1000))
         : 0;
@@ -716,6 +798,10 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
         consecutive_pressure_deferrals: Number(value.consecutive_pressure_deferrals || 0) + 1,
         last_pressure_deferral_at: new Date(nowMs).toISOString(),
       } : {consecutive_pressure_deferrals: 0}),
+      ...(repeatedParentWait || value.consecutive_parent_wait_observations!==undefined ? {
+        consecutive_parent_wait_observations:parentWaitCount,
+        ...(repeatedParentWait ? {attempts:value.attempts-1,last_parent_wait_observed_at:new Date(nowMs).toISOString()} : {}),
+      } : {}),
       status,
       owner: null,
       claim_id: null,
@@ -738,7 +824,7 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
     }
     return next;
   });
-  return stalePressure ? null : completed;
+  return stalePressure || staleParentWait ? null : completed;
 }
 
 // #5098 contract for a future canonical change-feed adapter. NOT a polling

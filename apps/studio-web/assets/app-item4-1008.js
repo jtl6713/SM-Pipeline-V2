@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1218-individual-asset-override-3334";
+  const BUILD_ID = "item4-0.6.1228-home-section-refresh";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -2331,6 +2331,9 @@
   }
 
   function applyOperationsNavVisibility(session, { failOpen = false } = {}) {
+    document.querySelectorAll("[data-work-activity]").forEach(panel => {
+      panel.hidden = session?.authorized !== true || session?.permissions?.tenant_admin !== true;
+    });
     const navOps = $("navOperations");
     const footerOps = $("footerOperations");
     const navFactory = $("navFactory");
@@ -2542,6 +2545,11 @@
   }
 
   async function loadDashboard(force = false, { snapshotOnly = false } = {}) {
+    // The replaced single-profile cards are deliberately hidden by Home CSS.
+    // Do not query their oversized output and Idea inventories on navigation
+    // or after unrelated mutations when no visible section consumes them.
+    const legacyCards = $("studioHubScheduled")?.closest(".studio-hub-hello");
+    if (!legacyCards || getComputedStyle(legacyCards).display === "none") return;
     const key = selectedProfileId || "default";
     // Background polls coalesce. Refresh / force always starts a new read.
     if (!homePageActive()) return;
@@ -3832,6 +3840,165 @@
     return [...rows.values()];
   }
 
+  function flaggedIdeaPhoto(idea, id) {
+    const pending = idea?.selected_vo_pending;
+    const failure = pending?.preparation_failure;
+    if (pending?.status !== "blocked" || !id || failure?.asset_id !== id ||
+        !["overlay_review","asset_policy_rejected"].includes(failure.code)) return "";
+    const index = idea.library_asset_ids?.indexOf(id) ?? -1;
+    if (index < 0 || (failure.position != null && failure.position !== index + 1)) return "";
+    return "Photo " + (index + 1) + " · " + (failure.code === "overlay_review"
+      ? "Possible external watermark or overlay" : "Photo failed the asset policy check");
+  }
+
+  function replacementSelection(idea, original, next, expected) {
+    if (!candidateMediaUiAllowed(idea) || idea.is_on_hold || !flaggedIdeaPhoto(idea, original) ||
+        !sameOrderedIdeaMedia(idea.library_asset_ids, expected))
+      throw Error("Selection changed or locked. Reopen Manage to check the current photos.");
+    if (!next || expected.includes(next)) throw Error("Choose a different photo outside this selection.");
+    return expected.with(expected.indexOf(original), next);
+  }
+
+  function openFlaggedPhotoPicker(idea, original) {
+    const expected = idea.library_asset_ids.slice();
+    const profile = selectedProfileId;
+    const dialog = document.createElement("dialog");
+    dialog.className = "idea-library-picker";
+    dialog.style.cssText = "width:min(92vw,620px);max-height:85dvh;overflow:auto;box-sizing:border-box;margin:auto;background:Canvas;color:CanvasText";
+    dialog.innerHTML = `<h3>Replace photo ${expected.indexOf(original.id)+1}</h3>
+      <div style="display:flex;gap:1rem">
+        <div>Original<br><img width="100" height="90" style="object-fit:contain" alt="Original"></div>
+        <div>Replacement<br><img width="100" height="90" style="object-fit:contain" alt="Replacement" hidden></div>
+      </div>
+      <form><input type="search" aria-label="Search existing photos" placeholder="Search existing photos" required maxlength="120">
+        <button type="submit">Search</button></form>
+      <label>Add a new photo <input style="max-width:100%" type="file" accept="image/*"></label>
+      <p role="status"></p>
+      <button type="button" data-save disabled>Save replacement</button>
+      <button type="button" data-cancel>Cancel</button>
+      <div data-results></div>`;
+    const find = selector => dialog.querySelector(selector);
+    const [before, after] = dialog.querySelectorAll("img");
+    before.src = ideaLibraryPreviewUrl(original);
+    const status = find("[role=status]"), results = find("[data-results]"), save = find("[data-save]");
+    const recheck = !managedIdeaDraftDirty() && !managedIdeaProductionDirty() && automaticSelectedVoEligible(idea) && idea.production_mode === "automatic" &&
+      idea.content_type === "Vertical Short Video" && idea.include_voiceover !== "No";
+    if (recheck) save.textContent = "Save and retry Automatic Production";
+    let choice, busy = false;
+    function choose(item) {
+      choice = item;
+      after.hidden = !item;
+      if (item) after.src = item.file ? item.preview_url : ideaLibraryPreviewUrl(item);
+      save.disabled = busy || !item;
+      status.textContent = item?.name || "";
+      results.querySelectorAll("[data-library-id]").forEach(card => {
+        card.dataset.selected = String(card.dataset.libraryId === item?.id);
+        card.querySelector("input").checked = card.dataset.selected === "true";
+      });
+    }
+    async function run(action) {
+      if (busy) return;
+      busy = true;
+      dialog.querySelectorAll("button,input").forEach(el => el.disabled = true);
+      try { await action(); }
+      catch (error) { status.textContent = error.message || "Unable to confirm the change. Reopen Manage to verify."; }
+      finally {
+        busy = false;
+        dialog.querySelectorAll("button,input").forEach(el => el.disabled = false);
+        save.disabled = !choice;
+      }
+    }
+    find("form").onsubmit = event => {
+      event.preventDefault();
+      const query = find("[type=search]").value.trim();
+      if (!query) return;
+      run(async () => {
+        results.replaceChildren();
+        choose(null);
+        status.textContent = "Searching…";
+        const pack = await fetchIdeaLibrarySuggested(idea.id, query, true);
+        const photos = mergeLibraryPickerItems(pack.suggested, pack.matches, []).filter(item =>
+          !expected.includes(item.id) && !item.candidate_media_block_reason &&
+          (item.media_class ? item.media_class === "Image" : ["image","photo"].includes(item.media_kind))).slice(0,12);
+        status.textContent = photos.length ? "Select a photo below." : "No eligible photos found. Try another name or add a photo.";
+        if (!photos.length) return;
+        results.innerHTML = renderLibraryPickerSections(photos, new Set(), new Set(), "data-library-id", {flat:true});
+        bindLibraryPickerPreviews(results, photos);
+        results.querySelectorAll("[data-library-id]").forEach((card,i) => {
+          card.onclick = () => choose(photos[i]);
+          card.onkeydown = e => { if (["Enter"," "].includes(e.key)) { e.preventDefault(); choose(photos[i]); } };
+        });
+      });
+    };
+    find("[type=file]").onchange = event => {
+      const file = event.target.files[0];
+      event.target.value = "";
+      if (!file) return;
+      choose(null);
+      if (file.size > 25*1024*1024) { status.textContent = "Choose a photo under 25 MB."; return; }
+      const url = URL.createObjectURL(file);
+      dialog.addEventListener("close", () => URL.revokeObjectURL(url), {once:true});
+      choose({file, name:file.name, preview_url:url});
+
+    };
+    save.onclick = () => run(async () => {
+      const current = () => {
+        if (activeIdea?.id !== idea.id || selectedProfileId !== profile || managedCandidateMediaDirty() ||
+            candidateMediaBusy || ideaDirectUploadBusy || selectedVoInFlight.has(idea.id) || prepareReviewInFlight.has(idea.id))
+          throw Error("Finish other media changes and reopen Manage before replacing this photo.");
+        return activeIdea;
+      };
+      current();
+      if (choice.file) {
+        const form = new FormData(), profileId = idea.content_profile_links[0];
+        form.append("files", choice.file, choice.name);
+        form.append("content_profile_id", profileId);
+        form.append("batch_name", String(idea.primary_location || idea.title || choice.name).slice(0,120));
+        form.append("batch_count", "1");
+        status.textContent = "Uploading and checking photo…";
+        const receipt = await uploadLibraryFileWithProgress(form, {profileId,file:choice.file});
+        const ids = collectLibraryClassifyIds(receipt);
+        if (ids.length !== 1) throw Error("Upload not verified. Check the library before uploading again.");
+        choice = {id:ids[0],name:choice.name};
+      }
+      const live = current();
+      const ids = replacementSelection(live, original.id, choice.id, expected);
+      candidateMediaBusy = true;
+      try {
+        status.textContent = "Checking and saving replacement…";
+        const record = await commitManagedCandidateSelection(live, ids);
+        if (activeIdea?.id !== idea.id || selectedProfileId !== profile) return dialog.close();
+        ideaLibraryLoadSequence++;
+        clearTimeout(ideaLibrarySearchTimer);
+        resetIdeaLibraryPicker();
+        ideaLibrarySelected = new Set(ids);
+        ideaAssignedAssetLoadSequence++;
+        ideaAssignedMediaLoading = false;
+        ideaAssignedMediaMetadata.delete(original.id);
+        ideaAssignedMediaMetadata.set(choice.id, choice);
+        ideaAssignedDraftAssets = [];
+        activeIdea = record;
+        renderIdeaMatchedPhotos(record);
+        syncOrdinaryIdeaModeControls(record);
+        if ($('ideaWorkflowSummary')) $('ideaWorkflowSummary').innerHTML = ideaWorkflowMarkup(record);
+        refreshIdeaListRow(record);
+        dialog.close();
+        setManageMessage("Replacement saved. Photo eligibility checked. Full visual review runs during preparation.", "success");
+        if (recheck && automaticSelectedVoEligible(record) && record.production_mode === "automatic" &&
+            record.content_type === "Vertical Short Video" && record.include_voiceover !== "No" &&
+            !managedIdeaDraftDirty() && !managedIdeaProductionDirty()) {
+          candidateMediaBusy = false;
+          await createAutomaticSelectedVo(record, {replacement:true});
+        }
+      } finally { candidateMediaBusy = false; syncIdeaLibraryContinue(); syncPrepareReviewControl(activeIdea); }
+    });
+    find("[data-cancel]").onclick = () => dialog.close();
+    dialog.oncancel = event => { if (busy) event.preventDefault(); };
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
   function renderIdeaMatchedPhotos(idea) {
     const wrap = $("ideaMatchedPhotos");
     const grid = $("ideaMatchedPhotosGrid");
@@ -3849,7 +4016,7 @@
           ? "Checking assigned assets in the linked Production draft…"
           : "No assets are currently assigned. Use Add new media or Use existing to attach photos and clips.");
     grid.innerHTML = items.map((item, index) => {
-      const name = String(item.name || item.filename || item.file_name || `Asset ${index + 1}`).trim();
+      const name = String(item.name || item.filename || item.file_name || (flaggedIdeaPhoto(idea,item.id) && idea.selected_vo_pending.preparation_failure.asset_name) || `Asset ${index + 1}`).trim();
       const video = String(item.media_kind || item.kind || "").toLowerCase() === "video"
         || String(item.mime_type || "").toLowerCase().startsWith("video/")
         || /\.(mp4|mov|m4v|webm)$/i.test(name);
@@ -3865,14 +4032,23 @@
         : (preview
             ? `<img src="${escapeHtml(preview)}" alt="${escapeHtml(name)}" loading="eager" decoding="async">`
             : `<span class="idea-library-card-fallback">Photo preview unavailable</span>`);
-      return `<div class="idea-library-card" data-library-id="${escapeHtml(item.id)}" data-selected="true">
+      const card = `<div class="idea-library-card" data-library-id="${escapeHtml(item.id)}" data-selected="true">
         ${media}
         ${video ? '<em class="idea-library-card-tag">Clip</em>' : ""}
         ${item.quality_warning === "Low Quality" ? '<em class="idea-library-card-tag">Low quality · manual choice</em>' : ""}
         ${item.relevance_warning === "Wrong Subject" ? '<em class="idea-library-card-tag">Possible subject mismatch · manual choice</em>' : ""}
         <span>${escapeHtml(name)}</span>
       </div>`;
+      const flag = flaggedIdeaPhoto(idea, item.id);
+      if (!flag) return card;
+      const action = candidateMediaUiAllowed(idea) && !idea.is_on_hold
+        ? '<button type="button" data-replace-photo="' + index + '">Replace image</button>'
+        : 'Selection locked. Review the hold or linked Production request.';
+      return '<div style="min-width:0">' + card + '<p><strong>' + escapeHtml(flag) + '</strong></p>' + action + '</div>';
     }).join("");
+    grid.querySelectorAll("[data-replace-photo]").forEach(button => {
+      button.onclick = () => openFlaggedPhotoPicker(idea, items[Number(button.dataset.replacePhoto)]);
+    });
     bindLibraryPickerPreviews(grid, items);
     item4BindClipPlayers(grid);
   }
@@ -3884,6 +4060,8 @@
     const assignedIds = ideaLibraryIdsFromIdea(idea);
     const requestId = String(idea?.production_request_id || "").trim();
     if (!assignedIds.length && !requestId) return;
+    // Flagged stills already have exact preview URLs. Avoid both broad enrichment reads.
+    if (!requestId && candidateMediaUiAllowed(idea) && automaticSelectedVoIds(idea).some(id => flaggedIdeaPhoto(idea,id))) return;
     ideaAssignedMediaLoading = true;
     renderIdeaMatchedPhotos(idea);
     // Fetch metadata only for actual existing links. Suggestions are NOT assignments.
@@ -4019,11 +4197,15 @@
     const progress = Number(p.prepared_count)>0 ? Number(p.prepared_count)+" prepared photos saved" : "";
     const failures={visual_screen_unavailable:"Visual screening service unavailable",overlay_review:"Photo needs overlay review",asset_policy_rejected:"Photo is not eligible",watermark_service_failed:"Watermark service failed",prepared_asset_changed:"Previously prepared photo changed",checkpoint_unconfirmed:"Preparation checkpoint not confirmed",preparation_incomplete:"Photo preparation incomplete"};
     const failure=p.preparation_failure;
+    if (failure?.asset_id && Array.isArray(idea.library_asset_ids) && !idea.library_asset_ids.includes(failure.asset_id))
+      return "Previous check refers to a removed photo. Prepare again to check the saved selection.";
     Object.assign(failures,{asset_missing:"Assigned photo no longer available",asset_profile_mismatch:"Photo belongs to a different profile",asset_rights_unverified:"Photo usage rights not cleared",asset_new_media_required:"Photo predates this new-media brief",request_ownership_conflict:"Existing Production request requires reconciliation",request_review_unverified:"Request rejected; exact cause not recorded"});
     const exact=failures[failure?.code] ? failures[failure.code]+(failure.asset_name?" — "+failure.asset_name:"")+(Number.isInteger(failure.position)?` (photo ${failure.position})`:"") :
       p.status==="blocked"&&p.reason==="review_required"?"Exact cause was not recorded; no photo has been identified":"";
     const action=p.status!=="blocked"?"":failure?.asset_id&&["asset_missing","asset_profile_mismatch","asset_rights_unverified","asset_new_media_required","asset_policy_rejected","overlay_review","prepared_asset_changed"].includes(failure.code)
-      ?"In Manage, find the named photo in the assigned selection; remove or correct it in Asset Manager, save, then Create VO timeline."
+      ? (candidateMediaUiAllowed(idea)
+        ? "In Manage, use Replace image on the flagged photo when available. Otherwise use Use existing and Save selection to Idea."
+        : "Photo selection is locked here. Open in Drive to inspect the photo. The existing selection needs review before production can resume. Do not delete the shared asset.")
       :p.reason==="review_required"||p.reason==="service_recovery_exhausted"||p.reason==="admission_configuration_requires_review"||failure?.code==="request_ownership_conflict"
         ?"Technical investigation required. Do not remove photos unless a specific asset is identified."
         :p.reason==="authorization_changed"?"Check profile access and production permissions before retrying."
@@ -4036,7 +4218,7 @@
     const count = automaticSelectedVoIds(idea).length;
     return automaticSelectedVoCandidate(idea) && idea?.selected_vo_pending?.status !== "queued" && count >= 2 && count <= 10;
   }
-  async function createAutomaticSelectedVo(idea, {fromPrepare = false} = {}) {
+  async function createAutomaticSelectedVo(idea, {fromPrepare = false, replacement = false} = {}) {
     const button = $(fromPrepare ? "prepareIdeaToReviewButton" : "createIdeaTimelineButton");
     const state = fromPrepare ? prepareReviewState(idea) : null;
     const notify = fromPrepare ? setPrepareReviewMessage : setManageMessage;
@@ -4072,7 +4254,8 @@
         updateIdeaDrawer(result.record);
         notify(result.message || "Voiceover saved. Studio will prepare the video for Approval Factory. Nothing publishes.", "success");
       } else setIdeasAutonomousMessage(result.message || "Voiceover saved for Automatic Production.", "success");
-      await Promise.all([loadIdeas(), loadDashboard()]).catch(() => {});
+      if (replacement) refreshIdeaListRow(result.record);
+      else await Promise.all([loadIdeas(), loadDashboard()]).catch(() => {});
     } catch (error) {
       if (activeIdea?.id === idea.id) notify(error.message || "Voiceover handoff not confirmed. Reopen Manage before retrying.", "error-text");
       else setIdeasAutonomousMessage(error.message || "Voiceover handoff not confirmed. Reopen Manage before retrying.", "error-text");
@@ -27726,12 +27909,18 @@ function timedScriptAssetLabel(asset, index) {
       video.removeAttribute("poster");
       try { video.load(); } catch {}
     }
-    if (image) image.removeAttribute("src");
+    if (image) {
+      image.onload = image.onerror = null;
+      image.removeAttribute("src");
+    }
+    const status = $("libraryPreviewStatus"), drive = $("libraryPreviewDrive");
+    if (status) { status.hidden = true; status.textContent = ""; }
+    if (drive) { drive.hidden = true; drive.removeAttribute("href"); }
     dialog?.classList.remove("is-video", "is-image");
     if (backdrop) backdrop.hidden = true;
   }
 
-  function openLibraryPreview({ kind, src, name, poster = "" }) {
+  function openLibraryPreview({ kind, src, name, poster = "", fallback = "", driveUrl = "" }) {
     const backdrop = $("libraryPreviewBackdrop");
     const video = $("libraryPreviewVideo");
     const image = $("libraryPreviewImage");
@@ -27753,6 +27942,20 @@ function timedScriptAssetLabel(asset, index) {
       // so native controls still remain for a second tap.
       video.play().catch(() => {});
     } else if (image && src) {
+      const status = $("libraryPreviewStatus"), drive = $("libraryPreviewDrive");
+      if (drive && /^https:\/\/drive\.google\.com\//i.test(driveUrl)) {
+        drive.href = driveUrl;
+        drive.hidden = false;
+      }
+      if (status) { status.hidden = false; status.textContent = "Loading photo…"; }
+      const remaining = fallback && fallback !== src ? [fallback] : [];
+      image.alt = name || "Photo";
+      image.onload = () => { if (status) status.hidden = true; };
+      image.onerror = () => {
+        if (remaining.length) { image.src = remaining.shift(); return; }
+        dialog.classList.remove("is-image");
+        if (status) status.textContent = "Preview unavailable." + (drive && !drive.hidden ? " Open in Drive to inspect the original." : "");
+      };
       image.src = src;
     }
     backdrop.hidden = false;
@@ -27760,20 +27963,28 @@ function timedScriptAssetLabel(asset, index) {
 
   function bindLibraryPreview(target) {
     target.querySelectorAll("[data-library-preview]").forEach((node) => {
-      node.addEventListener("click", (event) => {
-        if (event.target.closest("a, button, input, textarea, select, label")) return;
+      const card = node.closest(".library-card");
+      const show = () => {
         const kind = String(node.dataset.libraryPreview || "image");
+        const thumb = node.querySelector("img");
+        const ready = thumb?.naturalWidth && (thumb.currentSrc || thumb.src);
         const src = kind === "video"
           ? String(node.dataset.libraryStream || "")
-          : String(node.dataset.libraryImage || "");
+          : String(ready || node.dataset.libraryImage || "");
         if (!src) return;
         openLibraryPreview({
+          fallback: thumb?.dataset.driveId ? item4DriveThumbnailUrl(thumb.dataset.driveId) : "",
+          driveUrl: card?.querySelector('a[href^="https://drive.google.com/"]')?.href || "",
           kind,
           src,
           name: String(node.dataset.libraryName || ""),
           poster: String(node.dataset.libraryImage || ""),
         });
+      };
+      node.addEventListener("click", event => {
+        if (!event.target.closest("a, button, input, textarea, select, label")) show();
       });
+      card?.querySelectorAll("[data-photo-open]").forEach(button => button.addEventListener("click", show));
     });
   }
 
@@ -28388,7 +28599,9 @@ function timedScriptAssetLabel(asset, index) {
       r.content_profile_name ? `<span>${escapeHtml(r.content_profile_name)}</span>` : "",
     ].filter(Boolean).join("");
     const classify = libraryNeedsManualClassify(r) ? libraryProfileSelectHtml(r) : "";
-    return `<article class="library-card" data-library-id="${escapeHtml(r.id)}" data-library-record-type="media_asset" data-library-needs-duration="${needsDuration}"><div class="library-card-media"${playAttrs}>${media}<em class="library-kind">${video ? "Clip" : "Photo"}</em></div><h3>${escapeHtml(studioPhotoLabel(r, null, video ? "Clip" : "Photo"))}</h3><div class="library-meta">${meta}</div><div class="subtle">${value(r.description, "No description yet")}</div>${classify}<div class="music-actions">${r.google_drive_url ? `<a class="link-button" target="_blank" rel="noopener" href="${escapeHtml(r.google_drive_url)}">Open in Drive</a>` : ""}${r.studio_uploaded ? `<span class="badge ready-for-review">Studio upload</span>` : ""}${libraryClassificationBadge(r)}${r.manually_classified ? '<span class="badge ready-for-review">Manual labels</span>' : ""}<span class="badge ${r.do_not_use ? "failed" : "published"}">${r.do_not_use ? "Do not use" : "Available"}</span><button type="button" class="secondary-button" data-library-rename="${escapeHtml(r.id)}" data-library-name="${escapeHtml(r.name || "")}">Rename</button><button type="button" class="danger-button" data-library-delete="${escapeHtml(r.id)}" data-library-name="${escapeHtml(r.name || "this asset")}">Delete</button></div></article>`;
+    const label = escapeHtml(studioPhotoLabel(r, null, video ? "Clip" : "Photo"));
+    const photo = !video && preview;
+    return `<article class="library-card" data-library-id="${escapeHtml(r.id)}" data-library-record-type="media_asset" data-library-needs-duration="${needsDuration}"><div class="library-card-media"${playAttrs}>${media}<em class="library-kind">${video ? "Clip" : "Photo"}</em></div><h3>${photo ? `<button type="button" data-photo-open style="font:inherit;color:inherit;text-align:left;background:none;border:0;padding:0;text-decoration:underline;cursor:pointer;overflow-wrap:anywhere">${label}</button>` : label}</h3><div class="library-meta">${meta}</div><div class="subtle">${value(r.description, "No description yet")}</div>${classify}<div class="music-actions">${photo ? '<button type="button" class="secondary-button" data-photo-open>Preview</button>' : ""}${r.google_drive_url ? `<a class="link-button" target="_blank" rel="noopener" href="${escapeHtml(r.google_drive_url)}">Open in Drive</a>` : ""}${r.studio_uploaded ? `<span class="badge ready-for-review">Studio upload</span>` : ""}${libraryClassificationBadge(r)}${r.manually_classified ? '<span class="badge ready-for-review">Manual labels</span>' : ""}<span class="badge ${r.do_not_use ? "failed" : "published"}">${r.do_not_use ? "Do not use" : "Available"}</span><button type="button" class="secondary-button" data-library-rename="${escapeHtml(r.id)}" data-library-name="${escapeHtml(r.name || "")}">Rename</button><button type="button" class="danger-button" data-library-delete="${escapeHtml(r.id)}" data-library-name="${escapeHtml(r.name || "this asset")}">Delete</button></div></article>`;
   }
 
   function renderLibraryCards(records) {
@@ -28647,14 +28860,17 @@ function timedScriptAssetLabel(asset, index) {
     button.disabled = true;
     button.textContent = "Override selected and upload";
     if (!count) return;
-    if (hint) hint.textContent = `Studio held ${count} file${count === 1 ? "" : "s"} for a possible third-party overlay. Inspect each preview. Select only files you have the right to use; unchecked files will not be uploaded.`;
+    const updateHint = (count) => {
+      if (hint) hint.textContent = `Studio held ${count} file${count === 1 ? "" : "s"} for a possible third-party overlay. Inspect each preview. Select only files you have the right to use; unchecked files will not be uploaded. Remove skips a file and keeps the original on your device.`;
+    };
+    updateHint(count);
     const updateCount = () => {
       const selected = list.querySelectorAll("input:checked").length;
       button.disabled = !selected;
       button.textContent = selected ? `Override and upload ${selected} selected` : "Override selected and upload";
     };
     pending.files.forEach((file, index) => {
-      const card = document.createElement("label");
+      const card = document.createElement("div");
       card.className = "library-overlay-review-card";
       const isPhoto = !item4FileLooksLikeVideo(file);
       const preview = document.createElement(isPhoto ? "img" : "video");
@@ -28672,14 +28888,37 @@ function timedScriptAssetLabel(asset, index) {
       name.textContent = file.name;
       const reason = document.createElement("small");
       reason.textContent = pending.reasons?.[index] || "Possible third-party watermark or credit";
-      const choice = document.createElement("span");
+      const choice = document.createElement("label");
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
       checkbox.dataset.overlayIndex = String(index);
       checkbox.checked = false;
       checkbox.addEventListener("change", updateCount);
       choice.append(checkbox, document.createTextNode(" Override this file"));
-      description.append(name, reason, choice);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "secondary-button";
+      remove.textContent = "Remove";
+      remove.setAttribute("aria-label", "Remove " + file.name + " from upload review");
+      remove.addEventListener("click", () => {
+        if (libraryOverlayOverridePending !== pending || !list.contains(card)) return;
+        const position = Number(checkbox.dataset.overlayIndex);
+        pending.files.splice(position, 1);
+        pending.reasons?.splice(position, 1);
+        card.remove();
+        if (!pending.files.length) {
+          setLibraryOverlayOverridePanel(null);
+          return;
+        }
+        const urlIndex = libraryOverlayPreviewUrls.indexOf(preview.src);
+        if (urlIndex !== -1) URL.revokeObjectURL(libraryOverlayPreviewUrls.splice(urlIndex, 1)[0]);
+        list.querySelectorAll("input[data-overlay-index]").forEach((input, i) => {
+          input.dataset.overlayIndex = String(i);
+        });
+        updateHint(pending.files.length);
+        updateCount();
+      });
+      description.append(name, reason, choice, remove);
       card.append(preview, description);
       list.append(card);
     });

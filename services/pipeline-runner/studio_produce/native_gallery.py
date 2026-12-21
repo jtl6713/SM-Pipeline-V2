@@ -406,12 +406,58 @@ def _crop_preview_geometry_ok(crop):
         return False
 
 
-def _select_crop_receipt(crops):
+def _source_bound_crop(crop, clip, master):
+    """A platform clip can identify the original, not the derived media row."""
+    if not isinstance(master, dict):
+        return False
+    drive = master.get("source_google_drive_file_id") or master.get("google_drive_file_id")
+    return bool(drive and crop.get("source_drive_file_id") == drive
+                and clip["source_asset_id"] == master.get("id") == crop.get("source_asset_id")
+                and master.get("media_asset_record_id") == clip["media_asset_record_id"] == crop.get("source_media_asset_id")
+                and REC.fullmatch(str(crop.get("media_asset_record_id") or ""))
+                and crop.get("width") == 1080 and crop.get("height") == 1350)
+
+
+def _select_crop_receipt(crops, *, clip=None, request_id=None, master=None, destination=None):
     if not isinstance(crops, list) or not crops:
         raise RuntimeError("Native gallery crop receipts unavailable")
     if len(crops) == 1:
         return crops[0]
     verified = [crop for crop in crops if _crop_preview_geometry_ok(crop)]
+    # Different valid revisions can have identical geometry. Only the stored
+    # platform selection may disambiguate them. Never choose by queue order.
+    if (len(verified) > 1 and isinstance(clip, dict) and REC.fullmatch(str(request_id or ""))
+            and clip.get("source") == "studio_platform_variant" and clip.get("media_kind") == "photo"
+            and clip.get("aspect_ratio") == "4:5" and clip.get("source_asset_id")
+            and REC.fullmatch(str(clip.get("media_asset_record_id") or ""))
+            and clip.get("google_drive_file_id") and clip.get("url")
+            and clip.get("src", clip["url"]) == clip["url"]):
+        verified = [c for c in verified
+                    if c.get("production_request_record_id") == request_id
+                    and c.get("source_asset_id") == clip["source_asset_id"]
+                    and c.get("aspect_ratio") == "4:5"
+                    and (c.get("media_asset_record_id") == clip["media_asset_record_id"]
+                         or _source_bound_crop(c, clip, master))
+                    and c.get("drive_file_id") == clip["google_drive_file_id"]
+                    and c.get("preview_url") == clip["url"]]
+        if len(verified) > 1 and all(_source_bound_crop(c, clip, master) for c in verified):
+            # Use an exact placement when available. Repeated receipts can
+            # represent one derivative. Never combine conflicting files or
+            # fabricate a lifecycle receipt for the large-file verifier.
+            if REC.fullmatch(str(destination or "")):
+                scoped = [c for c in verified if isinstance(c.get("target_production_request_output_ids"), list)
+                          and destination in c["target_production_request_output_ids"]]
+                if scoped:
+                    verified = scoped
+            if len(verified) > 1:
+                keys = ("production_request_record_id","source_asset_id","source_media_asset_id",
+                        "source_drive_file_id","aspect_ratio","media_asset_record_id","drive_file_id",
+                        "preview_url","width","height","transfer_id","preview_r2_key","preview_artifact_lifecycle_v1")
+                if all(all(c.get(k) == verified[0].get(k) for k in keys) for c in verified):
+                    # Identical input evidence; do not combine destination grants.
+                    if all(c.get("target_production_request_output_ids") == verified[0].get("target_production_request_output_ids")
+                           for c in verified):
+                        return verified[0]
     if len(verified) != 1:
         raise RuntimeError("Native gallery crop identity ambiguous")
     return verified[0]
@@ -625,6 +671,43 @@ def _legacy_caption(client, request, parent, row):
     return caption_with_hashtags(text, str(themes.get("hashtags") or ""))
 
 
+# Only the three reviewed original Drive covers. A URL alone never proves
+# ownership. Preserve the native rights, image, staging and review checks.
+_DIRECT_GALLERY_4874 = {
+    13320: ("recy1NldLtACSaXZa", "recHNFhAxGvyA7bGn", "reca8r2iH81fDLnxy", "recrODWPGzHMumVoT", "Instagram", "Carousel", "1s7oK_YqKiM9vlxT88XevoZNJbHVnZtuz"),
+    13321: ("recrtCOxnjvQHgvTH", "recHNFhAxGvyA7bGn", "reca8r2iH81fDLnxy", "recUtu9JaM11LyaMB", "Facebook", "Multi-Image Post", "1s7oK_YqKiM9vlxT88XevoZNJbHVnZtuz"),
+    13428: ("reclceXeO6pvckWqO", "rec9EZBnVSDmYpBVT", "recEvOpnxNkx8XbBn", "rec6VnkkWiunMiGOa", "Instagram", "Carousel", "1gguZmvneCtFs8dxrlvzUkveAKyXt8JWy"),
+}
+
+
+def _verified_direct_gallery(read, row, rid, pid, request_row, parent_row):
+    n = row.get("output_number")
+    scope = _DIRECT_GALLERY_4874.get(n)
+    if not scope or not _stale_native_preapproval(row):
+        return False
+    oid, request, parent, dest, platform, kind, drive = scope
+    extra = parent_row.get("extras") or {}
+    selected = row.get("selected_assets") or {}
+    if (row.get("airtable_record_id") != oid or request != rid or parent != pid
+            or not request_row.get("id") or not parent_row.get("id")
+            or parent_row.get("production_request_id") != request_row["id"]
+            or row.get("content_item_id") != parent_row["id"]
+            or row.get("platform") != platform or row.get("studio_output_type") != kind
+            or selected.get("authority") != AUTHORITY or selected.get("production_request_record_id") != rid
+            or selected.get("production_request_output_record_id") != (None if n == 13428 else dest)
+            or extra.get("Thumbnail_Status") != "Generated"
+            or extra.get("Thumbnail_Google_Drive_File_ID") != drive
+            or parent_row.get("thumbnail_url") != "https://drive.google.com/uc?id="+drive+"&export=download"):
+        return False
+    links = read(f"production_request_outputs?platform_output_id=eq.{row['id']}&select=airtable_record_id,production_request_id,content_item_id,platform,output_type,enabled,aspect_ratio&limit=2")
+    return (isinstance(links, list) and len(links) == 1 and isinstance(links[0], dict)
+            and links[0].get("enabled") is True and links[0].get("airtable_record_id") == dest
+            and links[0].get("production_request_id") == request_row["id"]
+            and links[0].get("content_item_id") == parent_row["id"]
+            and links[0].get("platform") == platform and links[0].get("output_type") == kind
+            and links[0].get("aspect_ratio") == "4:5")
+
+
 def complete_gallery(client, request, parent, output, *, require_owned=None, expected_revision=None, exact_original_drive_cover=None, recover_stale_preapproval=False):
     """Rebuild exact unapproved owner-uploaded gallery; retry uses fixed slide IDs."""
     cfg = client._settings
@@ -706,7 +789,11 @@ def complete_gallery(client, request, parent, output, *, require_owned=None, exp
         for crop_row in crop_rows:
             crop = crop_row["payload"]
             grouped_crops.setdefault(str(crop.get("source_asset_id")), []).append(crop)
-        crop_map = {key: _select_crop_receipt(crops) for key, crops in grouped_crops.items()}
+        selected_sources = {c["source_asset_id"]: c for c in clips
+                            if isinstance(c, dict) and isinstance(c.get("source_asset_id"), str)}
+        crop_map = {key: _select_crop_receipt(crops, clip=selected_sources[key], request_id=rid,
+                                               master=source_catalog.get(key), destination=selected.get("production_request_output_record_id"))
+                    for key, crops in grouped_crops.items() if key in selected_sources}
         cover_drive = (parent_row.get("extras") or {}).get("Thumbnail_Google_Drive_File_ID")
         cover_url = str(parent_row.get("thumbnail_url") or "")
         cover_status = (parent_row.get("extras") or {}).get("Thumbnail_Status")
@@ -718,6 +805,8 @@ def complete_gallery(client, request, parent, output, *, require_owned=None, exp
             and cover_drive == exact_original_drive_cover
             and cover_status == "Generated"
             and cover_url == "https://drive.google.com/uc?id="+cover_drive+"&export=download")
+        if not exact_drive and stale_preapproval and require_owned is None and not fanout:
+            exact_drive = _verified_direct_gallery(read, row, rid, pid, request_row, parent_row)
         if (not cover_drive or (not cover_url.startswith(CDN + "studio/previews/thumbnails/" + pid + "/") and not exact_drive)
                 or (cover_status != "Generated" and not recovered_cover)):
             raise RuntimeError("Native gallery generated cover provenance missing")

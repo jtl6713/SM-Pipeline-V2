@@ -117,7 +117,8 @@ test("ordinary selected existing video uses its saved exact/range counts, not mi
  const e=automaticNarratedCandidate({...f,Production_Carousel_Slide_Count_Mode:"Exact",Production_Carousel_Slide_Count:5},instant);
  assert.equal(e.maximum,5);assert.deepEqual(automaticNarratedSubset(chosen,qualified,e.required,e.maximum),chosen.slice(0,5));
  assert.ok(automaticNarratedCandidate({...f,Production_Include_Voiceover:null},instant));
- for(const bad of [{Production_Include_Voiceover:"Use Profile Default"},{Production_Include_Voiceover:"No"},{Studio_Candidate_Manual_Selection:false},{Production_Config_Notes:"media_asset_ids="+chosen.slice(1).join(",")},{Production_Carousel_Slide_Count_Min:11},{Studio_Hold_At:revision},{Studio_Production_Mode:"manual"}])
+ assert.ok(automaticNarratedCandidate({...f,Production_Include_Voiceover:"Use Profile Default"},instant));
+ for(const bad of [{Production_Include_Voiceover:"Invalid"},{Production_Include_Voiceover:"No"},{Studio_Candidate_Manual_Selection:false},{Production_Config_Notes:"media_asset_ids="+chosen.slice(1).join(",")},{Production_Carousel_Slide_Count_Min:11},{Studio_Hold_At:revision},{Studio_Production_Mode:"manual"}])
    assert.equal(automaticNarratedCandidate({...f,...bad},instant),null);
 });
 
@@ -180,7 +181,7 @@ test("5098 persisted local rejection prevents unchanged record transfer, changed
 
 test("ordinary count-sufficient selected photos stamp verified attributes and route in the same preparation",async()=>{
  const profile=rec(200),chosen=ids.slice(0,10);
- const f={...fields(profile,chosen),Candidate_Title:"Watch The Bridges Rise",Primary_Location:"Michigan Avenue Bridge",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Asset_Sourcing_Mode:"existing",Production_Content_Type:"Vertical Short Video",Production_Include_Voiceover:null,Required_New_Image_Count:null,Asset_Readiness:"Needs new media",Production_Carousel_Slide_Count_Mode:"Target range",Production_Carousel_Slide_Count_Min:5,Production_Carousel_Slide_Count_Max:10,Studio_Candidate_Auto_Assigned_Ids:null};
+ const f={...fields(profile,chosen),Candidate_Title:"Watch The Bridges Rise",Primary_Location:"Michigan Avenue Bridge",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Asset_Sourcing_Mode:"existing",Production_Content_Type:"Vertical Short Video",Production_Include_Voiceover:"Use Profile Default",Required_New_Image_Count:null,Asset_Readiness:"Needs new media",Production_Carousel_Slide_Count_Mode:"Target range",Production_Carousel_Slide_Count_Min:5,Production_Carousel_Slide_Count_Max:10,Studio_Candidate_Auto_Assigned_Ids:null};
  const idea={id:ideas,fields:f},row={airtable_record_id:ideas,content_profile_id:"fixture-profile",updated_at:revision};
  let preparation=null;
  const run=()=>reconcileAutomaticNarratedIdeas(env,{
@@ -196,4 +197,36 @@ test("ordinary count-sufficient selected photos stamp verified attributes and ro
  assert.equal(preparation.Production_Include_Voiceover,"Yes");
  assert.deepEqual(preparation.Production_Target_Platforms,["Instagram","Facebook","TikTok","YouTube"]);
  assert.deepEqual(preparation.Studio_Selected_VO_Pending.selected_ids,chosen);
+});
+
+// #4874/#3334: four live no-request Ideas had this valid inherited value.
+// Test all observed count/route shapes, and prove the existing CAS/owner
+// qualifies the same IDs and never creates a competing request.
+test("ordinary inherited voiceover qualifies exact and range selections instead of silently dropping them",async()=>{
+ const profile=rec(200),profileUuid="fixture-profile";
+ const shapes=[["One to four",10,"Target range",10,1,4,["Instagram","Facebook","TikTok","YouTube"]],["Cuban Coffee Playbook",10,"Exact",5,3,10,["Facebook","YouTube"]],["Prospect Park Golden Hour",10,"Target range",10,5,10,["Instagram","Facebook","TikTok","YouTube"]],["Flushing Meadows Food Stroll",9,"Target range",10,5,10,["Instagram","TikTok"]],["Washington Square Piano Moment",10,"Target range",10,5,10,["Instagram","Facebook","TikTok","YouTube"]]];
+ for(const [name,count,mode,exact,min,max,targets] of shapes){
+  const chosen=ids.slice(0,count);
+  const f={...fields(profile,chosen),Candidate_Title:name,Required_New_Image_Count:null,Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Asset_Sourcing_Mode:"existing",Production_Content_Type:"Vertical Short Video",Production_Include_Voiceover:"Use Profile Default",Production_Carousel_Slide_Count_Mode:mode,Production_Carousel_Slide_Count:exact,Production_Carousel_Slide_Count_Min:min,Production_Carousel_Slide_Count_Max:max,Production_Target_Platforms:targets,Studio_Candidate_Auto_Assigned_Ids:null};
+  const row={airtable_record_id:ideas,content_profile_id:profileUuid,updated_at:revision};
+  const idea={id:ideas,fields:f};let reads=0;
+  const deps={authorizedProfiles:[{id:profile}],rejectReason:reject,now:()=>instant,readProfile:async()=>({id:profile,fields:profileFields}),openRequests:async()=>[],readAsset:async(_e,id)=>{reads++;return asset(id,profile,{Asset_Role:"Raw Photo"});}};
+  const result=await qualifyAutomaticNarratedSelection(env,row,idea,deps);
+  assert.equal(result.status,"ready",name);assert.deepEqual(result.chosen,chosen.slice(0,mode==="Exact"?exact:max));assert.deepEqual(result.route.platforms,targets);assert.equal(reads,count);
+  reads=0;
+  const denied=await qualifyAutomaticNarratedSelection(env,row,idea,{...deps,readProfile:async()=>({id:profile,fields:{...profileFields,Include_Voiceover:false}})});
+  assert.equal(denied.status,"route_unavailable");assert.equal(denied.reason,"profile_voiceover_disabled_or_unverified");assert.equal(reads,0);
+  assert.equal((await qualifyAutomaticNarratedSelection(env,row,idea,{...deps,openRequests:async()=>[rec(999)]})).status,"existing_request");assert.equal(reads,0);
+  assert.equal((await qualifyAutomaticNarratedSelection(env,row,{...idea,fields:{...f,Studio_Hold_At:revision}},deps)).status,"not_eligible");assert.equal(reads,0);
+ }
+});
+
+test("narrated ranges still require two eligible photos and a compatible upper bound",()=>{
+  const candidate=(min,max,count=2,mode="Target range")=>automaticNarratedCandidate({...fields(rec(200),ids.slice(0,count)),Candidate_Title:"Park walk",Required_New_Image_Count:null,
+    Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Asset_Sourcing_Mode:"existing",
+    Production_Content_Type:"Vertical Short Video",Production_Include_Voiceover:"Use Profile Default",
+    Production_Carousel_Slide_Count_Mode:mode,Production_Carousel_Slide_Count:1,
+    Production_Carousel_Slide_Count_Min:min,Production_Carousel_Slide_Count_Max:max});
+  assert.equal(candidate(1,4).required,2);
+  for(const args of [[1,1],[0,4],[1,4,1],[1,4,2,"Exact"],[1,11]])assert.equal(candidate(...args),null);
 });

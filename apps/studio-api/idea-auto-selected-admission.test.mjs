@@ -225,3 +225,36 @@ test("count-qualified native readiness is written once with exact revision and u
  assert.equal(await recordVerifiedNativeSelection({},idea,admission,{status:"waiting_assets"},{rest}),false);
  assert.equal(writes,1);
 });
+
+test("automatic monitoring preserves open revisions and avoids duplicate work on ambiguous output links",async()=>{
+ const request={id:"recPlan",fields:{Studio_Output_Plan_Status:"Ready",Studio_Output_Plan_JSON:{
+  schema_version:"item4.output-plan.1",production_request_record_id:"recPlan",items:[{platform:"Instagram",output_type:"Carousel"}]}}};
+ const row={id:"recIg",fields:{Platform:"Instagram",Studio_Output_Type:"Carousel"}};
+ let revision=true,reads=0;
+ const deps={f:(r,k)=>r.fields[k],listStudioContinuationCandidates:async(_env,options)=>{
+  assert.equal(options.requireCompleteRead,true);reads++;return [row,row];},
+  readyProductionOutputsAwaitingFinalApproval:()=>true,productionNotesRevisionOpen:()=>revision,
+  parseStudioProductionJob:()=>null,enqueueStudioProductionJob:()=>assert.fail("unexpected producer"),
+  advanceStudioProductionOutputs:()=>assert.fail("unexpected advancement")};
+ const held=await monitorReadyProductionRequest({},request,deps);
+ assert.equal(held.complete,false);assert.equal(held.blocked,true);assert.equal(reads,0);
+ revision=false;
+ const ambiguous=await monitorReadyProductionRequest({},request,deps);
+ assert.equal(ambiguous.plan_check_reason,"output_identity_or_route_conflict");
+ assert.equal(ambiguous.complete,false);assert.equal(reads,1);
+});
+
+test("a failed linked output read does not look like a missing destination",async()=>{
+ const source=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
+ const body=source.slice(source.indexOf("export async function listStudioContinuationCandidates("),
+  source.indexOf("/*__STUDIO_WORKER_END:listStudioContinuationCandidates__")).replace("export ","");
+ class HttpError extends Error {constructor(status,message){super(message);this.status=status;}}
+ let calls=0;
+ const list=Function("outputRowsForProductionRequest","arrayOrEmpty","f","airtableFetch","HttpError",
+  body+";return listStudioContinuationCandidates")(async()=>[{Platform_Output:["recA","recB","recC"]}],x=>x,
+  (r,k)=>r[k],async(_env,_table,id)=>{calls++;if(id==="recB")throw Error("unavailable");return {id};},HttpError);
+ const opts={requestRecordId:"recPlan",requireCompleteRead:true};
+ await assert.rejects(list({},opts),{status:503});assert.equal(calls,2);
+ await assert.rejects(list({},{...opts,limit:2}),{status:409});assert.equal(calls,2);
+ assert.deepEqual(await list({},{requestRecordId:"recPlan"}),[{id:"recA"},{id:"recC"}]);
+});

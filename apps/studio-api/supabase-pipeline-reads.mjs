@@ -1,4 +1,5 @@
 import { scanDashboardOutputs, makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
+import { readExactRowsReusingBags } from "./exact-row-bag-reuse-5098.mjs";
 import {recordSupabaseEgressSample,withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import {FACTORY_2593_IDS,factory2593InspectionSourceRow} from "./factory-creative-qa-2593.mjs";
 import {historicalTikTokCatchupIds} from "./historical-backlog-mae.mjs";
@@ -1421,7 +1422,7 @@ export async function listSupabaseAssetLibraryRecords(env, {
       const batch = unique.slice(i, i + 40);
       const orParts = batch.map((id) => `airtable_record_id.eq.${id}`).join(",");
       const rows = await supabaseRest(
-        env,
+        withSupabaseEgressLane(env, "media_library_ids"),
         `media_assets?or=(${orParts})&select=${MEDIA_LIBRARY_SELECT}&limit=${batch.length}`,
       );
       for (const row of rows || []) {
@@ -1504,7 +1505,7 @@ export async function listSupabaseAssetLibraryRecords(env, {
   if (Array.isArray(searchTokens)) order += ",airtable_record_id.asc";
   const path = `media_assets?${filters.join("&")}&select=${MEDIA_LIBRARY_SELECT}`
     + `&order=${order}&limit=${fetchLimit}&offset=${skip}`;
-  const rows = await supabaseRest(env, path);
+  const rows = await supabaseRest(withSupabaseEgressLane(env, "media_library_search"), path);
   if (!Array.isArray(rows)) throw new Error("Invalid media asset library response");
   const page = rows.filter((row) => row?.airtable_record_id).slice(0, capped);
   const hasMore = (rows || []).length > capped;
@@ -1556,7 +1557,7 @@ export async function listSupabaseA3ClassifyMedia(env, { limit = 25 } = {}) {
   const cap = Math.max(1, Math.min(100, Number(limit) || 25));
   const filter = MEDIA_SIDE_VIEW_FILTERS.viwf6dxUJrMx2yNoe;
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "media_classify"),
     `media_assets?${filter}`
       + `&select=${MEDIA_LIBRARY_SELECT}&order=created_at.desc.nullslast&limit=${cap}`,
   ).catch(() => null);
@@ -1574,7 +1575,7 @@ export async function listSupabaseUnfinishedIntakeBatches(env, batchIds, { limit
     .map((id) => `metadata->>intake_batch_id.eq.${encodeURIComponent(id)}`)
     .join(",");
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "media_intake"),
     `media_assets?or=(${orParts})`
       + `&or=(metadata->>classification_status.eq.Needs%20Classification,metadata->>classification_status.eq.Processing)`
       + `&select=${MEDIA_LIBRARY_SELECT}&limit=${cap}`,
@@ -1743,7 +1744,7 @@ export async function listSupabaseMediaByFormula(env, formula, { limit = 25, vie
   }
   if (viewFilter && cleaned) filter = `${viewFilter}&${filter}`;
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "media_formula"),
     `media_assets?${filter}&select=${MEDIA_LIBRARY_SELECT}&order=created_at.desc.nullslast&limit=${cap}`,
   ).catch(() => null);
   if (!Array.isArray(rows)) return null;
@@ -1756,7 +1757,7 @@ export async function listSupabaseOversizedMedia(env, { limit = 50 } = {}) {
   const cap = Math.max(1, Math.min(100, Number(limit) || 50));
   const minBytes = Math.ceil(95.36 * 1024 * 1024);
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "media_oversized"),
     `media_assets?active=eq.true&file_size_bytes=gt.${minBytes}`
       + `&google_drive_file_id=neq.&or=(media_class.eq.Video,mime_type.like.video/*)`
       + `&select=${MEDIA_LIBRARY_SELECT}&order=file_size_bytes.desc.nullslast&limit=${cap}`,
@@ -1862,7 +1863,7 @@ export async function listSupabaseMusicRecords(env, { limit = 100, ids = null } 
       const batch = unique.slice(i, i + 40);
       const orParts = batch.map((id) => `airtable_record_id.eq.${id}`).join(",");
       const rows = await supabaseRest(
-        env,
+        withSupabaseEgressLane(env, "media_music_ids"),
         `media_assets?or=(${orParts})&asset_role=eq.Music&select=${MEDIA_MUSIC_SELECT}&limit=${batch.length}`,
       );
       for (const row of rows || []) {
@@ -1877,7 +1878,7 @@ export async function listSupabaseMusicRecords(env, { limit = 100, ids = null } 
   // Music-role page so studio-library uploads missing from the view still appear.
   const fetchLimit = Math.min(500, Math.max(capped, capped * 2));
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "media_music_list"),
     `media_assets?asset_role=eq.Music&select=${MEDIA_MUSIC_SELECT}`
       + `&order=studio_favorite.desc,asset_name.asc.nullslast&limit=${fetchLimit}`,
   );
@@ -2147,7 +2148,9 @@ const OVERVIEW_OUTPUT_SELECT = [
   "fb_publish_status", "ig_carousel_status", "ig_carousel_next_retry_at",
   "ig_carousel_child_count", "ig_carousel_children_ready_count", "fb_resolved_publish_mode",
   // Only Home uses the canonical server-side read projection; no receipt is mutated.
-  "error_messages:studio_home_overview_error_messages",
+  // #5098: the Home-only projection also drops 10 large receipts no Home/overview
+  // path reads (home-dashboard-error-messages-5098.test.mjs guards this).
+  "error_messages:studio_home_dashboard_error_messages",
   "created_at",
 ].join(",");
 
@@ -3507,7 +3510,7 @@ export async function listSupabaseProductionRequestsByIds(env, ids) {
   const rows = [];
   for (let index = 0; index < wanted.length; index += 40) {
     const chunk = wanted.slice(index, index + 40);
-    const page = await supabaseRest(
+    const page = (await exactRequestRows(env, chunk, 40)) || await supabaseRest(
       env,
       `production_requests?airtable_record_id=in.(${chunk.map(encodeURIComponent).join(",")})`
         + `&select=${REQUEST_SELECT}&limit=40`,
@@ -4709,6 +4712,7 @@ export async function listSupabaseDeskHealOutputs(env, {
   admissionOnly = false,
   queueDiscoveryOnly = false,
   publishMonitorDiscoveryOnly = false,
+  rowCache,
 } = {}) {
   if (!studioSupabaseConfigured(env)) throw new Error("Supabase desk heal read is not configured");
   const capped = Math.max(1, Math.min(80, Number(limit) || 30));
@@ -4772,10 +4776,24 @@ export async function listSupabaseDeskHealOutputs(env, {
   // media-incomplete older candidates cannot monopolize every future cron tick.
   const freshOffset = kind === "fresh_publish_ready"
     ? `&offset=${Math.max(0, Math.min(480, Math.trunc(Number(offset) || 0)))}` : "";
-  const rows = await supabaseRest(
-    env,
-    `platform_outputs?${deskHealOutputFilter(kind, filterOptions)}&select=${select}&${order}&limit=${capped}${freshOffset}`,
-  );
+  const basePath = `platform_outputs?${deskHealOutputFilter(kind, filterOptions)}`;
+  const tail = `&${order}&limit=${capped}${freshOffset}`;
+  // #5098: per-minute desk heal discovery reread the same ~11 KB lean rows.
+  // Reuse unchanged rows by studio_row_version (narrow id+version+embed read
+  // with the same filter/order/limit; full rows only for changed outputs;
+  // hourly full rescan). Cached per kind and select; any doubt -> the original
+  // read below. Rows and order are identical.
+  const delta = publishMonitorDiscoveryOnly ? null : await factoryDeskDeltaRows(env, {
+    namespace: "desk-heal", basePath, select,
+    cacheKey: kind.replace(/_/g, "-") + (select === deskHealSelect(kind) ? "" : "-queue"),
+    ...(rowCache !== undefined ? { cache: rowCache } : {}),
+    scan: async (get, path) => {
+      const page = await get(path + tail);
+      if (!Array.isArray(page) || page.length > capped) throw new Error("Invalid desk heal page");
+      return page;
+    },
+  });
+  const rows = delta || await supabaseRest(env, `${basePath}&select=${select}${tail}`);
   return (Array.isArray(rows) ? rows : [])
     .filter((row) => row?.airtable_record_id)
     .map(row => publishMonitorDiscoveryOnly
@@ -4992,6 +5010,40 @@ export async function listSupabaseContentPlatformOutputs(env, contentAirtableId,
     ...flattenOutputRow(row),
     // This FK was verified by the Supabase query. Do not require a legacy
     // reciprocal Airtable link or an extra profile/content list query.
+    content_item_airtable_id: id,
+  })).filter((row) => row?.id);
+}
+
+/**
+ * #5098: render-stall sibling view. Same content scope, order, cap and
+ * fail-closed bound as listSupabaseContentPlatformOutputs, but only the
+ * fields partialRenderStallOutputView reads (statuses, file/job/publish
+ * evidence, hold, test run and the Remotion error, which the management
+ * receipt bag passes through unchanged) instead of ~16 KB per output.
+ */
+const RENDER_VIEW_OUTPUT_SELECT = "airtable_record_id,created_at,output_number,output_status,render_status,final_file_url,"
+  + "remotion_job_id,published_at,do_not_publish,test_run_id,remotion_error:error_messages->Remotion_Error_Message";
+export async function listSupabaseContentOutputRenderViews(env, contentAirtableId, { limit = 100 } = {}) {
+  const id = String(contentAirtableId || "").trim();
+  if (!/^rec[A-Za-z0-9]{14}$/.test(id)) throw new Error("Invalid Content Item identity");
+  if (!studioSupabaseConfigured(env)) throw new Error("Supabase Content Item lookup is not configured");
+  const contents = await supabaseRest(
+    env,
+    `content_items?airtable_record_id=eq.${encodeURIComponent(id)}&select=id,airtable_record_id&limit=1`,
+  );
+  const uuid = Array.isArray(contents) ? contents[0]?.id : null;
+  if (!uuid) throw new Error("Content Item could not be resolved in Supabase");
+  const cap = Math.max(1, Math.min(100, Number(limit) || 100));
+  const outputs = await supabaseRest(
+    env,
+    `platform_outputs?content_item_id=eq.${encodeURIComponent(uuid)}&select=${RENDER_VIEW_OUTPUT_SELECT}`
+      + `&order=airtable_record_id.asc&limit=${cap + 1}`,
+  );
+  if (!Array.isArray(outputs)) throw new Error("Platform Output lookup returned no inventory");
+  if (outputs.length > cap) throw new Error("Platform Output inventory exceeds safe bound; refusing partial revision");
+  return outputs.map(({ remotion_error, ...row }) => airtableShapedOutputFromSupabase({
+    ...row,
+    error_messages: remotion_error == null ? {} : { Remotion_Error_Message: remotion_error },
     content_item_airtable_id: id,
   })).filter((row) => row?.id);
 }
@@ -5531,6 +5583,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
     // becomes an empty profile. A single deadline cancels every sibling read.
     const progress = new Map();
     const overviewRowCache = observation ? null : makeDashboardRowCache(env, "overview");
+    let sourceVisibilityComplete=!observation&&includeIdeas;
     const outputPromise = (async()=>{
       const outputGroups=[];
       for(let index=0;index<ids.length;index+=2){
@@ -5546,6 +5599,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
               basePath:`platform_outputs?content_profile_id=eq.${uuid}&${openOutputFilter}`,
               select:OVERVIEW_OUTPUT_SELECT,ownerPart:"",profileUuid:uuid,cache:overviewRowCache,
             });
+            if(result.witnessComplete!==true)sourceVisibilityComplete=false;
             return result.rows;
           }
           const rows=[];
@@ -5583,6 +5637,8 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
     const outputRows = outputGroups.flat();
     let ideaRows = Array.isArray(ideaResult) ? ideaResult : [];
     const ideasIncomplete = includeIdeas && !Array.isArray(ideaResult);
+    const seenIdeaIds=new Set();
+    if(ideasIncomplete||!ideaRows.every(row=>typeof row?.airtable_record_id==="string"&&/^rec[A-Za-z0-9]{14}$/.test(row.airtable_record_id)&&airtableByUuid.has(row.content_profile_id)&&["status","promoted","content_items"].every(field=>Object.hasOwn(row,field))&&!seenIdeaIds.has(row.airtable_record_id)&&(seenIdeaIds.add(row.airtable_record_id),true)))sourceVisibilityComplete=false;
 
     if (outputGroups.some((group) => group.length >= outCeiling)) {
       throw new Error("Profiles overview outputs exceeded complete-scan safety ceiling");
@@ -5638,6 +5694,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
       outputs: stripDeletedDuplicateOutputRecords(observation ? outputRows : (outputRows || []).map(shapeOutput)),
       ideas: (ideaRows || []).map(shapeIdea),
       ideas_incomplete: ideasIncomplete,
+      sourceVisibilityComplete,
       output_count: (outputRows || []).length,
       idea_count: ideasIncomplete ? 0 : (ideaRows || []).length,
     };
@@ -5914,7 +5971,25 @@ export function shapeFactoryContentDisplayRow(row) {
   }};
 }
 
-export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requestLimit = 120 } = {}) {
+// #5098: the Factory desk / Operations queue reread hundreds of ~13 KB
+// management rows on every load and after every desk action. Reuse unchanged
+// rows by studio_row_version (narrow id+version+embed read each load, full
+// rows only for changed outputs, hourly full rescan); any doubt -> null and the
+// caller makes its original read. Identical rows and order.
+const FACTORY_DESK_OWNER_PART = "content_items(airtable_record_id,content_number,content_title),content_profiles(airtable_record_id)";
+async function factoryDeskDeltaRows(env, { namespace, basePath, scan, select = MANAGEMENT_OUTPUT_SELECT, cacheKey = "all", cache = makeDashboardRowCache(env, namespace) }) {
+  if (!cache) return null;
+  try {
+    const { rows } = await scanDashboardOutputs({
+      get: (path) => supabaseRest(env, path),
+      scan, basePath, select, ownerPart: FACTORY_DESK_OWNER_PART,
+      identity: "airtable_record_id", profileUuid: null, cacheKey, cache,
+    });
+    return Array.isArray(rows) ? rows : null;
+  } catch { return null; }
+}
+
+export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requestLimit = 120, outputCache, reviewCache } = {}) {
   const managementEnv = withSupabaseEgressLane(env, "factory_desk_management");
   const outCap = Math.max(50, Math.min(2000, Number(outputLimit) || 800));
   const reqCap = Math.max(20, Math.min(300, Number(requestLimit) || 120));
@@ -5929,20 +6004,32 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
   // Factory even when its source images have been restored.
   let mediaReworkScanWarning = null;
   const [outputRows, reviewReadyRows, originalHeldReworkRows, newHeldReworkRows, metaHeldRows, creativeQaHeldRows, correctiveInspectionRows, requestRows, [ideaRows, profileRows]] = await Promise.all([
-    supabaseRest(
-      managementEnv,
-      `platform_outputs?do_not_publish=eq.false&output_status=neq.Published&output_status=neq.Cancelled`
-        + `&select=${MANAGEMENT_OUTPUT_SELECT}&order=output_number.desc.nullslast&limit=${outCap}`,
-    ).catch(() => []),
-    supabaseRestAll(
-      managementEnv,
-      `platform_outputs?or=(output_status.eq.Ready%20for%20Review,review_status.eq.Review%20Sent)`
-        + `&select=${MANAGEMENT_OUTPUT_SELECT}&order=output_number.desc.nullslast`,
-      { pageSize: 500, maxRows: 10000 },
-    ).then((rows) => {
+    (async () => {
+      const basePath = "platform_outputs?do_not_publish=eq.false&output_status=neq.Published&output_status=neq.Cancelled";
+      const order = `&order=output_number.desc.nullslast&limit=${outCap}`;
+      const delta = await factoryDeskDeltaRows(managementEnv, {
+        namespace: "factory-desk-outputs", basePath, ...(outputCache !== undefined ? { cache: outputCache } : {}),
+        scan: async (get, path) => {
+          const page = await get(path + order);
+          if (!Array.isArray(page) || page.length > outCap) throw new Error("Invalid Factory desk output page");
+          return page;
+        },
+      });
+      if (delta) return delta;
+      return supabaseRest(managementEnv, `${basePath}&select=${MANAGEMENT_OUTPUT_SELECT}${order}`).catch(() => []);
+    })(),
+    (async () => {
+      const basePath = "platform_outputs?or=(output_status.eq.Ready%20for%20Review,review_status.eq.Review%20Sent)";
+      const order = "&order=output_number.desc.nullslast";
+      const all = (path) => supabaseRestAll(managementEnv, path, { pageSize: 500, maxRows: 10000 });
+      const delta = await factoryDeskDeltaRows(managementEnv, {
+        namespace: "factory-desk-review", basePath, ...(reviewCache !== undefined ? { cache: reviewCache } : {}),
+        scan: async (get, path) => all(path + order),
+      });
+      const rows = delta || await all(`${basePath}&select=${MANAGEMENT_OUTPUT_SELECT}${order}`);
       if (rows.length >= 10000) throw new Error("Factory review-ready output scan exceeded safety ceiling");
       return rows;
-    }),
+    })(),
     supabaseRestAll(
       managementEnv,
       `platform_outputs?do_not_publish=eq.true&review_status=eq.Changes%20Requested`
@@ -9555,8 +9642,17 @@ async function readIdeaRow(env, id) {
   return shaped;
 }
 
+// #5098: exact request reads reuse unchanged master_assets / output_plan /
+// variant_manifest (~18 KB of ~22 KB per row) by row version; every other
+// column is live. Any doubt makes the original single read.
+const REQUEST_BAGS = ["master_assets", "output_plan", "variant_manifest"];
+function exactRequestRows(env, ids, limit) {
+  return readExactRowsReusingBags({ get: (path) => supabaseRest(env, path), table: "production_requests", ids, select: REQUEST_SELECT,
+    bags: REQUEST_BAGS, cache: makeDashboardRowCache(env, "request-bags"), limit }).catch(() => null);
+}
+
 async function readRequestRow(env, id) {
-  const rows = await supabaseRest(
+  const rows = (await exactRequestRows(env, [String(id || "")], 1)) || await supabaseRest(
     env,
     `production_requests?airtable_record_id=eq.${encodeURIComponent(id)}&select=${REQUEST_SELECT}&limit=1`,
   ).catch(() => null);
@@ -9566,7 +9662,7 @@ async function readRequestRow(env, id) {
 
 async function readMediaRow(env, id) {
   const rows = await supabaseRest(
-    env,
+    withSupabaseEgressLane(env, "media_row"),
     `media_assets?airtable_record_id=eq.${encodeURIComponent(id)}&select=${MEDIA_LIBRARY_SELECT}&limit=1`,
   ).catch(() => null);
   const row = Array.isArray(rows) ? rows[0] : null;
@@ -9802,6 +9898,38 @@ export async function listSupabaseManualProductionRequests(env, {profileId,organ
   });
 }
 
+/**
+ * #5098: changes-only form of listSupabaseProductionRequestsByFormula for the
+ * once-a-minute asset-ready draft discovery. Same filter, order, limit and
+ * full REQUEST_SELECT rows; unchanged rows come from an R2 copy (row version =
+ * studio_row_version(production_requests)), full re-read hourly or on any
+ * doubt. Returns null when unavailable so the caller uses the original read.
+ */
+export async function listSupabaseProductionRequestsByFormulaDelta(env, formula, { limit = 50, cache = null } = {}) {
+  if (!cache || !studioSupabaseConfigured(env) || studioPhase6WriteSource(env) !== "supabase") return null;
+  const filter = translateProductionRequestFormula(formula);
+  if (!filter) return null;
+  const cap = Math.max(1, Math.min(100, Number(limit) || 50));
+  try {
+    const { rows } = await scanDashboardOutputs({
+      get: (path) => supabaseRest(env, path),
+      scan: async (get, path) => {
+        const page = await get(path + "&order=updated_at.desc.nullslast&limit=" + cap);
+        if (!Array.isArray(page) || page.length > cap) throw new Error("Invalid request discovery page");
+        return page;
+      },
+      basePath: "production_requests?" + filter,
+      select: REQUEST_SELECT,
+      ownerPart: "organizations(airtable_record_id),brands(airtable_record_id),idea_candidates(airtable_record_id)",
+      identity: "airtable_record_id",
+      profileUuid: null,
+      cacheKey: "latest",
+      cache,
+    });
+    return rows.map(airtableShapedProductionRequestFromSupabase).filter((row) => row?.id);
+  } catch { return null; }
+}
+
 export async function listSupabaseProductionRequestsByFormula(env, formula, { limit = 50 } = {}) {
   if (!studioSupabaseConfigured(env) || studioPhase6WriteSource(env) !== "supabase") return null;
   const filter = translateProductionRequestFormula(formula);
@@ -9815,8 +9943,11 @@ export async function listSupabaseProductionRequestsByFormula(env, formula, { li
   return rows.map(airtableShapedProductionRequestFromSupabase).filter((row) => row?.id);
 }
 
-async function readSettingRows(env, source, filter, limit) {
-  const parts = [`payload->>source=eq.${source}`, `select=airtable_record_id,payload`, `limit=${limit}`];
+// #5098: settings writes only need the row identity and the keys they merge;
+// Setting_Value is always replaced, and one store row is ~2.7 MB.
+const SETTING_SANS_VALUE_SELECT = "airtable_record_id,payload:studio_setting_payload_sans_value";
+async function readSettingRows(env, source, filter, limit, { select = "airtable_record_id,payload" } = {}) {
+  const parts = [`payload->>source=eq.${source}`, `select=${select}`, `limit=${limit}`];
   if (filter.id) parts.push(`airtable_record_id=eq.${encodeURIComponent(filter.id)}`);
   if (filter.name) parts.push(`payload->>Setting_Name=eq.${encodeURIComponent(filter.name)}`);
   if (filter.prefix) parts.push(`payload->>Setting_Name=like.${encodeURIComponent(filter.prefix)}*`);
@@ -11231,6 +11362,7 @@ export async function studioUpsertSettingOnSupabase(env, name, value, notes) {
     "pipeline",
     { name: settingName, active: false, prefix: "" },
     5,
+    { select: SETTING_SANS_VALUE_SELECT },
   );
   const prior = existing[0] || null;
   const payload = {
@@ -11257,9 +11389,12 @@ export async function studioUpsertSettingOnSupabase(env, name, value, notes) {
     "pipeline",
     { name: settingName, active: false, prefix: "" },
     5,
+    { select: SETTING_SANS_VALUE_SELECT },
   );
   const row = saved.find((item) => item.id === recordId) || saved[0] || null;
   if (!row?.id) throw new Error(`Failed to upsert Pipeline Setting "${settingName}" on Supabase`);
+  // Read back without the value; this call just wrote it.
+  if (row.id === recordId) row.fields.Setting_Value = payload.Setting_Value;
   return row;
 }
 

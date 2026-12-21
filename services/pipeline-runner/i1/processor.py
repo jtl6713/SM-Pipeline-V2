@@ -15,7 +15,7 @@ from i1.openai_ideas import generate_ideas
 from i1.production_policy import automatic_profile_route, profile_policy_configured
 from i1.asset_sourcing import (
     sourcing_mode, load_sourcing_context, sourcing_prompt,
-    idea_sourcing_fields, overused_topic,
+    idea_sourcing_fields, overused_topic, existing_route_supported,
 )
 from idea.chain import trigger_next
 from idea.constants import DEFAULT_CONTENT_PROFILE_ID
@@ -109,6 +109,8 @@ def _candidate_fields(
         fields["Studio_Production_Source"] = "idea"
     if sourcing_context is not None:
         fields.update(idea_sourcing_fields(idea, sourcing_context))
+        if sourcing_context.get("photo_pool") and existing_route_supported(fields, sourcing_context):
+            fields["Asset_Readiness"] = "Library candidates"
         # Explore-mode ideas without media must remain deliberate pre-production
         # capture tasks, never auto-listen and auto-promote unrelated images.
         if (sourcing_context.get("mode") == "explore"
@@ -229,9 +231,15 @@ def process_request(
     # Ask for bounded alternatives, but save at most the requested shortfall.
     pool_size = min(20, max(remaining + 4, (remaining * 3 + 1) // 2))
     prompt = build_i1_prompt(profile, remaining_slots=pool_size, quality=quality_mode)
+    existing_auto = selected_sourcing == "existing" and production_mode_capture_enabled()
     sourcing_context = load_sourcing_context(
         getattr(client, "_settings", {}), preview["profile_record_id"], selected_sourcing,
+        **({"automatic_existing": True} if existing_auto else {}),
     ) if not dry_run else {"mode": selected_sourcing, "available": False, "assets": [], "overused": []}
+    if existing_auto and not dry_run and not sourcing_context.get("assets"):
+        return {"processed": False, "reason": ("existing_photo_inventory_unavailable"
+                if not sourcing_context.get("available") else "no_eligible_existing_photos"),
+                **preview}
     prompt += sourcing_prompt(sourcing_context)
     # Apply owner/global and this profile's every-generation guidance to all
     # I1 paths, including durable retries. The reader uses Supabase settings
@@ -275,6 +283,7 @@ def process_request(
     seen_titles: set[str] = set()
     invalid_ai_responses = 0
     invalid_idea_entries = 0
+    unsupported_routes = 0
     max_generation_attempts = 2
     for attempt in range(1, max_generation_attempts + 1):
         preview["generation_attempts"] = attempt
@@ -312,6 +321,23 @@ def process_request(
             if overused_topic(idea, sourcing_context):
                 skipped_duplicate_titles.append(title)
                 continue
+            try:
+                candidate = _candidate_fields(
+                    idea,
+                    profile_id=profile["id"],
+                    batch_id=batch_record_id,
+                    test_run_id=test_run_id,
+                    sourcing_context=sourcing_context,
+                    profile=profile,
+                    accepted_index=len(created_ids),
+                    requested_count=remaining,
+                )
+            except (ValueError, TypeError, AttributeError):
+                invalid_idea_entries += 1
+                continue
+            if not existing_route_supported(candidate, sourcing_context):
+                unsupported_routes += 1
+                continue
             title_key = _title_key(title)
             if (title_key in seen_titles or
                     any(_titles_equivalent(title, old) for old in avoided) or
@@ -323,16 +349,7 @@ def process_request(
                 created = client.create_records(
                     SOURCE_CANDIDATES_TABLE,
                     [
-                        _candidate_fields(
-                            idea,
-                            profile_id=profile["id"],
-                            batch_id=batch_record_id,
-                            test_run_id=test_run_id,
-                            sourcing_context=sourcing_context,
-                            profile=profile,
-                            accepted_index=len(created_ids),
-                            requested_count=remaining,
-                        )
+                        candidate
                     ],
                     typecast=True,
                 )
@@ -372,12 +389,16 @@ def process_request(
 
     preview["created_record_ids"] = created_ids
     preview["candidate_pool_count"] = pool_size
+    if unsupported_routes:
+        preview["insufficient_existing_photos"] = unsupported_routes
     preview["missing_count"] = max(0, remaining - len(created_ids))
     preview["skipped_duplicate_titles"] = skipped_duplicate_titles
     preview["invalid_ai_responses"] = invalid_ai_responses
     preview["invalid_idea_entries"] = invalid_idea_entries
     if not created_ids:
-        if skipped_duplicate_titles:
+        if unsupported_routes:
+            reason = "insufficient_existing_photos_for_route"
+        elif skipped_duplicate_titles:
             reason = "no_unique_candidates_after_regeneration"
         elif invalid_ai_responses or invalid_idea_entries:
             reason = "empty_or_invalid_ai_ideas_after_regeneration"

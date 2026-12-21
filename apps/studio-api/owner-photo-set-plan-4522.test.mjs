@@ -112,3 +112,24 @@ test("pre-I3 check runs before the irreversible Submitted write and handoff",()=
   assert.ok(check<fn.indexOf("await fetchPromotionHandoff"));
   assert.match(fn,/if \(photoPrepareConflict\) throw new HttpError\(409, photoPrepareConflict\)/);
 });
+
+test("automatic prepared stills inherit only matching reciprocal destinations",()=>{
+  const platforms=["Instagram","Facebook"], items=ownerPhotoSetPlan("Photo Set",platforms,2).expected;
+  const idea={id:"rec00000000000001",Candidate_Status:"Generated",Production_Content_Type:"Photo Set",
+    Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Studio_Candidate_Manual_Selection:true,
+    Asset_Sourcing_Mode:"existing",Suggested_Platforms:[...platforms,"Threads"],"Production Requests":["rec00000000000002"]};
+  const request={id:"rec00000000000002",Idea_Candidate:[idea.id],Production_Notes:"origin=prepare-to-review",
+    Active:true,Request_Status:"Draft",Master_Content_Type:"Photo Set",Studio_Master_Asset_Status:"Ready",
+    Studio_Master_Assets_JSON:JSON.stringify(Array(2).fill({media_kind:"photo",mime_type:"image/jpeg"})),
+    Target_Platforms:platforms,Studio_Output_Plan_JSON:JSON.stringify({items})};
+  const rows=items.map(x=>({Enabled:true,Platform:x.platform,Output_Type:x.output_type}));
+  const check=(i={},r={},enabled=rows)=>ownerPhotoPreparePromotionConflict({...idea,...i},{...request,...r},enabled,(x,k)=>x[k],JSON.parse);
+  assert.equal(check(),null);
+  assert.equal(check({Production_Target_Platforms:[]},{Target_Platforms:[...platforms].reverse()}),null);
+  for(const patch of [{Studio_Hold_At:"held"},{Studio_Production_Mode:"manual"},{"Production Requests":[]},
+    {Suggested_Platforms:null},{Suggested_Platforms:["Instagram"]},{Production_Target_Platforms:["TikTok"]},
+    {Production_Target_Platforms:""}]) assert.ok(check(patch));
+  for(const patch of [{Active:false},{Request_Status:"Submitted"},{Idea_Candidate:[]},{Target_Platforms:["Instagram","Instagram"]},
+    {Target_Platforms:["Instagram","Threads"]},{Studio_Output_Plan_JSON:"{}"}]) assert.ok(check({},patch));
+  assert.ok(check({},{},rows.slice(1)));
+});
