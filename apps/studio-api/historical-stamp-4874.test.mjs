@@ -80,8 +80,17 @@ test("committed delivery verifies actual parent and ordered selection without re
  const request={id,fields:{Active:true,Idea_Candidate:[idea],Request_Status:"Submitted",Production_Notes:selectedVoMarker(ids)+"\n"+selectedVoRevisionMarker(rev)}};
  const timeline={segments:ids.map(asset_id=>({asset_id}))},assets=ids.map(media_asset_record_id=>({media_asset_record_id,google_drive_file_id:"file"}));
  const check=(patch={},r=request)=>selectedVoCommittedReady({id:idea,fields:{...fields,...patch}},r,timeline,assets);
- assert.equal(check(),true);assert.equal(selectedVoReady({id:idea,fields},request,timeline,assets),false);
+ assert.equal(check(),true);assert.equal(selectedVoReady({id:idea,fields},request,timeline,assets),true);
  for(const patch of [{"Content Items":[]},{"Content Items":[id]}, {Studio_Hold_At:"hold"},{Studio_Matched_Media_Assets:ids.slice().reverse()}])assert.equal(check(patch),false);
  assert.equal(check({},{...request,id:idea}),false);
+ const {buildTimelineFromScenes,mergeTimedScriptNotes}=await import("./idea-timed-script.mjs");
+ const {photoReadyCommittedContinuation,selectedCommittedRoute,ordinaryPhotoReadyDraft}=await import("./photo-ready-auto-route.mjs");
+ const saved=buildTimelineFromScenes(ids.map((asset_id,i)=>({asset_id,voiceover_text:"Explore place "+i+".",suggested_visual:"Photo "+i})));
+ request.fields.Production_Notes=mergeTimedScriptNotes("origin=prepare-to-review\n"+request.fields.Production_Notes,saved);
+ const prepared=assets.map(a=>({...a,source:"idea_photo_wait"}));
+ assert.equal(ordinaryPhotoReadyDraft(fields,request.fields,prepared),false);
+ assert.equal(selectedCommittedRoute({id:idea,fields},request,prepared),true);
+ assert.equal(photoReadyCommittedContinuation({id:idea,fields},request,prepared).stage,"awaiting_i4");
+ assert.equal(selectedCommittedRoute({id:idea,fields},request,prepared.reverse()),false);
  timeline.segments.reverse();assert.equal(check(),false);
 });

@@ -1,6 +1,6 @@
 // Extracted ready-production ownership checks; dependencies are supplied by
 // the existing dispatcher, not a new queue or authority.
-import { selectedVoCommittedReady, selectedVoDeliveryIdentity, selectedVoDeliveryRequestMatches, selectedVoReady } from "./selected-voiceover-intake.mjs";
+import { selectedVoDeliveryIdentity, selectedVoDeliveryRequestMatches, selectedVoReady } from "./selected-voiceover-intake.mjs";
 import { readyProductionBindSelectedPhotoClaim, readyProductionFinishClaim } from "./ready-production-queue.mjs";
 import { autonomousLibraryRecoveryEvidence } from "./autonomous-produce.mjs";
 
@@ -80,8 +80,7 @@ export async function verifyReadyProductionDelivery(env, idea, lease, {f, firstL
         (lease.job.production_request_id && lease.job.production_request_id!==requestRecord.id))
       return blockSelectedPhoto();
     if (String(f(requestRecord,"Request_Status")||"").trim()!=="Promoted" &&
-        !selectedVoReady(idea,requestRecord,timedScriptFromNotes(f(requestRecord,"Production_Notes")),item4AssetManifest(requestRecord)) &&
-        !selectedVoCommittedReady(idea,requestRecord,timedScriptFromNotes(f(requestRecord,"Production_Notes")),item4AssetManifest(requestRecord)))
+        !selectedVoReady(idea,requestRecord,timedScriptFromNotes(f(requestRecord,"Production_Notes")),item4AssetManifest(requestRecord)))
       return blockSelectedPhoto();
     await readyProductionBindSelectedPhotoClaim(env.STUDIO_MEDIA,lease,selectedPhotoIdentity,profileId);
   }

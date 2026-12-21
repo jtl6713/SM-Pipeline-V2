@@ -1,3 +1,5 @@
+import { selectedVoCommittedReady } from "./selected-voiceover-intake.mjs";
+import { timedScriptFromNotes } from "./idea-timed-script.mjs";
 // Ordinary automatic photo-wait drafts are distinct from operator-selected,
 // accepted EZ, Vibe Cut, story-first and finished-file workflows.
 import { acquisitionPhotoLocationMatches, ideaManagePhotoPauseActive, productionPhotoWaitAutoOff } from "./idea-photo-wait.mjs";
@@ -209,9 +211,15 @@ export async function recordVerifiedPhotoReadySelection(env,idea,request,masters
 // A committed photo-listener request is not an editable draft. Preserve its
 // original owner, plan and assets; only the existing I3/I4 readback can advance it.
 // No new query, claim, I3 submit or production mutation is authorized here.
+export function selectedCommittedRoute(idea,request,masters){
+  const r=request?.fields||{};
+  return r.Request_Status==="Submitted" && idea?.fields?.Candidate_Status==="Promoted" &&
+    list(masters).some(a=>a?.source==="idea_photo_wait") &&
+    selectedVoCommittedReady(idea,request,timedScriptFromNotes(r.Production_Notes),masters);
+}
 export function photoReadyCommittedContinuation(idea,request,masters,{boundRequestId=null,now=Date.now()}={}) {
   const i=idea?.fields||{},r=request?.fields||{};
-  if(r.Request_Status!=="Submitted"||!ordinaryPhotoReadyDraft(i,r,masters))return null;
+  if(r.Request_Status!=="Submitted"||(!ordinaryPhotoReadyDraft(i,r,masters)&&!selectedCommittedRoute(idea,request,masters)))return null;
   const fail=(reason)=>({blocked:true,reason});
   if(!/^rec[A-Za-z0-9]{14}$/.test(idea?.id||"")||!/^rec[A-Za-z0-9]{14}$/.test(request?.id||"")||
      (boundRequestId&&boundRequestId!==request.id)||!same(list(r.Idea_Candidate),[idea.id])||r.Active!==true)

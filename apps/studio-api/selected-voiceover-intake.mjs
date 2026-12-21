@@ -102,6 +102,7 @@ export function selectedVoDeliveryRequestMatches(fields,request) {
 export function selectedVoReady(idea, request, timeline, manifest) {
   const fields = idea?.fields || {};
   const ids = candidateMediaIds(fields);
+  if(fields.Candidate_Status==="Promoted")return selectedVoCommittedReady(idea,request,timeline,manifest);
   return selectedVoAcceptedMarker(fields, request?.fields?.Production_Notes, request?.id)
     && selectedVoSceneIdsMatch(timeline, ids, fields.Studio_Selected_VO_Receipt?.selection_revision !== undefined)
     && selectedVoManifestMatches(manifest, timeline.segments.map(segment => segment.asset_id));
