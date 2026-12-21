@@ -47,7 +47,9 @@ def validate(r,t):
     if t.get("attempt"):
         need(r.get("lock")==r.get("started")==r.get("attempt")==t["attempt"] and r.get("dispatch") and r.get("attempt_count")==1 and r.get("dispatch_count")==2 and r.get("last_stage")=="None" and r.get("error_stage")=="AP0C Asset Preparation" and r.get("error_message")=="AP0C found no C9 final slides for this output." and historical.get("reason")=="AP0C failed before provider creation: zero C9 carousel_slides records for original approved output" and historical.get("no_external_creation_identity_found") is True,"exact_historical_ap0c")
     else:
-        need(not any(r.get(k) for k in ("lock","started","attempt","dispatch","attempt_count","dispatch_count")) and historical.get("no_provider_call_executed") is True and historical.get("reason")=="native Facebook Photo Set missing prepared carousel slides","exact_fb_preflight")
+        # Exact saved scheduler dispatch stamp exists, but attempt and dispatch counters are zero.
+        # This is technical media-only staging; preserve the stamp and provider hold.
+        need(not any(r.get(k) for k in ("lock","started","attempt")) and r.get("dispatch")=="2026-11-21T01:00:58.283Z" and r.get("attempt_count")==0 and r.get("dispatch_count")==0 and historical.get("no_provider_call_executed") is True and historical.get("provider_publication_unverified") is True and historical.get("reason")=="native Facebook Photo Set missing prepared carousel slides","exact_fb_preflight")
     need(r.get("output_caption")==t["caption"] and r.get("aspect_ratio")=="4:5" and r.get("image_count")==r.get("selected_clip_count")==4 and r.get("image_output_selected") is True,"metadata_drift")
     selected=r.get("selected_assets") or {}
     need(selected.get("authority")=="studio_owner_uploaded_exact_source" and selected.get("aspect_ratio")=="4:5","selection_authority")
@@ -86,6 +88,15 @@ def selftest():
         try:validate(bad,t)
         except ValueError:pass
         else:raise AssertionError("unsafe_admission")
+    # Exact FB scheduler timestamp without provider attempt is admissible only for held staging.
+    ft=next(x for x in TARGETS if x["n"]==10746)
+    fc=[{**c,"url":f"https://media.chicagoshining.com/studio/previews/lettered/{ft['rid']}/{i-1}.jpg","source_asset_id":ft["source"][i-1],"asset_name":ft["names"][i-1]} for i,c in enumerate(cs,1)]
+    fr={**r,"id":ft["id"],"airtable_record_id":ft["rid"],"output_number":ft["n"],"content_profile_id":ft["profile"],"content_item_id":ft["parent"],"platform":"Facebook","platform_output_type":TYPE["Facebook"],"updated_at":ft["updated_at"],"repair_marker":{**r["repair_marker"],"reason":ft["reason"]},"lock":None,"started":None,"attempt":None,"dispatch":"2026-11-21T01:00:58.283Z","attempt_count":0,"dispatch_count":0,"preflight":{"no_provider_call_executed":True,"provider_publication_unverified":True,"reason":"native Facebook Photo Set missing prepared carousel slides"},"output_caption":ft["caption"],"selected_assets":{**r["selected_assets"],"selected_clips":fc},"render_clip_list":fc}
+    assert validate(fr,ft)==fc
+    for bad in ({**fr,"attempt_count":1},{**fr,"dispatch":"different"},{**fr,"started":"started"},{**fr,"preflight":{**fr["preflight"],"no_provider_call_executed":False}}):
+        try:validate(bad,ft)
+        except ValueError:pass
+        else:raise AssertionError("unsafe_fb_admission")
     rows,fp=slide_rows(t,"rec12345678901234",cs,[str(i)*64 for i in range(1,5)],r)
     assert len(rows)==4 and len({s["airtable_record_id"] for s in rows})==4 and all(s["fields"]["Approved For Final"] is False and s["fields"]["Shared_Asset_Approved"] is False and s["fields"][KEY]["publishing_authorized"] is False for s in rows)
     assert slide_rows(t,"rec12345678901234",cs,[str(i)*64 for i in range(1,5)],r)==(rows,fp)
