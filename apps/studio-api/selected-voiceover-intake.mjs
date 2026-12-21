@@ -106,3 +106,17 @@ export function selectedVoReady(idea, request, timeline, manifest) {
     && selectedVoSceneIdsMatch(timeline, ids, fields.Studio_Selected_VO_Receipt?.selection_revision !== undefined)
     && selectedVoManifestMatches(manifest, timeline.segments.map(segment => segment.asset_id));
 }
+
+// Only for the existing finalizer. This is not authority to start intake.
+export function selectedVoCommittedReady(idea,request,timeline,manifest){
+ const i=idea?.fields||{},r=request?.fields||{},parent=i.Promoted_Content_Record_ID;
+ if(i.Candidate_Status!=="Promoted" || !recordId.test(parent||"") ||
+    !Array.isArray(i["Content Items"]) || i["Content Items"].length!==1 || i["Content Items"][0]!==parent ||
+    !selectedVoOrdinaryScope(i) || i.Studio_Production_Mode!=="automatic" || i.Studio_Production_Source!=="idea" ||
+    i.Studio_Selected_VO_Pending || r.Request_Status!=="Submitted" || r.Active!==true || r.Test_Run_ID ||
+    !recordId.test(idea.id||"") || !Array.isArray(r.Idea_Candidate) || r.Idea_Candidate.length!==1 ||
+    r.Idea_Candidate[0]!==idea.id || !selectedVoDeliveryRequestMatches(i,request))return false;
+ const ids=candidateMediaIds(i);
+ return ids.join(",")===i.Studio_Selected_VO_Receipt.selected_ids.join(",") &&
+   selectedVoSceneIdsMatch(timeline,ids,true) && selectedVoManifestMatches(manifest,ids);
+}

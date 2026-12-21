@@ -70,3 +70,18 @@ test("only the same fenced request with one committed parent wakes once",async()
  await wake({...job,owner:"other"});await wake({...job,idea_id:"other"});assert.equal(writes,0);
  assert.equal((await wake()).stage,"awaiting_i4");await wake();await wake(saved);assert.equal(writes,1);
 });
+
+test("committed delivery verifies actual parent and ordered selection without reopening intake",async()=>{
+ const {selectedVoCommittedReady,selectedVoReady,selectedVoMarker,selectedVoRevisionMarker}=await import("./selected-voiceover-intake.mjs");
+ const rev="1838beab-56b9-4085-92b0-8313fb2473e0", parent="recHp4pnepm1X2kfm";
+ const fields={Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Candidate_Status:"Promoted",
+  Studio_Matched_Media_Assets:ids,Promoted_Content_Record_ID:parent,"Content Items":[parent],
+  Studio_Selected_VO_Receipt:{schema:"studio.selected-vo.1",request_id:id,actor_id:id,accepted_at:"2026-12-20T01:00:00Z",selection_revision:rev,selected_ids:ids}};
+ const request={id,fields:{Active:true,Idea_Candidate:[idea],Request_Status:"Submitted",Production_Notes:selectedVoMarker(ids)+"\n"+selectedVoRevisionMarker(rev)}};
+ const timeline={segments:ids.map(asset_id=>({asset_id}))},assets=ids.map(media_asset_record_id=>({media_asset_record_id,google_drive_file_id:"file"}));
+ const check=(patch={},r=request)=>selectedVoCommittedReady({id:idea,fields:{...fields,...patch}},r,timeline,assets);
+ assert.equal(check(),true);assert.equal(selectedVoReady({id:idea,fields},request,timeline,assets),false);
+ for(const patch of [{"Content Items":[]},{"Content Items":[id]}, {Studio_Hold_At:"hold"},{Studio_Matched_Media_Assets:ids.slice().reverse()}])assert.equal(check(patch),false);
+ assert.equal(check({},{...request,id:idea}),false);
+ timeline.segments.reverse();assert.equal(check(),false);
+});
