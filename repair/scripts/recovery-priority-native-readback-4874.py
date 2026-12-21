@@ -378,6 +378,10 @@ def main():
     if m.get("schema")!=1 or m.get("operation")!="verify_native_priority_receipts_only" or m.get("phase") not in ("ideas_active","both_active") or m.get("required_cycles") not in (1,2):
         raise ValueError("invalid_marker")
     phase=m["phase"]; expected_source=m["expected_source_version"]; expected_target=m["expected_worker_version"]
+    if expected_source=="pinned_release_artifact":
+        expected_source=os.environ.get("VERIFIED_SOURCE_VERSION","")
+        if not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}",expected_source):
+            raise ValueError("missing_verified_release")
     min_at=int(datetime.fromisoformat(m["source_min_observed_at"].replace("Z","+00:00")).timestamp()*1000)
     min_slot=m["previous_idea_slot"]
     if not integer(min_slot) or not all(re.fullmatch(r"[a-f0-9-]{36}",v) for v in (expected_source,expected_target)):
@@ -465,6 +469,21 @@ def main():
                 slot=int(head["base"][:13])//60000%60
                 index=get(prefix+quote(key+"/index/"+str(slot)+".json",safe=""),2097152)
                 summary=home_summary(head,index,now_ms())
+                pins()
+                print("HOME_4874="+json.dumps(summary,separators=(",",":")),flush=True)
+            if m.get("expected_source_version")=="pinned_release_artifact":
+                # One existing generation only. Missing cache never triggers a refresh.
+                import hashlib
+                key="studio/state/home-dashboard-v3/"+hashlib.sha256(HOME_SCOPE.encode()).hexdigest()
+                try:
+                    head=get(prefix+quote(key+"/head.json",safe=""),262144)
+                    if not re.fullmatch(r"[0-9]{13}-[a-f0-9-]{36}",head.get("base","")):
+                        raise ValueError("home_head_unverified")
+                    slot=int(head["base"][:13])//60000%60
+                    index=get(prefix+quote(key+"/index/"+str(slot)+".json",safe=""),2097152)
+                    summary=home_summary(head,index,now_ms())
+                except (ValueError,KeyError,TypeError,AttributeError):
+                    summary={"status":"home_unverified"}
                 pins()
                 print("HOME_4874="+json.dumps(summary,separators=(",",":")),flush=True)
             return
