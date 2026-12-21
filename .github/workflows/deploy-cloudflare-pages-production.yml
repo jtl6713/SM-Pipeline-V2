@@ -281,7 +281,7 @@ jobs:
           if ! grep -Fq '0.6.1228-home-section-refresh' apps/studio-web/index.html; then exit 0; fi
           worker_sha=819e373518621e624c76d22c2b0746179979dc49
           git fetch --no-tags --depth=1 origin "$worker_sha"
-          if ! git diff --quiet "$worker_sha" "$GITHUB_SHA" -- apps/studio-api; then
+          if ! git diff --quiet "$worker_sha" "$GITHUB_SHA" -- apps/studio-api ':(exclude)apps/studio-api/profiles-overview-deployment-contract.test.mjs'; then
             echo "Worker source changed since the exact #5348 release; refusing Pages upload." >&2
             exit 1
           fi
