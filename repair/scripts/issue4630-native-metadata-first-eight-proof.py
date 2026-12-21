@@ -136,7 +136,14 @@ def checked_image(url):
         im.load()
     return hashlib.sha256(data).hexdigest()
 
+def normalize_runner_port(env):
+    if not env.get("PORT", "").strip():
+        env["PORT"]="3350"
+
 def selftest():
+    for env in ({},{"PORT":""},{"PORT":"   "}):
+        normalize_runner_port(env); assert env["PORT"]=="3350"
+    env={"PORT":"3370"}; normalize_runner_port(env); assert env["PORT"]=="3370"
     need(len(TARGETS)==8 and len({t["id"] for t in TARGETS})==8,"fixed_scope")
     t=TARGETS[0]; rid="rec12345678901234"
     clips=[{"url":f"https://media.chicagoshining.com/studio/previews/lettered/{rid}/{i-1}.jpg","google_drive_file_id":f"drive_file_{i}","media_asset_record_id":f"rec{i:014d}","order":i,"aspect_ratio":"4:5"} for i in range(1,5)]
@@ -201,6 +208,7 @@ def main(args):
     from dotenv import load_dotenv
     base=Path.cwd()/"Services"/"pipeline-runner"/"service"
     load_dotenv(base/".env",override=False)
+    normalize_runner_port(os.environ)
     sys.path.insert(0,str(base))
     spec=importlib.util.spec_from_file_location("qualification",args.qualifier)
     q=importlib.util.module_from_spec(spec);spec.loader.exec_module(q)
