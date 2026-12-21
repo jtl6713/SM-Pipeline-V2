@@ -13,7 +13,7 @@ import { concurrentRenderTrial, readConcurrentCapacity, withRenderRefill, fillRe
 import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
 import { commitSelectedPhotoAcceptance, selectedPhotoReadyNotes } from "./selected-photo-acceptance-cas.mjs";
 import { selectedPhotoReviewFanout, safeUnapprovedSeed, reviewSeedFields } from "./selected-photo-fanout-review.mjs";
-import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoOwnerReviewedSource, selectedVoPreparationError } from "./selected-voiceover-pending.mjs";
+import { verifiedPreparedDraft, SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoOwnerReviewedSource, selectedVoPreparationError } from "./selected-voiceover-pending.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat, withIdeaDraftAdmissionLease } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
@@ -15710,6 +15710,10 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         if(!retired.retired)throw selectedVoPreparationError("request_ownership_conflict",null,409);
         await assertLease();
       }
+      const resumeIntent=initial.row.payload[SELECTED_VO_PENDING];
+      if (resumeIntent?.automatic_recovery?.prepared_request_id &&
+          (!pendingIntentId || !orderedSelection || !verifiedPreparedDraft(resumeIntent,idea,[draft])))
+        throw selectedVoPreparationError("request_ownership_conflict",null,409);
       let timeline = draft && timedScriptFromNotes(f(draft, "Production_Notes"));
       if (alreadyAccepted && (!draft || !selectedVoAcceptedMarker(idea.fields, f(draft, "Production_Notes"), draft.id) || !selectedVoSceneIdsMatch(timeline, ids, orderedSelection) ||
           !selectedVoManifestMatches(item4AssetManifest(draft), timeline.segments.map(segment => segment.asset_id))))
