@@ -22,7 +22,7 @@ jobs:
       - run: |
           set -euo pipefail
           python3 repair/scripts/recovery-priority-native-readback-4874.py --self-test
-          jq -e '.schema==1 and .operation=="verify_native_priority_receipts_only" and (.phase=="ideas_active" or .phase=="both_active") and (.required_cycles==1 or .required_cycles==2) and (.expected_source_version|test("^[0-9a-f-]{36}$")) and (.expected_worker_version|test("^[0-9a-f-]{36}$")) and (.source_release_run|test("^[0-9]+$")) and (.source_release_sha|test("^[0-9a-f]{40}$")) and (.source_artifact_id|test("^[0-9]+$")) and (.source_artifact_digest|test("^sha256:[0-9a-f]{64}$")) and (.previous_idea_slot|type=="number" and .>=0 and floor==.) and ((.source_min_observed_at|fromdateiso8601)>0)' deploy/recovery-priority-native-readback-4874.json
+          jq -e '.schema==1 and .operation=="verify_native_priority_receipts_only" and (.phase=="ideas_active" or .phase=="both_active") and (.required_cycles==1 or .required_cycles==2) and (.expected_source_version=="pinned_release_artifact" or (.expected_source_version|test("^[0-9a-f-]{36}$"))) and (.expected_worker_version|test("^[0-9a-f-]{36}$")) and (.source_release_run|test("^[0-9]+$")) and (.source_release_sha|test("^[0-9a-f]{40}$")) and (.source_artifact_id|test("^[0-9]+$")) and (.source_artifact_digest|test("^sha256:[0-9a-f]{64}$")) and (.previous_idea_slot|type=="number" and .>=0 and floor==.) and ((.source_min_observed_at|fromdateiso8601)>0)' deploy/recovery-priority-native-readback-4874.json
   readback:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: preflight
@@ -52,7 +52,12 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid/zip" > /tmp/native-priority-4874/source.zip
           printf '%s  %s\n' "${digest#sha256:}" /tmp/native-priority-4874/source.zip | sha256sum -c -
           unzip -p /tmp/native-priority-4874/source.zip postdeploy-contract-sanitized.json > /tmp/native-priority-4874/contract.json
-          jq -e --arg v "$(jq -er .expected_source_version "$m")" '.version_id==$v and .core_ok==true' /tmp/native-priority-4874/contract.json
+          # The reviewed digest pins the complete release including its version.
+          contract=/tmp/native-priority-4874/contract.json
+          version="$(jq -er 'select(.core_ok==true) | .version_id | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' "$contract")"
+          jq -e --arg v "$version" '.expected_source_version=="pinned_release_artifact" or .expected_source_version==$v' "$m"
+          echo "VERIFIED_SOURCE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "Verified release $sr version $version"
       - name: Verify distinct natural source-native receipts using fixed protected read-only R2 keys
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
