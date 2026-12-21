@@ -36,6 +36,7 @@ import {
   pastDueIgReelStaleLockCandidate,
   pastDueIgReelCdnPreviewArmCandidate,
   pastDueFbPhotoStaleLockCandidate,
+  pastDueFbPhotoPublishingNoPostCandidate,
   pastDueFbPhotoIdsReadyCandidate,
   pastDueFbPhotoSavedSetIncomplete,
   parseFbPhotoIdsJson,
@@ -553,6 +554,21 @@ test("FB Photo Publishing with no post id returns to Ready for Assets", () => {
   });
   const kept = pastDueProactiveArmPatch(withPost, NOW);
   assert.notEqual(kept?.key, "PAST_DUE_FB_PHOTO_PUBLISHING_NO_POST");
+  const alreadyPosted = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Publishing",
+    fb_publish_status: "Reconcile Pending",
+    auto_publish_enabled: true,
+    error_messages: {
+      FB_Photo_IDs_JSON: '["122137296369474000","122137296417474000"]',
+      Publish_Error_Stage: "FB2_ALREADY_POSTED",
+      Publish_Error_Message: "These photos were already posted. subcode=1366051",
+    },
+  });
+  assert.equal(pastDueFbPhotoPublishingNoPostCandidate(alreadyPosted, NOW), false);
+  assert.notEqual(pastDueProactiveArmPatch(alreadyPosted, NOW)?.key, "PAST_DUE_FB_PHOTO_PUBLISHING_NO_POST");
 });
 
 test("approved_manifest_source_invalid FB Photo rebooks +24h", () => {
@@ -1250,6 +1266,40 @@ test("Invalid parameter / already-posted never arm Photo Media Ready", () => {
     },
   });
   assert.equal(pastDueFbPhotoIdsReadyCandidate(already, NOW), false);
+  const reconciling = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Publishing",
+    fb_publish_status: "Reconcile Pending",
+    auto_publish_enabled: true,
+    selected_clip_count: 2,
+    image_count: 2,
+    error_messages: {
+      FB_Photo_IDs_JSON: '["122136090741476558","122136090801476558"]',
+      Publish_Error_Stage: "FB2R_RECONCILE",
+      Publish_Error_Message: "FB2R found no exact recent Page message match. Reconciliation attempt 1.",
+    },
+  });
+  assert.equal(pastDueFbPhotoIdsReadyCandidate(reconciling, NOW), false);
+  assert.notEqual(pastDueProactiveArmPatch(reconciling, NOW)?.key, "PAST_DUE_FB_PHOTO_IDS_READY");
+  const providerReconcile = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    auto_publish_enabled: true,
+    selected_clip_count: 2,
+    image_count: 2,
+    error_messages: {
+      FB_Photo_IDs_JSON: '["122137296369474000","122137296417474000"]',
+      Publish_Error_Stage: "native_gallery_existing_provider_media_requires_reconciliation",
+      Publish_Error_Message: "native_gallery_existing_provider_media_requires_reconciliation",
+    },
+  });
+  assert.equal(pastDueFbPhotoIdsReadyCandidate(providerReconcile, NOW), false);
+  assert.notEqual(pastDueProactiveArmPatch(providerReconcile, NOW)?.key, "PAST_DUE_FB_PHOTO_IDS_READY");
 });
 
 test("IG Story with only JPG CDN rebooks +24h instead of create/poll", () => {
@@ -1609,4 +1659,28 @@ test("#5098 past-due heal uses its own delta cache namespace", () => {
   const source = readFileSync(new globalThis.URL("./past-due-proactive-arm-heal.mjs", import.meta.url), "utf8");
   assert.match(source, /makeDashboardRowCache\(env, "past-due-heal"\)/);
   assert.match(source, /cacheKey: "latest"/);
+});
+
+test("4874 Facebook reconciliation survives every stale ready flag and the full dispatcher", () => {
+  const base = { platform:"Facebook", platform_output_type:"Facebook Photo Set",
+    studio_output_type:"Multi-Image Post", auto_publish_enabled:true, fb_publish_status:"Ready for Assets",
+    selected_clip_count:2, image_count:2, image_output_selected:false,
+    render_clip_list:{clips:[{url:URL},{url:URL}]}, selected_assets:[{url:URL},{url:URL}] };
+  for (const evidence of [
+    {FB_Publish_Status:"Reconcile Pending"}, {Publish_Error_Stage:"FB2R_RECONCILE"},
+    {Publish_Error_Message:"native_gallery_existing_provider_media_requires_reconciliation"},
+    {Publish_Error_Message:"Graph subcode=1366051"}, {Publish_Error_Stage:"FB2_ALREADY_POSTED"},
+  ]) for (const publish_status of ["Ready to Schedule","Ready to Publish","Publishing"]) {
+    const r=row({...base,publish_status,error_messages:{...evidence,Publish_Locked_By:"FB0",
+      Publish_Locked_At:"2026-12-07T01:00:00.000Z"}});
+    for (const candidate of [pastDueReadyToScheduleArmCandidate,pastDueFbPhotoImageOutputSelectedCandidate,
+       pastDueFbPhotoStaleLockCandidate,pastDueFbPhotoRenderClipListObjectCandidate,
+       pastDueFbPhotoPublishingNoPostCandidate,pastDueFbPhotoIdsReadyCandidate])
+      assert.equal(candidate(r,NOW),false,candidate.name);
+    assert.equal(pastDueProactiveArmPatch(r,NOW),null);
+  }
+  assert.equal(pastDueProactiveArmPatch(row({...base,publish_error_stage:"FB2R_MULTIPLE_MATCHES"}),NOW),null);
+  const saved=row({...base,publish_status:"Publishing",fb_publish_status:"Published Pending Finalize",
+    error_messages:{Platform_Post_ID:"12345678_87654321",Publish_Error_Stage:"FB2R_RECONCILE"}});
+  assert.equal(pastDueProactiveArmPatch(saved,NOW)?.key,"PAST_DUE_FB_PHOTO_PENDING_FINALIZE");
 });

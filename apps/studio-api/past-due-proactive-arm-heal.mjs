@@ -213,7 +213,19 @@ function futureRetryMs(row, bag) {
   return [typed, bagRetry, pub].filter((ms) => Number.isFinite(ms));
 }
 
+// Reconciliation evidence can outlive the local ready status. Inspect both
+// representations independently so a later status cannot erase the fence.
+function fbPhotoRequiresReconciliation(row) {
+  if (row?.platform !== "Facebook" ||
+      !/Photo Set|Multi-Image/i.test([row.platform_output_type,row.studio_output_type,row.format].join(" "))) return false;
+  const bag = bagOf(row);
+  if ([row.fb_publish_status, bag.FB_Publish_Status].some(v => /^Reconcile Pending$/i.test(String(v || "").trim()))) return true;
+  return [row.publish_error_stage, bag.Publish_Error_Stage, row.publish_error_message, bag.Publish_Error_Message]
+    .some(v => /FB2_ALREADY_POSTED|FB2R_|FB2R found no exact|already posted|1366051|native_gallery_existing_provider_media_requires_reconciliation/i.test(String(v || "")));
+}
+
 export function pastDueReadyToScheduleArmCandidate(row, nowMs = Date.now()) {
+  if (fbPhotoRequiresReconciliation(row)) return false;
   if (!pastDueApprovedBase(row, nowMs)) return false;
   if (String(row.publish_status || "").trim() !== "Ready to Schedule") return false;
   return hasMedia(row, bagOf(row));
@@ -286,6 +298,7 @@ export function pastDueIgStoryMediaPublishFatalCandidate(row, nowMs = Date.now()
 
 /** Typed render_clip_list must be a clip array for FB0 native preflight. */
 export function pastDueFbPhotoRenderClipListObjectCandidate(row, nowMs = Date.now()) {
+  if (fbPhotoRequiresReconciliation(row)) return false;
   if (!pastDueApprovedBase(row, nowMs)) return false;
   if (row.platform !== "Facebook") return false;
   if (!/Photo Set|Multi-Image/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""}`)) {
@@ -593,6 +606,7 @@ export function pastDueFbStoryReadyToScheduleCdnArmCandidate(row, nowMs = Date.n
 
 /** FB Photo Set past due missing Image_Output_Selected blocks FB0. */
 export function pastDueFbPhotoImageOutputSelectedCandidate(row, nowMs = Date.now()) {
+  if (fbPhotoRequiresReconciliation(row)) return false;
   if (!pastDueApprovedBase(row, nowMs)) return false;
   if (row.platform !== "Facebook") return false;
   if (!/Photo Set|Multi-Image/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""}`)) {
@@ -618,6 +632,7 @@ export function pastDueFbPhotoImageOutputSelectedCandidate(row, nowMs = Date.now
  * FB3 only finalizes an existing post. FB0 only starts from Ready for Assets.
  */
 export function pastDueFbPhotoPublishingNoPostCandidate(row, nowMs = Date.now()) {
+  if (fbPhotoRequiresReconciliation(row)) return false;
   if (!pastDueApprovedBase(row, nowMs)) return false;
   if (row.platform !== "Facebook") return false;
   if (!/Photo Set|Multi-Image/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""}`)) {
@@ -625,8 +640,8 @@ export function pastDueFbPhotoPublishingNoPostCandidate(row, nowMs = Date.now())
   }
   const bag = bagOf(row);
   if (String(bag.Platform_Post_ID || bag.Platform_Media_ID || "").trim()) return false;
-  const pub = String(row.publish_status || "").trim();
   const fbStatus = String(row.fb_publish_status || bag.FB_Publish_Status || "").trim();
+  const pub = String(row.publish_status || "").trim();
   return /^Publishing$/i.test(pub) || /^Publishing$/i.test(fbStatus);
 }
 
@@ -1026,6 +1041,7 @@ export function pastDueFbPhotoSavedSetIncomplete(row, nowMs = Date.now()) {
  * look like that. Only refuse after Graph Invalid parameter / FB2_INVALID_MEDIA.
  */
 export function pastDueFbPhotoIdsReadyCandidate(row, nowMs = Date.now()) {
+  if (fbPhotoRequiresReconciliation(row)) return false;
   if (!pastDueApprovedBase(row, nowMs)) return false;
   if (String(row.publish_hold_reason || "").trim()) return false;
   if (row.platform !== "Facebook") return false;
@@ -1036,9 +1052,7 @@ export function pastDueFbPhotoIdsReadyCandidate(row, nowMs = Date.now()) {
   if (String(bag.Platform_Post_ID || bag.Platform_Media_ID || "").trim()) return false;
   const stage = String(bag.Publish_Error_Stage || "").trim();
   const err = String(bag.Publish_Error_Message || "").trim();
-  // Already-posted → FB2R. Other Invalid parameter → FB0/FB1 recreate. Never FB2.
-  if (/^FB2_INVALID_MEDIA$|^FB2_ALREADY_POSTED$/i.test(stage)
-    || /invalid parameter|already posted/i.test(err)) return false;
+  if (/^FB2_INVALID_MEDIA$/i.test(stage) || /invalid parameter/i.test(err)) return false;
   const ids = parseFbPhotoIdsJson(bag.FB_Photo_IDs_JSON || bag.FB_Photo_IDs);
   if (ids.length < 2 || pastDueFbPhotoSavedSetIncomplete(row, nowMs)) return false;
   const fb = String(row.fb_publish_status || bag.FB_Publish_Status || "").trim();
@@ -1056,6 +1070,7 @@ export function pastDueFbPhotoIdsReadyCandidate(row, nowMs = Date.now()) {
  * the tip after a heal rewound status without clearing the start.
  */
 export function pastDueFbPhotoStaleLockCandidate(row, nowMs = Date.now()) {
+  if (fbPhotoRequiresReconciliation(row)) return false;
   if (!pastDueApprovedBase(row, nowMs)) return false;
   if (String(row.publish_hold_reason || "").trim()) return false;
   if (row.platform !== "Facebook") return false;
@@ -1269,6 +1284,8 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
   }
   // A partial FB2 saved set must remain visible for guarded repair, rather
   // than being repeatedly moved from Failed to Past Due by any generic arm.
+  // Keep the existing safety arms above and saved-ID FB3 finalization below.
+  if (fbPhotoRequiresReconciliation(row) && !pastDueFbPhotoPendingFinalizeCandidate(row, nowMs)) return null;
   if (pastDueFbPhotoSavedSetIncomplete(row, nowMs)) return null;
   if (pastDueIgStoryPublishedUnverifiedRestoreCandidate(row, nowMs)) {
     const message = String(bag.IG_Story_Error_Message || bag.Publish_Error_Message || "").trim()
