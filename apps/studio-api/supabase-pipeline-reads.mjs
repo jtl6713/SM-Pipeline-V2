@@ -4309,12 +4309,20 @@ export function deskHealOutputFilter(kind, options = {}) {
       "*media upload has failed*",
     ].map((needle) => "error_messages->>Output_Notes.ilike." + encodeDeskFilterValue(needle)).join(",");
     const publishing = encodeDeskFilterValue("Publishing");
-    // Do not require auto_publish=true or a blank hold: past-due safety_hold_manual
-    // parked ERROR Reels with both set, which left Home Failed permanently hung.
+    // #4874: this is a mutation candidate scan, not the Home Failed inventory.
+    // Apply the same retained-hold and approved authority fences before LIMIT,
+    // so a permanently held or attempted saved ID cannot starve eligible work.
+    // No extra requests or wider projection; the independent provider lane
+    // owns rows with a prior ambiguous arm until its outcome is reconciled.
+    const note = "error_messages->>Studio_Publish_Dispatch_Note";
+    const notArmed = `or=(${note}.is.null,and(${note}.not.ilike.${encodeDeskFilterValue("*IG_REEL_AMBIGUOUS_RECONCILE*")},${note}.not.ilike.${encodeDeskFilterValue("*IG_REEL_AMBIGUOUS_REQUEUE*")}))`;
     return `${quiet}&platform=eq.Instagram&platform_output_type=eq.${reel}`
-      + `&publish_status=in.(Failed,${publishing})&published_at=is.null`
+      + `&publish_status=in.(Failed,${publishing})&published_at=is.null&platform_post_url=is.null`
+      + `&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.${encodeDeskFilterValue("Approved for Publishing")}&publish_method=eq.Automated`
+      + "&or=(publish_hold_reason.is.null,publish_hold_reason.eq.)"
+      + "&or=(publish_retry_eligible.is.null,publish_retry_eligible.eq.true)"
       + "&error_messages->>Platform_Media_ID=not.is.null"
-      + `&or=(${ambiguous},${noteAmbiguous})`;
+      + `&${notArmed}&or=(${ambiguous},${noteAmbiguous})`;
   }
   if (kind === "render_vo") {
     return "test_run_id=is.null&render_status=eq.Blocked&render_clip_list=not.is.null"
