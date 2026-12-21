@@ -3,6 +3,8 @@
  * Needs-assets working pile lives in R2 (studio/state/factory-desk.json), not Airtable.
  */
 
+import { pipelineYoutubeIncidentHold } from "./factory-recovery-hold.mjs";
+
 export const FACTORY_DESK_KEY = "studio/state/factory-desk.json";
 export const FACTORY_DESK_SCHEMA = "studio.factory-desk.1";
 export const FACTORY_NEEDS_ASSETS_MAX = 3;
@@ -130,6 +132,7 @@ function isPastEyes(row) {
 
 function isReadyForReview(row) {
   if (isPastEyes(row)) return false;
+  if (row?.meta_repair_required === true || pipelineYoutubeIncidentHold(row)) return false;
   // A stale Ready for Review badge must never override an unfinished render.
   // Output 3431 / Content 654 had Output_Status=Ready for Review while Remotion
   // still reported Waiting in Render Queue, so Factory incorrectly offered Approve.
@@ -184,6 +187,10 @@ function isTransientFactoryStuck(row) {
 }
 
 function isManualLane(row) {
+  // Exact pipeline safety incidents must stay in System Recovery, rather
+  // than being presented as a held creative approval of unapproved uploads.
+  if (row?.kind === "output" && pipelineYoutubeIncidentHold(row)
+      && !row.published_at && !row.platform_post_url && !isRenderQueueActive(row)) return true;
   // #2873: incomplete review packages are neither approvable nor in-flight.
   // Keep the exact output visible in Factory Repair with its missing fields,
   // instead of vanishing because isReadyForReview correctly rejects it.
@@ -390,12 +397,15 @@ export function factoryCardFromRow(row, { lane = null, inPile = false } = {}) {
       ? (row.recovery_source_inventory_verified === true
         ? "Media sources verified · Creative repair / Factory review"
         : "Creative package repair · Source review needed")
+      : pipelineYoutubeIncidentHold(row)
+      ? "Studio-owned safety hold · YouTube staging reconciliation required"
       : (row.do_not_publish === true && row.output_status === "In Production")
       ? "Studio-owned safety hold · Provider/rights verification required"
       : (row.studio_state || ""),
     scheduling_approval_ready: row.scheduling_approval_ready === true,
     scheduling_approval_requirement: row.scheduling_approval_requirement || null,
-    studio_owned_exception: row.do_not_publish === true && row.output_status === "In Production",
+    studio_owned_exception: row.do_not_publish === true && (row.output_status === "In Production"
+      || row.meta_repair_required === true || pipelineYoutubeIncidentHold(row)),
     protected_media_rework: row.protected_media_rework === true,
     creative_qa_hold: row.creative_qa_hold === true,
     creative_qa_reason: row.creative_qa_hold === true ? (row.creative_qa_reason || null) : null,
