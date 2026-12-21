@@ -27,23 +27,23 @@ test('Needs Eyes selects eligible page IDs only and saves once',()=>{
 });
 test('chart refresh replaces only requested panel and preserves pending data',async()=>{
  let result, calls=0;
- const data={source:'supabase',generation:'g',panels:[{id:'a'},{id:'b'}]};
+ const data={source:'supabase',generation:'g',observedAt:1000,panels:[{id:'b'}]};
  const code=home.slice(home.indexOf('async function refreshPanel'),home.indexOf('function pointControl'));
  const refresh=new Function('get','render','grid','status','const loading=false,filter={},viewKey=()=>1,requestVersion=1;'+code+';return refreshPanel')(
- async()=>{calls++;return data},x=>x.panels,{dataset:{}},{});
+ async(path,params)=>{calls++;assert.equal(path,'/api/profiles/overview/v2');assert.equal(params.panel,calls===1?'b':'a');assert.equal(params.refresh,undefined);return data},x=>x.panels,{dataset:{}},{});
  const card={isConnected:true,replaceWith:x=>result=x},control={},message={};
  await refresh(card,{id:'b'},control,message);
- assert.deepEqual(result,[data.panels[1]]);
+ assert.deepEqual(result,[data.panels[0]]);
  assert.equal(calls,1);
  data.pending=true;
  await refresh(card,{id:'a'},control,message);
- assert.deepEqual(result,[data.panels[1]]);
+ assert.deepEqual(result,[data.panels[0]]);
  assert.equal(control.disabled,false);
- assert.match(message.textContent,/pending/);
+ assert.match(message.textContent,/unavailable/);
 });
 test('three table sections have controls and inventory is pipeline only',()=>{
  for(const id of ['scheduled','issues','pipeline'])assert.ok(table.includes('sectionControl("'+id+'")'));
- assert.ok(table.includes('if (state.section === "pipeline") window.StudioRefreshHomeProductionInventory'));
+ assert.ok(table.includes('if(id==="pipeline")await window.StudioRefreshHomeProductionInventory'));
  assert.ok(table.includes('if (state.section && state.section !== id) return'));
  assert.ok(!home.includes("getElementById('allProfilesRefresh')"));
 });

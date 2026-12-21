@@ -1316,3 +1316,26 @@ test("#4874 a stale or changed parentless observation cannot refund or release a
   assert.equal(done.selected_photo_revision,revision);
   assert.equal(done.next_attempt_ms,tick+5003+300000);
 });
+
+
+test("#4874 overdue Factory continuation cannot be starved by the same profile's new planning",()=>{
+  const now=Date.parse("2026-12-21T03:00:00Z");
+  const active={idea_id:"plan-ny",profile_id:"ny",status:"queued",created_at:new Date(now-60_000).toISOString()};
+  const monitor={idea_id:"monitor-ny",profile_id:"ny",status:"awaiting_review",next_attempt_ms:now-15*60_000,lease_expires_ms:0};
+  const other={idea_id:"plan-miami",profile_id:"miami",status:"queued",created_at:new Date(now-20_000).toISOString()};
+  const select=(row,first=active,extra=[other])=>readyProductionSelectJobs([first,row,...extra],{
+    nowMs:now,maxConcurrency:2,maxPerProfile:1,priorityIdeaIds:[first.idea_id]}).map(x=>x.idea_id);
+  assert.deepEqual(select(monitor),["monitor-ny","plan-miami"]);
+  assert.deepEqual(select(monitor,active,[]),["monitor-ny"]);
+  // Recent monitor deadlines, active claims and unproven default timestamps
+  // preserve the ordinary planning-first order.
+  for(const patch of [{next_attempt_ms:now-14*60_000},{next_attempt_ms:0},{next_attempt_ms:now+1},
+      {lease_expires_ms:now+1},{status:"blocked"}])
+    assert.deepEqual(select({...monitor,...patch}),["plan-ny","plan-miami"]);
+  const committed={...active,status:"retry_wait",stage:"awaiting_i4",production_request_id:"recReadyReq000001"};
+  assert.deepEqual(select(monitor,committed),["plan-ny","plan-miami"]);
+  // Monitoring the family sets a fresh deadline; the next turn returns to
+  // due planning without a new scheduler, owner, or additional capacity.
+  assert.deepEqual(select({...monitor,next_attempt_ms:now+180000}),["plan-ny","plan-miami"]);
+  assert.deepEqual(select({...monitor,profile_id:"other"}),["plan-ny","monitor-ny"]);
+});

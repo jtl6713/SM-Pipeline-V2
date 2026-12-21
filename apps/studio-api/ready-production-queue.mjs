@@ -624,8 +624,23 @@ export function readyProductionSelectJobs(jobs, {
     }
   };
   if (planning.length && monitoring.length && cap >= 2) {
-    take(planning, cap - 1);
-    take(monitoring, 1);
+    // With the normal one-claim-per-profile cap, planning first could starve
+    // a due QA/Factory continuation of the same profile indefinitely. Give
+    // one demonstrably overdue monitor its turn (then plan other profiles),
+    // but never preempt an exact committed I4 handoff. A successful monitor
+    // receives its existing next deadline, allowing planning to resume.
+    const firstPlan=planning[0];
+    const blockedMonitor=profileCap===1 && !committed(firstPlan) && monitoring.find(job=>
+      String(job.profile_id||"unscoped")===String(firstPlan.profile_id||"unscoped") &&
+      Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
+      readyProductionDueSince(job)<=nowMs-15*60_000);
+    if (blockedMonitor) {
+      take([blockedMonitor],1);
+      take(planning,cap-1);
+    } else {
+      take(planning,cap-1);
+      take(monitoring,1);
+    }
     take(planning, cap);
     take(monitoring, cap);
   } else {

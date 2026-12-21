@@ -1,1 +1,3 @@
 2026-12-20 CT — 0.6.1226-render-history: show 24 hourly Remotion job counts; require verified Worker.
+
+2026-12-20: release independent Home section refresh (Worker 0.10.1392, UI 0.6.1227); exact Worker verification before Pages.

@@ -31,7 +31,7 @@ test('comparison defaults to both mounted views; view switches do not force a pa
  assert.equal(h.byLabel('Refresh'),undefined);assert.equal(h.legacyRefreshes(),0);assert.equal(h.requests(),1);
  h.byLabel('Chart View').click();assert.equal(h.legacy.hidden,true);assert.equal(h.charts.hidden,false);
  h.byLabel('Table View').click();assert.equal(h.legacy.hidden,false);assert.equal(h.charts.hidden,true);
- h.byLabel('Compare Views').click();assert.equal(h.legacy.hidden,false);assert.equal(h.charts.hidden,false);
+ h.byLabel('Compare Views').click();assert.equal(h.legacy.hidden,false);assert.equal(h.charts.hidden,false);assert.equal(h.requests(),1);
  assert.equal(h.storage.get('studio.home.dashboard.view.v3'),'compare');
 });
 test('explicit table preference reads only production inventory, not charts',()=>{

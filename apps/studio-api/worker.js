@@ -1614,7 +1614,7 @@ export default {
           // Previous release: 0.10.1353-pressure-family-identity-5098
           // Previous release: 0.10.1354-pastdue-ig-reel-publishing-lock-975a
           // Previous release: 0.10.1355-pastdue-carousel-expired-children-975a
-          version: "0.10.1392-parentless-observation-4874",
+          version: "0.10.1393-factory-continuation-fairness-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -4212,8 +4212,16 @@ export default {
 
       if (url.pathname === "/api/profiles/overview") {
         if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
-        const response=await profilesOverview(request, env, authorization, ctx);
-        if(!response.ok)return response;
+        const section=url.searchParams.get("section");
+        let sectionProfileIds=null;
+        if(url.searchParams.has("section")){
+          if(!["scheduled","issues","pipeline"].includes(section)||[...url.searchParams.keys()].length!==1)
+            throw new HttpError(400,"Invalid Home section");
+          const scoped=await resolveFactoryReviewResolveAuthorization(env,authorization);
+          sectionProfileIds=scoped.authorized_profile_ids;
+        }
+        const response=await profilesOverview(request, env, authorization, ctx, sectionProfileIds);
+        if(!response.ok||section&&section!=="issues")return response;
         try{
           const body=await response.clone().json();
           const health=await readPublicationHealth(env.STUDIO_MEDIA,(body.records||[]).map(row=>row.id));

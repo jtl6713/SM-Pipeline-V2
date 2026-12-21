@@ -128,3 +128,9 @@ test("Render history waits for exact Worker and verifies both deployed panel ass
   assert.match(workflow,/cmp "apps\/studio-web\/assets\/\$asset" "\/tmp\/custom-\$asset"/);
   assert.match(workflow,/render_history_custom_domain_assets=PASS/);
 });
+
+test('Home section refresh requires exact Worker and verifies both deployed section scripts',()=>{
+ assert.match(workflow,/0\\.6\\.1227-home-section-refresh/);
+ assert.match(workflow,/home_section_refresh_custom_domain_assets=PASS/);
+ assert.match(workflow,/for asset in home-dashboard-v2.mjs all-profiles-overview-1007.js/);
+});

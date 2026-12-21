@@ -6455,7 +6455,33 @@ async function studioHomeVerifiedIdeasRows(env, records) {
     } : row;
   });
 }
-export async function profilesOverview(request, env, authorization, ctx) {
+export async function profilesOverview(request, env, authorization, ctx, sectionProfileIds = null) {
+  const sectionUrl = new URL(request.url);
+  if (sectionUrl.searchParams.has("section")) {
+    const section = sectionUrl.searchParams.get("section");
+    const fields = {
+      scheduled: ["ready_by_platform"],
+      issues: ["approved_calendar_slots", "approved_missing_date", "manual", "failed"],
+      pipeline: ["ideas", "approval"],
+    }[section];
+    if (!fields || !["scheduled","issues","pipeline"].includes(section) || [...sectionUrl.searchParams.keys()].length !== 1)
+      return respond(request, env, {ok:false,error:"Invalid Home section"}, 400);
+    // Read only the last committed canonical snapshot; never schedule a rebuild,
+    // reconcile Ideas, read a visibility fence, or start a force-refresh receipt.
+    const saved = await readStudioProfilesOverviewSnapshot(env, {});
+    const ids = new Set(sectionProfileIds || []);
+    const rows = saved?.rows || [];
+    if (!saved?.complete || saved.schemaVersion !== 6 || studioProfilesOverviewReadSource(saved) !== "supabase" ||
+        !ids.size || rows.length !== ids.size || rows.some(row=>!ids.has(row.id)) ||
+        new Set(rows.map(row=>row.id)).size !== ids.size || !Number.isFinite(saved.at) || saved.at <= 0)
+      return respond(request, env, {ok:true,section,records:[],pending:true,stale:true}, 200);
+    return respond(request, env, {
+      ok:true,section,cached:true,stale:Date.now()-saved.at>=studioProfilesOverviewFreshMs(saved),
+      snapshot:true,snapshot_at:saved.at,snapshot_generation:saved.generation,sourceCurrentness:"unknown",
+      ideas_at:saved.ideasAt||null,
+      records:rows.map(row=>Object.fromEntries(["id","name","city_label",...fields].map(key=>[key,row[key]]))),
+    });
+  }
   if (env?.STUDIO_HOME_PROFILE_SUMMARY_READS === "true") {
     try {
       const summary = await readStudioProfileSummary(env);

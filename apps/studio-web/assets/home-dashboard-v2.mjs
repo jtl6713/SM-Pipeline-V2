@@ -8,7 +8,8 @@ function mount(){
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
  const button=(label,fn,cls)=>{const b=node('button',label,cls);b.type='button';b.addEventListener('click',fn);return b;};
  let snapshot=null,requestVersion=0,drawerVersion=0,loading=false,selected=null,lastLoad=0,retryTimer=0;
- let productionLoading=false, loadingKey="";
+ let productionLoading=false, loadingKey="",chartStarted=false,productionStarted=false;
+ const panelLabels={ideas:'Ideas',production:'Production',factory:'Approval Factory',publishing:'Publishing status',upcoming:'Upcoming publications',attention:'Needs Attention',work_by_profile:'Work by Profile',publishing_performance:'Publishing Performance',production_performance:'Production Performance',agents:'Becky & Quality Agent',recovery_performance:'Recovery Performance',infrastructure_health:'Infrastructure Health'};
  let pinnedProduction=null,productionProfile='',productionFilter='all',productionOffset=0;
  const productionHost=document.getElementById('productionInventoryList');
  const productionScope=document.getElementById('productionInventoryProfile');
@@ -26,7 +27,7 @@ function mount(){
  const compareBtn=button('Compare Views',()=>setView('compare'));
  const chartBtn=button('Chart View',()=>setView('chart'));
  const tableBtn=button('Table View',()=>setView('table'));
- const refresh=button('Retry charts',()=>load(true));
+ const refresh=button('Show section refresh controls',()=>showScopedPanels(false));
  refresh.hidden=true;
  controls.append(compareBtn,chartBtn,tableBtn,refresh);toolbar.append(heading,controls);
  const filters=node('div',undefined,'home-v2-filters');
@@ -35,7 +36,7 @@ function mount(){
   const wrap=node('label',undefined,'home-v2-filter');wrap.append(node('span',label));
   const el=node('select');selects[key]=el;
   for(const [value,name] of options){const opt=node('option',name);opt.value=value;el.append(opt);}
-  el.value=filter[key];el.addEventListener('change',()=>{filter[key]=el.value;load(false);});wrap.append(el);filters.append(wrap);
+  el.value=filter[key];el.addEventListener('change',()=>{filter[key]=el.value;void showScopedPanels();});wrap.append(el);filters.append(wrap);
  }
  select('profile','Profile',[['','All profiles']]);
  select('platform','Platform',[['','All platforms'],...['Facebook','Instagram','TikTok','YouTube'].map(x=>[x,x])]);
@@ -78,10 +79,32 @@ function mount(){
  }
  function enterHome(){
   if(!document.getElementById('page-dashboard')?.classList.contains('active'))return;
-  if(view!=='table')void load(false);
-  if(view!=='chart'){window.StudioEnterLegacyHomeOverview?.();void refreshTableProduction(false);}
+  if(view!=='table'&&!chartStarted){chartStarted=true;void load(false);}
+  if(view!=='chart'){window.StudioEnterLegacyHomeOverview?.();if(!productionStarted){productionStarted=true;void refreshTableProduction(false);}}
  }
  window.StudioEnterHomeDashboard=enterHome;
+ async function showScopedPanels(checkAll=true){
+  if(view==='table')return;
+  const version=++requestVersion;
+  loading=false;snapshot=null;refresh.hidden=true;
+  const cards=Object.entries(panelLabels).map(([id,title])=>{
+   const card=node('section',undefined,'home-v2-panel');card.dataset.panel=id;
+   const message=node('span','Not checked for this filter','home-v2-note');message.setAttribute('role','status');
+   const panel={id,title};const control=button('Refresh',()=>refreshPanel(card,panel,control,message),'secondary-button');
+   control.setAttribute('aria-label','Refresh '+title);
+   const row=node('div',undefined,'home-v2-view-buttons');row.append(control,message);card.append(node('h2',title),row);
+   return {card,panel,control,message};
+  });
+  grid.replaceChildren(...cards.map(x=>x.card));
+  status.textContent='Each section is checked independently for this filter.';
+  // A filter change deliberately changes every chart's scope, but not the
+  // tables. Read one selected chart at a time; never force a global rebuild.
+  if(!checkAll)return;
+  for(const item of cards){
+   if(version!==requestVersion)return;
+   await refreshPanel(item.card,item.panel,item.control,item.message);
+  }
+ }
  async function load(force){
   if(view==='table')return;
   const key=viewKey();if(loading&&loadingKey===key)return;
@@ -92,7 +115,7 @@ function mount(){
   if(!previous&&snapshot){snapshot=null;grid.replaceChildren();}
   status.textContent=snapshot?'Showing cached snapshot · checking for updates':'Opening saved dashboard snapshot…';
   try{
-   const data=await get('/api/profiles/overview/v2',{...filter,...(force?{refresh:'1'}:{})});
+   const data=await get('/api/profiles/overview/v2',{...filter});
    if(version!==requestVersion)return;
    if(data.pending===true){window.StudioDemandRefresh?.note('homeChartRefreshStatus',key,'pending',snapshot?.observedAt);status.textContent=snapshot?'Showing previous snapshot · refresh pending':'First snapshot is preparing · Table View is available now';return;}
    if(data.source!=='supabase'||!data.generation||!Array.isArray(data.panels))throw Error('Unverified dashboard source');
@@ -109,18 +132,19 @@ function mount(){
   if(control.disabled)return;
   if(loading){message.textContent='Loading snapshot · Refresh to show results';return;}
   const key=viewKey(),version=requestVersion;
+  const previousMessage=message.textContent;
   control.disabled=true;message.textContent='Refreshing…';
   try{
-   const data=await get('/api/profiles/overview/v2',{...filter,refresh:'1'});
+   const data=await get('/api/profiles/overview/v2',{...filter,panel:panel.id});
    if(!card.isConnected||key!==viewKey()||version!==requestVersion)return;
-   if(data.pending||data.refreshRequested){message.textContent='Update pending · Refresh to show results';return;}
+   if(data.pending||data.refreshRequested){message.textContent='Saved update unavailable · '+(previousMessage||'Refresh to retry');return;}
    const updated=data.panels?.find(item=>item.id===panel.id);
-   if(!updated||data.source!=='supabase'||!data.generation)throw Error('Unavailable');
+   if(!updated||data.panels.length!==1||data.source!=='supabase'||!data.generation||!Number.isFinite(data.observedAt))throw Error('Unavailable');
    const replacement=render({...data,panels:[updated]},true);
    card.replaceWith(replacement);
    grid.dataset.partial='true';
    status.textContent='Each section shows its own snapshot time.';
-  }catch{message.textContent='Refresh failed · Previous results shown';}
+  }catch{message.textContent='Refresh failed · '+(previousMessage||'Previous results retained');}
   finally{control.disabled=false;}
  }
  function pointControl(p,data){
@@ -137,7 +161,7 @@ function mount(){
    card.dataset.panel=panel.id;
    const title=node('h2',panel.title);const message=node('span',undefined,'home-v2-note');
    message.setAttribute('role','status');
-   message.textContent=new Date(data.observedAt).toLocaleString()+(!requested||data.stale?' · Refresh to show results':'');
+   message.textContent=(requested?'Checked '+new Date().toLocaleTimeString()+' · ':'')+'Saved snapshot '+new Date(data.observedAt).toLocaleString()+(data.stale?' · cached':'');
    const control=button('Refresh',()=>refreshPanel(card,panel,control,message),'secondary-button');
    control.setAttribute('aria-label','Refresh '+panel.title);
    const row=node('div',undefined,'home-v2-view-buttons');row.append(control,message);card.append(title,row);
@@ -205,7 +229,11 @@ function mount(){
   productionLoading=true;
   window.StudioDemandRefresh?.note('productionInventoryFreshness','all','loading');
   try{
-   const data=await get('/api/profiles/overview/v2',{profile:'',platform:'',type:'',mode:'',days:'7',...(force?{refresh:'1'}:{})});
+   const scope={profile:'',platform:'',type:'',mode:'',days:'7'};
+   // Reuse the exact concurrent initial unfiltered chart request if present;
+   // every later read is production-only, without a global refresh flag.
+   const fullKey='/api/profiles/overview/v2?'+new URLSearchParams(Object.entries(scope).sort(([a],[b])=>a.localeCompare(b))).toString();
+   const data=!force&&pendingReads.has(fullKey)?await pendingReads.get(fullKey):await get('/api/profiles/overview/v2',{...scope,panel:'production'});
    if(data.pending)throw Error('Production inventory is preparing');
    const total=data.panels?.find(p=>p.id==='production')?.total;
    if(data.source!=='supabase'||!data.generation||!Number.isFinite(data.observedAt)||data.filters?.profileId!==''||data.filters?.platform||data.filters?.outputType||data.filters?.mode||total?.drilldown?.metricId!=='production.total'||total.drilldown.entity!=='output'||total.drilldown.snapshotGeneration!==data.generation||!Number.isSafeInteger(total.count)||total.count<0||total.count>10000)throw Error('Production inventory membership unavailable');
@@ -223,7 +251,7 @@ function mount(){
     }while(offset!==null);
     window.StudioHomeProductionSnapshot=makeTableProductionSnapshot(data,records,total.count);
    }
-   window.StudioDemandRefresh?.note('productionInventoryFreshness','all',data.stale||data.refreshRequested?'unverified':'checked');
+   window.StudioDemandRefresh?.note('productionInventoryFreshness','all',data.stale?'unverified':'cached',data.observedAt);
   }catch(error){
    window.StudioDemandRefresh?.note('productionInventoryFreshness','all','failed');
    const prior=window.StudioHomeProductionSnapshot;

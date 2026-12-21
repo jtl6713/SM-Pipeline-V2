@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1226-render-history";
+  const BUILD_ID = "item4-0.6.1227-home-section-refresh";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -2545,6 +2545,11 @@
   }
 
   async function loadDashboard(force = false, { snapshotOnly = false } = {}) {
+    // The replaced single-profile cards are deliberately hidden by Home CSS.
+    // Do not query their oversized output and Idea inventories on navigation
+    // or after unrelated mutations when no visible section consumes them.
+    const legacyCards = $("studioHubScheduled")?.closest(".studio-hub-hello");
+    if (!legacyCards || getComputedStyle(legacyCards).display === "none") return;
     const key = selectedProfileId || "default";
     // Background polls coalesce. Refresh / force always starts a new read.
     if (!homePageActive()) return;
