@@ -12,6 +12,7 @@ import { concurrentRenderReleaseEnv, concurrentRenderTrial, CONCURRENT_RENDER_MA
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron, CANDIDATE_WATCH_MINUTE_RANK_LIMIT } from "./idea-candidate-media.mjs";
 import { runSelectedVoPending, verifiedPreparedDraft } from "./selected-voiceover-pending.mjs";
 import { automaticNarratedAsset } from "./automatic-narrated-idea-readiness.mjs";
+import {runLegacyReadiness} from "./recovery-priority-admission.mjs";
 import {runRecoveryPriorityIdeas,runRecoveryPriorityProduction} from "./recovery-priority-adapters.mjs";
 import {openIdeasAgentWatchWindow} from "./recovery-priority-admission.mjs";
 import { readSupabaseContentProfile as recoveryReadProfile4615, resolveSupabaseProfileId as recoveryResolveProfile4615, listSupabaseOpenProductionRequestsForIdea as recoveryOpenRequests4615 } from "./supabase-pipeline-reads.mjs";
@@ -5775,7 +5776,8 @@ export default {
           let weed={status:"skipped"};
           let hygiene={status:"skipped"};
           try{
-            weed=await runPreDueWeedRepair(env,{readiness,healthy:capacityHealthy});
+            weed=await runLegacyReadiness(env.STUDIO_MEDIA,scheduledAt,readiness,capacityHealthy,
+              scoped=>runPreDueWeedRepair(env,{readiness:scoped,healthy:capacityHealthy}));
             const weedDirty=preDueWeedCommittedIds(weed);
             if(weedDirty.length){
               await notifyStudioProfileSummary(env,env.AIRTABLE_OUTPUT_TABLE_ID,"PATCH",{
