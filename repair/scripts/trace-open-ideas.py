@@ -41,6 +41,14 @@ def queue_evidence(job,key,expected_request=None):
         if isinstance(values,list) and len(values)<=100 and all(isinstance(v,str) and 0<len(v)<=200 for v in values):
             if len(values)==len(set(values)):
                 result[field+"_count"]=len(values)
+    # An inventory can have every row while work is still pending. No
+    # counter or empty list is proof of QA or visible Factory delivery.
+    expected=job.get("expected_output_count")
+    actual=job.get("output_count")
+    if result.get("original_request_match") and type(expected) is int and type(actual) is int and 0<expected<=100 and 0<=actual<=100:
+        result["row_count_matches_plan"]=actual==expected
+        if "pending_output_routes_count" in result and "missing_output_routes_count" in result:
+            result["unresolved_routes_reported"]=bool(result["pending_output_routes_count"] or result["missing_output_routes_count"])
     # #5350 separates unchanged confirmed parentless observations from
     # actual attempts. Keep that bounded numeric evidence distinct.
     count=job.get("consecutive_parent_wait_observations")
@@ -82,6 +90,12 @@ def main():
     assert out["original_request_match"] and out["output_count"]==3 and out["expected_output_count"]==4
     assert out["missing_output_routes_count"]==1 and out["pending_output_routes_count"]==1
     assert out["updated_at"]==fixture["updated_at"] and "private" not in str(out) and original not in str(out)
+    assert not out["row_count_matches_plan"] and out["unresolved_routes_reported"]
+    full=dict(fixture,output_count=4,missing_output_routes=[])
+    observed=queue_evidence(full,key,original)
+    assert observed["row_count_matches_plan"] and observed["unresolved_routes_reported"]
+    assert "unresolved_routes_reported" not in queue_evidence(dict(full,pending_output_routes=None),key,original)
+    assert "row_count_matches_plan" not in queue_evidence(full,key,"different")
     fixture["consecutive_parent_wait_observations"]=2
     assert queue_evidence(fixture,key,original)["parent_wait_observation_count"]==2
     for invalid in (True,-1,1001,"2"):
