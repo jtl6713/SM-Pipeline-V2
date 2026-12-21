@@ -28,7 +28,10 @@ test("manual refresh bypasses normal snapshot TTL and refreshes Ideas too", () =
   const start = functions04.indexOf("export async function runStudioProfilesOverviewForceRefresh");
   const end = functions04.indexOf("/*__STUDIO_WORKER_END:runStudioProfilesOverviewForceRefresh__*/", start);
   const force = functions04.slice(start, end);
-  assert.match(force, /buildStudioProfilesOverviewRows\(env, profiles, \{ forceIdeas: true, commitIdeas: false, preferSupabase: true, atMs: manualObservedAt \}\)/);
+  assert.match(force, /const visibilityEvidence=\{complete:false\}/);
+  assert.match(force, /buildStudioProfilesOverviewRows\(env, profiles, \{ forceIdeas: true, commitIdeas: false, preferSupabase: true, atMs: manualObservedAt, visibilityEvidence \}\)/);
+  assert.match(force, /visibilityEvidence\.complete===true&&beforeFence&&afterFence/);
+  assert.match(functions04, /options\.visibilityEvidence\.complete=pack\.sourceVisibilityComplete===true&&supabaseIdeasUsable/);
   assert.doesNotMatch(force, /studioProfilesOverviewFreshMs/);
   assert.match(functions04, /includeIdeas: missingIdeaCounts/);
   assert.match(functions04, /supabaseIdeasUsable = missingIdeaCounts && pack\.ideas_incomplete !== true/);
@@ -180,7 +183,9 @@ test("canonical Home profile authorization succeeds before durable refresh claim
   const route=functions04.slice(start,end);
   assert.ok(route.indexOf("canonicalHome:true") < route.indexOf("const claim = await claimProfilesOverviewRefresh"));
   assert.match(route,/Canonical Supabase Home profile resolution unavailable; previous inventory retained and no refresh claimed/);
-  assert.match(route,/claim.state,\{auditObservation,resolvedProfiles\}/);
+  assert.match(route,/claim.state,\{auditObservation,resolvedProfiles,initialVisibilityFence\}/);
+  assert.ok(route.indexOf("initialVisibilityFence=await readHomeVisibilityFence") < route.indexOf("resolvedProfiles = await resolveAuthorizedContentProfiles"));
+  assert.match(route,/homeVisibilityFenceEnabled\(env\).*audit_observation/);
   const resolver=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
   assert.match(resolver,/options.canonicalHome === true\s*\? await listSupabaseContentProfiles\(env,\{limit:100,strict:true,signal:options.signal\}\)/);
 });

@@ -192,3 +192,82 @@ def test_video_folder_backfill_requires_clean_screen(monkeypatch, decision, expe
         drive.share_anyone_reader.assert_not_called()
     else:
         drive.share_anyone_reader.assert_called_once_with("videoDrive")
+
+
+def _reference_review_fixture(monkeypatch):
+    import hashlib
+    from asset import visual_screen
+    source = io.BytesIO()
+    Image.new("RGB", (1800, 1400), "white").save(source, format="JPEG")
+    mark = io.BytesIO()
+    Image.new("RGBA", (120, 80), (190, 125, 30, 255)).save(mark, format="PNG")
+    content, reference = source.getvalue(), mark.getvalue()
+    monkeypatch.setattr(visual_screen, "OFFICIAL_CHICAGO_MARK_SHA256",
+                        hashlib.sha256(reference).hexdigest())
+    visual_screen._REFERENCE_CACHE.clear()
+    initial = {"decision": "review", "indicators": ["logo", "watermark"],
+               "evidence": "Ambiguous small upper-left mark", "frames_checked": 1}
+    return visual_screen, content, reference, initial
+
+
+def test_authenticated_reference_review_requires_all_regions_and_matches(monkeypatch):
+    visual, content, reference, initial = _reference_review_fixture(monkeypatch)
+    calls = []
+    def model(prompt, *, image_urls, max_output_tokens):
+        calls.append((prompt, image_urls))
+        return {"parsed": {"decision": "clean", "indicators": [],
+                           "evidence": "Exact matching skyline and stars at upper left; no other overlay",
+                           "official_reference_match": True, "all_source_regions_checked": True,
+                           "other_overlay_visible_or_uncertain": False}}
+    monkeypatch.setattr(visual, "classify_asset", model)
+    args = dict(content=content, filename="test.jpg", mime_type="image/jpeg",
+                initial=initial, reference=reference)
+    result = visual.review_existing_photo_official_mark(**args)
+    assert result["decision"] == "clean"
+    assert result["official_mark_verified"] is True
+    assert result["reference_sha256"] == visual.OFFICIAL_CHICAGO_MARK_SHA256
+    assert len(calls) == 1 and len(calls[0][1]) == 6
+    assert "Image 6" in calls[0][0]
+    assert "ANY other overlay" in calls[0][0]
+    assert visual.review_existing_photo_official_mark(**args) == result
+    assert len(calls) == 1  # byte-bound result reused, no extra model call
+    assert visual.review_existing_photo_official_mark(**{**args, "reference": b"wrong"}) == initial
+    for changed in [
+        {**initial, "decision": "blocked"},
+        {**initial, "indicators": ["logo", "source_url"]},
+        {**initial, "indicators": []},
+        {**initial, "frames_checked": 3},
+    ]:
+        assert visual.review_existing_photo_official_mark(**{**args, "initial": changed}) == changed
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("override", [
+    {"official_reference_match": False},
+    {"official_reference_match": "true"},
+    {"all_source_regions_checked": False},
+    {"other_overlay_visible_or_uncertain": True},
+    {"other_overlay_visible_or_uncertain": None},
+    {"indicators": ["watermark"]},
+    {"evidence": ""},
+])
+def test_unresolved_or_contradictory_reference_never_clears_hold(monkeypatch, override):
+    visual, content, reference, initial = _reference_review_fixture(monkeypatch)
+    response = {"decision": "clean", "indicators": [], "evidence": "Matching mark at top left",
+                "official_reference_match": True, "all_source_regions_checked": True,
+                "other_overlay_visible_or_uncertain": False, **override}
+    monkeypatch.setattr(visual, "classify_asset", lambda *a, **k: {"parsed": response})
+    result = visual.review_existing_photo_official_mark(
+        content=content, filename="test.jpg", mime_type="image/jpeg", initial=initial, reference=reference)
+    assert result == initial
+
+
+def test_reference_outage_keeps_hold_and_cannot_be_cached_as_clean(monkeypatch):
+    visual, content, reference, initial = _reference_review_fixture(monkeypatch)
+    def broken(*a, **k):
+        raise RuntimeError("temporary failure")
+    monkeypatch.setattr(visual, "classify_asset", broken)
+    args = dict(content=content, filename="test.jpg", mime_type="image/jpeg",
+                initial=initial, reference=reference)
+    assert visual.review_existing_photo_official_mark(**args) == initial
+    assert not visual._REFERENCE_CACHE

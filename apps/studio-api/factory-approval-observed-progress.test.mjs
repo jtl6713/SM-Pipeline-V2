@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { factoryVerifiedApprovalIds, factoryReceiptOnlyCompletedGroup } from "./factory-approval-observed-progress.mjs";
+import { factoryVerifiedApprovalIds, factoryReceiptOnlyCompletedGroup, factoryObservedApprovalProgress } from "./factory-approval-observed-progress.mjs";
 
 const profiles = ["recT2rbKX3MF7cVFU", "recpNlNn6U6eq0M9r", "recgtK8Z7eNADNtVy"];
 const requestId = "f704bdab-466c-41b5-994d-20d39d9a4f2c";
@@ -77,4 +77,31 @@ test("lost acknowledgement: exact six owner receipts prove completed approval wi
   assert.equal(factoryReceiptOnlyCompletedGroup(requestId,ids,actor,[...rows.slice(0,5),rows[0]]),null);
   const wrong=structuredClone(rows);wrong[0].approval_receipt.request_id="other-request";
   assert.equal(factoryReceiptOnlyCompletedGroup(requestId,ids,actor,wrong),null);
+});
+
+test("history uses a single lean original-request receipt read, never admission or media reads", async () => {
+  const records = recordsFor();
+  const rows = Array.from(records.values(), ({ row }) => ({
+    airtable_record_id: row.airtable_record_id, output_number: row.output_number,
+    output_status: row.output_status, review_status: row.review_status,
+    approval_receipt: row.error_messages.SM_Factory_Supabase_Approval_Receipt,
+  }));
+  const calls = [];
+  const result = await factoryObservedApprovalProgress({}, group, async (_env, path) => {
+    calls.push(path); return rows;
+  });
+  assert.equal(result.status, "verified");
+  assert.deepEqual(result.approved_item_ids, items.slice(0, 9).map(item => item.id));
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /^platform_outputs\?airtable_record_id=in\.\(/);
+  assert.match(calls[0], /approval_receipt:error_messages->SM_Factory_Supabase_Approval_Receipt/);
+  assert.doesNotMatch(calls[0], /selected_assets|production_requests|content_items|content_profiles/);
+  assert.equal((await factoryObservedApprovalProgress({}, group, async () => rows.slice(1))).reason, "incomplete_receipt_rows");
+  assert.equal((await factoryObservedApprovalProgress({}, group, async () => { throw Error("Supabase circuit open"); })).reason, "database_circuit_open");
+  const wrong = structuredClone(rows); wrong[0].approval_receipt.profile_record_id = profiles[2];
+  assert.equal((await factoryObservedApprovalProgress({}, group, async () => wrong)).approved_item_ids.length, 8);
+  let queried = false;
+  const invalid = await factoryObservedApprovalProgress({}, { ...group, items: [...items, items[0]] }, async () => { queried = true; });
+  assert.equal(invalid.reason, "invalid_batch_identity");
+  assert.equal(queried, false);
 });

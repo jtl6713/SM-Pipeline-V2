@@ -83,3 +83,71 @@ test("fixed agent labels isolate concurrent requests and aggregate unsampled com
  assert.equal(tagged[0].lane,"ideas_agent");
  assert.equal(Object.getOwnPropertySymbols(shared).length,0);
 });
+
+test("complete shared-helper summary includes unsampled untagged and tagged responses",()=>{
+ let clock=0;const summaries=[],samples=[];
+ const observe=makeSupabaseEgressSampler({random:()=>.99,now:()=>clock,log:x=>samples.push(x),summaryLog:x=>summaries.push(x),laneLog:()=>{}});
+ const tagged=withSupabaseEgressLane({}, "ready_idea_discovery");
+ observe({},input);observe({},input);observe(tagged,input);
+ observe({}, {...input,response:new Response(null,{status:503}),parsed:null,text:"é"});
+ assert.equal(samples.length,0);assert.equal(summaries.length,0);
+ clock=60000;observe({},input);
+ assert.equal(summaries.length,1);
+ const s=summaries[0];assert.equal(s.provider_billed_bytes,null);assert.equal(s.minute_slot,0);
+ const untagged=s.groups.find(g=>g.lane==="unattributed"&&g.status==="2xx");
+ assert.equal(untagged.completed_responses,2);assert.equal(untagged.returned_array_rows,2);
+ assert.equal(untagged.decoded_utf8_lower_bound,input.text.length*2);assert.equal(untagged.reported_content_length_bytes,6);
+ assert.equal(untagged.unknown_content_length,0);
+ const fail=s.groups.find(g=>g.status==="5xx");assert.equal(fail.unknown_row_count,1);assert.equal(fail.unknown_content_length,1);
+ assert.equal(s.groups.find(g=>g.lane==="ready_idea_discovery").completed_responses,1);
+ for(const value of ["secret-value","private.example","error_messages","é"])assert.ok(!JSON.stringify(s).includes(value));
+});
+test("summary caps projection cardinality without dropping response totals, resets and honors opt-out",()=>{
+ let clock=0;const summaries=[];
+ const observe=makeSupabaseEgressSampler({random:()=>.99,now:()=>clock,summaryLog:x=>summaries.push(x)});
+ for(let i=0;i<200;i++)observe({}, {...input,url:"https://private.example/rest/v1/platform_outputs?select=field"+i});
+ observe({STUDIO_SUPABASE_EGRESS_SAMPLE_ENABLED:"false"},input);
+ clock=60000;observe({},input);
+ // #5098: 128 groups (127 labeled + overflow) per isolate minute.
+ assert.equal(summaries[0].groups.length,128);
+ assert.equal(summaries[0].groups.reduce((a,g)=>a+g.completed_responses,0),200);
+ assert.equal(summaries[0].groups.find(g=>g.lane==="overflow").completed_responses,73);
+ assert.equal(summaries[0].groups.find(g=>g.lane==="overflow").projection_fields,null);
+ clock=120000;observe({},input);assert.equal(summaries[1].groups.length,1);
+ assert.doesNotThrow(()=>makeSupabaseEgressSampler({now:()=>clock,summaryLog:()=>{throw Error("offline")}})({},input));
+});
+
+
+test("management and due census labels distinguish identical projections without exposing values",()=>{
+ let clock=0;const summaries=[],laneSummaries=[];
+ const observe=makeSupabaseEgressSampler({random:()=>.99,now:()=>clock,summaryLog:e=>summaries.push(e),laneLog:e=>laneSummaries.push(e)});
+ const shared={STUDIO_SUPABASE_EGRESS_SAMPLE_ENABLED:"true"};
+ const lanes=["factory_desk_management","management_formula","failed_quality_census","failed_quality_due"];
+ for(const lane of lanes)observe(withSupabaseEgressLane(shared,lane),input);
+ observe(shared,input);
+ clock=60000;observe(shared,input);
+ assert.equal(summaries[0].groups.length,5);
+ assert.equal(summaries[0].groups.reduce((n,g)=>n+g.completed_responses,0),5);
+ assert.ok(lanes.every(lane=>summaries[0].groups.some(g=>g.lane===lane&&g.completed_responses===1&&g.decoded_utf8_lower_bound===input.text.length)));
+ assert.equal(new Set(summaries[0].groups.map(g=>g.projection)).size,1);
+ assert.equal(laneSummaries.length,4);
+ assert.ok(laneSummaries.every(g=>g.provider_billed_bytes===null));
+ assert.equal(Object.getOwnPropertySymbols(shared).length,0);
+ assert.ok(!JSON.stringify(summaries).includes("secret-value"));
+});
+
+test("#5098 summary reports field count and largest page size as numbers only",()=>{
+ let clock=0;const summaries=[];
+ const observe=makeSupabaseEgressSampler({random:()=>.99,now:()=>clock,summaryLog:x=>summaries.push(x)});
+ const sel="secret_col_a,secret_col_b,secret_rel(inner_x,inner_y),error_messages->Some_Key";
+ for(const limit of ["25","250","abc"])observe({}, {...input,url:"https://private.example/rest/v1/platform_outputs?select="+encodeURIComponent(sel)+"&limit="+limit});
+ observe({}, {...input,url:"https://private.example/rest/v1/platform_outputs?id=eq.1"});
+ clock=60000;observe({},input);
+ const [projected,implicit]=[summaries[0].groups.find(g=>g.projection.startsWith("projected:")),summaries[0].groups.find(g=>g.projection==="implicit-all")];
+ assert.equal(projected.projection_fields,4);
+ assert.equal(projected.max_limit,250);
+ assert.equal(projected.completed_responses,3);
+ assert.equal(implicit.projection_fields,null);
+ assert.equal(implicit.max_limit,null);
+ for(const value of ["secret_col","inner_x","error_messages","Some_Key","private.example"])assert.ok(!JSON.stringify(summaries).includes(value));
+});

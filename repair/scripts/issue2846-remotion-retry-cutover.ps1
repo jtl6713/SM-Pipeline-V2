@@ -14,7 +14,7 @@ $floorCpu=if($AdaptiveThreeTrial){6}else{4}
 $floorRam=if($AdaptiveThreeTrial){10GB}else{8GB}
 $floorDisk=if($AdaptiveThreeTrial){35GB}else{30GB}
 $priorVersion=if($AdaptiveTwoTrial){'2026-12-09-4403-concurrent-memory-v1'}else{'2026-12-06-4090-interrupted-recovery-v1'}
-$priorCommit=if($SameCapThreeRelease){'43abd5b7240f56ecda4e7118ace04458aa9a2c36'}elseif($AdaptiveThreeTrial){'92089794a6a2d6d9dfdf43a984c3e991e185ed59'}elseif($AdaptiveTwoTrial){'107ad3bae4af918f1269f2888d2233cb25f1da63'}else{'747fbfdec8b68a195004b82d6e59f251a88213c2'}
+$priorCommit=if($SameCapThreeRelease){'48b8bd76e8410c8e1cc1fe490e811c8e17cb4020'}elseif($AdaptiveThreeTrial){'92089794a6a2d6d9dfdf43a984c3e991e185ed59'}elseif($AdaptiveTwoTrial){'107ad3bae4af918f1269f2888d2233cb25f1da63'}else{'747fbfdec8b68a195004b82d6e59f251a88213c2'}
 $expectedCap=if($SameCapThreeRelease -or $AdaptiveThreeTrial){3}elseif($AdaptiveTwoTrial){2}else{1}
 $handoffArgs=@();if($AdaptiveTwoTrial){$handoffArgs=@('--current-release')};if($SameCapThreeRelease){$handoffArgs+='--durable-same-capacity'}
 $base='D:\Content Creation\ChicagoShining Pipeline'
@@ -80,7 +80,19 @@ try{
   $before=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
   $manifest=Get-Content -LiteralPath (Join-Path $rendererRoot '.smv2-deployment.json') -Raw|ConvertFrom-Json
   if($before.ok -ne $true -or $before.version -ne $priorVersion -or $manifest.deployed_commit -ne $priorCommit -or $before.cleanup.privateRenderTempV1 -ne $true -or $before.cleanup.cleanupAuthorizationConfigured -ne $true -or $before.admissionFence.admissionClosed -ne $false){throw 'expected_prior_renderer_unverified'}
-  if($AdaptiveTwoTrial){
+  if($SameCapThreeRelease){
+    # Freeze new admissions under the supervisor's existing owner. Waiting
+    # producers stay persisted in SQLite. Only existing owners may finish.
+    Assert-MaintenanceBudget 720
+    $initial=Invoke-RestMethod -Uri "$runner/admin/workload" -Headers $headers -TimeoutSec 15
+    Assert-SameCapRunnerHealth $initial $false
+    $g=Invoke-RestMethod -Method POST -Uri "$runner/admin/workload/smv1-maintenance" -Headers $headers -ContentType 'application/json' -Body (@{action='begin';token=$owner}|ConvertTo-Json -Compress) -TimeoutSec 15
+    if($g.ok -ne $true){throw 'runner_gate_not_acknowledged'}
+    $entered=$true
+    Wait-SameCapRunnerIdle -ReadSnapshot {
+      Invoke-RestMethod -Uri "$runner/admin/workload" -Headers $headers -TimeoutSec 15
+    }
+  }elseif($AdaptiveTwoTrial){
     # A healthy Runner can briefly have ordinary work between observation and
     # cutover. Wait for its natural idle interval; never pause, cancel, unlock,
     # or accept missing telemetry, circuit faults or another owner's maintenance.
@@ -98,8 +110,8 @@ try{
       Start-Sleep -Seconds 3
     }while($idleClock.Elapsed.TotalSeconds -lt 90)
     if($idleSamples -lt 3){throw 'dual_governor_busy'}
-    Assert-ReleaseReadiness $false
   }
+  if($AdaptiveTwoTrial){Assert-ReleaseReadiness $false}
   # Session 0 boot services may not be manageable by the interactive Ops account.
   # Fail before starting the Runner drain or preparing another archive.
   $listenerIds=@(Get-NetTCPConnection -LocalPort 3333 -State Listen -ErrorAction Stop|Select-Object -ExpandProperty OwningProcess -Unique)
@@ -129,9 +141,11 @@ try{
     Write-Output 'REMOTION2846_STOP_PREFLIGHT_PASS'
   }
   Assert-MaintenanceBudget 600
-  $g=Invoke-RestMethod -Method POST -Uri "$runner/admin/workload/smv1-maintenance" -Headers $headers -ContentType 'application/json' -Body (@{action='begin';token=$owner}|ConvertTo-Json -Compress) -TimeoutSec 15
-  if($g.ok -ne $true){throw 'runner_gate_not_acknowledged'}
-  $entered=$true
+  if(-not $entered){
+    $g=Invoke-RestMethod -Method POST -Uri "$runner/admin/workload/smv1-maintenance" -Headers $headers -ContentType 'application/json' -Body (@{action='begin';token=$owner}|ConvertTo-Json -Compress) -TimeoutSec 15
+    if($g.ok -ne $true){throw 'runner_gate_not_acknowledged'}
+    $entered=$true
+  }
   $rg=RendererGate 'begin'
   if($rg.ok -ne $true -or $rg.admissionClosed -ne $true){throw 'renderer_gate_not_acknowledged'}
   $rendererEntered=$true

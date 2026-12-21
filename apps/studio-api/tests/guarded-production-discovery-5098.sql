@@ -2,10 +2,15 @@
 CREATE ROLE anon;
 CREATE ROLE authenticated;
 CREATE ROLE service_role;
-CREATE TABLE public.idea_candidates(id uuid PRIMARY KEY,airtable_record_id text UNIQUE NOT NULL);
+CREATE TABLE public.idea_candidates(id uuid PRIMARY KEY,airtable_record_id text UNIQUE NOT NULL,status text,payload jsonb);
 CREATE TABLE public.production_requests(id uuid PRIMARY KEY,airtable_record_id text UNIQUE NOT NULL,request_status text,production_notes text,production_job jsonb,publish_status jsonb,created_at timestamptz,updated_at timestamptz,idea_candidate_id uuid REFERENCES public.idea_candidates(id));
 \ir ../migrations/20261218_guarded_production_discovery.sql
-INSERT INTO public.idea_candidates VALUES('00000000-0000-0000-0000-000000000001','rec00000000000001');
+\ir ../migrations/20261220_native_selected_guarded_discovery.sql
+\ir ../migrations/20261220_guarded_committed_parent_discovery.sql
+INSERT INTO public.idea_candidates VALUES
+ ('00000000-0000-0000-0000-000000000001','rec00000000000001','Promoted','{"Promoted_Content_Record_ID":"rec00000000000002","Content Items":["rec00000000000002"]}'),
+ ('00000000-0000-0000-0000-000000000002','rec00000000000003','Approved','{}'),
+ ('00000000-0000-0000-0000-000000000003','rec00000000000004','Promoted','{"Promoted_Content_Record_ID":"rec00000000000005","Content Items":["rec00000000000006"]}');
 -- A selected-heavy population with overlapping library rows; the ordinary
 -- and library lanes must still receive their own independent eight slots.
 INSERT INTO public.production_requests
@@ -46,3 +51,26 @@ BEGIN
 END $$;
 TRUNCATE public.production_requests;
 DO $$ BEGIN IF public.studio_guarded_production_discovery() <> '[]'::jsonb THEN RAISE EXCEPTION 'empty discovery mismatch'; END IF; END $$;
+
+INSERT INTO public.production_requests VALUES('10000000-0000-0000-0000-000000000777','rec00000000000777','Submitted',E'origin=prepare-to-review\n\nowner direction','{"step":"stamp","route":"uploaded:photo_sequence","detail":"Waiting for complete committed platform destination handoff"}','{"Active":true}',now(),now(),'00000000-0000-0000-0000-000000000001');
+DO $$ BEGIN IF jsonb_array_length(public.studio_guarded_production_discovery())<>1 THEN RAISE EXCEPTION 'native selected recovery undiscoverable'; END IF; END $$;
+
+UPDATE public.production_requests SET publish_status=publish_status||jsonb_build_object('Studio_Approval_Recovery_Last_Attempt_At',to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
+DO $$ BEGIN IF public.studio_guarded_production_discovery()<>'[]'::jsonb THEN RAISE EXCEPTION 'native selected cooldown ignored'; END IF; END $$;
+
+-- No-parent stamp waits must never consume fanout discovery slots; oldest
+-- eligible never-attempted request is picked ahead of continuously arriving newer ones.
+TRUNCATE public.production_requests;
+INSERT INTO public.production_requests
+SELECT ('10000000-0000-0000-0000-'||lpad(g::text,12,'0'))::uuid,'rec'||lpad(g::text,14,'0'),'Submitted',
+ 'origin=autonomous','{"step":"stamp","route":"uploaded:photo_sequence"}','{"Active":true}',
+ now() + g*interval '1 minute', now() + g*interval '1 minute',
+ CASE WHEN g<=10 THEN '00000000-0000-0000-0000-000000000002'::uuid WHEN g=11 THEN '00000000-0000-0000-0000-000000000003'::uuid ELSE '00000000-0000-0000-0000-000000000001'::uuid END
+FROM generate_series(1,22) g;
+DO $$
+DECLARE result jsonb;
+BEGIN
+ result:=public.studio_guarded_production_discovery();
+ IF jsonb_array_length(result)<>8 OR result->0->>'airtable_record_id'<>'rec00000000000012' OR result->7->>'airtable_record_id'<>'rec00000000000019'
+ THEN RAISE EXCEPTION 'parent-evidenced oldest-first lane mismatch: %', result; END IF;
+END $$;

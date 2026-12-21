@@ -1,3 +1,4 @@
+import { scanDashboardOutputs, makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 /**
  * Past-due schedule-only arming for shapes predue weed could not finish before tip.
@@ -117,6 +118,58 @@ export const PAST_DUE_PROACTIVE_ARM_RECEIPT = "Studio_Past_Due_Proactive_Arm_Hea
 function bagOf(row) {
   const bag = row?.error_messages;
   return bag && typeof bag === "object" && !Array.isArray(bag) ? { ...bag } : {};
+}
+
+// Issue #5098: the minute scan used to transfer the whole error_messages bag
+// (every historical receipt, ~15 KB per row) for ~125 rows to heal 0-3 of
+// them. Transfer only the bag keys this heal and its imported helpers
+// (igStoryContainerIsDead, predueRecoverableMediaUrl) read or write. Writes
+// stay delta-only (pastDueArmErrorMessageDelta), so receipts that were not
+// transferred are never erased. past-due-proactive-arm-heal.test.mjs fails if
+// a bag key is read here without being listed.
+export const PAST_DUE_ARM_BAG_KEYS = Object.freeze([
+  "Clip_1_URL", "FB_Photo_IDs", "FB_Photo_IDs_JSON", "FB_Publish_Status",
+  "FB_Slideshow_Meta_Video_ID", "FB_Slideshow_Public_URL", "FB_Slideshow_Status",
+  "Final_File_ID", "Final_File_URL", "IG_Carousel_Children_JSON",
+  "IG_Carousel_Children_Ready", "IG_Carousel_Children_Ready_Count",
+  "IG_Carousel_Error_Message", "IG_Carousel_Next_Retry_At",
+  "IG_Carousel_Parent_Container_ID", "IG_Carousel_Parent_ID",
+  "IG_Carousel_Published_Media_ID", "IG_Carousel_Status", "IG_Story_Container_ID",
+  "IG_Story_Error_Message", "IG_Story_Post_ID", "IG_Story_Response_JSON",
+  "IG_Story_Status", "Image_Output_Selected", "Output_Notes", "Output_URL",
+  "Platform_Media_ID", "Platform_Post_ID", "Public_MP4_URL", "Publish_Asset_URL",
+  "Publish_Error_Message", "Publish_Error_Stage", "Publish_Locked_At",
+  "Publish_Locked_By", "Publish_Next_Retry_At", "Publish_Started_At",
+  "Selected_Clip_1_URL", "Selected_Clip_Count", "Staged_Public_MP4_URL",
+  "Studio_Overdue_Evidence_Audit_20261120", "Studio_Past_Due_IG_Carousel_Stale_Children_v1",
+  "Studio_Past_Due_Proactive_Arm_Heal_v1", "Studio_Preview_R2_Key",
+  "Studio_Preview_URL", "Studio_Publish_Dispatch_At", "Studio_Publish_Dispatch_Count",
+  "Studio_Publish_Dispatch_Note", "TikTok_Draft_Delivered_At",
+  "TikTok_Draft_Email_Sent_At", "TikTok_Draft_Publish_ID", "TikTok_Draft_Response_JSON",
+  "TikTok_Draft_Status", "TikTok_Draft_Type", "YouTube_Stage", "YouTube_Upload_Job_ID",
+  "YouTube_Upload_Status", "YouTube_Video_ID",
+]);
+
+/** PostgREST projection of exactly PAST_DUE_ARM_BAG_KEYS, aliased b0..bN. */
+export function pastDueArmBagSelect() {
+  return PAST_DUE_ARM_BAG_KEYS.map((key, i) => `b${i}:error_messages->${key}`).join(",");
+}
+
+/** Rebuild the lean error_messages bag from the projected b0..bN columns. */
+export function pastDueArmRowFromProjection(row) {
+  if (!row || typeof row !== "object") return row;
+  const out = { ...row };
+  const bag = {};
+  PAST_DUE_ARM_BAG_KEYS.forEach((key, i) => {
+    const alias = `b${i}`;
+    const value = out[alias];
+    delete out[alias];
+    // A missing key and a stored JSON null both arrive as null; every reader
+    // here treats them alike, and the delta write never sees either.
+    if (value !== null && value !== undefined) bag[key] = value;
+  });
+  out.error_messages = bag;
+  return out;
 }
 
 /** Keys the arm changed on the lean scan bag. Unchanged historical receipts stay stored. */
@@ -2291,15 +2344,14 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     "scheduled_post_date", "studio_scheduled_at", "publish_hold_reason",
     "publish_asset_url", "final_file_url", "studio_preview_url",
     "selected_assets", "render_clip_list", "selected_clip_count", "image_count",
-    "error_messages:studio_home_overview_error_messages", "ig_carousel_status",
+    pastDueArmBagSelect(), "ig_carousel_status",
     "ig_carousel_next_retry_at", "ig_carousel_children_ready_count",
     "publish_next_retry_at", "tiktok_draft_type",
     "tiktok_draft_status", "fb_publish_status", "image_output_selected",
     "auto_publish_enabled",
   ].join(",");
   const scanLimit = Math.max(limit * 16, 320);
-  const rows = await supabaseRest(env,
-    "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
+  const scope = "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
     + "&published_at=is.null&platform_post_url=is.null"
     + "&scheduled_post_date=lte." + due
@@ -2310,10 +2362,24 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     + "publish_status.eq.Publishing,"
     + "publish_status.eq." + encodeURIComponent("\"Package Ready\"") + ","
     + "publish_status.eq." + encodeURIComponent("\"Waiting for Schedule\"")
-    + ")"
-    + "&select=" + select
-    + "&order=scheduled_post_date.asc&limit=" + scanLimit);
-  if (!Array.isArray(rows)) throw new Error("past_due_proactive_arm_inventory_unavailable");
+    + ")";
+  // #5098: this runs every minute over ~130 overdue rows (~11 KB each). With an
+  // R2 cache, read only id/version for the same scope and fetch full columns for
+  // changed rows; identical rows, full rescan hourly or on any doubt.
+  const deltaCache = options.deltaCache === undefined ? makeDashboardRowCache(env, "past-due-heal") : options.deltaCache;
+  const projected = deltaCache
+    ? (await scanDashboardOutputs({
+        get: (path) => supabaseRest(env, path),
+        scan: async (get, path) => {
+          const page = await get(path + "&order=scheduled_post_date.asc,airtable_record_id.asc&limit=" + scanLimit);
+          if (!Array.isArray(page) || page.length > scanLimit) throw new Error("past_due_proactive_arm_inventory_unavailable");
+          return page;
+        },
+        basePath: scope, select, ownerPart: "", profileUuid: null, cacheKey: "latest", cache: deltaCache, now: nowMs,
+      })).rows
+    : await supabaseRest(env, scope + "&select=" + select + "&order=scheduled_post_date.asc&limit=" + scanLimit);
+  if (!Array.isArray(projected)) throw new Error("past_due_proactive_arm_inventory_unavailable");
+  const rows = projected.map(pastDueArmRowFromProjection);
 
   // Prefer Failed tips (Home Failed hangers) before receipt-less Ready rows, then
   // tips that never received a receipt so a prior partial wave cannot starve new shapes.

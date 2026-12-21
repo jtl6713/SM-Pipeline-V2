@@ -1,3 +1,5 @@
+import {readHomeVisibilityFence,sealHomeVisibilityFence} from './home-visibility-fence-5098.mjs';
+import {supabaseRest} from './supabase-pipeline-reads.mjs';
 import {readPredueObservation} from './recovery-shadow-predue.mjs';
 import {PRE_DUE_KEY} from './predue-readiness.mjs';
 import {readIdeaQualificationObservations} from './recovery-shadow-idea-qualification.mjs';
@@ -74,12 +76,12 @@ export function makeDashboardIndex(source,profiles,observedAt,base){
  const homePastDueCount=homeApprovedCalendarCounts(source.outputs,observedAt).past_due;
  return {schema:1,scope:scopeOf(profiles),base,observedAt,profiles,aggregate,records,members,homePastDueCount,priorityIdeas,priorityIdeaRevisions,recoveryProfileMap:source.recoveryProfileMap??null};
 }
-export function projectDashboardIndex(index,f){
+export function projectDashboardIndex(index,f,panelId=''){
  if(!validFilters(f)||f.profileId&&!index.profiles.some(p=>p.id===f.profileId))throw Error('Invalid scoped filter');
  const generation=token(index.base,f),dates=localDays(index.profiles,index.observedAt,f);
  const calendar=new Map(index.profiles.map(p=>[p.id,localDays([p],index.observedAt,{...f,profileId:p.id})]));
  const point=p=>p.count===null?p:{...p,count:rowsFor(index,p.drilldown.metricId,f,calendar).length,drilldown:{...p.drilldown,snapshotGeneration:generation}};
- const panels=index.aggregate.panels.map(p=>{
+ const panels=index.aggregate.panels.filter(p=>!panelId||p.id===panelId).map(p=>{
   const next={...p};
   if(p.total)next.total=point(p.total);
   for(const k of ['segments','points','extras'])if(p[k])next[k]=p[k].filter(x=>!f.profileId||!x.drilldown?.profileId||x.drilldown.profileId===f.profileId).map(point);
@@ -98,10 +100,12 @@ async function loadIndex(bucket,profiles,base,now){
  if(!i||i.schema!==1||i.scope!==scope.scope||i.base!==base||!Number.isFinite(i.observedAt)||i.observedAt>now||now-i.observedAt>MAX_AGE_MS)return null;
  return i;
 }
-export async function dashboardCachedAggregate(bucket,profiles,head,filters,now){
- if(JSON.stringify(filters)===JSON.stringify(defaultFilters))return head.aggregate;
+export async function dashboardCachedAggregate(bucket,profiles,head,filters,now,panelId=''){
+ if(JSON.stringify(filters)===JSON.stringify(defaultFilters)){
+  return panelId?{...head.aggregate,panels:head.aggregate.panels.filter(p=>p.id===panelId)}:head.aggregate;
+ }
  const index=await loadIndex(bucket,profiles,head.base,now);
- return index?projectDashboardIndex(index,filters):null;
+ return index?projectDashboardIndex(index,filters,panelId):null;
 }
 export async function dashboardCachedRecords(bucket,profiles,generation,metric,offset,limit,now){
  const d=decodeToken(generation);
@@ -114,7 +118,7 @@ export async function dashboardCachedRecords(bucket,profiles,generation,metric,o
 }
 // One global cross-isolate CAS lease throttles scans, even for differing
 // authorization scopes. Lease expires rather than risking deletion of a newer lease.
-export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSource=readDashboardSource,force=false,scheduledWarm=false}={}){
+export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSource=readDashboardSource,force=false,scheduledWarm=false,readFence=()=>readHomeVisibilityFence(env,(path,options)=>supabaseRest(env,path,options))}={}){
  const bucket=env.STUDIO_MEDIA;if(!bucket?.get||!bucket?.put)return {skipped:'cache_binding_unavailable'};
  const {scope,key}=await dashboardScope(profiles),now=clock();
  const head=await readDashboardHead(bucket,profiles,now);
@@ -126,19 +130,22 @@ export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSou
  const acquired=await bucket.put(leaseKey,JSON.stringify({owner,expiresAt:now+60000}),{...meta,onlyIf:lease?{etagMatches:lease.etag}:{etagDoesNotMatch:'*'}});
  if(!acquired)return {skipped:'refresh_contended'};
  const ids=profiles.map(p=>p.id);
+ const before=await readFence();
  const readResult=scheduledWarm===true?await readScheduledDashboardSource(readSource,env,ids):{source:await readSource(env,ids)};
  if(readResult.skipped)return readResult; // preserve the last good generation
  const source=readResult.source;
+ const after=before?await readFence():null;
  const observedAt=clock(),base=String(observedAt)+'-'+crypto.randomUUID();
  const index=makeDashboardIndex(source,profiles,observedAt,base);
  const aggregate=projectDashboardIndex(index,defaultFilters);
+ const visibilityFence=source.sourceVisibilityComplete===true?sealHomeVisibilityFence(before,after,scope,observedAt):null;
  const current=await readJson(bucket,leaseKey);
  if(current?.data.owner!==owner||current.data.expiresAt<=clock())throw Error('Dashboard refresh lease expired');
  // Index first, pointer last. Failed refresh never replaces the last good head.
  await bucket.put(indexKey(key,base),JSON.stringify(index),meta);
  const previous=await readJson(bucket,key+'/head.json');
  if(previous?.data.observedAt>observedAt)return {skipped:'newer_head'};
- const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate,homePastDueCount:index.homePastDueCount}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
+ const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate,homePastDueCount:index.homePastDueCount,visibilityFence}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
  return written?{ok:true,observedAt,metrics:Object.keys(index.members).length}:{skipped:'head_contended'};
 }
 

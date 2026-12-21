@@ -10,7 +10,7 @@ const appPath = path.join(here, "assets", "app-item4-1008.js");
 test("Operational Find outputs navigates immediately without hydrating a Production editor", async () => {
   const app = await readFile(appPath, "utf8");
   const start = app.indexOf("function renderContentItemsTable(");
-  const end = app.indexOf("async function loadIdeas(", start);
+  const end = app.indexOf("let ideasLoadFlight =", start);
   assert.ok(start >= 0 && end > start);
   const table = app.slice(start, end);
   assert.match(table, /data-content-pipeline/);

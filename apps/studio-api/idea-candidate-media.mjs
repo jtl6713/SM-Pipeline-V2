@@ -1,5 +1,5 @@
 import {existingLibraryNativeSelection,existingLibraryNarratedSelection} from './existing-library-auto-selection.mjs';
-import { studioSupabaseConfigured, studioWriteSource, studioPhase6WriteSource, supabaseRest, resolveSupabaseProfileId, airtableShapedIdeaFromSupabase, listSupabaseOpenProductionRequestsForIdea, listSupabaseAssetLibraryRecords } from "./supabase-pipeline-reads.mjs";
+import { studioSupabaseConfigured, studioWriteSource, studioPhase6WriteSource, supabaseRest, resolveSupabaseProfileId, airtableShapedIdeaFromSupabase, listSupabaseOpenProductionRequestsForIdea, listSupabaseOpenProductionRequestRefsForIdea, listSupabaseAssetLibraryRecords } from "./supabase-pipeline-reads.mjs";
 import { ideaProductionModeSelect } from "./production-mode-capture.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
 import { mergeIdeaProductionNotes, parseIdeaNotedMediaIds } from "./idea-photo-wait.mjs";
@@ -10,6 +10,13 @@ const ID = /^rec[A-Za-z0-9]+$/;
 // Ideas that already have a Production request are inspected but do not use
 // one of these rank slots.
 export const CANDIDATE_WATCH_MINUTE_RANK_LIMIT = 12;
+// #5098 (owner direction 2026-12-20): scheduled re-ranking of a watched Idea
+// each pulls up to 500 media rows; it ran every minute. Re-rank every 25 min:
+// within the owner's 30-minute allowance and inside the 30-minute presentation
+// staleness window, so current matches are never hidden as stale. The first
+// scan on enable stays immediate, and "Find images now" remains the manual,
+// per-Idea search for urgent cases.
+export const CANDIDATE_WATCH_RESCAN_MS = 25 * 60 * 1000;
 const EDITABLE = new Set(["Generated", "Sent for Review", "Tune Requested", "On Hold"]);
 const fail = (status, message) => Object.assign(new Error(message), {status});
 const arr = value => Array.isArray(value) ? value : [];
@@ -60,11 +67,26 @@ export function validateCandidateSelection(value) {
   return [...new Set(value)];
 }
 
+// Called only after the ordinary native/narrated catalog qualifier verifies
+// a count-sufficient ordered set of distinct, usable original photos. Keep
+// the existing sourcing vocabulary; Verified_Library_Asset_IDs distinguishes
+// committed verified media from the generator's suggestion-only candidates.
+export function verifiedExistingPhotoAttributes(selected) {
+  return {Asset_Readiness:"Library candidates",Verified_Library_Asset_IDs:[...selected]};
+}
+
 export function candidateMediaPatch(fields, selected, {uploaded = false} = {}) {
   if (!candidateMediaEligible(fields)) throw fail(409, "This Idea is locked or belongs to a dedicated workflow");
   const next = uploaded ? [...new Set([...candidateMediaIds(fields), ...selected])] : selected;
   if (next.length > 50) throw fail(400, "Candidate media is limited to 50 assets");
   const patch = {Production_Config_Notes: mergeIdeaProductionNotes(fields.Production_Config_Notes, undefined, next), Studio_Candidate_Auto_Assigned_Ids: null};
+  // A changed selection invalidates prior verified catalog evidence. The
+  // existing qualification owner will stamp it again once the minimum is met.
+  if (Array.isArray(fields.Verified_Library_Asset_IDs) &&
+      JSON.stringify(candidateMediaIds(fields)) !== JSON.stringify(next)) {
+    patch.Verified_Library_Asset_IDs = [];
+    if (fields.Asset_Readiness === "Library candidates") patch.Asset_Readiness = next.length ? "Partial" : "Needs new media";
+  }
   // Explicit candidate selection takes ownership from the legacy acquisition
   // matcher. Keep both existing projections in the exact chosen order and
   // retire only the legacy acquisition wait, not the Idea lifecycle or mode.
@@ -87,7 +109,7 @@ export function candidateMediaPatch(fields, selected, {uploaded = false} = {}) {
 export async function commitCandidateMedia(env, {ideaId, profileId, selected, expectedIds, expectedRevision = null, uploaded = false, validateAsset, prepareSelection = null}, deps = {}) {
   const rest = deps.rest || supabaseRest;
   const resolveProfile = deps.resolveProfile || resolveSupabaseProfileId;
-  const openRequests = deps.openRequests || listSupabaseOpenProductionRequestsForIdea;
+  const openRequests = deps.openRequests || listSupabaseOpenProductionRequestRefsForIdea;
   if (!studioSupabaseConfigured(env) || studioWriteSource(env) !== "supabase" || studioPhase6WriteSource(env) !== "supabase")
     throw fail(503, "Candidate media requires canonical Supabase storage");
   if (!ID.test(ideaId) || !ID.test(profileId)) throw fail(400, "Idea/profile identity is required");
@@ -145,6 +167,9 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
       result.fields.Studio_Photo_Wait_Status !== (patch.Studio_Photo_Wait_Status ?? fields.Studio_Photo_Wait_Status) ||
       (preparation && (result.fields.Production_Content_Type!==preparation.Production_Content_Type ||
         JSON.stringify(result.fields.Production_Target_Platforms)!==JSON.stringify(preparation.Production_Target_Platforms) ||
+        (Object.hasOwn(preparation,"Verified_Library_Asset_IDs") &&
+          (result.fields.Asset_Readiness!==preparation.Asset_Readiness ||
+           JSON.stringify(result.fields.Verified_Library_Asset_IDs)!==JSON.stringify(preparation.Verified_Library_Asset_IDs))) ||
         result.fields.Studio_Selected_VO_Pending?.id!==preparation.Studio_Selected_VO_Pending.id ||
         result.fields.Studio_Selected_VO_Pending?.status!=="queued" ||
         result.fields.Studio_Selected_VO_Pending?.selection_revision!==preparation.Studio_Selected_VO_Pending.selection_revision ||
@@ -240,7 +265,9 @@ async function writeCandidateWatchRow(env, row, next, rest, mediaPatch = {}) {
        JSON.stringify(record.fields.Studio_Candidate_Auto_Assigned_Ids) !== JSON.stringify(mediaPatch.Studio_Candidate_Auto_Assigned_Ids) ||
        record.fields.Studio_Candidate_Manual_Selection !== true ||
        record.fields.Studio_Photo_Wait_Status !== "Not Needed" ||
-       record.fields.Asset_Readiness !== row.payload.Asset_Readiness))
+       record.fields.Asset_Readiness !== (mediaPatch.Asset_Readiness ?? row.payload.Asset_Readiness) ||
+       (Object.hasOwn(mediaPatch,"Verified_Library_Asset_IDs") &&
+        JSON.stringify(record.fields.Verified_Library_Asset_IDs) !== JSON.stringify(mediaPatch.Verified_Library_Asset_IDs))))
     throw fail(409, "Candidate automatic assignment readback did not match");
   return record;
 }
@@ -262,7 +289,7 @@ export async function setCandidateMediaWatch(env, {ideaId,profileId,enabled}, de
   if (enabled) {
     if (!candidateMediaEligible(record.fields) || !candidatePhotoWatchEligible(record.fields))
       throw fail(409, "Photo listening is not available for this Idea or dedicated workflow");
-    const requests = await (deps.openRequests || listSupabaseOpenProductionRequestsForIdea)(env, ideaId);
+    const requests = await (deps.openRequests || listSupabaseOpenProductionRequestRefsForIdea)(env, ideaId);
     if (!Array.isArray(requests)) throw fail(503, "Could not verify active Production requests");
     if (requests.length) throw fail(409, "This Idea already has a Production request");
   } else if (!current.enabled) {
@@ -365,7 +392,7 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
   const due = rows.filter(row=>{
     const watch = candidateWatchState(row.payload);
     const fields = airtableShapedIdeaFromSupabase(row).fields;
-    return watch.enabled && (exact ? !watch.last_scan_at : now-lastScan(row)>=(minuteCadence?60000:300000)) &&
+    return watch.enabled && (exact ? !watch.last_scan_at : now-lastScan(row)>=CANDIDATE_WATCH_RESCAN_MS) &&
       candidateMediaEligible(fields) && candidatePhotoWatchEligible(fields) && Boolean(row.updated_at);
   }).sort((a,b)=>lastScan(a)-lastScan(b)||String(a.airtable_record_id).localeCompare(String(b.airtable_record_id)));
   let scanned=0, errors=0, ranked=0, initialRecord=null;
@@ -384,7 +411,7 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
     // link has not yet been written. Never rank media for a producer's Idea.
     let requests;
     try {
-      requests = await (deps.openRequests || listSupabaseOpenProductionRequestsForIdea)(env,row.airtable_record_id);
+      requests = await (deps.openRequests || listSupabaseOpenProductionRequestRefsForIdea)(env,row.airtable_record_id);
     } catch {errors++;continue;}
     if (!Array.isArray(requests)) {errors++;continue;}
     if (requests.length) continue;
@@ -407,7 +434,7 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
         const selectionPolicy=fields.Production_Content_Type==='Vertical Short Video'?existingLibraryNarratedSelection:existingLibraryNativeSelection;
         const chosen=selectionPolicy(fields,matches,profileId,{rejectReason:existingLibraryRejectReason,now});
         if(chosen&&healthy()&&typeof validateExistingAssignment==='function'){
-          const proposed={...candidateMediaPatch(fields,chosen),Studio_Candidate_Auto_Assigned_Ids:chosen};
+          const proposed={...candidateMediaPatch(fields,chosen),...verifiedExistingPhotoAttributes(chosen),Studio_Candidate_Auto_Assigned_Ids:chosen};
           if(validateExistingAssignment({...fields,...proposed})&&await authorizeExistingAssignment(profileId))mediaPatch=proposed;
         }
       }
@@ -415,7 +442,7 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
     try {
       if (!healthy()) break;
       if (Object.keys(mediaPatch).length) {
-        const freshRequests=await (deps.openRequests || listSupabaseOpenProductionRequestsForIdea)(env,row.airtable_record_id);
+        const freshRequests=await (deps.openRequests || listSupabaseOpenProductionRequestRefsForIdea)(env,row.airtable_record_id);
         if (!Array.isArray(freshRequests) || freshRequests.length || !healthy()) continue;
       }
       const saved=await writeCandidateWatchRow(env,row,{...current,last_scan_at:new Date(now).toISOString(),status,match_ids:matchIds},rest,mediaPatch);

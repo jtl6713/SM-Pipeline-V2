@@ -5,7 +5,6 @@
  * verified receipt from the SAME original request may be painted in the UI,
  * without rewriting R2 or repeating approval/scheduling/publishing.
  */
-import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { supabaseRest, studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
 
 const OUTPUT_ID = /^rec[A-Za-z0-9]{14}$/;
@@ -42,10 +41,28 @@ export function factoryVerifiedApprovalIds(group, records) {
   return ids;
 }
 
-export async function factoryObservedApprovalProgress(env, group) {
+// History checks the receipt for the original request, not current production
+// readiness. This projection is read-only and cannot authorize a new approval.
+export async function factoryObservedApprovalProgress(env, group, read = supabaseRest) {
   if (!group?.group || !Array.isArray(group.items)) return null;
   try {
-    const records = await factorySupabaseApprovalRows(env, group.items.map(item => item.id));
+    const ids = group.items.map(item => String(item?.id || ""));
+    if (!group.request_id || !ids.length || ids.length > 20 ||
+        new Set(ids).size !== ids.length || ids.some(id => !OUTPUT_ID.test(id)))
+      throw Error("Invalid Factory group progress identities");
+    const rows = await read(env,
+      "platform_outputs?airtable_record_id=in.(" + ids.join(",") + ")" +
+      "&select=airtable_record_id,output_number,output_status,review_status,approval_receipt:error_messages->SM_Factory_Supabase_Approval_Receipt&limit=21");
+    if (!Array.isArray(rows) || rows.length !== ids.length ||
+        new Set(rows.map(row => row.airtable_record_id)).size !== ids.length ||
+        rows.some(row => !ids.includes(row.airtable_record_id)))
+      throw Error("Exact Factory receipt read incomplete");
+    const records = new Map(rows.map(row => [row.airtable_record_id, {
+      // The original receipt binds original profile, request and output. Do
+      // not consult today's production family to verify yesterday's approval.
+      profileId: row.approval_receipt?.profile_record_id,
+      row: { ...row, error_messages: { SM_Factory_Supabase_Approval_Receipt: row.approval_receipt } },
+    }]));
     return {
       status: "verified",
       source: "exact_original_request_supabase_receipts",
@@ -53,12 +70,14 @@ export async function factoryObservedApprovalProgress(env, group) {
       approved_item_ids: factoryVerifiedApprovalIds(group, records),
     };
   } catch (error) {
-    // Never turn a missing/ambiguous Supabase lookup into a count of zero
-    // canonical approvals. Preserve ledger counts and disclose uncertainty.
+    const message = String(error?.message || error);
+    const reason = /invalid factory group/i.test(message) ? "invalid_batch_identity"
+      : /receipt read incomplete/i.test(message) ? "incomplete_receipt_rows"
+      : /circuit/i.test(message) ? "database_circuit_open"
+      : /timeout|aborted/i.test(message) ? "database_timeout" : "receipt_read_failed";
     console.warn("Factory Activity canonical progress unavailable",
-      String(group.request_id || "").slice(0, 48),
-      String(error?.message || error).slice(0, 120));
-    return { status: "unavailable", source: "r2_ledger_only" };
+      String(group.request_id || "").slice(0, 48), reason, message.slice(0, 120));
+    return { status: "unavailable", source: "r2_ledger_only", reason };
   }
 }
 

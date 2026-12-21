@@ -106,8 +106,11 @@ test("legacy cards without canonical links fall back to Content_ID with strict p
   assert.deepEqual(Array.from(f.pendingSiblingOutputsForGroup({ cards: legacyReady }), (card) => card.id), [pendingStory.id]);
 });
 
-test("Factory continually refreshes output readiness and checks the latest state before group approval", () => {
+test("Factory refreshes readiness on demand and checks the latest state before group approval", () => {
   assert.match(source, /loadFactoryDesk\(true\)[\s\S]*const cards = \(state\.desk\?\.lanes\?\.needs_eyes/);
   assert.match(source, /fetchJson\("\/api\/factory\/desk", \{ cache: "no-store" \}\)/);
-  assert.match(source, /setInterval\(\(\) => \{[\s\S]*loadFactoryDesk\(true\)[\s\S]*\}, 45000\)/);
+  assert.doesNotMatch(source, /FACTORY_BACKGROUND_DESK_REFRESH_MS/);
+  const tick=source.slice(source.indexOf("function factoryDemandStatusTick("),source.indexOf("async function loadFactoryDesk("));
+  assert.doesNotMatch(tick,/loadFactoryDesk\(/);
+  assert.match(tick,/factoryHasActiveReceiptWork\(\)\) refreshFactoryBatchActivity\(false, true\)/);
 });

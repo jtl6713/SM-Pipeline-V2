@@ -14,18 +14,18 @@ test("All Profiles overview uses one lean /api/profiles/overview call", () => {
   assert.match(overview, /\/api\/profiles\/overview/);
   assert.doesNotMatch(overview, /\/api\/dashboard\?profile=/);
   assert.doesNotMatch(overview, /mapPool\(profiles/);
-  assert.match(overview, /POLL_MS = 12000/);
+  assert.doesNotMatch(overview, /POLL_MS = 12000|setInterval|visibilitychange/);
   assert.match(overview, /overviewViewActive/);
   assert.match(overview, /document\.hidden/);
   assert.match(overview, /\n  start\(\);/);
-  assert.doesNotMatch(overview, /120000/);
+  assert.match(overview, /state\.deferred = true/);
   assert.doesNotMatch(overview, /timeout: 4500/);
   assert.doesNotMatch(overview, /setTimeout\(start, 3200\)/);
   assert.match(overview, /sessionStorage/);
   assert.match(overview, /localStorage/);
   assert.match(overview, /Showing last good overview/);
-  assert.match(overview, /Automatic polling remains a read-only snapshot GET/);
-  assert.match(overview, /\/api\/profiles\/overview\?_=/);
+  assert.match(overview, /Only the initial document read may load the full saved overview/);
+  assert.match(overview, /\/api\/profiles\/overview\?/);
   assert.match(html, /all-profiles-overview-1007\.js\?v=/);
 });
 
@@ -56,7 +56,7 @@ test("Worker exposes profilesOverview lean batch route", () => {
 
 test("All Profiles client soft-handles Airtable cooling without a red HTTP 429 banner", () => {
   assert.match(overview, /data\?\.cooling/);
-  assert.match(overview, /Waiting for the next verified profile snapshot/);
+  assert.match(overview, /No saved profile snapshot/);
   assert.match(overview, /timeoutMs: 8000/);
   assert.match(overview, /isOverviewSoftFailure/);
   assert.match(overview, /never paint a red unavailable banner/i);

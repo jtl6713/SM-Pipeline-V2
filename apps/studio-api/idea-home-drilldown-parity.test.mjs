@@ -56,7 +56,7 @@ test("does not silently fall back to 100 latest promoted records",()=>{
  assert.match(code,/unpromotedOnly = url\.searchParams\.get\("unpromoted"\) === "1"/);
  assert.match(code,/unpromoted-v1/);
  assert.match(code,/buildIdeasListPayload\(env, profile, limit, \{ unpromotedOnly \}\)/);
- const webStart=web.indexOf("async function loadIdeas() {");
+ const webStart=web.indexOf("async function loadIdeasOnce(");
  const webEnd=web.indexOf("function productionPageActive()",webStart);
  assert.match(web.slice(webStart,webEnd),/\/api\/ideas\?limit=100&unpromoted=1&fresh=1/);
 });

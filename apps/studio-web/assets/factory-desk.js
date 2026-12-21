@@ -61,6 +61,7 @@
     lastBatchSuccessMs: 0,
     batchActivityError: "",
     batchActivityPartialError: "",
+    verifiedBatchProofs: new Map(),
     batchRefreshRequested: false,
     submissionPreview: null,
     batchDiscoveryLoading: false,
@@ -1543,11 +1544,12 @@
     }
     const ageSeconds = Math.floor((Date.now() - state.lastBatchSuccessMs) / 1000);
     const ageLabel = ageSeconds < 5 ? "just now" : ageSeconds + "s ago";
-    if (state.batchActivityError || state.batchActivityPartialError || ageSeconds > 15) {
+    const tracking = factoryHasActiveReceiptWork();
+    if (state.batchActivityError || state.batchActivityPartialError || (tracking && ageSeconds > 15)) {
       updated.textContent = "Status delayed · last updated " + ageLabel +
-        (state.batchActivityError ? " · retrying" : state.batchActivityPartialError ? " · partial update" : "");
+        (state.batchActivityError ? (tracking ? " · retrying exact status" : " · use Refresh") : state.batchActivityPartialError ? " · partial update" : "");
     } else {
-      updated.textContent = "Updated " + ageLabel + " · auto-refreshing";
+      updated.textContent = "Updated " + ageLabel + (tracking ? " · tracking active receipts" : " · Refresh on demand");
     }
   }
 
@@ -1640,10 +1642,22 @@
   }
 
   function factoryBatchDisplayRow(row) {
-    const proof = row?.progress_verification;
+    let proof = row?.progress_verification;
     const original = Array.isArray(row?.items) ? row.items : [];
-    if (!row?.group || proof?.status !== "verified" ||
-        original.length !== Number(row.total)) return row;
+    if (!row?.group || !row.request_id || original.length !== Number(row.total) || !original.length) return row;
+    const key = JSON.stringify([row.request_id, original.map(item =>
+      [item.id, item.output_id, item.profile_id]).sort((a,b) => String(a[0]).localeCompare(String(b[0])))]);
+    if (proof?.status === "verified") {
+      state.verifiedBatchProofs.delete(key);
+      state.verifiedBatchProofs.set(key, proof);
+      if (state.verifiedBatchProofs.size > 32)
+        state.verifiedBatchProofs.delete(state.verifiedBatchProofs.keys().next().value);
+    } else if (proof?.status === "unavailable") {
+      const previous = state.verifiedBatchProofs.get(key);
+      if (!previous) return row;
+      proof = { ...previous, status: "stale", reason: proof.reason };
+      row = { ...row, progress_verification: proof };
+    } else return row;
     const confirmed = new Set(proof.approved_item_ids || []);
     let awaitingLedger = 0;
     const items = original.map(item => {
@@ -1919,8 +1933,14 @@
       page.textContent = "Page " + (1 + Math.floor(state.completedOffset / 20));
     }
     const ledgerLag = batches.reduce((sum, row) => sum + Number(row.progress_lag || 0), 0);
-    const verificationUnavailable = batches.some(row => row.group &&
-      row.progress_verification?.status === "unavailable");
+    const unverified = batches.filter(row => row.group &&
+      ["unavailable", "stale"].includes(row.progress_verification?.status));
+    const reasonLabels = { invalid_batch_identity: "invalid batch identity",
+      incomplete_receipt_rows: "incomplete receipt records", database_circuit_open: "database circuit open",
+      database_timeout: "database timeout", receipt_read_failed: "receipt read failed" };
+    const verificationReason = [...new Set(unverified.map(row =>
+      reasonLabels[row.progress_verification.reason] || "receipt read unavailable"))].join(", ");
+    const verificationStale = unverified.some(row => row.progress_verification.status === "stale");
     summary.textContent = activityUnknown
       ? (state.batchActivityError ? "Approval activity unavailable · retrying automatically"
         : viewed?.activity_confidence === "saved-requests-only"
@@ -1931,7 +1951,8 @@
       : `${totals.active} active · ${totals.approved} approved · ${totals.pending} pending · ${totals.failed} failed`
         + (preview ? " · " + preview.total + " selected output(s) awaiting server acceptance" : "")
         + (ledgerLag ? ` · ${ledgerLag} verified approval(s) syncing to Activity` : "")
-        + (verificationUnavailable ? " · Supabase verification unavailable; ledger-only view" : "");
+        + (unverified.length ? " · Approval verification incomplete (" + verificationReason + "); " +
+          (verificationStale ? "last verified receipts retained where available" : "ledger counts only; not verified") : "");
     // Aggregate the selected batch snapshot, not the profile's output queue.
     // Failed/skipped outputs count as processed, never as successfully approved.
     const aggregateTotal = batches.reduce((sum, row) => sum + Math.max(0, Number(row.total) || 0), 0);
@@ -2672,11 +2693,20 @@
     }
   }
 
-  async function refreshFactoryBatchActivity(force = false) {
+  function factoryHasActiveReceiptWork() {
+    const scope = factoryProfileId();
+    const terminal = new Set((state.batch?.batches || []).filter(row=>!factoryBatchActiveRow(row)).map(row=>row.request_id));
+    return (state.batch?.batches || []).some(row => factoryBatchActiveRow(row)) ||
+      factoryPendingExactCandidates(pendingFactoryApproval(), factoryRecoveryEntries()).some(row => !scope || row.profiles.includes(scope)) ||
+      recentFactoryGroupRequests().some(row => !terminal.has(row.request_id) && (!scope || row.profiles.includes(scope)));
+  }
+
+  async function refreshFactoryBatchActivity(force = false, exactOnly = false) {
     if (state.batchActivityLoading) {
       if (force) state.batchRefreshRequested = true;
       return state.batch;
     }
+    if (exactOnly && !factoryHasActiveReceiptWork()) return state.batch;
     const now = Date.now();
     const hasPendingWork = ["bounded-partial", "saved-requests-only"]
       .includes(state.batch?.activity_confidence) ||
@@ -2699,7 +2729,7 @@
       const knownGroups = state.batch?.filter_profile_id === filterId
         ? (state.batch?.batches || []).filter(row => row.request_id &&
             (row.group || row.profile_id) &&
-              (factoryBatchActiveRow(row) || Number(row.failed_count || 0) > 0)) : [];
+              (factoryBatchActiveRow(row) || (!exactOnly && Number(row.failed_count || 0) > 0))) : [];
       const knownIds = new Set(knownGroups.map(row => row.request_id));
       // After reload there may be no state.batch yet. An accepted group is
       // recoverable from the same original R2 request without re-submitting.
@@ -2707,10 +2737,11 @@
       // even if the submission POST timed out before an accepted receipt.
       const pendingExact = factoryPendingExactCandidates(
         pendingFactoryApproval(), factoryRecoveryEntries());
+      const terminalIds = new Set((state.batch?.batches || []).filter(row=>!factoryBatchActiveRow(row)).map(row=>row.request_id));
       const remembered = [...new Map([
         ...pendingExact, ...recentFactoryGroupRequests(),
       ].filter(row => (!filterId || row.profiles.includes(filterId)) &&
-        !knownIds.has(row.request_id)).map(row => [row.request_id, row])).values()]
+        !knownIds.has(row.request_id) && (!exactOnly || row.unconfirmed || !terminalIds.has(row.request_id))).map(row => [row.request_id, row])).values()]
         .map(row => ({ group: row.group !== false, request_id: row.request_id,
           profile_id: row.profile_id || row.profiles[0] || null,
           unconfirmed: row.unconfirmed === true,
@@ -2722,6 +2753,7 @@
       // A just-accepted group has not had a successful global discovery yet.
       // Exact original-request polling must work immediately and during full
       // active-history timeouts. It is always GET-only and identity checked.
+      if (exactOnly && !fastGroups.length) return state.batch;
       const preferExact = factoryBatchPreferExactProgress(fastGroups.length,
         state.lastBatchFullFetchMs, now, force);
       const readExact = async () => {
@@ -2890,7 +2922,7 @@
         state.lastBatchFullFetchMs || 0, state.batchDiscoveryStartedMs || 0);
       const discoveryIncomplete = ["bounded-partial", "saved-requests-only"]
         .includes(state.batch?.activity_confidence);
-      if (fastGroups.length && (discoveryIncomplete
+      if (!exactOnly && fastGroups.length && (discoveryIncomplete
             ? discoveryAge >= 3000 : discoveryAge >= 60000) &&
           !state.batchDiscoveryLoading) {
         // Throttle attempts, not just successes: a failed R2 global scan must
@@ -3797,7 +3829,7 @@
           <button type="button" class="secondary-button" data-factory-review-page="next" ${state.needsEyesPage + 1 >= pages ? "disabled" : ""}>Next items</button>
         </span>
       </nav>`;
-      node.innerHTML = pager + pageGroups.map((group) => {
+      node.innerHTML = '<label style="display:flex;align-items:center;gap:8px;padding:10px"><input type="checkbox" data-factory-select-page style="width:auto"> Select All (eligible on this page)</label>' + pager + pageGroups.map((group) => {
         const expanded = group.key === state.expandedReviewGroup;
         const id = `factory-review-${group.key.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
         return renderContentBar(group, expanded) +
@@ -4740,6 +4772,31 @@
         });
       });
     });
+    const pageBox = root.querySelector("[data-factory-select-page]");
+    const pageInputs = () => [...root.querySelectorAll("[data-factory-select-output]:not(:disabled)")];
+    function syncPageSelection() {
+      if (!pageBox) return;
+      const inputs = pageInputs();
+      pageBox.disabled = inputs.length === 0;
+      pageBox.checked = inputs.length > 0 && inputs.every(input => input.checked);
+      pageBox.indeterminate = !pageBox.checked && inputs.some(input => input.checked);
+    }
+    pageBox?.addEventListener("change", () => {
+      for (const input of pageInputs()) {
+        const id = input.getAttribute("data-factory-select-output");
+        if (pageBox.checked) state.selectedOutputs.add(id);
+        else state.selectedOutputs.delete(id);
+        input.checked = pageBox.checked;
+      }
+      root.querySelectorAll("[data-factory-select-content]:not(:disabled)").forEach(group => {
+        group.checked = pageBox.checked;
+        group.indeterminate = false;
+      });
+      saveFactorySelection();
+      updateFactoryBatchToolbar();
+      syncPageSelection();
+    });
+    syncPageSelection();
     root.querySelectorAll("[data-factory-select-output]").forEach((checkbox) => {
       checkbox.addEventListener("change", () => {
         const id = checkbox.getAttribute("data-factory-select-output");
@@ -4747,6 +4804,7 @@
         else state.selectedOutputs.delete(id);
         saveFactorySelection();
         updateFactoryBatchToolbar();
+        syncPageSelection();
         // Sync content-level checked state without closing review groups.
         const group = checkbox.closest(".factory-content-rows")?.previousElementSibling;
         const groupBox = group?.querySelector("[data-factory-select-content]");
@@ -4770,6 +4828,7 @@
         const rows = checkbox.closest(".factory-content-bar")?.nextElementSibling;
         rows?.querySelectorAll("[data-factory-select-output]:not(:disabled)").forEach((input) => { input.checked = checkbox.checked; });
         checkbox.indeterminate = false;
+        syncPageSelection();
       });
     });
     root.querySelectorAll("[data-factory-approve-content]").forEach((button) => {
@@ -5035,6 +5094,8 @@
     const searching = Boolean(String(state.needsEyesSearch || "").trim());
     // Display exactly the still-selectable review queue, excluding every
     // submitted output while durable Activity owns its progress and failures.
+    const queueUnverified = desk.queue_verification === "partial" || desk.queue_verification === "unavailable" ||
+      Boolean(desk.warning) || desk.quality_agent_handoff?.status === "partial";
     const visibleNeedsEyes = factoryVisibleNeedsEyes(desk.lanes?.needs_eyes);
     // Operators should see the very small actionable unheld review cohort
     // before long publication-held preview queues, even with 12-group paging.
@@ -5082,6 +5143,7 @@
     if (repairHint) repairHint.textContent = repairGroups.map(group => group.title + ": " + group.cards.length).join(" · ") +
       (state.metaRecoveryOnly ? " · Showing affected Meta outputs only; total includes all Repair records." : " · All unresolved records remain visible.");
     renderSummary(summary);
+    if (queueUnverified && !summary.needs_eyes) setCount("factoryCountNeedsEyes", "—");
     const factoryRoot = $("page-factory");
     const statusBar = $("factoryDeskStatus");
     const fallbackLanes = factoryRoot?.querySelector(".factory-lanes");
@@ -5121,7 +5183,8 @@
     if (visibleNote) visibleNote.textContent = factoryProfileId()
       ? "Filtered counts show visible queue rows." : "Global counts from the Factory queue.";
     renderLane("factoryLaneAutoHigh", filtered(desk.lanes?.auto_high), "Nothing in active produce/render right now.", { lane: "auto_high" });
-    renderLane("factoryLaneNeedsEyes", filtered(visibleNeedsEyes), "No Ready for Review items waiting on eyes.", { lane: "needs_eyes", groupContent: true });
+    renderLane("factoryLaneNeedsEyes", filtered(visibleNeedsEyes), queueUnverified
+      ? "Review queue verification incomplete; no all-clear." : "No Ready for Review items waiting on eyes.", { lane: "needs_eyes", groupContent: true });
     renderLane("factoryLaneNeedsAssets", filtered(desk.lanes?.needs_assets), "Pile empty — add up to 3 from candidates below.", { pile: true, lane: "needs_assets" });
     renderLane("factoryLaneManual", filtered(state.metaRecoveryOnly
       ? manualCards.filter(card => card.meta_repair_required === true)
@@ -5321,8 +5384,15 @@
         return desk;
       }
     }
-    setStatus(savedMessage);
+    setStatus(desk.warning ? savedMessage + " " + desk.warning : savedMessage);
     return desk;
+  }
+
+  function factoryDemandStatusTick() {
+    if (document.hidden || !$("page-factory")?.classList.contains("active")) return;
+    updateFactoryBatchFreshness();
+    if (factoryRecoveryEntries().length || pendingFactoryApproval()) reconcilePersistedFactoryPending().catch(() => {});
+    if (factoryHasActiveReceiptWork()) refreshFactoryBatchActivity(false, true).catch(() => {});
   }
 
   async function loadFactoryDesk(force = false) {
@@ -5332,27 +5402,26 @@
     // One authoritative Desk snapshot at a time, including forced refreshes.
     if (state.loading) return state.desk;
     state.loading = true;
+    window.StudioDemandRefresh?.note("factoryDeskFreshness", "global", "loading");
     refreshFactoryApprovalPolicy().catch(() => {});
     reconcilePersistedFactoryPending(true).catch(() => {});
     setStatus("Loading Factory Desk…");
     try {
       // Fetch independently of the expensive Factory queue; activity remains visible during a slow desk refresh.
-      refreshFactoryBatchActivity().catch(() => {});
-      if (!state.batchTimer) state.batchTimer = setInterval(() => {
-        if (!document.hidden && $("page-factory")?.classList.contains("active")) {
-          updateFactoryBatchFreshness();
-          reconcilePersistedFactoryPending().catch(() => {});
-          refreshFactoryBatchActivity().catch(() => {});
-        }
-      }, 3000);
+      refreshFactoryBatchActivity(true).catch(() => {});
+      if (!state.batchTimer) state.batchTimer = setInterval(factoryDemandStatusTick, 3000);
       const desk = await fetchJson("/api/factory/desk", { cache: "no-store" });
       renderDesk(desk);
       if (state.batchSubmissionError) setStatus(state.batchSubmissionError, true);
-      else setStatus(desk.warning || "Factory Desk ready.");
+      else setStatus(desk.warning || "Factory Desk ready · refresh on demand.");
+      window.StudioDemandRefresh?.note("factoryDeskFreshness", "global", desk.warning ? "unverified" : "checked");
       reconcilePersistedFactoryPending(true).catch(() => {});
       return desk;
     } catch (error) {
-      setStatus(error.message || String(error), true);
+      window.StudioDemandRefresh?.note("factoryDeskFreshness", "global", "failed");
+      setStatus((error.message || String(error)) + " · Factory queue not verified; refresh to recover.", true);
+      setCount("factoryCountNeedsEyes", "—");
+      if (!state.desk) renderLane("factoryLaneNeedsEyes", [], "Review queue verification unavailable; no all-clear.", { lane: "needs_eyes", groupContent: true });
       return null;
     } finally {
       state.loading = false;
@@ -5440,19 +5509,6 @@
     state.batchDetailsOpen = !state.batchDetailsOpen;
     renderFactoryBatchActivity(state.batch);
   });
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && $("page-factory")?.classList.contains("active")) {
-      refreshFactoryBatchActivity(true).catch(() => {});
-      loadFactoryDesk(true).catch(() => {});
-    }
-  });
-  // Rendering continues in the background: Factory must refresh actual output
-  // readiness, not just its separate batch-status widget, while the page is open.
-  setInterval(() => {
-    if (!document.hidden && $("page-factory")?.classList.contains("active")) {
-      loadFactoryDesk(true).catch(() => {});
-    }
-  }, 45000);
   // Populate the Factory filter as soon as this lightweight page module loads.
   // Waiting for /api/factory/desk makes an already-available profile list
   // appear empty while the much more expensive queue request is in flight.
@@ -5474,7 +5530,7 @@
     state.inspectedBatchKey = "";
     if (state.desk) renderDesk(state.desk);
     else renderFactoryProfileFilterNotice();
-    refreshFactoryBatchActivity(true).catch(() => {});
+    void loadFactoryDesk(true);
     window.StudioFactoryBatchQuality?.refresh?.(true);
   }
   $("factoryProfileFilter")?.addEventListener("change", () => {

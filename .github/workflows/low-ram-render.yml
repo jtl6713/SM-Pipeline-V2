@@ -1,0 +1,32 @@
+name: First render under 5 GiB
+on:
+  pull_request:
+    paths:
+      - '.github/scripts/low-ram-render.cjs'
+      - '.github/scripts/cgroup-ram.cjs'
+      - '.github/workflows/low-ram-render.yml'
+      - 'services/remotion-renderer/render-capacity-observer.js'
+      - 'services/remotion-renderer/render-execution-capacity.js'
+permissions:
+  contents: read
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+        working-directory: services/remotion-renderer
+      - name: Enforce 5 GiB with no swap and render a local test clip
+        run: |
+          set -euo pipefail
+          df -h .
+          sudo systemd-run --wait --pipe --collect --uid="$(id -u)" --gid="$(id -g)" \
+            -p MemoryMax=5G -p MemorySwapMax=0 --working-directory="$PWD" \
+            --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv=CI=true --setenv=GITHUB_ACTIONS=true \
+            "$(command -v node)" .github/scripts/low-ram-render.cjs

@@ -580,7 +580,7 @@ test('Rendering Review labels the playing video without unchanged-video explanat
 });
 
 
-test('held Producer reply shows V2 not started; saved plan and render progress refresh automatically',async()=>{
+test('held Producer reply and saved plan refresh on demand; active exact render progress polls',async()=>{
   const output='recA1B2C3D4E5F6G7';
   const ids=['page-rendering-review','navRenderingReview','rrQueueList','rrDetail','rrStatus',
     'rrRefresh','rrMore','rrCount','rrVideo','rrOpenFile','rrProgressSummary'];
@@ -654,25 +654,26 @@ test('held Producer reply shows V2 not started; saved plan and render progress r
   assert.ok(nodes.rrProgressSummary.classList.contains('rr-progress-top--attention'));
   assert.ok(descendants(nodes.rrDetail).some(n=>n.className.includes('rr-progress-stage--attention')));
   assert.ok(descendants(nodes.rrDetail).some(n=>n.tag==='button'&&n.textContent==='Check latest status'));
-  assert.equal(timers.size,1);
-  // Unchanged saved state: verify again without resetting the V1 playback.
-  const firstTimer=timers.values().next().value;timers.clear();await firstTimer();
-  assert.equal(reads,2);assert.equal(timers.size,1);
-  assert.match(textAll(),/Last verified/);
-  // A separately saved, frozen plan becomes visible without a manual refresh.
+  assert.equal(timers.size,0,"idle held review must not poll");
+  const checkStatus=()=>descendants(nodes.rrDetail).find(n=>n.tag==='button'&&n.textContent==='Check latest status').listeners.click();
+  await checkStatus();for(let i=0;i<5;i++)await tick();
+  assert.equal(reads,2);assert.equal(timers.size,0);
+  assert.match(textAll(),/Verified from the saved review session/);
+  // A separately saved plan is revealed by explicit Check latest status.
   version=3;state='plan_ready';
   plan={frozen:true,missing_assets:[],hash:'plan123',version:1,immutable_manifest:'manifest'};
-  const second=timers.values().next().value;timers.clear();await second();
-  for(let i=0;i<5;i++)await tick();
+  await checkStatus();for(let i=0;i<5;i++)await tick();
   assert.match(nodes.rrProgressSummary.textContent,/plan is saved/);
   assert.match(nodes.rrProgressSummary.textContent,/No render has started/);
   assert.match(nodes.rrProgressSummary.textContent,/Requires your attention/);
   assert.ok(descendants(nodes.rrDetail).some(n=>n.className.includes('rr-progress-stage--attention')));
-  assert.equal(timers.size,1);
-  // Only a server-confirmed queue changes the UI to rendering queued.
+  assert.equal(timers.size,0);
+  // Server-confirmed queue activates the exact receipt poll.
   version=4;state='queued';attempts=[{id:'attempt2',number:2,status:'queued'}];
-  const third=timers.values().next().value;timers.clear();await third();
-  for(let i=0;i<5;i++)await tick();
+  await checkStatus();for(let i=0;i<5;i++)await tick();
+  assert.equal(timers.size,1);
+  const active=timers.values().next().value;timers.clear();await active();
+  assert.equal(timers.size,1);
   assert.match(nodes.rrProgressSummary.textContent,/render job is queued/);
   assert.match(textAll(),/Queued — not started/);
   assert.ok(!nodes.rrProgressSummary.classList.contains('rr-progress-top--attention'),

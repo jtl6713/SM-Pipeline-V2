@@ -96,6 +96,21 @@ class AirtableClient:
             f"Supabase record lookup unsupported or unavailable for {table_id}/{record_id}; no Airtable fallback"
         )
 
+    def get_r5_discovery_record(self, record_id: str) -> dict:
+        """Preliminary R5 read only; exact canonical reread remains mandatory."""
+        import requests
+        from supabase_reads import SupabaseRecordMiss, read_r5_discovery_record
+        from airtable.constants import PLATFORM_OUTPUTS_TABLE
+
+        try:
+            return read_r5_discovery_record(self._settings, record_id)
+        except SupabaseRecordMiss:
+            err = requests.HTTPError(
+                f"404 Client Error: Not Found for Supabase record {PLATFORM_OUTPUTS_TABLE}/{record_id}"
+            )
+            err.response = type("R", (), {"status_code": 404, "reason": "Not Found", "ok": False})()
+            raise err from None
+
     def get_ttd2_poll_record(self, record_id: str) -> dict:
         """Stage-specific fresh, bounded polling authority; never read a full output."""
         import requests

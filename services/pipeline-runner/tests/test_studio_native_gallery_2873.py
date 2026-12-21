@@ -375,3 +375,123 @@ def test_stale_native_preapproval_only_for_clean_original_unapproved_revision():
                    {"auto_publish_enabled":True},{"error_messages":{"Publish_Attempt_Count":1}},
                    {"selected_assets":{g.KEY:{"complete":True}}},{"review_status":"Approved"}):
         assert not g._stale_native_preapproval({**row,**change})
+
+
+def test_stale_ready_to_publish_native_gallery_stays_pending_until_verified():
+    shaped={"fields":{
+        "Platform":"Facebook","Studio_Output_Type":"Multi-Image Post","Platform_Output_Type":"Facebook Photo Set",
+        "Output_Status":"In Production","Render_Status":"Native Photo Route","Review_Status":"Pending Review",
+        "Publish_Status":"Ready to Publish","Publish_Retry_Eligible":True,"Auto_Publish_Enabled":False,
+        "Do_Not_Publish":False,"Selected_Assets_JSON":json.dumps({"authority":g.AUTHORITY,"selected_clips":[{"id":1}]})}}
+    assert g.pending_gallery(shaped)
+    assert pick_resume_step({},[shaped])=="render"
+    assert not g.pending_gallery({"fields":{**shaped["fields"],"Production_Approved_At":"now"}})
+    assert not g.pending_gallery({"fields":{**shaped["fields"],"Publish_Retry_Eligible":False}})
+
+
+def test_duplicate_crop_receipts_keep_the_single_verified_geometry(monkeypatch):
+    bad={"preview_url":g.CDN+"studio/previews/item4/bad.jpg","drive_file_id":"old"}
+    good={"preview_url":g.CDN+"studio/previews/item4/good.jpg","drive_file_id":"new"}
+    monkeypatch.setattr(g,"_crop_preview_geometry_ok",lambda crop: crop["drive_file_id"]=="new")
+    assert g._select_crop_receipt([bad])==bad
+    assert g._select_crop_receipt([bad,good])==good
+    monkeypatch.setattr(g,"_crop_preview_geometry_ok",lambda crop: True)
+    with pytest.raises(RuntimeError,match="ambiguous"):
+        g._select_crop_receipt([bad,good])
+
+
+def test_exact_duplicate_sources_can_finish_a_shorter_unique_gallery():
+    source = open(g.__file__, encoding="utf-8").read()
+    assert "unique_count = target_body + 1 - len(skipped_duplicates)" in source
+    assert "not fanout and skipped_duplicates and len(prepared) == unique_count and 2 <= len(prepared) <= 10" in source
+    assert "if adopted:" in source and "prepared, fingerprint = adopted" in source
+
+
+def test_selected_crop_identity_with_multiple_valid_revisions(monkeypatch):
+    import studio_produce.native_gallery as g
+    import pytest
+    rid = "recnwvx7pnwTDO71P"
+    url = g.CDN + "studio/previews/current.jpg"
+    clip = dict(source="studio_platform_variant", media_kind="photo", aspect_ratio="4:5",
+                source_asset_id="source", media_asset_record_id="rec00000000000001",
+                google_drive_file_id="selected", url=url, src=url)
+    current = dict(production_request_record_id=rid, aspect_ratio="4:5", source_asset_id="source",
+                   media_asset_record_id=clip["media_asset_record_id"], drive_file_id="selected", preview_url=url)
+    old = {**current, "drive_file_id": "old", "preview_url": g.CDN + "studio/previews/old.jpg"}
+    monkeypatch.setattr(g, "_crop_preview_geometry_ok", lambda c: True)
+    def select(rows, selected=clip):
+        return g._select_crop_receipt(rows, clip=selected, request_id=rid)
+    assert select([old, current]) is current
+    assert select([current, old]) is current
+    with pytest.raises(RuntimeError, match="ambiguous"):
+        select([current, current.copy()])
+    for key in current:
+        with pytest.raises(RuntimeError, match="ambiguous"):
+            select([old, {**current, key:"other"}])
+    for key in ("source", "media_kind", "source_asset_id", "aspect_ratio", "media_asset_record_id",
+                "url", "src", "google_drive_file_id"):
+        with pytest.raises(RuntimeError, match="ambiguous"):
+            select([old, current], {**clip, key:"other"})
+    monkeypatch.setattr(g, "_crop_preview_geometry_ok", lambda c: False)
+    with pytest.raises(RuntimeError, match="ambiguous"):
+        select([old, current])
+
+
+def test_source_bound_duplicate_crops_preserve_original_and_derived_identity(monkeypatch):
+    rid, aid, mid = "recnwvx7pnwTDO71P", "rec00000000000001", "rec00000000000002"
+    destination = "rec00000000000003"
+    monkeypatch.setattr(g, "_crop_preview_geometry_ok", lambda c: True)
+    master = dict(id="src", google_drive_file_id="original", media_asset_record_id=aid)
+    clip = dict(source="studio_platform_variant", media_kind="photo", aspect_ratio="4:5",
+                source_asset_id="src", media_asset_record_id=aid, google_drive_file_id="derived",
+                url=g.CDN+"studio/previews/test.jpg")
+    crop = dict(production_request_record_id=rid, aspect_ratio="4:5", source_asset_id="src",
+                media_asset_record_id=mid, source_media_asset_id=aid, source_drive_file_id="original",
+                drive_file_id="derived", preview_url=clip["url"], width=1080, height=1350,
+                transfer_id="transfer", target_production_request_output_ids=[destination])
+    def pick(rows, src=master):
+        return g._select_crop_receipt(rows, clip=clip, request_id=rid, master=src, destination=destination)
+    for pair in ([crop,crop.copy()],[crop.copy(),crop]):
+        chosen = pick(pair)
+        assert chosen["media_asset_record_id"] == mid and chosen["source_media_asset_id"] == aid
+        assert chosen["target_production_request_output_ids"] == [destination]
+    other = {**crop,"transfer_id":"other","target_production_request_output_ids":["rec00000000000004"]}
+    assert pick([other,crop]) is crop
+    for change in ({"transfer_id":"other"},{"media_asset_record_id":"rec00000000000005"},
+                   {"preview_artifact_lifecycle_v1":{"output_sha256":"conflict"}}):
+        with pytest.raises(RuntimeError, match="ambiguous"):
+            pick([crop,{**crop,**change}])
+    for change in ({"id":"elsewhere"},{"google_drive_file_id":"other"},{"media_asset_record_id":mid}):
+        with pytest.raises(RuntimeError, match="ambiguous"):
+            pick([crop,crop.copy()],{**master,**change})
+
+def test_direct_gallery_4874_requires_unique_exact_clean_generated_source():
+    for n,(oid,rid,pid,dest,platform,kind,drive) in g._DIRECT_GALLERY_4874.items():
+        row={"output_number":n,"airtable_record_id":oid,"id":"out","platform":platform,"studio_output_type":kind,
+             "content_item_id":"parent","output_status":"In Production","review_status":"Pending Review",
+             "publish_status":"Ready to Publish","publish_retry_eligible":True,"auto_publish_enabled":False,
+             "do_not_publish":False,"platform_output_type":"Facebook Photo Set" if platform=="Facebook" else "Instagram Carousel",
+             "render_status":"Native Photo Route","selected_assets":{"authority":g.AUTHORITY,"production_request_record_id":rid,
+             "production_request_output_record_id":None if n==13428 else dest}}
+        parent={"id":"parent","production_request_id":"req","extras":{"Thumbnail_Status":"Generated",
+            "Thumbnail_Google_Drive_File_ID":drive},"thumbnail_url":"https://drive.google.com/uc?id="+drive+"&export=download"}
+        link={"enabled":True,"airtable_record_id":dest,"production_request_id":"req","content_item_id":"parent",
+              "aspect_ratio":"4:5","platform":platform,"output_type":kind}
+        def check(patch=None,change=None,links=None):
+            calls=[]
+            def read(path):
+                calls.append(path)
+                assert path.startswith("production_request_outputs?platform_output_id=eq.out&select=") and path.endswith("&limit=2")
+                return [link] if links is None else links
+            result=g._verified_direct_gallery(read,{**row,**(patch or {})},rid,pid,{"id":"req"},{**parent,**(change or {})})
+            assert len(calls)<=1
+            return result
+        assert check()
+        for patch in [{"do_not_publish":True},{"output_number":0},{"airtable_record_id":"other"},
+                      {"review_status":"Approved"},{"auto_publish_enabled":True},{"production_approved_at":"now"},
+                      {"selected_assets":{}},{"scheduled_post_date":"now"},{"platform":"other"}]:
+            assert not check(patch)
+        for change in [{"production_request_id":"other"},{"extras":{}},{"thumbnail_url":parent["thumbnail_url"]+"x"}]:
+            assert not check(change=change)
+        for links in [[],[link,link],[{**link,"enabled":False}],[{**link,"airtable_record_id":"other"}]]:
+            assert not check(links=links)

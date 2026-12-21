@@ -1,0 +1,75 @@
+name: Studio demand refresh browser regression
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-web/**'
+      - 'apps/studio-api/**'
+      - 'docs/supabase-migration/phase1-demand-refresh/**'
+      - '.github/workflows/studio-demand-refresh-5098.yml'
+permissions:
+  contents: read
+jobs:
+  fixture-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated headless Chromium
+        run: |
+          npm install --no-save playwright@1.58.2
+          npx playwright install --with-deps --only-shell chromium
+      - name: Exercise demand-only navigation and idle budgets at phone, tablet, desktop sizes
+        run: node apps/studio-web/demand-refresh-5098.staging.cjs
+  isolated-home-source-witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: fixture-only
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test apps/studio-api/home-visibility-fence-5098.test.mjs
+      - name: Isolated PostgreSQL visibility and permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -c 'create role anon; create role authenticated; create role service_role; create table witness_fixture(id int primary key, value text);'
+          psql -v ON_ERROR_STOP=1 -f docs/supabase-migration/phase1-demand-refresh/001_home_visibility_fence.sql
+          witness() { psql -v ON_ERROR_STOP=1 -At -c 'set role service_role;' -c 'select public.studio_home_visibility_fence_5098();' | tail -1; }
+          first="$(witness)"
+          [[ "$first" =~ ^[a-f0-9]{64}$ ]]
+          test "$first" = "$(witness)"
+          psql -v ON_ERROR_STOP=1 -c "insert into witness_fixture values(1,'a')"
+          second="$(witness)"
+          test "$first" != "$second"
+          psql -v ON_ERROR_STOP=1 -c "update witness_fixture set value='b' where id=1"
+          third="$(witness)"
+          test "$second" != "$third"
+          psql -v ON_ERROR_STOP=1 -c 'delete from witness_fixture where id=1'
+          test "$third" != "$(witness)"
+          for role in anon authenticated; do
+            if psql -v ON_ERROR_STOP=1 -c "set role $role; select public.studio_home_visibility_fence_5098();"; then
+              echo 'Unexpected browser role access' >&2
+              exit 1
+            fi
+          done

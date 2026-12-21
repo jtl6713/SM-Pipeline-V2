@@ -124,6 +124,8 @@ export function factoryBatchSummary(job, options = {}) {
       auto_retry_count: Number(item.auto_retry_count || 0),
       failure_history: item.failure_history || [],
       removed_original_error: item.removed_original_error || null,
+      removed_reason: item.removed_reason || null,
+      discard_receipt: item.discard_receipt || null,
       previous_failure_error: item.previous_failure_error || null,
       ...factoryBatchItemProgress(item, options),
       timing: factoryApprovalItemTiming(item),
@@ -919,6 +921,67 @@ export async function factoryBatchMarkRemoved(
   });
 }
 
+
+/** A distinct owner-authorized retirement is not authoritative absence or approval.
+ * Only an exact canonical terminal receipt may close a failed R2 item.
+ * The caller owns the existing profile mutex while proving the receipt and CAS.
+ */
+export function factoryExactRetirementVerified(row, recordId, outputId) {
+  const r = row?.retirement || row?.error_messages?.Studio_Factory_Exact_Retirement_2959;
+  return !!r && r.schema === "studio.factory-exact-retirement.1"
+    && r.reason === "owner_discard_wrong_market_20261219"
+    && r.output_id === row.id && r.record_id === recordId
+    && r.record_id === row.airtable_record_id && r.output_number === Number(outputId)
+    && r.output_number === Number(row.output_number)
+    && r.profile_id === row.content_profile_id && r.content_item_id === row.content_item_id
+    && r.publishing_authorized === false && Number.isFinite(Date.parse(r.at))
+    && row.output_status === "Skipped" && row.review_status === "Skipped"
+    && row.publish_status === "Not Ready" && row.do_not_publish === true
+    && row.auto_publish_enabled === false && row.publish_retry_eligible === false
+    && row.scheduled_post_date === null && row.studio_scheduled_at === null
+    && row.youtube_scheduled_publish_at === null && row.published_at === null
+    && !row.platform_post_url;
+}
+
+export async function factoryBatchMarkDiscarded(bucket, {
+  profileId, requestId, recordId, outputId, verifyDiscarded,
+} = {}) {
+  assertBucket(bucket);
+  if (!ID.test(String(recordId || "")) || !Number.isSafeInteger(Number(outputId))
+      || Number(outputId) <= 0 || typeof verifyDiscarded !== "function")
+    throw Error("Exact retirement identity and verifier required");
+  const snapshot = await factoryBatchRead(bucket, profileId, requestId);
+  const matches = (snapshot?.items || []).filter(row => row.id === recordId && Number(row.output_id) === Number(outputId));
+  if (matches.length !== 1 || factoryBatchCounts(snapshot).pending_count)
+    throw Error("Exact terminal failed item not verified");
+  if (matches[0].status === "skipped_removed" && matches[0].discard_receipt) return snapshot;
+  if (matches[0].status !== "failed") throw Error("Only a failed item can be discarded");
+  const row = await verifyDiscarded(recordId, Number(outputId));
+  if (!factoryExactRetirementVerified(row, recordId, outputId))
+    throw Error("Canonical exact retirement not confirmed");
+  const marker = row.retirement || row.error_messages.Studio_Factory_Exact_Retirement_2959;
+  return cas(bucket, factoryBatchKey(profileId, requestId), job => {
+    const current = (job.items || []).filter(item => item.id === recordId && Number(item.output_id) === Number(outputId));
+    if (current.length !== 1 || factoryBatchCounts(job).pending_count)
+      throw Error("Exact retirement ledger changed");
+    if (current[0].status === "skipped_removed" && current[0].discard_receipt) return null;
+    if (current[0].status !== "failed") throw Error("Failed item changed after retirement verification");
+    const at = new Date().toISOString();
+    const items = job.items.map(item => item === current[0] ? {
+      ...item, status: "skipped_removed", error: null, next_attempt_ms: 0,
+      removed_original_error: item.error || null,
+      removed_reason: "Owner discarded defective unpublished output; canonical retirement verified",
+      removed_verified_at: at, discard_receipt: { schema: marker.schema, output_id: marker.output_id,
+        record_id: marker.record_id, output_number: marker.output_number, at: marker.at, reason: marker.reason },
+      timeline: [...(item.timeline || []), { state:"skipped_removed", at,
+        attempt:item.total_attempts || 0, reason:"owner_discard_verified" }].slice(-180),
+    } : item);
+    const counts = factoryBatchCounts({...job,items});
+    return {...job, items, updated_at:at,
+      status:counts.failed_count && !counts.approved_count && !counts.skipped_count ? "failed" : "completed"};
+  });
+}
+
 /**
  * Close one terminal FAILED row on the active Factory desk only when a matching
  * exception-recovery event has already been persisted and independently read
@@ -1158,4 +1221,42 @@ export function factoryBatchTerminalRecoveryCandidates(jobs, nowMs = Date.now())
   };
   const outage=rotate(eligible.filter(recent)), ordinary=rotate(eligible.filter(c=>!recent(c)));
   return [...outage.slice(0,3),...ordinary,...outage.slice(3)].slice(0,4);
+}
+
+
+/**
+ * Reconcile only an exact durable retirement, before ordinary approval-family
+ * admission. A skipped destination is intentionally not an approvable family
+ * member. The one projected read happens inside the existing profile lease
+ * and ledger verifier; no family/audio/full error bag is required.
+ */
+export async function factoryBatchRecoverExactRetirement(bucket, {
+  profileId, requestId, recordId, outputId, loadCanonical, owner = "factory-exact-retirement-" + crypto.randomUUID(),
+} = {}) {
+  if (!await factoryBatchLock(bucket, profileId, owner, Date.now())) return "profile_busy";
+  let disposition = "supabase_retirement_readback_unverified";
+  try {
+    await factoryBatchMarkDiscarded(bucket, {
+      profileId, requestId, recordId, outputId,
+      verifyDiscarded: async () => {
+        const rows = await loadCanonical(recordId, outputId);
+        if (!Array.isArray(rows) || rows.length !== 1) return null;
+        const row = rows[0];
+        if (row.airtable_record_id !== recordId || Number(row.output_number) !== Number(outputId)) return null;
+        if (!row.retirement) {
+          disposition = ["Skipped", "Cancelled"].includes(row.output_status)
+            ? "supabase_failure_requires_manual_review" : "ordinary";
+          return null;
+        }
+        if (row.profile?.airtable_record_id !== profileId
+            || !row.content_profile_id || row.content?.content_profile_id !== row.content_profile_id) return null;
+        return row;
+      },
+    });
+    return "authoritative_output_removed";
+  } catch {
+    return disposition;
+  } finally {
+    await factoryBatchUnlock(bucket, profileId, owner);
+  }
 }

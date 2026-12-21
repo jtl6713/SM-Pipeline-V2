@@ -12,7 +12,7 @@ test("Factory active approval progress refresh is bounded, transparent, and uses
   assert.match(factory, /Status delayed · last updated/);
   assert.match(factory, /lastBatchSuccessMs = Date\.now\(\)/);
   assert.match(factory, /timeoutMs: 12000/);
-  assert.match(factory, /\}, 3000\);/);
+  assert.match(factory, /setInterval\(factoryDemandStatusTick, 3000\)/);
   assert.match(factory, /if \(state\.batchActivityLoading\) \{/);
   assert.match(factory, /batchRefreshRequested = true/);
   assert.match(factory, /Promise\.allSettled\(fastGroups/);
@@ -83,4 +83,43 @@ test("Supabase outage pending state is explicit and not displayed as terminal (#
   assert.equal(phase({status:"pending",phase:"queued",pending_reason:"supabase_outage_wait",next_attempt_ms:now+60000},now),"Waiting for Supabase — automatic retry scheduled");
   assert.equal(phase({status:"pending",phase:"queued",next_attempt_ms:now+60000},now),"Waiting to retry");
   assert.equal(phase({status:"failed",phase:"failed",pending_reason:"supabase_outage_wait"},now),"Failed");
+});
+
+test("Factory keeps exact last verified receipt counts when a later read fails", async () => {
+  const source = await readFile(path.join(here, "assets/factory-desk.js"), "utf8");
+  const start = source.indexOf("  function factoryBatchDisplayCounts(");
+  const end = source.indexOf("  // POST/start_group", start);
+  assert.ok(start >= 0 && end > start);
+  const project = new Function("state", source.slice(start,end)+"return factoryBatchDisplayRow;")({ verifiedBatchProofs: new Map() });
+  const group = { group: true, request_id: "original-request", total: 1,
+    items: [{ id: "rec12345678901234", output_id: 1, profile_id: "rec12345678901235", status: "pending" }] };
+  const proof = {status:"verified", approved_item_ids:[group.items[0].id], verified_at:"2026-12-19T11:00:00Z"};
+  assert.equal(project({...group,progress_verification:proof}).approved_count,1);
+  const failed = project({...group,progress_verification:{status:"unavailable",reason:"database_timeout"}});
+  assert.equal(failed.progress_verification.status,"stale");
+  assert.equal(failed.approved_count,1);
+  assert.equal(project({...group,request_id:"different-request",progress_verification:{status:"unavailable"}}).approved_count,undefined);
+  assert.equal(project({...group,items:[{...group.items[0],output_id:2}],progress_verification:{status:"unavailable"}}).approved_count,undefined);
+  assert.match(source,/queueUnverified && !summary\.needs_eyes\) setCount\("factoryCountNeedsEyes", "—"\)/);
+  assert.match(source,/Review queue verification incomplete; no all-clear/);
+});
+
+test("#5098 Factory idle tick performs local age only; exact active and unresolved saved receipts still advance", async () => {
+  const source=await readFile(path.join(here,"assets/factory-desk.js"),"utf8");
+  const html=await readFile(path.join(here,"index.html"),"utf8");
+  assert.doesNotMatch(source,/FACTORY_BACKGROUND_DESK_REFRESH_MS|addEventListener\("visibilitychange"/);
+  const start=source.indexOf("  function factoryDemandStatusTick()");
+  const end=source.indexOf("  async function loadFactoryDesk",start);
+  let active=false,saved=false,visible=true,reads=0,reconciles=0,ages=0;
+  const doc={hidden:false};
+  const tick=new Function("document","$","updateFactoryBatchFreshness","factoryRecoveryEntries","pendingFactoryApproval","reconcilePersistedFactoryPending","factoryHasActiveReceiptWork","refreshFactoryBatchActivity",source.slice(start,end)+"; return factoryDemandStatusTick;")(
+    doc,()=>({classList:{contains:()=>visible}}),()=>ages++,()=>saved?[{}]:[],()=>null,async()=>reconciles++,()=>active,async(force,exact)=>{assert.equal(force,false);assert.equal(exact,true);reads++;});
+  for(let i=0;i<200;i++)tick();
+  assert.equal(ages,200);assert.equal(reads,0);assert.equal(reconciles,0);
+  active=true;saved=true;tick();assert.equal(reads,1);assert.equal(reconciles,1);
+  doc.hidden=true;tick();assert.equal(reads,1);doc.hidden=false;visible=false;tick();assert.equal(reads,1);
+  assert.match(source,/async function reconcileFinishedBatchDesk[\s\S]{0,1500}fetchJson\("\/api\/factory\/desk"/);
+  assert.match(source,/setInterval\(factoryDemandStatusTick, 3000\)/);
+  const version=html.match(/app-item4-1008\.js\?v=([^"&]+)/)?.[1];
+  assert.ok(version);assert.ok(html.includes("factory-desk.js?v="+version));
 });

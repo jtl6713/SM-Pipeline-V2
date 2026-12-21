@@ -21,7 +21,9 @@ test("Quality Agent is separately bounded from expensive global Factory activity
   assert.match(lowCost, /factoryBatchCounts\(job\)/);
   assert.doesNotMatch(lowCost, /factoryBatchSummary\(job\)/);
   assert.match(qualityUI, /query\.set\("quality_only", "1"\)/);
-  assert.match(qualityUI, /}, 30000\)/);
+  assert.doesNotMatch(qualityUI, /QUALITY_BACKGROUND_CENSUS_MS|setInterval|addEventListener\("focus"|addEventListener\("visibilitychange"/);
+  assert.match(qualityUI, /refreshCensusSoon/);
+  assert.match(qualityUI, /!document\.hidden && panelIds\.some\(isVisible\)/);
 });
 
 test("R2 batch-history outage must not suppress independent Supabase Quality Agent counts", () => {

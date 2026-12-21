@@ -15,7 +15,7 @@ import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
-import { supabaseRest, readSupabaseContentProfile, listSupabaseContentPlatformOutputs, studioSideTableRead as finishedVideoCanonicalRead } from "./supabase-pipeline-reads.mjs";
+import { supabaseRest, readSupabaseContentProfile, listSupabaseContentPlatformOutputs, listSupabaseContentOutputRenderViews, studioSideTableRead as finishedVideoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { stageFinishedVideoGroupMember, finishedVideoStageReceipt, finishedVideoTikTokDraftDelivered } from "./az-finished-staging.mjs";
 import { finishedReservationRecoveryError, recoverFinishedVideoReservation } from "./az-finished-reservation-recovery.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
@@ -7872,15 +7872,17 @@ export function ideaLibraryIsEligibleImage(record, { allowLowQuality = false } =
   if (f(record, "Active") === false) return false;
   if (eligibility === "ineligible") return false;
   if (status && status !== "available") return false;
-  // All exclusion reasons remain authoritative for automation. The ONLY
-  // operator-selectable exception is "Low Quality" by itself: never bypass
-  // Do Not Use, Wrong Subject, Watermarked/Branded, or overlay review.
+  // Automated discovery stays strict. The legacy allowLowQuality flag is
+  // an explicit owner-choice receipt for creative advisories only (not a
+  // generic override). Never bypass source, rights, branding or overlay gates.
   const exclusions = f(record, "Exclusion_Reasons");
   const reasons = (Array.isArray(exclusions) ? exclusions : [exclusions])
     .flatMap((value) => String((value && typeof value === "object" ? value.name : value) || "").split(","))
     .map((value) => value.trim().toLowerCase()).filter(Boolean);
-  if (reasons.some((reason) => reason !== "low quality")) return false;
+  if (reasons.some((reason) => !["low quality", "wrong subject"].includes(reason))) return false;
   if (reasons.length && !allowLowQuality) return false;
+  if (reasons.includes("wrong subject") && !["owned", "licensed", "public domain", "cleared"].includes(
+    String(f(record, "Rights_Status") || "").trim().toLowerCase())) return false;
   const reviewNote = String(f(record, "Potential_Match_Notes") || "");
   if (/QA-ASSET-THIRD-PARTY-OVERLAY:\s*(?:REVIEW|Review required)/i.test(reviewNote)) return false;
   return Boolean(googleDriveFileId(record));
@@ -7953,6 +7955,10 @@ export function ideaLibraryRankAsset(record, { placeKeys, subjectKeys, neighborh
 
 export function mapIdeaLibraryAsset(record, row = {}) {
   const video = ideaLibraryIsEligibleVideo(record);
+  const exclusions = f(record, "Exclusion_Reasons");
+  const creativeReasons = (Array.isArray(exclusions) ? exclusions : [exclusions])
+    .flatMap(value => String((value && typeof value === "object" ? value.name : value) || "").split(","))
+    .map(value => value.trim().toLowerCase());
   return {
     id: record.id,
     name: f(record, "Asset Name"),
@@ -7969,11 +7975,8 @@ export function mapIdeaLibraryAsset(record, row = {}) {
     intake_date: ideaLibraryIntakeDate(record) || null,
     intake_batch_id: row.intake_batch_id || String(f(record, "Intake_Batch_ID") || "").trim() || null,
     // A warning for operator choice, not an automatic-quality endorsement.
-    quality_warning: (Array.isArray(f(record, "Exclusion_Reasons"))
-      ? f(record, "Exclusion_Reasons")
-      : [f(record, "Exclusion_Reasons")])
-      .some((reason) => String((reason && typeof reason === "object" ? reason.name : reason) || "")
-        .trim().toLowerCase() === "low quality") ? "Low Quality" : null,
+    quality_warning: creativeReasons.includes("low quality") ? "Low Quality" : null,
+    relevance_warning: creativeReasons.includes("wrong subject") ? "Wrong Subject" : null,
   };
 }
 /*__STUDIO_WORKER_END:mapIdeaLibraryAsset__*/
@@ -8373,9 +8376,9 @@ export function ideaLibraryRejectReason(record, { allowVideo = false, allowLowQu
       .flatMap(value => String((value && typeof value === "object" ? value.name : value) || "").split(","))
       .map(value => value.trim().toLowerCase()).filter(Boolean);
     // Soft catalog flags are advisory for automation. An operator who already
-    // approved each scene may keep Low Quality or first-party Watermarked/Branded
-    // masters. Hard exclusion reasons still fail closed.
-    const softStoryboardExclusions = new Set(["low quality", "watermarked/branded"]);
+    // approved each scene may keep Low Quality, Wrong Subject, or first-party
+    // Watermarked/Branded masters. Hard exclusion reasons still fail closed.
+    const softStoryboardExclusions = new Set(["low quality", "wrong subject", "watermarked/branded"]);
     const hardExclusions = reasons.filter(reason => !softStoryboardExclusions.has(reason));
     const review = String(f(record, "Potential_Match_Notes") || "");
     if (Boolean(f(record, "Do_Not_Use")) || f(record, "Active") === false)
@@ -8559,7 +8562,8 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
     || item4HasVideoMasters(existing)
     || item4IsClipInputKind(payload?.origin_kind);
   // Only an explicit operator request can waive the Low Quality warning.
-  // Internal autonomous attachments never send this flag.
+  // The governed native handoff may carry the exact committed human selection
+  // waiver; machine-selected or legacy unverified attachments do not.
   const allowLowQuality = payload?.allow_low_quality === true;
   const already = new Set(existing.map((asset) => String(asset?.media_asset_record_id || "").trim()).filter(Boolean));
   const incoming = ids.filter((id) => !already.has(id));
@@ -8666,12 +8670,12 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
 }
 /*__STUDIO_WORKER_END:attachItem4LibraryAssets__*/
 
-export async function attachItem4LibraryAssetIds(env, recordId, mediaAssetIds, authorization) {
+export async function attachItem4LibraryAssetIds(env, recordId, mediaAssetIds, authorization, { allowLowQuality = false } = {}) {
   const url = new URL(`https://studio.chicagoshining.com/api/production-requests/${recordId}/assets/library`);
   const request = new Request(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ media_asset_ids: mediaAssetIds }),
+    body: JSON.stringify({ media_asset_ids: mediaAssetIds, ...(allowLowQuality === true ? {allow_low_quality:true} : {}) }),
   });
   return attachItem4LibraryAssets(request, env, url, authorization);
 }
@@ -9304,6 +9308,7 @@ export function studioPublishIsDue(record, graceMs = 120000) {
 /*__STUDIO_WORKER_END:studioPublishIsDue__*/
 
 export function studioPublishCanDispatchNow(record) {
+  if (String(f(record, "Publish_Hold_Reason") || "").trim()) return false;
   // #3094: a missing schedule is not authority to arm unapproved production.
   if (isUnapprovedProductionOutput(record)) return false;
   // A Completed Video Publish Now destination must have its own committed
@@ -9327,6 +9332,7 @@ export function studioPublishCanDispatchNow(record) {
 /*__STUDIO_WORKER_END:studioPublishCanDispatchNow__*/
 
 export async function studioPromoteDuePublishStatus(env, record) {
+  if (String(f(record, "Publish_Hold_Reason") || "").trim()) return record;
   if (isUnapprovedProductionOutput(record)) return record;
   const id = String(record?.id || "").trim();
   if (!id) return record;
@@ -14440,7 +14446,7 @@ export async function studioHealPartialRenderStall(env, options = {}) {
       || studioFirstLinkedId(f(row, "Content Items"));
     if (!contentId) continue;
     try {
-      const listed = await listSupabaseContentPlatformOutputs(env, contentId, { limit: 40 });
+      const listed = await listSupabaseContentOutputRenderViews(env, contentId, { limit: 40 });
       const views = (listed || []).map((record) => partialRenderStallOutputView(record, f));
       if (!partialRenderStallDecision(preview, views, now, requestId)) continue;
       const fresh = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
@@ -14449,7 +14455,7 @@ export async function studioHealPartialRenderStall(env, options = {}) {
         continue;
       }
       const job = parseStudioProductionJob(fresh);
-      const liveOutputs = await listSupabaseContentPlatformOutputs(env, contentId, { limit: 40 });
+      const liveOutputs = await listSupabaseContentOutputRenderViews(env, contentId, { limit: 40 });
       const confirmed = partialRenderStallDecision(
         job,
         (liveOutputs || []).map((record) => partialRenderStallOutputView(record, f)),

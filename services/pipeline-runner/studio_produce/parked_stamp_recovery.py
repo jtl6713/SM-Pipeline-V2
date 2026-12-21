@@ -255,9 +255,20 @@ def exact_reserved_stamp_seed(request, job, parent, row):
         return False
 
 
+def _repaired_video_plan(request, job, parent, outputs):
+    from studio_produce.repaired_video_2770 import REQUEST, exact_family
+    if request.get("id") != REQUEST:
+        return False
+    from studio_produce.context import master_assets
+    from studio_produce.wabash_native_recovery import ordinary_plan
+    return exact_family(request, job, parent, outputs, ordinary_plan(request),
+                        master_assets(request), untouched_ready_story_seed)
+
+
 def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=read_committed_fanout, rest=None, admission=True, ordinary_scope=None):
     from studio_produce.wabash_native_recovery import seed as native_seed, ordinary_plan_matches
-    variable = ordinary_scope is not None and ordinary_plan_matches(request,outputs)
+    repaired = ordinary_scope is not None and _repaired_video_plan(request,job,parent,outputs)
+    variable = ordinary_scope is not None and (repaired or ordinary_plan_matches(request,outputs))
     count = len(ordinary_scope[2]) if variable else 6
     if (not scope_matches(request,job,parent,scope=ordinary_scope)
             or (admission and (job.get("detail") != WAIT_DETAIL or not job_is_stale(job)))
@@ -330,7 +341,7 @@ def committed_stamp_candidate(client, request, job, parent, outputs, *, parity=r
                         RECEIPT,"Studio_Selected_Photo_Render_Claim"))
                     or (field_str(o,"Studio_Preview_URL") and not native)
                     or (field_str(o,"Scheduled_Post_Date") and not (ordinary_scope is not None
-                        and exact_reserved_stamp_seed(request,job,parent,o)))
+                        and (repaired or exact_reserved_stamp_seed(request,job,parent,o))))
                     or claim_marker(o) is not None):
                 return False
             pending.append(snapshot(o)["id"])
@@ -362,7 +373,7 @@ def ordinary_committed_stamp_candidate(client, request, job, parent, outputs, *,
     exhausted yield budget, no active lease and a one-shot logical-job receipt.
     """
     from studio_produce.wabash_native_recovery import seed as native_seed, ordinary_plan_matches
-    variable = ordinary_plan_matches(request,outputs)
+    variable = ordinary_plan_matches(request,outputs) or _repaired_video_plan(request,job,parent,outputs)
     if (not parent or request.get("id") in SCOPE
             or field_str(request,"Production_Notes").strip() != "origin=autonomous"
             or field_str(request,"Script_Mode").lower() != "ai decides"

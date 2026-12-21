@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof } from "./photo-ready-auto-route.mjs";
+import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof, recordVerifiedPhotoReadySelection } from "./photo-ready-auto-route.mjs";
 
 const id="recIdea00000000001", profile="recProf00000000001";
 const ids=["recMedia0000000001","recMedia0000000002"];
@@ -123,4 +123,62 @@ test("photo-ready video suggestions retain YouTube Shorts as canonical YouTube S
   assert.throws(()=>route({...suggested,Production_Target_Platforms:["Instagram","Threads","YouTube Shorts"]}),/destinations/);
   assert.deepEqual(route({...suggested,Suggested_Platforms:["Instagram","Threads","YouTube Shorts"]}).platforms,["Instagram","YouTube"]);
   assert.deepEqual(route({...idea,Suggested_Platforms:["Instagram","YouTube Shorts","Facebook"]}).platforms,["Instagram","Facebook"]);
+});
+
+
+test("catalog-qualified photo-ready Draft corrects only stale metadata under the exact Idea revision",async()=>{
+  const payload={...idea,Content_Profile:[profile],Asset_Readiness:"Needs new media",Verified_Library_Asset_IDs:[],unrelated:"preserve"};
+  const record={id,revision:"2026-12-20T00:00:00Z",fields:{...payload}};
+  const req={fields:request};
+  const assets=ids.map(id=>({id,fields:{Content_Profile:[profile],Location:"Chicago Cultural Center"}}));
+  const row={airtable_record_id:id,content_profile_id:"uuid",status:"Generated",production_mode:"automatic",production_source:"idea",updated_at:record.revision,payload};
+  const calls=[];
+  const rest=async(env,path,options)=>{calls.push({path,options});return options?[{airtable_record_id:id,updated_at:"new",payload:options.body.payload}]:[row];};
+  const deps={rest,assets,profileId:profile,rejectReason:()=>null};
+  assert.equal(await recordVerifiedPhotoReadySelection({},record,req,masters,route(),deps),true);
+  assert.equal(calls.length,2);
+  assert.ok(calls[1].path.includes("updated_at=eq."));
+  assert.equal(calls[1].options.body.payload.unrelated,"preserve");
+  assert.deepEqual(record.fields.Verified_Library_Asset_IDs,ids);
+  assert.equal(record.fields.Asset_Readiness,"Library candidates");
+  assert.equal(await recordVerifiedPhotoReadySelection({},record,req,masters,route(),deps),true);
+  assert.equal(calls.length,2);
+  const stale={id,revision:row.updated_at,fields:{...payload}};
+  await assert.rejects(recordVerifiedPhotoReadySelection({},stale,req,masters,route(),{...deps,rest:async()=>[]}),/revision changed/);
+  await assert.rejects(recordVerifiedPhotoReadySelection({},stale,req,masters,route(),{...deps,rest:async()=>[{...row,status:"On Hold"}]}),/held/);
+  assert.equal(await recordVerifiedPhotoReadySelection({}, {...stale,fields:{...payload,Asset_Sourcing_Mode:"explore"}},req,masters,route(),deps),false);
+  assert.equal(calls.length,2);
+});
+
+// #4874: submitted listener work must not reenter the editable-Draft path.
+test("submitted listener preserves the exact original I4 owner and waits with bounded backoff",async()=>{
+ const {photoReadyCommittedContinuation}=await import("./photo-ready-auto-route.mjs");
+ const id="rec00000000000001",pr="rec00000000000002";
+ const idea={id,fields:{Candidate_Status:"Generated",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Studio_Photo_Wait_Status:"Ready"}};
+ const request={id:pr,fields:{Request_Status:"Submitted",Active:true,Idea_Candidate:[id],Production_Notes:"origin=autonomous"}};
+ const masters=[{source:"idea_photo_wait",media_kind:"photo",media_asset_record_id:"rec00000000000003"}];
+ const expected={blocked:false,request_id:pr,stage:"awaiting_i4",retry_delay_ms:1800000};
+ assert.deepEqual(photoReadyCommittedContinuation(idea,request,masters,{boundRequestId:pr}),expected);
+ assert.deepEqual(photoReadyCommittedContinuation({...idea,fields:{...idea.fields,Candidate_Status:"Promoted",Promoted_Content_Record_ID:"rec00000000000004"}},request,masters),expected);
+ assert.equal(photoReadyCommittedContinuation(idea,{...request,fields:{...request.fields,Request_Status:"Draft"}},masters),null);
+ assert.equal(photoReadyCommittedContinuation(idea,request,masters,{boundRequestId:"rec00000000000009"}).reason,"submitted_photo_owner_unverified");
+ assert.equal(photoReadyCommittedContinuation({...idea,fields:{...idea.fields,Studio_Hold_At:"held"}},request,masters).reason,"submitted_photo_hold_or_revision");
+ assert.equal(photoReadyCommittedContinuation(idea,{...request,fields:{...request.fields,Production_Notes:"origin=autonomous\n[factory-revision-open]"}},masters).reason,"submitted_photo_hold_or_revision");
+});
+
+test("committed photo continuation uses fenced I4 finalization without draft submission",async()=>{
+ const {readFile}=await import("node:fs/promises");
+ const worker=await readFile(new URL("./worker-functions-06.mjs",import.meta.url),"utf8");
+ const start=worker.indexOf("const committedPhoto=photoReadyCommittedContinuation");
+ const end=worker.indexOf("// A reopened match",start);
+ assert.ok(start>0&&end>start);
+ const body=worker.slice(start,end);
+ const finalize=body.indexOf("await finalizeProductionRequestPromotion(");
+ assert.ok(finalize>0);
+ for(const guard of ["productionRequestRevisionOpen(requestRecord)","autonomousPlanVariantsReady(requestRecord)","await verifyAutomaticMode(requestRecord)","await item4SourceToProductionBridgePreflight","if(!parity.ok)","photoReadyCommittedContinuation(latestIdea,latest","await verifyAutomaticMode(latest)"]){
+   assert.ok(body.includes(guard)&&body.indexOf(guard)<finalize,guard);
+ }
+ assert.ok(!body.includes("promoteProductionRequestViaI3I4("));
+ assert.ok(!body.includes("attachItem4LibraryAssetIds("));
+ assert.ok(body.indexOf('f(after,"Request_Status")==="Promoted"')>finalize);
 });

@@ -88,3 +88,37 @@ function Wait-RemotionProtectedFinalDrain {
     }
     throw 'runner_final_drain_busy'
 }
+
+# Validate the same-cap source installation before and during the owned
+# admission drain. No queued job can start while maintenance is active.
+function Assert-SameCapRunnerHealth($Snapshot,[bool]$Fenced){
+    foreach($name in @('ok','enabled','admission_paused','smv1_maintenance_active')){
+        if($Snapshot.$name -isnot [bool]){throw 'dual_governor_not_healthy'}
+    }
+    if(-not $Snapshot.ok -or -not $Snapshot.enabled -or $Snapshot.admission_paused -or
+        $Snapshot.database_circuit_phase -cne 'closed' -or $Snapshot.smv1_maintenance_active -ne $Fenced){
+        throw 'dual_governor_not_healthy'
+    }
+    foreach($name in @('active_jobs','queued_jobs','active_worker_heavy')){
+        $n=$Snapshot.$name
+        if(($n -isnot [int] -and $n -isnot [long]) -or $n -lt 0){throw 'dual_governor_counter_unverified'}
+    }
+}
+
+function Wait-SameCapRunnerIdle {
+    param([Parameter(Mandatory=$true)][scriptblock]$ReadSnapshot)
+    $stable=0
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        $snapshot=& $ReadSnapshot
+        Assert-SameCapRunnerHealth $snapshot $true
+        $counts=Get-RemotionProtectedRunnerDrainCounts $snapshot
+        Write-Output ('REMOTION2846_FENCED_GOVERNOR='+(@{active_jobs=$snapshot.active_jobs;queued_jobs=$snapshot.queued_jobs;active_worker_heavy=$snapshot.active_worker_heavy}|ConvertTo-Json -Compress))
+        if($snapshot.active_worker_heavy -eq 0 -and @($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0){
+            $stable++
+        }else{$stable=0}
+        if($stable -ge 3){return}
+        Start-Sleep -Seconds 3
+    }while($timer.Elapsed.TotalSeconds -lt 90)
+    throw 'dual_governor_busy'
+}

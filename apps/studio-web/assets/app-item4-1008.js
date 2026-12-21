@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1208-factory-outage-retry-2959";
+  const BUILD_ID = "item4-0.6.1228-home-section-refresh";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -747,6 +747,21 @@
       return;
     }
     if (selectedProfileId !== profile.id) {
+      dashboardCache = {metrics:{},ideas:[],content:[],outputs:[]};
+      dashboardLastRefreshAt = 0;
+      dashboardInflight = null;
+      ideasLoadFlight = null; ideasLoadGeneration++; ideasVerifiedScope = "";
+      productionDraftFlight = null; productionDraftGeneration++; productionDraftVerifiedScope = "";
+      pipelineDemandFlight = null;
+      ideasCache = [];
+      for (const id of ["ideasList","productionRequestList","operationsQueueSummary"]) {
+        const node = $(id); if(node) { node.removeAttribute("inert"); node.replaceChildren(); }
+      }
+      operationsQualityDeskSnapshot = null;
+      operationsQualityActivitySnapshot = null;
+      operationsQueueRows = [];
+      operationsQueueBundles = {rendering:[],publishing:[],end_to_end:[]};
+      dashboardLoadGeneration++;
       pipelineManualAllProfiles = false;
       pipelineOwnerActionRequestGeneration += 1;
       profileFeedbackRevision += 1;
@@ -797,6 +812,7 @@
       if (select && select.value !== profile.id) select.value = profile.id;
     });
     syncOperationsProfileContext(profile);
+    window.StudioStoryFirstProfileChanged?.();
     if (reload) {
       const page = activeNavPage();
       if (page) loadPage(page);
@@ -1077,7 +1093,7 @@
     }
     if (next === "operations") {
       const parsed = parseOperationsLocation();
-      showOperationsView(parsed.view, parsed.tab);
+      showOperationsView(parsed.view, parsed.tab, {skipLoad:true});
     }
     loadPage(isHubPage(next) ? "home" : next);
     scrollStudioToTop();
@@ -1326,6 +1342,7 @@
   });
 
   $("operationsProfilesRefresh")?.addEventListener("click", () => { loadOperationsProfilesPanel().catch(() => {}); });
+  $("operationsIntakeRefresh")?.addEventListener("click", () => refreshLibraryIntakeForm().catch(()=>{}));
   $("operationsQueueRefresh")?.addEventListener("click", () => {
     loadOperationsQueue().catch(() => {});
   });
@@ -1440,42 +1457,28 @@
       intakeFormRefreshTimer = null;
     }
   }
-  function startIntakeFormRefresh() {
-    if (intakeFormRefreshTimer) return;
-    intakeFormRefreshTimer = setInterval(() => {
-      refreshLibraryIntakeForm().catch(() => {});
-    }, INTAKE_FORM_REFRESH_MS);
-  }
+  function startIntakeFormRefresh() { stopIntakeFormRefresh(); }
   async function refreshLibraryIntakeForm() {
     if (activeNavPage() !== "operations" || document.hidden) return;
     if (intakeFormRefreshInFlight || intakePollTimer) return;
     intakeFormRefreshInFlight = true;
+    const scope = selectedProfileId;
+    noteInventoryCheck("operationsIntakeFreshness", scope, "loading");
     try {
       const qs = intakePollStartedAt
         ? `?started_at=${encodeURIComponent(intakePollStartedAt)}`
         : "";
       const status = await api(`/api/operations/intake${qs}`);
-      if (status.library_intake) renderLibraryIntakeNotice(status.library_intake);
+      if (scope !== selectedProfileId || activeNavPage() !== "operations") return;
+      if (status.library_intake) { renderLibraryIntakeNotice(status.library_intake); noteInventoryCheck("operationsIntakeFreshness", selectedProfileId, "checked"); }
+      else noteInventoryCheck("operationsIntakeFreshness", scope, "unverified");
       if (intakePollStartedAt && !intakeIsFinished(status)) showIntakeProgress(status);
     } catch {
-      /* keep the last successful intake snapshot */
+      if (scope === selectedProfileId && activeNavPage() === "operations") noteInventoryCheck("operationsIntakeFreshness", scope, "failed"); // keep the last successful intake snapshot
     } finally {
       intakeFormRefreshInFlight = false;
     }
   }
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      stopIntakeFormRefresh();
-      stopOperationsQualityPoll();
-      return;
-    }
-    if (activeNavPage() === "operations") {
-      startIntakeFormRefresh();
-      startOperationsQualityPoll();
-      refreshLibraryIntakeForm().catch(() => {});
-      refreshOperationsQualityAgent({ silent: true }).catch(() => {});
-    }
-  });
   function intakeIsFinished(status) {
     return Boolean(status?.complete || status?.failed || status?.a2?.result === "empty");
   }
@@ -1561,7 +1564,7 @@
           return !finished && !/_compressed/i.test(String(row?.name || ""));
         });
       renderOperationsOversized(oversized, operationsCanCompress, jobs);
-      syncCompressionPoll(jobs.length > 0 || operationsOversizedCache.length > 0);
+      syncCompressionPoll(jobs.length > 0);
     } catch {
       /* keep the last banner until the next refresh */
     }
@@ -2328,6 +2331,9 @@
   }
 
   function applyOperationsNavVisibility(session, { failOpen = false } = {}) {
+    document.querySelectorAll("[data-work-activity]").forEach(panel => {
+      panel.hidden = session?.authorized !== true || session?.permissions?.tenant_admin !== true;
+    });
     const navOps = $("navOperations");
     const footerOps = $("footerOperations");
     const navFactory = $("navFactory");
@@ -2420,6 +2426,10 @@
     return isHubPage(studioPage);
   }
 
+  function noteInventoryCheck(id, scope, state, observedAt = null) {
+    window.StudioDemandRefresh?.note(id, String(scope || ""), state, observedAt);
+  }
+
   function stopDashboardPoll() {
     if (dashboardPollTimer) {
       clearTimeout(dashboardPollTimer);
@@ -2435,23 +2445,7 @@
   }
 
   function scheduleDashboardPoll() {
-    if (dashboardPollTimer) {
-      clearTimeout(dashboardPollTimer);
-      dashboardPollTimer = null;
-    }
-    if (!homePageActive() || document.hidden) {
-      stopDashboardPoll();
-      return;
-    }
-    // Wall-clock cadence: tick even when Airtable is slow. Snapshot polls skip rebuilds.
-    // Skip overlapping fetches so polls cannot stack and starve the loop.
-    dashboardPollTimer = setTimeout(() => {
-      dashboardPollTimer = null;
-      if (!homePageActive() || document.hidden) return;
-      const tick = dashboardInflight ? Promise.resolve() : loadDashboard(true, { snapshotOnly: true });
-      Promise.resolve(tick).finally(scheduleDashboardPoll);
-    }, dashboardPollDelayMs);
-    updateDashboardLiveHint();
+    stopDashboardPoll(); // display inventory is demand-only
   }
 
   function ensureDashboardPoll() {
@@ -2551,35 +2545,42 @@
   }
 
   async function loadDashboard(force = false, { snapshotOnly = false } = {}) {
+    // The replaced single-profile cards are deliberately hidden by Home CSS.
+    // Do not query their oversized output and Idea inventories on navigation
+    // or after unrelated mutations when no visible section consumes them.
+    const legacyCards = $("studioHubScheduled")?.closest(".studio-hub-hello");
+    if (!legacyCards || getComputedStyle(legacyCards).display === "none") return;
     const key = selectedProfileId || "default";
     // Background polls coalesce. Refresh / force always starts a new read.
-    if (!force && dashboardInflight && dashboardInflightKey === key) {
+    if (!homePageActive()) return;
+    if (dashboardInflight && dashboardInflightKey === key) {
       ensureDashboardPoll();
       updateDashboardLiveHint();
       return dashboardInflight;
     }
     const generation = ++dashboardLoadGeneration;
     const run = (async () => {
+      noteInventoryCheck("homeLegacyFreshness", key, "loading");
       updateDashboardLiveHint();
       try {
         // Lean Pipeline outputs feed powers Scheduled counts + metric cards only.
         // The old Home "Recent platform outputs" table was removed — Joseph never used it.
-        const stamp = Date.now();
         const [outputsSettled, ideasSettled] = await Promise.all([
           // Fail soft fast on home — long retries left cards stuck on stale zeros.
-          api(`/api/outputs?limit=250${snapshotOnly ? "&refresh=0" : ""}&_=${stamp}`, { timeoutMs: 8000, retries: 0 }).then(
+          api(`/api/outputs?limit=250`, { timeoutMs: 8000, retries: 0 }).then(
             (value) => ({ ok: true, value }),
             (error) => ({ ok: false, error }),
           ),
-          api(`/api/ideas?limit=100${snapshotOnly ? "&refresh=0" : ""}&_=${stamp}`, { timeoutMs: 8000, retries: 0 }).then(
+          api(`/api/ideas?limit=100`, { timeoutMs: 8000, retries: 0 }).then(
             (value) => ({ ok: true, value }),
             (error) => ({ ok: false, error }),
           ),
         ]);
-        if (generation !== dashboardLoadGeneration) return;
-        if (!outputsSettled.ok) throw outputsSettled.error || new Error("Outputs unavailable");
+        if (generation !== dashboardLoadGeneration || key !== (selectedProfileId || "default")) return;
+        if (!outputsSettled.ok || !Array.isArray(outputsSettled.value?.records)) throw outputsSettled.error || new Error("Outputs unavailable");
         const outputs = Array.isArray(outputsSettled.value?.records) ? outputsSettled.value.records : [];
         if (outputsSettled.value?.refreshing && !outputs.length) {
+          noteInventoryCheck("homeLegacyFreshness", key, "unverified");
           renderScheduledContentOverview(dashboardCache.outputs || []);
           renderDashboardMetrics();
           updateDashboardLiveHint();
@@ -2599,18 +2600,26 @@
           outputs,
         };
         dashboardLastRefreshAt = Date.now();
+        noteInventoryCheck("homeLegacyFreshness", key, ideasSettled.ok && Array.isArray(ideasSettled.value?.records) && !ideasSettled.value?.stale && !outputsSettled.value?.stale && !outputsSettled.value?.refreshing ? "checked" : "unverified");
         dashboardPollDelayMs = DASHBOARD_POLL_MS;
         renderScheduledContentOverview(outputs);
         renderDashboardMetrics();
         updateDashboardLiveHint();
       } catch (e) {
         if (generation !== dashboardLoadGeneration) return;
+        noteInventoryCheck("homeLegacyFreshness", key, "failed");
         dashboardPollDelayMs = Math.min(
           DASHBOARD_POLL_MAX_MS,
           Math.max(DASHBOARD_POLL_MS, dashboardPollDelayMs * 2),
         );
-        renderScheduledContentOverview(dashboardCache.outputs || []);
-        renderDashboardMetrics();
+        if (dashboardLastRefreshAt) {
+          renderScheduledContentOverview(dashboardCache.outputs || []);
+          renderDashboardMetrics();
+        } else {
+          const scheduled = $("studioHubScheduled"), metrics = $("metrics");
+          if (scheduled) scheduled.textContent = "Inventory unavailable · Refresh";
+          if (metrics) metrics.textContent = "Inventory unavailable · Refresh";
+        }
         updateDashboardLiveHint();
       }
     })();
@@ -3831,6 +3840,165 @@
     return [...rows.values()];
   }
 
+  function flaggedIdeaPhoto(idea, id) {
+    const pending = idea?.selected_vo_pending;
+    const failure = pending?.preparation_failure;
+    if (pending?.status !== "blocked" || !id || failure?.asset_id !== id ||
+        !["overlay_review","asset_policy_rejected"].includes(failure.code)) return "";
+    const index = idea.library_asset_ids?.indexOf(id) ?? -1;
+    if (index < 0 || (failure.position != null && failure.position !== index + 1)) return "";
+    return "Photo " + (index + 1) + " · " + (failure.code === "overlay_review"
+      ? "Possible external watermark or overlay" : "Photo failed the asset policy check");
+  }
+
+  function replacementSelection(idea, original, next, expected) {
+    if (!candidateMediaUiAllowed(idea) || idea.is_on_hold || !flaggedIdeaPhoto(idea, original) ||
+        !sameOrderedIdeaMedia(idea.library_asset_ids, expected))
+      throw Error("Selection changed or locked. Reopen Manage to check the current photos.");
+    if (!next || expected.includes(next)) throw Error("Choose a different photo outside this selection.");
+    return expected.with(expected.indexOf(original), next);
+  }
+
+  function openFlaggedPhotoPicker(idea, original) {
+    const expected = idea.library_asset_ids.slice();
+    const profile = selectedProfileId;
+    const dialog = document.createElement("dialog");
+    dialog.className = "idea-library-picker";
+    dialog.style.cssText = "width:min(92vw,620px);max-height:85dvh;overflow:auto;box-sizing:border-box;margin:auto;background:Canvas;color:CanvasText";
+    dialog.innerHTML = `<h3>Replace photo ${expected.indexOf(original.id)+1}</h3>
+      <div style="display:flex;gap:1rem">
+        <div>Original<br><img width="100" height="90" style="object-fit:contain" alt="Original"></div>
+        <div>Replacement<br><img width="100" height="90" style="object-fit:contain" alt="Replacement" hidden></div>
+      </div>
+      <form><input type="search" aria-label="Search existing photos" placeholder="Search existing photos" required maxlength="120">
+        <button type="submit">Search</button></form>
+      <label>Add a new photo <input style="max-width:100%" type="file" accept="image/*"></label>
+      <p role="status"></p>
+      <button type="button" data-save disabled>Save replacement</button>
+      <button type="button" data-cancel>Cancel</button>
+      <div data-results></div>`;
+    const find = selector => dialog.querySelector(selector);
+    const [before, after] = dialog.querySelectorAll("img");
+    before.src = ideaLibraryPreviewUrl(original);
+    const status = find("[role=status]"), results = find("[data-results]"), save = find("[data-save]");
+    const recheck = !managedIdeaDraftDirty() && !managedIdeaProductionDirty() && automaticSelectedVoEligible(idea) && idea.production_mode === "automatic" &&
+      idea.content_type === "Vertical Short Video" && idea.include_voiceover !== "No";
+    if (recheck) save.textContent = "Save and retry Automatic Production";
+    let choice, busy = false;
+    function choose(item) {
+      choice = item;
+      after.hidden = !item;
+      if (item) after.src = item.file ? item.preview_url : ideaLibraryPreviewUrl(item);
+      save.disabled = busy || !item;
+      status.textContent = item?.name || "";
+      results.querySelectorAll("[data-library-id]").forEach(card => {
+        card.dataset.selected = String(card.dataset.libraryId === item?.id);
+        card.querySelector("input").checked = card.dataset.selected === "true";
+      });
+    }
+    async function run(action) {
+      if (busy) return;
+      busy = true;
+      dialog.querySelectorAll("button,input").forEach(el => el.disabled = true);
+      try { await action(); }
+      catch (error) { status.textContent = error.message || "Unable to confirm the change. Reopen Manage to verify."; }
+      finally {
+        busy = false;
+        dialog.querySelectorAll("button,input").forEach(el => el.disabled = false);
+        save.disabled = !choice;
+      }
+    }
+    find("form").onsubmit = event => {
+      event.preventDefault();
+      const query = find("[type=search]").value.trim();
+      if (!query) return;
+      run(async () => {
+        results.replaceChildren();
+        choose(null);
+        status.textContent = "Searching…";
+        const pack = await fetchIdeaLibrarySuggested(idea.id, query, true);
+        const photos = mergeLibraryPickerItems(pack.suggested, pack.matches, []).filter(item =>
+          !expected.includes(item.id) && !item.candidate_media_block_reason &&
+          (item.media_class ? item.media_class === "Image" : ["image","photo"].includes(item.media_kind))).slice(0,12);
+        status.textContent = photos.length ? "Select a photo below." : "No eligible photos found. Try another name or add a photo.";
+        if (!photos.length) return;
+        results.innerHTML = renderLibraryPickerSections(photos, new Set(), new Set(), "data-library-id", {flat:true});
+        bindLibraryPickerPreviews(results, photos);
+        results.querySelectorAll("[data-library-id]").forEach((card,i) => {
+          card.onclick = () => choose(photos[i]);
+          card.onkeydown = e => { if (["Enter"," "].includes(e.key)) { e.preventDefault(); choose(photos[i]); } };
+        });
+      });
+    };
+    find("[type=file]").onchange = event => {
+      const file = event.target.files[0];
+      event.target.value = "";
+      if (!file) return;
+      choose(null);
+      if (file.size > 25*1024*1024) { status.textContent = "Choose a photo under 25 MB."; return; }
+      const url = URL.createObjectURL(file);
+      dialog.addEventListener("close", () => URL.revokeObjectURL(url), {once:true});
+      choose({file, name:file.name, preview_url:url});
+
+    };
+    save.onclick = () => run(async () => {
+      const current = () => {
+        if (activeIdea?.id !== idea.id || selectedProfileId !== profile || managedCandidateMediaDirty() ||
+            candidateMediaBusy || ideaDirectUploadBusy || selectedVoInFlight.has(idea.id) || prepareReviewInFlight.has(idea.id))
+          throw Error("Finish other media changes and reopen Manage before replacing this photo.");
+        return activeIdea;
+      };
+      current();
+      if (choice.file) {
+        const form = new FormData(), profileId = idea.content_profile_links[0];
+        form.append("files", choice.file, choice.name);
+        form.append("content_profile_id", profileId);
+        form.append("batch_name", String(idea.primary_location || idea.title || choice.name).slice(0,120));
+        form.append("batch_count", "1");
+        status.textContent = "Uploading and checking photo…";
+        const receipt = await uploadLibraryFileWithProgress(form, {profileId,file:choice.file});
+        const ids = collectLibraryClassifyIds(receipt);
+        if (ids.length !== 1) throw Error("Upload not verified. Check the library before uploading again.");
+        choice = {id:ids[0],name:choice.name};
+      }
+      const live = current();
+      const ids = replacementSelection(live, original.id, choice.id, expected);
+      candidateMediaBusy = true;
+      try {
+        status.textContent = "Checking and saving replacement…";
+        const record = await commitManagedCandidateSelection(live, ids);
+        if (activeIdea?.id !== idea.id || selectedProfileId !== profile) return dialog.close();
+        ideaLibraryLoadSequence++;
+        clearTimeout(ideaLibrarySearchTimer);
+        resetIdeaLibraryPicker();
+        ideaLibrarySelected = new Set(ids);
+        ideaAssignedAssetLoadSequence++;
+        ideaAssignedMediaLoading = false;
+        ideaAssignedMediaMetadata.delete(original.id);
+        ideaAssignedMediaMetadata.set(choice.id, choice);
+        ideaAssignedDraftAssets = [];
+        activeIdea = record;
+        renderIdeaMatchedPhotos(record);
+        syncOrdinaryIdeaModeControls(record);
+        if ($('ideaWorkflowSummary')) $('ideaWorkflowSummary').innerHTML = ideaWorkflowMarkup(record);
+        refreshIdeaListRow(record);
+        dialog.close();
+        setManageMessage("Replacement saved. Photo eligibility checked. Full visual review runs during preparation.", "success");
+        if (recheck && automaticSelectedVoEligible(record) && record.production_mode === "automatic" &&
+            record.content_type === "Vertical Short Video" && record.include_voiceover !== "No" &&
+            !managedIdeaDraftDirty() && !managedIdeaProductionDirty()) {
+          candidateMediaBusy = false;
+          await createAutomaticSelectedVo(record, {replacement:true});
+        }
+      } finally { candidateMediaBusy = false; syncIdeaLibraryContinue(); syncPrepareReviewControl(activeIdea); }
+    });
+    find("[data-cancel]").onclick = () => dialog.close();
+    dialog.oncancel = event => { if (busy) event.preventDefault(); };
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
   function renderIdeaMatchedPhotos(idea) {
     const wrap = $("ideaMatchedPhotos");
     const grid = $("ideaMatchedPhotosGrid");
@@ -3848,7 +4016,7 @@
           ? "Checking assigned assets in the linked Production draft…"
           : "No assets are currently assigned. Use Add new media or Use existing to attach photos and clips.");
     grid.innerHTML = items.map((item, index) => {
-      const name = String(item.name || item.filename || item.file_name || `Asset ${index + 1}`).trim();
+      const name = String(item.name || item.filename || item.file_name || (flaggedIdeaPhoto(idea,item.id) && idea.selected_vo_pending.preparation_failure.asset_name) || `Asset ${index + 1}`).trim();
       const video = String(item.media_kind || item.kind || "").toLowerCase() === "video"
         || String(item.mime_type || "").toLowerCase().startsWith("video/")
         || /\.(mp4|mov|m4v|webm)$/i.test(name);
@@ -3864,13 +4032,23 @@
         : (preview
             ? `<img src="${escapeHtml(preview)}" alt="${escapeHtml(name)}" loading="eager" decoding="async">`
             : `<span class="idea-library-card-fallback">Photo preview unavailable</span>`);
-      return `<div class="idea-library-card" data-library-id="${escapeHtml(item.id)}" data-selected="true">
+      const card = `<div class="idea-library-card" data-library-id="${escapeHtml(item.id)}" data-selected="true">
         ${media}
         ${video ? '<em class="idea-library-card-tag">Clip</em>' : ""}
         ${item.quality_warning === "Low Quality" ? '<em class="idea-library-card-tag">Low quality · manual choice</em>' : ""}
+        ${item.relevance_warning === "Wrong Subject" ? '<em class="idea-library-card-tag">Possible subject mismatch · manual choice</em>' : ""}
         <span>${escapeHtml(name)}</span>
       </div>`;
+      const flag = flaggedIdeaPhoto(idea, item.id);
+      if (!flag) return card;
+      const action = candidateMediaUiAllowed(idea) && !idea.is_on_hold
+        ? '<button type="button" data-replace-photo="' + index + '">Replace image</button>'
+        : 'Selection locked. Review the hold or linked Production request.';
+      return '<div style="min-width:0">' + card + '<p><strong>' + escapeHtml(flag) + '</strong></p>' + action + '</div>';
     }).join("");
+    grid.querySelectorAll("[data-replace-photo]").forEach(button => {
+      button.onclick = () => openFlaggedPhotoPicker(idea, items[Number(button.dataset.replacePhoto)]);
+    });
     bindLibraryPickerPreviews(grid, items);
     item4BindClipPlayers(grid);
   }
@@ -3882,6 +4060,8 @@
     const assignedIds = ideaLibraryIdsFromIdea(idea);
     const requestId = String(idea?.production_request_id || "").trim();
     if (!assignedIds.length && !requestId) return;
+    // Flagged stills already have exact preview URLs. Avoid both broad enrichment reads.
+    if (!requestId && candidateMediaUiAllowed(idea) && automaticSelectedVoIds(idea).some(id => flaggedIdeaPhoto(idea,id))) return;
     ideaAssignedMediaLoading = true;
     renderIdeaMatchedPhotos(idea);
     // Fetch metadata only for actual existing links. Suggestions are NOT assignments.
@@ -4017,11 +4197,15 @@
     const progress = Number(p.prepared_count)>0 ? Number(p.prepared_count)+" prepared photos saved" : "";
     const failures={visual_screen_unavailable:"Visual screening service unavailable",overlay_review:"Photo needs overlay review",asset_policy_rejected:"Photo is not eligible",watermark_service_failed:"Watermark service failed",prepared_asset_changed:"Previously prepared photo changed",checkpoint_unconfirmed:"Preparation checkpoint not confirmed",preparation_incomplete:"Photo preparation incomplete"};
     const failure=p.preparation_failure;
+    if (failure?.asset_id && Array.isArray(idea.library_asset_ids) && !idea.library_asset_ids.includes(failure.asset_id))
+      return "Previous check refers to a removed photo. Prepare again to check the saved selection.";
     Object.assign(failures,{asset_missing:"Assigned photo no longer available",asset_profile_mismatch:"Photo belongs to a different profile",asset_rights_unverified:"Photo usage rights not cleared",asset_new_media_required:"Photo predates this new-media brief",request_ownership_conflict:"Existing Production request requires reconciliation",request_review_unverified:"Request rejected; exact cause not recorded"});
     const exact=failures[failure?.code] ? failures[failure.code]+(failure.asset_name?" — "+failure.asset_name:"")+(Number.isInteger(failure.position)?` (photo ${failure.position})`:"") :
       p.status==="blocked"&&p.reason==="review_required"?"Exact cause was not recorded; no photo has been identified":"";
     const action=p.status!=="blocked"?"":failure?.asset_id&&["asset_missing","asset_profile_mismatch","asset_rights_unverified","asset_new_media_required","asset_policy_rejected","overlay_review","prepared_asset_changed"].includes(failure.code)
-      ?"In Manage, find the named photo in the assigned selection; remove or correct it in Asset Manager, save, then Create VO timeline."
+      ? (candidateMediaUiAllowed(idea)
+        ? "In Manage, use Replace image on the flagged photo when available. Otherwise use Use existing and Save selection to Idea."
+        : "Photo selection is locked here. Open in Drive to inspect the photo. The existing selection needs review before production can resume. Do not delete the shared asset.")
       :p.reason==="review_required"||p.reason==="service_recovery_exhausted"||p.reason==="admission_configuration_requires_review"||failure?.code==="request_ownership_conflict"
         ?"Technical investigation required. Do not remove photos unless a specific asset is identified."
         :p.reason==="authorization_changed"?"Check profile access and production permissions before retrying."
@@ -4034,7 +4218,7 @@
     const count = automaticSelectedVoIds(idea).length;
     return automaticSelectedVoCandidate(idea) && idea?.selected_vo_pending?.status !== "queued" && count >= 2 && count <= 10;
   }
-  async function createAutomaticSelectedVo(idea, {fromPrepare = false} = {}) {
+  async function createAutomaticSelectedVo(idea, {fromPrepare = false, replacement = false} = {}) {
     const button = $(fromPrepare ? "prepareIdeaToReviewButton" : "createIdeaTimelineButton");
     const state = fromPrepare ? prepareReviewState(idea) : null;
     const notify = fromPrepare ? setPrepareReviewMessage : setManageMessage;
@@ -4070,7 +4254,8 @@
         updateIdeaDrawer(result.record);
         notify(result.message || "Voiceover saved. Studio will prepare the video for Approval Factory. Nothing publishes.", "success");
       } else setIdeasAutonomousMessage(result.message || "Voiceover saved for Automatic Production.", "success");
-      await Promise.all([loadIdeas(), loadDashboard()]).catch(() => {});
+      if (replacement) refreshIdeaListRow(result.record);
+      else await Promise.all([loadIdeas(), loadDashboard()]).catch(() => {});
     } catch (error) {
       if (activeIdea?.id === idea.id) notify(error.message || "Voiceover handoff not confirmed. Reopen Manage before retrying.", "error-text");
       else setIdeasAutonomousMessage(error.message || "Voiceover handoff not confirmed. Reopen Manage before retrying.", "error-text");
@@ -4611,6 +4796,8 @@
     $("ideaManageDrawer").classList.add("open");
     $("ideaManageDrawer").setAttribute("aria-hidden", "false");
     document.body.classList.add("drawer-open");
+    managedIdeaPollStartedAt = Date.now();
+    scheduleIdeasPoll();
     // Paint persisted asset IDs immediately; enrich labels/clip thumbnails without blocking Manage.
     hydrateIdeaAssignedAssets(idea).catch((error) => {
       console.warn("Manage Idea assigned media hydration failed", error);
@@ -4652,6 +4839,7 @@
     $("ideaDrawerBackdrop").hidden = true;
     document.body.classList.remove("drawer-open");
     activeIdea = null;
+    stopIdeasPoll();
     setManageMessage();
     return true;
   }
@@ -17212,6 +17400,9 @@ function timedScriptAssetLabel(asset, index) {
       if (item.quality_warning === "Low Quality") {
         tags.push('<em class="idea-library-card-tag" title="Lower quality may reduce final image clarity. You can still select it manually.">Low quality · manual choice</em>');
       }
+      if (item.relevance_warning === "Wrong Subject") {
+        tags.push('<em class="idea-library-card-tag" title="Subject relevance is advisory. You may select this image and review it at final approval.">Possible subject mismatch · manual choice</em>');
+      }
       const blocked = idAttr === "data-library-id" && !checked && Boolean(item.candidate_media_block_reason);
       if (item.candidate_media_block_reason && idAttr === "data-library-id") tags.push(`<em class="idea-library-card-tag" title="${escapeHtml(item.candidate_media_block_reason)}">${escapeHtml(item.candidate_media_block_reason)}</em>`);
       else if (item.media_kind === "graphic") tags.push(`<em class="idea-library-card-tag">Graphic · not a photo</em>`);
@@ -18951,19 +19142,32 @@ function timedScriptAssetLabel(asset, index) {
     return !new Set(["production", "review", "approved", "publishing", "complete"]).has(stage);
   }
 
-  async function loadProductionRequests({ silent = false } = {}) {
+  let productionDraftFlight = null, productionDraftVerifiedScope = "", productionDraftGeneration = 0;
+  function loadProductionRequests(options = {}) {
+    const scope=selectedProfileId;
+    if (productionDraftFlight?.scope===scope) return productionDraftFlight.promise;
+    const generation=++productionDraftGeneration;
+    const flight={scope,promise:loadProductionRequestsOnce(options,scope,generation)};
+    productionDraftFlight=flight;
+    flight.promise.finally(()=>{if(productionDraftFlight===flight)productionDraftFlight=null;}).catch(()=>{});
+    return flight.promise;
+  }
+  async function loadProductionRequestsOnce({ silent = false } = {}, scope, generation) {
     const target = $("productionRequestList");
+    noteInventoryCheck("productionDraftFreshness", scope, "loading");
     const listPanel = $("productionRequestListPanel");
     if (!target) return;
     if (silent && item4Uploading) return;
-    if (!silent) target.innerHTML = '<div class="empty production-empty"><strong>Loading drafts…</strong></div>';
+    const keep = productionDraftVerifiedScope === scope;
+    if (!silent && !keep) target.innerHTML = '<div class="empty production-empty"><strong>Loading drafts…</strong></div>';
     try {
-      const profile = selectedProfileId;
-      const result = await api("/api/production-requests?limit=100");
-      if (profile !== selectedProfileId) return;
+      const result = await api("/api/production-requests?limit=100", {retries:0});
+      if (scope !== selectedProfileId || generation!==productionDraftGeneration) return;
       if (result?.production_mode_scope !== "manual" || !Array.isArray(result.records)) {
         throw new Error("Manual Production authority could not be verified. No requests were opened.");
       }
+      productionDraftVerifiedScope=scope;
+      noteInventoryCheck("productionDraftFreshness", scope, "checked");
       const drafts = result.records.filter(record => record.production_mode === "manual" && record.production_source === "idea" && productionRequestIsOpenDraft(record));
       if (listPanel) listPanel.hidden = !drafts.length;
       if (!drafts.length) {
@@ -19060,8 +19264,12 @@ function timedScriptAssetLabel(asset, index) {
       });
       productionDecorateTooltips(target);
     } catch (e) {
+      if (scope !== selectedProfileId || generation!==productionDraftGeneration) return;
+      noteInventoryCheck("productionDraftFreshness", scope, "failed");
+      // Draft controls cannot remain actionable on unverified authority.
       if (listPanel) listPanel.hidden = false;
-      target.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`;
+      if (keep) target.querySelectorAll("[data-pr-id]").forEach(button=>{button.disabled=true;});
+      else target.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`;
     }
   }
 
@@ -19442,6 +19650,38 @@ function timedScriptAssetLabel(asset, index) {
       (p.warning?'<div class="idea-workflow-warning">'+escapeHtml(p.warning)+'</div>':'')+'</div>';
   }
 
+  // Explicit diagnostic only: no polling, no global list, no retry/mutation.
+  async function checkIdeaProductionProgress(button) {
+    const id=button.dataset.ideaDiagnostic;
+    const result=button.parentElement?.querySelector("[data-idea-diagnostic-result]");
+    if(!result||!/^rec[A-Za-z0-9]{14}$/.test(id||"")||button.disabled)return;
+    button.disabled=true;
+    result.textContent="Checking saved production progress…";
+    try {
+      const data=await api("/api/admin/ready-production-diagnostic?ideas="+encodeURIComponent(id)+"&job_only=1",{timeoutMs:10000,retries:0});
+      const job=Array.isArray(data?.jobs)?data.jobs.find(row=>row.idea_id===id):null;
+      if(!result.isConnected)return;
+      if(!job||!job.found) {result.textContent=job?.read_error||"No dispatcher receipt found. Production progress is not verified yet.";return;}
+      const readable=value=>String(value||"").replaceAll("_"," ");
+      const lines=[readable(job.status)+(job.stage?" — "+readable(job.stage):"")];
+      if(job.last_error)lines.push((job.status==="running"?"Previous error: ":"Reason: ")+job.last_error);
+      else if(job.completed_reason)lines.push("Reason: "+readable(job.completed_reason));
+      else if(job.stage==="production_backpressure"&&job.pressure_reason)lines.push("Reason: "+readable(job.pressure_reason));
+      else if(job.consecutive_admission_deferrals>0&&job.last_admission_denial)lines.push("Reason: "+readable(job.last_admission_denial));
+      if(job.plan_check_reason)lines.push("Plan: "+readable(job.plan_check_reason));
+      if(Number.isInteger(job.expected_output_count)&&Number.isInteger(job.output_count))
+        lines.push(job.output_count+" / "+job.expected_output_count+" physical outputs");
+      if(job.missing_output_routes?.length)lines.push("Missing: "+job.missing_output_routes.join(", "));
+      if(job.pending_output_routes?.length)lines.push("Not at final review: "+job.pending_output_routes.join(", "));
+      if(job.repeated_asset_blocker_count>1)lines.push("Unchanged asset blocker: "+job.repeated_asset_blocker_count+" checks; revalidation slowed");
+      if(job.next_attempt_ms>Date.now()&&["retry_wait","awaiting_review","queued"].includes(job.status))
+        lines.push("Next eligible check: "+formatStudioDateTime(new Date(job.next_attempt_ms).toISOString()));
+      if(job.updated_at)lines.push("Receipt: "+formatStudioDateTime(job.updated_at));
+      result.textContent=lines.join(" · ");
+    }catch(error){if(result.isConnected)result.textContent=error?.message||"Production diagnostic unavailable.";}
+    finally{button.disabled=false;}
+  }
+
   function ideaRowHtml(r) {
     const promote = ideaShowPromoteAction(r)
       ? `<button type="button" class="manage-button promote-row-button" data-idea-id="${escapeHtml(r.id)}" data-idea-action="promote">Promote</button>`
@@ -19470,9 +19710,11 @@ function timedScriptAssetLabel(asset, index) {
       ? `<div class="subtle">Asset plan: ${escapeHtml(r.asset_readiness)}${sourceLabel ? " · " + escapeHtml(sourceLabel) : ""}${checklist.length ? " · Capture: " + escapeHtml(checklist.join("; ")) : ""}</div>`
       : "";
     const watchMarkup = ideaInlineWatchHtml(r,{showProgress:false,compact:true});
+    const progress=typeof studioSession!=="undefined"&&studioSession?.permissions?.tenant_admin&&r.production_mode==="automatic"
+      ? `<div class="subtle"><button type="button" class="manage-button" data-idea-diagnostic="${escapeHtml(r.id)}">Check production progress</button><div role="status" aria-live="polite" data-idea-diagnostic-result></div></div>` : "";
     const secondary = deleteAction+promote+timeline;
     const more = secondary ? `<details class="idea-more-actions"><summary aria-label="More actions" title="More actions">⋯</summary><div class="idea-more-panel">${secondary}</div></details>` : "";
-    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="idea-card-meta">${numericId ? `<span>#${numericId}</span>` : ""}<span class="idea-card-status">${badge(ideaStatusLabel(r))}</span></div><div class="title-cell">${title}</div>${ideaWorkflowMarkup(r,{watchMarkup})}${ideaDetailsHtml(r, assetPlan)}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${findImages}${more}</div></div></td></tr>`;
+    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="idea-card-meta">${numericId ? `<span>#${numericId}</span>` : ""}<span class="idea-card-status">${badge(ideaStatusLabel(r))}</span></div><div class="title-cell">${title}</div>${ideaWorkflowMarkup(r,{watchMarkup})}${ideaDetailsHtml(r, assetPlan)}${progress}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${findImages}${more}</div></div></td></tr>`;
   }
 
   function upsertIdeaInCache(record) {
@@ -19579,6 +19821,9 @@ function timedScriptAssetLabel(asset, index) {
         if (details.open) expandedIdeaDetails.add(details.dataset.ideaDetails);
         else expandedIdeaDetails.delete(details.dataset.ideaDetails);
       });
+    });
+    scope.querySelectorAll("[data-idea-diagnostic]").forEach(button => {
+      button.addEventListener("click",event=>{event.preventDefault();event.stopPropagation();void checkIdeaProductionProgress(button);});
     });
     scope.querySelectorAll("[data-idea-mode]").forEach(input => {
       input.addEventListener("change", event => {
@@ -19845,10 +20090,23 @@ function timedScriptAssetLabel(asset, index) {
     });
   }
 
-  async function loadIdeas() {
-    const target = $("ideasList"), profile=selectedProfileId;
+  let ideasLoadFlight = null, ideasVerifiedScope = "", ideasLoadGeneration = 0;
+  function loadIdeas() {
+    const scope = selectedProfileId;
+    if (ideasLoadFlight?.scope === scope) return ideasLoadFlight.promise;
+    const generation = ++ideasLoadGeneration;
+    const flight = { scope, promise: loadIdeasOnce(scope, generation) };
+    ideasLoadFlight = flight;
+    flight.promise.finally(() => { if (ideasLoadFlight === flight) ideasLoadFlight = null; });
+    return flight.promise;
+  }
+  async function loadIdeasOnce(profile, generation) {
+    const target = $("ideasList");
+    if (!target) return;
+    const keep = ideasVerifiedScope === profile && !!target.querySelector("table");
+    noteInventoryCheck("ideasInventoryFreshness", profile, "loading");
     existingIdeaModeChoiceAvailable=false;
-    target.innerHTML = '<div class="empty">Loading ideas…</div>';
+    if (!keep) target.innerHTML = '<div class="empty">Loading ideas…</div>';
     try {
       // The ordinary list route is intentionally stale-while-revalidate.
       // Intake is an administrative lifecycle screen: never classify a
@@ -19857,7 +20115,7 @@ function timedScriptAssetLabel(asset, index) {
         api("/api/ideas?limit=100&unpromoted=1&fresh=1", { timeoutMs: 20000, retries: 1 }),
         api("/api/production-mode/capabilities",{timeoutMs:8000,retries:0}).catch(()=>null),
       ]);
-      if(profile!==selectedProfileId)return;
+      if(profile!==selectedProfileId || generation!==ideasLoadGeneration)return;
       existingIdeaModeChoiceAvailable=caps?.existing_idea_mode_transition_enabled===true;
       // The list already fetches the same capabilities as Manage. Apply the
       // verified guard before rendering workflow labels, including first load.
@@ -19866,15 +20124,30 @@ function timedScriptAssetLabel(asset, index) {
         throw new Error("Could not verify live idea statuses. Reopen Ideas to retry; no stale list was shown.");
       }
       const records = result.records;
+      if (keep && ideasCountsBusy()) {
+        noteInventoryCheck("ideasInventoryFreshness", profile, "unverified");
+        return;
+      }
+      const unchanged = keep && !target.hasAttribute("inert") && JSON.stringify(ideasCache)===JSON.stringify(records);
+      target.removeAttribute("inert");
       ideasCache = records;
+      ideasVerifiedScope = profile;
       populateIdeaExistingSelect(records);
-      renderIdeasTable(target, records);
+      const scrollTop = target.querySelector(".idea-window-body")?.scrollTop || 0;
+      if (!unchanged) renderIdeasTable(target, records);
+      const body = target.querySelector(".idea-window-body");
+      if (body) body.scrollTop = scrollTop;
+      noteInventoryCheck("ideasInventoryFreshness", profile, result.observed_at || result.snapshot_at ? "verified" : "checked", result.observed_at || result.snapshot_at);
     } catch (e) {
-      if(profile!==selectedProfileId)return;
+      if(profile!==selectedProfileId || generation!==ideasLoadGeneration)return;
       existingIdeaModeChoiceAvailable=false;
-      ideasCache = [];
-      populateIdeaExistingSelect([]);
-      target.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`;
+      noteInventoryCheck("ideasInventoryFreshness", profile, "failed");
+      if (keep) target.setAttribute("inert", ""); // stale rows are visible but not actionable
+      if (!keep) {
+        ideasCache = [];
+        populateIdeaExistingSelect([]);
+        target.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`;
+      }
     } finally {
       if (profile === selectedProfileId && ideasPageActive()) scheduleIdeasPoll();
     }
@@ -19889,6 +20162,7 @@ function timedScriptAssetLabel(asset, index) {
   const IDEAS_POLL_MS = 20000;
   let ideasPollTimer = null;
   let ideasPollInFlight = false;
+  let managedIdeaPollStartedAt = 0;
 
   function ideasPageActive() {
     return Boolean($("page-ideas")?.classList.contains("active"));
@@ -19932,20 +20206,30 @@ function timedScriptAssetLabel(asset, index) {
     }
   }
 
+  function managedIdeaHasActiveProgress(idea = activeIdea) {
+    if (!idea?.id || !ideasPageActive() || document.hidden || !$("ideaManageDrawer")?.classList.contains("open")) return false;
+    const states = [idea.selected_vo_pending?.status, idea.automatic_progress?.status].map(x => String(x || "").toLowerCase());
+    return states.some(x => ["queued", "running", "processing", "pending", "preparing", "retry_wait"].includes(x));
+  }
+
   function scheduleIdeasPoll() {
     stopIdeasPoll();
-    if (!ideasPageActive() || document.hidden) return;
+    if (!managedIdeaHasActiveProgress()) return;
+    if (!managedIdeaPollStartedAt) managedIdeaPollStartedAt=Date.now();
+    if (Date.now()-managedIdeaPollStartedAt>10*60*1000) return;
     ideasPollTimer = setTimeout(() => {
       ideasPollTimer = null;
-      refreshIdeasCounts().finally(scheduleIdeasPoll);
+      refreshManagedAutomaticProgress(selectedProfileId).then(active=>{if(active!==false)scheduleIdeasPoll();});
     }, IDEAS_POLL_MS);
   }
 
   async function refreshManagedAutomaticProgress(profile) {
     const idea=activeIdea;
+    if (!managedIdeaHasActiveProgress(idea) || ideasPollInFlight) return;
     if (!idea?.id || (idea.production_mode!=="automatic" && !(idea.content_type==="Photo Set" && ideaHasProductionRequest(idea) && idea.production_mode!=="manual")) || !$("ideaManageDrawer")?.classList.contains("open") ||
         !(idea.selected_vo_pending || ideaHasProductionRequest(idea) || idea.automatic_progress) ||
         candidateMediaBusy || selectedVoInFlight.has(idea.id) || prepareReviewInFlight.has(idea.id)) return;
+    ideasPollInFlight = true;
     try {
       const {record}=await api("/api/ideas/"+encodeURIComponent(idea.id),{timeoutMs:8000,retries:0});
       if (!record || record.id!==idea.id || activeIdea?.id!==idea.id || selectedProfileId!==profile ||
@@ -19955,41 +20239,15 @@ function timedScriptAssetLabel(asset, index) {
       if (managedIdeaDraftDirty() || managedIdeaProductionDirty() || managedCandidateMediaDirty()) {
         const workflow=$("ideaWorkflowSummary");
         if (workflow) workflow.innerHTML=ideaWorkflowMarkup(record);
-        return;
+        return managedIdeaHasActiveProgress(record);
       }
       if (ideaCountFingerprint([activeIdea])!==ideaCountFingerprint([record])) updateIdeaDrawer(record);
-    } catch { /* Keep the last confirmed state; normal Ideas polling retries. */ }
+      return managedIdeaHasActiveProgress(record);
+    } catch { /* Retain last confirmed exact status. */ } finally { ideasPollInFlight = false; }
   }
 
-  async function refreshIdeasCounts() {
-    if (ideasPollInFlight || !ideasPageActive() || document.hidden) return;
-    ideasPollInFlight = true;
-    const profile = selectedProfileId;
-    const target = $("ideasList");
-    try {
-      const result = await api("/api/ideas?limit=100&unpromoted=1&fresh=1", { timeoutMs: 20000, retries: 0 });
-      if (profile !== selectedProfileId || !ideasPageActive() || document.hidden) return;
-      if (result?.live !== true || !Array.isArray(result.records)) return;
-      if (ideasCountsBusy()) return;
-      await refreshManagedAutomaticProgress(profile);
-      if (profile !== selectedProfileId || !ideasPageActive() || document.hidden) return;
-      const before = ideaCountFingerprint(ideasCache);
-      ideasCache = result.records;
-      populateIdeaExistingSelect(result.records);
-      if (before === ideaCountFingerprint(result.records) || !target) return;
-      const windowY = window.scrollY;
-      const body = target.querySelector(".idea-window-body");
-      const bodyTop = body ? body.scrollTop : 0;
-      renderIdeasTable(target, result.records);
-      window.scrollTo(0, windowY);
-      const nextBody = target.querySelector(".idea-window-body");
-      if (nextBody) nextBody.scrollTop = bodyTop;
-    } catch {
-      // Keep the last confirmed list. The next tick retries.
-    } finally {
-      ideasPollInFlight = false;
-    }
-  }
+  // Explicit list read (no scheduled callers).
+  async function refreshIdeasCounts() { return loadIdeas(); }
 
   function productionPageActive() {
     return Boolean($("page-content")?.classList.contains("active"));
@@ -20019,21 +20277,10 @@ function timedScriptAssetLabel(asset, index) {
       clearTimeout(productionPollTimer);
       productionPollTimer = null;
     }
-    if ($("productionLiveHint") && !productionPageActive()) setProductionLiveHint("Open Production to watch live updates");
+    if ($("productionLiveHint") && !productionPageActive()) setProductionLiveHint("Refresh on demand");
   }
 
-  function scheduleProductionPoll() {
-    stopProductionPoll();
-    if (!productionPageActive() || document.hidden) {
-      if (productionPageActive() && document.hidden) setProductionLiveHint("Paused while this tab is in the background");
-      return;
-    }
-    productionPollTimer = setTimeout(() => {
-      productionPollTimer = null;
-      setProductionLiveHint("Live · refreshing…");
-      refreshProductionPage({ silent: true }).finally(scheduleProductionPoll);
-    }, PRODUCTION_POLL_MS);
-  }
+  function scheduleProductionPoll() { stopProductionPoll(); }
 
   function productionContentNeedsWork(record) {
     if (!record) return false;
@@ -20117,18 +20364,18 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   async function refreshProductionPage({ silent = false } = {}) {
-    if (silent && productionPollInFlight) return;
+    if (productionPollInFlight) return;
     productionPollInFlight = true;
     if (!silent) setProductionLiveHint("Refreshing…");
     try {
       await loadProductionRequests({ silent });
-      if (productionPageActive() && !document.hidden) setProductionLiveHint("Live · refreshed just now");
+      if (productionPageActive() && !document.hidden) setProductionLiveHint("Refresh on demand");
     } catch (e) {
       if (!silent) {
         const target = $("contentList");
         if (target) target.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`;
       } else {
-        setProductionLiveHint("Live update failed · retrying");
+        setProductionLiveHint("Refresh failed · use Refresh");
       }
     } finally {
       productionPollInFlight = false;
@@ -26080,6 +26327,7 @@ function timedScriptAssetLabel(asset, index) {
     if (!pipelineWorkspaceIsCalendar()) return;
     const profileAtRequest = selectedProfileId;
     const generation = ++pipelineScheduleGridLoadGeneration;
+    noteInventoryCheck("pipelineInventoryFreshness", profileAtRequest+"|calendar", "loading");
     const isCurrent = () => pipelineWorkspaceIsCalendar()
       && generation === pipelineScheduleGridLoadGeneration
       && profileAtRequest === selectedProfileId;
@@ -26088,13 +26336,14 @@ function timedScriptAssetLabel(asset, index) {
       setPipelineScheduleGridMessage(message);
     }
     try {
-      const result = await api(pipelineScheduleGridApiPath({ fresh: Boolean(options?.fresh) }), { timeoutMs: 15000, retries: 1 });
+      const result = await api(pipelineScheduleGridApiPath({ fresh: true }), { timeoutMs: 15000, retries: 1 });
       if (!isCurrent()) return;
       if (result?.read_source !== "supabase" || !Array.isArray(result.records) || result.schedule_error) {
         throw new Error("Authoritative schedule unavailable. No schedule changes are enabled.");
       }
       pipelineScheduleGridRecords = result.records;
       pipelineScheduleGridVerified = true;
+      noteInventoryCheck("pipelineInventoryFreshness", profileAtRequest+"|calendar", result.observed_at ? "verified" : "checked", result.observed_at);
       renderPipelineScheduleGrid(pipelineScheduleGridRecords);
       const selectedCurrent = pipelineScheduleGridRecords.find((row) => row.id === pipelineScheduleSelectedOutputId);
       if (selectedCurrent) pipelineScheduleSelectedRecord = selectedCurrent;
@@ -26106,6 +26355,7 @@ function timedScriptAssetLabel(asset, index) {
       } else if (message) setPipelineScheduleGridMessage("");
     } catch (error) {
       if (!isCurrent()) return;
+      noteInventoryCheck("pipelineInventoryFreshness", profileAtRequest+"|calendar", "failed");
       pipelineScheduleGridVerified = false;
       pipelineScheduleGridRecords = [];
       pipelineScheduleSelectedRecord = null;
@@ -26926,7 +27176,7 @@ function timedScriptAssetLabel(asset, index) {
       pipelineCountdownTimer = null;
     }
     pipelineNextRefreshAt = 0;
-    if ($("pipelineLiveHint") && !pipelinePageActive()) setPipelineLiveHint("Open Pipeline to watch live updates");
+    if ($("pipelineLiveHint") && !pipelinePageActive()) setPipelineLiveHint("Refresh on demand");
   }
 
   function updatePipelineCountdownHint() {
@@ -26941,26 +27191,7 @@ function timedScriptAssetLabel(asset, index) {
     setPipelineLiveHint(`Live · refreshing in ${seconds} second${seconds === 1 ? "" : "s"}`);
   }
 
-  function schedulePipelinePoll() {
-    stopPipelinePoll();
-    if (!pipelinePageActive() || document.hidden) {
-      if (pipelinePageActive() && document.hidden) setPipelineLiveHint("Paused while this tab is in the background");
-      return;
-    }
-    pipelineNextRefreshAt = Date.now() + PIPELINE_POLL_MS;
-    updatePipelineCountdownHint();
-    pipelineCountdownTimer = setInterval(updatePipelineCountdownHint, 250);
-    pipelinePollTimer = setTimeout(() => {
-      pipelinePollTimer = null;
-      if (pipelineCountdownTimer) {
-        clearInterval(pipelineCountdownTimer);
-        pipelineCountdownTimer = null;
-      }
-      pipelineNextRefreshAt = 0;
-      setPipelineLiveHint("Live · refreshing…");
-      refreshPipelineOutputs({ silent: true }).finally(schedulePipelinePoll);
-    }, PIPELINE_POLL_MS);
-  }
+  function schedulePipelinePoll() { stopPipelinePoll(); }
 
   function pipelineOutputCacheKey() {
     return `studio.pipelineOutputs.v2:${selectedProfileId || "default"}:${pipelineViewFilter}:${pipelineContentPageOffset}:${pipelineContentPageSize}:${pipelineContentCreatedFrom}:${pipelineContentCreatedTo}`;
@@ -27087,10 +27318,19 @@ function timedScriptAssetLabel(asset, index) {
     setPipelineLiveHint("Authoritative all-profile manual action · " + rows.length + " matching outputs · refreshed");
   }
 
-  async function refreshPipelineOutputs({ silent = false, force = false } = {}) {
+  let pipelineDemandFlight = null;
+  function refreshPipelineOutputs(options = {}) {
+    const scope = pipelineContentPageScope() + "|" + pipelineManualAllProfiles + "|" + pipelineWorkspaceIsCalendar();
+    if (!options.silent && pipelineDemandFlight?.scope===scope) return pipelineDemandFlight.promise;
+    const flight={scope,promise:refreshPipelineOutputsOnce(options)};
+    pipelineDemandFlight=flight;
+    flight.promise.finally(()=>{if(pipelineDemandFlight===flight)pipelineDemandFlight=null;}).catch(()=>{});
+    return flight.promise;
+  }
+  async function refreshPipelineOutputsOnce({ silent = false, force = false } = {}) {
     if (pipelineWorkspaceIsCalendar()) {
       if (silent && !force && (pipelineScheduleDragOutputId || pipelineScheduleMovePending.size)) return;
-      await loadPipelineScheduleGridWindow(silent ? "" : "Loading scheduling calendar…", { fresh: force });
+      await loadPipelineScheduleGridWindow(silent ? "" : "Loading scheduling calendar…", { fresh: true });
       return;
     }
     const target = $("outputsList");
@@ -27107,15 +27347,18 @@ function timedScriptAssetLabel(asset, index) {
     const profileAtRequest = selectedProfileId;
     const pageScopeAtRequest = pipelineContentPageScope();
     const ownerActionGeneration = ++pipelineOwnerActionRequestGeneration;
+    noteInventoryCheck("pipelineInventoryFreshness", pageScopeAtRequest, "loading");
     if (pipelineManualAllProfiles) {
       try {
         if (!silent) target.innerHTML = '<div class="empty">Loading owner actions across all profiles…</div>';
         await refreshAllProfileOwnerActions(target, ownerActionGeneration);
+        if (ownerActionGeneration === pipelineOwnerActionRequestGeneration) noteInventoryCheck("pipelineInventoryFreshness", pageScopeAtRequest, "checked");
       } catch (error) {
         if (ownerActionGeneration === pipelineOwnerActionRequestGeneration && pipelineManualAllProfiles) {
           pipelineListUnverified = true;
-          target.innerHTML = '<div class="error" role="alert">Owner-action inventory unavailable. Retrying. ' + escapeHtml(error?.message || String(error)) + '</div>';
-          setPipelineLiveHint("Owner-action inventory unverified · retrying");
+          noteInventoryCheck("pipelineInventoryFreshness", pageScopeAtRequest, "failed");
+          target.innerHTML = '<div class="error" role="alert">Owner-action inventory unavailable. Use Refresh. ' + escapeHtml(error?.message || String(error)) + '</div>';
+          setPipelineLiveHint("Owner-action inventory unverified · use Refresh");
         }
       } finally {
         pipelinePollInFlight = false;
@@ -27162,6 +27405,7 @@ function timedScriptAssetLabel(asset, index) {
         pipelineListExceptionScope = true;
         pipelineContentRecords = [];
         pipelineListUnverified = focused.complete === false;
+        noteInventoryCheck("pipelineInventoryFreshness", pageScopeAtRequest, focused.complete === false ? "unverified" : "checked");
         updatePipelineContentControls();
         renderOutputsTable(target, focused.records);
         setPipelineLiveHint(focused.complete === false
@@ -27201,6 +27445,7 @@ function timedScriptAssetLabel(asset, index) {
         && pipelineContentFingerprint(contentRecords) === pipelineContentFingerprint(pipelineContentRecords);
       const historyStale = !outputsSettled.ok || Boolean(outputsResult.stale);
       pipelineListUnverified = historyStale;
+      noteInventoryCheck("pipelineInventoryFreshness", pageScopeAtRequest, historyStale ? "unverified" : "checked");
       pipelineOutputs = records;
       pipelineListExceptionScope = false;
       if (outputsSettled.ok) {
@@ -27224,7 +27469,7 @@ function timedScriptAssetLabel(asset, index) {
         note.setAttribute("role", "status");
         note.textContent = latestRows.length
           ? "Newest outputs checked live. Older Pipeline history is still refreshing."
-          : "Pipeline is showing an older snapshot. Live check failed; retrying.";
+          : "Pipeline is showing an older snapshot. Live check failed; use Refresh.";
         target.prepend(note);
       }
       if (!historyStale) {
@@ -27237,19 +27482,20 @@ function timedScriptAssetLabel(asset, index) {
         target.scrollTop = scrollTop;
       }
       maybeOpenFilteredPipelineOutput();
-      if (pipelinePageActive() && !document.hidden && !pipelineCountdownTimer) setPipelineLiveHint(historyStale ? (latestRows.length ? "Newest outputs live · older history refreshing" : "Older snapshot · retrying live") : "Live · refreshed just now");
+      if (pipelinePageActive() && !document.hidden && !pipelineCountdownTimer) setPipelineLiveHint(historyStale ? (latestRows.length ? "Newest outputs live · older history refreshing" : "Older snapshot · use Refresh") : "Checked · refresh on demand");
     } catch (e) {
       // A short Airtable pause must not blank the list. Keep the last verified
       // Pipeline on screen and hold Approve All until the next successful fetch.
       if (profileAtRequest !== selectedProfileId) return;
       if (pageScopeAtRequest !== pipelineContentPageScope() || ownerActionGeneration !== pipelineOwnerActionRequestGeneration) return;
       const message = String(e?.message || "Refresh failed");
+      noteInventoryCheck("pipelineInventoryFreshness", pageScopeAtRequest, "failed");
       if (ownerActionView) {
         pipelineOutputs = [];
         pipelineContentRecords = [];
         pipelineListUnverified = true;
-        target.innerHTML = '<div class="error" role="alert">Owner-action inventory unavailable. Retrying. ' + escapeHtml(message) + '</div>';
-        setPipelineLiveHint("Owner-action inventory unverified · retrying");
+        target.innerHTML = '<div class="error" role="alert">Owner-action inventory unavailable. Use Refresh. ' + escapeHtml(message) + '</div>';
+        setPipelineLiveHint("Owner-action inventory unverified · use Refresh");
         updatePipelineApproveAllButton();
         return;
       }
@@ -27269,9 +27515,9 @@ function timedScriptAssetLabel(asset, index) {
           note.setAttribute("role", "status");
           target.prepend(note);
         }
-        note.textContent = `Showing the last verified Pipeline. Retrying automatically. ${message}`;
+        note.textContent = `Showing the last verified Pipeline. Use Refresh. ${message}`;
         updatePipelineApproveAllButton();
-        setPipelineLiveHint("Showing last Pipeline list · retrying");
+        setPipelineLiveHint("Showing last Pipeline list · use Refresh");
         return;
       }
       // Nothing verified yet. Do not invent rows from the Home snapshot.
@@ -27281,14 +27527,10 @@ function timedScriptAssetLabel(asset, index) {
       updatePipelineApproveAllButton();
       const stillLoading = /timed out|still loading|signal timed|abort/i.test(message);
       target.innerHTML = stillLoading
-        ? `<div class="empty">Pipeline is still loading. Retrying automatically.</div>`
-        : `<div class="error" role="alert">Pipeline data is unavailable or out of date. Previously loaded posts are hidden to prevent opening or approving deleted content. Retrying automatically. ${escapeHtml(message)}</div>`;
-      setPipelineLiveHint("Pipeline data unverified · retrying");
-      if (stillLoading) {
-        window.setTimeout(() => {
-          if (pipelinePageActive() && !pipelinePollInFlight) refreshPipelineOutputs({ silent: true });
-        }, 8000);
-      }
+        ? `<div class="empty">Pipeline is still loading. Use Refresh.</div>`
+        : `<div class="error" role="alert">Pipeline data is unavailable or out of date. Previously loaded posts are hidden to prevent opening or approving deleted content. Use Refresh. ${escapeHtml(message)}</div>`;
+      setPipelineLiveHint("Pipeline data unverified · use Refresh");
+
     } finally {
       pipelinePollInFlight = false;
     }
@@ -27667,12 +27909,18 @@ function timedScriptAssetLabel(asset, index) {
       video.removeAttribute("poster");
       try { video.load(); } catch {}
     }
-    if (image) image.removeAttribute("src");
+    if (image) {
+      image.onload = image.onerror = null;
+      image.removeAttribute("src");
+    }
+    const status = $("libraryPreviewStatus"), drive = $("libraryPreviewDrive");
+    if (status) { status.hidden = true; status.textContent = ""; }
+    if (drive) { drive.hidden = true; drive.removeAttribute("href"); }
     dialog?.classList.remove("is-video", "is-image");
     if (backdrop) backdrop.hidden = true;
   }
 
-  function openLibraryPreview({ kind, src, name, poster = "" }) {
+  function openLibraryPreview({ kind, src, name, poster = "", fallback = "", driveUrl = "" }) {
     const backdrop = $("libraryPreviewBackdrop");
     const video = $("libraryPreviewVideo");
     const image = $("libraryPreviewImage");
@@ -27694,6 +27942,20 @@ function timedScriptAssetLabel(asset, index) {
       // so native controls still remain for a second tap.
       video.play().catch(() => {});
     } else if (image && src) {
+      const status = $("libraryPreviewStatus"), drive = $("libraryPreviewDrive");
+      if (drive && /^https:\/\/drive\.google\.com\//i.test(driveUrl)) {
+        drive.href = driveUrl;
+        drive.hidden = false;
+      }
+      if (status) { status.hidden = false; status.textContent = "Loading photo…"; }
+      const remaining = fallback && fallback !== src ? [fallback] : [];
+      image.alt = name || "Photo";
+      image.onload = () => { if (status) status.hidden = true; };
+      image.onerror = () => {
+        if (remaining.length) { image.src = remaining.shift(); return; }
+        dialog.classList.remove("is-image");
+        if (status) status.textContent = "Preview unavailable." + (drive && !drive.hidden ? " Open in Drive to inspect the original." : "");
+      };
       image.src = src;
     }
     backdrop.hidden = false;
@@ -27701,20 +27963,28 @@ function timedScriptAssetLabel(asset, index) {
 
   function bindLibraryPreview(target) {
     target.querySelectorAll("[data-library-preview]").forEach((node) => {
-      node.addEventListener("click", (event) => {
-        if (event.target.closest("a, button, input, textarea, select, label")) return;
+      const card = node.closest(".library-card");
+      const show = () => {
         const kind = String(node.dataset.libraryPreview || "image");
+        const thumb = node.querySelector("img");
+        const ready = thumb?.naturalWidth && (thumb.currentSrc || thumb.src);
         const src = kind === "video"
           ? String(node.dataset.libraryStream || "")
-          : String(node.dataset.libraryImage || "");
+          : String(ready || node.dataset.libraryImage || "");
         if (!src) return;
         openLibraryPreview({
+          fallback: thumb?.dataset.driveId ? item4DriveThumbnailUrl(thumb.dataset.driveId) : "",
+          driveUrl: card?.querySelector('a[href^="https://drive.google.com/"]')?.href || "",
           kind,
           src,
           name: String(node.dataset.libraryName || ""),
           poster: String(node.dataset.libraryImage || ""),
         });
+      };
+      node.addEventListener("click", event => {
+        if (!event.target.closest("a, button, input, textarea, select, label")) show();
       });
+      card?.querySelectorAll("[data-photo-open]").forEach(button => button.addEventListener("click", show));
     });
   }
 
@@ -28118,10 +28388,13 @@ function timedScriptAssetLabel(asset, index) {
     }
   }
 
-  function libraryVisibleClassifying() {
-    return [...document.querySelectorAll("#libraryList [data-library-classification]")]
-      .some((node) => /Classifying/i.test(node.textContent || ""));
+  function libraryVisibleClassifyingIds() {
+    return [...new Set([...document.querySelectorAll("#libraryList [data-library-classification]")]
+      .filter(node => /Classifying/i.test(node.textContent || ""))
+      .map(node => node.closest("[data-library-id]")?.dataset.libraryId)
+      .filter(id => /^rec[A-Za-z0-9]+$/.test(id || "")))];
   }
+  function libraryVisibleClassifying() { return libraryVisibleClassifyingIds().length > 0; }
 
   function libraryClassifyWatchActive() {
     return libraryClassifyWatch.ids.size > 0;
@@ -28222,9 +28495,9 @@ function timedScriptAssetLabel(asset, index) {
     libraryClassifyPollInFlight = true;
     try {
       const watchIds = [...libraryClassifyWatch.ids];
-      const data = watchIds.length
-        ? { records: await fetchLibraryClassificationRecords(watchIds) }
-        : await api(`/api/library?${query.params.toString()}`);
+      const watched = watchIds.length ? watchIds : libraryVisibleClassifyingIds();
+      if (!watched.length) return;
+      const data = { records: await fetchLibraryClassificationRecords(watched) };
       const records = data.records || [];
       for (const record of records) {
         if (String(record.record_type || "") === "platform_output") continue;
@@ -28326,7 +28599,9 @@ function timedScriptAssetLabel(asset, index) {
       r.content_profile_name ? `<span>${escapeHtml(r.content_profile_name)}</span>` : "",
     ].filter(Boolean).join("");
     const classify = libraryNeedsManualClassify(r) ? libraryProfileSelectHtml(r) : "";
-    return `<article class="library-card" data-library-id="${escapeHtml(r.id)}" data-library-record-type="media_asset" data-library-needs-duration="${needsDuration}"><div class="library-card-media"${playAttrs}>${media}<em class="library-kind">${video ? "Clip" : "Photo"}</em></div><h3>${escapeHtml(studioPhotoLabel(r, null, video ? "Clip" : "Photo"))}</h3><div class="library-meta">${meta}</div><div class="subtle">${value(r.description, "No description yet")}</div>${classify}<div class="music-actions">${r.google_drive_url ? `<a class="link-button" target="_blank" rel="noopener" href="${escapeHtml(r.google_drive_url)}">Open in Drive</a>` : ""}${r.studio_uploaded ? `<span class="badge ready-for-review">Studio upload</span>` : ""}${libraryClassificationBadge(r)}${r.manually_classified ? '<span class="badge ready-for-review">Manual labels</span>' : ""}<span class="badge ${r.do_not_use ? "failed" : "published"}">${r.do_not_use ? "Do not use" : "Available"}</span><button type="button" class="secondary-button" data-library-rename="${escapeHtml(r.id)}" data-library-name="${escapeHtml(r.name || "")}">Rename</button><button type="button" class="danger-button" data-library-delete="${escapeHtml(r.id)}" data-library-name="${escapeHtml(r.name || "this asset")}">Delete</button></div></article>`;
+    const label = escapeHtml(studioPhotoLabel(r, null, video ? "Clip" : "Photo"));
+    const photo = !video && preview;
+    return `<article class="library-card" data-library-id="${escapeHtml(r.id)}" data-library-record-type="media_asset" data-library-needs-duration="${needsDuration}"><div class="library-card-media"${playAttrs}>${media}<em class="library-kind">${video ? "Clip" : "Photo"}</em></div><h3>${photo ? `<button type="button" data-photo-open style="font:inherit;color:inherit;text-align:left;background:none;border:0;padding:0;text-decoration:underline;cursor:pointer;overflow-wrap:anywhere">${label}</button>` : label}</h3><div class="library-meta">${meta}</div><div class="subtle">${value(r.description, "No description yet")}</div>${classify}<div class="music-actions">${photo ? '<button type="button" class="secondary-button" data-photo-open>Preview</button>' : ""}${r.google_drive_url ? `<a class="link-button" target="_blank" rel="noopener" href="${escapeHtml(r.google_drive_url)}">Open in Drive</a>` : ""}${r.studio_uploaded ? `<span class="badge ready-for-review">Studio upload</span>` : ""}${libraryClassificationBadge(r)}${r.manually_classified ? '<span class="badge ready-for-review">Manual labels</span>' : ""}<span class="badge ${r.do_not_use ? "failed" : "published"}">${r.do_not_use ? "Do not use" : "Available"}</span><button type="button" class="secondary-button" data-library-rename="${escapeHtml(r.id)}" data-library-name="${escapeHtml(r.name || "")}">Rename</button><button type="button" class="danger-button" data-library-delete="${escapeHtml(r.id)}" data-library-name="${escapeHtml(r.name || "this asset")}">Delete</button></div></article>`;
   }
 
   function renderLibraryCards(records) {
@@ -28568,19 +28843,85 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   let libraryOverlayOverridePending = null;
+  let libraryOverlayPreviewUrls = [];
 
   function setLibraryOverlayOverridePanel(pending) {
+    for (const url of libraryOverlayPreviewUrls) URL.revokeObjectURL(url);
+    libraryOverlayPreviewUrls = [];
     libraryOverlayOverridePending = pending || null;
     const panel = $("libraryOverlayOverridePanel");
     const hint = $("libraryOverlayOverrideHint");
-    if (!panel) return;
+    const list = $("libraryOverlayOverrideList");
+    const button = $("libraryOverlayOverrideBtn");
+    if (!panel || !list || !button) return;
     const count = Array.isArray(pending?.files) ? pending.files.length : 0;
+    list.replaceChildren();
     panel.hidden = count < 1;
-    if (hint && count) {
-      hint.textContent = count === 1
-        ? "Studio held 1 file for a possible third-party overlay. If that is wrong (marketing text in the photo is fine — photographer credits are not), override and upload it."
-        : `Studio held ${count} files for a possible third-party overlay. If that is wrong (marketing text in the photo is fine — photographer credits are not), override and upload them.`;
-    }
+    button.disabled = true;
+    button.textContent = "Override selected and upload";
+    if (!count) return;
+    const updateHint = (count) => {
+      if (hint) hint.textContent = `Studio held ${count} file${count === 1 ? "" : "s"} for a possible third-party overlay. Inspect each preview. Select only files you have the right to use; unchecked files will not be uploaded. Remove skips a file and keeps the original on your device.`;
+    };
+    updateHint(count);
+    const updateCount = () => {
+      const selected = list.querySelectorAll("input:checked").length;
+      button.disabled = !selected;
+      button.textContent = selected ? `Override and upload ${selected} selected` : "Override selected and upload";
+    };
+    pending.files.forEach((file, index) => {
+      const card = document.createElement("div");
+      card.className = "library-overlay-review-card";
+      const isPhoto = !item4FileLooksLikeVideo(file);
+      const preview = document.createElement(isPhoto ? "img" : "video");
+      preview.className = "library-overlay-review-preview";
+      if (isPhoto) { preview.alt = `Preview of ${file.name}`; preview.loading = "lazy"; }
+      else { preview.muted = true; preview.preload = "metadata"; }
+      try {
+        const url = URL.createObjectURL(file);
+        libraryOverlayPreviewUrls.push(url);
+        preview.src = url;
+      } catch {}
+      const description = document.createElement("span");
+      description.className = "library-overlay-review-description";
+      const name = document.createElement("strong");
+      name.textContent = file.name;
+      const reason = document.createElement("small");
+      reason.textContent = pending.reasons?.[index] || "Possible third-party watermark or credit";
+      const choice = document.createElement("label");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.dataset.overlayIndex = String(index);
+      checkbox.checked = false;
+      checkbox.addEventListener("change", updateCount);
+      choice.append(checkbox, document.createTextNode(" Override this file"));
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "secondary-button";
+      remove.textContent = "Remove";
+      remove.setAttribute("aria-label", "Remove " + file.name + " from upload review");
+      remove.addEventListener("click", () => {
+        if (libraryOverlayOverridePending !== pending || !list.contains(card)) return;
+        const position = Number(checkbox.dataset.overlayIndex);
+        pending.files.splice(position, 1);
+        pending.reasons?.splice(position, 1);
+        card.remove();
+        if (!pending.files.length) {
+          setLibraryOverlayOverridePanel(null);
+          return;
+        }
+        const urlIndex = libraryOverlayPreviewUrls.indexOf(preview.src);
+        if (urlIndex !== -1) URL.revokeObjectURL(libraryOverlayPreviewUrls.splice(urlIndex, 1)[0]);
+        list.querySelectorAll("input[data-overlay-index]").forEach((input, i) => {
+          input.dataset.overlayIndex = String(i);
+        });
+        updateHint(pending.files.length);
+        updateCount();
+      });
+      description.append(name, reason, choice, remove);
+      card.append(preview, description);
+      list.append(card);
+    });
   }
 
   function summarizeLibraryUploadErrors(errors, { uploaded = 0, total = 0 } = {}) {
@@ -28674,6 +29015,7 @@ function timedScriptAssetLabel(asset, index) {
     inputs.forEach((input) => { input.disabled = true; });
     const errors = [];
     const overlayHeldFiles = [];
+    const overlayHeldReasons = [];
     const namedUploads = [];
     const uploadedClassifyIds = [];
     resetLibraryBatchClassification(files.length);
@@ -28750,6 +29092,7 @@ function timedScriptAssetLabel(asset, index) {
           errors.push(`${label}: ${raw}`);
           if (!overrideOverlayHold && /QA-ASSET-THIRD-PARTY-OVERLAY|third-party overlay review/i.test(raw)) {
             overlayHeldFiles.push(currentFile);
+            overlayHeldReasons.push(raw);
           }
           renderLibraryUploadProgress({ phase: "failed", file: currentFile, fileIndex, fileCount: files.length, uploaded, loadedBytes: lastTransferredBytes, message: summarizeLibraryUploadErrors([`${label}: ${raw}`], { uploaded, total: files.length }) });
         }
@@ -28766,9 +29109,9 @@ function timedScriptAssetLabel(asset, index) {
           ? `Added ${namedUploads.length} assets as ${namedUploads[0]}–${namedUploads[namedUploads.length - 1]}.`
           : "");
       if (overlayHeldFiles.length) {
-        setLibraryOverlayOverridePanel({ files: overlayHeldFiles, location, batchName, profileId });
+        setLibraryOverlayOverridePanel({ files: overlayHeldFiles, reasons: overlayHeldReasons, location, batchName, profileId });
       } else if (overrideOverlayHold) {
-        setLibraryOverlayOverridePanel(null);
+        setLibraryOverlayOverridePanel(options.remainingOverlayPending || null);
       }
       if (item4OversizedClipNotice) {
         const extra = errors.length
@@ -28830,12 +29173,19 @@ function timedScriptAssetLabel(asset, index) {
           setLibraryOverlayOverridePanel(null);
           return;
         }
+        if (libraryUploadMessageBusy()) return;
+        const checked = new Set(Array.from($("libraryOverlayOverrideList")?.querySelectorAll("input:checked") || [], input => Number(input.dataset.overlayIndex)));
+        const selected = pending.files.filter((file, index) => checked.has(index));
+        if (!selected.length) return;
+        const remaining = { ...pending, files: pending.files.filter((file, index) => !checked.has(index)),
+          reasons: (pending.reasons || []).filter((reason, index) => !checked.has(index)) };
         setLibraryOverlayOverridePanel(null);
-        uploadLibraryFiles(pending.files, {
+        uploadLibraryFiles(selected, {
           overrideOverlayHold: true,
           location: pending.location,
           batchName: pending.batchName,
           profileId: pending.profileId,
+          remainingOverlayPending: remaining,
         });
       });
     }
@@ -29430,13 +29780,17 @@ function timedScriptAssetLabel(asset, index) {
       if (OPS_AGENT_TABS.includes(tab)) operationsAgentTab = tab;
       applyOperationsTabs("operationsAgentView", operationsAgentTab);
       stopOperationsQueuePoll();
+      if (!options.skipLoad && operationsAgentTab !== "guide") { refreshOperationsQualityAgent({silent:false}).catch(()=>{}); if (operationsAgentTab === "recap") window.StudioFactoryBatchQuality?.refresh?.(true); }
     } else {
       if (OPS_CONTROL_TABS.includes(tab)) operationsControlTab = tab;
       applyOperationsTabs("operationsControlView", operationsControlTab);
-      if (operationsControlTab === "queue") loadOperationsQueue().catch(() => {});
+      if (!options.skipLoad && operationsControlTab === "queue") loadOperationsQueue().catch(() => {});
+      if (!options.skipLoad && operationsControlTab === "intake") { void loadOperations(); }
+      if (!options.skipLoad && operationsControlTab === "desk") refreshOperationsQualityAgent({silent:false}).catch(()=>{});
       else stopOperationsQueuePoll();
       if (operationsControlTab === "profiles") loadOperationsProfilesPanel().catch(() => {});
       if (operationsControlTab === "global") loadAdminMediaEligibility().catch(() => {});
+      if (!options.skipLoad && !["queue","intake","profiles","global"].includes(operationsControlTab)) void loadOperations();
     }
     if (!options.skipHash) {
       const nextHash = operationsHashFor(agent ? "agent" : "control", agent ? operationsAgentTab : operationsControlTab);
@@ -29772,41 +30126,41 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   async function refreshOperationsQualityAgent({ silent = true } = {}) {
-    if (operationsQualityRefreshInFlight || document.hidden || activeNavPage() !== "operations") return;
-    operationsQualityRefreshInFlight = true;
+    if (document.hidden || activeNavPage() !== "operations") return;
+    const scope = selectedProfileId;
+    if (operationsQualityRefreshInFlight?.scope === scope) return;
+    const request = {scope};
+    operationsQualityRefreshInFlight = request;
+    noteInventoryCheck("operationsDeskFreshness", scope, "loading");
+    noteInventoryCheck("operationsAgentRefreshMeta", scope, "loading");
     try {
       const [desk, activity] = await Promise.all([
-        api("/api/ops/desk/inventory").catch(() => null),
-        api("/api/ops/desk/activity").catch(() => null),
+        api("/api/ops/desk/inventory", {retries:0}).catch(() => null),
+        api("/api/ops/desk/activity", {retries:0}).catch(() => null),
       ]);
+      if (operationsQualityRefreshInFlight !== request || scope !== selectedProfileId || activeNavPage() !== "operations") return;
       if (desk) {
         operationsQualityDeskSnapshot = desk;
-        renderOperationsDesk(desk, operationsCanEditProfiles);
+        renderOperationsDesk(desk, studioSession?.permissions?.tenant_admin === true || operationsCanEditProfiles);
       }
       if (activity) {
         operationsQualityActivitySnapshot = activity;
         renderOperationsAgentActivity(activity);
       }
-      const meta = $("operationsAgentRefreshMeta");
-      if (meta) {
-        const stamp = new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-        meta.textContent = `Auto-refreshes every minute · refreshed ${stamp}`;
-      }
+      noteInventoryCheck("operationsDeskFreshness", selectedProfileId, desk ? "checked" : "failed");
+      noteInventoryCheck("operationsAgentRefreshMeta", selectedProfileId, activity ? "checked" : "failed");
     } catch (error) {
+      if (operationsQualityRefreshInFlight === request && scope === selectedProfileId) {
+        noteInventoryCheck("operationsDeskFreshness", scope, "failed");
+        noteInventoryCheck("operationsAgentRefreshMeta", scope, "failed");
+      }
       if (!silent) setOperationsMessage(error.message || "Could not refresh Quality Agent.", "error-text");
     } finally {
-      operationsQualityRefreshInFlight = false;
+      if (operationsQualityRefreshInFlight === request) operationsQualityRefreshInFlight = false;
     }
   }
 
-  function startOperationsQualityPoll() {
-    if (operationsQualityPollTimer) return;
-    syncOperationsQualityRollingRange();
-    operationsQualityPollTimer = setInterval(() => {
-      refreshOperationsQualityAgent({ silent: true }).catch(() => {});
-    }, OPERATIONS_QUALITY_POLL_MS);
-  }
-
+  function startOperationsQualityPoll() { stopOperationsQualityPoll(); }
   function stopOperationsQualityPoll() {
     if (!operationsQualityPollTimer) return;
     clearInterval(operationsQualityPollTimer);
@@ -30457,16 +30811,7 @@ function timedScriptAssetLabel(asset, index) {
     operationsQueueTimer = 0;
   }
 
-  function startOperationsQueuePoll() {
-    stopOperationsQueuePoll();
-    if (activeNavPage() !== "operations") return;
-    const parsed = typeof parseOperationsLocation === "function" ? parseOperationsLocation() : { tab: "" };
-    if (parsed.tab !== "queue") return;
-    operationsQueueTimer = setInterval(() => {
-      if (document.hidden) return;
-      loadOperationsQueue({ quiet: true }).catch(() => {});
-    }, 20000);
-  }
+  function startOperationsQueuePoll() { stopOperationsQueuePoll(); }
 
   function renderOperationsQueueSummary(summary = {}) {
     const host = $("operationsQueueSummary");
@@ -31020,12 +31365,25 @@ function timedScriptAssetLabel(asset, index) {
     }
   }
 
-  async function loadOperationsQueue(options = {}) {
+  let operationsQueueFlight = null;
+  function loadOperationsQueue(options = {}) {
+    const scope=selectedProfileId;
+    if (operationsQueueFlight?.scope===scope) return operationsQueueFlight.promise;
+    const flight={scope,promise:loadOperationsQueueOnce(options,scope)};
+    operationsQueueFlight=flight;
+    flight.promise.finally(()=>{if(operationsQueueFlight===flight)operationsQueueFlight=null;}).catch(()=>{});
+    return flight.promise;
+  }
+  async function loadOperationsQueueOnce(options = {}, scope) {
+    noteInventoryCheck("operationsQueueFreshness", scope, "loading");
     const meta = $("operationsQueueMeta");
     if (!options.quiet && meta) meta.textContent = "Loading queue…";
     try {
       // Multi-Airtable fanout; default 25s AbortSignal often surfaces as "signal timed out".
-      const data = await api("/api/operations/queue", { timeoutMs: 60000, retries: 1 });
+      const data = await api("/api/operations/queue", { timeoutMs: 60000, retries: 0 });
+      if (scope !== selectedProfileId || operationsQueueFlight?.scope !== scope) return null;
+      if (!Array.isArray(data.rows) || !data.queues) throw new Error("Queue snapshot incomplete");
+      noteInventoryCheck("operationsQueueFreshness", scope, data.warning ? "unverified" : "checked");
       operationsQueueRows = Array.isArray(data.rows) ? data.rows : [];
       operationsQueueBundles = {
         rendering: Array.isArray(data.queues?.rendering) ? data.queues.rendering : [],
@@ -31048,7 +31406,9 @@ function timedScriptAssetLabel(asset, index) {
       startOperationsQueuePoll();
       return data;
     } catch (error) {
-      // Fail-open: keep last good rows painted; do not clear counts to empty on timeout.
+      if (scope !== selectedProfileId) return null;
+      noteInventoryCheck("operationsQueueFreshness", scope, "failed");
+      // Keep last good rows painted; do not clear counts to empty on timeout.
       const hasLastGood = Boolean(
         (operationsQueueBundles.rendering || []).length
         || (operationsQueueBundles.publishing || []).length
@@ -31140,7 +31500,7 @@ function timedScriptAssetLabel(asset, index) {
     }));
     const activeJobs = [...jobsById.values()];
     renderCompressionStatus(activeJobs, operationsOversizedCache.length);
-    syncCompressionPoll(activeJobs.length > 0 || operationsOversizedCache.length > 0);
+    syncCompressionPoll(activeJobs.length > 0);
     const totalCount = operationsOversizedCache.length;
     if (compressAll) {
       compressAll.hidden = totalCount < 1;
@@ -31379,8 +31739,7 @@ function timedScriptAssetLabel(asset, index) {
     const voicesPromise = api("/api/voices", { timeoutMs: 20000 }).catch(() => ({ voices: [] }));
     const musicPromise = api("/api/music?limit=100", { timeoutMs: 15000 }).catch(() => ({ records: [] }));
     const opsPromise = api("/api/operations", { timeoutMs: 20000 });
-    const deskPromise = api("/api/ops/desk/inventory").catch(() => null);
-    const activityPromise = api("/api/ops/desk/activity").catch(() => null);
+    // Desk and activity are fetched by the selected subtab, never by hidden panels.
     try {
       const [data, voicesResult] = await Promise.all([opsPromise, voicesPromise]);
       operationsVoiceOptions = phase6NormalizeVoices(voicesResult?.voices || voicesResult?.records || voicesResult?.items || []);
@@ -31406,18 +31765,15 @@ function timedScriptAssetLabel(asset, index) {
         meta.textContent = `Today: ${today}. Last daily ideas run: ${lastRun}. Times shown in ${studioTimezoneLabel(tz)}.`;
       }
 
-      const [musicResult, desk, activity] = await Promise.all([musicPromise, deskPromise, activityPromise]);
+      const musicResult = await musicPromise;
       operationsMusicOptions = sortClientMusic(
         (Array.isArray(musicResult?.records) ? musicResult.records : []).filter((record) => !record.do_not_use)
       );
       // Refresh cards once music pool options are available.
       renderOperationsProfiles(data.profiles || [], Boolean(data.can_edit_profiles));
-      operationsQualityDeskSnapshot = desk;
-      operationsQualityActivitySnapshot = activity;
-      renderOperationsDesk(desk, operationsCanEditProfiles);
+      if (operationsQualityDeskSnapshot) renderOperationsDesk(operationsQualityDeskSnapshot, operationsCanEditProfiles);
       renderLibraryCrossScopeToggle(Boolean(data.library_include_cross_scope), operationsCanEditProfiles);
-      renderOperationsAgentActivity(activity);
-      startOperationsQualityPoll();
+      if (operationsQualityActivitySnapshot) renderOperationsAgentActivity(operationsQualityActivitySnapshot);
       const autonomousMeta = $("operationsAutonomousMeta");
       if (autonomousMeta) {
         const lastAuto = data.last_autonomous_run || {};
@@ -31450,7 +31806,7 @@ function timedScriptAssetLabel(asset, index) {
       renderOperationsQueue($("operationsScheduleList"), data.ready_to_schedule || [], "schedule");
       renderOperationsQueue($("operationsPublishList"), data.ready_to_publish || [], "publish");
       renderOperationsOversized(data.oversized_media || [], Boolean(data.can_edit_profiles), data.compression_jobs || []);
-      renderLibraryIntakeNotice(data.library_intake || {});
+      if (data.library_intake) { renderLibraryIntakeNotice(data.library_intake); noteInventoryCheck("operationsIntakeFreshness", selectedProfileId, "checked"); }
       const run = $("operationsRunDailyIdeas");
       if (run) run.hidden = !data.can_edit_profiles;
       const runAuto = $("operationsRunAutonomous");
@@ -31621,16 +31977,30 @@ function timedScriptAssetLabel(asset, index) {
       startOperationsQualityPoll();
     }
     if (page !== "ideas") stopIdeasPoll();
-    if (page === "home" || page === "dashboard") return loadDashboard();
-    if (page === "ideas") return loadIdeas();
+    if (page === "home" || page === "dashboard") {
+      window.StudioEnterHomeDashboard?.();
+      return loadDashboard();
+    }
+    if (page === "ideas") {
+      window.studioRefreshAutonomousHandoff?.("entry");
+      window.StudioEnterStoryFirst?.();
+      return loadIdeas();
+    }
     if (page === "content") return loadContent();
     if (page === "outputs") return loadOutputs();
     if (page === "insights") return window.ChicagoShiningInsights?.load?.(false);
     if (page === "engagement") return window.StudioEngagement?.load?.(false);
     if (page === "music") return loadMusic();
     if (page === "library") return loadLibrary();
-    if (page === "operations") return loadOperations();
-    if (page === "factory") return window.StudioFactoryDesk?.load?.(false);
+    if (page === "operations") {
+      const {view,tab}=parseOperationsLocation();
+      if (view==="agent") { if(tab==="guide")return; if(tab==="recap")window.StudioFactoryBatchQuality?.refresh?.(true); return refreshOperationsQualityAgent({silent:false}); }
+      if (tab==="queue") return loadOperationsQueue();
+      if (tab==="intake") return loadOperations(); // permission + intake settings and notice in the existing response
+      if (tab==="desk") void refreshOperationsQualityAgent({silent:false});
+      return loadOperations();
+    }
+    if (page === "factory") { window.StudioFactoryBatchQuality?.refresh?.(true); return window.StudioFactoryDesk?.load?.(true); }
     if (page === "support") return;
   }
 
@@ -32268,19 +32638,8 @@ function timedScriptAssetLabel(asset, index) {
   });
 
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      stopPipelinePoll();
-      stopProductionPoll();
-      stopDashboardPoll();
-      stopIdeasPoll();
-      if (pipelinePageActive()) setPipelineLiveHint("Paused while this tab is in the background");
-      if (productionPageActive()) setProductionLiveHint("Paused while this tab is in the background");
-      return;
-    }
-    if (pipelinePageActive()) refreshPipelineOutputs({ silent: true }).finally(schedulePipelinePoll);
-    if (productionPageActive()) refreshProductionPage({ silent: true }).finally(scheduleProductionPoll);
-    if (ideasPageActive()) refreshIdeasCounts().finally(scheduleIdeasPoll);
-    if (homePageActive()) loadDashboard(true);
+    if (document.hidden) stopIdeasPoll();
+    else scheduleIdeasPoll(); // exact active managed job only
   });
 
   phase6DecorateTooltips(document);
@@ -32304,8 +32663,8 @@ function timedScriptAssetLabel(asset, index) {
 
   applyPrivilegedNavFailOpen();
   // Start profiles before health/session or dashboard work. Neither gates navigation.
-  loadStudioProfiles({ quiet: true }).catch(() => {});
-  checkHealth().finally(() => loadDashboard());
+  const profilesOnBoot = loadStudioProfiles({ quiet: true }).catch(() => {});
+  Promise.allSettled([profilesOnBoot, checkHealth()]).then(() => { if (homePageActive() && selectedProfileId) loadDashboard(); });
   $("studioProfileSelect")?.addEventListener("change", (event) => {
     const profile = studioProfiles.find((item) => item.id === event.target.value);
     if (profile && profile.id !== selectedProfileId && creativeEditorDirty

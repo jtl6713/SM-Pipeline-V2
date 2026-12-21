@@ -115,3 +115,30 @@ test("Mode-media Pages #4615 requires the already deployed exact Worker and unch
   assert.match(section,/if \[\[ "\$state" != "success" \]\]/);
   assert.match(section,/refusing Pages upload/);
 });
+
+test("Render history waits for exact Worker and verifies both deployed panel assets", () => {
+  const guard=workflow.indexOf("Require verified owner-action Worker before dependent Pages");
+  const upload=workflow.indexOf("Deploy staged files to existing Pages production branch");
+  const section=workflow.slice(guard,upload);
+  assert.ok(guard>=0&&upload>guard);
+  assert.ok(section.includes(String.raw`0\.6\.1226-render-history`));
+  assert.match(section,/commits\/\$GITHUB_SHA\/status/);
+  assert.match(section,/production\/studio-api-worker/);
+  assert.match(workflow,/for asset in work-activity\.mjs work-activity\.css/);
+  assert.match(workflow,/cmp "apps\/studio-web\/assets\/\$asset" "\/tmp\/custom-\$asset"/);
+  assert.match(workflow,/render_history_custom_domain_assets=PASS/);
+});
+
+test('Home section refresh requires exact Worker and verifies both deployed section scripts',()=>{
+ assert.match(workflow,/0\\.6\\.1227-home-section-refresh/);
+ assert.match(workflow,/home_section_refresh_custom_domain_assets=PASS/);
+ assert.match(workflow,/for asset in home-dashboard-v2.mjs all-profiles-overview-1007.js/);
+});
+
+test('Scoped Home production verification checks actual route and exact prior Worker source',()=>{
+ assert.match(workflow,/\/api\/profiles\/overview\?section=/);
+ assert.match(workflow,/Obsolete whole Home refresh route served/);
+ assert.match(workflow,/home_section_worker_verified/);
+ assert.match(workflow,/819e373518621e624c76d22c2b0746179979dc49/);
+ assert.match(workflow,/git diff --quiet "\$worker_sha" "\$GITHUB_SHA" -- apps\/studio-api/);
+});

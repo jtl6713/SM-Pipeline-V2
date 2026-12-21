@@ -34,11 +34,11 @@ export function ordinaryDraftPressureCandidate({scheduled,status,mode,source,not
 }
 // A Ready plan and the canonical PRO rows must agree on every enabled
 // destination before replacing the conservative per-family reservation.
-// Disabled rows are not commitments. Missing, ambiguous, partial or already
-// linked plans retain at least the original full-family reserve.
+// Disabled rows are not commitments. A partial family requires independent
+// physical inventory proof before subtracting any already-counted link.
 const destinationKey=r=>typeof r?.platform==="string"&&r.platform.trim()&&typeof r?.output_type==="string"&&r.output_type.trim()
   ?JSON.stringify([r.platform,r.output_type]):null;
-function committedReservation(row,reserve){
+function committedReservation(row,reserve,physical=null){
   const plans=row?.output_plan?.items;
   const rows=row?.production_request_outputs;
   const enabled=Array.isArray(rows)?rows.filter(r=>r?.enabled===true):[];
@@ -46,13 +46,43 @@ function committedReservation(row,reserve){
   if(row?.output_plan_status!=="Ready"||!Array.isArray(plans)||!plans.length||
     !Array.isArray(rows)||!rows.length||
     rows.some(r=>!r?.id||typeof r.enabled!=="boolean"||!r.platform||!r.output_type)||
-    new Set(rows.map(r=>r.id)).size!==rows.length||
-    enabled.some(r=>r.platform_output_id!==null))return {count:fallback,verified:false};
+    new Set(rows.map(r=>r.id)).size!==rows.length)return {count:fallback,verified:false};
   const expected=plans.map(destinationKey),actual=enabled.map(destinationKey);
   if(expected.some(k=>!k)||actual.some(k=>!k)||expected.length!==actual.length||
     new Set(expected).size!==expected.length||new Set(actual).size!==actual.length||
     !expected.every(k=>actual.includes(k)))return {count:fallback,verified:false};
-  return {count:actual.length,verified:true};
+  const linked=enabled.filter(r=>r.platform_output_id!==null);
+  if(!linked.length)return {count:actual.length,verified:true};
+  // Never infer completion from a null link or a status. Only discount a
+  // typed FK already counted in this invocation's physical inventory.
+  if(!physical || linked.length===enabled.length ||
+      new Set(linked.map(r=>r.platform_output_id)).size!==linked.length ||
+      !linked.every(r=>{
+        const output=physical.get(r.platform_output_id);
+        return canonicalUuid(r.id)&&canonicalUuid(r.platform_output_id)&&
+          output?.content_profile_id===row.idea_candidates?.content_profile_id&&
+          output?.parent?.request===row.id&&output?.platform===r.platform&&
+          output?.studio_output_type===r.output_type;
+      }))return {count:fallback,verified:false};
+  return {count:actual.length-linked.length,verified:true};
+}
+// Classify only positively idle exceptions. Keep every physical row for
+// destination reconciliation. No age-based release or durable state change.
+// A truncated inventory cannot prove room, even if its first page is idle.
+const IDLE_EXCEPTION_BUDGET=8;
+function idleException(row){
+  if(!canonicalUuid(row.id) || row.remotion_job_id!==null ||
+     !Array.isArray(row.open_claims) || row.open_claims.length!==0 ||
+     !canonicalUuid(row.parent?.request) || row.output_status!=="In Production")return false;
+  const owner=row.parent.producer;
+  if(owner?.id!==row.parent.request || owner.request_status!=="Promoted")return false;
+  return (row.render_status==="Blocked" && ["render","blocked","escalated"].includes(owner.step)) ||
+    (row.render_status==="Native Photo Route" && ["blocked","escalated"].includes(owner.step));
+}
+function physicalInventory(rows,limit){
+  if(!Array.isArray(rows)||rows.length>limit||rows.some(r=>!canonicalUuid(r?.id)))return null;
+  const byId=new Map(rows.map(r=>[r.id,r]));
+  return byId.size===rows.length?byId:null;
 }
 // Only an existing untouched, automatic, asset/variant-ready Draft/Ready
 // with a full typed plan and the caller's already validated destination
@@ -78,23 +108,38 @@ export function exactReadyDraftReservation(row,profileId,draft,config){
 // A private observation of the exact same pending rows used by the existing
 // intake pressure decision. No new query, no proof of physical materialization,
 // no change to admission, and no false complete count if the bound was hit.
-export function committedPressureObservation(pending,config,observedAt=Date.now()){
+export function committedPressureObservation(pending,config,observedAt=Date.now(),physical=null){
  const limit=config.globalLimit+1,cap=64;
  if(!Number.isSafeInteger(observedAt)||!identifiedPending(pending)||pending.length>limit)return null;
  const families=pending.slice(0,cap).map(row=>{
-   const r=committedReservation(row,config.admissionReserve);
+   const r=committedReservation(row,config.admissionReserve,physical);
    return {requestId:row.id,profileUuid:row.idea_candidates.content_profile_id,reservedDestinations:r.count,verifiedPlan:r.verified};
  });
  if(families.some(f=>!Number.isSafeInteger(f.reservedDestinations)||f.reservedDestinations<1||f.reservedDestinations>500))return null;
  return {schema:1,observedAt,complete:pending.length<limit&&pending.length<=cap,families};
 }
-export function evaluateCommittedPressure(pressure,pending,config,profileId=null){
+// A pre-incident stamp without an approved Idea or an I4 parent cannot
+// currently run. Keep its entire global reservation for late reconciliation.
+// Separate at most one verified family (four routes max) from profile fairness.
+// Re-read every time. Never grant a replay, cancel a request or free a lease.
+function strandedStamp(row,reservation){
+  const idea=row.idea_candidates;
+  return reservation.verified && reservation.count<=4 &&
+    row.request_status==="Submitted" && row.promoted_content_item_id===null &&
+    row.step==="stamp" && row.route==="uploaded:photo_sequence" &&
+    row.detail==="Waiting for complete committed platform destination handoff" &&
+    typeof row.stamp_at==='string' && /^2026-12-1[78]T/.test(row.stamp_at) && Number.isFinite(Date.parse(row.stamp_at)) && Date.parse(row.stamp_at)<Date.parse("2026-12-18T00:33:00Z") &&
+    idea?.status==="Generated" && idea.production_mode==="automatic" && idea.production_source==="idea" &&
+    idea.parent_ref===null && Array.isArray(row.parents) && row.parents.length===0 &&
+    row.production_request_outputs.every(o=>o.content_item_id===null && o.platform_output_id===null);
+}
+export function evaluateCommittedPressure(pressure,pending,config,profileId=null,physical=null){
   // The decision and private observation share the same identity gate.
   // A null embed or malformed profile cannot be assumed to belong elsewhere;
   // preserve ordinary deferral and never issue a complete generation witness.
   if(!identifiedPending(pending)||(profileId!==null&&!canonicalUuid(profileId)))
     return {...pressure,known:false,reason:"production_inventory_unavailable",defer:config.mode==="enforce"};
-  const reservations=pending.map(r=>({...committedReservation(r,config.admissionReserve),
+  const reservations=pending.map(r=>({...committedReservation(r,config.admissionReserve,physical),
     profile:r.idea_candidates?.content_profile_id}));
   const committedBudget=reservations.reduce((n,r)=>n+r.count,0);
   const committedProfileBudget=reservations.reduce((n,r)=>n+(profileId&&r.profile===profileId?r.count:0),0);
@@ -102,11 +147,15 @@ export function evaluateCommittedPressure(pressure,pending,config,profileId=null
   // physical output may overlap a pending family, but never underbudget it.
   // This is still a soft intake gate, not a producer or promotion permission.
   const effectiveGlobal=pressure.global+committedBudget;
-  const effectiveProfile=pressure.profile+committedProfileBudget;
+  const waiting=pending.filter((row,i)=>profileId && reservations[i].profile===profileId &&
+    strandedStamp(row,reservations[i]));
+  const strandedProfileBudget=waiting.length===1 && pending.length<=config.globalLimit
+    ? reservations[pending.indexOf(waiting[0])].count : 0;
+  const effectiveProfile=pressure.profile+committedProfileBudget-strandedProfileBudget;
   const candidateReserve=pressure.admissionReserve??config.admissionReserve;
   const reason=pressure.reason||(effectiveGlobal+candidateReserve>config.globalLimit?"committed_production_pressure":
     effectiveProfile+candidateReserve>config.profileLimit?"committed_profile_production_pressure":null);
-  return {...pressure,unlinkedSubmittedFamilies:pending.length,committedBudget,committedProfileBudget,
+  return {...pressure,unlinkedSubmittedFamilies:pending.length,committedBudget,committedProfileBudget,strandedProfileBudget,
     verifiedCommittedFamilies:reservations.filter(r=>r.verified).length,effectiveGlobal,effectiveProfile,reason,defer:config.mode==="enforce"&&Boolean(reason)};
 }
 // Computed field returns only bounded scalar destinations, exact array size,
@@ -130,6 +179,7 @@ export function createProductionPressureReadCoalescer(read){
   const flights=new Map();
   return path=>{
     if(!path.startsWith("platform_outputs?select=content_profile_id&") &&
+       !path.startsWith("platform_outputs?select=content_profile_id,id,platform,studio_output_type,parent:content_items(request:production_request_id,producer:production_requests!content_items_production_request_id_fkey(id,request_status,step:production_job->>step)),") &&
        !path.startsWith("production_requests?select=id,output_plan_status,pressure_plan:studio_pressure_plan_5098,"))
       return read(path);
     if(flights.has(path))return flights.get(path);
@@ -141,24 +191,38 @@ export function createProductionPressureReadCoalescer(read){
   };
 }
 
-export async function readProductionPressure(env,profileRecordId,read,{observePending,readyDraft}={}){
+// Draft preparation only. The caller already validated ordered canonical
+// assets and profile. Reserve one primary per platform plus BOTH possible
+// Story extras for non-Photo Sets. The saved plan and enabled rows still
+// require independent parity before promotion. Keep all existing gates.
+function preparationReserve(selection,fallback){
+  const platforms=selection?.platforms,ids=selection?.ids;
+  if(!selection || selection.request_id || !["Photo Set","Feed Post","Carousel"].includes(selection.content_type) ||
+      !Array.isArray(platforms) || !platforms.length || new Set(platforms).size!==platforms.length ||
+      platforms.some(p=>!["Instagram","Facebook","YouTube","TikTok"].includes(p)) ||
+      !Array.isArray(ids) || ids.length<2 || ids.length>50 || new Set(ids).size!==ids.length ||
+      ids.some(id=>!/^rec[A-Za-z0-9]{14}$/.test(id)))return fallback;
+  return platforms.length+(selection.content_type==="Photo Set"?0:2);
+}
+export async function readProductionPressure(env,profileRecordId,read,{observePending,readyDraft,validatedSelection}={}){
   const config=productionPressureConfig(env);
   if(config.mode==="off")return {mode:config.mode,known:false,defer:false,reason:null};
   try{
     if(!/^rec[A-Za-z0-9]+$/.test(String(profileRecordId||"")))throw Error("profile identity unavailable");
     const profiles=await read("content_profiles?airtable_record_id=eq."+encodeURIComponent(profileRecordId)+"&select=id&limit=2");
     if(!Array.isArray(profiles)||profiles.length!==1||!canonicalUuid(profiles[0]?.id))throw Error("profile identity unavailable");
-    // Bound the query: one over the global threshold proves pressure even if
-    // more rows exist. Below it, the per-profile count is complete. Do not
+    // Allow up to eight idle exceptions plus one overflow sentinel. Even if
+    // more rows exist, never discount a truncated inventory. Do not
     // count held, review-approved, published or test outputs as active work.
-    // Failed/blocked/error rows remain unfinished and consume recovery capacity.
-    const rows=await read("platform_outputs?select=content_profile_id"
-      +"&test_run_id=is.null&do_not_publish=is.false&published_at=is.null&platform_post_url=is.null"
+    // Open claims and incomplete evidence always consume capacity.
+    const rows=await read("platform_outputs?select=content_profile_id,id,platform,studio_output_type,parent:content_items(request:production_request_id,producer:production_requests!content_items_production_request_id_fkey(id,request_status,step:production_job->>step)),"
+      +"output_status,render_status,remotion_job_id,open_claims:studio_render_claims_4403!studio_render_claims_4403_output_id_fkey(state)&open_claims.state=in.(claimed,attached)"
+      +"&test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_post_url=is.null"
       +"&and=(or(review_status.is.null,review_status.in.(Review%20Sent,Pending,Pending%20Review)),or(output_status.eq.In%20Production,and(output_status.eq.Ready%20for%20Review,or(output_caption.is.null,output_caption.eq.))))"
-      +"&limit="+(config.globalLimit+1));
+      +"&limit="+(config.globalLimit+IDLE_EXCEPTION_BUDGET+1));
     if(!Array.isArray(rows)||rows.some(row=>!canonicalUuid(row?.content_profile_id)))
       throw Error("output profile identity unavailable");
-    let reservation={count:config.admissionReserve,verified:false};
+    let reservation={count:preparationReserve(validatedSelection,config.admissionReserve),verified:false};
     if(readyDraft){
       if(!/^rec[A-Za-z0-9]{14}$/.test(String(readyDraft.recordId||"")))throw Error("draft identity unavailable");
       const draftRows=await read("production_requests?airtable_record_id=eq."+encodeURIComponent(readyDraft.recordId)
@@ -166,16 +230,25 @@ export async function readProductionPressure(env,profileRecordId,read,{observePe
       if(!Array.isArray(draftRows)||draftRows.length!==1)throw Error("draft inventory unavailable");
       reservation=exactReadyDraftReservation(pressurePlanRow(draftRows[0]),profiles[0].id,readyDraft,config);
     }
-    const pressure=evaluateProductionPressure(rows,profiles[0].id,config,reservation.count);
+    const physical=physicalInventory(rows,config.globalLimit+IDLE_EXCEPTION_BUDGET);
+    let separated=0;
+    const active=physical ? rows.filter(row=>{
+      if(separated===IDLE_EXCEPTION_BUDGET || !idleException(row))return true;
+      separated++;
+      return false;
+    }) : rows;
+    const pressure=evaluateProductionPressure(active,profiles[0].id,config,reservation.count);
+    pressure.idleExceptions=rows.length-active.length;
+    pressure.unfinished=rows.length;
     if(!pressure.known)return {mode:config.mode,...pressure};
-    const pendingRows=await read("production_requests?select=id,output_plan_status,pressure_plan:studio_pressure_plan_5098,idea_candidates(content_profile_id),production_request_outputs(id,platform,output_type,enabled,platform_output_id)&request_status=eq.Submitted"
+    const pendingRows=await read("production_requests?select=id,output_plan_status,pressure_plan:studio_pressure_plan_5098,request_status,promoted_content_item_id,step:production_job->>step,route:production_job->>route,detail:production_job->>detail,stamp_at:production_job->>updated_at,parents:content_items!content_items_production_request_id_fkey(id),idea_candidates(content_profile_id,status,production_mode,production_source,parent_ref:payload->>Promoted_Content_Record_ID),production_request_outputs(id,platform,output_type,enabled,platform_output_id,content_item_id)&request_status=eq.Submitted"
       +"&promoted_content_item_id=is.null&production_notes=eq.origin%3Dautonomous"
       // An exactly bounded plan might reserve only one output. One extra
       // family over the whole global limit is sufficient proof of pressure.
       +"&limit="+(config.globalLimit+1));
     const pending=Array.isArray(pendingRows)?pendingRows.map(pressurePlanRow):pendingRows;
-    const decision=evaluateCommittedPressure(pressure,pending,config,profiles[0].id);
-    if(decision.known&&typeof observePending==='function')try{const receipt=committedPressureObservation(pending,config);if(receipt)observePending(receipt);}catch{/* observation cannot alter pressure */}
+    const decision=evaluateCommittedPressure(pressure,pending,config,profiles[0].id,physical);
+    if(decision.known&&typeof observePending==='function')try{const receipt=committedPressureObservation(pending,config,Date.now(),physical);if(receipt)observePending(receipt);}catch{/* observation cannot alter pressure */}
     return {mode:config.mode,...decision,...(readyDraft?{readyDraftReservationVerified:reservation.verified}: {})};
   }catch{
     return {mode:config.mode,known:false,reason:"production_inventory_unavailable",defer:config.mode==="enforce"};

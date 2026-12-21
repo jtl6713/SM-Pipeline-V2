@@ -48,11 +48,22 @@ import {
   pastDueArmErrorMessageDelta,
   studioHealPastDueProactiveArm,
   PAST_DUE_PROACTIVE_ARM_RECEIPT,
+  PAST_DUE_ARM_BAG_KEYS,
+  pastDueArmBagSelect,
+  pastDueArmRowFromProjection,
 } from "./past-due-proactive-arm-heal.mjs";
+import { igStoryContainerIsDead } from "./past-due-guarded-finish.mjs";
+import { predueRecoverableMediaUrl } from "./predue-hygiene.mjs";
 import { readFileSync } from "node:fs";
 
 const NOW = Date.parse("2026-12-08T02:00:00.000Z");
 const URL = "https://media.chicagoshining.com/studio/previews/rec0oZrahg6RoTtP3/jobs/job.mp4";
+
+function projectedBag(bag) {
+  const out = {};
+  PAST_DUE_ARM_BAG_KEYS.forEach((key, i) => { out[`b${i}`] = key in bag ? bag[key] : null; });
+  return out;
+}
 
 function row(overrides = {}) {
   return {
@@ -1067,7 +1078,9 @@ test("arm bag delta keeps unchanged receipts and records deleted retry keys", ()
 
 test("arm scan uses lean receipts and merges changed keys instead of replacing the bag", async () => {
   const source = readFileSync(new globalThis.URL("./past-due-proactive-arm-heal.mjs", import.meta.url), "utf8");
-  assert.match(source, /error_messages:studio_home_overview_error_messages/);
+  // #5098: the scan projects only the listed bag keys, not the whole lean bag.
+  assert.match(source, /pastDueArmBagSelect\(\), "ig_carousel_status"/);
+  assert.match(source, /projected\.map\(pastDueArmRowFromProjection\)/);
   assert.match(source, /rpc\/studio_past_due_arm_write/);
   assert.doesNotMatch(source, /method: "PATCH", body: patch\.body/);
 
@@ -1092,10 +1105,11 @@ test("arm scan uses lean receipts and merges changed keys instead of replacing t
         auto_publish_enabled: true,
         publish_asset_url: URL,
         studio_preview_url: URL,
-        error_messages: {
+        // PostgREST returns the projected bag keys as aliased columns b0..bN.
+        ...projectedBag({
           Studio_Publish_Dispatch_Count: 1,
           Studio_Publish_Dispatch_At: "2026-10-20T02:24:29.807Z",
-        },
+        }),
       }]), { status: 200, headers: { "content-type": "application/json" } });
     }
     return new Response(null, { status: 204 });
@@ -1109,8 +1123,11 @@ test("arm scan uses lean receipts and merges changed keys instead of replacing t
     assert.equal(result.healed[0].key, "PAST_DUE_FB_STORY_COUNTED_NO_MEDIA");
     const scan = calls.find((call) => call.url.includes("/platform_outputs?"));
     assert.ok(scan);
-    assert.match(scan.url, /error_messages%3Astudio_home_overview_error_messages|error_messages:studio_home_overview_error_messages/);
-    assert.equal(scan.url.includes("select=") && /(?:^|,)error_messages(?:,|$)/.test(decodeURIComponent(scan.url.split("select=")[1].split("&")[0])), false);
+    const scanSelect = decodeURIComponent(new globalThis.URL(scan.url).searchParams.get("select"));
+    // Only the listed bag keys travel; never the whole receipt bag (#5098).
+    assert.equal(scanSelect.includes("studio_home_overview_error_messages"), false);
+    assert.equal(/(?:^|,)error_messages(?:,|$)/.test(scanSelect), false);
+    assert.ok(scanSelect.includes(pastDueArmBagSelect()));
     const write = calls.find((call) => call.url.includes("/rpc/studio_past_due_arm_write"));
     assert.ok(write);
     const body = JSON.parse(write.body);
@@ -1496,4 +1513,100 @@ test("FB2 partial saved IDs never rearm #9777 or fall through to another proacti
     error_messages: {...failed.error_messages, Platform_Post_ID: "123456_234567"}};
   assert.equal(pastDueFbPhotoSavedSetIncomplete(post, NOW), false);
   assert.equal(pastDueProactiveArmPatch(post, NOW).key, "PAST_DUE_FB_PHOTO_PENDING_FINALIZE");
+});
+
+test("#5098 bag projection lists every error_messages key the heal and its helpers read", () => {
+  const listed = new Set(PAST_DUE_ARM_BAG_KEYS);
+  assert.equal(listed.size, PAST_DUE_ARM_BAG_KEYS.length, "no duplicate keys");
+  const src = readFileSync(new globalThis.URL("./past-due-proactive-arm-heal.mjs", import.meta.url), "utf8");
+  const used = new Set();
+  for (const m of src.matchAll(/\b(?:bag|nextBag)\.([A-Z][A-Za-z0-9_]*)/g)) used.add(m[1]);
+  // Constant keys: every exported *_RECEIPT string used as bag[CONST].
+  for (const m of src.matchAll(/\[([A-Z][A-Z0-9_]+)\]/g)) {
+    const def = src.match(new RegExp(`const ${m[1]} = "([^"]+)"`));
+    if (def) used.add(def[1]);
+  }
+  // Imported helpers that read the bag.
+  for (const fn of [igStoryContainerIsDead, predueRecoverableMediaUrl]) {
+    const body = String(fn);
+    for (const m of body.matchAll(/\bbag\.([A-Z][A-Za-z0-9_]*)/g)) used.add(m[1]);
+    for (const m of body.matchAll(/"([A-Z][A-Za-z0-9_]*_(?:URL|ID|JSON))"/g)) used.add(m[1]);
+  }
+  const missing = [...used].filter((key) => !listed.has(key)).sort();
+  assert.deepEqual(missing, [], "add these keys to PAST_DUE_ARM_BAG_KEYS");
+  // The lean Home projection strips these; they must stay out here too.
+  for (const key of ["SM_Scheduling_Approval_Preflight_v1",
+    "Studio_3466_Owner_Creative_Copy_Repair_v1", "Studio_3466_Grand_Central_Rights_Responsibility_v1"]) {
+    assert.equal(listed.has(key), false);
+  }
+});
+
+test("#5098 projected row rebuilds the lean bag without alias columns or nulls", () => {
+  const row = pastDueArmRowFromProjection({
+    airtable_record_id: "recA",
+    ...projectedBag({ Publish_Locked_By: "FB2", IG_Carousel_Children_JSON: { n: 4 } }),
+  });
+  assert.deepEqual(row.error_messages, { Publish_Locked_By: "FB2", IG_Carousel_Children_JSON: { n: 4 } });
+  assert.equal(Object.keys(row).some((key) => /^b\d+$/.test(key)), false);
+  assert.deepEqual(pastDueArmRowFromProjection({ airtable_record_id: "recB", ...projectedBag({}) }).error_messages, {});
+  assert.match(pastDueArmBagSelect(), /^b0:error_messages->Clip_1_URL,b1:error_messages->FB_Photo_IDs,/);
+});
+
+test("#5098 changes-only past-due scan heals exactly like the full read and skips unchanged rows", async () => {
+  const rid = (n) => "recPD" + String(n).padStart(12, "0");
+  const db = new Map();
+  const put = (n, patch = {}) => {
+    const prev = db.get(rid(n));
+    db.set(rid(n), {
+      airtable_record_id: rid(n), content_profile_id: "11111111-1111-4111-8111-111111111111", output_number: 7000 + n,
+      platform: "Facebook", platform_output_type: "Facebook Story", review_status: "Approved",
+      output_status: "Approved for Publishing", publish_status: "Ready to Publish", do_not_publish: false,
+      published_at: null, platform_post_url: null,
+      scheduled_post_date: new Date(NOW - (n + 1) * 3600000).toISOString(),
+      studio_scheduled_at: new Date(NOW - (n + 1) * 3600000).toISOString(),
+      auto_publish_enabled: true, publish_asset_url: URL, studio_preview_url: URL,
+      ...projectedBag({ Studio_Publish_Dispatch_Count: 1, Studio_Publish_Dispatch_At: "2026-10-20T02:24:29.807Z" }),
+      ...prev, ...patch, studio_row_version: (prev?.studio_row_version ?? 500 + n) + (prev ? 1 : 0),
+    });
+  };
+  for (let n = 1; n <= 30; n++) put(n);
+  let fullRows = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const href = String(url);
+    if (!href.includes("/platform_outputs?")) return new Response(null, { status: 204 });
+    const q = new globalThis.URL(href).searchParams;
+    const fields = q.get("select").split(",").map((f) => f.split(":")[0]);
+    let list = [...db.values()].sort((a, b) => a.scheduled_post_date.localeCompare(b.scheduled_post_date) || a.airtable_record_id.localeCompare(b.airtable_record_id));
+    const ids = q.get("airtable_record_id");
+    if (ids?.startsWith("in.(")) list = list.filter((r) => ids.slice(4, -1).split(",").includes(r.airtable_record_id));
+    list = list.slice(0, Number(q.get("limit")));
+    if (fields.includes("b0")) fullRows += list.length;
+    return new Response(JSON.stringify(list.map((r) => Object.fromEntries(fields.map((f) => [f, structuredClone(r[f] ?? null)])))), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const env = { SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "test-key" };
+  const store = new Map();
+  const deltaCache = { load: async (k) => (store.has(k) ? JSON.parse(store.get(k)) : null), save: async (k, v) => { store.set(k, JSON.stringify(v)); return true; } };
+  try {
+    const plain = await studioHealPastDueProactiveArm(env, { nowMs: NOW, limit: 24, deltaCache: null });
+    assert.ok(plain.healed.length > 0);
+    assert.deepEqual(await studioHealPastDueProactiveArm(env, { nowMs: NOW, limit: 24, deltaCache }), plain);
+    fullRows = 0;
+    assert.deepEqual(await studioHealPastDueProactiveArm(env, { nowMs: NOW + 60000, limit: 24, deltaCache }),
+      await (async () => { const n = fullRows; const r = await studioHealPastDueProactiveArm(env, { nowMs: NOW + 60000, limit: 24, deltaCache: null }); assert.equal(n, 0, "unchanged rows are not re-read in full"); return r; })());
+    put(4, { publish_status: "Publishing" });
+    db.delete(rid(9));
+    fullRows = 0;
+    const viaDelta = await studioHealPastDueProactiveArm(env, { nowMs: NOW + 120000, limit: 24, deltaCache });
+    assert.equal(fullRows, 1, "only the changed row is read in full");
+    assert.deepEqual(viaDelta, await studioHealPastDueProactiveArm(env, { nowMs: NOW + 120000, limit: 24, deltaCache: null }));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("#5098 past-due heal uses its own delta cache namespace", () => {
+  const source = readFileSync(new globalThis.URL("./past-due-proactive-arm-heal.mjs", import.meta.url), "utf8");
+  assert.match(source, /makeDashboardRowCache\(env, "past-due-heal"\)/);
+  assert.match(source, /cacheKey: "latest"/);
 });

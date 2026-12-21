@@ -13,7 +13,7 @@ import { concurrentRenderTrial, readConcurrentCapacity, withRenderRefill, fillRe
 import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
 import { commitSelectedPhotoAcceptance, selectedPhotoReadyNotes } from "./selected-photo-acceptance-cas.mjs";
 import { selectedPhotoReviewFanout, safeUnapprovedSeed, reviewSeedFields } from "./selected-photo-fanout-review.mjs";
-import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoOwnerReviewedSource, selectedVoPreparationError } from "./selected-voiceover-pending.mjs";
+import { verifiedPreparedDraft, SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoOwnerReviewedSource, selectedVoPreparationError } from "./selected-voiceover-pending.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat, withIdeaDraftAdmissionLease } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
@@ -68,11 +68,12 @@ import {
   listSupabaseContentItems,
   listSupabaseContentPlatformOutputs,
   listSupabaseOverviewPack,
-  listSupabaseFactoryDeskPack,
+  listSupabaseFactoryIdeaCandidatesPack,
   listSupabasePlanScheduleRows,
   listSupabaseDeskHealOutputs,
   listSupabaseIdeaLane,
   listSupabaseOpenProductionRequestsForIdea,
+  listSupabaseOpenProductionRequestRefsForIdea,
   listSupabaseEscalatedRecoveryCandidateHints,
   listSupabaseOpenProductionRequestIdsForIdea,
   listSupabaseRevisionOpenProductionRequests,
@@ -1249,7 +1250,7 @@ export async function loadFactoryIdeaCandidates(env) {
   }
   if (studioFactoryOpsReadSource(env) === "supabase") {
     try {
-      const pack = await listSupabaseFactoryDeskPack(env, { outputLimit: 50, requestLimit: 20 });
+      const pack = await listSupabaseFactoryIdeaCandidatesPack(env);
       const profileMap = new Map((pack.profiles || []).map((row) => [row.id, row]));
       return (pack.photoWaitIdeas || []).map((record) => {
         const profile = mapOpsQueueProfileName(profileMap, f(record, "Content_Profile"));
@@ -8938,6 +8939,25 @@ export async function studioInsightsUpsertObservation(env, fields) {
 }
 /*__STUDIO_WORKER_END:studioInsightsUpsertObservation__*/
 
+// #5098: apply many observation rows with ONE read and ONE save of the store.
+// Same per-key merge as studioInsightsUpsertObservation applied in order.
+export async function studioInsightsUpsertObservationFieldsBatch(env, fieldsList) {
+  const prepared = (Array.isArray(fieldsList) ? fieldsList : []).filter((fields) => String(fields?.Observation_Key || "").trim());
+  if (!prepared.length) return { upserted: 0 };
+  if (studioWriteSource(env) !== "supabase") {
+    for (const fields of prepared) await studioInsightsUpsertObservation(env, fields);
+    return { upserted: prepared.length };
+  }
+  const store = await studioInsightsObservationsStore(env);
+  for (const fields of prepared) {
+    const key = String(fields.Observation_Key).trim();
+    store[key] = { ...fields, Observation_Key: key, Active: fields?.Active !== false };
+  }
+  await studioInsightsSaveObservationsStore(env, store);
+  return { upserted: prepared.length };
+}
+/*__STUDIO_WORKER_END:studioInsightsUpsertObservationFieldsBatch__*/
+
 export async function studioInsightsUpsertObservations(env, posts, meta = {}) {
   if (!studioInsightsDbEnabled(env) || !Array.isArray(posts) || !posts.length) return { upserted: 0 };
   const prepared = posts
@@ -10613,8 +10633,10 @@ export function studioFirstPartySnapshotFields(snapshot) {
 }
 /*__STUDIO_WORKER_END:studioFirstPartySnapshotFields__*/
 
-export async function studioPersistFirstPartySnapshot(env, row, snapshot, { profile, profileId, outputType, caption }) {
+export async function studioPersistFirstPartySnapshot(env, row, snapshot, { profile, profileId, outputType, caption, collect = null }) {
   if (!studioInsightsDbEnabled(env)) return null;
+  // #5098: a sweep may collect the rows and save the 2.7 MB store once.
+  const persist = Array.isArray(collect) ? async (fields) => { collect.push(fields); return null; } : (fields) => studioInsightsUpsertObservation(env, fields);
   const observationKey = analyticsObservationKey({
     platform: snapshot.platform,
     profileId: profileId || profile,
@@ -10622,7 +10644,7 @@ export async function studioPersistFirstPartySnapshot(env, row, snapshot, { prof
     publishedAt: snapshot.published_at,
     measuredAt: snapshot.fetched_at,
   });
-  return studioInsightsUpsertObservation(env, studioInsightsObservationFields({
+  return persist(studioInsightsObservationFields({
     ...snapshot,
     caption,
     output_type: outputType,
@@ -10835,6 +10857,10 @@ export async function studioSweepPublishedInsights(env, options = {}) {
     }
   }
 
+  // #5098: one store read + one save per sweep instead of two 2.7 MB reads
+  // and a rewrite per updated post. Rows are marked updated only once saved.
+  const observationBatch = studioWriteSource(env) === "supabase" ? [] : null;
+  const batchedRows = [];
   for (const candidate of queue) {
     const { row, profile, profileId } = candidate;
     const platform = String(f(row, "Platform") || "").trim();
@@ -10900,12 +10926,18 @@ export async function studioSweepPublishedInsights(env, options = {}) {
         method: "PATCH",
         body: JSON.stringify({ fields: studioFirstPartySnapshotFields(snapshot), typecast: true }),
       });
+      const batchedBefore = observationBatch ? observationBatch.length : 0;
       await studioPersistFirstPartySnapshot(env, row, snapshot, {
         profile,
         profileId,
         outputType,
         caption,
+        collect: observationBatch,
       });
+      if (observationBatch && observationBatch.length > batchedBefore) {
+        batchedRows.push({ row, profile, attemptedAt });
+        continue;
+      }
       profiles.add(profile);
       updated += 1;
       if (profileStats[profile]) profileStats[profile].updated += 1;
@@ -10925,6 +10957,36 @@ export async function studioSweepPublishedInsights(env, options = {}) {
         }),
       }).catch(() => null);
       console.warn("first-party analytics row failed", row.id, sanitizeAnalyticsError(error));
+    }
+  }
+
+  if (observationBatch && observationBatch.length) {
+    try {
+      await studioInsightsUpsertObservationFieldsBatch(env, observationBatch);
+      for (const { profile } of batchedRows) {
+        profiles.add(profile);
+        updated += 1;
+        if (profileStats[profile]) profileStats[profile].updated += 1;
+      }
+    } catch (error) {
+      // Same outcome per row as a failed per-row persist: failed + 6h retry.
+      const retryAt = new Date(Date.now() + 6 * 3600000).toISOString();
+      for (const { row, profile, attemptedAt } of batchedRows) {
+        failed += 1;
+        if (profileStats[profile]) profileStats[profile].failed += 1;
+        await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, row.id, {
+          method: "PATCH",
+          body: JSON.stringify({
+            fields: {
+              Insights_Last_Attempt_At: attemptedAt,
+              Insights_Last_Error: sanitizeAnalyticsError(error),
+              Insights_Next_Sync_At: retryAt,
+            },
+            typecast: true,
+          }),
+        }).catch(() => null);
+      }
+      console.warn("first-party analytics observation batch failed", batchedRows.length, sanitizeAnalyticsError(error));
     }
   }
 
@@ -12139,7 +12201,7 @@ export async function cancelSiblingProductionRequestsForIdea(env, ideaRecord, wi
   )];
   // Phase 6 SoR: Idea link bag is often empty. Cancel open siblings via FK.
   if (!siblingIds.length && ideaRecord?.id) {
-    const fromFk = await listSupabaseOpenProductionRequestsForIdea(env, ideaRecord.id).catch(() => null);
+    const fromFk = await listSupabaseOpenProductionRequestRefsForIdea(env, ideaRecord.id).catch(() => null);
     if (Array.isArray(fromFk) && fromFk.length) {
       siblingIds = [...new Set(
         fromFk.map((row) => String(row?.id || "").trim())
@@ -15518,7 +15580,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       }
       // Never give an existing draft a second revision/owner. Legacy drafts
       // retain their old contract until reconciled; new work is revision-bound.
-      const existing = await listSupabaseOpenProductionRequestsForIdea(env, recordId);
+      const existing = await listSupabaseOpenProductionRequestRefsForIdea(env, recordId);
       if (!Array.isArray(existing) || existing.length > 1)
         throw new HttpError(409, "Existing Production ownership requires reconciliation.");
       const hasDraft = existing.length === 1 || arrayOrEmpty(f(intake.current, "Production Requests")).length > 0;
@@ -15615,7 +15677,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       let ids;
       try { ids = exactSelectedVoIds(idea.fields, body.library_asset_ids); }
       catch (error) { throw new HttpError(409, error.message); }
-      const open = await listSupabaseOpenProductionRequestsForIdea(env, recordId);
+      const open = await listSupabaseOpenProductionRequestRefsForIdea(env, recordId);
       const reciprocal = arrayOrEmpty(f(idea, "Production Requests"));
       if (!Array.isArray(open) || open.length > 1 || reciprocal.some(id => !open.some(row => row.id === id)))
         throw selectedVoPreparationError("request_ownership_conflict",null,409);
@@ -15635,7 +15697,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         // only a stale, unbound discovery reservation.
         const fresh=await readCurrent();
         const pending=fresh.row.payload[SELECTED_VO_PENDING];
-        const currentOpen=await listSupabaseOpenProductionRequestsForIdea(env,recordId);
+        const currentOpen=await listSupabaseOpenProductionRequestRefsForIdea(env,recordId);
         if(alreadyAccepted||draft||!pendingIntentId||!selectedVoCandidate(fresh.current.fields)||
             !selectedVoIntentMatches(pending,authorization,exactSelectedVoIds(fresh.current.fields,ids),recordId,profileId)||
             pending.id!==pendingIntentId||pending.selection_revision!==selectionRevision||
@@ -15648,6 +15710,10 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         if(!retired.retired)throw selectedVoPreparationError("request_ownership_conflict",null,409);
         await assertLease();
       }
+      const resumeIntent=initial.row.payload[SELECTED_VO_PENDING];
+      if (resumeIntent?.automatic_recovery?.prepared_request_id &&
+          (!pendingIntentId || !orderedSelection || !verifiedPreparedDraft(resumeIntent,idea,[draft])))
+        throw selectedVoPreparationError("request_ownership_conflict",null,409);
       let timeline = draft && timedScriptFromNotes(f(draft, "Production_Notes"));
       if (alreadyAccepted && (!draft || !selectedVoAcceptedMarker(idea.fields, f(draft, "Production_Notes"), draft.id) || !selectedVoSceneIdsMatch(timeline, ids, orderedSelection) ||
           !selectedVoManifestMatches(item4AssetManifest(draft), timeline.segments.map(segment => segment.asset_id))))

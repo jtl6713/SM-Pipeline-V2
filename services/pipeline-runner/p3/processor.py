@@ -36,7 +36,9 @@ from render.fields import field, field_str, first_linked_id
 
 
 def _load_one(client: AirtableClient, table_id: str, formula: str, *, view: str | None = None) -> dict[str, Any] | None:
-    rows = client.list_records(table_id, formula=formula, max_records=1, view=view)
+    # The legacy duplicate check only consumes the matching record ID.
+    projection = {"fields": ["Output_ID"]} if table_id == PLATFORM_OUTPUTS_TABLE else {}
+    rows = client.list_records(table_id, formula=formula, max_records=1, view=view, **projection)
     return rows[0] if rows else None
 
 

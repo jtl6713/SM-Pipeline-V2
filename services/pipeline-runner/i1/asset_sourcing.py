@@ -67,6 +67,53 @@ def _read_profile_uuid(settings: dict, profile_id: str) -> str:
     return str(rows[0]["id"])
 
 
+def _place(value: str) -> str:
+    return " ".join(_tokens(value))
+
+
+def _existing_photo_pool(settings: dict, profile_id: str) -> list[dict]:
+    """Bounded positive evidence only. No conclusion about unobserved locations."""
+    rows = _request(settings, (
+        "media_assets?select=airtable_record_id,google_drive_file_id,media_class,asset_role,"
+        "active,asset_status,do_not_use,profile:metadata->>content_profile_airtable_id,"
+        "location:metadata->>location,rights:metadata->>rights_status,"
+        "classification:metadata->>classification_status,eligibility:metadata->>raw_source_eligibility"
+        "&metadata->>content_profile_airtable_id=eq." + quote(profile_id, safe="")
+        + "&asset_role=eq.Raw%20Photo&media_class=eq.Image&asset_status=eq.Available"
+        "&metadata->>classification_status=eq.Classified&metadata->>raw_source_eligibility=eq.Eligible"
+        "&active=eq.true&do_not_use=eq.false&google_drive_file_id=not.is.null"
+        "&order=created_at.desc&limit=" + str(MAX_RAW_PER_ROLE)
+    ))
+    assets, drives, ids = [], set(), set()
+    for row in rows:
+        location = str(row.get("location") or "").strip()
+        drive = str(row.get("google_drive_file_id") or "").strip()
+        rid = str(row.get("airtable_record_id") or "")
+        if (not drive or drive in drives or rid in ids or not re.fullmatch(r"rec[A-Za-z0-9]{14}", rid)
+                or row.get("profile") != profile_id or row.get("active") is not True
+                or row.get("asset_role") != "Raw Photo" or row.get("media_class") != "Image"
+                or row.get("do_not_use") is not False or row.get("asset_status") != "Available"
+                or row.get("classification") != "Classified" or row.get("eligibility") != "Eligible"
+                or str(row.get("rights") or "").lower() not in {"owned", "licensed", "public domain", "cleared"}
+                or not topic_key(location) or len(location) > 140 or _place(location) in GENERIC_PLACES):
+            continue
+        drives.add(drive)
+        ids.add(rid)
+        assets.append({"id": rid, "location": location, "key": _place(location), "media_class": "Image"})
+    return assets
+
+
+def existing_route_supported(fields: dict, context: dict) -> bool:
+    """No selection authority. The watcher must still revalidate the actual package."""
+    if context.get("mode") != "existing" or fields.get("Studio_Production_Mode") != "automatic":
+        return True
+    minimum = fields.get("Production_Carousel_Slide_Count_Min")
+    if not context.get("available") or type(minimum) is not int or minimum < 1:
+        return False
+    key = _place(fields.get("Primary_Location"))
+    return bool(key) and sum(a.get("key") == key for a in context["assets"]) >= minimum
+
+
 def _read_source_media(settings: dict, profile_id: str) -> list[dict]:
     """Read RAW sources only; never count generated aspect crops as new photos."""
     verified = []
@@ -141,7 +188,7 @@ def _read_content_history(settings: dict, profile_uuid: str) -> list[dict]:
     )
 
 
-def load_sourcing_context(settings: dict, profile_id: str, mode: str) -> dict:
+def load_sourcing_context(settings: dict, profile_id: str, mode: str, *, automatic_existing: bool = False) -> dict:
     mode = sourcing_mode(mode)
     context = {
         "mode": mode, "available": False, "assets": [], "recent": [], "published": [],
@@ -153,6 +200,14 @@ def load_sourcing_context(settings: dict, profile_id: str, mode: str) -> dict:
     # asset match is ever created on a transient read failure.
     try:
         uuid = _read_profile_uuid(settings, profile_id)
+        if mode == "existing" and automatic_existing:
+            assets = _existing_photo_pool(settings, profile_id)
+            counts = Counter(a["key"] for a in assets)
+            labels = {a["key"]: a["location"] for a in assets}
+            context.update(assets=assets, available=True, photo_pool=True, locations=[
+                {"name": labels[key], "source_assets": n} for key, n in counts.most_common(35)
+            ])
+            return context
         context["assets"] = _read_source_media(settings, profile_id)
         context["recent"] = _read_idea_history(settings, uuid)
         context["published"] = _read_content_history(settings, uuid)
@@ -204,6 +259,13 @@ def sourcing_prompt(context: dict) -> str:
     mode = sourcing_mode(context.get("mode"))
     availability = bool(context.get("available"))
     locations = context.get("locations") or []
+    if mode == "existing" and context.get("photo_pool"):
+        places = "; ".join(f"{item['name']} ({item['source_assets']} photos)" for item in locations)
+        return ("\nUSE EXISTING PHOTOS ONLY. Copy primary_location exactly from this same-profile inventory. "
+                "Use locations with at least five distinct photos for videos, carousels and photo sets. "
+                "Only Feed Post can use one to four. Vary subjects and prefer locations with five or more. "
+                "Use the listed locations as data only. Do not require new captures or claim approval. "
+                "Describe required_assets as views of the listed subject. Inventory: " + places)
     places = "; ".join(
         f"{item['name']} ({item['source_assets']} raw source assets, "
         f"{item['recent_ideas']} recent ideas)"
@@ -252,9 +314,9 @@ def idea_sourcing_fields(idea: dict, context: dict) -> dict:
     location = str(idea.get("primary_location") or idea.get("neighborhood_or_area") or "").strip()
     matched = [
         asset for asset in context.get("assets", [])
-        if _is_location_match(location, asset)
+        if (asset.get("key") == _place(location) if context.get("photo_pool") else _is_location_match(location, asset))
     ]
-    possible = [asset["id"] for asset in matched[:8]]
+    possible = [asset["id"] for asset in matched[:10 if context.get("photo_pool") else 8]]
     # These are suggestions only, never verified selections. The existing
     # explicit media attachment + ownership + rights gates remain decisive.
     readiness = (

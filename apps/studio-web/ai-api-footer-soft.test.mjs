@@ -10,11 +10,13 @@ const footer = fs.readFileSync(path.join(here, "assets/ai-api-footer.js"), "utf8
 const worker = readStudioWorkerSource();
 
 test("AI API footer keeps last known preference when status fetch fails", () => {
-  assert.match(footer, /CACHE_KEY = "studio\.ai_api_status_v1"/);
+  assert.doesNotMatch(footer, /sessionStorage|localStorage/);
+  assert.match(footer, /const cached = lastPayload/);
   assert.match(footer, /stale: true/);
   assert.match(footer, /· cached/);
   assert.doesNotMatch(footer, /innerHTML = .*status unavailable/);
-  assert.match(footer, /preferred_provider: current \|\| "OpenAI"/);
+  assert.match(footer, /Refresh AI API/);
+  assert.doesNotMatch(footer, /window\.setInterval\(load/);
 });
 
 test("Worker AI API status soft-fails Airtable and uses preference cache", () => {

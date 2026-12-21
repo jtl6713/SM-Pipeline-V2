@@ -2095,12 +2095,20 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
     capacity_deferred = False
     capacity_wait_ids = set()
 
+    unresolved_launches = set()
+
     def note_admission(result, output_id):
         nonlocal started_r4, busy_rendering, capacity_deferred
         result = result or {}
         if result.get("processed"):
             started_r4 = True
             busy_rendering = True
+        elif (adaptive_selected and result.get("processed") is False
+              and result.get("reason") == "selected_photo_launch_requires_reconciliation"
+              and result.get("output_record_id") == output_id):
+            # An ambiguous keyed POST is never a new launch authorization.
+            # Fence its entire group but let independent ready work use R4.
+            unresolved_launches.add(output_id)
         elif result.get("reason") == "waiting_for_remotion_slot":
             busy_rendering = True
             capacity_deferred = True
@@ -2117,8 +2125,18 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             prelaunch_waits.append("unverified_render_admission")
 
     for output in ordered_outputs:
+        if unresolved_launches:
+            route = shared_plan.get(output["id"]) or {}
+            ready = field_str(output, "Render_Status") in ("Ready for Render", "Waiting in Render Queue")
+            if (output["id"] in unresolved_launches or route.get("role") == "sibling"
+                    or route.get("canonical_id") in unresolved_launches
+                    or not (ready or waiting_on_existing_render_job(output))):
+                continue
         fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
         assert_source_receipt(ctx["request"], fresh)
+        if (unresolved_launches and not waiting_on_existing_render_job(fresh)
+                and field_str(fresh, "Render_Status") not in ("Ready for Render", "Waiting in Render Queue")):
+            continue
         # Native companion galleries must finish their real linked review
         # package before the shared producer can call this output complete.
         if pending_gallery(fresh):
@@ -2356,6 +2374,10 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                 remaining.append(fresh["id"])
                 continue
             raise
+    if unresolved_launches:
+        # Do not infer completion or propagate any unresolved media. Avoid
+        # two full family re-reads on this still-pending path.
+        raise StepWait("Rendering (selected_photo_launch_requires_reconciliation)")
     ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in ctx["outputs"]]
     # Rebuild after T1/R5 mutations so a Pending YouTube Short that was solo at
     # plan time can still inherit the Instagram Final_File_URL.

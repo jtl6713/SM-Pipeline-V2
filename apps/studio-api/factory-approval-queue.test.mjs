@@ -5,7 +5,7 @@ import {
   factoryBatchSummary, factoryBatchCounts, factoryBatchDrain,
   factoryBatchRetry, factoryBatchLockKey, factoryBatchCronScan,
   factoryBatchCronSelectJobs, factoryBatchListGlobal, factoryBatchNeedsAttention,
-  factoryBatchBuild, factoryBatchQualitySignals, factoryBatchMarkRemoved,
+  factoryBatchBuild, factoryBatchQualitySignals, factoryBatchMarkRemoved, factoryBatchMarkDiscarded, factoryBatchRecoverExactRetirement,
   factoryBatchMarkExceptionRouted, factoryBatchFailureRouted, factoryBatchRetryEligible,
   factoryBatchRetryTransientOnce, factoryBatchRetrySupabaseOutageOnce, factoryBatchMarkAlreadySatisfied, factoryBatchRetryOriginalIntentOnce,
   factoryBatchItemProgress, factoryBatchActiveIndexProfiles, factoryBatchActiveIndexCandidates, factoryBatchIndexRemember,
@@ -1234,4 +1234,53 @@ test("#2959 terminal recovery gives recent outage ledgers a fair bounded window 
   assert.equal(selection.filter(x=>recent.includes(x)).length,3);
   assert.equal(selection.filter(x=>old.includes(x)).length,1);
   assert.deepEqual(factoryBatchTerminalRecoveryCandidates([],now),[]);
+});
+
+test("exact owner discard retains failed attempt, leaves sibling approval unchanged, is idempotent", async () => {
+  const bucket = new FakeR2();
+  const target = records[0], sibling = records[1];
+  await factoryBatchEnqueue(bucket, {...opts, records:[target,sibling]});
+  await factoryBatchDrain(bucket, {profileId,requestId,approve:async item=>{
+    if(item===target.id)throw new Error("wrong market");
+  },maxItems:2,makeOwner:()=>"retirement-fixture"});
+  const before = await factoryBatchRead(bucket,profileId,requestId);
+  assert.equal(before.items[0].status,"failed");
+  assert.equal(before.items[1].status,"approved");
+  const canonical = {
+    id:"output-uuid",airtable_record_id:target.id,output_number:target.output_id,
+    content_profile_id:"profile-uuid",content_item_id:"parent-uuid",
+    output_status:"Skipped",review_status:"Skipped",publish_status:"Not Ready",
+    do_not_publish:true,auto_publish_enabled:false,publish_retry_eligible:false,
+    scheduled_post_date:null,studio_scheduled_at:null,youtube_scheduled_publish_at:null,
+    published_at:null,platform_post_url:null,
+    retirement:{schema:"studio.factory-exact-retirement.1",reason:"owner_discard_wrong_market_20261219",
+      output_id:"output-uuid",record_id:target.id,output_number:target.output_id,profile_id:"profile-uuid",
+      content_item_id:"parent-uuid",publishing_authorized:false,at:"2026-12-19T16:00:00Z"}
+  };
+  const args={profileId,requestId,recordId:target.id,outputId:target.output_id};
+  for (const bad of [null,{...canonical,output_status:"Published"},{...canonical,scheduled_post_date:"2026-12-20"},
+      {...canonical,retirement:{...canonical.retirement,output_number:999}}])
+    await assert.rejects(factoryBatchMarkDiscarded(bucket,{...args,verifyDiscarded:async()=>bad}),/not confirmed/);
+  assert.deepEqual(await factoryBatchRead(bucket,profileId,requestId),before);
+  const joined={...canonical,profile:{airtable_record_id:profileId},content:{content_profile_id:canonical.content_profile_id}};
+  let projectedReads=0;
+  const recover=async rows=>factoryBatchRecoverExactRetirement(bucket,{...args,owner:"receipt-only-test",
+    loadCanonical:async(id,number)=>{projectedReads++;assert.equal(id,target.id);assert.equal(number,target.output_id);return rows;}});
+  assert.equal(await recover([{...joined,profile:{airtable_record_id:"different-profile"}}]),"supabase_retirement_readback_unverified");
+  assert.equal(await recover([{...joined,content:{content_profile_id:"different-parent-profile"}}]),"supabase_retirement_readback_unverified");
+  assert.equal(await recover([{...joined,retirement:null}]),"supabase_failure_requires_manual_review");
+  assert.equal(await recover([{...joined,retirement:null,output_status:"Ready for Review"}]),"ordinary");
+  assert.equal(await recover([joined,joined]),"supabase_retirement_readback_unverified");
+  assert.deepEqual(await factoryBatchRead(bucket,profileId,requestId),before);
+  projectedReads=0;
+  assert.equal(await recover([joined]),"authoritative_output_removed");
+  assert.equal(projectedReads,1);
+  const result=await factoryBatchRead(bucket,profileId,requestId);
+  assert.equal(result.items[0].status,"skipped_removed");
+  assert.match(result.items[0].removed_original_error,/wrong market/);
+  assert.deepEqual(result.items[1],before.items[1]);
+  assert.deepEqual(factoryBatchCounts(result),{total:2,approved_count:1,skipped_count:1,failed_count:0,pending_count:0,done_count:2});
+  assert.equal(factoryBatchSummary(result).items[0].discard_receipt.reason,"owner_discard_wrong_market_20261219");
+  assert.deepEqual(await factoryBatchMarkDiscarded(bucket,{...args,verifyDiscarded:async()=>{throw Error("unnecessary read");}}),result);
+  await assert.rejects(factoryBatchMarkDiscarded(bucket,{...args,recordId:sibling.id,outputId:sibling.output_id,verifyDiscarded:async()=>canonical}),/Only a failed item/);
 });

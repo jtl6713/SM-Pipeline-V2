@@ -1,3 +1,4 @@
+import {selectedPhotoNarrationCandidate} from "./production-mode-policy.mjs";
 import {qualifyAutomaticIdeaPhoto} from './idea-photo-source-readiness.mjs';
 import {SELECTED_VO_MIN,SELECTED_VO_MAX} from './selected-voiceover-intake.mjs';
 import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds,parseIdeaNotedMediaIds,sortHighConfidenceMatches} from './idea-photo-wait.mjs';
@@ -23,7 +24,7 @@ function selectExistingLibraryPhotos(fields,matches,profileId,{rejectReason,now=
  if(narrated){
    // Match the existing narrated readiness contract, including its default
    // voiceover behavior. Do not enable an unimplemented no-voiceover route.
-   if(fields.Production_Content_Type!=='Vertical Short Video'||!['','Yes'].includes(String(fields.Production_Include_Voiceover??'').trim())||!locality(fields.Primary_Location))return null;
+   if(fields.Production_Content_Type!=='Vertical Short Video'||!selectedPhotoNarrationCandidate(fields.Production_Include_Voiceover)||!locality(fields.Primary_Location))return null;
  }else if(!photoTypes.has(fields.Production_Content_Type))return null;
  const mode=fields.Production_Carousel_Slide_Count_Mode, floor=narrated?SELECTED_VO_MIN:fields.Production_Content_Type==='Feed Post'?1:2;
  const min=mode==='Exact'?Number(fields.Production_Carousel_Slide_Count):Number(fields.Production_Carousel_Slide_Count_Min);
@@ -51,4 +52,17 @@ export function existingLibraryNativeSelection(fields,matches,profileId,options)
 // remains the sole automated narrated intent admission. No request or job.
 export function existingLibraryNarratedSelection(fields,matches,profileId,options){
  return selectExistingLibraryPhotos(fields,matches,profileId,options,true);
+}
+
+// A nearby but unrelated still may be high confidence for a name search
+// yet fail the exact narrated location check. Never let it stop page two.
+export function automaticPhotoDiscoveryCount(fields,rows,profileId,rejectReason){
+ const narrated=fields.Production_Content_Type==='Vertical Short Video';
+ const place=locality(fields.Primary_Location);
+ const rejected=new Set(productionPhotoWaitRejectedIds(fields.Production_Config_Notes));
+ return distinctHighPhotoCount(rows.filter(m=>{
+   if(!id(m?.id)||m.record?.id!==m.id||m.confidence!=='high'||rejected.has(m.id))return false;
+   if(narrated&&(!place||place!==locality(m.record.fields?.Location)))return false;
+   return qualifyAutomaticIdeaPhoto(m.record,profileId,{rejectReason,requireRawRole:true,requireExplicitEligibility:true}).ok;
+ }));
 }

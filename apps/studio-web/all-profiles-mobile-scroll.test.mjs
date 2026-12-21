@@ -26,10 +26,11 @@ test("Scheduled/ready totals include all final-approved, unpublished outputs, ne
   assert.match(source, /"approval", "Factory items awaiting your approval"/);
 });
 
-test("poll and refresh update each section without resetting its horizontal scrollport", () => {
+test("explicit section refresh updates each section without resetting its horizontal scrollport", () => {
   assert.match(source, /host\.querySelectorAll\("\.all-profiles-table-wrap tbody"\)/);
   assert.match(source, /visibleBodies\.length === ids\.length/);
-  assert.match(source, /visibleBodies\.every\(\(tbody\) => tbody\.rows\.length === state\.rows\.length \+ 1\)/);
+  assert.ok(source.includes("if (oldRows.length !== newRows.length) { tbody.replaceWith(updatedBody); return; }"));
+  assert.ok(source.includes("if (state.section && state.section !== id) return;"));
   assert.match(source, /const updatedBody = document\.createElement\("tbody"\)/);
   assert.match(source, /oldCells\[cellIndex\]\.innerHTML !== newCells\[cellIndex\]\.innerHTML/);
   assert.match(source, /oldCells\[cellIndex\]\.innerHTML = newCells\[cellIndex\]\.innerHTML/);
@@ -38,17 +39,18 @@ test("poll and refresh update each section without resetting its horizontal scro
 
 test("action counts and refresh are delegated once and point to exact Factory review", () => {
   assert.equal((source.match(/host\.addEventListener\("click",/g) || []).length, 1);
-  assert.match(source, /button\.id === "allProfilesRefresh"/);
+  assert.match(source, /if \(button\.dataset\.refreshSection\)/);
   assert.match(source, /button\.classList\.contains\("overview-action-count"\)/);
   assert.match(source, /if \(kind === "approval"\)/);
   assert.match(source, /factoryLaneNeedsEyesHeading/);
   assert.match(source, /if \(kind === "production"\)/);
 });
 
-test("cached authoritative snapshots and 12-second polling remain intact", () => {
-  assert.match(source, /POLL_MS = 12000/);
+test("cached authoritative snapshots and intentional navigation remain intact", () => {
+  assert.doesNotMatch(source, /POLL_MS = 12000|setInterval|visibilitychange/);
+  assert.match(source,/StudioEnterLegacyHomeOverview/);
   assert.match(source, /validOverviewRows\(rows\)/);
-  assert.match(source, /function refreshMatchesSnapshot/);
+  assert.match(source, /at<\(previous\?\.at\|\|state\.cacheAt\|\|0\)/);
   assert.match(source, /function overviewViewActive/);
   assert.match(source, /studio\.allProfilesOverview\.v8/);
 });

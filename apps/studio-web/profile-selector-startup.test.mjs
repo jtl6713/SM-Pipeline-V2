@@ -47,7 +47,7 @@ test('profile control is present before JavaScript and starts before health/sess
   assert.ok(wrap);
   assert.doesNotMatch(wrap, /\bhidden\b/);
   assert.match(html, /id="studioProfileSelect"[^>]*disabled><option value="">Loading profiles/);
-  assert.match(source, /loadStudioProfiles\(\{ quiet: true \}\)\.catch\(\(\) => \{\}\);\s*checkHealth\(\)/);
+  assert.match(source, /loadStudioProfiles\(\{ quiet: true \}\)\.catch\(\(\) => \{\}\);\s*Promise\.allSettled\(\[profilesOnBoot, checkHealth\(\)\]\)/);
   const health = source.slice(source.indexOf('  async function checkHealth()'), source.indexOf('  let dashboardInflight'));
   assert.doesNotMatch(health, /loadStudioProfiles/);
 });

@@ -85,16 +85,18 @@ export async function runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor='
   if(!await verifyAgentAuthorization())return {status:'unavailable'};
  }
  catch{return {status:'unavailable'};}
- return runPriorityAdmission(env.STUDIO_MEDIA,'stuck_production',actor,scheduledAt,async()=>{
+ const admission=await runPriorityAdmission(env.STUDIO_MEDIA,'stuck_production',actor,scheduledAt,async(scope)=>{
   if(actor==='agent'){
    if(!await verifyAgentAuthorization())return {status:'scope_or_health_unverified'};
    return studioHealPromotedMissingFanout(env,{limit:4,ctx,guardedSelectedPhotoOnly:true,
     agentRecoveryProfiles:PRODUCTION_AGENT_PROFILE_IDS,agentRecoveryHealthy:healthy});
   }
   // Existing legacy call behavior and the ordinary producer remain unchanged.
-  await studioHealPromotedMissingFanout(env,{limit,ctx,guardedSelectedPhotoOnly:guarded});
+  await studioHealPromotedMissingFanout(env,{limit,ctx,guardedSelectedPhotoOnly:guarded,postIncidentOnly:scope?.postIncidentOnly===true});
   return {status:'adapter_returned'};
- },{healthy});
+ },{healthy,guardedProduction:guarded===true});
+ if(actor==='legacy'&&guarded)console.info('4874 Production admission',JSON.stringify({slot:Math.floor(scheduledAt/60000),status:admission.status}));
+ return admission;
 }
 export async function readRecoveryPriorityOwnership(env){
  return Object.fromEntries(await Promise.all(['asset_ready_ideas','stuck_production'].map(async lane=>[lane,await readPriorityOwnership(env.STUDIO_MEDIA,lane)])));

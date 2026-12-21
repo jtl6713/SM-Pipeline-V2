@@ -107,3 +107,23 @@ export function validateProductionModeChange({
     requires_audit_and_compare_and_set: true,
   });
 }
+
+// Ordinary selected-photo video intake uses the same existing Item4 default:
+// Yes unless explicitly No (productionRequestDefaultsFromIdea / item4StudioDirectiveYes).
+// A persisted profile setting, when present, takes precedence for inherited mode.
+// This only qualifies the narrated route; it is not source or publishing authority.
+export function selectedPhotoNarrationCandidate(mode) {
+  return ["","Yes","Use Profile Default"].includes(String(mode ?? "").trim());
+}
+export function selectedPhotoNarrationEnabled(mode, profileFields = {}) {
+  const choice=String(mode ?? "").trim();
+  if(!selectedPhotoNarrationCandidate(choice))return false;
+  if(choice==="Yes")return true;
+  const setting=profileFields.Include_Voiceover;
+  if(setting===true||setting==="Yes")return true;
+  if(setting===false||setting==="No")return false;
+  // The current canonical Content Profile projection omits this optional
+  // setting for existing profiles. Preserve the ordinary Item4 default,
+  // rather than rejecting the owner's valid inheritance selection.
+  return setting==null||setting==="";
+}

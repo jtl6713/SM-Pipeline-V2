@@ -1,3 +1,4 @@
+import { WORKER_CLAIM_DENIALS } from "./worker-shared-admission.mjs";
 import { formalFactoryApprovalReady } from "./review-package-readiness.mjs";
 /**
  * Durable Ready-to-produce dispatcher state.
@@ -17,11 +18,46 @@ export const READY_PRODUCTION_RETRY_MAX_MS = 30 * 60 * 1000;
 
 const ID = /^rec[A-Za-z0-9]+$/;
 const ACTIVE = new Set(["queued", "retry_wait", "running", "awaiting_review"]);
+// Only verified catalog failures, never transport ambiguity, capacity, or
+// render/QA errors. Recheck at a bounded cadence if a catalog-only correction
+// has no Idea change event. An explicit material selection change wakes early.
+const ASSET_WAIT_CODES = new Set(["profile_mismatch","not_photo","not_original","asset_disabled",
+  "classification_required","asset_unavailable","source_ineligible","rights_unverified",
+  "master_missing","library_restricted","duplicate_master"]);
+const assetWaitIdentity = value => typeof value==="string" && value.length>0 && value.length<=2000;
+function assetWaitDescriptor(value) {
+  if (!value || !ASSET_WAIT_CODES.has(value.code) || !/^rec[A-Za-z0-9]{14}$/.test(value.asset_id||"") ||
+      !assetWaitIdentity(value.selection_identity)) return null;
+  return {code:value.code,asset_id:value.asset_id,selection_identity:value.selection_identity};
+}
+function assetWaitDelay(count) {
+  return count<=1 ? 5*60_000 : count===2 ? 30*60_000 : 120*60_000;
+}
+export function readyProductionAssetWaitOnSameSelection(value,identity,profileId,nowMs=Date.now()) {
+  return Boolean(value?.status==="retry_wait"&&value.stage==="waiting_assets"&&!value.owner&&value.lease_expires_ms===0&&
+    value.selected_photo_revision===undefined&&value.profile_id===profileId&&assetWaitDescriptor(value.asset_wait)&&
+    assetWaitIdentity(identity)&&value.asset_wait.selection_identity===identity&&value.next_attempt_ms>nowMs);
+}
+function assetWaitCanWake(value, options, profileId, nowMs) {
+  return options.canonicalIdeaDiscovery===true && value.status==="retry_wait" && value.stage==="waiting_assets" &&
+    !value.owner && value.lease_expires_ms===0 && value.selected_photo_revision===undefined &&
+    value.profile_id===profileId && assetWaitDescriptor(value.asset_wait) &&
+    assetWaitIdentity(options.nativeSelectionIdentity) &&
+    value.asset_wait.selection_identity!==options.nativeSelectionIdentity && value.next_attempt_ms>nowMs;
+}
 // This exact failure is a fail-closed canonical GET, not an unconfirmed write.
 // Lifetime attempts can be hundreds after a previously repaired defect. Do not
 // turn a single recovered read outage into another half-hour idle period.
 const CANONICAL_READ_UNAVAILABLE="Canonical Supabase read unavailable; no legacy archive fallback.";
 const CANONICAL_READ_RETRY_MS=2*60*1000;
+// The exact Submitted read-only parent wait in processReadyProductionClaim.
+// Committed-parent discovery still runs independently; an unchanged missing
+// parent is not another producer attempt. Keep a periodic fallback read.
+const PARENT_WAIT_UNCHANGED="I4 Content Item not yet committed; existing Submitted request preserved";
+const parentWaitOutcome = outcome => outcome?.status==="retry_wait" &&
+  outcome.stage==="awaiting_i4_parent" && outcome.last_error===PARENT_WAIT_UNCHANGED &&
+  /^rec[A-Za-z0-9]{14}$/.test(String(outcome.production_request_id||""));
+const parentWaitDelay = count => Math.min(15,5+5*count)*60_000;
 function boundedCanonicalReadRetry(value) {
   const failedAt=Date.parse(value?.updated_at||"");
   if (value?.status!=="retry_wait" || value.last_error!==CANONICAL_READ_UNAVAILABLE ||
@@ -151,6 +187,20 @@ export async function readyProductionEnqueue(bucket, options) {
     if (!selectedPhotoJobMatches(adopted,options.selectedPhotoIdentity,job.profile_id))
       throw Error("Selected-photo delivery binding requires reconciliation");
     return {job:adopted,created:false,revived:true};
+  }
+  // Existing bounded canonical Idea discovery has the exact saved selection.
+  // A material change is a wake, not authorization or a second producer.
+  const observedAt=Date.parse(job.updated_at);
+  if (assetWaitCanWake(prior.value,options,job.profile_id,observedAt)) {
+    const next=await cas(bucket,key,value=>{
+      if (!assetWaitCanWake(value,options,job.profile_id,observedAt) ||
+          value.updated_at!==prior.value.updated_at || value.attempts!==prior.value.attempts ||
+          value.production_request_id!==prior.value.production_request_id ||
+          value.next_attempt_ms!==prior.value.next_attempt_ms) return null;
+      return {...value,status:"queued",stage:"selected_media_changed",next_attempt_ms:0,
+        asset_wait:null,last_error:null,updated_at:job.updated_at};
+    });
+    return {job:next,created:false,revived:next.status==="queued"&&next.stage==="selected_media_changed"};
   }
   // Reconcile the exact old read-only failure's excessive retry delay during
   // ordinary eligible discovery. Preserve its failure evidence and attempts;
@@ -378,6 +428,7 @@ export async function readyProductionRead(bucket, ideaId) {
  * a lease, retry, identity, human gate or terminal outcome.
  */
 const ADMISSION_DEFERRAL_REASONS = new Set([
+  ...WORKER_CLAIM_DENIALS,
   "capacity_or_circuit", "global_rpc_unconfirmed", "global_capacity_denied",
   "invalid_lease_identity", "shared_admission_not_configured",
   "broker_redirect_rejected", "broker_auth_denied", "broker_request_rejected",
@@ -496,6 +547,7 @@ export function readyProductionSelectJobs(jobs, {
   maxConcurrency = READY_PRODUCTION_MAX_CONCURRENCY,
   maxPerProfile = READY_PRODUCTION_MAX_PER_PROFILE,
   priorityIdeaIds = [],
+  selectedReadyIds = [],
   preparedLibraryIdeaIds = [],
 } = {}) {
   const selected = [];
@@ -504,9 +556,49 @@ export function readyProductionSelectJobs(jobs, {
   // A newly verified user-uploaded Vibe must not wait indefinitely behind
   // older photo-ready planning claims. Priority changes scheduling order only:
   // the same lease, eligibility, media, revision and human-approval gates apply.
-  const priority = new Set(priorityIdeaIds || []);
+  const priority = new Set([...(priorityIdeaIds || []), ...(selectedReadyIds || [])]);
   const preparedLibrary = new Set(preparedLibraryIdeaIds || []);
-  const rank = job => priority.has(job.idea_id)
+  // A due I4 commitment has already consumed the intake reservation.
+  // Drain it before admitting another draft; exact request/owner checks
+  // still run when the job is claimed. Keep overdue owner-upload priority.
+  const committed = job => ID.test(String(job.production_request_id || "")) &&
+    (job.stage === "awaiting_i4" || (job.status === "running" && job.prior_stage === "awaiting_i4"));
+  // Promoted Ideas leave new-Idea discovery. A transient pre-monitor
+  // failure can therefore leave the same due job below fresh drafts forever.
+  // Age the actual retry deadline, never the original Idea or its attempt count.
+  const agedRetry = job => job.status==="retry_wait" && job.stage==="retry" &&
+    Number.isSafeInteger(job.attempts) && job.attempts>0 &&
+    Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
+    readyProductionDueSince(job)<=nowMs-30*60_000;
+  // A revision-bound accepted narration can leave the discovery page before
+  // its first claim. Give it one first turn, then share oldest-due ordering
+  // on denial. This changes neither the claim gate nor its deadline.
+  // A newly accepted revision may adopt an old unbound discovery key.
+  // Its previous attempt count belongs to discovery. Preserve that count
+  // and give the verified handoff one turn until claim changes its stage.
+  const acceptedFirst = job => job.status==="queued" && !job.owner &&
+    ((job.stage==="discovered" && job.attempts===0) ||
+     (job.stage==="rediscovered" && Number.isSafeInteger(job.attempts) && job.attempts>=0 &&
+      job.lease_expires_ms===0 && job.completed_reason===null && job.last_error===null)) &&
+    validSelectedPhotoIdentity({
+      selection_revision:job.selected_photo_revision, production_request_id:job.production_request_id
+    });
+  // Attaching masters takes a selected Idea out of new-Idea discovery.
+  // Keep its existing request in oldest-due planning across that transition.
+  // A denial moves the deadline forward, so other due work gets a turn.
+  // Ranking alone cannot certify variants or authorize a promotion.
+  const continuingDraft = job => job.status==="retry_wait" && !job.owner &&
+    job.lease_expires_ms===0 && Number.isSafeInteger(job.attempts) && job.attempts>0 &&
+    Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
+    /^rec[A-Za-z0-9]{14}$/.test(String(job.production_request_id||"")) &&
+    (job.stage==="waiting_variants" || job.stage==="production_backpressure");
+  // A variant-completion check should not sit behind an endless stream
+  // of unrelated historical retries. Age the current deadline only. After
+  // any fresh wait/denial it must age again, even on a very old Idea.
+  const overdueVariants = job => continuingDraft(job) && job.stage==="waiting_variants" &&
+    readyProductionDueSince(job)<=nowMs-5*60_000;
+  const rank = job => committed(job) ? 4 : overdueVariants(job) ? 3 : acceptedFirst(job) ?
+    (job.next_attempt_ms===0 && !job.consecutive_admission_deferrals ? 3 : 2) : (priority.has(job.idea_id) || agedRetry(job) || continuingDraft(job))
     ? job.status==="running" && overduePhotoReadyClaim(job,nowMs) ? 3 : 2
     : preparedLibrary.has(job.idea_id) ? 1 : 0;
   const cap = Math.max(0, Math.min(8, Math.trunc(maxConcurrency) || 0));
@@ -532,8 +624,23 @@ export function readyProductionSelectJobs(jobs, {
     }
   };
   if (planning.length && monitoring.length && cap >= 2) {
-    take(planning, cap - 1);
-    take(monitoring, 1);
+    // With the normal one-claim-per-profile cap, planning first could starve
+    // a due QA/Factory continuation of the same profile indefinitely. Give
+    // one demonstrably overdue monitor its turn (then plan other profiles),
+    // but never preempt an exact committed I4 handoff. A successful monitor
+    // receives its existing next deadline, allowing planning to resume.
+    const firstPlan=planning[0];
+    const blockedMonitor=profileCap===1 && !committed(firstPlan) && monitoring.find(job=>
+      String(job.profile_id||"unscoped")===String(firstPlan.profile_id||"unscoped") &&
+      Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
+      readyProductionDueSince(job)<=nowMs-15*60_000);
+    if (blockedMonitor) {
+      take([blockedMonitor],1);
+      take(planning,cap-1);
+    } else {
+      take(planning,cap-1);
+      take(monitoring,1);
+    }
     take(planning, cap);
     take(monitoring, cap);
   } else {
@@ -605,6 +712,10 @@ export function readyProductionRetryDelayMs(attempts) {
 export function readyProductionFailure(error) {
   const status = Number(error?.status || error?.statusCode || 0);
   const message = String(error?.message || error || "Ready-to-produce dispatch failed").slice(0, 500);
+  // An exact reservation quarantine is not a media or renderer failure.
+  // Leave the lane fenced; its existing authority must reconcile the owner.
+  if (message === "Scheduling lane requires reconciliation before another reservation can proceed")
+    return {message,transient:false,stage:"awaiting_schedule_reconciliation",retryDelayMs:30*60*1000};
   const transient = [408, 409, 425, 429].includes(status)
     || status >= 500
     || /timeout|rate limit|temporar|cooldown|prepar|render|queue|network|fetch|variant|awaiting/i.test(message);
@@ -614,17 +725,35 @@ export function readyProductionFailure(error) {
 export async function readyProductionFinishClaim(bucket, lease, outcome = {}, nowMs = Date.now()) {
   if (!lease?.key || !lease?.owner) return null;
   const status = String(outcome.status || "retry_wait");
-  const {pressure_denial_observation: denialObservation, ...safeOutcome}=outcome;
+  const {pressure_denial_observation: denialObservation, asset_blocker:assetBlocker, ...safeOutcome}=outcome;
   // A late ordinary pressure denial is not a completion by a current owner.
   // Return an explicit unconfirmed result instead of echoing newer R2 state.
   const ordinaryPressureOutcome = status==="retry_wait" && outcome.stage==="production_backpressure"
     && !lease.job?.production_request_id && !lease.job?.selected_photo_revision && !outcome.production_request_id;
   let stalePressure = false;
+  // Only subsequent identical observations on an already bound request are
+  // eligible. Never refund initial binding, an uncertain response, or I4
+  // destination progress. The original request and revision stay untouched.
+  const repeatedParentWait=parentWaitOutcome(outcome) &&
+    lease.job?.prior_stage==="awaiting_i4_parent" &&
+    lease.job?.last_error===PARENT_WAIT_UNCHANGED &&
+    lease.job?.production_request_id===outcome.production_request_id;
+  let staleParentWait=false;
   const completed = await cas(bucket, lease.key, (value) => {
     if (ordinaryPressureOutcome && (!sameReadyProductionClaim(value,lease) || value.status!=="running" ||
         Number(value.lease_expires_ms||0)<=nowMs || value.production_request_id || value.selected_photo_revision ||
         !Number.isSafeInteger(value.attempts) || value.attempts<=0 || value.attempts!==lease.job?.attempts)) {
       stalePressure = true;
+      return null;
+    }
+    if (repeatedParentWait && (!sameReadyProductionClaim(value,lease) ||
+        value.status!=="running" || value.prior_stage!=="awaiting_i4_parent" ||
+        value.last_error!==PARENT_WAIT_UNCHANGED ||
+        Number(value.lease_expires_ms||0)<=nowMs ||
+        value.production_request_id!==outcome.production_request_id ||
+        value.selected_photo_revision!==lease.job.selected_photo_revision ||
+        !Number.isSafeInteger(value.attempts) || value.attempts<=0 || value.attempts!==lease.job.attempts)) {
+      staleParentWait=true;
       return null;
     }
     if (!sameReadyProductionClaim(value,lease)) return null;
@@ -643,14 +772,25 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
       && value.status === "running" && Number(value.lease_expires_ms || 0) > nowMs
       && Number.isSafeInteger(value.attempts) && value.attempts > 0
       && value.attempts === lease.job?.attempts && !outcome.production_request_id;
+    const deterministic = status==="retry_wait" && outcome.stage==="waiting_assets"
+      && value.selected_photo_revision===undefined ? assetWaitDescriptor(assetBlocker) : null;
+    const oldWait = value.asset_wait;
+    const sameFailure = deterministic && oldWait && deterministic.code===oldWait.code &&
+      deterministic.asset_id===oldWait.asset_id && deterministic.selection_identity===oldWait.selection_identity &&
+      String(outcome.last_error||"").slice(0,500)===value.last_error;
+    const count = deterministic ? (sameFailure ? Math.min(1000,Math.max(1,Number(oldWait.count)||1)+1) : 1) : 0;
+    const parentWaitCount=repeatedParentWait
+      ? Math.min(1000, Math.max(0, Number.isSafeInteger(value.consecutive_parent_wait_observations)
+          ? value.consecutive_parent_wait_observations : 0)+1) : 0;
     const retryDelay = status === "retry_wait"
-      ? Number(outcome.retry_delay_ms || readyProductionRetryDelayMs(value.attempts))
+      ? (repeatedParentWait ? parentWaitDelay(parentWaitCount) : deterministic ? assetWaitDelay(count) : Number(outcome.retry_delay_ms || readyProductionRetryDelayMs(value.attempts)))
       : status === "awaiting_review"
         ? Math.max(60 * 1000, Math.min(5 * 60 * 1000, Number(outcome.review_poll_delay_ms) || 3 * 60 * 1000))
         : 0;
     const next = {
       ...value,
       ...safeOutcome,
+      ...(deterministic || value.asset_wait!==undefined ? {asset_wait: deterministic ? {...deterministic,count} : null} : {}),
       pressure_change_witness:null,
       pressure_denial_witness:null,
       ...(pressureDeferral ? {
@@ -658,6 +798,10 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
         consecutive_pressure_deferrals: Number(value.consecutive_pressure_deferrals || 0) + 1,
         last_pressure_deferral_at: new Date(nowMs).toISOString(),
       } : {consecutive_pressure_deferrals: 0}),
+      ...(repeatedParentWait || value.consecutive_parent_wait_observations!==undefined ? {
+        consecutive_parent_wait_observations:parentWaitCount,
+        ...(repeatedParentWait ? {attempts:value.attempts-1,last_parent_wait_observed_at:new Date(nowMs).toISOString()} : {}),
+      } : {}),
       status,
       owner: null,
       claim_id: null,
@@ -680,7 +824,7 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
     }
     return next;
   });
-  return stalePressure ? null : completed;
+  return stalePressure || staleParentWait ? null : completed;
 }
 
 // #5098 contract for a future canonical change-feed adapter. NOT a polling
@@ -790,3 +934,58 @@ export function readyProductionOutputsAwaitingFinalApproval(outputs) {
   });
 }
 
+
+// An output that the owner has already formally approved has crossed the
+// review boundary. Require the actual approval receipt, not an Approved label.
+// This is retirement evidence only; it never authorizes a publish or hold release.
+function readyProductionPriorApproval(row) {
+  const a=row?.fields||row||{};
+  const read=(k)=>a[k]??a[k.toLowerCase()];
+  const stamp=Date.parse(read("Review_Decision_At")||"");
+  if(!row?.id||!Number.isFinite(stamp)||read("Review_Status")!=="Approved"||
+      !["Approved for Publishing","Published"].includes(read("Output_Status"))||
+      read("Do_Not_Publish")===true||read("Studio_Render_Review_Hold_Active")===true||read("Test_Run_ID"))return false;
+  return String(read("Review_Notes")||"").split(/\r?\n/).some(line=>{
+    const found=/^Studio Pipeline approved for publishing at (.+)\.$/.exec(line.trim());
+    return found&&Date.parse(found[1])===stamp;
+  });
+}
+
+// Reconcile the already-loaded immutable saved plan against the request's
+// linked physical outputs. A partial, duplicate, unexpected, absent, or
+// malformed route must not retire its production monitor. No additional reads.
+export function readyProductionPlanCoverage(requestRecord, outputs, getField, isReady=readyProductionOutputsAwaitingFinalApproval) {
+  const rows=Array.isArray(outputs)?outputs:[];
+  const ids=new Set(rows.map(row=>row?.id).filter(Boolean));
+  const result={complete:false,output_count:ids.size,expected_output_count:null,missing_output_routes:[],pending_output_routes:[],plan_check_reason:"plan_unverified"};
+  let plan;
+  try {const raw=getField(requestRecord,"Studio_Output_Plan_JSON");plan=typeof raw==="string"?JSON.parse(raw):raw;}catch{return result;}
+  if(getField(requestRecord,"Studio_Output_Plan_Status")!=="Ready" ||
+      plan?.schema_version!=="item4.output-plan.1" || plan.production_request_record_id!==requestRecord?.id ||
+      !Array.isArray(plan.items)||!plan.items.length||plan.items.length>20)return result;
+  const clean=v=>typeof v==="string"?v.trim():"";
+  const route=(platform,type)=>{const p=clean(platform),t=clean(type);return p&&t?{key:JSON.stringify([p.toLowerCase(),t.toLowerCase()]),label:p+" / "+t}:null;};
+  const planned=new Map();
+  for(const item of plan.items){
+    const r=route(item?.platform,item?.output_type);
+    if(!r||planned.has(r.key))return {...result,plan_check_reason:"plan_route_missing_or_duplicate"};
+    planned.set(r.key,r.label);
+  }
+  result.expected_output_count=planned.size;
+  const present=new Map();
+  let ambiguous=ids.size!==rows.length;
+  for(const row of rows){
+    const source=row?.fields||row||{};
+    const r=route(source.Platform??source.platform,source.Studio_Output_Type||source.studio_output_type||source.Format||source.format);
+    if(!row?.id||!r||!planned.has(r.key)||present.has(r.key)){ambiguous=true;continue;}
+    present.set(r.key,row);
+  }
+  for(const [key,label] of planned){
+    if(!present.has(key))result.missing_output_routes.push(label);
+    else if(!isReady([present.get(key)])&&!readyProductionPriorApproval(present.get(key)))result.pending_output_routes.push(label);
+  }
+  result.plan_check_reason=ambiguous?"output_identity_or_route_conflict":result.missing_output_routes.length?"planned_output_missing":
+    result.pending_output_routes.length?"planned_output_not_factory_ready":"all_planned_outputs_factory_ready";
+  result.complete=result.plan_check_reason==="all_planned_outputs_factory_ready";
+  return result;
+}

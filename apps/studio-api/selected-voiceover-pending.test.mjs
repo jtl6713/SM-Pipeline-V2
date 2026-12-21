@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {exhaustedSelectedVoRecovery,recoverExhaustedSelectedVo,buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoRetryDecision, selectedVoWatermarkFailure, selectedVoPreparationError, selectedVoOwnerReviewedSource} from "./selected-voiceover-pending.mjs";
+import {verifiedPreparedDraft,exhaustedSelectedVoRecovery,recoverExhaustedSelectedVo,buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoRetryDecision, selectedVoWatermarkFailure, selectedVoPreparationError, selectedVoOwnerReviewedSource} from "./selected-voiceover-pending.mjs";
 const rec=n=>"rec"+String(n).padStart(14,"0");
 const ids=[1,2,3,4,5,6].map(rec),profile=rec(7);
 const authorization={authorized:true,user:{record_id:rec(8)},organization:{record_id:rec(9)},email:"operator@example.test",permissions:{ideas_promote:true,production_configure:true}};
@@ -305,4 +305,37 @@ test("#4615 unknown request review never invents a bad photo or exposes raw erro
  assert.equal((await runSelectedVoPending({},f.deps)).status,"blocked");
  assert.deepEqual(f.get().preparation_failure,{code:"request_review_unverified",asset_id:null,position:null});
  assert.ok(!JSON.stringify(f.get()).includes("private provider response"));
+});
+
+test("one prepared 503 resume retains the original revision, script, photos and draft",async()=>{
+ const request_id=rec(19), now=Date.parse(intent.queued_at)+3600000;
+ const assets=ids.map((media_asset_record_id,i)=>({media_asset_record_id,id:"photo"+i,order:i+1,google_drive_file_id:"drive"+i,media_kind:"photo",authoritative_storage:"google_drive"}));
+ const prior={...intent,status:"blocked",reason:"service_recovery_exhausted",attempts:6,last_attempt_at:intent.queued_at,last_service_status:503,
+  preparation:{schema:"studio.selected-vo.preparation.1",revision:intent.id,request_id,assets}};
+ const current={...idea,fields:{...idea.fields,Studio_Production_Mode:"automatic",Studio_Production_Source:"idea","Production Requests":[request_id]}};
+ const segments=ids.map(asset_id=>({asset_id,suggested_visual:"park",voiceover_text:"view"}));
+ const notes="[selected-vo-intake.1] "+ids.join(",")+"\n[selected-vo-revision.1] "+intent.id+"\n[timed-script] "+JSON.stringify({segments});
+ const draft={id:request_id,fields:{Active:true,Master_Content_Type:"Vertical Short Video",Request_Status:"Draft",Content_Profile:[profile],Idea_Candidate:[idea.id],
+  Studio_Output_Plan_Status:"Needs Plan",Studio_Master_Asset_Status:"None",Studio_Master_Assets_JSON:"[]",
+  Studio_Production_Job_JSON:"{}",Script_Mode:"Force exact",Voiceover_Mode:"Yes",Production_Notes:notes,Requested_Script:ids.map(()=>"view").join(" ")}};
+ const next=exhaustedSelectedVoRecovery(prior,now);
+ assert.equal(next.automatic_recovery.prepared_request_id,request_id);
+ assert.equal(selectedVoRetryDecision(next,{status:503}).blocked,true);
+ assert.equal(verifiedPreparedDraft(next,current,[draft]),true);
+ assert.equal(verifiedPreparedDraft(next,current,[{...draft,fields:{...draft.fields,Content_Profile:[]}}]),true);
+ for(const rows of [[],[draft,draft],[null],[{...draft,id:rec(45)}]])assert.equal(verifiedPreparedDraft(next,current,rows),false);
+ for(const patch of [{Request_Status:"Ready"},{Requested_Script:"changed"},{Production_Notes:notes.replace(intent.id,"bad")},
+   {Studio_Production_Job_JSON:'{"status":"running"}'},{Studio_Master_Assets_JSON:"[{}]"},{Content_Profile:[rec(90)]}])
+   assert.equal(verifiedPreparedDraft(next,current,[{...draft,fields:{...draft.fields,...patch}}]),false);
+ for(const patch of [{last_service_status:409},{preparation_failure:{code:"overlay_review"}},{preparation:{...prior.preparation,assets:assets.slice(1)}},
+   {preparation:{...prior.preparation,assets:[...assets].reverse()}},{automatic_recovery:next.automatic_recovery}])
+   assert.equal(exhaustedSelectedVoRecovery({...prior,...patch},now),null);
+ let row={airtable_record_id:idea.id,content_profile_id:"fixture",status:"Generated",payload:{[SELECTED_VO_PENDING]:prior},updated_at:intent.queued_at,production_mode:"automatic",production_source:"idea"};
+ let writes=0;
+ const rest=async(_env,path,opts)=>{if(opts?.method==="PATCH"){writes++;row={...row,...opts.body};}return [row];};
+ const deps={rest,shape:()=>current,authorize:async()=>authorization,verify:async(r,i,a,chosen,p)=>verifiedPreparedDraft(p,i,[draft]),now:()=>now};
+ assert.equal((await recoverExhaustedSelectedVo({},deps)).status,"rearmed");
+ assert.equal((await recoverExhaustedSelectedVo({},deps)).examined,0);
+ assert.equal(writes,1);
+ assert.deepEqual(row.payload[SELECTED_VO_PENDING].preparation,prior.preparation);
 });
