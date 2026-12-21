@@ -50,6 +50,14 @@ function assetWaitCanWake(value, options, profileId, nowMs) {
 // turn a single recovered read outage into another half-hour idle period.
 const CANONICAL_READ_UNAVAILABLE="Canonical Supabase read unavailable; no legacy archive fallback.";
 const CANONICAL_READ_RETRY_MS=2*60*1000;
+// The exact Submitted read-only parent wait in processReadyProductionClaim.
+// Committed-parent discovery still runs independently; an unchanged missing
+// parent is not another producer attempt. Keep a periodic fallback read.
+const PARENT_WAIT_UNCHANGED="I4 Content Item not yet committed; existing Submitted request preserved";
+const parentWaitOutcome = outcome => outcome?.status==="retry_wait" &&
+  outcome.stage==="awaiting_i4_parent" && outcome.last_error===PARENT_WAIT_UNCHANGED &&
+  /^rec[A-Za-z0-9]{14}$/.test(String(outcome.production_request_id||""));
+const parentWaitDelay = count => Math.min(15,5+5*count)*60_000;
 function boundedCanonicalReadRetry(value) {
   const failedAt=Date.parse(value?.updated_at||"");
   if (value?.status!=="retry_wait" || value.last_error!==CANONICAL_READ_UNAVAILABLE ||
@@ -616,8 +624,23 @@ export function readyProductionSelectJobs(jobs, {
     }
   };
   if (planning.length && monitoring.length && cap >= 2) {
-    take(planning, cap - 1);
-    take(monitoring, 1);
+    // With the normal one-claim-per-profile cap, planning first could starve
+    // a due QA/Factory continuation of the same profile indefinitely. Give
+    // one demonstrably overdue monitor its turn (then plan other profiles),
+    // but never preempt an exact committed I4 handoff. A successful monitor
+    // receives its existing next deadline, allowing planning to resume.
+    const firstPlan=planning[0];
+    const blockedMonitor=profileCap===1 && !committed(firstPlan) && monitoring.find(job=>
+      String(job.profile_id||"unscoped")===String(firstPlan.profile_id||"unscoped") &&
+      Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
+      readyProductionDueSince(job)<=nowMs-15*60_000);
+    if (blockedMonitor) {
+      take([blockedMonitor],1);
+      take(planning,cap-1);
+    } else {
+      take(planning,cap-1);
+      take(monitoring,1);
+    }
     take(planning, cap);
     take(monitoring, cap);
   } else {
@@ -708,11 +731,29 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
   const ordinaryPressureOutcome = status==="retry_wait" && outcome.stage==="production_backpressure"
     && !lease.job?.production_request_id && !lease.job?.selected_photo_revision && !outcome.production_request_id;
   let stalePressure = false;
+  // Only subsequent identical observations on an already bound request are
+  // eligible. Never refund initial binding, an uncertain response, or I4
+  // destination progress. The original request and revision stay untouched.
+  const repeatedParentWait=parentWaitOutcome(outcome) &&
+    lease.job?.prior_stage==="awaiting_i4_parent" &&
+    lease.job?.last_error===PARENT_WAIT_UNCHANGED &&
+    lease.job?.production_request_id===outcome.production_request_id;
+  let staleParentWait=false;
   const completed = await cas(bucket, lease.key, (value) => {
     if (ordinaryPressureOutcome && (!sameReadyProductionClaim(value,lease) || value.status!=="running" ||
         Number(value.lease_expires_ms||0)<=nowMs || value.production_request_id || value.selected_photo_revision ||
         !Number.isSafeInteger(value.attempts) || value.attempts<=0 || value.attempts!==lease.job?.attempts)) {
       stalePressure = true;
+      return null;
+    }
+    if (repeatedParentWait && (!sameReadyProductionClaim(value,lease) ||
+        value.status!=="running" || value.prior_stage!=="awaiting_i4_parent" ||
+        value.last_error!==PARENT_WAIT_UNCHANGED ||
+        Number(value.lease_expires_ms||0)<=nowMs ||
+        value.production_request_id!==outcome.production_request_id ||
+        value.selected_photo_revision!==lease.job.selected_photo_revision ||
+        !Number.isSafeInteger(value.attempts) || value.attempts<=0 || value.attempts!==lease.job.attempts)) {
+      staleParentWait=true;
       return null;
     }
     if (!sameReadyProductionClaim(value,lease)) return null;
@@ -738,8 +779,11 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
       deterministic.asset_id===oldWait.asset_id && deterministic.selection_identity===oldWait.selection_identity &&
       String(outcome.last_error||"").slice(0,500)===value.last_error;
     const count = deterministic ? (sameFailure ? Math.min(1000,Math.max(1,Number(oldWait.count)||1)+1) : 1) : 0;
+    const parentWaitCount=repeatedParentWait
+      ? Math.min(1000, Math.max(0, Number.isSafeInteger(value.consecutive_parent_wait_observations)
+          ? value.consecutive_parent_wait_observations : 0)+1) : 0;
     const retryDelay = status === "retry_wait"
-      ? (deterministic ? assetWaitDelay(count) : Number(outcome.retry_delay_ms || readyProductionRetryDelayMs(value.attempts)))
+      ? (repeatedParentWait ? parentWaitDelay(parentWaitCount) : deterministic ? assetWaitDelay(count) : Number(outcome.retry_delay_ms || readyProductionRetryDelayMs(value.attempts)))
       : status === "awaiting_review"
         ? Math.max(60 * 1000, Math.min(5 * 60 * 1000, Number(outcome.review_poll_delay_ms) || 3 * 60 * 1000))
         : 0;
@@ -754,6 +798,10 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
         consecutive_pressure_deferrals: Number(value.consecutive_pressure_deferrals || 0) + 1,
         last_pressure_deferral_at: new Date(nowMs).toISOString(),
       } : {consecutive_pressure_deferrals: 0}),
+      ...(repeatedParentWait || value.consecutive_parent_wait_observations!==undefined ? {
+        consecutive_parent_wait_observations:parentWaitCount,
+        ...(repeatedParentWait ? {attempts:value.attempts-1,last_parent_wait_observed_at:new Date(nowMs).toISOString()} : {}),
+      } : {}),
       status,
       owner: null,
       claim_id: null,
@@ -776,7 +824,7 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
     }
     return next;
   });
-  return stalePressure ? null : completed;
+  return stalePressure || staleParentWait ? null : completed;
 }
 
 // #5098 contract for a future canonical change-feed adapter. NOT a polling
