@@ -8728,6 +8728,7 @@ const STUDIO_INSIGHTS_CTA_PATTERN = /\b(follow|save|link in bio|link|tap|comment
 /*__STUDIO_WORKER_EXTRACT:studioInsightsSaveObservationsStore__*/
 /*__STUDIO_WORKER_EXTRACT:studioInsightsFindObservation__*/
 /*__STUDIO_WORKER_EXTRACT:studioInsightsUpsertObservation__*/
+/*__STUDIO_WORKER_EXTRACT:studioInsightsUpsertObservationFieldsBatch__*/
 /*__STUDIO_WORKER_EXTRACT:studioInsightsUpsertObservations__*/
 /*__STUDIO_WORKER_EXTRACT:studioInsightsLoadObservations__*/
 /*__STUDIO_WORKER_EXTRACT:parseSimilarAccountStatusCache__*/
