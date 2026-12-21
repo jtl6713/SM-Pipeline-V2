@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify naturally settled priority admission receipts via two exact R2 GETs.
+"""Verify naturally settled priority admission receipts or one bounded Ideas diagnosis.
 No lease mutation, synthetic invocation, provider action, or ephemeral route."""
 import json, os, re, sys, time, unittest
 from urllib.error import HTTPError
@@ -359,6 +359,150 @@ def home_summary(head, index, now):
         raise ValueError("home_count_mismatch")
     return summary
 
+# One-shot Ideas diagnostic. Reuse the existing private Home index and
+# existing ordinary qualification/queue receipts. Never refresh, list, query
+# Supabase, or infer live qualification from mere membership or stale evidence.
+IDEA_ROUTES = {
+    "narrated": {"catalog_route_qualified","not_eligible","identity_unverified","route_unavailable",
+                 "existing_request","request_scope_unavailable","insufficient_qualified_assets","route_changed","unavailable"},
+    "native": {"catalog_route_qualified","profile_auto_produce_disabled","waiting_assets"},
+}
+IDEA_TRIAGE={"manual_or_held","existing_handoff_reference","selected_intent_reference","native_selection_candidate",
+             "narrated_selection_candidate","unsupported_or_unqualified_route","unobserved"}
+IDEA_ID=re.compile(r"rec[A-Za-z0-9]{14}")
+IDEA_BASE=re.compile(r"[0-9]{13}-[a-f0-9-]{36}")
+IDEA_LIMIT=25
+
+def idea_time(value):
+    if not isinstance(value,str) or len(value)>64:
+        return None
+    try:
+        dt=datetime.fromisoformat(value.replace("Z","+00:00"))
+        return int(dt.timestamp()*1000) if dt.tzinfo is not None else None
+    except (TypeError,ValueError,OverflowError):
+        return None
+
+def idea_blocker_inventory(head,index,now):
+    if (any(r.get("schema")!=1 or r.get("scope")!=HOME_SCOPE for r in (head,index))
+            or not isinstance(head.get("base"),str) or not IDEA_BASE.fullmatch(head["base"])
+            or head["base"]!=index.get("base") or not integer(head.get("observedAt"))
+            or head["observedAt"]!=index.get("observedAt") or not 0<=now-head["observedAt"]<600000):
+        raise ValueError("idea_home_generation_unverified")
+    ps=index.get("profiles")
+    if not isinstance(ps,list) or sorted(p.get("id","") for p in ps)!=PROFILES:
+        raise ValueError("idea_home_scope_unverified")
+    ids=index.get("members",{}).get("ideas.total")
+    if (not isinstance(ids,list) or len(ids)>IDEA_LIMIT or any(not isinstance(i,str) or not IDEA_ID.fullmatch(i) for i in ids)
+            or len(set(ids))!=len(ids)):
+        raise ValueError("idea_home_members_unverified")
+    points=[]
+    for panel in head["aggregate"]["panels"]:
+        points.extend([panel.get("total"),*(panel.get("points") or []),*(panel.get("segments") or []),*(panel.get("extras") or [])])
+    counts=[point.get("count") for point in points if isinstance(point,dict)
+            and (point.get("drilldown") or {}).get("metricId")=="ideas.total"]
+    if len(counts)!=1 or not integer(counts[0]) or counts[0]!=len(ids):
+        raise ValueError("idea_home_count_mismatch")
+    rows=[]
+    for key in ids:
+        row=index.get("records",{}).get(key)
+        if (not isinstance(row,dict) or row.get("entity")!="idea" or row.get("id")!=key or row.get("profileId") not in PROFILES):
+            raise ValueError("idea_home_identity_mismatch")
+        triage=index.get("priorityIdeas",{}).get(key)
+        revision=index.get("priorityIdeaRevisions",{}).get(key)
+        out={"id":key,"profileId":row["profileId"],
+             "triage":triage if triage in IDEA_TRIAGE else "unobserved",
+             "mode":row.get("mode") if row.get("mode") in ("automatic","manual","unknown") else "unknown",
+             "revision":revision if idea_time(revision) is not None else None}
+        number=str(row.get("number"))
+        if number.isdigit() and len(number)<=9: out["number"]=int(number)
+        title=row.get("title")
+        if isinstance(title,str): out["title"]="".join(c for c in title if c.isprintable())[:120]
+        status=row.get("status")
+        if isinstance(status,str) and re.fullmatch(r"[A-Za-z0-9 _-]{1,48}",status): out["status"]=status
+        rows.append(out)
+    return {"observedAt":head["observedAt"],"generation":head["base"],"count":len(rows),
+            "coverage":"home_unpromoted_inventory_only","ideas":rows}
+
+def attach_idea_qualification(report,envelope,route,now):
+    rows=envelope.get("rows") if isinstance(envelope,dict) else None
+    if (not isinstance(envelope,dict) or envelope.get("schema")!=1 or envelope.get("route")!=route or
+            route not in IDEA_ROUTES or not isinstance(rows,list) or len(rows)>64):
+        return "unavailable"
+    by_id={}
+    for row in rows:
+        if (not isinstance(row,dict) or row.get("route")!=route or not isinstance(row.get("ideaId"),str)
+                or not IDEA_ID.fullmatch(row["ideaId"]) or row["ideaId"] in by_id
+                or row.get("profileId") not in PROFILES or idea_time(row.get("revision")) is None
+                or not integer(row.get("observedAt")) or row["observedAt"]>now
+                or row.get("outcome") not in IDEA_ROUTES[route]):
+            return "unavailable"
+        by_id[row["ideaId"]]=row
+    matched=0
+    for item in report["ideas"]:
+        row=by_id.get(item["id"])
+        if (row and item["revision"] is not None and row["revision"]==item["revision"]
+                and row["profileId"]==item["profileId"] and 0<=now-row["observedAt"]<600000):
+            item.setdefault("qualification",{})[route]={"outcome":row["outcome"],"observedAt":row["observedAt"]}
+            matched+=1
+    return "matched_partial" if matched else "no_fresh_revision_match"
+
+def idea_queue_status(raw,expected,now):
+    report=batch_status(raw,expected)
+    if report.get("state")=="unverified": return report
+    at=idea_time(raw.get("updated_at"))
+    if at is not None and at<=now:
+        report["observedJobUpdatedAt"]=at
+        report["receiptAgeMs"]=now-at
+    return report
+
+class IdeaBlockerTests(unittest.TestCase):
+    def fixture(self):
+        now=1797864883000
+        key="rec00000000000001"
+        base=str(now)+"-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        head=dict(schema=1,scope=HOME_SCOPE,base=base,observedAt=now,
+                  aggregate={"panels":[{"total":{"count":1,"drilldown":{"metricId":"ideas.total"}}}]})
+        revision="2026-12-21T14:53:00.123456+00:00"
+        index=dict(head,profiles=[{"id":p} for p in PROFILES],members={"ideas.total":[key]},
+                   records={key:dict(id=key,number=2781,entity="idea",profileId=PROFILES[0],title="Echo Park Lake",status="Generated",mode="automatic",secret="private")},
+                   priorityIdeas={key:"narrated_selection_candidate"},priorityIdeaRevisions={key:revision})
+        q=dict(schema=1,route="narrated",rows=[dict(ideaId=key,profileId=PROFILES[0],revision=revision,observedAt=now,route="narrated",outcome="catalog_route_qualified")])
+        return now,key,head,index,q
+    def test_exact_membership_and_matching_qualification(self):
+        now,key,head,index,q=self.fixture()
+        report=idea_blocker_inventory(head,index,now+1)
+        self.assertEqual(report["count"],1)
+        self.assertEqual(report["ideas"][0]["number"],2781)
+        self.assertEqual(attach_idea_qualification(report,q,"narrated",now+1),"matched_partial")
+        self.assertEqual(report["ideas"][0]["qualification"]["narrated"]["outcome"],"catalog_route_qualified")
+        self.assertNotIn("private",json.dumps(report))
+    def test_stale_wrong_revision_wrong_profile_or_invalid_not_qualified(self):
+        now,key,head,index,q=self.fixture()
+        for change in (dict(revision="2026-12-21T14:53:00.123457+00:00"),dict(profileId=PROFILES[1]),dict(observedAt=now-600000)):
+            report=idea_blocker_inventory(head,index,now+1)
+            self.assertEqual(attach_idea_qualification(report,{**q,"rows":[{**q["rows"][0],**change}]},"narrated",now+1),"no_fresh_revision_match")
+            self.assertNotIn("qualification",report["ideas"][0])
+        report=idea_blocker_inventory(head,index,now+1)
+        self.assertEqual(attach_idea_qualification(report,{**q,"rows":q["rows"]*2},"narrated",now+1),"unavailable")
+        self.assertNotIn("qualification",report["ideas"][0])
+    def test_generation_scope_count_and_budget_fail_closed(self):
+        now,key,head,index,q=self.fixture()
+        for patch in (dict(scope="other"),dict(base="old"),dict(observedAt=now-1),dict(members={"ideas.total":[key,key]}),
+                      dict(members={"ideas.total":["rec"+str(i).zfill(14) for i in range(26)]}),dict(profiles=[{"id":PROFILES[0]}]),
+                      dict(records={key:dict(id=key,entity="output",profileId=PROFILES[0])})):
+            with self.assertRaises(ValueError): idea_blocker_inventory(head,{**index,**patch},now+1)
+        with self.assertRaises(ValueError): idea_blocker_inventory(head,index,now+600000)
+        with self.assertRaises(ValueError): idea_blocker_inventory({**head,"aggregate":{"panels":[]}},index,now)
+    def test_queue_redaction(self):
+        now,key,head,index,q=self.fixture()
+        out=idea_queue_status(dict(idea_id=key,status="retry_wait",stage="retry",last_error="asset unavailable private",attempts=12,
+                                   updated_at="2026-12-21T14:53:00+00:00",lease_token="private"),key,now)
+        self.assertEqual(out["retry_class"],"asset")
+        self.assertEqual(out["attempts"],12)
+        self.assertGreater(out["receiptAgeMs"],0)
+        self.assertNotIn("private",json.dumps(out))
+        self.assertEqual(idea_queue_status({"idea_id":"wrong"},key,now),{"state":"unverified"})
+
 class HomeTests(unittest.TestCase):
     def test_scoped_generation(self):
         head=dict(schema=1,scope=HOME_SCOPE,base="pinned",observedAt=123,homePastDueCount=0)
@@ -479,6 +623,53 @@ def main():
     if len(bs)!=1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",bs[0].get("bucket_name","")):
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
+    if m.get("verify_idea_blockers") is True:
+        # Exactly one bounded observation, no scheduled-cycle polling. The
+        # active source contract, 4-profile scope, and pinned Home generation
+        # are mandatory; missing qualification is explicitly unknown.
+        import hashlib
+        key="studio/state/home-dashboard-v3/"+hashlib.sha256(HOME_SCOPE.encode()).hexdigest()
+        def object_get(name,cap):
+            return get(prefix+quote(name,safe=""),cap)
+        head=object_get(key+"/head.json",262144)
+        base=head.get("base")
+        if not isinstance(base,str) or not IDEA_BASE.fullmatch(base):
+            raise ValueError("idea_home_head_unverified")
+        if not integer(head.get("observedAt")) or not 0<=now_ms()-head["observedAt"]<600000:
+            raise ValueError("idea_home_generation_unverified")
+        slot=int(base[:13])//60000%60
+        index=object_get(key+"/index/"+str(slot)+".json",2097152)
+        report=idea_blocker_inventory(head,index,now_ms())
+        del index
+        report["qualificationCoverage"]={}
+        for route in IDEA_ROUTES:
+            try:
+                q=object_get("studio/state/recovery-4874/idea-route-qualification-"+route+".json",65536)
+                outcome=attach_idea_qualification(report,q,route,now_ms())
+            except (ValueError,TypeError,KeyError,AttributeError):
+                outcome="unavailable"
+            report["qualificationCoverage"][route]=outcome
+        for item in report["ideas"]:
+            try:
+                raw=object_get("studio/state/ready-production/v1/jobs/"+item["id"]+".json",16384)
+                item["queue"]=idea_queue_status(raw,item["id"],now_ms())
+            except ValueError as exc:
+                item["queue"]={"state":"missing" if str(exc)=="cloudflare_read_http_404" else "unverified"}
+            item.pop("revision",None)
+        raw=object_get(PREFIX+"asset_ready_ideas.json",16384)
+        native=receipt(raw,LANES[0],phase,now_ms(),min_at)
+        report["ideasAgent"]=native or safe_status(raw)
+        current=object_get(key+"/head.json",262144)
+        if (current.get("scope")!=HOME_SCOPE or current.get("base")!=base or current.get("observedAt")!=head["observedAt"]
+                or not 0<=now_ms()-head["observedAt"]<600000):
+            raise ValueError("idea_home_generation_changed")
+        pins()
+        out={"schema":1,"operation":"idea_blockers_read_only","sourceVersion":expected_source,
+             "targetVersion":expected_target,"supabaseReads":0,"report":report}
+        with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as f:
+            json.dump(out,f,indent=2)
+        print("IDEA_BLOCKERS_4874="+json.dumps(out,separators=(",",":")),flush=True)
+        return
     scope = {"50642305842": BATCH, "50657503412": PENDING_5274, "50690639939": PHOTO_5300, "50691718096": PHOTO_5300}.get(m["source_release_run"])
     def queue_snapshot(scope):
         batch = {}
