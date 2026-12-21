@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1387-render-history: bounded hourly Remotion summaries from existing health snapshots.
+2026-12-20 CT — 0.10.1388-photo-handoff-4874: Reconcile prepared photo destinations and compatible narrated ranges.

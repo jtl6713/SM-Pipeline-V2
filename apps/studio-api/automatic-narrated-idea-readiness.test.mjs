@@ -204,7 +204,7 @@ test("ordinary count-sufficient selected photos stamp verified attributes and ro
 // qualifies the same IDs and never creates a competing request.
 test("ordinary inherited voiceover qualifies exact and range selections instead of silently dropping them",async()=>{
  const profile=rec(200),profileUuid="fixture-profile";
- const shapes=[["Cuban Coffee Playbook",10,"Exact",5,3,10,["Facebook","YouTube"]],["Prospect Park Golden Hour",10,"Target range",10,5,10,["Instagram","Facebook","TikTok","YouTube"]],["Flushing Meadows Food Stroll",9,"Target range",10,5,10,["Instagram","TikTok"]],["Washington Square Piano Moment",10,"Target range",10,5,10,["Instagram","Facebook","TikTok","YouTube"]]];
+ const shapes=[["One to four",10,"Target range",10,1,4,["Instagram","Facebook","TikTok","YouTube"]],["Cuban Coffee Playbook",10,"Exact",5,3,10,["Facebook","YouTube"]],["Prospect Park Golden Hour",10,"Target range",10,5,10,["Instagram","Facebook","TikTok","YouTube"]],["Flushing Meadows Food Stroll",9,"Target range",10,5,10,["Instagram","TikTok"]],["Washington Square Piano Moment",10,"Target range",10,5,10,["Instagram","Facebook","TikTok","YouTube"]]];
  for(const [name,count,mode,exact,min,max,targets] of shapes){
   const chosen=ids.slice(0,count);
   const f={...fields(profile,chosen),Candidate_Title:name,Required_New_Image_Count:null,Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Asset_Sourcing_Mode:"existing",Production_Content_Type:"Vertical Short Video",Production_Include_Voiceover:"Use Profile Default",Production_Carousel_Slide_Count_Mode:mode,Production_Carousel_Slide_Count:exact,Production_Carousel_Slide_Count_Min:min,Production_Carousel_Slide_Count_Max:max,Production_Target_Platforms:targets,Studio_Candidate_Auto_Assigned_Ids:null};
@@ -219,4 +219,14 @@ test("ordinary inherited voiceover qualifies exact and range selections instead 
   assert.equal((await qualifyAutomaticNarratedSelection(env,row,idea,{...deps,openRequests:async()=>[rec(999)]})).status,"existing_request");assert.equal(reads,0);
   assert.equal((await qualifyAutomaticNarratedSelection(env,row,{...idea,fields:{...f,Studio_Hold_At:revision}},deps)).status,"not_eligible");assert.equal(reads,0);
  }
+});
+
+test("narrated ranges still require two eligible photos and a compatible upper bound",()=>{
+  const candidate=(min,max,count=2,mode="Target range")=>automaticNarratedCandidate({...fields(rec(200),ids.slice(0,count)),Candidate_Title:"Park walk",Required_New_Image_Count:null,
+    Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Asset_Sourcing_Mode:"existing",
+    Production_Content_Type:"Vertical Short Video",Production_Include_Voiceover:"Use Profile Default",
+    Production_Carousel_Slide_Count_Mode:mode,Production_Carousel_Slide_Count:1,
+    Production_Carousel_Slide_Count_Min:min,Production_Carousel_Slide_Count_Max:max});
+  assert.equal(candidate(1,4).required,2);
+  for(const args of [[1,1],[0,4],[1,4,1],[1,4,2,"Exact"],[1,11]])assert.equal(candidate(...args),null);
 });
