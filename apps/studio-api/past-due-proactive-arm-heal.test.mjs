@@ -42,7 +42,7 @@ import {
   parseFbPhotoIdsJson,
   pastDueIgStoryStillOnlyHoldCandidate,
   pastDueIgStoryStillOnly,
-  pastDueIgReelAmbiguousErrorRequeueCandidate,
+  pastDueIgReelSavedIdentityRequiresReconciliation,
   pastDueTikTokCdnBlankDraftCandidate,
   pastDueTikTokInboxIdProcessingCandidate,
   pastDueProactiveArmPatch,
@@ -1328,54 +1328,61 @@ test("IG Story with only JPG CDN rebooks +24h instead of create/poll", () => {
   assert.match(String(patch.body.scheduled_post_date), /^2026-12-09/);
 });
 
-test("IG Reel ERROR media id with CDN preview requeues one create", () => {
+test("IG Reel ambiguous saved media id is preserved for exact provider reconciliation", () => {
   const r = row({
-    platform: "Instagram",
-    platform_output_type: "Instagram Reel",
-    publish_status: "Publishing",
-    auto_publish_enabled: true,
-    studio_preview_url: URL,
+    publish_status: "Publishing", auto_publish_enabled: true,
     error_messages: {
       Platform_Media_ID: "18121736576139610",
       Studio_Publish_Dispatch_Note: "IG_REEL_AMBIGUOUS_RECONCILE: poll existing media_id (no Graph create)",
-      Output_Notes: "Status code: ERROR\nStatus: Error: Media upload has failed with error code 2207076",
+      Output_Notes: "Status code: ERROR\\nStatus: Error: Media upload has failed with error code 2207076",
     },
   });
-  assert.equal(pastDueIgReelAmbiguousErrorRequeueCandidate(r, NOW), true);
-  const patch = pastDueProactiveArmPatch(r, NOW);
-  assert.equal(patch.key, "PAST_DUE_IG_REEL_AMBIGUOUS_ERROR_REQUEUE");
-  assert.equal(patch.body.error_messages.Platform_Media_ID, "");
-  assert.equal(patch.body.publish_asset_url, URL);
-  assert.equal(patch.body.publish_status, "Ready to Publish");
+  for (const status of ["Failed", "Publishing", "Ready to Publish", "Ready to Schedule"]) {
+    const candidate = {...r, publish_status: status};
+    assert.equal(pastDueIgReelSavedIdentityRequiresReconciliation(candidate), true);
+    assert.equal(pastDueProactiveArmPatch(candidate, NOW), null);
+    assert.equal(candidate.error_messages.Platform_Media_ID, "18121736576139610");
+  }
+  // An attempted poll note alone is NOT a terminal provider receipt.
+  const noteOnly = {...r, error_messages: {...r.error_messages, Output_Notes: ""}};
+  assert.equal(pastDueProactiveArmPatch(noteOnly, NOW), null);
+  // No preview is required to protect a saved identity.
+  assert.equal(pastDueProactiveArmPatch({...noteOnly, studio_preview_url: null, publish_asset_url: null, final_file_url: null}, NOW), null);
 });
 
-test("held Failed IG Reel ERROR with R2 key requeues before safety_hold_manual", () => {
-  const r2 = "studio/previews/recv2FiOR2Cirmjq2/jobs/job-20261125132612-6ac29309.mp4";
+test("held or explicitly retry-denied saved IG Reel is never re-armed", () => {
   const r = row({
-    platform: "Instagram",
-    platform_output_type: "Instagram Reel",
     publish_status: "Failed",
-    auto_publish_enabled: false,
-    publish_hold_reason: "Music duration not verified; repair before rendering.",
-    publish_asset_url: "https://drive.google.com/file/d/1Li-6FcUa5UtNHw9MrCKSfBeDJY-7Nh68/view",
-    studio_preview_url: null,
-    final_file_url: null,
     error_messages: {
       Platform_Media_ID: "18132209932917943",
-      Publish_Error_Message: "Instagram Reel result ambiguous; provider reconciliation required. Meta status_code: ERROR. Status: Error: Media upload has failed with error code 2207076",
-      Studio_Publish_Dispatch_Note: "past-due-arm: safety hold stays unpublished",
-      Studio_Preview_R2_Key: r2,
-      Final_File_Storage_Status: "Uploaded",
+      Studio_Preview_R2_Key: "studio/previews/existing/jobs/job.mp4",
     },
   });
-  assert.equal(pastDueIgReelAmbiguousErrorRequeueCandidate(r, NOW), true);
-  const patch = pastDueProactiveArmPatch(r, NOW);
-  assert.equal(patch.key, "PAST_DUE_IG_REEL_AMBIGUOUS_ERROR_REQUEUE");
-  assert.equal(patch.body.auto_publish_enabled, true);
-  assert.equal(patch.body.publish_hold_reason, null);
-  assert.equal(patch.body.error_messages.Platform_Media_ID, "");
-  assert.equal(patch.body.publish_asset_url, `https://media.chicagoshining.com/${r2}`);
-  assert.equal(patch.body.publish_status, "Ready to Publish");
+  for (const hold of [
+    "Music duration not verified; repair before rendering.",
+    "Voiceover URL missing",
+    "Recovery fanout requires separate safety verification before publishing.",
+    "QA rejected render",
+  ]) {
+    const held = {...r, auto_publish_enabled: false, publish_hold_reason: hold};
+    assert.equal(pastDueIgReelSavedIdentityRequiresReconciliation(held), true);
+    assert.equal(pastDueProactiveArmPatch(held, NOW), null);
+    assert.equal(held.publish_hold_reason, hold);
+  }
+  for (const fence of [
+    {auto_publish_enabled: false}, {publish_retry_eligible: false},
+    {publish_hold_set_at: new Date(NOW).toISOString()}, {platform_post_id: "existing-post"},
+    {error_messages: {...r.error_messages, Publish_Retry_Eligible: "false"}},
+    {error_messages: {...r.error_messages, Platform_Post_ID: "existing-post"}},
+  ]) {
+    assert.equal(pastDueProactiveArmPatch({...r, publish_status: "Ready to Publish", ...fence}, NOW), null);
+  }
+  // Ordinary unheld, unambiguous existing-container continuation remains available.
+  const ordinary = {...r, publish_status: "Ready to Publish", auto_publish_enabled: true};
+  const patch = pastDueProactiveArmPatch(ordinary, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_REEL_MEDIA_ID_POLL_ARM");
+  assert.equal(patch.body.error_messages.Platform_Media_ID, r.error_messages.Platform_Media_ID);
+  assert.equal(patch.body.publish_status, "Publishing");
 });
 
 test("a fresh FB photo lock is left in place", () => {
@@ -1808,5 +1815,49 @@ test("4874 Story poll arm delta cycle reads changed generations only and perform
     assert.equal(fullRows,1);assert.equal(writes,2);
     assert.equal(current.error_messages.IG_Story_Container_ID,"18130803964917944");
     assert.equal((await run(4)).healed.length,0);assert.equal(writes,2);
+  }finally{globalThis.fetch=originalFetch}
+});
+
+test("4874 overdue scanner preserves saved ambiguous Reel IDs without recurring writes", async()=>{
+  const due = "2026-12-08T00:29:39.000Z";
+  const originals = [
+    row({airtable_record_id:"recIGReel00000001",publish_status:"Publishing", auto_publish_enabled:true,
+      scheduled_post_date:due,studio_scheduled_at:due,
+      error_messages:{Platform_Media_ID:"18121736576139610",Studio_Publish_Dispatch_Note:"IG_REEL_AMBIGUOUS_RECONCILE: poll existing media_id"}}),
+    row({airtable_record_id:"recIGReel00000002",publish_status:"Failed",auto_publish_enabled:false,
+      publish_hold_reason:"Recovery fanout requires separate safety verification before publishing.",
+      scheduled_post_date:due,studio_scheduled_at:due,
+      error_messages:{Platform_Media_ID:"18132209932917943",Output_Notes:"Meta status_code: ERROR"}}),
+  ];
+  let fullRows=0, requests=0;
+  const originalFetch=globalThis.fetch;
+  globalThis.fetch=async(url,options={})=>{
+    const href=String(url);requests++;
+    assert.match(href,/\/platform_outputs\?/,"no RPC/provider call permitted for ambiguous identities");
+    assert.ok(!options.method||options.method==="GET");
+    const params=new globalThis.URL(href).searchParams;
+    const fields=params.get("select").split(",").map(f=>f.split(":")[0]);
+    assert.ok(!fields.includes("error_messages"),"never retrieve full bag");
+    if(fields.includes("b0"))fullRows+=originals.length;
+    const projections=originals.map((r,index)=>({...r,...projectedBag(r.error_messages),studio_row_version:100+index}));
+    return new Response(JSON.stringify(projections.map(r=>Object.fromEntries(fields.map(f=>[f,structuredClone(r[f]??null)])))),
+      {status:200,headers:{"content-type":"application/json"}});
+  };
+  const env={SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"test-key"};
+  const store=new Map();
+  const deltaCache={load:async k=>store.has(k)?JSON.parse(store.get(k)):null,
+    save:async(k,v)=>{store.set(k,JSON.stringify(v));return true}};
+  try{
+    for(let n=0;n<3;n++){
+      const result=await studioHealPastDueProactiveArm(env,{nowMs:NOW+n*60000,limit:1,deltaCache});
+      assert.equal(result.scanned,2);
+      assert.equal(result.matched,0);
+      assert.deepEqual(result.healed,[]);
+      assert.deepEqual(result.failed,[]);
+    }
+    assert.equal(fullRows,2);
+    assert.equal(requests,3);
+    assert.equal(originals[0].error_messages.Platform_Media_ID,"18121736576139610");
+    assert.equal(originals[1].error_messages.Platform_Media_ID,"18132209932917943");
   }finally{globalThis.fetch=originalFetch}
 });

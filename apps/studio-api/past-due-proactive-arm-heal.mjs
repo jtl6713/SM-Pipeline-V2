@@ -67,18 +67,16 @@ import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
  * 27) ig_story_still_only_hold — IG Story past due with only JPG/PNG CDN (no
  *     rendered teaser mp4) → rebook +24h. Create/poll of stills loops ERROR
  *     containers (9889/9639). Never stamp Published.
- * 28) ig_reel_ambiguous_error_requeue — IG Reel past due with Platform_Media_ID
- *     whose notes already show ERROR/2207076 and a CDN/R2 preview → clear the
- *     bad media id once, clear stale music/recovery holds, re-enable auto_publish,
- *     and arm CDN create (13073 / 11257 / 11839 / 11902). Runs before safety_hold.
- *     Skip if already requeued.
+ * 28) IG Reel saved identity + ambiguous notes is owned by the exact provider
+ *     reconciliation path. Never discard the identity or lift a safety hold
+ *     merely because a note mentions ERROR or a preview is available.
  * 24) fb_story_counted_no_media — FB Story with a prior dispatch and no media id
  *     → Failed + remote verification pending. Do not replay Graph (7518/8256/8710/8815).
  *     Dispatch count 0 still takes a first send. A saved media id is not this arm.
  * 25) safety_hold_manual — a publish_hold_reason cannot auto-publish. Turn
  *     auto_publish off and leave the hold text. Home then treats it as a manual
- *     hold, not Past Due (11811 / 10835 / 11880). Never stamp Published. Does not
- *     preempt arm 28 for recoverable ERROR/2207076 Reels with CDN.
+ *     hold, not Past Due (11811 / 10835 / 11880). Never stamp Published.
+ *     Saved Reel ambiguity is excluded from generic arming entirely.
  * 23) ig_story_rtp_cdn_create_arm — IG Story RTP/RTS + CDN, no container → copy
  *     CDN onto Publish_Asset_URL + auto_publish so AP1-IGS create admits
  *     (8269 / 10622). Also accepts Selected_Clip_1_URL CDN when preview blank
@@ -439,63 +437,29 @@ export function pastDueIgStoryStillOnlyHoldCandidate(row, nowMs = Date.now()) {
 }
 
 /**
- * CDN mp4 for a one-shot IG Reel ERROR recreate. Prefer live preview/publish
- * URLs; else reconstruct from Studio_Preview_R2_Key (11257/11260/11839/11902
- * class: Drive Output_URL only, Uploaded R2 key present).
+ * The legacy overdue scanner cannot authenticate a terminal provider state.
+ * A saved identity plus a historical error/reconciliation note is not
+ * authorization for another create. Preserve both the old identity and all
+ * holds, including an already-denied retry. The native saved-ID path owns
+ * any later authenticated outcome; do not fall through to another arm.
  */
-export function resolveIgReelAmbiguousCdn(row, bag = bagOf(row)) {
-  const direct = [
-    row.studio_preview_url, bag.Studio_Preview_URL,
-    row.publish_asset_url, bag.Publish_Asset_URL,
-    bag.Final_File_URL, row.final_file_url,
-  ].map((value) => String(value || "").trim())
-    .find((url) => CDN_ANY_RE.test(url) && !CDN_STILL_RE.test(url));
-  if (direct) return direct;
-  const r2Key = String(bag.Studio_Preview_R2_Key || "").trim().replace(/^\/+/, "");
-  if (r2Key && /\.mp4$/i.test(r2Key)) {
-    return `https://media.chicagoshining.com/${r2Key}`;
-  }
-  return "";
-}
-
-/**
- * Stale render/recovery holds must not permanently fence a proven ERROR media
- * id when the Remotion package is already on CDN. Real safety holds without a
- * recoverable ERROR+CDN shape still go through safety_hold_manual.
- */
-export function pastDueIgReelAmbiguousHoldClears(row) {
-  const hold = String(row.publish_hold_reason || "").trim();
-  if (!hold) return true;
-  return /music duration not verified|voiceover url missing|recovery fanout requires separate safety verification/i.test(hold);
-}
-
-/**
- * Reel past due with an ERROR/2207076 media id and a CDN preview. Ambiguous
- * heal only scanned Failed, so Publishing rows (13073) never requeued.
- * Held + auto_publish=false rows (11257/11839/11902) also qualify when the
- * hold is a stale render/recovery fence and R2/CDN mp4 exists.
- */
-export function pastDueIgReelAmbiguousErrorRequeueCandidate(row, nowMs = Date.now()) {
-  if (!pastDueApprovedBase(row, nowMs)) return false;
-  if (!pastDueIgReelAmbiguousHoldClears(row)) return false;
-  if (row.platform !== "Instagram") return false;
-  if (!/Reel/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""}`)) {
-    return false;
-  }
+export function pastDueIgReelSavedIdentityRequiresReconciliation(row) {
+  if (row?.platform !== "Instagram" ||
+      !/Reel/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""}`)) return false;
   const bag = bagOf(row);
   if (!String(bag.Platform_Media_ID || row.platform_media_id || "").trim()) return false;
-  if (String(bag.Platform_Post_ID || "").trim()) return false;
+  if (row.publish_hold_reason || row.publish_hold_set_at ||
+      row.auto_publish_enabled === false || row.publish_retry_eligible === false ||
+      bag.Publish_Retry_Eligible === false ||
+      String(bag.Publish_Retry_Eligible || "").toLowerCase() === "false" ||
+      row.platform_post_id || String(bag.Platform_Post_ID || "").trim()) return true;
   const note = [
     bag.Studio_Publish_Dispatch_Note,
     bag.Output_Notes,
     bag.Publish_Error_Message,
     row.publish_error_message,
-  ].map((value) => String(value || "")).join("\n");
-  if (/IG_REEL_AMBIGUOUS_REQUEUE/i.test(note)) return false;
-  if (!/2207076|2207082|media upload has failed|status_code:\s*ERROR|ambiguous Graph|IG_REEL_AMBIGUOUS_RECONCILE/i.test(note)) {
-    return false;
-  }
-  return Boolean(resolveIgReelAmbiguousCdn(row, bag));
+  ].map(value => String(value || "")).join("\n");
+  return /2207076|2207082|media upload has failed|status(?:_|\s+)code:\s*ERROR|ambiguous Graph|IG_REEL_AMBIGUOUS_(?:RECONCILE|REQUEUE)/i.test(note);
 }
 
 export function pastDueIgStoryContainerPollArmCandidate(row, nowMs = Date.now()) {
@@ -1181,47 +1145,10 @@ export function pastDueSafetyHoldManualCandidate(row, nowMs = Date.now()) {
 
 export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
   const bag = bagOf(row);
-  // ERROR/2207076 Reel recreate must beat safety_hold_manual. A prior arm that
-  // only flipped auto_publish off (11257/11839/11902) left Home Failed hanging
-  // because the minute healer also requires auto_publish + blank hold.
-  if (pastDueIgReelAmbiguousErrorRequeueCandidate(row, nowMs)) {
-    const cdn = resolveIgReelAmbiguousCdn(row, bag);
-    const nextBag = {
-      ...bag,
-      Platform_Media_ID: "",
-      Platform_Post_ID: "",
-      Publish_Locked_By: "",
-      Publish_Locked_At: null,
-      Publish_Started_At: null,
-      Publish_Error_Stage: "",
-      Publish_Error_Message: "",
-      Publish_Asset_URL: cdn,
-      Auto_Publish_Enabled: true,
-      Publish_Retry_Eligible: true,
-      Studio_Publish_Dispatch_Note:
-        "IG_REEL_AMBIGUOUS_REQUEUE: cleared ERROR media_id; one CDN create",
-      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
-        at: new Date(nowMs).toISOString(),
-        arm: "ig_reel_ambiguous_error_requeue",
-        output_number: row.output_number ?? null,
-        airtable_record_id: row.airtable_record_id,
-      },
-    };
-    return {
-      body: {
-        publish_asset_url: cdn,
-        publish_status: "Ready to Publish",
-        publish_retry_eligible: true,
-        publish_next_retry_at: null,
-        auto_publish_enabled: true,
-        publish_hold_reason: null,
-        publish_hold_source: null,
-        error_messages: nextBag,
-        updated_at: new Date(nowMs).toISOString(),
-      },
-      key: "PAST_DUE_IG_REEL_AMBIGUOUS_ERROR_REQUEUE",
-    };
-  }
+  // #4874/#5415: a local note is not a terminal provider receipt. Keep the
+  // original ID and approval/hold state; native saved-ID reconciliation is
+  // the only owner. Do not fall through to any generic clock/status arm.
+  if (pastDueIgReelSavedIdentityRequiresReconciliation(row)) return null;
   if (pastDueUnverifiedRetryFenceCandidate(row, nowMs)) {
     const nextBag = {
       ...bag,
@@ -2374,7 +2301,7 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     "airtable_record_id", "output_number", "platform", "platform_output_type", "format",
     "studio_output_type", "review_status", "output_status", "publish_status",
     "do_not_publish", "test_run_id", "published_at", "platform_post_url",
-    "scheduled_post_date", "studio_scheduled_at", "publish_hold_reason",
+    "scheduled_post_date", "studio_scheduled_at", "publish_hold_reason", "publish_hold_set_at", "platform_post_id",
     "publish_asset_url", "final_file_url", "studio_preview_url",
     "selected_assets", "render_clip_list", "selected_clip_count", "image_count",
     pastDueArmBagSelect(), "ig_carousel_status",
