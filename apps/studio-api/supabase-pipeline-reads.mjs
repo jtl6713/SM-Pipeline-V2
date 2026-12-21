@@ -9943,8 +9943,11 @@ export async function listSupabaseProductionRequestsByFormula(env, formula, { li
   return rows.map(airtableShapedProductionRequestFromSupabase).filter((row) => row?.id);
 }
 
-async function readSettingRows(env, source, filter, limit) {
-  const parts = [`payload->>source=eq.${source}`, `select=airtable_record_id,payload`, `limit=${limit}`];
+// #5098: settings writes only need the row identity and the keys they merge;
+// Setting_Value is always replaced, and one store row is ~2.7 MB.
+const SETTING_SANS_VALUE_SELECT = "airtable_record_id,payload:studio_setting_payload_sans_value";
+async function readSettingRows(env, source, filter, limit, { select = "airtable_record_id,payload" } = {}) {
+  const parts = [`payload->>source=eq.${source}`, `select=${select}`, `limit=${limit}`];
   if (filter.id) parts.push(`airtable_record_id=eq.${encodeURIComponent(filter.id)}`);
   if (filter.name) parts.push(`payload->>Setting_Name=eq.${encodeURIComponent(filter.name)}`);
   if (filter.prefix) parts.push(`payload->>Setting_Name=like.${encodeURIComponent(filter.prefix)}*`);
@@ -11359,6 +11362,7 @@ export async function studioUpsertSettingOnSupabase(env, name, value, notes) {
     "pipeline",
     { name: settingName, active: false, prefix: "" },
     5,
+    { select: SETTING_SANS_VALUE_SELECT },
   );
   const prior = existing[0] || null;
   const payload = {
@@ -11385,9 +11389,12 @@ export async function studioUpsertSettingOnSupabase(env, name, value, notes) {
     "pipeline",
     { name: settingName, active: false, prefix: "" },
     5,
+    { select: SETTING_SANS_VALUE_SELECT },
   );
   const row = saved.find((item) => item.id === recordId) || saved[0] || null;
   if (!row?.id) throw new Error(`Failed to upsert Pipeline Setting "${settingName}" on Supabase`);
+  // Read back without the value; this call just wrote it.
+  if (row.id === recordId) row.fields.Setting_Value = payload.Setting_Value;
   return row;
 }
 

@@ -8939,6 +8939,25 @@ export async function studioInsightsUpsertObservation(env, fields) {
 }
 /*__STUDIO_WORKER_END:studioInsightsUpsertObservation__*/
 
+// #5098: apply many observation rows with ONE read and ONE save of the store.
+// Same per-key merge as studioInsightsUpsertObservation applied in order.
+export async function studioInsightsUpsertObservationFieldsBatch(env, fieldsList) {
+  const prepared = (Array.isArray(fieldsList) ? fieldsList : []).filter((fields) => String(fields?.Observation_Key || "").trim());
+  if (!prepared.length) return { upserted: 0 };
+  if (studioWriteSource(env) !== "supabase") {
+    for (const fields of prepared) await studioInsightsUpsertObservation(env, fields);
+    return { upserted: prepared.length };
+  }
+  const store = await studioInsightsObservationsStore(env);
+  for (const fields of prepared) {
+    const key = String(fields.Observation_Key).trim();
+    store[key] = { ...fields, Observation_Key: key, Active: fields?.Active !== false };
+  }
+  await studioInsightsSaveObservationsStore(env, store);
+  return { upserted: prepared.length };
+}
+/*__STUDIO_WORKER_END:studioInsightsUpsertObservationFieldsBatch__*/
+
 export async function studioInsightsUpsertObservations(env, posts, meta = {}) {
   if (!studioInsightsDbEnabled(env) || !Array.isArray(posts) || !posts.length) return { upserted: 0 };
   const prepared = posts
@@ -10614,8 +10633,10 @@ export function studioFirstPartySnapshotFields(snapshot) {
 }
 /*__STUDIO_WORKER_END:studioFirstPartySnapshotFields__*/
 
-export async function studioPersistFirstPartySnapshot(env, row, snapshot, { profile, profileId, outputType, caption }) {
+export async function studioPersistFirstPartySnapshot(env, row, snapshot, { profile, profileId, outputType, caption, collect = null }) {
   if (!studioInsightsDbEnabled(env)) return null;
+  // #5098: a sweep may collect the rows and save the 2.7 MB store once.
+  const persist = Array.isArray(collect) ? async (fields) => { collect.push(fields); return null; } : (fields) => studioInsightsUpsertObservation(env, fields);
   const observationKey = analyticsObservationKey({
     platform: snapshot.platform,
     profileId: profileId || profile,
@@ -10623,7 +10644,7 @@ export async function studioPersistFirstPartySnapshot(env, row, snapshot, { prof
     publishedAt: snapshot.published_at,
     measuredAt: snapshot.fetched_at,
   });
-  return studioInsightsUpsertObservation(env, studioInsightsObservationFields({
+  return persist(studioInsightsObservationFields({
     ...snapshot,
     caption,
     output_type: outputType,
@@ -10836,6 +10857,10 @@ export async function studioSweepPublishedInsights(env, options = {}) {
     }
   }
 
+  // #5098: one store read + one save per sweep instead of two 2.7 MB reads
+  // and a rewrite per updated post. Rows are marked updated only once saved.
+  const observationBatch = studioWriteSource(env) === "supabase" ? [] : null;
+  const batchedRows = [];
   for (const candidate of queue) {
     const { row, profile, profileId } = candidate;
     const platform = String(f(row, "Platform") || "").trim();
@@ -10901,12 +10926,18 @@ export async function studioSweepPublishedInsights(env, options = {}) {
         method: "PATCH",
         body: JSON.stringify({ fields: studioFirstPartySnapshotFields(snapshot), typecast: true }),
       });
+      const batchedBefore = observationBatch ? observationBatch.length : 0;
       await studioPersistFirstPartySnapshot(env, row, snapshot, {
         profile,
         profileId,
         outputType,
         caption,
+        collect: observationBatch,
       });
+      if (observationBatch && observationBatch.length > batchedBefore) {
+        batchedRows.push({ row, profile, attemptedAt });
+        continue;
+      }
       profiles.add(profile);
       updated += 1;
       if (profileStats[profile]) profileStats[profile].updated += 1;
@@ -10926,6 +10957,36 @@ export async function studioSweepPublishedInsights(env, options = {}) {
         }),
       }).catch(() => null);
       console.warn("first-party analytics row failed", row.id, sanitizeAnalyticsError(error));
+    }
+  }
+
+  if (observationBatch && observationBatch.length) {
+    try {
+      await studioInsightsUpsertObservationFieldsBatch(env, observationBatch);
+      for (const { profile } of batchedRows) {
+        profiles.add(profile);
+        updated += 1;
+        if (profileStats[profile]) profileStats[profile].updated += 1;
+      }
+    } catch (error) {
+      // Same outcome per row as a failed per-row persist: failed + 6h retry.
+      const retryAt = new Date(Date.now() + 6 * 3600000).toISOString();
+      for (const { row, profile, attemptedAt } of batchedRows) {
+        failed += 1;
+        if (profileStats[profile]) profileStats[profile].failed += 1;
+        await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, row.id, {
+          method: "PATCH",
+          body: JSON.stringify({
+            fields: {
+              Insights_Last_Attempt_At: attemptedAt,
+              Insights_Last_Error: sanitizeAnalyticsError(error),
+              Insights_Next_Sync_At: retryAt,
+            },
+            typecast: true,
+          }),
+        }).catch(() => null);
+      }
+      console.warn("first-party analytics observation batch failed", batchedRows.length, sanitizeAnalyticsError(error));
     }
   }
 
