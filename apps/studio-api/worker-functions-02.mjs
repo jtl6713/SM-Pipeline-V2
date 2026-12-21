@@ -13534,7 +13534,7 @@ export async function pulseStudioC2Handoff(env, contentItemId, requestRecord = n
 }
 /*__STUDIO_WORKER_END:pulseStudioC2Handoff__*/
 
-export async function promoteProductionRequestViaI3I4(request, env, url, authorization, ctx = null) {
+export async function promoteProductionRequestViaI3I4(request, env, url, authorization, ctx = null, reserveStamp = null) {
   // Keep the write contract consistent even though the saved request itself is
   // the authoritative payload.
   let promotionPayload = {};
@@ -13578,6 +13578,8 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   const ideaRecordId = ideaLinks[0];
   let ideaRecord = await loadAuthorizedIdea(env, ideaRecordId, authorization);
 
+  if (reserveStamp && (requestStatus!=="Submitted" || revisionOpen || !autonomousPlanVariantsReady(requestRecord) ||
+      !String(f(ideaRecord,"Idea_Summary")||"").trim())) throw new HttpError(409,"stamp_4874_preflight");
   const hasItem4Source = Array.isArray(item4ParseJson(f(requestRecord, "Studio_Master_Assets_JSON"), [])) &&
     item4ParseJson(f(requestRecord, "Studio_Master_Assets_JSON"), []).length > 0;
 
@@ -13650,7 +13652,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
     throw new HttpError(409, "Production Request is marked Promoted but the linked Idea Candidate has no promotion result; reconcile Airtable before retrying");
   }
 
-  if (requestStatus === "Submitted") {
+  if (!reserveStamp && requestStatus === "Submitted") {
     // Manual path: wait briefly, do not resend I3. Autonomous path: I4 is not a
     // human Production Approve stop — wait long enough to attach the Content Item.
     const autonomous = skipsProductionApprove(f(requestRecord, "Production_Notes"));
@@ -13699,7 +13701,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
     }, 202);
   }
 
-  if (!["Draft", "Ready"].includes(requestStatus)) {
+  if (!reserveStamp && !["Draft", "Ready"].includes(requestStatus)) {
     throw new HttpError(409, `Production Request is ${requestStatus || "not ready"} and cannot be submitted`);
   }
 
@@ -13736,7 +13738,8 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
 
   // Mark Submitted before firing I3. This creates an idempotency fence in Studio.
   const submittedAt = new Date().toISOString();
-  requestRecord = await updateProductionRequestPromotionState(env, requestRecordId, {
+  if (reserveStamp) await reserveStamp(ideaRecord,requestRecord,input);
+  else requestRecord = await updateProductionRequestPromotionState(env, requestRecordId, {
     Request_Status: "Submitted",
     Submitted_At: submittedAt,
   });
@@ -13745,6 +13748,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   try {
     const webhook = promotionWebhookUrl(env, ideaRecordId, input);
     promotionHandoff = await fetchPromotionHandoff(env, webhook, requestRecordId);
+    if (reserveStamp) promotionHandoff.recoveryHold=true;
   } catch (error) {
     // A 5xx can happen AFTER I3/I4 committed a Content Item. Never reset that
     // transaction to Draft or repeat it just because the HTTP response failed.
@@ -13757,7 +13761,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
       // Exact explicit runner fence rejection cannot have started I3 writes.
       const neverStarted = candidateStatus === "Generated" &&
         String(error?.message || "").includes("runner_recovery_read_only");
-      if (neverStarted) {
+      if (neverStarted && !reserveStamp) {
         try {
           requestRecord = await updateProductionRequestPromotionState(env, requestRecordId, {
             Request_Status: "Draft", Submitted_At: null,

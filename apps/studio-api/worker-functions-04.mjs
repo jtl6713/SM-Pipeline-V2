@@ -24,6 +24,7 @@ import { productionModeRoutingEnabled, assertManualListSchemaReady } from "./man
 import { carouselCronCandidateAdmission } from "./carousel-cron-legacy-admission.mjs";
 import { pulseBlankParentCarouselRepair } from "./carousel-blank-parent-repair.mjs";
 import {listReconcileDeskOrAirtable,clearFreshYoutubeRetryCooldown} from "./reconcile-desk-or-airtable.mjs";
+import { historicalStamp, reserveHistoricalStamp } from "./historical-stamp-4874.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat, withIdeaDraftAdmissionLease } from "./worker-shared-admission.mjs";
 import { globalWorkloadEnabled, globalWorkloadAdmission, globalWorkloadRpc, startGlobalWorkloadHeartbeat } from "./global-workload-coordinator.mjs";
 import { protectedMediaReworkSummary } from "./factory-protected-media-rework.mjs";
@@ -12123,6 +12124,24 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   const committedPhoto=requestRecord&&photoReadyCommittedContinuation(idea,requestRecord,item4AssetManifest(requestRecord),{boundRequestId:lease.job.production_request_id});
   if(committedPhoto?.blocked)return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
       status:"blocked",stage:committedPhoto.reason,completed_reason:committedPhoto.reason,production_request_id:lease.job.production_request_id||requestRecord.id});
+  // Two exact pre-fix snapshots only. Keep ordinary Submitted observation read-only.
+  if (historicalStamp(idea,requestRecord,lease) && !promotionCompleted(idea)) {
+    const call=studioInternalJsonRequest("/api/production-requests/"+requestRecord.id+"/promote",{});
+    try {
+      await promoteProductionRequestViaI3I4(call.request,env,call.url,authorization,ctx,
+        (fresh,record,input)=>reserveHistoricalStamp({idea:fresh,request:record,input,lease,
+          bucket:env.STUDIO_MEDIA,rest:path=>supabaseRest(env,path),
+          readClaim:()=>readyProductionRead(env.STUDIO_MEDIA,idea.id),
+          renew:()=>runnerWorkerLease(env,"renew",idea.id,lease.owner)}));
+    } catch(error) {
+      const reason=String(error?.message||"").match(/^stamp_4874_[a-z_]+$/)?.[0]||"stamp_4874_handoff_unconfirmed";
+      console.warn("STAMP_4874",requestRecord.id,reason);
+      return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"retry_wait",stage:"awaiting_i4_parent",
+        production_request_id:requestRecord.id,last_error:reason,retry_delay_ms:30*60*1000});
+    }
+    return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"retry_wait",stage:"awaiting_i4",
+      production_request_id:requestRecord.id,last_error:null,retry_delay_ms:60000});
+  }
   // A committed photo-sequence stamp is not a Draft. Read back its parent
   // identity; the existing guarded fanout owner routes the committed family.
   // Do not rerun media attachment, plan preparation or I3 on a Submitted job.
