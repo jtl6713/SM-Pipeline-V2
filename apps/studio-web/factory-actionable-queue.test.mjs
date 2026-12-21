@@ -165,3 +165,17 @@ test("#2873: blocked native-photo captions display an exact in-page fix path, no
   assert.deepEqual(partition([{...held,do_not_publish:false,ready:true}]),{ready:[held.id],attention:[]});
   assert.match(js,/if \(attentionOutput && !isProductionRecoveryHold\(card\)\)/);
  });
+
+test("LA legacy media and premature YouTube recovery cards are System Recovery not dead held creative review",()=>{
+  const base={kind:"output",do_not_publish:true,ready:false,output_status:"Ready for Review",
+    render_status:"Rendered",review_status:null,publish_status:"Not Ready",
+    review_package_ready:true,auto_publish_enabled:false};
+  const cards=[
+    {...base,id:"recEchoPark",meta_repair_required:true},
+    {...base,id:"recVenice",meta_repair_required:true},
+    {...base,id:"recBridge",publish_hold_source:"pipeline",
+      publish_hold_reason:"Premature YouTube upload in this family. Require final approval before publishing."},
+    {...base,id:"recOrdinaryHeld"},
+  ];
+  assert.deepEqual(partition(cards),{ready:["recOrdinaryHeld"],attention:cards.slice(0,3).map(c=>c.id)});
+});
