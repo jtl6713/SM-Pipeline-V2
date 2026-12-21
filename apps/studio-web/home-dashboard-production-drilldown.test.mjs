@@ -55,7 +55,7 @@ test('the specified output segment and table inventory take the read-only Produc
 });
 
 test('table production inventory loads the unfiltered exact generation once, validates pagination and reuses local membership',()=>{
- assert.match(source,/get\('\/api\/profiles\/overview\/v2',\{profile:'',platform:'',type:'',mode:'',days:'7'/);
+ assert.match(source,/get\('\/api\/profiles\/overview\/v2',\{\.\.\.scope,panel:'production'\}/);
  assert.match(source,/total\.drilldown\.snapshotGeneration!==data\.generation/);
  assert.match(source,/page\.generation!==data\.generation\|\|page\.total!==total\.count/);
  assert.match(source,/records=tableProductionMembers\(inventory,profileId\)/);
