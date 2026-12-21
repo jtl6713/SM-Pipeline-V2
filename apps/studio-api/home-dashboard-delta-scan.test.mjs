@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { scanDashboardOutputs, makeDashboardRowCache, deltaSelectKey, DELTA_FULL_SCAN_MS } from "./home-dashboard-delta-scan.mjs";
+import { scanDashboardOutputs, makeDashboardRowCache, deltaSelectKey, DELTA_FULL_SCAN_MS, DELTA_COVERED_FULL_SCAN_MS, versionsCoverSelect } from "./home-dashboard-delta-scan.mjs";
 import { strictDashboardScan } from "./home-dashboard-source.mjs";
 import { overviewOffsetScan } from "./supabase-pipeline-reads.mjs";
 
@@ -104,12 +104,15 @@ test("changed, new, removed and embed-only changes match a full rescan exactly",
   assert.deepEqual(next.rows, await truth(db));
 });
 
-test("a full rescan is forced once the cache is an hour old, and on any select change", async () => {
+test("a full rescan is forced every six hours when versions cover the select, and on any select change", async () => {
   const db = fakeDb(), cache = memoryCache(); for (let n = 1; n <= 4; n++) db.put(n);
+  assert.equal(versionsCoverSelect(SELECT, OWNER), true);
   await scan(db, cache, 1e12);
   await scan(db, cache, 1e12 + 300000); // delta, keeps original savedAt
-  assert.equal((await scan(db, cache, 1e12 + DELTA_FULL_SCAN_MS)).mode, "full_refresh");
-  const other = await scanDashboardOutputs({ get: db.get, scan: strictDashboardScan, basePath: BASE, select: SELECT + ",format", ownerPart: OWNER, profileUuid: P, cache, now: 1e12 + DELTA_FULL_SCAN_MS + 1000 });
+  assert.equal((await scan(db, cache, 1e12 + DELTA_FULL_SCAN_MS)).mode, "delta");
+  assert.equal((await scan(db, cache, 1e12 + DELTA_COVERED_FULL_SCAN_MS - 1)).mode, "delta");
+  assert.equal((await scan(db, cache, 1e12 + DELTA_COVERED_FULL_SCAN_MS)).mode, "full_refresh");
+  const other = await scanDashboardOutputs({ get: db.get, scan: strictDashboardScan, basePath: BASE, select: SELECT + ",format", ownerPart: OWNER, profileUuid: P, cache, now: 1e12 + DELTA_COVERED_FULL_SCAN_MS + 1000 });
   assert.equal(other.mode, "full_refresh");
   assert.notEqual(deltaSelectKey(SELECT), deltaSelectKey(SELECT + ",format"));
 });
@@ -205,4 +208,25 @@ test("v1 overview pack uses the delta scan only outside frozen audit observation
   assert.match(src, /const overviewRowCache = observation \? null : makeDashboardRowCache\(env, "overview"\);/);
   assert.match(src, /if\(!observation\)\{[\s\S]{0,200}scanDashboardOutputs\(\{[\s\S]{0,400}basePath:`platform_outputs\?content_profile_id=eq\.\$\{uuid\}&\$\{openOutputFilter\}`,\s*select:OVERVIEW_OUTPUT_SELECT,ownerPart:"",profileUuid:uuid,cache:overviewRowCache/);
   assert.match(src, /listSupabaseExceptionObservationPage\(env,observation,\{scope:"home",profileId,offset,limit,signal\}\)/);
+});
+
+test("an embed the versions do not cover keeps the hourly full rescan", async () => {
+  const db = fakeDb(), cache = memoryCache(); for (let n = 1; n <= 4; n++) db.put(n);
+  const run = (now) => scanDashboardOutputs({ get: db.get, scan: strictDashboardScan, basePath: BASE, select: SELECT, ownerPart: "content_item_id", profileUuid: P, cache, now });
+  assert.equal(versionsCoverSelect(SELECT, "content_item_id"), false);
+  await run(1e12);
+  assert.equal((await run(1e12 + DELTA_FULL_SCAN_MS - 1)).mode, "delta");
+  assert.equal((await run(1e12 + DELTA_FULL_SCAN_MS)).mode, "full_refresh");
+});
+
+test("version coverage requires every select embed verbatim in ownerPart and every owner table versioned", () => {
+  const src = fs.readFileSync(new URL("./home-dashboard-source.mjs", import.meta.url), "utf8");
+  const outputSelect = src.match(/const outputSelect='([^']*)'/)[1], ownerSelect = src.match(/const ownerSelect='([^']*)'/)[1];
+  const versions = "studio_owner_versions:content_items!platform_outputs_content_item_id_fkey(studio_row_version,production_requests!content_items_production_request_id_fkey(studio_row_version,idea_candidates!production_requests_idea_candidate_id_fkey(studio_row_version)))";
+  assert.equal(versionsCoverSelect("airtable_record_id,output_status,error_messages:studio_home_dashboard_error_messages", ""), true, "row-only select");
+  assert.equal(versionsCoverSelect(outputSelect, "content_items(airtable_record_id,content_number,content_title)"), true, "Home legacy");
+  assert.equal(versionsCoverSelect("airtable_record_id,content_item_id," + ownerSelect, "content_item_id," + ownerSelect, versions), true, "Home owner mode");
+  assert.equal(versionsCoverSelect("a,content_items(x,y)", "content_items(x)"), false, "narrower owner embed");
+  assert.equal(versionsCoverSelect("a,content_items(x),brands(z)", "content_items(x)"), false, "extra embed");
+  assert.equal(versionsCoverSelect("a,content_items(x,brands(z))", "content_items(x,brands(z))", "v:content_items(studio_row_version)"), false, "unversioned owner table");
 });
