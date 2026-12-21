@@ -9,7 +9,8 @@
   "source_release_sha": "6733cc508f2aa088297ddbb3c3d4c996e78cb401",
   "source_artifact_id": "17451945694",
   "source_artifact_digest": "sha256:3c92ebc3a7a3f8ffe42e86ded2fee0f8a9821d123ad3bb2c3a1589e1178d9994",
-  "source_min_observed_at": "2026-12-21T15:25:00Z",
-  "previous_idea_slot": 29964440,
-  "verify_idea_qualification_only": true
+  "source_min_observed_at": "2026-12-21T15:30:00Z",
+  "previous_idea_slot": 29964445,
+  "verify_idea_qualification_only": true,
+  "verify_home_counts": true
 }
