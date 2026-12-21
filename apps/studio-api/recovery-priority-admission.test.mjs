@@ -296,3 +296,37 @@ test('4874 uncertain readiness outcome cannot be replayed',async()=>{
  for(const time of [at,at+60000])await runLegacyReadiness(b,time,ready,()=>true,async()=>{calls++;throw Error('unknown');},{now:()=>time,uuid:()=>'locked'});
  assert.equal(calls,1);
 });
+
+test('4874 quiet readiness initializes once without claiming a repair or caching authority',async()=>{
+ const b=bucket(),initialGet=b.get,initialPut=b.put;
+ let reads=0,writes=0,calls=0;
+ b.get=async k=>{reads++;return initialGet(k);};
+ b.put=async(...args)=>{writes++;return initialPut(...args);};
+ const ready=time=>({status:'structural_scan_only',items:[],scanned:0,checked_at:new Date(time).toISOString(),
+   publication_authorized:false,output_writes:0,provider_writes:0});
+ const tick=(time,receipt=ready(time),healthy=()=>true)=>runLegacyReadiness(b,time,receipt,healthy,
+   async r=>{assert.equal(r,receipt);calls++;return {status:'idle'};},{now:()=>time});
+ await tick(at+60000);
+ await tick(at,{...ready(at),output_writes:1});
+ await tick(at,ready(at-60000));
+ await tick(at,ready(at),()=>false);
+ assert.deepEqual([reads,writes],[0,0]);
+ await tick(at);
+ await tick(at+300000);
+ assert.deepEqual([reads,writes,calls],[1,1,6]);
+ const owner=await readPriorityOwnership(b,'past_due');
+ assert.deepEqual([owner.owner,owner.epoch,owner.lastSlot,owner.inFlight,owner.lastReceipt],['legacy',1,-1,false,null]);
+ const transition=await runPriorityAdmission(b,'past_due','agent',at+600000,()=>assert.fail(),
+   {policy:{owner:'agent',epoch:2},now:()=>at+600000});
+ assert.equal(transition.status,'ownership_transferred');
+ await tick(at+900000);
+ assert.equal((await readPriorityOwnership(b,'past_due')).owner,'agent');
+});
+test('4874 quiet readiness never overwrites a concurrent owner or blocks unrelated work',async()=>{
+ let calls=0,puts=0;
+ const b={get:async()=>null,put:async(k,body,opts)=>{puts++;assert.deepEqual(opts.onlyIf,{etagDoesNotMatch:'*'});return null;}};
+ const ready={status:'structural_scan_only',items:[],scanned:0,checked_at:new Date(at).toISOString(),
+    publication_authorized:false,output_writes:0,provider_writes:0};
+ await runLegacyReadiness(b,at,ready,()=>true,()=>{calls++;},{now:()=>at});
+ assert.deepEqual([puts,calls],[1,1]);
+});
