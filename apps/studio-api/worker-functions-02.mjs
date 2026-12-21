@@ -3785,6 +3785,7 @@ export function productionRequestDefaultsFromIdea(idea) {
         .filter((platform) => PR_PLATFORMS.has(platform));
       const productionPlatforms = supported(f(idea, "Production_Target_Platforms"));
       if (productionPlatforms.length) return productionPlatforms;
+      if (f(idea,"Production_Content_Type")==="Vertical Short Video") return [...AUTONOMOUS_STANDARD_PLATFORMS];
       return supported(f(idea, "Suggested_Platforms"));
     })(),
     voiceover_mode: String(f(idea, "Production_Include_Voiceover") || "Yes").trim() || "Yes",

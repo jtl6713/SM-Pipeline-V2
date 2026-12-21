@@ -49,7 +49,7 @@ export function photoReadyDraftEvidence(idea, request, masters, {ideaId, now = D
   // request's video defaults. Unsupported suggestions may be filtered; an
   // explicit unsupported target must be reconciled rather than silently lost.
   const explicit = list(idea.Production_Target_Platforms);
-  const candidates=explicit.length?explicit:list(idea.Suggested_Platforms);
+  const candidates=explicit.length?explicit:type==="Vertical Short Video"?[]:list(idea.Suggested_Platforms);
   // Idea generation persists "YouTube Shorts" as a destination label. In
   // a vertical video plan it denotes the supported YouTube Short output,
   // not an unsupported fifth platform. Normalize before the canonical

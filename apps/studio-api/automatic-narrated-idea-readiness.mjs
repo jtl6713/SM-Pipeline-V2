@@ -66,9 +66,7 @@ export function automaticNarratedRoute(fields,profile){
   if(fields.Studio_Production_Mode==="automatic"&&fields.Studio_Production_Source==="idea"&&fields.Asset_Sourcing_Mode==="existing"&&
       fields.Production_Content_Type==="Vertical Short Video"&&!selectedPhotoNarrationEnabled(fields.Production_Include_Voiceover,profile.fields))return null;
   const explicit=list(fields.Production_Target_Platforms);
-  const inherited=list(fields.Suggested_Platforms);
-  const inheritedSupported=autonomousItem4Platforms(inherited,{fallback:false});
-  const platforms=autonomousItem4Platforms(explicit.length?explicit:inheritedSupported.length?inheritedSupported:list(profile.fields.Default_Platforms),{fallback:false});
+  const platforms=autonomousItem4Platforms(explicit,{fallback:!explicit.length});
   if(explicit.length && (new Set(explicit).size!==explicit.length || platforms.length!==explicit.length))return null;
   if(!platforms.length)return null;
   if(!fields.Production_Content_Type && !list(profile.fields.Default_Formats).includes("Vertical Short Video"))return null;
