@@ -7,3 +7,5 @@
 2026-12-20 CT — 0.10.1394-operator-hold-observation-4874: Preserve incomplete exact operator-held families without redundant producer/continuation work.
 
 2026-12-20 CT — 0.10.1395-stamped-photo-finalization-4874: Route verified ordinary photo parents to existing guarded finalization. Preserve missing-parent waits.
+
+2026-12-20 CT — 0.10.1396-flagged-draft-swap-5272: Replace the single overlay/policy-flagged photo of an automatic narrated-photo Idea whose untouched empty selected-photo Draft owns it (#5272, #3334). Same revision re-queued; no approval or publish.

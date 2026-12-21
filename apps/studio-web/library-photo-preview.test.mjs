@@ -3,12 +3,30 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 const s=readFileSync(new URL("./assets/app-item4-1008.js",import.meta.url),"utf8");
 const section=(a,b)=>s.slice(s.indexOf("  function "+a+"("),s.indexOf("  function "+b+"("));
-test("blocked selected photo never directs a linked draft to delete or replace library media",()=>{
- const describe=Function("candidateMediaUiAllowed",section("selectedVoQueueDescription","automaticSelectedVoEligible")+";return selectedVoQueueDescription")(idea=>idea.editable);
+test("blocked selected photo offers the swap only where the API can admit it, never deletion",()=>{
+ const describe=Function("candidateMediaUiAllowed","flaggedPhotoSwapRoute",section("selectedVoQueueDescription","automaticSelectedVoEligible")+";return selectedVoQueueDescription")(idea=>idea.editable,(idea)=>idea.swap||"");
  const idea={selected_vo_pending:{status:"blocked",reason:"review_required",preparation_failure:{asset_id:"asset",asset_name:"Test.jpg",position:4,code:"overlay_review"}}};
- assert.match(describe(idea),/Test.jpg .*photo 4.*locked/);
- assert.doesNotMatch(describe(idea),/Save selection|Create VO timeline/);
+ // Request has started work: no swap here, point to Production, never delete.
+ assert.match(describe(idea),/Test.jpg .*photo 4.*can't be swapped here.*Change its media in Production.*Do not delete/);
+ assert.doesNotMatch(describe(idea),/Save selection|Create VO timeline|Replace image/);
+ // Untouched automatic-preparation Draft (#5272): the drawer offers Replace image.
+ assert.match(describe({...idea,swap:"draft"}),/Open Manage and use Replace image.*retries Automatic Production/);
+ assert.doesNotMatch(describe({...idea,swap:"draft"}),/Save selection/);
  assert.match(describe({...idea,editable:true}),/Save selection to Idea/);
+});
+
+test("flagged swap route: ordinary selection, untouched draft, hold and multi-request locks",()=>{
+ const {flaggedPhotoSwapRoute}=Function("candidateMediaUiAllowed",
+   section("flaggedIdeaPhoto","openFlaggedPhotoPicker")+";return {flaggedPhotoSwapRoute}")(idea=>idea.candidate_media_editable===true&&!idea.production_request_links?.length);
+ const base={candidate_media_editable:true,library_asset_ids:["a","b","c","d"],
+   selected_vo_pending:{status:"blocked",preparation_failure:{code:"overlay_review",asset_id:"d",position:4}}};
+ assert.equal(flaggedPhotoSwapRoute(base,"d"),"selection");
+ assert.equal(flaggedPhotoSwapRoute({...base,production_request_links:["recX"]},"d"),"draft");
+ assert.equal(flaggedPhotoSwapRoute({...base,production_request_links:["recX"]},"c"),"");
+ assert.equal(flaggedPhotoSwapRoute({...base,production_request_links:["recX","recY"]},"d"),"");
+ assert.equal(flaggedPhotoSwapRoute({...base,production_request_links:["recX"],is_on_hold:true},"d"),"");
+ assert.equal(flaggedPhotoSwapRoute({...base,production_request_links:["recX"],candidate_media_editable:false},"d"),"");
+ assert.equal(flaggedPhotoSwapRoute({...base,selected_vo_pending:{...base.selected_vo_pending,status:"queued"},production_request_links:["recX"]},"d"),"");
 });
 test("name, thumbnail and Preview open the loaded photo, bound retries and reset Drive link",()=>{
  const el=()=>({addEventListener(_,fn){this.click=fn},removeAttribute(key){delete this[key]},classList:{toggle(){},remove(){}}});

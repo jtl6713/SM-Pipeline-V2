@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1228-home-section-refresh";
+  const BUILD_ID = "item4-0.6.1229-flagged-draft-swap-5272";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -3851,8 +3851,18 @@
       ? "Possible external watermark or overlay" : "Photo failed the asset policy check");
   }
 
+  // "selection": ordinary saved selection. "draft": automatic preparation
+  // already holds its own Draft; the API admits the swap only while that
+  // Draft is untouched and explains otherwise (#5272).
+  function flaggedPhotoSwapRoute(idea, id) {
+    if (!flaggedIdeaPhoto(idea, id) || idea?.is_on_hold) return "";
+    if (candidateMediaUiAllowed(idea)) return "selection";
+    if (idea?.candidate_media_editable !== true) return "";
+    return Array.isArray(idea.production_request_links) && idea.production_request_links.length === 1 ? "draft" : "";
+  }
+
   function replacementSelection(idea, original, next, expected) {
-    if (!candidateMediaUiAllowed(idea) || idea.is_on_hold || !flaggedIdeaPhoto(idea, original) ||
+    if (!flaggedPhotoSwapRoute(idea, original) ||
         !sameOrderedIdeaMedia(idea.library_asset_ids, expected))
       throw Error("Selection changed or locked. Reopen Manage to check the current photos.");
     if (!next || expected.includes(next)) throw Error("Choose a different photo outside this selection.");
@@ -3881,9 +3891,10 @@
     const [before, after] = dialog.querySelectorAll("img");
     before.src = ideaLibraryPreviewUrl(original);
     const status = find("[role=status]"), results = find("[data-results]"), save = find("[data-save]");
-    const recheck = !managedIdeaDraftDirty() && !managedIdeaProductionDirty() && automaticSelectedVoEligible(idea) && idea.production_mode === "automatic" &&
+    const draftSwap = flaggedPhotoSwapRoute(idea, original.id) === "draft";
+    const recheck = !draftSwap && !managedIdeaDraftDirty() && !managedIdeaProductionDirty() && automaticSelectedVoEligible(idea) && idea.production_mode === "automatic" &&
       idea.content_type === "Vertical Short Video" && idea.include_voiceover !== "No";
-    if (recheck) save.textContent = "Save and retry Automatic Production";
+    if (recheck || draftSwap) save.textContent = "Save and retry Automatic Production";
     let choice, busy = false;
     function choose(item) {
       choice = item;
@@ -3966,7 +3977,9 @@
       candidateMediaBusy = true;
       try {
         status.textContent = "Checking and saving replacement…";
-        const record = await commitManagedCandidateSelection(live, ids);
+        const record = draftSwap
+          ? await commitFlaggedDraftPhotoSwap(live, original.id, choice.id, ids)
+          : await commitManagedCandidateSelection(live, ids);
         if (activeIdea?.id !== idea.id || selectedProfileId !== profile) return dialog.close();
         ideaLibraryLoadSequence++;
         clearTimeout(ideaLibrarySearchTimer);
@@ -3983,7 +3996,9 @@
         if ($('ideaWorkflowSummary')) $('ideaWorkflowSummary').innerHTML = ideaWorkflowMarkup(record);
         refreshIdeaListRow(record);
         dialog.close();
-        setManageMessage("Replacement saved. Photo eligibility checked. Full visual review runs during preparation.", "success");
+        setManageMessage(draftSwap
+          ? "Replacement saved and Automatic Production re-queued with the new photo. Full visual review runs during preparation. Nothing publishes."
+          : "Replacement saved. Photo eligibility checked. Full visual review runs during preparation.", "success");
         if (recheck && automaticSelectedVoEligible(record) && record.production_mode === "automatic" &&
             record.content_type === "Vertical Short Video" && record.include_voiceover !== "No" &&
             !managedIdeaDraftDirty() && !managedIdeaProductionDirty()) {
@@ -4041,9 +4056,10 @@
       </div>`;
       const flag = flaggedIdeaPhoto(idea, item.id);
       if (!flag) return card;
-      const action = candidateMediaUiAllowed(idea) && !idea.is_on_hold
+      const action = flaggedPhotoSwapRoute(idea, item.id)
         ? '<button type="button" data-replace-photo="' + index + '">Replace image</button>'
-        : 'Selection locked. Review the hold or linked Production request.';
+        : idea.is_on_hold ? 'Release the lifecycle hold to replace this photo.'
+          : 'This Production request has started work. Change its media in Production.';
       return '<div style="min-width:0">' + card + '<p><strong>' + escapeHtml(flag) + '</strong></p>' + action + '</div>';
     }).join("");
     grid.querySelectorAll("[data-replace-photo]").forEach(button => {
@@ -4205,7 +4221,9 @@
     const action=p.status!=="blocked"?"":failure?.asset_id&&["asset_missing","asset_profile_mismatch","asset_rights_unverified","asset_new_media_required","asset_policy_rejected","overlay_review","prepared_asset_changed"].includes(failure.code)
       ? (candidateMediaUiAllowed(idea)
         ? "In Manage, use Replace image on the flagged photo when available. Otherwise use Use existing and Save selection to Idea."
-        : "Photo selection is locked here. Open in Drive to inspect the photo. The existing selection needs review before production can resume. Do not delete the shared asset.")
+        : flaggedPhotoSwapRoute(idea, failure.asset_id)
+          ? "Open Manage and use Replace image on the flagged photo. Studio then retries Automatic Production with the new photo."
+          : "This Production request has started work, so the photo can't be swapped here. Change its media in Production. Do not delete the shared asset.")
       :p.reason==="review_required"||p.reason==="service_recovery_exhausted"||p.reason==="admission_configuration_requires_review"||failure?.code==="request_ownership_conflict"
         ?"Technical investigation required. Do not remove photos unless a specific asset is identified."
         :p.reason==="authorization_changed"?"Check profile access and production permissions before retrying."
@@ -4680,6 +4698,21 @@
         || normalize(record?.platforms) !== normalize(expected?.platforms)) {
       throw new Error("Master Content Type or Target Platforms were not confirmed saved. Your selections have not been marked saved; retry Save changes.");
     }
+  }
+
+  async function commitFlaggedDraftPhotoSwap(idea, originalId, replacementId, selected) {
+    const profileId = idea.content_profile_links?.[0];
+    if (!profileId || flaggedPhotoSwapRoute(idea, originalId) !== "draft")
+      throw new Error("This photo can no longer be replaced here. Reopen Manage to check the current result.");
+    const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}`, {
+      method: "PATCH", retries: 0, timeoutMs: 30000,
+      body: JSON.stringify({candidate_replace_flagged_photo: {original_id: originalId, replacement_id: replacementId},
+        candidate_media_selection: selected, expected_media_ids: idea.library_asset_ids || [], content_profile_id: profileId}),
+    });
+    if (result?.flagged_photo_replaced !== true || result.record?.id !== idea.id ||
+        !sameOrderedIdeaMedia(selected, result.record.library_asset_ids) || result.record.selected_vo_pending?.status !== "queued")
+      throw new Error("Replacement could not be verified. Reopen Manage to check the saved selection.");
+    return result.record;
   }
 
   async function commitManagedCandidateSelection(idea, selected, prepare = null) {
