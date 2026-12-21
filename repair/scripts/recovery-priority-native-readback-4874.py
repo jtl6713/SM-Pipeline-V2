@@ -28,7 +28,8 @@ def restricted_production(raw):
     flight, prior = original.get("inFlight"), original.get("lastReceipt")
     return (isinstance(flight,dict) and isinstance(prior,dict)
             and all(x.get("owner") == "legacy" and integer(x.get("epoch")) and x["epoch"] == 1
-                    for x in (raw,original,flight,prior))
+                    for x in (original,flight,prior))
+            and integer(raw.get("epoch")) and (raw.get("owner"),raw["epoch"]) in (("legacy",1),("agent",2))
             and original.get("lastSlot") == flight.get("slot") == 29959231
             and flight.get("startedAt") == 1797553911578
             and isinstance(flight.get("token"),str) and bool(flight["token"])
@@ -40,7 +41,7 @@ def restricted_production(raw):
 
 def receipt(raw, lane, phase, now, min_at):
     owner, epoch = ("agent", 2) if lane == LANES[0] or phase == "both_active" else ("legacy", 1)
-    restricted = lane == LANES[1] and phase == "ideas_active" and restricted_production(raw)
+    restricted = lane == LANES[1] and restricted_production(raw)
     if not restricted and (not isinstance(raw,dict) or raw.get("schema") != 1 or "quarantine" in raw):
         return None
     if raw.get("owner") != owner or raw.get("epoch") != epoch or "inFlight" not in raw or raw["inFlight"] is not None:
@@ -73,7 +74,7 @@ def receipt(raw, lane, phase, now, min_at):
     return {**({"quarantinedSlot":29959231} if restricted else {}), "owner": owner, "epoch": epoch, "slot": slot, "at": at, "native": {"status": n["status"], **{k:n[k] for k in ks}, **({"healthDeferred":False} if lane == LANES[1] and owner == "agent" else {})}}
 
 def advance_cycle(cycles, good, at):
-    if "quarantinedSlot" in good[LANES[1]] and good[LANES[1]]["slot"] != good[LANES[0]]["slot"]+1:
+    if "quarantinedSlot" in good[LANES[1]] and good[LANES[1]]["slot"] != good[LANES[0]]["slot"]+(0 if good[LANES[1]].get("owner")=="agent" else 1):
         return False
     if cycles:
         previous=cycles[-1]["receipts"]
@@ -129,6 +130,13 @@ class Tests(unittest.TestCase):
         self.assertNotIn("sensitive",json.dumps(result))
         self.assertIsNone(check(raw,LANES[0]))
         self.assertIsNone(check(raw,phase="both_active"))
+        active=self.row(LANES[1],29963070,phase="both_active")
+        active.update(schema=2,quarantine=raw["quarantine"])
+        stamp=active["lastReceipt"]["at"]
+        verified=receipt(active,LANES[1],"both_active",stamp,stamp-1)
+        self.assertEqual(verified["quarantinedSlot"],29959231)
+        self.assertTrue(advance_cycle([],{LANES[0]:{"slot":29963070},LANES[1]:verified},stamp))
+        self.assertIsNone(receipt(active,LANES[1],"ideas_active",stamp,stamp-1))
         for patch in (dict(schema=1),dict(inFlight={"slot":29963066}),dict(lastSlot=29963067),
                       dict(quarantine={}),dict(owner="agent"),dict(epoch=2)):
             self.assertIsNone(check({**raw,**patch}))

@@ -87,7 +87,7 @@ export async function runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor='
  // initiate durable ownership transfer. Recheck before native evaluation.
  if(actor==='agent')try{
   if(!healthy())return {status:'unavailable'};
-  const denial=await preflightPriorityAdmissionDenial(env.STUDIO_MEDIA,'stuck_production',actor,scheduledAt);
+  const denial=await preflightPriorityAdmissionDenial(env.STUDIO_MEDIA,'stuck_production',actor,scheduledAt,{guardedProduction:guarded===true});
   if(denial)return denial;
   if(!await verifyAgentAuthorization())return {status:'unavailable'};
  }
@@ -96,7 +96,7 @@ export async function runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor='
   if(actor==='agent'){
    if(!await verifyAgentAuthorization())return {status:'scope_or_health_unverified'};
    return studioHealPromotedMissingFanout(env,{limit:4,ctx,guardedSelectedPhotoOnly:true,
-    agentRecoveryProfiles:PRODUCTION_AGENT_PROFILE_IDS,agentRecoveryHealthy:healthy});
+    postIncidentOnly:scope?.postIncidentOnly===true,agentRecoveryProfiles:PRODUCTION_AGENT_PROFILE_IDS,agentRecoveryHealthy:healthy});
   }
   // Existing legacy call behavior and the ordinary producer remain unchanged.
   await studioHealPromotedMissingFanout(env,{limit,ctx,guardedSelectedPhotoOnly:guarded,postIncidentOnly:scope?.postIncidentOnly===true});

@@ -29,7 +29,7 @@ const interruptedProduction = s=>s?.schema===1&&s.owner==='legacy'&&s.epoch===1&
  !Object.hasOwn(s,'quarantine')&&validState(s);
 const incidentEvent='01MA390B5Q000000000000009K';
 const validRestrictedState=(state,lane)=>lane==='stuck_production'&&state?.schema===2&&
- state.owner==='legacy'&&state.epoch===1&&state.quarantine?.event===incidentEvent&&
+ ((state.owner==='legacy'&&state.epoch===1)||(state.owner==='agent'&&state.epoch===2))&&state.quarantine?.event===incidentEvent&&
  interruptedProduction(state.quarantine.original)&&state.lastSlot>29959231&&
  validState({...state,schema:1});
 export function postIncidentProductionRequest(row){
@@ -38,6 +38,16 @@ export function postIncidentProductionRequest(row){
  const date=row?.created_at;
  return typeof date==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)$/.test(date)&&
   Date.parse(date)>=Date.parse('2026-12-18T00:33:00Z');
+}
+// Only a settled restricted legacy cycle can hand off. The original claim
+// remains archived and the same exclusion applies after every future read.
+function eligibleRestrictedOwner(state,actor,slot,policy,guarded){
+ if(!guarded||actor!=='agent'||slot%5!==0||policy.owner!=='agent'||policy.epoch!==2)return false;
+ if(state.owner==='agent')return state.epoch===2;
+ const r=state.lastReceipt;
+ return !state.inFlight&&r?.slot===state.lastSlot&&slot>r.slot&&slot-r.slot<=5&&
+   r.slot%5===1&&r.owner==='legacy'&&r.epoch===1&&r.outcome==='returned'&&
+   r.native?.status==='adapter_returned'&&r.at>=r.slot*60000&&r.at<slot*60000;
 }
 async function read(bucket,lane){
  const object=await bucket.get(key(lane));
@@ -137,14 +147,14 @@ export async function runIdeasNativeBusyRetry(scheduledAt,acquire,{
  * next natural slot. The admitted path still rereads and CASes after auth.
  * No expiry, no cached authorization, no domain-state no-op claim. */
 export async function preflightPriorityAdmissionDenial(bucket,lane,actor,scheduledAt,{
- policy=PRIORITY_OWNERS[lane],now=Date.now
+ policy=PRIORITY_OWNERS[lane],now=Date.now,guardedProduction=false
 }={}){
  if(!PRIORITY_LANES.includes(lane)||!owners.includes(actor)||!validPolicy(policy)||!bucket?.get||
     !fresh(scheduledAt,now()))return status('unavailable');
  const slot=minute(scheduledAt);
  try{
   const {state}=await read(bucket,lane);
-  if(state?.schema===2&&actor!=='legacy')return status('draining',{owner:state.owner,epoch:state.epoch});
+  if(state?.schema===2&&actor!=='legacy'&&!eligibleRestrictedOwner(state,actor,slot,policy,guardedProduction))return status('draining',{owner:state.owner,epoch:state.epoch});
   if(!state)return actor==='legacy'&&policy.epoch===1&&policy.owner==='legacy'?null:status('ownership_uninitialized');
   if(policy.epoch<state.epoch)return status('stale_release');
   if(policy.epoch===state.epoch&&policy.owner!==state.owner)return status('policy_conflict');
@@ -174,7 +184,7 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
   let {state,etag}=await read(bucket,lane);
   const restrictedCaller=guardedProduction===true&&lane==='stuck_production'&&actor==='legacy'&&
     policy.owner==='agent'&&policy.epoch===2&&slot%5===1;
-  if(state?.schema===2&&!restrictedCaller)return status('draining',{owner:state.owner,epoch:state.epoch});
+  if(state?.schema===2&&!restrictedCaller&&!eligibleRestrictedOwner(state,actor,slot,policy,guardedProduction))return status('draining',{owner:state.owner,epoch:state.epoch});
   if(restrictedCaller&&interruptedProduction(state)&&slot>state.lastSlot&&healthy()){
     // Schema 2 makes prior deployments fail closed. Never execute on the
     // rollover tick. A fresh tick must read back the exact archived fence.
