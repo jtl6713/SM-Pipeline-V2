@@ -35,7 +35,9 @@ export function automaticNarratedCandidate(fields={},now=Date.now()){
       fields.Studio_Candidate_Manual_Selection===true&&fields.Studio_Photo_Wait_Status==="Not Needed"&&
       selectedPhotoNarrationCandidate(fields.Production_Include_Voiceover)){
     const mode=fields.Production_Carousel_Slide_Count_Mode,exact=Number(fields.Production_Carousel_Slide_Count);
-    const required=mode==="Exact"?exact:Number(fields.Production_Carousel_Slide_Count_Min);
+    const minimum=mode==="Exact"?exact:Number(fields.Production_Carousel_Slide_Count_Min);
+    // A 1–4 brief permits a narrated sequence of 2–4. Never expand the maximum or an exact count.
+    const required=mode==="Target range"&&minimum===1?SELECTED_VO_MIN:minimum;
     const max=mode==="Exact"?exact:Number(fields.Production_Carousel_Slide_Count_Max);
     const matched=list(fields.Studio_Matched_Media_Assets),noted=parseIdeaNotedMediaIds(fields.Production_Config_Notes);
     if(["Exact","Target range"].includes(mode)&&Number.isInteger(required)&&Number.isInteger(max)&&
