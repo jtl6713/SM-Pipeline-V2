@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.6.1225-first-render Monitor the two parallel render thresholds.
+2026-12-20 CT — 0.6.1226-render-history: show 24 hourly Remotion job counts; require verified Worker.

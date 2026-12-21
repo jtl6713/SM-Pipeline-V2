@@ -115,3 +115,16 @@ test("Mode-media Pages #4615 requires the already deployed exact Worker and unch
   assert.match(section,/if \[\[ "\$state" != "success" \]\]/);
   assert.match(section,/refusing Pages upload/);
 });
+
+test("Render history waits for exact Worker and verifies both deployed panel assets", () => {
+  const guard=workflow.indexOf("Require verified owner-action Worker before dependent Pages");
+  const upload=workflow.indexOf("Deploy staged files to existing Pages production branch");
+  const section=workflow.slice(guard,upload);
+  assert.ok(guard>=0&&upload>guard);
+  assert.ok(section.includes(String.raw`0\.6\.1226-render-history`));
+  assert.match(section,/commits\/\$GITHUB_SHA\/status/);
+  assert.match(section,/production\/studio-api-worker/);
+  assert.match(workflow,/for asset in work-activity\.mjs work-activity\.css/);
+  assert.match(workflow,/cmp "apps\/studio-web\/assets\/\$asset" "\/tmp\/custom-\$asset"/);
+  assert.match(workflow,/render_history_custom_domain_assets=PASS/);
+});
