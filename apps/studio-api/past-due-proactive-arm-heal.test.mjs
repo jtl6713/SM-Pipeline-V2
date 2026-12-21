@@ -1697,3 +1697,116 @@ test("4874 a saved Story awaiting a poll does not generate repeated writes",()=>
   assert.equal(pastDueProactiveArmPatch({...armed,publish_status:"Ready to Publish"},NOW+60000)?.key,first.key);
   assert.equal(armed.error_messages.IG_Story_Container_ID,original.error_messages.IG_Story_Container_ID);
 });
+
+test("4874 Story poll instruction identity follows the exact saved container and schedule", () => {
+  const original = row({platform_output_type:"Instagram Story",publish_status:"Ready to Publish",
+    auto_publish_enabled:true, error_messages:{IG_Story_Status:"Publishing",IG_Story_Container_ID:"18130803964917943"}});
+  const patch=pastDueProactiveArmPatch(original,NOW);
+  const receipt=patch.body.error_messages[PAST_DUE_PROACTIVE_ARM_RECEIPT];
+  assert.equal(receipt.ig_story_container_id,"18130803964917943");
+  assert.equal(receipt.scheduled_at,new Date(original.scheduled_post_date).toISOString());
+  const armed={...original,...patch.body,studio_scheduled_at:original.scheduled_post_date};
+  assert.equal(pastDueProactiveArmPatch(armed,NOW+60000),null);
+  const changed={...armed,error_messages:{...armed.error_messages,IG_Story_Container_ID:"18130803964917944"}};
+  const next=pastDueProactiveArmPatch(changed,NOW+60000);
+  assert.equal(next?.key,patch.key);
+  assert.equal(next.body.error_messages.IG_Story_Container_ID,"18130803964917944");
+  assert.equal(next.body.error_messages[PAST_DUE_PROACTIVE_ARM_RECEIPT].ig_story_container_id,"18130803964917944");
+  assert.equal(pastDueProactiveArmPatch({...changed,...next.body},NOW+120000),null);
+  const moved="2026-12-08T00:45:00.000Z";
+  const rebook={...armed,scheduled_post_date:moved,studio_scheduled_at:moved};
+  assert.equal(pastDueProactiveArmPatch(rebook,NOW+60000).body.error_messages[PAST_DUE_PROACTIVE_ARM_RECEIPT].scheduled_at,moved);
+  const legacy={...armed,error_messages:{...armed.error_messages,[PAST_DUE_PROACTIVE_ARM_RECEIPT]:{
+    arm:"ig_story_container_poll_arm",airtable_record_id:armed.airtable_record_id}}};
+  const rebound=pastDueProactiveArmPatch(legacy,NOW+60000);
+  assert.equal(rebound.key,patch.key);
+  assert.equal(pastDueProactiveArmPatch({...legacy,...rebound.body},NOW+120000),null);
+});
+
+test("4874 an eligible Story whose retry metadata changed is repaired once, not hidden by a prior receipt", () => {
+  const original=row({platform_output_type:"Instagram Story",publish_status:"Ready to Publish",auto_publish_enabled:true,
+    error_messages:{IG_Story_Status:"Publishing",IG_Story_Container_ID:"18130803964917943"}});
+  const first=pastDueProactiveArmPatch(original,NOW);
+  const armed={...original,...first.body,studio_scheduled_at:original.scheduled_post_date};
+  for(const changed of [
+    {...armed,publish_retry_eligible:false},
+    {...armed,error_messages:{...armed.error_messages,Publish_Retry_Eligible:false}},
+    {...armed,error_messages:{...armed.error_messages,Publish_Retry_Eligible:undefined}},
+  ]) {
+    const repair=pastDueProactiveArmPatch(changed,NOW+60000);
+    assert.equal(repair?.key,first.key);
+    assert.equal(repair.body.publish_retry_eligible,true);
+    assert.equal(repair.body.error_messages.Publish_Retry_Eligible,true);
+    assert.equal(repair.body.error_messages.IG_Story_Container_ID,original.error_messages.IG_Story_Container_ID);
+    assert.equal(pastDueProactiveArmPatch({...changed,...repair.body},NOW+120000),null);
+  }
+});
+
+test("4874 changed Story instruction never overrides an active lock, cooldown, saved post or retry prohibition",()=>{
+  const original=row({platform_output_type:"Instagram Story",publish_status:"Ready to Publish",auto_publish_enabled:true,
+    error_messages:{IG_Story_Status:"Publishing",IG_Story_Container_ID:"18130803964917943"}});
+  const first=pastDueProactiveArmPatch(original,NOW);
+  const armed={...original,...first.body,studio_scheduled_at:original.scheduled_post_date};
+  const changed={...armed,error_messages:{...armed.error_messages,IG_Story_Container_ID:"18130803964917944"}};
+  const future=new Date(NOW+3600000).toISOString();
+  for(const blocked of [
+    {...changed,auto_publish_enabled:false},
+    {...changed,do_not_publish:true},
+    {...changed,publish_next_retry_at:future},
+    {...changed,error_messages:{...changed.error_messages,Publish_Next_Retry_At:future}},
+    {...changed,error_messages:{...changed.error_messages,Publish_Next_Retry_At:"unverified"}},
+    {...changed,error_messages:{...changed.error_messages,Publish_Locked_By:"existing-owner",Publish_Locked_At:new Date(NOW).toISOString()}},
+    {...changed,error_messages:{...changed.error_messages,Platform_Post_ID:"existing-post"}},
+    {...changed,error_messages:{...changed.error_messages,Studio_Overdue_Evidence_Audit_20261120:{automatic_provider_retry_authorized:false}}},
+  ]) assert.equal(pastDueProactiveArmPatch(blocked,NOW+60000),null);
+  const held=pastDueProactiveArmPatch({...changed,publish_hold_reason:"operator hold"},NOW+60000);
+  assert.equal(held?.key,"PAST_DUE_SAFETY_HOLD_MANUAL");
+  assert.equal(held.body.auto_publish_enabled,false);
+  assert.equal(held.body.publish_retry_eligible,false);
+});
+
+test("4874 Story poll arm delta cycle reads changed generations only and performs no repeated write", async()=>{
+  let current=row({platform_output_type:"Instagram Story",publish_status:"Ready to Publish",
+    auto_publish_enabled:true,studio_scheduled_at:"2026-12-08T00:29:39.000Z",
+    error_messages:{IG_Story_Status:"Publishing",IG_Story_Container_ID:"18130803964917943"}});
+  let version=100,fullRows=0,writes=0;
+  const originalFetch=globalThis.fetch;
+  globalThis.fetch=async(url,options={})=>{
+    const href=String(url);
+    if(href.includes("/platform_outputs?")){
+      const fields=new globalThis.URL(href).searchParams.get("select").split(",").map(f=>f.split(":")[0]);
+      if(fields.includes("b0"))fullRows++;
+      const projected={...current,...projectedBag(current.error_messages),studio_row_version:version};
+      return new Response(JSON.stringify([Object.fromEntries(fields.map(f=>[f,structuredClone(projected[f]??null)]))]),
+        {status:200,headers:{"content-type":"application/json"}});
+    }
+    assert.match(href,/\/rpc\/studio_past_due_arm_write$/);
+    assert.equal(options.method,"POST");
+    const body=JSON.parse(options.body);
+    assert.equal(body.p_record_id,current.airtable_record_id);
+    assert.equal(body.p_error_set.IG_Story_Container_ID,undefined,"never replace the saved container");
+    assert.deepEqual(body.p_error_remove,[]);
+    current={...current,...body.p_columns,error_messages:{...current.error_messages,...body.p_error_set}};
+    writes++;version++;
+    return new Response(null,{status:204});
+  };
+  const env={SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"test-key"};
+  const store=new Map();
+  const deltaCache={load:async k=>store.has(k)?JSON.parse(store.get(k)):null,
+    save:async(k,v)=>{store.set(k,JSON.stringify(v));return true}};
+  const run=n=>studioHealPastDueProactiveArm(env,{nowMs:NOW+n*60000,limit:1,deltaCache});
+  try{
+    assert.equal((await run(0)).healed.length,1);assert.equal(writes,1);
+    assert.equal((await run(1)).healed.length,0);assert.equal(writes,1);
+    fullRows=0;
+    const idle=await run(2);
+    assert.equal(idle.healed.length,0);assert.deepEqual(idle.dirtyIds,[]);
+    assert.equal(fullRows,0);assert.equal(writes,1);
+    current={...current,error_messages:{...current.error_messages,IG_Story_Container_ID:"18130803964917944"}};
+    version++;
+    assert.equal((await run(3)).healed.length,1);
+    assert.equal(fullRows,1);assert.equal(writes,2);
+    assert.equal(current.error_messages.IG_Story_Container_ID,"18130803964917944");
+    assert.equal((await run(4)).healed.length,0);assert.equal(writes,2);
+  }finally{globalThis.fetch=originalFetch}
+});

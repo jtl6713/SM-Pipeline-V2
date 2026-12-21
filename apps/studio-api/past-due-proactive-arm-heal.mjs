@@ -148,7 +148,7 @@ export const PAST_DUE_ARM_BAG_KEYS = Object.freeze([
   "Studio_Publish_Dispatch_Note", "TikTok_Draft_Delivered_At",
   "TikTok_Draft_Email_Sent_At", "TikTok_Draft_Publish_ID", "TikTok_Draft_Response_JSON",
   "TikTok_Draft_Status", "TikTok_Draft_Type", "YouTube_Stage", "YouTube_Upload_Job_ID",
-  "YouTube_Upload_Status", "YouTube_Video_ID",
+  "YouTube_Upload_Status", "YouTube_Video_ID", "Publish_Retry_Eligible",
 ]);
 
 /** PostgREST projection of exactly PAST_DUE_ARM_BAG_KEYS, aliased b0..bN. */
@@ -1899,13 +1899,29 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
     };
   }
   if (pastDueIgStoryContainerPollArmCandidate(row, nowMs)) {
-    // Polling is handled by the existing-container reconciler. Once this
-    // exact output is armed, rewriting the same marker churns updated_at
-    // and invalidates the delta cache without advancing the provider.
+    // This is only the existing-container poll arm. Do not override a
+    // disabled publisher, an explicit retry prohibition, saved post evidence,
+    // a lock, or a provider cooldown to repair an instruction marker.
+    const audit = bag.Studio_Overdue_Evidence_Audit_20261120;
+    if (row.auto_publish_enabled === false || String(bag.Platform_Post_ID || "").trim()
+        || audit?.automatic_provider_retry_authorized === false
+        || String(bag.Publish_Locked_By || "").trim() || String(bag.Publish_Locked_At || "").trim()
+        || [row.publish_next_retry_at, bag.Publish_Next_Retry_At].some(value => {
+          const text = String(value || "").trim();
+          return text && (!Number.isFinite(Date.parse(text)) || Date.parse(text) > nowMs);
+        })) return null;
+    // A saved-container identity and the exact due schedule are the
+    // instruction generation. Legacy unbound receipts can be rebound once;
+    // a replacement container or a changed retry flag must not look unchanged.
+    const containerId = String(bag.IG_Story_Container_ID).trim();
+    const scheduledAt = new Date(Date.parse(row.scheduled_post_date)).toISOString();
     const priorArm = bag[PAST_DUE_PROACTIVE_ARM_RECEIPT];
     if (priorArm?.arm === "ig_story_container_poll_arm"
         && priorArm.airtable_record_id === row.airtable_record_id
+        && priorArm.ig_story_container_id === containerId
+        && priorArm.scheduled_at === scheduledAt
         && row.publish_status === "Publishing" && bag.IG_Story_Status === "Publishing"
+        && row.publish_retry_eligible === true && bag.Publish_Retry_Eligible === true
         && Date.parse(row.scheduled_post_date) === Date.parse(row.studio_scheduled_at)) return null;
     const priorStage = String(bag.Publish_Error_Stage || "").trim();
     // Never wipe AP1_IGS_PUBLISHED_UNVERIFIED or other receipt-hold stages.
@@ -1920,6 +1936,8 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
         arm: "ig_story_container_poll_arm",
         output_number: row.output_number ?? null,
         airtable_record_id: row.airtable_record_id,
+        ig_story_container_id: containerId,
+        scheduled_at: scheduledAt,
       },
     };
     return {
@@ -2361,7 +2379,7 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     "selected_assets", "render_clip_list", "selected_clip_count", "image_count",
     pastDueArmBagSelect(), "ig_carousel_status",
     "ig_carousel_next_retry_at", "ig_carousel_children_ready_count",
-    "publish_next_retry_at", "tiktok_draft_type",
+    "publish_next_retry_at", "publish_retry_eligible", "tiktok_draft_type",
     "tiktok_draft_status", "fb_publish_status", "image_output_selected",
     "auto_publish_enabled",
   ].join(",");
