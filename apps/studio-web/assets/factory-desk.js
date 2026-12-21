@@ -874,6 +874,7 @@
     // Delete button in Repair must not destroy the only source of the package.
     if (card?.protected_media_rework === true || card?.meta_repair_required === true
       || card?.creative_qa_hold === true) return false;
+    if (isProductionRecoveryHold(card)) return false;
     if (candidate) return false;
     if (card?.kind === "idea") return true;
     if (card?.kind === "output") return true;
@@ -3368,7 +3369,10 @@
     if (card?.review_hold_active === true) return "Publishing approval is held for media QA. You can accept V2 creatively or request another revision.";
     if (card?.safety_hold_active === true) return "Safety hold: an unapproved publisher attempted to proceed. Preview is available; approval and release remain disabled.";
     if (card?.do_not_publish === true) return isProductionRecoveryHold(card)
-      ? "Studio is verifying the recovered video. No action is required from you."
+      ? (card.meta_repair_required === true ? card.meta_repair_next_step || "Studio must repair and verify the media."
+        : card.publish_hold_reason === "Recovery fanout requires separate safety verification before publishing."
+          ? "Studio is verifying the recovered video. No action is required from you."
+          : "Studio must reconcile the premature YouTube upload. No action is required from you.")
       : "Publishing hold is active for this output. " + (card.publish_hold_reason || "Reason not recorded — historical hold");
     const render = String(card?.render_status || "").trim().toLowerCase();
     if (/^(failed|blocked)$/.test(render)) return `Render status is ${card.render_status}. Repair the render before approval.`;
@@ -3393,6 +3397,7 @@
   }
 
   function canReviewHeldOutput(card) {
+    if (isProductionRecoveryHold(card)) return false;
     const output = String(card?.output_status || "").trim().toLowerCase();
     const review = String(card?.review_status || "").trim().toLowerCase();
     const render = String(card?.render_status || "").trim().toLowerCase();
@@ -3415,6 +3420,7 @@
   }
 
   function canRejectHeldOutput(card) {
+    if (isProductionRecoveryHold(card)) return false;
     // Rejection is allowed even when a caption/thumbnail is incomplete, so
     // the operator can request the necessary fixes without releasing a hold.
     const output = String(card?.output_status || "").trim().toLowerCase();
@@ -3437,8 +3443,12 @@
   }
 
   function isProductionRecoveryHold(card) {
-    return card?.do_not_publish === true && card.publish_hold_source === "pipeline"
-      && card.publish_hold_reason === "Recovery fanout requires separate safety verification before publishing.";
+    return card?.do_not_publish === true && (card.meta_repair_required === true
+      || (card.publish_hold_source === "pipeline" && [
+        "Recovery fanout requires separate safety verification before publishing.",
+        "Premature YouTube upload in this family. Require final approval before publishing.",
+        "Unapproved YouTube staging detected. Preserve remote receipt and require human review before release.",
+      ].includes(card.publish_hold_reason)));
   }
 
   function canReleaseForApproval(card) {
@@ -3507,7 +3517,7 @@
       if (reviewActionOutput && canReleaseForApproval(card)) {
         actions.push(`<button type="button" class="secondary-button" data-factory-release-approval="${esc(card.id)}" title="Operator-controlled release only. Does not approve, schedule, or publish.">Release for Approval</button>`);
       }
-      actions.push(`<button type="button" class="secondary-button" data-factory-send-back="${esc(card.id)}">Request Changes</button>`);
+      if (!isProductionRecoveryHold(card)) actions.push(`<button type="button" class="secondary-button" data-factory-send-back="${esc(card.id)}">Request Changes</button>`);
     }
     if (attentionOutput && !isProductionRecoveryHold(card)) {
       actions.push(`<button type="button" class="primary-button" data-factory-make-ready="${esc(card.id)}" title="Open the exact output in Pipeline to correct its blocking condition. Does not bypass holds or approve publishing.">Fix / Make Ready</button>`);
@@ -3577,7 +3587,10 @@
           ? `<span class="factory-batch-unavailable factory-meta-repair" role="status"><strong>Studio repair required · ${esc(card.meta_repair_reason || "Recovery")}</strong> · Publishing held<br>
               ${esc(card.meta_repair_next_step || "Studio must diagnose and repair this output.")}
               <span class="factory-meta-asset-detail"><strong>Asset check:</strong> ${esc(card.meta_repair_asset_message || "Media verification pending.")}</span><br>
-          <small><strong>Owner:</strong> ${esc(card.meta_repair_owner || "Studio")} · ${card.meta_repair_user_action_required === true ? "Your action is required; open the output and review the flagged media." : "No user action requested. Studio must repair and verify."} · Tracked in issue #2563</small></span>`
+          <small><strong>Owner:</strong> ${esc(card.meta_repair_owner || "Studio")} · ${card.meta_repair_user_action_required === true ? "Your action is required; open the output and review the flagged media." : "No user action requested. Studio must repair and verify."} · Tracked in issue #4630</small></span>`
+          : ""}
+        ${isProductionRecoveryHold(card) && !card.meta_repair_required && card.publish_hold_reason !== "Recovery fanout requires separate safety verification before publishing."
+          ? `<span class="factory-batch-unavailable" role="status"><strong>System Recovery · Publishing held</strong> · ${esc(card.publish_hold_reason)}<small>Studio must reconcile the existing YouTube staging before returning this output to final approval. No action is required from you.</small></span>`
           : ""}
         ${card.protected_media_rework === true
           ? `<span class="factory-batch-unavailable" role="status" title="${esc(card.recovery_next_step || "")}"><strong>Creative repair:</strong> ${card.recovery_source_inventory_verified === true ? "Original images verified · Rebuild/stage and review" : "Inspect and rebuild media"} · Publishing held</span>`
