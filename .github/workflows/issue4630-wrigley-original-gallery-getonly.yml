@@ -1,0 +1,37 @@
+name: Issue 4630 exact Wrigley gallery GET only
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue4630-wrigley-original-gallery-getonly.py'
+      - '.github/workflows/issue4630-wrigley-original-gallery-getonly.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue4630-wrigley-original-gallery-getonly.py'
+      - '.github/workflows/issue4630-wrigley-original-gallery-getonly.yml'
+permissions:
+  contents: read
+concurrency:
+  group: issue4630-wrigley-original-gallery-getonly
+  cancel-in-progress: false
+jobs:
+  exact-cdn-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install Pillow
+      - run: python repair/scripts/issue4630-wrigley-original-gallery-getonly.py
+      - name: Check eight exact historical JPEGs
+        if: github.event_name == 'push'
+        run: python repair/scripts/issue4630-wrigley-original-gallery-getonly.py --live
+      - name: Retain exact image evidence for review
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue4630-wrigley-original-evidence
+          path: /tmp/issue4630-wrigley-original/
+          retention-days: 14
