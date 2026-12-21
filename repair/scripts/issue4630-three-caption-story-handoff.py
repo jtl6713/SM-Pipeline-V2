@@ -66,13 +66,20 @@ def main(q):
         before=batch('platform_outputs',ids,proj,3);need(set(before)==set(ids),'target_cardinality')
         sources=batch('platform_outputs',[t['proposal']['source_output_id'] for t in T],'id,output_number,content_item_id,content_profile_id,platform,review_status,output_title,final_file_url,studio_preview_url,output_caption,output_hashtags',3)
         parents=batch('content_items',[t['parent'] for t in T],'id,content_profile_id,voice:extras->>Include_Voiceover,music:extras->>Include_Background_Music,duration:extras->>Content_Duration',2)
-        hashes={};thumbs=set();plans=[];at=dt.datetime.now(dt.timezone.utc).isoformat();g=GoogleDriveClient()
+        hashes={};failed_media={};skipped={};thumbs=set();plans=[];at=dt.datetime.now(dt.timezone.utc).isoformat();g=GoogleDriveClient()
         for t in T:
             r=before[t['id']];validate(t,r);source_ok(t,sources[t['proposal']['source_output_id']],r)
             p=parents[t['parent']];need(p['content_profile_id']==t['profile'],'parent_profile')
             cache=(t['final'],t['preview'],t['voice'],t['music'],t['frames'],p.get('voice'),p.get('music'))
-            if cache not in hashes:
-                allowed();v=q.video({**r,'render_total_frames':int(t['frames'])},{'extras':{'Include_Voiceover':p.get('voice'),'Include_Background_Music':p.get('music')}},g,None);need(len(v)==1,'video_proof');hashes[cache]=v[0]
+            if cache not in hashes and cache not in failed_media:
+                allowed()
+                try:
+                    v=q.video({**r,'render_total_frames':int(t['frames'])},{'extras':{'Include_Voiceover':p.get('voice'),'Include_Background_Music':p.get('music')}},g,None);need(len(v)==1,'video_proof');hashes[cache]=v[0]
+                except ValueError as exc:
+                    if str(exc) not in ('approved_target_duration_mismatch','required_audio_missing','required_audio_silent_or_unverified','approved_geometry_invalid','story_duration_invalid','original_drive_public_bytes_differ'):raise
+                    failed_media[cache]=str(exc)
+            if cache in failed_media:
+                skipped[t['n']]=failed_media[cache];continue
             if t['thumb'] not in thumbs:
                 allowed();b=q.cdn(t['thumb'])
                 with Image.open(io.BytesIO(b)) as im:im.verify()
@@ -85,7 +92,7 @@ def main(q):
         after=batch('platform_outputs',ids,'id,output_number,output_status,review_status,publish_status,do_not_publish,auto_publish_enabled,scheduled_post_date,studio_scheduled_at,published_at,marker:error_messages->'+RECEIPT,3)
         for t,body in plans:
             r=after[t['id']];need(r['output_status']=='Ready for Review' and r['review_status']=='Review Sent' and r['publish_status']=='Not Ready' and r['do_not_publish'] is False and r['auto_publish_enabled'] is False and not any(r.get(k) for k in ('scheduled_post_date','studio_scheduled_at','published_at')) and r['marker']==body['error_messages'][RECEIPT],'readback')
-        print('ISSUE4630_STORY_THREE_OUTCOME='+compact({'outputs':[t['n'] for t in T],'review_ready':len(T),'unique_video_files':len(hashes),'provider_writes':0,'approval_actions':0,'schedule_actions':0,'video_renders':0,'db':METRICS}),flush=True)
+        print('ISSUE4630_STORY_THREE_OUTCOME='+compact({'outputs':[t['n'] for t in T],'review_ready':len(plans),'review_ready_ids':[t['n'] for t,_ in plans],'held_media_defects':skipped,'unique_video_files':len(hashes),'provider_writes':0,'approval_actions':0,'schedule_actions':0,'video_renders':0,'db':METRICS}),flush=True)
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--qualifier');p.add_argument('--self-test',action='store_true');a=p.parse_args();selftest()
     if not a.self_test:main(load('qualification',a.qualifier))
