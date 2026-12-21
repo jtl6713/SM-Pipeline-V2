@@ -106,9 +106,18 @@ export function failedRenderRequeueFields(record) {
 }
 
 /** Enforce publication idempotency, cooldowns and bounded automatic retries. */
+// #4874 Never turn a saved terminal parent into a second provider create.
+function parentNeedsReconciliation(record) {
+  const message = [text(record,"Publish_Error_Message"),text(record,"IG_Carousel_Error_Message"),
+    text(record,"Publish_Error_Stage")].join(" ");
+  return /QA-IG-AP3P-RECONCILIATION-REQUIRED/i.test(message) ||
+    (/\bAP3P\b/i.test(message) && /\bstatus\s*[:=]\s*ERROR\b/i.test(message));
+}
+
 export function failedOutputRetryGate(record, { nowMs = Date.now(), maxAttempts = 3 } = {}) {
   if (text(record, "Published_At") || text(record, "Platform_Post_ID") || text(record, "Platform_Post_URL")) return "publication_evidence";
   if (truthy(record, "Do_Not_Publish")) return "publication_held";
+  if (parentNeedsReconciliation(record)) return "parent_reconciliation_required";
   if (tiktokAssetRepairRequired(record)) return "tiktok_asset_repair_required";
   const retryMs = Date.parse(text(record, "Publish_Next_Retry_At"));
   if (Number.isFinite(retryMs) && retryMs > nowMs) return "cooldown";
@@ -347,6 +356,12 @@ export function describeFailedOutput(record, nowMs = Date.now()) {
       reason = igError;
       action = "Quarantine this carousel stage after bounded retries and escalate its exact failure signature; do not repeatedly create Meta containers.";
     }
+  }
+  if (!publishedEvidence && parentNeedsReconciliation(record)) {
+    signature = "QA-IG-AP3P-RECONCILIATION-REQUIRED";
+    recovery = truthy(record,"Do_Not_Publish") ? "held" : "reconcile";
+    reason = error || "Existing Instagram parent requires reconciliation.";
+    action = "Verify the saved parent identity and provider result. Keep automatic recreation disabled.";
   }
   return {
     signature,
