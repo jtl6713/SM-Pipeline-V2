@@ -55,3 +55,18 @@ test("a due interrupted original gets a turn before drafts without skipping leas
  for(const patch of [{lease_expires_ms:2000},{next_attempt_ms:1100},{owner:"other"},{production_request_id:"rec00000000000002"},
   {last_error:"stamp_4874_handoff_unconfirmed"},{consecutive_parent_wait_observations:0}])assert.equal(first(patch),draft.idea_id);
 });
+
+test("only the same fenced request with one committed parent wakes once",async()=>{
+ const {wakeCommittedStamp}=await import("./ready-production-queue.mjs");
+ const job={idea_id:idea,production_request_id:id,status:"retry_wait",stage:"awaiting_i4_parent",
+  last_error:"stamp_4874_handoff_unconfirmed",lease_expires_ms:0};
+ let saved=job,parents=[],writes=0;
+ const bucket={get:async key=>({etag:"e",text:async()=>JSON.stringify(saved),json:async()=>key.startsWith("recovery/")?
+   {job:"spj-6a93f0452f05",request:id,idea}:saved}),put:async(k,v,o)=>{
+    assert.equal(o.onlyIf.etagMatches,"e");writes++;saved=JSON.parse(v);return true}};
+ const rest=async p=>p.startsWith("content_items")?parents:[{id:"r",request_status:"Submitted",idea_candidates:{airtable_record_id:idea,status:"Promoted"}}];
+ const wake=async(x=job)=>wakeCommittedStamp(bucket,x,rest);
+ await wake();parents=[{id:"a"},{id:"b"}];await wake();parents.pop();
+ await wake({...job,owner:"other"});await wake({...job,idea_id:"other"});assert.equal(writes,0);
+ assert.equal((await wake()).stage,"awaiting_i4");await wake();await wake(saved);assert.equal(writes,1);
+});

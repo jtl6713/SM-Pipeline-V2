@@ -65,3 +65,16 @@ export async function reserveHistoricalStamp({idea,request,lease,rest,bucket,rea
  const won=await bucket.put(key,JSON.stringify({request:id,idea:c.idea,job:c.job,at:new Date().toISOString()}),{onlyIf:{etagDoesNotMatch:"*"}});
  requireProof(won,"concurrent");
 }
+
+export async function committedStampReceipt(bucket,job,rest){
+ const id=job?.production_request_id,c=cases.get(id);
+ if(!c || job.idea_id!==c.idea || job.status!=="retry_wait" || job.stage!=="awaiting_i4_parent" ||
+    job.last_error!=="stamp_4874_handoff_unconfirmed" || job.owner || job.lease_expires_ms!==0)return false;
+ const receipt=await (await bucket.get("recovery/4874/submitted-stamp/"+c.job+".json"))?.json();
+ if(receipt?.job!==c.job || receipt.request!==id || receipt.idea!==c.idea)return false;
+ const rows=await rest("production_requests?airtable_record_id=eq."+id+"&select=id,request_status,idea_candidates!inner(airtable_record_id,status)&limit=2");
+ if(rows?.length!==1 || !rows[0].id || rows[0].request_status!=="Submitted" ||
+   rows[0].idea_candidates?.airtable_record_id!==c.idea || rows[0].idea_candidates.status!=="Promoted")return false;
+ const parents=await rest("content_items?production_request_id=eq."+rows[0].id+"&select=id&limit=2");
+ return parents?.length===1 && !!parents[0].id;
+}
