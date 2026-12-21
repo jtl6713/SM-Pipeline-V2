@@ -178,9 +178,14 @@ def test_selected_photo_producer_uses_real_capacity_not_first_started_job(monkey
         return {"processed": True}
 
     monkeypatch.setattr(render, "process_one", r4)
-    with pytest.raises(steps.StepWait):
+    with pytest.raises(steps.StepWait) as waiting:
         step_render(Client(), {"request": {"id": "recRequest", "fields": {}},
             "outputs": list(deepcopy(rows).values()), "parent": {"id": "recParent", "fields": {}}})
+    if reconcile in ("independent", "shared", "harvest"):
+        assert isinstance(waiting.value, steps.PreparedRecoveryWait)
+        assert waiting.value.detail == "Rendering (selected_photo_launch_requires_reconciliation)"
+    else:
+        assert not isinstance(waiting.value, steps.PreparedRecoveryWait)
     assert launches == expected
     if reconcile:
         assert "Remotion_Job_ID" not in rows["recA"]["fields"]
