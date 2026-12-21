@@ -149,6 +149,7 @@ import {
   readyProductionListPage,
   readyProductionOutputsAwaitingFinalApproval,
   readyProductionSelectJobs,
+  wakeCommittedStamp,
   overduePhotoReadyClaim,
   readyProductionRecoverPhotoReadyRematch,
   readyProductionAssetWaitOnSameSelection,
@@ -12566,6 +12567,11 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   const overdueReadyIds = enqueued
     .filter(entry=>overduePhotoReadyClaim(entry?.job,priorityNow))
     .map(entry=>entry.idea_id);
+  for(const [index,job] of jobs.entries()){
+    if(job.last_error!=="stamp_4874_handoff_unconfirmed")continue;
+    try { jobs[index]=await wakeCommittedStamp(env.STUDIO_MEDIA,job,path=>supabaseRest(env,path)); }
+    catch { console.warn("Committed stamp receipt unavailable"); }
+  }
   const selected = readyProductionSelectJobs(jobs, {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,

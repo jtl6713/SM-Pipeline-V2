@@ -1,4 +1,4 @@
-import { interruptedStampTurn } from "./historical-stamp-4874.mjs";
+import { interruptedStampTurn, committedStampReceipt } from "./historical-stamp-4874.mjs";
 import { WORKER_CLAIM_DENIALS } from "./worker-shared-admission.mjs";
 import { formalFactoryApprovalReady, factoryApprovalHoldReleaseEligibility } from "./review-package-readiness.mjs";
 /**
@@ -999,4 +999,14 @@ export function readyProductionPlanCoverage(requestRecord, outputs, getField, is
       ?"planned_output_operator_hold":"planned_output_not_factory_ready"):"all_planned_outputs_factory_ready";
   result.complete=result.plan_check_reason==="all_planned_outputs_factory_ready";
   return result;
+}
+
+// Change only the observation stage once a previously uncertain commit is proven.
+// The new stage cannot enter historicalStamp. Normal leases and finalization still apply.
+export async function wakeCommittedStamp(bucket,job,rest){
+ if(!await committedStampReceipt(bucket,job,rest))return job;
+ const key=readyProductionJobKey(job.idea_id),old=await read(bucket,key);
+ if(!old || JSON.stringify(old.value)!==JSON.stringify(job))return job;
+ const next={...job,stage:"awaiting_i4",last_error:null,next_attempt_ms:0,updated_at:new Date().toISOString()};
+ return await putMatch(bucket,key,next,old.etag)?next:job;
 }
