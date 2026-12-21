@@ -97,10 +97,14 @@ def build(stage,row,t,slides,variants,hashes,parent,at):
     need(not any(k in patch for k in ('scheduled_post_date','studio_scheduled_at','published_at','platform_post_url','production_approved_at')),'schedule_write_forbidden')
     return result,patch
 
+def runner_port(value):
+    return value if str(value or "").strip() else "3350"
+
 def load_mod(path,name):
     spec=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 
 def selftest(stage):
+    assert runner_port(None)==runner_port('')==runner_port('  ')=='3350' and runner_port('3360')=='3360'
     # Exercise the real conversion, including approved, prior-attempt and unknown-hold rejection.
     t=stage.TARGETS[0];n=t['n'];p='rec12345678901234';rid=t['rid'];at='2026-12-21T13:40:00+00:00'
     cs=[{'order':i,'url':f'https://media.chicagoshining.com/studio/previews/lettered/{rid}/{i-1}.jpg','google_drive_file_id':f'drive_file_01234567{i}','media_asset_record_id':f'rec{i:014d}','source_asset_id':t['source'][i-1]} for i in range(1,5)];h=[str(i)*64 for i in range(1,5)]
@@ -125,7 +129,9 @@ def main(stage,args):
     import requests
     from PIL import Image
     from dotenv import load_dotenv
-    base=Path.cwd()/'Services'/'pipeline-runner'/'service';load_dotenv(base/'.env',override=False);os.environ.setdefault('PORT','3350');sys.path.insert(0,str(base))
+    base=Path.cwd()/'Services'/'pipeline-runner'/'service';load_dotenv(base/'.env',override=False)
+    os.environ['PORT']=runner_port(os.environ.get('PORT'))
+    sys.path.insert(0,str(base))
     q=load_mod(args.qualifier,'qualification');need(os.environ['SUPABASE_URL'].rstrip('/')==q.PROJECT,'wrong_project')
     from integrations.google_drive import GoogleDriveClient
     from studio_produce import workload_governor as governor
