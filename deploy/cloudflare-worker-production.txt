@@ -30,3 +30,4 @@
 
 2026-12-21 CT — 0.10.1406-idle-story-4874: Skip unchanged Story polling instructions and keep saved-container reconciliation independent.
 2026-12-21 CT — 0.10.1407-restricted-production-4874: Stage restricted Production handoff behind separate target protocol and preserve incident exclusions.
+2026-12-21 CT — 0.10.1408-committed-stamp-4874: Resume one verified repaired stamp job under Production Agent ownership.
