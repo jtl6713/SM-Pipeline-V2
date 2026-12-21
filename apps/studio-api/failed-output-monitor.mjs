@@ -116,7 +116,7 @@ function parentNeedsReconciliation(record) {
 
 export function failedOutputRetryGate(record, { nowMs = Date.now(), maxAttempts = 3 } = {}) {
   if (text(record, "Published_At") || text(record, "Platform_Post_ID") || text(record, "Platform_Post_URL")) return "publication_evidence";
-  if (truthy(record, "Do_Not_Publish")) return "publication_held";
+  if (truthy(record, "Do_Not_Publish") || text(record, "Publish_Hold_Reason")) return "publication_held";
   if (parentNeedsReconciliation(record)) return "parent_reconciliation_required";
   if (tiktokAssetRepairRequired(record)) return "tiktok_asset_repair_required";
   const retryMs = Date.parse(text(record, "Publish_Next_Retry_At"));
@@ -126,6 +126,26 @@ export function failedOutputRetryGate(record, { nowMs = Date.now(), maxAttempts 
   const lockMs = Date.parse(text(record, "Publish_Locked_At"));
   if (text(record, "Publish_Locked_By") && Number.isFinite(lockMs) &&
       nowMs - lockMs < 15 * 60 * 1000) return "publish_locked";
+  return null;
+}
+
+/** A saved Reel container may only be armed for its first exact reconciliation.
+ * A dispatch note proves an instruction was written, not a provider result.
+ * The existing verified provider reconciliation lane owns any subsequent
+ * disposition/replacement; this legacy failed healer must not erase its ID. */
+export function ambiguousInstagramReelRetryGate(record, { nowMs = Date.now(), maxAttempts = 8 } = {}) {
+  const denied = failedOutputRetryGate(record, { nowMs, maxAttempts });
+  if (denied) return denied;
+  if (text(record, "Platform") !== "Instagram" || text(record, "Platform_Output_Type") !== "Instagram Reel"
+      || !["Failed", "Publishing"].includes(text(record, "Publish_Status"))
+      || text(record, "Review_Status") !== "Approved" || text(record, "Output_Status") !== "Approved for Publishing"
+      || text(record, "Publish_Method") !== "Automated" || !truthy(record, "Auto_Publish_Enabled")
+      || record?.fields?.Publish_Retry_Eligible === false || record?.Publish_Retry_Eligible === false
+      || truthy(record, "Manual_Fallback_Required") || text(record, "Test_Run_ID")) return "publish_authority_unverified";
+  if (text(record, "Publish_Locked_By") || text(record, "Publish_Locked_At")) return "publish_locked";
+  if (!text(record, "Platform_Media_ID")) return "saved_container_missing";
+  if (/IG_REEL_AMBIGUOUS_(?:RECONCILE|REQUEUE)/i.test(text(record, "Studio_Publish_Dispatch_Note")))
+    return "saved_container_requires_provider_reconciliation";
   return null;
 }
 

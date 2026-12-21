@@ -10,6 +10,7 @@ import {
   scanOutstandingFailedOutputs,
   describeFailedOutput,
   failedOutputRetryGate,
+  ambiguousInstagramReelRetryGate,
   facebookRateLimitResetReason,
   facebookSpamHeldRescheduleReason,
   failedRenderShouldFinalizeViaR5,
@@ -576,5 +577,46 @@ test("4874 terminal AP3P evidence overrides generic parent recovery and prevents
     assert.equal(describeFailedOutput(row).recovery,"reconcile");
     assert.equal(failedOutputRetryGate({...row,fields:{...row.fields,Platform_Post_ID:"saved"}}),"publication_evidence");
     assert.equal(failedOutputRetryGate({...row,fields:{...row.fields,Do_Not_Publish:true}}),"publication_held");
+  }
+});
+
+test("4874 failed-lane hold and saved-container fencing", () => {
+  const base = {
+    Platform: "Instagram", Platform_Output_Type: "Instagram Reel", Publish_Status: "Failed",
+    Review_Status: "Approved", Output_Status: "Approved for Publishing", Publish_Method: "Automated",
+    Auto_Publish_Enabled: true, Publish_Retry_Eligible: true, Do_Not_Publish: false,
+    Platform_Media_ID: "saved-container", Publish_Error_Message: "ambiguous status_code: ERROR",
+  };
+  const check = patch => ambiguousInstagramReelRetryGate(record("rec1", {...base, ...patch}));
+  assert.equal(check({}), null, "an authorized initial exact reconciliation remains available");
+  for (const reason of ["Recovery fanout requires separate safety verification before publishing.", "music duration not verified", "voiceover url missing", "owner hold"]) {
+    assert.equal(check({Publish_Hold_Reason: reason}), "publication_held");
+    assert.equal(failedOutputRetryGate(record("rec1", {Do_Not_Publish: false, Publish_Hold_Reason: reason})), "publication_held");
+  }
+  assert.equal(check({Do_Not_Publish: true}), "publication_held");
+  assert.equal(check({Platform_Post_ID: "verified-post"}), "publication_evidence");
+  assert.equal(check({Publish_Retry_Eligible: false}), "publish_authority_unverified");
+  assert.equal(check({Auto_Publish_Enabled: false}), "publish_authority_unverified");
+  assert.equal(check({Review_Status: "Pending Review"}), "publish_authority_unverified");
+  assert.equal(check({Manual_Fallback_Required: true}), "publish_authority_unverified");
+  assert.equal(check({Publish_Locked_By: "runner"}), "publish_locked");
+  assert.equal(check({Publish_Attempt_Count: 8}), "retry_limit");
+  assert.equal(check({Platform_Media_ID: ""}), "saved_container_missing");
+  for (const note of ["IG_REEL_AMBIGUOUS_RECONCILE: poll existing media_id (no Graph create)", "IG_REEL_AMBIGUOUS_REQUEUE: cleared ERROR media_id; one CDN create"]) {
+    assert.equal(check({Studio_Publish_Dispatch_Note: note}), "saved_container_requires_provider_reconciliation");
+    assert.equal(check({Studio_Publish_Dispatch_Note: note, Platform_Media_ID: "another-saved-container"}), "saved_container_requires_provider_reconciliation");
+  }
+});
+
+test("4874 both legacy ambiguous Reel healers preserve hold and existing container identity", () => {
+  const guarded = healing.split("export async function studioHealAmbiguousInstagramReelFailure(")[1]
+    .split("/*__STUDIO_WORKER_END:studioHealAmbiguousInstagramReelFailure__*/")[0];
+  const generic = healing.split("    if (igReelAmbiguous) {")[1].split("    const corruptUpload")[0];
+  for (const source of [guarded, generic]) {
+    assert.match(source, /ambiguousInstagramReelRetryGate\(row/);
+    assert.match(source, /Platform_Media_ID: mediaId/);
+    assert.doesNotMatch(source, /Platform_Media_ID: ""/);
+    assert.doesNotMatch(source, /Publish_Hold_Reason: null/);
+    assert.doesNotMatch(source, /IG_REEL_AMBIGUOUS_REQUEUE:/);
   }
 });

@@ -37,6 +37,7 @@ import { formalFactoryApprovalReady, evaluateReviewPackage } from "./review-pack
 import {
   scanOutstandingFailedOutputs,
   failedOutputRetryGate,
+  ambiguousInstagramReelRetryGate,
   failedRenderShouldFinalizeViaR5,
   failedRenderPackageReady,
   failedRenderRequeueFields,
@@ -14974,89 +14975,39 @@ export async function studioHealAmbiguousInstagramReelFailure(env, options = {})
   const pulses = [];
   for (const row of rows || []) {
     if (pulses.length >= limit) break;
-    const hold = String(f(row, "Publish_Hold_Reason") || "").trim();
-    if (hold && !/music duration not verified|voiceover url missing|recovery fanout requires separate safety verification/i.test(hold)) {
-      continue;
-    }
+    if (ambiguousInstagramReelRetryGate(row)) continue;
     const err = `${f(row, "Publish_Error_Message") || ""} ${f(row, "Output_Notes") || ""}`;
     const mediaId = String(f(row, "Platform_Media_ID") || "").trim();
     if (!mediaId || !/ambiguous|provider reconciliation|status_code:\s*ERROR|2207076|2207082|media upload has failed/i.test(err)) continue;
-    const bagNote = String(f(row, "Studio_Publish_Dispatch_Note") || "");
-    const reconcileDone = /IG_REEL_AMBIGUOUS_RECONCILE/i.test(bagNote);
-    const requeueDone = /IG_REEL_AMBIGUOUS_REQUEUE/i.test(bagNote);
     try {
-      if (!reconcileDone) {
-        await airtableFetch(env, outputTable, row.id, {
-          method: "PATCH",
-          body: JSON.stringify({
-            fields: {
-              Publish_Status: "Publishing",
-              Auto_Publish_Enabled: true,
-              Publish_Retry_Eligible: true,
-              Publish_Next_Retry_At: null,
-              Manual_Fallback_Required: false,
-              Publish_Hold_Reason: null,
-              Publish_Locked_By: "",
-              Publish_Locked_At: null,
-              Publish_Error_Message: "",
-              Platform_Media_ID: mediaId,
-              Studio_Publish_Dispatch_Note:
-                "IG_REEL_AMBIGUOUS_RECONCILE: poll existing media_id (no Graph create)",
-            },
-            typecast: true,
-          }),
-        });
-        const refreshed = await airtableFetch(env, outputTable, row.id).catch(() => row);
-        const dispatched = await studioDispatchApprovedPublishNow(env, refreshed);
-        pulses.push({
-          key: "IG_REEL_AMBIGUOUS_RECONCILE",
-          id: row.id,
-          ok: dispatched?.ok !== false,
-          target: dispatched?.target || dispatched?.skipped || null,
-          media_id: mediaId.slice(0, 40),
-        });
-      } else if (!requeueDone) {
-        const r2Key = String(f(row, "Studio_Preview_R2_Key") || "").trim().replace(/^\/+/, "");
-        const cdn = String(f(row, "Studio_Preview_URL") || f(row, "Publish_Asset_URL") || "").trim()
-          || (r2Key && /\.mp4$/i.test(r2Key) ? `https://media.chicagoshining.com/${r2Key}` : "");
-        const cdnOk = /^https:\/\/media\.chicagoshining\.com\//i.test(cdn);
-        if (!cdnOk) {
-          pulses.push({ key: "IG_REEL_AMBIGUOUS_REQUEUE", id: row.id, skipped: "missing_cdn_mp4" });
-          continue;
-        }
-        await airtableFetch(env, outputTable, row.id, {
-          method: "PATCH",
-          body: JSON.stringify({
-            fields: {
-              Publish_Status: "Ready to Publish",
-              Auto_Publish_Enabled: true,
-              Publish_Retry_Eligible: true,
-              Publish_Next_Retry_At: null,
-              Manual_Fallback_Required: false,
-              Publish_Hold_Reason: null,
-              Publish_Error_Message: "",
-              Publish_Error_Stage: "",
-              Publish_Locked_By: "",
-              Publish_Locked_At: null,
-              Platform_Media_ID: "",
-              Publish_Asset_URL: cdn,
-              Studio_Publish_Dispatch_Note:
-                "IG_REEL_AMBIGUOUS_REQUEUE: cleared ERROR media_id; one CDN create",
-            },
-            typecast: true,
-          }),
-        });
-        const refreshed = await airtableFetch(env, outputTable, row.id).catch(() => row);
-        const dispatched = await studioDispatchApprovedPublishNow(env, refreshed);
-        pulses.push({
-          key: "IG_REEL_AMBIGUOUS_REQUEUE",
-          id: row.id,
-          ok: dispatched?.ok !== false,
-          target: dispatched?.target || dispatched?.skipped || null,
-        });
-      } else {
-        pulses.push({ key: "IG_REEL_AMBIGUOUS_FENCED", id: row.id, skipped: "already_reconciled_and_requeued" });
-      }
+      await airtableFetch(env, outputTable, row.id, {
+        method: "PATCH",
+        body: JSON.stringify({
+          fields: {
+            Publish_Status: "Publishing",
+            Auto_Publish_Enabled: true,
+            Publish_Retry_Eligible: true,
+            Publish_Next_Retry_At: null,
+            Manual_Fallback_Required: false,
+            Publish_Locked_By: "",
+            Publish_Locked_At: null,
+            Publish_Error_Message: "",
+            Platform_Media_ID: mediaId,
+            Studio_Publish_Dispatch_Note:
+              "IG_REEL_AMBIGUOUS_RECONCILE: poll existing media_id (no Graph create)",
+          },
+          typecast: true,
+        }),
+      });
+      const refreshed = await airtableFetch(env, outputTable, row.id).catch(() => row);
+      const dispatched = await studioDispatchApprovedPublishNow(env, refreshed);
+      pulses.push({
+        key: "IG_REEL_AMBIGUOUS_RECONCILE",
+        id: row.id,
+        ok: dispatched?.ok !== false,
+        target: dispatched?.target || dispatched?.skipped || null,
+        media_id: mediaId.slice(0, 40),
+      });
     } catch (error) {
       pulses.push({
         key: "IG_REEL_AMBIGUOUS_HEAL",
@@ -15250,9 +15201,9 @@ export async function studioHealFailedStatuses(env, options = {}) {
       continue;
     }
     retried += 1;
-    // LA 11281 class: ambiguous Meta ERROR with Platform_Media_ID — poll first,
-    // never Graph-create a duplicate. After one poll receipt still ERROR, clear
-    // media once and requeue with CDN (single requeue receipt fences storms).
+    // LA 11281 class: ambiguous Meta ERROR with Platform_Media_ID — arm the
+    // first exact poll only. A local dispatch note is not terminal provider
+    // evidence; never erase an existing media ID in this generic healer.
     const mediaId = String(f(row, "Platform_Media_ID") || "").trim();
     const igReelAmbiguous = String(f(row, "Platform") || "") === "Instagram"
       && /Reel/i.test(String(f(row, "Platform_Output_Type") || ""))
@@ -15260,76 +15211,35 @@ export async function studioHealFailedStatuses(env, options = {}) {
       && mediaId
       && /ambiguous|provider reconciliation|status_code:\s*ERROR|2207076|2207082|media upload has failed/i.test(err);
     if (igReelAmbiguous) {
-      const bagNote = String(f(row, "Studio_Publish_Dispatch_Note") || "");
-      const reconcileDone = /IG_REEL_AMBIGUOUS_RECONCILE/i.test(bagNote);
-      const requeueDone = /IG_REEL_AMBIGUOUS_REQUEUE/i.test(bagNote);
+      if (ambiguousInstagramReelRetryGate(row, { maxAttempts: 3 })) continue;
       try {
-        if (!reconcileDone) {
-          await airtableFetch(env, outputTable, row.id, {
-            method: "PATCH",
-            body: JSON.stringify({
-              fields: {
-                Publish_Status: "Publishing",
-                Publish_Retry_Eligible: true,
-                Publish_Next_Retry_At: null,
-                Manual_Fallback_Required: false,
-                Publish_Locked_By: "",
-                Publish_Locked_At: null,
-                Publish_Error_Message: "",
-                Platform_Media_ID: mediaId,
-                Studio_Publish_Dispatch_Note:
-                  "IG_REEL_AMBIGUOUS_RECONCILE: poll existing media_id (no Graph create)",
-              },
-              typecast: true,
-            }),
-          });
-          const refreshed = await airtableFetch(env, outputTable, row.id).catch(() => row);
-          const dispatched = await studioDispatchApprovedPublishNow(env, refreshed);
-          pulses.push({
-            key: "IG_REEL_AMBIGUOUS_RECONCILE",
-            id: row.id,
-            ok: dispatched?.ok !== false,
-            target: dispatched?.target || dispatched?.skipped || null,
-            media_id: mediaId.slice(0, 40),
-          });
-        } else if (!requeueDone) {
-          const cdn = String(f(row, "Studio_Preview_URL") || f(row, "Publish_Asset_URL") || "").trim();
-          const cdnOk = /^https:\/\/media\.chicagoshining\.com\//i.test(cdn);
-          await airtableFetch(env, outputTable, row.id, {
-            method: "PATCH",
-            body: JSON.stringify({
-              fields: {
-                Publish_Status: "Ready to Publish",
-                Publish_Retry_Eligible: true,
-                Publish_Next_Retry_At: null,
-                Manual_Fallback_Required: false,
-                Publish_Error_Message: "",
-                Publish_Error_Stage: "",
-                Publish_Locked_By: "",
-                Publish_Locked_At: null,
-                Platform_Media_ID: "",
-                ...(cdnOk ? { Publish_Asset_URL: cdn } : {}),
-                Studio_Publish_Dispatch_Note:
-                  "IG_REEL_AMBIGUOUS_REQUEUE: cleared ERROR media_id; one CDN create",
-              },
-              typecast: true,
-            }),
-          });
-          const refreshed = await airtableFetch(env, outputTable, row.id).catch(() => row);
-          const dispatched = await studioDispatchApprovedPublishNow(env, refreshed);
-          pulses.push({
-            key: "IG_REEL_AMBIGUOUS_REQUEUE",
-            id: row.id,
-            ok: dispatched?.ok !== false,
-            target: dispatched?.target || dispatched?.skipped || null,
-          });
-        } else {
-          pulses.push({
-            key: "IG_REEL_AMBIGUOUS_FENCED",
-            id: row.id,
-            skipped: "already_reconciled_and_requeued",
-          });
-        }
+        await airtableFetch(env, outputTable, row.id, {
+          method: "PATCH",
+          body: JSON.stringify({
+            fields: {
+              Publish_Status: "Publishing",
+              Publish_Retry_Eligible: true,
+              Publish_Next_Retry_At: null,
+              Manual_Fallback_Required: false,
+              Publish_Locked_By: "",
+              Publish_Locked_At: null,
+              Publish_Error_Message: "",
+              Platform_Media_ID: mediaId,
+              Studio_Publish_Dispatch_Note:
+                "IG_REEL_AMBIGUOUS_RECONCILE: poll existing media_id (no Graph create)",
+            },
+            typecast: true,
+          }),
+        });
+        const refreshed = await airtableFetch(env, outputTable, row.id).catch(() => row);
+        const dispatched = await studioDispatchApprovedPublishNow(env, refreshed);
+        pulses.push({
+          key: "IG_REEL_AMBIGUOUS_RECONCILE",
+          id: row.id,
+          ok: dispatched?.ok !== false,
+          target: dispatched?.target || dispatched?.skipped || null,
+          media_id: mediaId.slice(0, 40),
+        });
       } catch (error) {
         pulses.push({
           key: "IG_REEL_AMBIGUOUS_HEAL",

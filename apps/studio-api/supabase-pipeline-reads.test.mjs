@@ -7319,3 +7319,21 @@ test("publishing monitor discovery only returns saved draft identity, not full J
     globalThis.fetch = previous;
   }
 });
+
+test("4874 ambiguous Reel mutation shortlist cannot be monopolized by held or already armed outputs", () => {
+  const predicate = decodeURIComponent(deskHealOutputFilter("ig_reel_ambiguous_failed"));
+  for (const required of [
+    "platform=eq.Instagram", "platform_output_type=eq.Instagram Reel",
+    "published_at=is.null", "platform_post_url=is.null", "do_not_publish=eq.false",
+    "auto_publish_enabled=eq.true", "review_status=eq.Approved",
+    "output_status=eq.Approved for Publishing", "publish_method=eq.Automated",
+    "or=(publish_hold_reason.is.null,publish_hold_reason.eq.)",
+    "or=(publish_retry_eligible.is.null,publish_retry_eligible.eq.true)",
+    "error_messages->>Platform_Media_ID=not.is.null",
+    "error_messages->>Studio_Publish_Dispatch_Note.is.null",
+    "error_messages->>Studio_Publish_Dispatch_Note.not.ilike.*IG_REEL_AMBIGUOUS_RECONCILE*",
+    "error_messages->>Studio_Publish_Dispatch_Note.not.ilike.*IG_REEL_AMBIGUOUS_REQUEUE*",
+  ]) assert.ok(predicate.includes(required), required);
+  assert.match(predicate, /Publish_Error_Message\.ilike/);
+  assert.match(predicate, /Output_Notes\.ilike/);
+});

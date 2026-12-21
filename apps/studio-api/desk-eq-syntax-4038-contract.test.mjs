@@ -57,16 +57,23 @@ test("facebook_fb3_finalize selects Pending Finalize rows that already have a po
   assert.match(f, /publish_status=neq\./);
 });
 
-test("ig_reel_ambiguous_failed admits Failed/Publishing Reels with a saved media id", () => {
+test("ig_reel_ambiguous_failed admits only authorized Failed/Publishing Reels with an unreconciled saved media id", () => {
   const f = deskHealOutputFilter("ig_reel_ambiguous_failed");
   assertColumnEqForm(f, "ig_reel_ambiguous_failed");
   assert.match(f, /platform=eq\.Instagram/);
   assert.match(f, /platform_output_type=eq\./);
   assert.match(f, /publish_status=in\.\(Failed,/);
   assert.match(f, /Publishing/);
-  // Held + auto_publish=false ERROR Reels must remain visible to the minute heal.
-  assert.doesNotMatch(f, /auto_publish_enabled=eq\.true/);
-  assert.doesNotMatch(f, /publish_hold_reason\.is\.null/);
+  // #4874: held/disabled rows remain visible in the Failed inventory,
+  // but admitting them to the mutation shortlist can clear a legitimate
+  // hold and starve authorized records under the one-row limit.
+  assert.match(f, /auto_publish_enabled=eq\.true/);
+  assert.match(f, /publish_hold_reason\.is\.null/);
+  assert.match(f, /review_status=eq\.Approved/);
+  assert.match(f, /publish_method=eq\.Automated/);
+  assert.match(f, /publish_retry_eligible\.eq\.true/);
+  assert.match(f, /Studio_Publish_Dispatch_Note\.not\.ilike\.\*IG_REEL_AMBIGUOUS_RECONCILE\*/);
+  assert.match(f, /Studio_Publish_Dispatch_Note\.not\.ilike\.\*IG_REEL_AMBIGUOUS_REQUEUE\*/);
   assert.match(f, /Platform_Media_ID=not\.is\.null/);
   assert.match(f, /2207076/);
   assert.match(f, /Output_Notes\.ilike/);
