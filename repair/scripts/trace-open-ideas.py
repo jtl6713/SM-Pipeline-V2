@@ -55,6 +55,11 @@ def queue_evidence(job,key,expected_request=None):
     if job.get("stage")=="awaiting_i4_parent":
         result["unspent_observation"]=job.get("last_error")=="I4 Content Item not yet committed; existing Submitted request preserved"
     result["tags"]=classify(job.get("last_error"))
+    failure=str(job.get("last_error") or "").lower()
+    if failure:
+        result["routing_flags"]=[x for x in ("fanout","finalization","ownership","bridge","parity","superseded","committed","recovery","parent","partial","linked","held","conflict","readback","budget","variant","plan","output") if x in failure]
+    if job.get("completed_reason") in ("no_longer_eligible","promoted_request_unverified","submitted_photo_owner_unverified","submitted_photo_hold_or_revision"):
+        result["stop"]=job["completed_reason"]
     return result
 
 def main():
