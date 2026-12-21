@@ -251,7 +251,11 @@ export async function monitorReadyProductionRequest(env, requestRecord, {listStu
   // Conflicting or missing plan identity is not authority to re-enqueue a
   // producer. Preserve it for the existing owner and expose the actual issue.
   const ambiguous=["plan_unverified","plan_route_missing_or_duplicate","output_identity_or_route_conflict"].includes(coverage.plan_check_reason);
-  if (ambiguous) return {...coverage, produce_step:step || null};
+  // The only outstanding routes have complete packages and an explicit
+  // operator-controlled hold. Keep observing the exact family; neither
+  // production resubmission nor generic media repair can release this hold.
+  if (ambiguous || coverage.plan_check_reason === "planned_output_operator_hold")
+    return {...coverage, produce_step:step || null};
   if (!job || step === "blocked") {
     try { await enqueueStudioProductionJob(env, requestRecord.id, { resume: true }); } catch (error) {
       console.warn("Ready-to-produce job enqueue/resume failed", requestRecord.id, error);

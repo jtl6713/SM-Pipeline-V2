@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
+import {readyProductionOutputsAwaitingFinalApproval} from "./ready-production-queue.mjs";
 import { automaticIdeaRouteDefaults, automaticSelectedIdeaAdmission, validateExistingCandidateAssignment, qualifyAutomaticSelection, validateAutomaticSelection, nativeSelectionIdentity, recordVerifiedNativeSelection, monitorReadyProductionRequest } from "./idea-auto-selected-admission.mjs";
 const ids=Array.from({length:9},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
 const broad={Candidate_Status:"Generated",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Studio_Photo_Wait_Status:"Not Needed",Studio_Candidate_Manual_Selection:true,Studio_Matched_Media_Assets:ids,Production_Config_Notes:"media_asset_ids="+ids.join(","),Suggested_Format:["Thread"],Suggested_Platforms:["Threads","X"],Asset_Sourcing_Mode:"existing",Asset_Readiness:"Needs new media"};
@@ -257,4 +258,35 @@ test("a failed linked output read does not look like a missing destination",asyn
  await assert.rejects(list({},opts),{status:503});assert.equal(calls,2);
  await assert.rejects(list({},{...opts,limit:2}),{status:409});assert.equal(calls,2);
  assert.deepEqual(await list({},{requestRecordId:"recPlan"}),[{id:"recA"},{id:"recC"}]);
+});
+
+test("complete operator-held-only family avoids producer and continuation work but remains incomplete",async()=>{
+ const request={id:"recPlan",fields:{Studio_Output_Plan_Status:"Ready",Studio_Output_Plan_JSON:{
+   schema_version:"item4.output-plan.1",production_request_record_id:"recPlan",items:[
+    {platform:"Instagram",output_type:"Carousel"},{platform:"TikTok",output_type:"Multi-Photo"}]}}};
+ const common={Output_Status:"Ready for Review",Review_Status:"Pending Review",Publish_Status:"Not Ready",
+   Render_Status:"Native Photo Route",Output_Caption:"Caption",Selected_Clip_Count:2,
+   Studio_Preview_URL:"https://media.chicagoshining.com/studio/preview.jpg",
+   Thumbnail_URL:"https://media.chicagoshining.com/studio/cover.jpg"};
+ const ig={id:"recIg",fields:{...common,Platform:"Instagram",Studio_Output_Type:"Carousel"}};
+ const tt={id:"recTt",fields:{...common,Platform:"TikTok",Studio_Output_Type:"Multi-Photo",Do_Not_Publish:true}};
+ let outputs=[ig,tt],reads=0,enqueues=0,advances=0;
+ const deps={f:(r,k)=>r.fields[k],listStudioContinuationCandidates:async()=>{reads++;return outputs;},
+  readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen:()=>false,
+  parseStudioProductionJob:()=>({step:"blocked"}),enqueueStudioProductionJob:async()=>{enqueues++;},
+  advanceStudioProductionOutputs:async()=>{advances++;}};
+ const held=await monitorReadyProductionRequest({},request,deps);
+ assert.equal(held.complete,false);
+ assert.equal(held.plan_check_reason,"planned_output_operator_hold");
+ assert.deepEqual(held.pending_output_routes,["TikTok / Multi-Photo"]);
+ assert.deepEqual([reads,enqueues,advances],[1,0,0]);
+ outputs=[ig,{...tt,fields:{...tt.fields,Do_Not_Publish:false}}];
+ assert.equal((await monitorReadyProductionRequest({},request,deps)).complete,true);
+ assert.deepEqual([reads,enqueues,advances],[2,0,0]);
+ outputs=[{...ig,fields:{...ig.fields,Output_Status:"In Production"}},tt];
+ assert.equal((await monitorReadyProductionRequest({},request,deps)).plan_check_reason,"planned_output_not_factory_ready");
+ assert.deepEqual([reads,enqueues,advances],[3,1,1]);
+ outputs=[tt];
+ assert.equal((await monitorReadyProductionRequest({},request,deps)).plan_check_reason,"planned_output_missing");
+ assert.deepEqual([reads,enqueues,advances],[4,2,2]);
 });
