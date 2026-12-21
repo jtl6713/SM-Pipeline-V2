@@ -1,3 +1,4 @@
+import './prevention.test.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {projectRecoveryShadowInventory,RECOVERY_METRICS,readScopeVerifiedRecoveryInventory,recoveryInventoryFailureReason} from '../studio-api/recovery-shadow-inventory.mjs';
@@ -44,9 +45,10 @@ test('true zero from a complete pinned generation is distinct from missing data'
  assert.equal(projectRecoveryShadowInventory(head,index,profiles).buckets.past_due.rawCount,0);
  delete index.members['attention.past_due'];assert.throws(()=>projectRecoveryShadowInventory(head,index,profiles));
 });
-test('modes are independent and unknown/action mode is fail closed',()=>{
+test('modes are independent and unknown modes pause and action still requires separate authorization',()=>{
  assert.deepEqual(Object.values(agentModes({})),Array(4).fill('paused'));
- assert.equal(agentModes({...shadowEnv,RECOVERY_FAILED_MODE:'action'}).failed,'paused');
+ assert.equal(agentModes({...shadowEnv,RECOVERY_FAILED_MODE:'unknown'}).failed,'paused');
+ assert.equal(agentModes({...shadowEnv,RECOVERY_FAILED_MODE:'action'}).failed,'action');
  assert.equal(agentModes({...shadowEnv,RECOVERY_FAILED_MODE:'action'}).past_due,'shadow');
  assert.deepEqual(Object.values(agentModes({...shadowEnv,RECOVERY_SHADOW_ENABLED:'false'})),Array(4).fill('paused'));
 });

@@ -37,7 +37,7 @@ export class RecoveryShadowState {
     // At most one attempt per tick; ownership is only for shadow observation,
     // NOT the cross-system production mutation claim required for later cutover.
     const observationOnly=!Object.values(requestedInterventions(this.env)).some(Boolean);
-    const modeKey=enabled.map(a=>a+':'+modes[a]).join(',');
+    const modeKey=enabled.map(a=>modes[a]==='shadow'?a:a+':action').join(',');
     const claimed=await this.storage.transaction(async tx=>{
       const last=await tx.get(slotKey);
       if(last&&last.slot>=slot)return false;
