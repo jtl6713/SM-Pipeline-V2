@@ -46,6 +46,8 @@ def queue_evidence(job,key,expected_request=None):
     count=job.get("consecutive_parent_wait_observations")
     if type(count) is int and 0<=count<=1000:
         result["parent_wait_observation_count"]=count
+    if job.get("last_error") in {"stamp_4874_"+v for v in ("owner","already_reserved","idea","request","snapshot","plan","canonical_owner","destinations_or_parent","lease","concurrent","handoff_unconfirmed","preflight")}:
+        result["stamp_check"]=job["last_error"]
     result["tags"]=classify(job.get("last_error"))
     return result
 
@@ -110,7 +112,8 @@ def main():
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
 
     batch={}
-    for n,key in SCOPE.items():
+    # Follow-up to the reviewed two submissions and the first live six-route generation.
+    for n,key in {"2726":SCOPE["2726"],"2730":SCOPE["2730"],"2820":"recOgqbYHuqGQJt0f"}.items():
         try:job=get(prefix+quote("studio/state/ready-production/v1/jobs/"+key+".json",safe=""),16384)
         except ValueError as e:
             if str(e)!="cloudflare_read_http_404":raise

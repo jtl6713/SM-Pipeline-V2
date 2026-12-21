@@ -13,3 +13,5 @@
 2026-12-20 CT — 0.10.1397-flagged-draft-swap-5272: Replace the single overlay/policy-flagged photo of an automatic narrated-photo Idea whose untouched empty selected-photo Draft owns it (#5272, #3334). Same revision re-queued; no approval or publish.
 
 2026-12-20 CT — 0.10.1398-exact-stamp-recovery-4874: One guarded promotion opportunity for the two reviewed missing-parent submissions under existing ready production admission and recovery holds.
+
+2026-12-20 CT — 0.10.1399-landmark-match-4874: Accept exact named landmark evidence within matching city and area for existing library video; preserve source and quality checks.

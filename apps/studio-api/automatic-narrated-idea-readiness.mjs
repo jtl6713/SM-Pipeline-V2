@@ -1,7 +1,7 @@
 import {selectedPhotoNarrationCandidate,selectedPhotoNarrationEnabled} from "./production-mode-policy.mjs";
 import {qualifyAutomaticIdeaPhoto} from "./idea-photo-source-readiness.mjs";
 import {candidateMediaEligible,candidateMediaIds,candidateRequiresNewMedia,candidateAssetIsNew,candidateWatchLocationMatches,commitCandidateMedia,verifiedExistingPhotoAttributes} from "./idea-candidate-media.mjs";
-import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds,parseIdeaNotedMediaIds,ideaLibraryHasToken} from "./idea-photo-wait.mjs";
+import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds,parseIdeaNotedMediaIds,ideaLibraryHasToken,existingLandmarkEvidence} from "./idea-photo-wait.mjs";
 import {selectedVoCandidate,SELECTED_VO_MAX,SELECTED_VO_MIN} from "./selected-voiceover-intake.mjs";
 import {buildSelectedVoIntent,PENDING_SELECT} from "./selected-voiceover-pending.mjs";
 import {autonomousItem4Platforms} from "./autonomous-produce.mjs";
@@ -89,7 +89,7 @@ export function automaticNarratedAsset(fields,asset,profileId,rejectReason){
       fields.Studio_Production_Mode==="automatic"&&fields.Studio_Production_Source==="idea";
   const target=locality(fields.Primary_Location);
   if(acquisition?!candidateWatchLocationMatches(fields,asset):
-      (!ordinaryOwnerOriginal&&(!target||!String(a.Location||"").split(",").some(component=>ideaLibraryHasToken(locality(component),target)))))return null;
+      (!ordinaryOwnerOriginal&&!existingLandmarkEvidence(fields,a)&&(!target||!String(a.Location||"").split(",").some(component=>ideaLibraryHasToken(locality(component),target)))))return null;
   const qualified=qualifyAutomaticIdeaPhoto(asset,profileId,{rejectReason,allowLowQuality:ownerSelected,
     requireRawRole:ordinaryOwnerOriginal,requireExplicitEligibility:!ordinaryOwnerOriginal});
   return qualified.ok?{id:qualified.id,drive:qualified.drive,preferred:qualified.preferred}:null;
