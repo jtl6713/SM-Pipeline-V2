@@ -1,7 +1,9 @@
 name: Issue 3159 local watchdog runtime readback
 on:
   pull_request:
-    paths: ['.github/workflows/issue3159-local-watchdog-readback.yml']
+    paths:
+      - '.github/workflows/issue3159-local-watchdog-readback.yml'
+      - 'repair/scripts/issue4874-predue-stalled-readback.py'
   push:
     branches: [main]
     paths: ['.github/workflows/issue3159-local-watchdog-readback.yml']
@@ -13,45 +15,28 @@ concurrency:
 jobs:
   preflight:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 5
     steps:
-      - name: Prepare exact read-only runtime check
+      - uses: actions/checkout@v4
+      - name: Offline fixed-scope regression and immutable source
         run: |
-          cat >/tmp/check.ps1 <<'PS'
-          $ErrorActionPreference='Stop'
-          $root='D:\Content Creation\ChicagoShining Pipeline'
-          $runner=Join-Path $root 'Services\pipeline-runner\service'
-          $pkg=Join-Path $runner 'qualification_runtime'
-          $expected='05b9e4b4bed917b888c6aa0471ccb239ef9691b7'
-          $m=Get-Content -LiteralPath (Join-Path $pkg 'source-manifest.json') -Raw | ConvertFrom-Json
-          $d=Get-Content -LiteralPath (Join-Path $runner '.smv2-deployment.json') -Raw | ConvertFrom-Json
-          if($d.service -cne 'pipeline-runner' -or $d.deployed_commit -cne $expected -or $m.source_commit -cne $expected){throw 'exact_deployment_not_present'}
-          if($m.schema_version -ne 1 -or $m.qualification_enabled -ne $true -or $m.local_catchup_enabled -ne $true){throw 'activation_manifest_not_verified'}
-          foreach($name in @('issue3159-predue-evidence.py','issue3096-historical-qualify.py')){
-            $digest=(Get-FileHash -LiteralPath (Join-Path $pkg $name) -Algorithm SHA256).Hash.ToLowerInvariant()
-            if($digest -cne $m.sha256.$name){throw 'qualification_hash_mismatch'}
-          }
-          $health=Invoke-RestMethod -Uri 'http://127.0.0.1:3350/health' -TimeoutSec 10
-          if($health.ok -ne $true){throw 'runner_health_not_verified'}
-          $seen=@()
-          $log=Join-Path $root 'Deployment Logs\Local Services\hidden-pipeline-runner.err.log'
-          if(Test-Path -LiteralPath $log -PathType Leaf){
-            foreach($line in (Get-Content -LiteralPath $log -Tail 2000)){
-              if($line -match '^INFO:pipeline-runner\.predue-watchdog:3159_LOCAL_QUALIFICATION_CATCHUP (\{.*\})$'){
-                try{$o=$Matches[1]|ConvertFrom-Json}catch{continue}
-                if($o.status -ceq 'not_admitted' -and $o.reason -in @('fresh','running','partial_cooldown','stalled_requires_reconciliation','unconfirmed_requires_reconciliation','invalid_heartbeat')){
-                  $seen+=@{status='not_admitted';reason=$o.reason}
-                }elseif($o.status -in @('complete','partial') -and $o.source_commit -ceq $expected -and $o.local_run -cmatch '^9[0-9]{19}$' -and $o.selected -ge 0 -and $o.selected -le 12 -and $o.inspected -le $o.selected -and $o.qualification_writes -le $o.inspected){
-                  $seen+=@{status=$o.status;local_run=$o.local_run;source_commit=$o.source_commit;selected=$o.selected;inspected=$o.inspected;qualification_writes=$o.qualification_writes}
-                }
-              }
-            }
-          }
-          $result=@{read_only=$true;deployed_commit=$expected;package_verified=$true;activation_marker=$true;runner_healthy=$true;log_source='hidden_service_stderr';recent_log_evidence=@($seen|Select-Object -Last 5);no_provider_or_schedule_mutations=$true}
-          Write-Output ('WATCHDOG3159_READBACK='+($result|ConvertTo-Json -Compress -Depth 5))
-          PS
-          pwsh -NoProfile -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile("/tmp/check.ps1",[ref]$t,[ref]$e);if($e.Count){throw "invalid probe"}'
-      - name: Observe only after protected merge
+          python3 -m py_compile repair/scripts/issue4874-predue-stalled-readback.py
+          python3 repair/scripts/issue4874-predue-stalled-readback.py --self-test
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re
+          path='repair/scripts/issue4874-predue-stalled-readback.py'
+          sha=os.environ['GITHUB_SHA']
+          run=os.environ['GITHUB_RUN_ID']
+          assert re.fullmatch('[a-f0-9]{40}',sha) and run.isdecimal()
+          digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+          cmd="$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';"
+          cmd+=f"$p=Join-Path $env:TEMP 'predue-readback-{run}.py';"
+          cmd+=f"try{{Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{path}' -OutFile $p -UseBasicParsing -TimeoutSec 45;if((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};& python -u $p;if($LASTEXITCODE -ne 0){{throw 'readback_failed'}}}}finally{{Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue}}"
+          pathlib.Path('/tmp/check.ps1').write_text(cmd)
+          pathlib.Path('/tmp/request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          PY
+          pwsh -NoProfile -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile("/tmp/check.ps1",[ref]$t,[ref]$e);if($e.Count){throw "invalid readback probe"}'
+      - name: Exact predecessor observation only after protected merge
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
@@ -59,19 +44,34 @@ jobs:
           set -euo pipefail
           BASE=https://ops.chicagoshining.com
           test -n "$OPS_TOKEN"
-          jq -Rs '{command:.,confirm:true}' /tmp/check.ps1 >/tmp/request.json
-          for attempt in $(seq 1 20); do
-            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
-            [[ "$code" == 409 ]] || break
-            sleep 5
-          done
-          [[ "$code" == 202 || "$code" == 200 ]]
+          # One read-only local diagnostic; no replay on ambiguous admission.
+          code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+          [[ "$code" == 202 || "$code" == 200 ]] || { echo 'Ops unavailable or busy; no replay'; exit 1; }
           job=$(jq -er '.job.id // .jobId' /tmp/start.json)
-          for attempt in $(seq 1 40); do
-            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+          [[ "$job" =~ ^[a-zA-Z0-9_-]{1,128}$ ]]
+          for attempt in $(seq 1 20); do
+            curl -fsS --max-time 10 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
             state=$(jq -r '.job.status' /tmp/status.json)
             if [[ "$state" == ok || "$state" == failed ]]; then break; fi
             sleep 3
           done
           test "$state" = ok
-          jq -r '.job.log' /tmp/status.json | grep '^WATCHDOG3159_READBACK='
+          python3 - <<'PY'
+          import json,pathlib
+          job=json.loads(pathlib.Path('/tmp/status.json').read_text())['job']
+          lines=[l for l in job.get('log','').splitlines() if l.startswith('PREDUE4874_EXACT_READBACK=')]
+          assert job['status']=='ok' and len(lines)==1
+          row=json.loads(lines[0].split('=',1)[1])
+          assert row['run']=='90017972390536283532' and row['source_commit']=='8b93f7289585a5caaeecd968ce1a38fac8979091'
+          assert row['read_only'] is True and row['publication_authorized'] is False and row['reconciliation_authorized'] is False
+          assert 0<=row['bytes_read']<=2097152 and len(row['exact_events'])<=5
+          pathlib.Path('/tmp/predue-exact-readback.json').write_text(json.dumps(row))
+          print(lines[0])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && success()
+        with:
+          name: predue-exact-predecessor-readback
+          path: /tmp/predue-exact-readback.json
+          if-no-files-found: error
+          retention-days: 30
