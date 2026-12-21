@@ -4,6 +4,7 @@ on:
     paths:
       - 'apps/studio-web/**'
       - 'apps/studio-api/home-dashboard-*'
+      - 'apps/studio-api/home-section-refresh.test.mjs'
       - '.github/workflows/home-production-inventory-parity.yml'
   push:
     branches: [main]
@@ -28,4 +29,4 @@ jobs:
         run: |
           node --check apps/studio-web/assets/all-profiles-overview-1007.js
           node --check apps/studio-web/assets/home-dashboard-v2.mjs
-          node --test apps/studio-web/all-profiles-footer-totals.test.mjs apps/studio-web/home-dashboard-production-drilldown.test.mjs
+          node --test apps/studio-web/all-profiles-footer-totals.test.mjs apps/studio-web/home-dashboard-production-drilldown.test.mjs apps/studio-web/section-refresh-selection.test.mjs apps/studio-web/home-dashboard-comparison.test.mjs apps/studio-api/home-dashboard-v2.test.mjs apps/studio-api/home-section-refresh.test.mjs

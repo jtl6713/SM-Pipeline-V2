@@ -22,14 +22,22 @@ const browser=async()=>{
  if(p==='/api/production-mode/capabilities')json={ok:true,ordinary_editor_boundary_enabled:true};
  if(p==='/api/production-requests')json={ok:true,production_mode_scope:'manual',records:[]};
  if(p==='/api/outputs')json={ok:true,read_source:'supabase',records:[],content_groups:[],has_more:false,profile:profiles.find(x=>x.id===u.searchParams.get('profile'))||profiles[0]};
- if(p==='/api/profiles/overview/v2')json={ok:true,source:'supabase',pending:true};
+ if(p==='/api/profiles/overview/v2'){
+ const selected=u.searchParams.get('panel');
+ const panels=['ideas','attention'].map(id=>({id,title:id==='ideas'?'Ideas':'Needs Attention',kind:'bars',points:[],note:'Fixture'}));
+ json={ok:true,source:'supabase',generation:'chart-fixture',observedAt:Date.now()-21000,profiles,outputTypes:[],filters:{profileId:'',platform:'',outputType:'',mode:'',days:7},panels:selected?panels.filter(item=>item.id===selected):panels,stale:true};
+ }
  if(p==='/api/profiles/overview'){
  if(slowHome)await new Promise(resolve=>{releaseHome=resolve;});
  const keys=['Facebook','Instagram','TikTok','YouTube'];
  const zeros=Object.fromEntries(keys.map(k=>[k,0]));
  const row={id:'rec12345678901234',name:'Chicago',scheduled:zeros,ready_by_platform:zeros,approved_future_by_platform:zeros,awaiting_final_by_platform:zeros,pipeline_by_platform:zeros,approved_calendar_slots:Object.fromEntries(keys.map(k=>[k,[]]))};
  for(const key of ['manual','failed','approval','production','ideas','approved_unpublished','overdue_unpublished','approved_future','approved_past_due','approved_missing_date','pipeline_total'])row[key]=0;
- json={ok:true,records:[row],stale:true,snapshot:true,snapshot_at:Date.now()-21000,snapshot_generation:'fixture-home'};
+ const section=u.searchParams.get('section');
+ if(section==='issues')row.failed=3;
+ const fields={scheduled:['ready_by_platform'],issues:['approved_calendar_slots','approved_missing_date','manual','failed'],pipeline:['ideas','approval']};
+ const records=section?[Object.fromEntries(['id','name',...fields[section]].map(k=>[k,row[k]]))]:[row];
+ json={ok:true,section,records,stale:true,snapshot:true,snapshot_at:Date.now()-21000,snapshot_generation:'fixture-home'};
  }
  if(p==='/api/operations'&&u.searchParams.has('handoff_profile_id'))json={ok:true,profile_id:u.searchParams.get('handoff_profile_id'),handoff:{state:'clear'}};
  if(p==='/api/operations'&&!u.searchParams.has('handoff_profile_id'))json={ok:true,profiles,can_edit_profiles:true,ready_to_publish:[],ready_to_schedule:[]};
@@ -51,14 +59,34 @@ const browser=async()=>{
  assert.equal(await homeFeedback.getAttribute('data-demand-status'),'cached');
  assert.match(await homeFeedback.getAttribute('data-home-refresh-ack'),/odd|even/);
  assert.match(await homeFeedback.evaluate(e=>getComputedStyle(e,'::after').animationName),/^studio-home-refresh-confirm/);
- const beforeHome=count('/api/profiles/overview');
- await clicknav('ideas');slowHome=true;await clicknav('dashboard');
- await page.waitForFunction(()=>document.getElementById('allProfilesRefreshFeedback')?.getAttribute('data-demand-status')==='loading');
- assert.match(await homeFeedback.textContent(),/Refreshing data/);
- assert.equal(await homeFeedback.evaluate(e=>getComputedStyle(e,'::before').animationName),'studio-refresh-spin');
- slowHome=false;releaseHome();await page.waitForFunction(()=>document.getElementById('allProfilesRefreshFeedback')?.getAttribute('data-demand-status')==='cached');
- assert.match(await homeFeedback.textContent(),/freshness not verified/);
- assert.equal(count('/api/profiles/overview'),beforeHome+1,'one existing Home request per re-entry');
+ const beforeHome=count('/api/profiles/overview'),beforeCharts=count('/api/profiles/overview/v2');
+ await clicknav('ideas');await clicknav('dashboard');
+ assert.equal(count('/api/profiles/overview'),beforeHome,'no whole Home request on re-entry');
+ assert.equal(count('/api/profiles/overview/v2'),beforeCharts,'no whole chart request on re-entry');
+ const sectionLabel=id=>page.locator('[data-refresh-section="'+id+'"] + span');
+ const scheduledBefore=await sectionLabel('scheduled').textContent(),pipelineBefore=await sectionLabel('pipeline').textContent();
+ const scheduledBody=await page.locator('[aria-label="Scheduled content"] tbody').innerHTML();
+ slowHome=true;await page.locator('[data-refresh-section="issues"]').evaluate(e=>e.click());
+ await page.waitForFunction(()=>document.querySelector('[data-refresh-section="issues"]')?.disabled===true);
+ assert.match(await sectionLabel('issues').textContent(),/Checking saved section/);
+ assert.equal(await page.locator('[data-refresh-section="scheduled"]').isEnabled(),true);
+ assert.equal(await sectionLabel('scheduled').textContent(),scheduledBefore);
+ for(let attempt=0;!releaseHome&&attempt<50;attempt++)await new Promise(resolve=>setTimeout(resolve,20));
+ assert.equal(typeof releaseHome,'function');slowHome=false;releaseHome();await page.waitForFunction(()=>document.querySelector('[data-refresh-section="issues"] + span')?.textContent.includes('Checked'));
+ assert.equal(count('/api/profiles/overview'),beforeHome+1);
+ assert.equal(count('/api/profiles/overview','section=issues'),1);
+ assert.equal(count('/api/profiles/overview/v2'),beforeCharts);
+ assert.equal(await sectionLabel('scheduled').textContent(),scheduledBefore);
+ assert.equal(await sectionLabel('pipeline').textContent(),pipelineBefore);
+ assert.equal(await page.locator('[aria-label="Scheduled content"] tbody').innerHTML(),scheduledBody);
+ assert.match(await page.locator('[aria-label="Issues requiring attention"] tbody').innerText(),/3/);
+ const otherChart=await page.locator('[data-panel="attention"]').innerHTML();
+ await page.locator('[data-panel="ideas"] button[aria-label="Refresh Ideas"]').evaluate(e=>e.click());
+ await page.waitForFunction(()=>document.querySelector('[data-panel="ideas"] [role="status"]')?.textContent.includes('Checked'));
+ assert.equal(count('/api/profiles/overview/v2'),beforeCharts+1);
+ assert.equal(count('/api/profiles/overview/v2','panel=ideas'),1);
+ assert.equal(await page.locator('[data-panel="attention"]').innerHTML(),otherChart);
+ assert.equal(count('/api/profiles/overview'),beforeHome+1);
  await assertIdle(['/api/profiles/overview','/api/profiles/overview/v2']);
  await clicknav('ideas');const initial=count('/api/ideas','unpromoted=1');assert(initial>0,'initial Ideas demand');
  const feedback=page.locator('#ideasInventoryFreshness');
