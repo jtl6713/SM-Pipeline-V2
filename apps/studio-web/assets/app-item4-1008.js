@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1229-flagged-draft-swap-5272";
+  const BUILD_ID = "item4-0.6.1230-wait-preserve-resume-5272";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -4121,6 +4121,21 @@
       throw new Error("Manual Production access is not verified for this Idea. Automatic Ideas continue to Approval Factory; check the saved Idea or its dedicated workflow.");
   }
 
+  // #5272: a queued/blocked selected-photo intent owns the saved photos.
+  // Settings saves never resend them (that re-armed the photo wait).
+  function selectedVoOwnsSelection(idea) { return ["queued","blocked"].includes(idea?.selected_vo_pending?.status); }
+  // Resume the same blocked revision that already owns its empty Draft, e.g.
+  // after a settings save re-armed the photo wait. Flagged photos use Replace image.
+  function selectedVoDraftResume(idea) {
+    const p = idea?.selected_vo_pending;
+    if (p?.status !== "blocked" || p.preparation_failure?.asset_id || idea.candidate_media_editable !== true ||
+        idea.production_mode !== "automatic" || (idea.production_source && idea.production_source !== "idea") ||
+        !Array.isArray(idea.production_request_links) || idea.production_request_links.length !== 1) return null;
+    const ids = automaticSelectedVoIds(idea);
+    const wait = String(idea.photo_wait_status || "");
+    if (ids.length < 2 || ids.length > 10 || !["", "Not Needed", "Waiting", "Ready"].includes(wait)) return null;
+    return {route:"selected-vo", ids, resume:true, releasePhotoWait: wait === "Waiting" || wait === "Ready"};
+  }
   function candidateMediaUiAllowed(idea) { return idea?.candidate_media_editable === true && !ideaHasProductionRequest(idea); }
   let candidateMediaBusy = false;
   const selectedVoInFlight = new Set();
@@ -4134,6 +4149,8 @@
     if (idea.production_mode === "manual") return deny("Manual Production requires intermediate review in Production.");
     if (idea.selected_vo_pending?.status === "queued" || selectedVoInFlight.has(idea.id) || prepareReviewInFlight.has(idea.id))
       return deny("Preparation is already queued or running. Check the existing progress.");
+    const resume = selectedVoDraftResume(idea);
+    if (resume) return resume;
     if (ideaHasProductionRequest(idea)) {
       if (idea.content_type === "Photo Set" && (!idea.production_source || idea.production_source === "idea")) {
         if (["queued","running","retry_wait","awaiting_review","completed"].includes(idea.automatic_progress?.status))
@@ -4166,7 +4183,7 @@
     const state = prepareReviewState(idea);
     button.hidden = !idea?.id || ideaIsPromoted(idea);
     button.disabled = !state.route;
-    button.textContent = (selectedVoInFlight.has(idea?.id) || prepareReviewInFlight.has(idea?.id)) ? "Preparing…" : state.route === "resume-photo-set" ? "Resume existing Photo Set" : "Prepare to Ready for Review";
+    button.textContent = (selectedVoInFlight.has(idea?.id) || prepareReviewInFlight.has(idea?.id)) ? "Preparing…" : state.route === "resume-photo-set" ? "Resume existing Photo Set" : state.resume ? "Resume Automatic Production" : "Prepare to Ready for Review";
     if (hint) {
       hint.hidden = button.hidden;
       const suggested = !idea?.content_type && idea?.prepare_default_content_type ? " Automatic master: " + idea.prepare_default_content_type + "." : "";
@@ -4227,7 +4244,7 @@
       :p.reason==="review_required"||p.reason==="service_recovery_exhausted"||p.reason==="admission_configuration_requires_review"||failure?.code==="request_ownership_conflict"
         ?"Technical investigation required. Do not remove photos unless a specific asset is identified."
         :p.reason==="authorization_changed"?"Check profile access and production permissions before retrying."
-        :p.reason==="idea_changed"?"Reopen Manage and verify the saved selection, route and hold status before retrying.":"";
+        :p.reason==="idea_changed"?(selectedVoDraftResume(idea)?"Open Manage and use Resume Automatic Production. The saved photos and their Draft are unchanged.":"Reopen Manage and verify the saved selection, route and hold status before retrying."):"";
 
     const recovery = p.automatic_recovery_used === true ? (p.status === "blocked" ? "Automatic recovery budget exhausted" : "Bounded automatic service recovery") : "";
     return [reason,recovery,exact,action,progress,age,last,next].filter(Boolean).join(" · ");
@@ -4614,7 +4631,7 @@
       carousel_slide_count_max: $("promoteCarouselSlideMax")?.value || "",
       carousel_image_mode: $("promoteCarouselImageMode")?.value || "",
       production_notes: $("promoteProductionNotes")?.value.trim() || "",
-      ...(!candidateMediaUiAllowed(activeIdea) && (ideaLibraryPickerTouched || ideaLibrarySelected.size) ? { library_asset_ids: [...ideaLibrarySelected] } : {}),
+      ...(!candidateMediaUiAllowed(activeIdea) && !selectedVoOwnsSelection(activeIdea) && (ideaLibraryPickerTouched || ideaLibrarySelected.size) ? { library_asset_ids: [...ideaLibrarySelected] } : {}),
     };
   }
 
@@ -4646,7 +4663,7 @@
     if (String(sent.include_background_music || "") !== String(idea.include_background_music || "Use Profile Default")) return true;
     if (String(sent.include_thumbnail || "") !== String(idea.include_thumbnail || "Use Profile Default")) return true;
     if (String(sent.production_notes || "") !== ideaUserProductionNotes(idea)) return true;
-    if (!candidateMediaUiAllowed(idea) && !samePlatformList(sent.library_asset_ids, ideaLibraryIdsFromIdea(idea))) return true;
+    if (!candidateMediaUiAllowed(idea) && !selectedVoOwnsSelection(idea) && !samePlatformList(sent.library_asset_ids, ideaLibraryIdsFromIdea(idea))) return true;
     return false;
   }
 

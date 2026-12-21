@@ -11,7 +11,7 @@ import { ownerMayOverride, overrideReviewFields, overlayOnlyHold, readOverrideAs
 import { describeRestrictedIdeaAsset } from "./idea-library-restriction-display.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
 import { buildSelectedVoIntent } from "./selected-voiceover-pending.mjs";
-import { replaceFlaggedSelectedVoPhoto } from "./selected-vo-flagged-replacement.mjs";
+import { replaceFlaggedSelectedVoPhoto, selectedVoIntentOwnsSelection } from "./selected-vo-flagged-replacement.mjs";
 import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
@@ -22,7 +22,7 @@ import { finishedReservationRecoveryError, recoverFinishedVideoReservation } fro
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { selectedPhotoProducerVersioned, selectedPhotoWatchdog, commitSelectedPhotoProducerCheckpoint } from "./selected-photo-producer-watchdog.mjs";
 import { repairApprovedPhotoRoute } from "./quality-approved-photo-route-repair.mjs";
-import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, candidateWatchPresentation, candidateLocationReviewPhrases, candidateLocationReviewEvidence, setCandidateMediaWatch, scanCandidateMediaWatches, enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
+import { candidateMediaEligible, candidateMediaIds, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, candidateWatchPresentation, candidateLocationReviewPhrases, candidateLocationReviewEvidence, setCandidateMediaWatch, scanCandidateMediaWatches, enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
@@ -320,7 +320,7 @@ import {
   summarizeObservations,
   youtubePublishedAfterIso,
 } from "./autonomous-produce.mjs";
-import { acquisitionPhotoLocationMatches, ideaLibraryNeighborhoodContext, ideaLibraryNeighborhoodAnchor, ideaAutoListenContentType, ideaManagePhotoPauseActive, ideaProductionConfigFields, mergeIdeaProductionNotes, mergeProductionRequestNotes, parseIdeaMachineNotes, parseIdeaNotedMediaIds, productionNotesForPromotionHandoff, productionPhotoWaitAutoOff, productionPhotoWaitRejectedIds, shouldAttachPhotoWaitAssets, withIdeaManagePhotoPause, withoutIdeaManagePhotoPause, withProductionPhotoWaitManual } from "./idea-photo-wait.mjs";
+import { acquisitionPhotoLocationMatches, ideaLibraryNeighborhoodContext, ideaLibraryNeighborhoodAnchor, ideaAutoListenContentType, ideaManagePhotoPauseActive, ideaProductionConfigFields, mergeIdeaProductionNotes, mergeProductionRequestNotes, parseIdeaMachineNotes, parseIdeaNotedMediaIds, productionNotesForPromotionHandoff, productionPhotoWaitAutoOff, productionPhotoWaitRejectedIds, shouldAttachPhotoWaitAssets, withIdeaManagePhotoPause, withoutIdeaManagePhotoPause, withProductionPhotoWaitManual, ideaLibraryAssetIdsFromPayload } from "./idea-photo-wait.mjs";
 import {
   STUDIO_PUBLISH_RECONCILE_SCHEDULE_FORMULA,
   STUDIO_TIKTOK_INBOX_DUE_FORMULA,
@@ -4850,6 +4850,18 @@ export async function updateIdea(request, env, url, authorization) {
     if (duplicateTitle) throw new HttpError(409,
       `This title is already used within 365 days (${duplicateTitle.source}).`);
   }
+  // #5272: while a revision-bound selected-photo intent (queued or blocked)
+  // owns the saved selection, a settings save is not a media operation. It
+  // must not resend/replace the photos or re-arm the acquisition wait, which
+  // would make the queued preparation stop as "idea_changed".
+  const selectedVoOwned = selectedVoIntentOwnsSelection(record.fields);
+  if (selectedVoOwned && Object.hasOwn(payload, "library_asset_ids")) {
+    const sentIds = ideaLibraryAssetIdsFromPayload(payload);
+    const savedIds = candidateMediaIds(record.fields);
+    if (!Array.isArray(sentIds) || sentIds.length !== savedIds.length || sentIds.some((id, i) => id !== savedIds[i]))
+      throw new HttpError(409, "Automatic preparation owns these saved photos. Use Replace image on a flagged photo instead.");
+    delete payload.library_asset_ids;
+  }
   let productionFields = {};
   try {
     productionFields = ideaProductionConfigFields(
@@ -4859,7 +4871,7 @@ export async function updateIdea(request, env, url, authorization) {
         status: String(f(record, "Studio_Photo_Wait_Status") || ""),
         selectedAssetCount: arrayOrEmpty(f(record, "Studio_Matched_Media_Assets")).length,
         minimum: Number(f(record, "Production_Carousel_Slide_Count_Min") || 1),
-        preserveCandidateMedia: candidateMediaEligible(record.fields) && f(record, "Studio_Candidate_Manual_Selection") === true && !arrayOrEmpty(f(record, "Production Requests")).length,
+        preserveCandidateMedia: selectedVoOwned || (candidateMediaEligible(record.fields) && f(record, "Studio_Candidate_Manual_Selection") === true && !arrayOrEmpty(f(record, "Production Requests")).length),
       }
     );
   } catch (error) {
@@ -4868,7 +4880,11 @@ export async function updateIdea(request, env, url, authorization) {
   // Candidate settings are not a media-selection operation. Never clear
   // matched links or restart acquisition merely because the form saved its
   // image-mode defaults. The scoped candidate media action owns replacement.
-  if (candidateMediaEligible(record.fields) &&
+  if (selectedVoOwned) {
+    delete productionFields.Studio_Matched_Media_Assets;
+    delete productionFields.Studio_Photo_Match_JSON;
+    delete productionFields.Studio_Photo_Wait_Status;
+  } else if (candidateMediaEligible(record.fields) &&
       !Object.hasOwn(payload, "library_asset_ids") &&
       !arrayOrEmpty(f(record, "Production Requests")).length &&
       (f(record, "Studio_Candidate_Manual_Selection") === true ||
