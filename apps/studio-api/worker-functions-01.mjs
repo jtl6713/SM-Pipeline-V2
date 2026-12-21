@@ -11,6 +11,7 @@ import { ownerMayOverride, overrideReviewFields, overlayOnlyHold, readOverrideAs
 import { describeRestrictedIdeaAsset } from "./idea-library-restriction-display.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
 import { buildSelectedVoIntent } from "./selected-voiceover-pending.mjs";
+import { replaceFlaggedSelectedVoPhoto } from "./selected-vo-flagged-replacement.mjs";
 import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
@@ -4752,6 +4753,36 @@ export async function updateIdea(request, env, url, authorization) {
       initialScanStatus = initial.result?.scanned ? (initial.result.errors?"error":"scanned") : "deferred";
     }
     return respond(request, env, {ok: true, candidate_media_only: true, initial_scan_status:initialScanStatus, record: (await enrichIdeaAssignedMediaKinds(env, [mapIdea(saved)]))[0]});
+  }
+  if (Object.prototype.hasOwnProperty.call(payload || {}, "candidate_replace_flagged_photo")) {
+    // #5272: swap the single photo that stopped automatic preparation, also
+    // when that preparation already holds its own untouched empty Draft.
+    const profileId = String(payload.content_profile_id || "");
+    const profileLinks = Array.isArray(f(record, "Content_Profile")) ? f(record, "Content_Profile") : [];
+    if (profileLinks.length !== 1 || profileLinks[0] !== profileId) throw new HttpError(403, "Idea profile changed; reopen Manage");
+    requirePermission(authorization, "ideas_promote");
+    requirePermission(authorization, "production_configure");
+    const swap = payload.candidate_replace_flagged_photo || {};
+    const result = await replaceFlaggedSelectedVoPhoto(env, {
+      ideaId: recordId, profileId, selected: payload.candidate_media_selection, expectedIds: payload.expected_media_ids,
+      original: swap.original_id, replacement: swap.replacement_id, authorization,
+      validateAsset: async (id, fields) => {
+        const asset = await candidateMediaCanonicalRead(env, env.AIRTABLE_MEDIA_TABLE_ID, id);
+        if (!asset || asset.id !== id || !Array.isArray(f(asset, "Content_Profile")) || f(asset, "Content_Profile").length !== 1 ||
+            firstLinkedRecordId(f(asset, "Content_Profile")) !== profileId)
+          throw new HttpError(403, "Selected asset is not in this Idea’s exact Content Profile");
+        if (!["owned", "licensed", "public domain", "cleared"].includes(String(f(asset, "Rights_Status") || "").trim().toLowerCase()))
+          throw new HttpError(409, "Selected asset has uncleared rights");
+        if (f(asset, "Media_Class") !== "Image")
+          throw new HttpError(409, "Only verified still photos in this exact profile can enter automatic narration.");
+        const reason = ideaLibraryRejectReason(asset, {allowVideo: false, allowLowQuality: true});
+        if (reason) throw new HttpError(409, reason);
+        return asset;
+      },
+    });
+    return respond(request, env, {ok: true, updated: true, candidate_media_only: true, flagged_photo_replaced: true,
+      automatic_selected_media: true, queued: true, production_request_id: result.request_id, slot: result.slot,
+      record: (await enrichIdeaAssignedMediaKinds(env, [mapIdea(result.record)]))[0]});
   }
   if (Object.prototype.hasOwnProperty.call(payload || {}, "candidate_media_selection")) {
     const profileId = String(payload.content_profile_id || "");
