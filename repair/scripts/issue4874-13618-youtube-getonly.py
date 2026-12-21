@@ -124,6 +124,11 @@ def single(rows):
     need(len(rows) == 1, "exact_one_row_required")
     return rows[0]
 
+def settings_query(names):
+    return {"select":"name:payload->>Setting_Name,value:payload->>Setting_Value",
+            "payload->>Setting_Name":"in.("+",".join(sorted(names))+")",
+            "payload->>Active":"in.(true,True)","payload->>source":"eq.pipeline","limit":str(len(names)+1)}
+
 def config():
     path = Path("Services") / "pipeline-runner" / "service" / ".env"
     names = {"SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"}
@@ -154,9 +159,7 @@ def run():
         prefix = PREFIX[city]
         names = {prefix+"YOUTUBE_CHANNEL_ID", prefix+"YOUTUBE_UPLOAD_SERVICE_URL",
                  prefix+"YOUTUBE_UPLOAD_SERVICE_SHARED_SECRET", "YOUTUBE_UPLOAD_SERVICE_SHARED_SECRET"}
-        rows = g.db("engagement_settings", {"select":"name:payload->>Setting_Name,value:payload->>Setting_Value",
-            "payload->>Setting_Name":"in.("+",".join(sorted(names))+")",
-            "payload->>Active":"eq.True","payload->>source":"eq.pipeline","limit":str(len(names)+1)}, headers, len(names))
+        rows = g.db("engagement_settings", settings_query(names), headers, len(names))
         values = {}
         for row in rows:
             name = row.get("name")
@@ -178,6 +181,7 @@ def run():
     return 0
 
 def selftest():
+    assert settings_query({"YOUTUBE_CHANNEL_ID"})["payload->>Active"] == "in.(true,True)"
     owner = "UC"+"o"*22
     v = "abcdefghijk"
     good = {"id":JOB,"idempotencyKey":IDEM,"outputRecordId":RID,"status":"completed","videoId":v}
