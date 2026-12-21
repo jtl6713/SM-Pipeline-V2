@@ -71,7 +71,7 @@ test('legacy retains committed epoch until a fresh new-owner request initiates c
  assert.equal((await run(b,IDEAS,'legacy',at+180000,()=>ran++,next)).status,'not_owner');assert.equal(ran,1);
 });
 test('staged policy desires both agent epochs, while native lease outcome is not recovery proof',async()=>{
- assert.deepEqual(PRIORITY_OWNERS,{asset_ready_ideas:{epoch:2,owner:'agent'},stuck_production:{epoch:2,owner:'agent'}});
+ assert.deepEqual(PRIORITY_OWNERS,{past_due:{epoch:1,owner:'legacy'},asset_ready_ideas:{epoch:2,owner:'agent'},stuck_production:{epoch:2,owner:'agent'}});
  const b=bucket();await run(b,IDEAS,'legacy',at,()=>({examined:7,queued:1,errors:0}));
  assert.equal((await run(b,IDEAS,'agent',at+60000,()=>assert.fail('transition cannot execute'),PRIORITY_OWNERS[IDEAS])).status,'ownership_transferred');
  assert.equal((await run(b,IDEAS,'agent',at+120000,()=>({status:'busy'}),PRIORITY_OWNERS[IDEAS])).status,'returned');

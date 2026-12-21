@@ -7,7 +7,7 @@ const COVERAGE=Object.freeze({past_due:'home_exception_membership',failed:'home_
 const CADENCE=300000,MAX_AGE=600000,MAX_ROWS=1500;
 const idOk=id=>typeof id==='string'&&/^rec[A-Za-z0-9]{14}$/.test(id);
 export function agentModes(env) {
-  return Object.fromEntries(AGENTS.map(agent=>[agent,env.RECOVERY_SHADOW_ENABLED==='true'&&env[POLICY[agent]]==='shadow'?'shadow':'paused']));
+  return Object.fromEntries(AGENTS.map(agent=>[agent,env.RECOVERY_SHADOW_ENABLED==='true'&&['shadow','action'].includes(env[POLICY[agent]])?env[POLICY[agent]]:'paused']));
 }
 export function validateInventory(snapshot,now) {
   if(snapshot?.schema!==1||snapshot.source!=='supabase_home_cache'||typeof snapshot.generation!=='string'||
