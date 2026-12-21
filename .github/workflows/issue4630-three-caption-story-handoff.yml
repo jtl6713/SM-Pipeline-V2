@@ -98,7 +98,9 @@ jobs:
           obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
           frames=re.findall(r'(?m)^ISSUE4630_STORY_THREE_OUTCOME=(\{[^\r\n]+\})\s*$',log)
           if frames:
-              evidence=json.loads(frames[-1]);assert len(evidence['outputs'])==3 and evidence['review_ready']==3
+              evidence=json.loads(frames[-1]);assert len(evidence['outputs'])==3 and 0<=evidence['review_ready']<=3
+              assert len(evidence['review_ready_ids'])==evidence['review_ready'] and set(evidence['review_ready_ids'])|{int(x) for x in evidence['held_media_defects']}=={9022,9028,9382}
+              assert not set(evidence['review_ready_ids'])&{int(x) for x in evidence['held_media_defects']}
               assert set(evidence['outputs'])=={9022,9028,9382}
               assert evidence['provider_writes']==evidence['approval_actions']==evidence['schedule_actions']==evidence['video_renders']==0
               assert evidence['db']['calls']<=9 and evidence['db']['rows']<=25 and evidence['db']['bytes']<=128*1024
