@@ -54,3 +54,20 @@
 .wa-points i.current{width:10px;height:10px;box-shadow:0 0 0 5px #ffd08230,0 0 12px #ffd08266}
 .wa-time{display:flex;justify-content:space-between;margin:6px var(--label) 7px 0;font-size:11px;color:var(--soft)}
 @container(max-width:350px){.wa-memory{--label:101px}.wa-level span{font-size:10.5px}}
+
+.wa-render-history{margin:18px 0;border-top:1px solid #ffffff1c;padding-top:15px;min-width:0}
+.wa-history-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0}
+.wa-history-totals>div{color:var(--soft);font-size:12px;background:#ffffff07;border:1px solid #ffffff1c;border-radius:10px;padding:9px;min-width:0}
+.wa-history-totals b{display:block;font-size:23px;line-height:1.2;color:var(--blue)}
+.wa-history-totals>div:nth-child(2) b{color:var(--mint)}
+.wa-history-totals>div:nth-child(3) b,.wa-history-failed{color:#ffb6a5;font-weight:700}
+.wa-history-status{color:var(--soft);font-size:11px;margin:5px 0 8px}
+.wa-history-scroll{max-height:285px;overflow:auto;overscroll-behavior:contain;border:1px solid #ffffff1c;border-radius:10px;margin:8px 0}
+.wa-history-scroll[hidden]{display:none}
+.wa-history-scroll table{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;font-size:12px;color:#f6fbff;background:transparent}
+.wa-history-scroll th,.wa-history-scroll td{padding:7px 4px;text-align:right;border-bottom:1px solid #ffffff13;overflow-wrap:anywhere}
+.wa-history-scroll th:first-child{width:40%;text-align:left;padding-left:9px}
+.wa-history-scroll tbody th{font-weight:500;color:var(--soft)}
+.wa-history-scroll thead th{position:sticky;top:0;background:#14283d;color:var(--soft);font-weight:650;z-index:1}
+[data-state=stale] .wa-render-history,[data-state=waiting] .wa-render-history{opacity:.72}
+@container(max-width:350px){.wa-history-scroll table{font-size:11px}.wa-history-totals>div{font-size:11px;padding:7px}}

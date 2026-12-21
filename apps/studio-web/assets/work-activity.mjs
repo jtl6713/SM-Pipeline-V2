@@ -65,6 +65,50 @@ function laneMarkup([key,title,active,queued,last]) {
   </section>`;
 }
 
+const HOUR = 3600000;
+export function renderHistoryView(history) {
+  if (!history || !Number.isSafeInteger(history.start) || history.start % HOUR !== 0 ||
+      !Array.isArray(history.buckets) || history.buckets.length !== 24 ||
+      history.buckets.some(row => !Array.isArray(row) || row.length !== 3 ||
+        row.some(n => !Number.isSafeInteger(n) || n < 0))) return null;
+  const totals = [0,0,0];
+  const rows = history.buckets.map((counts,i) => {
+    counts.forEach((n,j) => { totals[j] += n; });
+    return {at:history.start+i*HOUR, counts};
+  }).reverse();
+  return {totals,rows};
+}
+
+function drawRenderHistory(root, history) {
+  const section = root.querySelector(".wa-render-history");
+  const view = renderHistoryView(history);
+  const body = section.querySelector("tbody");
+  section.querySelector(".wa-history-status").textContent = view
+    ? "Retained Remotion job records · all profiles · current hour partial"
+    : "Render history unavailable";
+  section.querySelectorAll("[data-history-total]").forEach((el,i) => {
+    el.textContent = view ? view.totals[i] : "—";
+  });
+  const formatter = new Intl.DateTimeFormat(undefined, {
+    month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"
+  });
+  body.replaceChildren(...(view?.rows || []).map(({at,counts},i) => {
+    const tr = document.createElement("tr");
+    const th = document.createElement("th");
+    th.scope = "row";
+    th.textContent = formatter.format(at) + (i === 0 ? " · Now" : "");
+    tr.append(th);
+    counts.forEach((n,j) => {
+      const td = document.createElement("td");
+      td.textContent = n;
+      if (j === 2 && n > 0) td.className = "wa-history-failed";
+      tr.append(td);
+    });
+    return tr;
+  }));
+  section.querySelector(".wa-history-scroll").hidden = !view;
+}
+
 export function mountActivity(root) {
   root.innerHTML = `<div class="wa-head">
     <div><div class="wa-kicker">SYSTEM METRICS</div><h3>Work in progress</h3></div>
@@ -83,6 +127,15 @@ export function mountActivity(root) {
       <div class="wa-time"><span>5 min ago</span><span>Now</span></div>
       <div class="wa-note">No RAM minimum for the first render. CPU, disk and reservations can reduce available slots. <span class="wa-scale"></span></div>
     </section>
+    <section class="wa-render-history" aria-label="Remotion render history for 24 hourly periods">
+      <div class="wa-caption"><strong>Render history</strong><span>Last 24 hourly periods</span></div>
+      <div class="wa-history-totals"><div><b data-history-total>—</b>Submitted</div><div><b data-history-total>—</b>Rendered</div><div><b data-history-total>—</b>Failed</div></div>
+      <div class="wa-history-status" role="status">Waiting for renderer history…</div>
+      <div class="wa-history-scroll" tabindex="0" aria-label="Hourly render counts, newest first" hidden>
+        <table><thead><tr><th scope="col">Hour</th><th scope="col">Submitted</th><th scope="col">Rendered</th><th scope="col">Failed</th></tr></thead><tbody></tbody></table>
+      </div>
+      <div class="wa-note">Counts are jobs, not platform outputs. Same-job retries do not add submissions. Older records can be missing after renderer restarts; zero means none recorded.</div>
+    </section>
     <div class="wa-caption"><strong>Queue history</strong><span>Last 5 min · 15s intervals</span></div>
     ${lanes.map(([key,label])=>`<div class="wa-row wa-${key}"><span>${label}</span><div class="wa-bars"></div></div>`).join("")}
     <div class="wa-meta">Local queues only. Runner jobs can also use Remotion. Counts may overlap.</div>
@@ -96,6 +149,7 @@ export function mountActivity(root) {
   }
   function draw(data) {
     const render = data.render, runner = data.runner;
+    drawRenderHistory(root,data.renderHistory);
     const now = Date.now();
     const bucket = Math.floor(now/15000);
     if (history.at(-1)?.bucket === bucket) history.pop();

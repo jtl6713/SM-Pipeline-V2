@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1386-variant-turn-4874: Release sequential admission and retain overdue variant checks across discovery rotation.
+2026-12-20 CT — 0.10.1387-render-history: bounded hourly Remotion summaries from existing health snapshots.
