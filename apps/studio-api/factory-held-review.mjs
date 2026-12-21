@@ -8,6 +8,8 @@ import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { evaluateReviewPackage, verifyReviewImages } from "./review-package-readiness.mjs";
 import { assertSupabaseNativeGalleryPublicationPackage } from "./native-gallery-package-guard.mjs";
 
+import { historicalProductionMediaHold, pipelineYoutubeIncidentHold } from "./factory-recovery-hold.mjs";
+
 const RECORD_ID = /^rec[A-Za-z0-9]{14}$/;
 const livePublish = /^(scheduled|publishing|published|uploading|platform processing|draft delivered)$/i;
 const valueFilter = (field, value) => field + "=" +
@@ -16,6 +18,8 @@ const valueFilter = (field, value) => field + "=" +
 export function heldReviewEligibility(row) {
   if (!row || !RECORD_ID.test(String(row.airtable_record_id || ""))) return "Exact output identity unavailable";
   if (row.do_not_publish !== true) return "Output is not publication-held";
+  if (historicalProductionMediaHold(row) || pipelineYoutubeIncidentHold(row))
+    return "Studio recovery must reconcile the exact protected media or provider incident before creative review";
   if (row.test_run_id) return "Test output is not eligible";
   if (row.output_status !== "Ready for Review") return "Output is no longer awaiting review";
   if (!["", "Review Sent", "Pending Review", "Pending"].includes(String(row.review_status || "")))
