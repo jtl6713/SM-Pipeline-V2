@@ -1,3 +1,4 @@
+import {resumeRepairedStamp} from './repaired-stamp-4874.mjs';
 import {PRIORITY_OWNERS} from './recovery-priority-admission.mjs';
 import {repairPreDue} from './recovery-prevention.mjs';
 import {readRecoveryShadowInventory} from './home-dashboard-cache.mjs';
@@ -13,9 +14,9 @@ import {runPriorityAdmission,readPriorityOwnership,runIdeasNativeBusyRetry,prefl
 import {runNormalCapacityMaintenance} from './normal-capacity-maintenance.mjs';
 import {reconcileAutomaticNarratedIdeas} from './automatic-narrated-idea-readiness.mjs';
 import {recordIdeaQualificationObservations} from './recovery-shadow-idea-qualification.mjs';
-import {resolveStudioCronAuthorization,resolveAuthorizedContentProfiles,ideaLibraryRejectReason} from './worker-functions-01.mjs';
+import {item4PulseStudioProduceJob,resolveStudioCronAuthorization,resolveAuthorizedContentProfiles,ideaLibraryRejectReason} from './worker-functions-01.mjs';
 import {studioHealPromotedMissingFanout} from './worker-functions-03.mjs';
-import {studioWriteSource,studioPhase6WriteSource,studioSupabaseConfigured,supabaseCircuitOpen,listSupabaseRecoveryScopeIds} from './supabase-pipeline-reads.mjs';
+import {supabaseRest,studioWriteSource,studioPhase6WriteSource,studioSupabaseConfigured,supabaseCircuitOpen,listSupabaseRecoveryScopeIds} from './supabase-pipeline-reads.mjs';
 import {windowsOutageState,windowsOutageProductionPaused,windowsOutageGuardedScheduler} from './windows-outage-control.mjs';
 import {productionModeReleaseEnv} from './production-mode-capture.mjs';
 import {concurrentRenderReleaseEnv} from './render-refill.mjs';
@@ -95,8 +96,14 @@ export async function runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor='
  const admission=await runPriorityAdmission(env.STUDIO_MEDIA,'stuck_production',actor,scheduledAt,async(scope)=>{
   if(actor==='agent'){
    if(!await verifyAgentAuthorization())return {status:'scope_or_health_unverified'};
-   return studioHealPromotedMissingFanout(env,{limit:4,ctx,guardedSelectedPhotoOnly:true,
+   const evaluated=await studioHealPromotedMissingFanout(env,{limit:4,ctx,guardedSelectedPhotoOnly:true,
     postIncidentOnly:scope?.postIncidentOnly===true,agentRecoveryProfiles:PRODUCTION_AGENT_PROFILE_IDS,agentRecoveryHealthy:healthy});
+   if(!scope?.postIncidentOnly||!env.PIPELINE_RUNNER_SHARED_SECRET||!env.PIPELINE_RUNNER_URL)return evaluated;
+   return resumeRepairedStamp(evaluated,{
+    bucket:env.STUDIO_MEDIA,healthy,
+    read:()=>supabaseRest(env,'rpc/studio_repaired_stamp_4874',{method:'POST',body:{}}),
+    resume:id=>item4PulseStudioProduceJob(env,id,{resume:true}),
+   });
   }
   // Existing legacy call behavior and the ordinary producer remain unchanged.
   await studioHealPromotedMissingFanout(env,{limit,ctx,guardedSelectedPhotoOnly:guarded,postIncidentOnly:scope?.postIncidentOnly===true});
