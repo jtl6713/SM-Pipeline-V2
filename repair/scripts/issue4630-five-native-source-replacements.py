@@ -24,7 +24,8 @@ COPY={
  'hollywood':('Four Views of the Hollywood Sign','Four views of the Hollywood Sign: big skies, hillside scenery and those iconic letters. Save this for your LA photo bucket list. Which view would you frame first?','#LosAngeles #HollywoodSign #Hollywood #LAViews #TravelLA',['Hollywood Sign','Hillside views','Classic LA landmark','A closer look']),
  'beach':('E Line Beach Run: Santa Monica','From the E Line to Santa Monica’s shoreline: take in the pier, follow the oceanfront path and enjoy a little beachside movement. Save this for your next LA cardio day.','#LosAngeles #SantaMonica #MetroLA #BeachRun #SantaMonicaPier',['Santa Monica beach run','Oceanfront views','Pier-side stroll','Beachside movement']),
 }
-LIMITS={'calls':18,'rows':128,'bytes':512*1024}
+OLD_SLIDES=json.loads(r'''[{"id":"89d06971-24d6-44f7-a904-51cd3c1f2b07","airtable_record_id":"rec3c8f8f14ed4300","current_order":1,"updated_at":"2026-11-20 14:41:13.270619+00","deleted_from_carousel":false,"numbers":[10750],"parent_output":["recXQHqefp7gsIgjH"],"content_item":null,"name":"Approved photo output 10750 slide 1","final_url":"https://media.chicagoshining.com/studio/previews/lettered/recXQHqefp7gsIgjH/0.jpg","current_url":"https://media.chicagoshining.com/studio/previews/lettered/recXQHqefp7gsIgjH/0.jpg","drive_id":"1nIiSBh6LLr81qLG8HKH3T2hVGwuGGNLv","family":"rec6rAQttG3BQcBr1","review":"Final Approved","approved":true,"shared":true,"fb_photo":null,"ig_child":null,"ig_status":null,"keys":["Approved For Final","Asset_4x5_File_URL","Asset_4x5_Public_Status","Asset_4x5_Public_URL","Asset_Family_Key","Backlog_Recovery_20261120_Provenance","Current Image URL","Current Order","Deleted From Carousel","Final Image URL","Google Drive File ID","Is Cover","Platform Output","PO_Output_ID","Review Status","Shared_Asset_Approved","Slide Name","Slide Number","Watermarked Image URL"]},{"id":"710c6b44-7817-4719-86ca-d7162144b095","airtable_record_id":"rec23469b77990532","current_order":2,"updated_at":"2026-11-20 14:41:13.270619+00","deleted_from_carousel":false,"numbers":[10750],"parent_output":["recXQHqefp7gsIgjH"],"content_item":null,"name":"Approved photo output 10750 slide 2","final_url":"https://media.chicagoshining.com/studio/previews/lettered/recXQHqefp7gsIgjH/1.jpg","current_url":"https://media.chicagoshining.com/studio/previews/lettered/recXQHqefp7gsIgjH/1.jpg","drive_id":"1Rrf1AqMrXXGG8UH9VusJyxPPRWBQd3-P","family":"recAD7q4kkrmSt12Q","review":"Final Approved","approved":true,"shared":true,"fb_photo":null,"ig_child":null,"ig_status":null,"keys":["Approved For Final","Asset_4x5_File_URL","Asset_4x5_Public_Status","Asset_4x5_Public_URL","Asset_Family_Key","Backlog_Recovery_20261120_Provenance","Current Image URL","Current Order","Deleted From Carousel","Final Image URL","Google Drive File ID","Is Cover","Platform Output","PO_Output_ID","Review Status","Shared_Asset_Approved","Slide Name","Slide Number","Watermarked Image URL"]},{"id":"567ca4fa-dcb3-4909-8419-c086a30da06c","airtable_record_id":"reca996b57057ad19","current_order":3,"updated_at":"2026-11-20 14:41:13.270619+00","deleted_from_carousel":false,"numbers":[10750],"parent_output":["recXQHqefp7gsIgjH"],"content_item":null,"name":"Approved photo output 10750 slide 3","final_url":"https://media.chicagoshining.com/studio/previews/lettered/recXQHqefp7gsIgjH/2.jpg","current_url":"https://media.chicagoshining.com/studio/previews/lettered/recXQHqefp7gsIgjH/2.jpg","drive_id":"1q50J6okzwNzAv0vCWFT25z6Cito5KatA","family":"recWKgdeNdj37fwHJ","review":"Final Approved","approved":true,"shared":true,"fb_photo":null,"ig_child":null,"ig_status":null,"keys":["Approved For Final","Asset_4x5_File_URL","Asset_4x5_Public_Status","Asset_4x5_Public_URL","Asset_Family_Key","Backlog_Recovery_20261120_Provenance","Current Image URL","Current Order","Deleted From Carousel","Final Image URL","Google Drive File ID","Is Cover","Platform Output","PO_Output_ID","Review Status","Shared_Asset_Approved","Slide Name","Slide Number","Watermarked Image URL"]},{"id":"44f44c00-c859-4ad1-b394-cdf1ae2f8c9f","airtable_record_id":"recc8824596ee57eb","current_order":4,"updated_at":"2026-11-20 14:41:13.270619+00","deleted_from_carousel":false,"numbers":[10750],"parent_output":["recXQHqefp7gsIgjH"],"content_item":null,"name":"Approved photo output 10750 slide 4","final_url":"https://media.chicagoshining.com/studio/previews/lettered/recXQHqefp7gsIgjH/3.jpg","current_url":"https://media.chicagoshining.com/studio/previews/lettered/recXQHqefp7gsIgjH/3.jpg","drive_id":"1ASp5ehuYVmZHxY77iXeVrSclnpvTK-jG","family":"recENol1DLYi07kIS","review":"Final Approved","approved":true,"shared":true,"fb_photo":null,"ig_child":null,"ig_status":null,"keys":["Approved For Final","Asset_4x5_File_URL","Asset_4x5_Public_Status","Asset_4x5_Public_URL","Asset_Family_Key","Backlog_Recovery_20261120_Provenance","Current Image URL","Current Order","Deleted From Carousel","Final Image URL","Google Drive File ID","Is Cover","Platform Output","PO_Output_ID","Review Status","Shared_Asset_Approved","Slide Name","Slide Number","Watermarked Image URL"]},{"id":"d34c7841-67b9-4388-af72-de9c4160bbdc","airtable_record_id":"rec811acbed3491d6","current_order":1,"updated_at":"2026-11-20 14:41:13.270619+00","deleted_from_carousel":false,"numbers":[10760],"parent_output":["recHApvA1qyGhHqKB"],"content_item":null,"name":"Approved photo output 10760 slide 1","final_url":"https://media.chicagoshining.com/studio/previews/lettered/recHApvA1qyGhHqKB/0.jpg","current_url":"https://media.chicagoshining.com/studio/previews/lettered/recHApvA1qyGhHqKB/0.jpg","drive_id":"17XjOzOljmPb1fDAwgcqY401mUqW9xq6v","family":"recXvNdhCm3khwNXG","review":"Final Approved","approved":true,"shared":true,"fb_photo":null,"ig_child":null,"ig_status":null,"keys":["Approved For Final","Asset_4x5_File_URL","Asset_4x5_Public_Status","Asset_4x5_Public_URL","Asset_Family_Key","Backlog_Recovery_20261120_Provenance","Current Image URL","Current Order","Deleted From Carousel","Final Image URL","Google Drive File ID","Is Cover","Platform Output","PO_Output_ID","Review Status","Shared_Asset_Approved","Slide Name","Slide Number","Watermarked Image URL"]},{"id":"916470b0-2b3d-4914-9ca8-31b9a07ddd3e","airtable_record_id":"rec1d63f328dafd4e","current_order":2,"updated_at":"2026-11-20 14:41:13.270619+00","deleted_from_carousel":false,"numbers":[10760],"parent_output":["recHApvA1qyGhHqKB"],"content_item":null,"name":"Approved photo output 10760 slide 2","final_url":"https://media.chicagoshining.com/studio/previews/lettered/recHApvA1qyGhHqKB/1.jpg","current_url":"https://media.chicagoshining.com/studio/previews/lettered/recHApvA1qyGhHqKB/1.jpg","drive_id":"1Wik118mpw4zMGp4IDxV5Ci_JFXXxcuB1","family":"recOS1RkP8Tc4OASf","review":"Final Approved","approved":true,"shared":true,"fb_photo":null,"ig_child":null,"ig_status":null,"keys":["Approved For Final","Asset_4x5_File_URL","Asset_4x5_Public_Status","Asset_4x5_Public_URL","Asset_Family_Key","Backlog_Recovery_20261120_Provenance","Current Image URL","Current Order","Deleted From Carousel","Final Image URL","Google Drive File ID","Is Cover","Platform Output","PO_Output_ID","Review Status","Shared_Asset_Approved","Slide Name","Slide Number","Watermarked Image URL"]},{"id":"d1c657e5-0b8b-41cb-a5f2-583ba4696d2d","airtable_record_id":"rec097d2c6bb4fb66","current_order":3,"updated_at":"2026-11-20 14:41:13.270619+00","deleted_from_carousel":false,"numbers":[10760],"parent_output":["recHApvA1qyGhHqKB"],"content_item":null,"name":"Approved photo output 10760 slide 3","final_url":"https://media.chicagoshining.com/studio/previews/lettered/recHApvA1qyGhHqKB/2.jpg","current_url":"https://media.chicagoshining.com/studio/previews/lettered/recHApvA1qyGhHqKB/2.jpg","drive_id":"1xtln6AbKylBAtS6xt0xtEW0n9A3VV1as","family":"recorLxEch4K0ZNcD","review":"Final Approved","approved":true,"shared":true,"fb_photo":null,"ig_child":null,"ig_status":null,"keys":["Approved For Final","Asset_4x5_File_URL","Asset_4x5_Public_Status","Asset_4x5_Public_URL","Asset_Family_Key","Backlog_Recovery_20261120_Provenance","Current Image URL","Current Order","Deleted From Carousel","Final Image URL","Google Drive File ID","Is Cover","Platform Output","PO_Output_ID","Review Status","Shared_Asset_Approved","Slide Name","Slide Number","Watermarked Image URL"]},{"id":"63ee883b-da07-4668-90ac-ea0d0e62860d","airtable_record_id":"recfceaabc16ad534","current_order":4,"updated_at":"2026-11-20 14:41:13.270619+00","deleted_from_carousel":false,"numbers":[10760],"parent_output":["recHApvA1qyGhHqKB"],"content_item":null,"name":"Approved photo output 10760 slide 4","final_url":"https://media.chicagoshining.com/studio/previews/lettered/recHApvA1qyGhHqKB/3.jpg","current_url":"https://media.chicagoshining.com/studio/previews/lettered/recHApvA1qyGhHqKB/3.jpg","drive_id":"1wfshCimMRQ4Mn4dBHSSGvf96xpQHoayj","family":"recatKyPGdrYb2ViV","review":"Final Approved","approved":true,"shared":true,"fb_photo":null,"ig_child":null,"ig_status":null,"keys":["Approved For Final","Asset_4x5_File_URL","Asset_4x5_Public_Status","Asset_4x5_Public_URL","Asset_Family_Key","Backlog_Recovery_20261120_Provenance","Current Image URL","Current Order","Deleted From Carousel","Final Image URL","Google Drive File ID","Is Cover","Platform Output","PO_Output_ID","Review Status","Shared_Asset_Approved","Slide Name","Slide Number","Watermarked Image URL"]}]''')
+LIMITS={'calls':28,'rows':128,'bytes':512*1024}
 METRICS={'calls':0,'rows':0,'bytes':0}
 REC=re.compile(r'rec[A-Za-z0-9]{14}\Z')
 ID=re.compile(r'[A-Za-z0-9_-]+\Z')
@@ -71,13 +72,30 @@ def validate(t,row):
         need(t['preflight']['no_provider_call_executed'] is True and t['attempts']==t['dispatches']==0 and t['started'] is None and t['mismatch_hold'] is True and t['visual_required'] is True,'fb_preprovider')
     selected=row['selected_assets'];clips=selected.get('selected_clips');render=row['render_clip_list']
     need(selected.get('authority')=='studio_owner_uploaded_exact_source' and selected.get('production_request_record_id')==t['request'] and selected.get('aspect_ratio')=='4:5' and row['selected_clip_count']==row['image_count']==4 and row['image_output_selected'] is True and row['aspect_ratio']=='4:5' and isinstance(clips,list) and isinstance(render,list) and len(clips)==len(render)==4,'old_manifest')
-    refs=[clip_ref(c) for c in clips];need(refs==[clip_ref(c) for c in render] and all(all(v for v in x[:4]) for x in refs),'old_manifest_drift')
+    refs=[clip_ref(c) for c in clips];need([x[:4] for x in refs]==[clip_ref(c)[:4] for c in render] and all(all(v for v in x[:4]) for x in refs),'old_manifest_drift')
     pattern={'gcm':r'beach|torrance|manhattan|santa.monica','hollywood':r'walk.of.fame','beach':r'union.station'}[t['group']]
     need(all(re.search(pattern,str(x[4] or ''),re.I) for x in refs),'wrong_original_source_not_proven')
     return refs
 def eligible_asset(s,r,profile):
     return (r['airtable_record_id']==s['record'] and r['asset_name']==s['name'] and r['google_drive_file_id']==s['id'] and r['active'] is True and r['do_not_use'] is False and r['asset_status']=='Available' and r['media_class']=='Image' and r['rights_status']=='Owned' and r['profile']==profile and r['transfer']==s['transfer'])
 def sid(rid,i):return 'rec'+hashlib.sha256(f'studio-gallery-2873:{rid}:{i}'.encode()).hexdigest()[:14]
+def old_slide_matches(actual,expected,refs):
+    f=actual['fields'];i=expected['current_order'];old=refs[i-1]
+    return (actual['id']==expected['id'] and actual['airtable_record_id']==expected['airtable_record_id']
+            and actual['current_order']==i and actual['deleted_from_carousel'] is False and instant(actual['updated_at'])==instant(expected['updated_at'])
+            and set(f)==set(expected['keys']) and f.get('PO_Output_ID')==expected['numbers'] and f.get('Platform Output')==expected['parent_output']
+            and f.get('Content Item')==expected['content_item'] and f.get('Slide Name')==expected['name']
+            and f.get('Slide Number')==i and f.get('Final Image URL')==expected['final_url']==old[3] and f.get('Current Image URL')==expected['current_url']
+            and f.get('Google Drive File ID')==expected['drive_id']==old[2] and f.get('Asset_Family_Key')==expected['family']==old[1]
+            and f.get('Review Status')=='Final Approved' and f.get('Approved For Final') is True and f.get('Shared_Asset_Approved') is True
+            and f.get('Deleted From Carousel') is False and not f.get('FB_Photo_ID') and not f.get('IG_Child_Container_ID'))
+
+def archived_old_slide(actual,new_rows,at):
+    f=actual['fields'];n=f['PO_Output_ID'][0];order=actual['current_order']
+    replacement=next(s for s in new_rows if s['fields']['PO_Output_ID']==[n] and s['current_order']==order)
+    archive={**f,'Deleted From Carousel':True,'SM_4630_Superseded_Approved_Source_v1':{'at':at,'reason':'verified_correct_subject_replacement_requires_fresh_Factory_review','original_approval_retained':True,'original_source_retained':True,'new_slide_record_id':replacement['airtable_record_id'],'new_package_sha256':replacement['fields'][KEY]['package_sha256'],'provider_writes':0,'publishing_authorized':False}}
+    return {'fields':archive,'deleted_from_carousel':True,'updated_at':at}
+ 
 def build(t,row,refs,prepared,parent_rid,req_output_rid,at):
     title,caption,tags,_=COPY[t['group']];caption+='\n'+tags
     sources=GROUPS[t['group']];need(len(prepared)==len(sources)==4 and len({p['sha256'] for p in prepared})==4,'replacement_count')
@@ -126,6 +144,18 @@ def selftest():
             try:validate(t,bad)
             except RuntimeError:pass
             else:raise AssertionError('unsafe_admission')
+    for old in OLD_SLIDES:
+        f={k:None for k in old['keys']}
+        i=old['current_order'];n=old['numbers'][0]
+        f.update({'PO_Output_ID':old['numbers'],'Platform Output':old['parent_output'],'Slide Name':old['name'],'Slide Number':i,'Final Image URL':old['final_url'],'Current Image URL':old['current_url'],'Google Drive File ID':old['drive_id'],'Asset_Family_Key':old['family'],'Review Status':'Final Approved','Approved For Final':True,'Shared_Asset_Approved':True,'Deleted From Carousel':False})
+        actual={**old,'fields':f}
+        refs=[None]*4;refs[i-1]=['old',old['family'],old['drive_id'],old['final_url'],'wrong source']
+        assert old_slide_matches(actual,old,refs)
+        assert not old_slide_matches({**actual,'fields':{**f,'FB_Photo_ID':'provider123'}},old,refs)
+        replacement={'airtable_record_id':'rec12345678901234','current_order':i,'fields':{'PO_Output_ID':[n],KEY:{'package_sha256':'1'*64}}}
+        archive=archived_old_slide(actual,[replacement],'2026-12-21T14:20:00Z')
+        assert archive['deleted_from_carousel'] is True and archive['fields']['Approved For Final'] is True and archive['fields']['Final Image URL']==old['final_url']
+        assert archive['fields']['SM_4630_Superseded_Approved_Source_v1']['original_approval_retained'] is True
     print('ISSUE4630_FIVE_REPLACEMENT_FIXTURE_PASS')
 def main(args):
     import requests
@@ -159,8 +189,8 @@ def main(args):
         links=by(batch(q,'production_request_outputs','platform_output_id',ids,'airtable_record_id,platform_output_id,production_request_id,content_item_id,platform,enabled,aspect_ratio',5),'platform_output_id')
         assets=by(batch(q,'media_assets','airtable_record_id',[s['record'] for s in allsource],ASSET,12),'airtable_record_id')
         active_or='('+','.join('fields->PO_Output_ID.cs.'+compact([t['n']]) for t in TARGETS)+')'
-        existing=read(q,'carousel_slides',{'deleted_from_carousel':'eq.false','or':active_or,'select':'airtable_record_id,fields->PO_Output_ID'},20)
-        need(existing==[],'unexpected_active_slides_do_not_override')
+        existing=by(read(q,'carousel_slides',{'deleted_from_carousel':'eq.false','or':active_or,'select':SLIDE+',updated_at'},20),'id')
+        need(set(existing)=={s['id'] for s in OLD_SLIDES},'unexpected_active_slides_do_not_override')
         deterministic=[sid(t['rid'],i) for t in TARGETS for i in range(1,5)]
         need(batch(q,'carousel_slides','airtable_record_id',deterministic,'airtable_record_id',20)==[],'existing_deterministic_ids_do_not_overwrite')
         # Complete all scope/rights/source checks before any storage or DB write.
@@ -174,6 +204,8 @@ def main(args):
             profile=profiles[t['profile']]['airtable_record_id'];need(REC.fullmatch(profile),'profile')
             need(all(eligible_asset(s,assets[s['record']],profile) and reqs[s['donor']]['variant_status']=='Ready' for s in GROUPS[t['group']]),'source_rights_and_donor_lineage')
             ready.append(t)
+        for expected in OLD_SLIDES:
+            n=expected['numbers'][0];need(old_slide_matches(existing[expected['id']],expected,refs[n]),'old_approved_slide_identity_or_provider_drift')
         drive=GoogleDriveClient();uploader=R2UploadClient();raw={}
         # Exact Drive bytes, no database media byte transfer. Only official app watermark.
         need(FALLBACK_SMALL_WATERMARK_DRIVE_ID=='1WQyd5W1__HkaEkWyC38IMErW8702Rd4u','official_brand_identity')
@@ -203,13 +235,25 @@ def main(args):
         mutation('POST','carousel_slides',{'on_conflict':'airtable_record_id'},allrows)
         actual=by(batch(q,'carousel_slides','airtable_record_id',deterministic,SLIDE,20),'airtable_record_id')
         need(len(actual)==20 and all(actual[s['airtable_record_id']]['fields']==s['fields'] and actual[s['airtable_record_id']]['current_order']==s['current_order'] and actual[s['airtable_record_id']]['deleted_from_carousel'] is False for s in allrows),'slide_readback')
+        # New review package fully linked. Supersede only the eight exact
+        # historical wrong-subject approved rows while the original parents
+        # still have DNP=true. Their past decision and source remain stored.
+        archived={}
+        for expected in OLD_SLIDES:
+            old=existing[expected['id']];body=archived_old_slide(old,allrows,at);archived[old['id']]=body
+            ack=mutation('PATCH','carousel_slides',{'id':'eq.'+old['id'],'updated_at':'eq.'+old['updated_at'],'deleted_from_carousel':'eq.false','select':'id'},body,True)
+            need(len(ack)==1 and ack[0]['id']==old['id'],'old_archive_cas_unconfirmed_do_not_replay')
+        retired=by(batch(q,'carousel_slides','id',list(archived),SLIDE,8),'id')
+        need(set(retired)==set(archived) and all(retired[i]['deleted_from_carousel'] is True and retired[i]['fields']==v['fields'] for i,v in archived.items()),'old_approval_history_retained')
+        live=by(read(q,'carousel_slides',{'deleted_from_carousel':'eq.false','or':active_or,'select':'airtable_record_id,fields'},20),'airtable_record_id')
+        need(set(live)==set(deterministic) and all(live[s['airtable_record_id']]['fields']==s['fields'] for s in allrows),'only_new_active_review_slides')
         for t,body in plans:
             row=before[t['id']];ack=mutation('PATCH','platform_outputs',{'id':'eq.'+row['id'],'updated_at':'eq.'+row['updated_at'],'do_not_publish':'eq.true','auto_publish_enabled':'eq.false','published_at':'is.null','studio_scheduled_at':'is.null','output_status':'eq.In Production','select':'id'},body,True)
             need(len(ack)==1 and ack[0]['id']==row['id'],'cas_unconfirmed_do_not_replay')
         after=by(batch(q,'platform_outputs','id',ids,'id,output_number,output_status,review_status,publish_status,auto_publish_enabled,do_not_publish,scheduled_post_date,studio_scheduled_at,published_at,output_title,marker:error_messages->'+KEY+',disposition:error_messages->'+DISPOSITION,5),'id')
         for t,body in plans:
             r=after[t['id']];need(r['output_status']=='Ready for Review' and r['review_status']=='Review Sent' and r['publish_status']=='Not Ready' and r['auto_publish_enabled'] is False and r['do_not_publish'] is False and not any(r.get(k) for k in ('scheduled_post_date','studio_scheduled_at','published_at')) and r['marker']==body['error_messages'][KEY] and r['disposition']==body['error_messages'][DISPOSITION] and r['output_title']==body['output_title'],'final_readback')
-        print('ISSUE4630_FIVE_REPLACEMENT_OUTCOME='+compact({'outputs':[t['n'] for t in ready],'review_ready':len(ready),'slides':len(actual),'source_assets':len(raw),'storage_objects':sum(map(len,cache.values())),'approval_actions':0,'schedule_actions':0,'provider_writes':0,'video_renders':0,'db':METRICS}),flush=True)
+        print('ISSUE4630_FIVE_REPLACEMENT_OUTCOME='+compact({'outputs':[t['n'] for t in ready],'review_ready':len(ready),'slides':len(actual),'superseded_slides':len(retired),'source_assets':len(raw),'storage_objects':sum(map(len,cache.values())),'approval_actions':0,'schedule_actions':0,'provider_writes':0,'video_renders':0,'db':METRICS}),flush=True)
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--qualifier');p.add_argument('--self-test',action='store_true');args=p.parse_args();selftest()
     if not args.self_test:main(args)
