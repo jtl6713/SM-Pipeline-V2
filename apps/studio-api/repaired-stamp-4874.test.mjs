@@ -34,3 +34,11 @@ test('reject incomplete, duplicate, historical, out-of-profile and changed evide
 test('loss of health after reservation cannot send',async()=>{
  const f=fixture();f.healthy=()=>!f.m.size;f.resume=()=>assert.fail();assert.equal((await run(idle,f)).attempted,0);
 });
+test('read or receipt outage does not strand the Production owner or replay',async()=>{
+ const f=fixture();
+ assert.equal((await run(idle,{...f,read:async()=>{throw Error('offline');}})).status,'scan_unavailable');
+ const put=f.bucket.put;
+ f.bucket.put=(k,v,opts)=>{if(opts.onlyIf.etagMatches)throw Error('ack lost');return put(k,v,opts);};
+ assert.equal((await run(idle,f)).attempted,1);
+ assert.equal((await run(idle,f)).attempted,0);
+});

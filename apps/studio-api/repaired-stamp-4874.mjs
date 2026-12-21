@@ -11,7 +11,13 @@ function valid(row){
 
 // Only after an empty, verified Submitted scan inside epoch-2 admission.
 // One reservation per logical job, including on timeout or lost acknowledgement.
-export async function resumeRepairedStamp(result,{bucket,read,healthy,resume}){
+export async function resumeRepairedStamp(result,deps){
+ // Read errors cannot strand the epoch owner. After a send, the immutable
+ // reservation remains authoritative even if its acknowledgement is lost.
+ try{return await evaluate(result,deps);}
+ catch{return {status:'scan_unavailable'};}
+}
+async function evaluate(result,{bucket,read,healthy,resume}){
  const base=sanitizeProductionAgentEvaluation(result);
  if(base.status!=='adapter_evaluated'||base.scanned||base.healthDeferred||!healthy())return result;
  const rows=await read();
@@ -39,7 +45,9 @@ export async function resumeRepairedStamp(result,{bucket,read,healthy,resume}){
       !payload.deferred_due_to_database_circuit&&payload.job?.job_id===row.job_id)state='accepted';
   }catch{/* Ambiguous delivery stays reserved. Never repeat a resume. */}
   if(state!=='accepted')report.deferred++;
-  await bucket.put(key,JSON.stringify({...record,state,observedAt:Date.now()}),{onlyIf:{etagMatches:claim.etag}});
+  try{
+   await bucket.put(key,JSON.stringify({...record,state,observedAt:Date.now()}),{onlyIf:{etagMatches:claim.etag}});
+  }catch{console.warn('4874 stamp receipt unavailable; reservation retained');}
   console.info('4874 committed stamp resume',row.job_id,state);
   return report;
  }
