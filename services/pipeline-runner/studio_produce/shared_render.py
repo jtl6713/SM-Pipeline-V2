@@ -342,6 +342,36 @@ def reservation_only_render_candidate(output: dict[str, Any], *, allow_unschedul
     return bool(scheduled or field_str(output, "Publish_Status") == "Ready to Publish" or unscheduled_story)
 
 
+def _needs_independent_fanout_reel(row, source):
+    """A settled sibling cannot donate its claim across a protected publish hold."""
+    from render.concurrent_claim import claim_marker
+    claim = claim_marker(source)
+    if not (claim and claim.get("state") == "settled" and claim.get("job_id")
+            and claim["job_id"] == field_str(source, "Remotion_Job_ID")
+            and field_str(source, "Render_Status") == "Rendered"
+            and field_str(source, "Output_Status") in {"Approved for Publishing", "Published"}
+            and (field_str(source, "Final_File_URL") or field_str(source, "Studio_Preview_URL"))):
+        return False
+    return (
+        field_str(row, "Platform") == "Facebook" and field_str(row, "Studio_Output_Type") == "Reel"
+        and field_str(row, "Output_Status") == "In Production"
+        and field_str(row, "Render_Status") == "Waiting in Render Queue"
+        and field(row, "Do_Not_Publish") is True and field(row, "Auto_Publish_Enabled") is False
+        and field_str(row, "Publish_Hold_Source") == "pipeline"
+        and field_str(row, "Publish_Hold_Reason") == "Recovery fanout requires separate safety verification before publishing."
+        and field_str(row, "Publish_Status") == "Not Ready"
+        and field_str(row, "Review_Status") in {"", "Pending"}
+        and claim_marker(row) is None
+        and not any(field_str(row, k) for k in (
+            "Studio_Selected_Photo_Render_Claim", "Remotion_Job_ID", "Remotion_Status_URL",
+            "Final_File_URL", "Studio_Preview_URL", "Test_Run_ID", "Production_Approved_At",
+            "Scheduled_Post_Date", "Studio_Scheduled_At", "YouTube_Scheduled_Publish_At",
+            "Published_At", "Platform_Post_ID", "Platform_Media_ID", "Platform_Post_URL",
+            "Publish_Started_At", "Last_Publish_Attempt_At", "Studio_Publish_Dispatch_At", "Publish_Locked_At"))
+        and all(field_str(row, k) in {"", "0"} for k in ("Publish_Attempt_Count", "Studio_Publish_Dispatch_Count"))
+    )
+
+
 def build_shared_render_plan(outputs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     plan: dict[str, dict[str, Any]] = {}
     grouped: dict[str, list[dict[str, Any]]] = {}
@@ -386,6 +416,11 @@ def build_shared_render_plan(outputs: list[dict[str, Any]]) -> dict[str, dict[st
         # contains multiple owners. Only unowned siblings follow the leader.
         other_owned = {row["id"] for row in group if row["id"] != canonical_id
                        and has_unreconciled_renderer_job(row)}
+        # Propagation refuses a held target. Keep the approved owner immutable
+        # and route an unclaimed recovery Reel through ordinary T1/R4/R5 once.
+        if not active_owners:
+            other_owned.update(row["id"] for row in group if row["id"] != canonical_id
+                               and _needs_independent_fanout_reel(row, canonical))
         for owner_id in other_owned:
             plan[owner_id] = {"role": "solo", "canonical_id": owner_id, "sibling_ids": []}
         sibling_ids = [row["id"] for row in group if row["id"] != canonical_id and row["id"] not in other_owned]
