@@ -37,3 +37,5 @@
 2026-12-21 CT — 0.10.1410-held-recovery-4630: Release merged #5416 Factory exact protected incident classification and action parity; no provider action or hold mutation.
 
 2026-12-21 CT — 0.10.1411-idea-location-parity-4874: Use the same existing narrated location qualification during Find Images counting, automatic selection and governed admission; preserve ordinary source gates.
+
+2026-12-21 CT — 0.10.1412-structured-location-4874: Release #5436 exact structured existing-photo locality qualification; keep all source and admission gates. No owner activation.
