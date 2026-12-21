@@ -874,7 +874,7 @@
     // Delete button in Repair must not destroy the only source of the package.
     if (card?.protected_media_rework === true || card?.meta_repair_required === true
       || card?.creative_qa_hold === true) return false;
-    if (isProductionRecoveryHold(card)) return false;
+    if (isProductionRecoveryHold(card, { includeFanout: false })) return false;
     if (candidate) return false;
     if (card?.kind === "idea") return true;
     if (card?.kind === "output") return true;
@@ -3442,13 +3442,14 @@
       && !card.platform_post_url;
   }
 
-  function isProductionRecoveryHold(card) {
+  function isProductionRecoveryHold(card, { includeFanout = true } = {}) {
     return card?.do_not_publish === true && (card.meta_repair_required === true
-      || (card.publish_hold_source === "pipeline" && [
-        "Recovery fanout requires separate safety verification before publishing.",
-        "Premature YouTube upload in this family. Require final approval before publishing.",
-        "Unapproved YouTube staging detected. Preserve remote receipt and require human review before release.",
-      ].includes(card.publish_hold_reason)));
+      || (card.publish_hold_source === "pipeline" && (
+        (includeFanout && card.publish_hold_reason === "Recovery fanout requires separate safety verification before publishing.")
+        || [
+          "Premature YouTube upload in this family. Require final approval before publishing.",
+          "Unapproved YouTube staging detected. Preserve remote receipt and require human review before release.",
+        ].includes(card.publish_hold_reason))));
   }
 
   function canReleaseForApproval(card) {
@@ -3517,7 +3518,7 @@
       if (reviewActionOutput && canReleaseForApproval(card)) {
         actions.push(`<button type="button" class="secondary-button" data-factory-release-approval="${esc(card.id)}" title="Operator-controlled release only. Does not approve, schedule, or publish.">Release for Approval</button>`);
       }
-      if (!isProductionRecoveryHold(card)) actions.push(`<button type="button" class="secondary-button" data-factory-send-back="${esc(card.id)}">Request Changes</button>`);
+      if (!isProductionRecoveryHold(card, { includeFanout: false })) actions.push(`<button type="button" class="secondary-button" data-factory-send-back="${esc(card.id)}">Request Changes</button>`);
     }
     if (attentionOutput && !isProductionRecoveryHold(card)) {
       actions.push(`<button type="button" class="primary-button" data-factory-make-ready="${esc(card.id)}" title="Open the exact output in Pipeline to correct its blocking condition. Does not bypass holds or approve publishing.">Fix / Make Ready</button>`);
