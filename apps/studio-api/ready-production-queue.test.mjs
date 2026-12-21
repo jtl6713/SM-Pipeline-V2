@@ -1110,6 +1110,11 @@ test("production completion reconciles exact saved plan with distinct Factory-re
   assert.equal(check([ig,pending]).complete,false);
   const held=make("recTt","TikTok","Multi-Photo",{Do_Not_Publish:true});
   assert.equal(check([ig,held]).complete,false);
+  assert.equal(check([ig,held]).plan_check_reason,"planned_output_operator_hold");
+  assert.equal(check([held]).plan_check_reason,"planned_output_missing");
+  assert.equal(check([ig,{...held,fields:{...held.fields,Studio_Render_Review_Hold_Active:true}}]).plan_check_reason,"planned_output_not_factory_ready");
+  assert.equal(check([ig,{...held,fields:{...held.fields,Factory_Review_Handoff_Safety_Hold_At:"2026-12-20T01:00:00Z"}}]).plan_check_reason,"planned_output_not_factory_ready");
+  assert.equal(check([ig,{...held,fields:{...held.fields,Thumbnail_URL:""}}]).plan_check_reason,"planned_output_not_factory_ready");
   assert.equal(check([ig,tt],{...request,fields:{...request.fields,Studio_Output_Plan_JSON:"{}"}}).complete,false);
   assert.equal(check([ig,tt],{...request,id:"recOther"}).complete,false);
   const stamp="2026-12-20T06:00:00.000Z";
@@ -1338,4 +1343,20 @@ test("#4874 overdue Factory continuation cannot be starved by the same profile's
   // due planning without a new scheduler, owner, or additional capacity.
   assert.deepEqual(select({...monitor,next_attempt_ms:now+180000}),["plan-ny","plan-miami"]);
   assert.deepEqual(select({...monitor,profile_id:"other"}),["plan-ny","monitor-ny"]);
+});
+
+test("operator-held-only monitoring retains the pending family with the longest existing review interval",async()=>{
+ const bucket=new FakeR2(),id="recReadyIdea000001",profile="recReadyProfile001";
+ const now=Date.parse("2026-12-21T03:00:00Z");
+ await readyProductionEnqueue(bucket,{ideaId:id,profileId:profile});
+ let lease=await readyProductionClaim(bucket,id,"held",now);
+ let job=await readyProductionFinishClaim(bucket,lease,{status:"awaiting_review",stage:"production_render_qa",
+   plan_check_reason:"planned_output_operator_hold",production_request_id:"recReadyReq000001"},now+10);
+ assert.equal(job.status,"awaiting_review");
+ assert.equal(job.plan_check_reason,"planned_output_operator_hold");
+ assert.equal(job.next_attempt_ms,now+10+300000);
+ lease=await readyProductionClaim(bucket,id,"inspect",job.next_attempt_ms);
+ job=await readyProductionFinishClaim(bucket,lease,{status:"awaiting_review",stage:"production_render_qa",
+   plan_check_reason:"planned_output_not_factory_ready",production_request_id:"recReadyReq000001"},now+300020);
+ assert.equal(job.next_attempt_ms,now+300020+180000);
 });

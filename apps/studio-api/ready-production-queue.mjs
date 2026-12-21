@@ -1,5 +1,5 @@
 import { WORKER_CLAIM_DENIALS } from "./worker-shared-admission.mjs";
-import { formalFactoryApprovalReady } from "./review-package-readiness.mjs";
+import { formalFactoryApprovalReady, factoryApprovalHoldReleaseEligibility } from "./review-package-readiness.mjs";
 /**
  * Durable Ready-to-produce dispatcher state.
  *
@@ -785,7 +785,7 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
     const retryDelay = status === "retry_wait"
       ? (repeatedParentWait ? parentWaitDelay(parentWaitCount) : deterministic ? assetWaitDelay(count) : Number(outcome.retry_delay_ms || readyProductionRetryDelayMs(value.attempts)))
       : status === "awaiting_review"
-        ? Math.max(60 * 1000, Math.min(5 * 60 * 1000, Number(outcome.review_poll_delay_ms) || 3 * 60 * 1000))
+        ? (outcome.plan_check_reason === "planned_output_operator_hold" ? 5 * 60 * 1000 : Math.max(60 * 1000, Math.min(5 * 60 * 1000, Number(outcome.review_poll_delay_ms) || 3 * 60 * 1000)))
         : 0;
     const next = {
       ...value,
@@ -980,12 +980,21 @@ export function readyProductionPlanCoverage(requestRecord, outputs, getField, is
     if(!row?.id||!r||!planned.has(r.key)||present.has(r.key)){ambiguous=true;continue;}
     present.set(r.key,row);
   }
+  let operatorHeld=0;
   for(const [key,label] of planned){
     if(!present.has(key))result.missing_output_routes.push(label);
-    else if(!isReady([present.get(key)])&&!readyProductionPriorApproval(present.get(key)))result.pending_output_routes.push(label);
+    else if(!isReady([present.get(key)])&&!readyProductionPriorApproval(present.get(key))){
+      const row=present.get(key);
+      result.pending_output_routes.push(label);
+      // A complete package with an explicit, operator-releasable publishing
+      // hold is not a render/producer failure. Reuse the existing conservative
+      // release preflight solely for classification, never for authorization.
+      if(factoryApprovalHoldReleaseEligibility(row).eligible)operatorHeld++;
+    }
   }
   result.plan_check_reason=ambiguous?"output_identity_or_route_conflict":result.missing_output_routes.length?"planned_output_missing":
-    result.pending_output_routes.length?"planned_output_not_factory_ready":"all_planned_outputs_factory_ready";
+    result.pending_output_routes.length?(operatorHeld===result.pending_output_routes.length
+      ?"planned_output_operator_hold":"planned_output_not_factory_ready"):"all_planned_outputs_factory_ready";
   result.complete=result.plan_check_reason==="all_planned_outputs_factory_ready";
   return result;
 }
