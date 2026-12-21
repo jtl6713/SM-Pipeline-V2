@@ -130,6 +130,7 @@ def selftest():
         try: validate({**r,**variant},t)
         except ValueError: pass
         else: raise AssertionError("unsafe_mutation_admitted")
+    fixture_apply_test()
     print("ISSUE4630_EXACT_SIX_METADATA_CAS_SELFTEST=PASS")
 
 def request(method,params,body=None):
@@ -181,6 +182,33 @@ def apply(governor):
             row=after.get(t["id"],{})
             if preserved(before[t["id"]],row): outcomes[n]["status"]="readback_matches_but_write_ownership_unconfirmed"
     return {"outcomes":list(outcomes.values()),"db_measurement":dict(BUDGET),"max_supabase_calls":8,"max_supabase_rows":18,"proof_run":50724106187,"provider_writes":0,"approval_actions":0,"schedule_actions":0,"hold_releases":0}
+
+def fixture_apply_test():
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    import contextlib, copy
+    governor=SimpleNamespace(recovery_read_only_active=lambda:False,circuit_open=lambda:False)
+    def fixture(t):
+        return {"id":t["id"],"output_number":t["num"],"content_profile_id":t["profile"],"platform":t["platform"],"platform_output_type":TYPE[t["platform"]],"updated_at":t["revision"],"output_status":"In Production","render_status":"Native Photo Route","publish_status":"Not Ready","do_not_publish":True,"auto_publish_enabled":False,"selected_clip_count":4,"repair_marker":{"issue":2563,"operation":"false_human_revision_reclassification","reason":"production_media_recovery_required","publishing_authorized":False}}
+    for mode in ("success","ambiguous","stale"):
+        db={t["id"]:fixture(t) for t in TARGETS};calls=[]
+        if mode=="stale":db[TARGETS[0]["id"]]["updated_at"]="changed"
+        def read():
+            return copy.deepcopy(db)
+        def write(method,params,body):
+            assert method=="PATCH" and set(body)==set(PATCH)|{"updated_at"}
+            ident=params["id"].removeprefix("eq.")
+            assert params["updated_at"]=="eq."+db[ident]["updated_at"] and params["do_not_publish"]=="eq.true"
+            calls.append(ident)
+            if mode=="ambiguous" and len(calls)==2: raise ValueError("patch_result_unconfirmed")
+            db[ident].update(body);return [copy.deepcopy(db[ident])]
+        with patch.dict(globals(),{"get_exact":read,"request":write}):
+            with contextlib.redirect_stdout(__import__("io").StringIO()):result=apply(governor)
+        states=[o["status"] for o in result["outcomes"]]
+        if mode=="success":assert len(calls)==6 and states==["verified_metadata_repaired"]*6
+        elif mode=="stale":assert len(calls)==5 and states==["safely_skipped"]+["verified_metadata_repaired"]*5
+        else:assert len(calls)==2 and states==["verified_metadata_repaired","write_unconfirmed_stop"]+["not_attempted"]*4
+        assert all(r["do_not_publish"] is True and r["auto_publish_enabled"] is False for r in db.values())
 
 def main():
     from dotenv import load_dotenv
