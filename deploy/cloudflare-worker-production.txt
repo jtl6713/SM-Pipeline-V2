@@ -39,3 +39,5 @@
 2026-12-21 CT — 0.10.1411-idea-location-parity-4874: Use the same existing narrated location qualification during Find Images counting, automatic selection and governed admission; preserve ordinary source gates.
 
 2026-12-21 CT — 0.10.1412-structured-location-4874: Release #5436 exact structured existing-photo locality qualification; keep all source and admission gates. No owner activation.
+
+2026-12-21 CT — 0.10.1413-legacy-owned-gallery-4630: Enable verified legacy-owned native gallery fresh Factory approval when typed production-request lineage is genuinely absent; preserve independent source, provider, approval and scheduling guards.

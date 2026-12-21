@@ -171,7 +171,11 @@ const geometryQa = bag => bag?.SM_Quality_Gallery_Geometry_v1 ||
   bag?.SM_NYC_Shared_Small_Watermark_20261122;
 const STUDIO_GALLERY = "SM_Studio_Native_Gallery_2873";
 const STUDIO_APPROVAL = "SM_Factory_Studio_Gallery_Approval_2873";
-const slideSha = slide => slide.fields?.[STUDIO_GALLERY]?.sha256 || sourceQa(slide.fields)?.verified_branded_sha256 ||
+const LEGACY_OWNED = "SM_4630_Legacy_Owned_Replacement_v1";
+const LEGACY_FERRY = "SM_4630_Ferry_Distinct_Owned_Replacement_v1";
+const LEGACY_APPROVAL = "SM_Factory_Legacy_Owned_Gallery_Approval_v1";
+const legacyMarkerKey = bag => bag?.[LEGACY_OWNED] ? LEGACY_OWNED : bag?.[LEGACY_FERRY] ? LEGACY_FERRY : null;
+const slideSha = slide => slide.fields?.[STUDIO_GALLERY]?.sha256 || slide.fields?.[legacyMarkerKey(slide.fields)]?.sha256 || sourceQa(slide.fields)?.verified_branded_sha256 ||
   siblingMarker(slide.fields)?.prior_verified_media_evidence?.verified_branded_sha256;
 
 export function siblingGalleryReviewEligible(output) {
@@ -349,7 +353,104 @@ export async function preflightStudioOwnerGallery(env, output) {
   return {slides,pending:slides.filter(s=>s.fields["Approved For Final"]!==true).length,studioOwned:true};
 }
 
+// Legacy canonical outputs pre-date typed production-request lineage. An exact
+// service-owned recovery receipt and current catalog/byte proof can stage media
+// for a NEW authenticated review; never fabricate a production request or inherit
+// the superseded gallery's human approval. Unmarked outputs have zero extra reads.
+export async function preflightLegacyOwnedGallery(env, output) {
+  const bag=output?.error_messages||{}, key=legacyMarkerKey(bag);
+  if (!key) return null;
+  const m=bag[key], selected=output.selected_assets, clips=selected?.selected_clips, count=output.selected_clip_count;
+  const v=bag.SM_4630_Current_Visibility_Review_Handoff_v1||{};
+  const deny=reason=>{throw Error("Native gallery publication blocked: native_gallery_legacy_owned_"+reason+" (output #"+output.output_number+")");};
+  if (!UUID.test(String(output.id||""))||!REC.test(String(output.airtable_record_id||""))||
+      !UUID.test(String(output.content_item_id||""))||!UUID.test(String(output.content_profile_id||""))||
+      !Number.isSafeInteger(output.output_number)||output.output_number<1||
+      !["Instagram Carousel","Facebook Photo Set"].includes(output.platform_output_type)||
+      (output.platform_output_type==="Instagram Carousel"? output.platform!=="Instagram":output.platform!=="Facebook")||
+      m.legacy_request_id_absent!==true||m.owner_selection_claimed!==false||
+      m.fresh_authenticated_approval_required!==true||m.publishing_authorized!==false||m.provider_writes!==0||
+      !SHA256.test(String(m.package_sha256||""))||!Number.isFinite(Date.parse(m.at||""))||
+      !Number.isFinite(Date.parse(output.updated_at||""))||
+      v.actual_provider_attempt_count_was_absent!==true||v.provider_writes!==0||
+      v.publishing_authorized!==false||v.historical_nonpublication_proved!==false||
+      v.fresh_authenticated_approval_required!==true||v.replacement_receipt!==key||
+      v.current_visible_page_album_and_caption_reconciliation?.correct_owner!==true||
+      v.current_visible_page_album_and_caption_reconciliation?.published_posts_bounded_complete!==true||
+      v.current_visible_page_album_and_caption_reconciliation?.exact_caption_match!==false||
+      v.current_visible_page_album_and_caption_reconciliation?.complete_album_match!==false||
+      !m.prior_selected_assets||!Array.isArray(m.prior_render_clip_list)||
+      selected?.authority!=="verified_owned_catalog_recovery_proposal"||selected.production_request_record_id||
+      selected[key]?.package_sha256!==m.package_sha256||selected[key]?.legacy_request_id_absent!==true||
+      selected[key]?.human_approval_required!==true||!Array.isArray(clips)||!Number.isInteger(count)||
+      count<2||count>10||clips.length!==count||!Array.isArray(m.sources)||m.sources.length!==count||
+      clips[0]?.is_cover!==true||clips.slice(1).some(c=>c.is_cover===true)||
+      output.aspect_ratio!=="4:5"||output.do_not_publish!==false||output.auto_publish_enabled!==false||
+      output.output_status!=="Ready for Review"||output.review_status!=="Review Sent"||
+      output.publish_status!=="Not Ready"||output.render_status!=="Native Photo Route"||output.test_run_id||
+      output.published_at||output.scheduled_post_date||output.studio_scheduled_at||
+      output.youtube_scheduled_publish_at||output.platform_post_url||output.platform_publish_response||
+      output.platform_publish_response_text||output.publish_hold_reason||output.publish_hold_source||output.publish_hold_set_at||
+      bag.Studio_Render_Review_Hold_Active||bag.Factory_Review_Handoff_Safety_Hold_At||
+      bag.SM_2618_Creative_QA_Hold?.publishing_permitted===false||
+      ["Studio_Publish_Dispatch_At","Studio_Publish_Dispatch_Note","Publish_Started_At","Last_Publish_Attempt_At",
+        "Publish_Locked_By","Publish_Locked_At","Platform_Post_ID","Platform_Media_ID","IG_Carousel_Parent_Container_ID",
+        "IG_Carousel_Published_Media_ID"].some(k=>String(bag[k]??"").trim())||
+      ["Studio_Publish_Dispatch_Count","Publish_Attempt_Count","IG_Carousel_Parent_Poll_Attempt_Count"].some(k=>Number(bag[k]||0)!==0))
+    deny("review_identity_invalid");
+  const fingerprint=[...new Uint8Array(await crypto.subtle.digest("SHA-256",
+    new TextEncoder().encode(JSON.stringify(clips.map(c=>[c.order,c.media_asset_record_id,c.google_drive_file_id,c.url,c.sha256])))))]
+    .map(x=>x.toString(16).padStart(2,"0")).join("");
+  if (fingerprint!==m.package_sha256||clips.some((c,i)=>{
+    const a=m.sources[i];
+    return a?.record!==c.media_asset_record_id||a?.id!==c.google_drive_file_id||
+      !SHA256.test(String(a.sha256||""))||a.final_sha256!==c.sha256||
+      !SHA256.test(String(c.sha256||""))||!CDN.test(c.url)||!c.url.endsWith(c.sha256+".jpg");
+  })||new Set(m.sources.map(a=>a.sha256)).size!==count) deny("revision_mismatch");
+  // Verify current legacy lineage; absence is certifiable without an invented request.
+  const parents=await supabaseRest(env,"content_items?id=eq."+encodeURIComponent(output.content_item_id)
+    +"&select=id,airtable_record_id,content_profile_id,production_request_id&limit=2");
+  if (!Array.isArray(parents)||parents.length!==1||parents[0].id!==output.content_item_id||
+      !REC.test(String(parents[0].airtable_record_id||""))||parents[0].content_profile_id!==output.content_profile_id||
+      parents[0].production_request_id!==null) deny("parent_lineage_invalid");
+  const links=await supabaseRest(env,"production_request_outputs?platform_output_id=eq."+encodeURIComponent(output.id)
+    +"&select=id&limit=1");
+  if (!Array.isArray(links)||links.length!==0) deny("unexpected_production_request_link");
+  const slides=await readNycOwnerGallerySlides(env,output);
+  const technical=inspectNativeGalleryPublicationPackage(output,slides.map(s=>({...s,fields:{...s.fields,Shared_Asset_Approved:true,"Approved For Final":true}})));
+  if (!technical.eligible) deny("linked_package_invalid");
+  for (let i=0;i<slides.length;i++){
+    const slide=slides[i],f=slide.fields||{},proof=f[key],approval=f[LEGACY_APPROVAL];
+    if(!UUID.test(String(slide.id||""))||!slide.updated_at||!REC.test(String(slide.airtable_record_id||""))||
+       proof?.package_sha256!==m.package_sha256||proof?.sha256!==clips[i].sha256||
+       proof?.source_sha256!==m.sources[i].sha256||proof?.human_approval_required!==true||
+       !oneLink(f["Content Item"],parents[0].airtable_record_id)||
+       f["Is Cover"]!==(i===0)||f.Asset_4x5_Public_Status!=="Ready"||
+       f.IG_Public_Asset_Status!=="Ready"||f.IG_Public_Asset_URL!==clips[i].url||
+       f.FB_Photo_ID||f.IG_Child_Container_ID)deny("slide_evidence_invalid");
+    const pending=f["Approved For Final"]===false&&f.Shared_Asset_Approved===false&&f["Review Status"]==="Review Sent";
+    const approved=f["Approved For Final"]===true&&f.Shared_Asset_Approved===true&&f["Review Status"]==="Final Approved"&&
+      approval?.package_sha256===m.package_sha256&&approval.source_sha256===proof.sha256&&
+      USER_RECORD.test(String(approval.actor_record_id||""))&&approval.provider_writes===0;
+    if(!(pending||approved))deny("slide_review_state_invalid");
+  }
+  const profiles=await supabaseRest(env,"content_profiles?id=eq."+encodeURIComponent(output.content_profile_id)
+    +"&select=airtable_record_id&limit=2");
+  if (!Array.isArray(profiles)||profiles.length!==1||!REC.test(String(profiles[0].airtable_record_id||""))) deny("profile_invalid");
+  // Only required metadata leaves Supabase. Media bytes are verified on the
+  // CDN upon a genuine authenticated finalization, never from database blobs.
+  const assets=await supabaseRest(env,"media_assets?airtable_record_id=in.("+clips.map(c=>encodeURIComponent(c.media_asset_record_id)).join(",")+")"
+    +"&select=airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,rights:metadata->>rights_status,profile:metadata->>content_profile_airtable_id&limit=11");
+  if (!Array.isArray(assets)||assets.length!==count||clips.some(c=>{
+    const a=assets.find(v=>v.airtable_record_id===c.media_asset_record_id);
+    return !a||a.active!==true||a.do_not_use!==false||a.asset_status!=="Available"||
+      a.google_drive_file_id!==c.google_drive_file_id||a.rights!=="Owned"||a.profile!==profiles[0].airtable_record_id;
+  })) deny("source_rights_or_identity_invalid");
+  return {slides,pending:slides.filter(s=>s.fields["Approved For Final"]!==true).length,legacyOwned:true,legacyKey:key};
+}
+
 export async function preflightNycOwnerGalleryApproval(env, output) {
+  if (legacyMarkerKey(output?.error_messages)) return preflightLegacyOwnedGallery(env,output);
   if (output?.error_messages?.[STUDIO_GALLERY]) return preflightStudioOwnerGallery(env, output);
   if (siblingGalleryReviewEligible(output)) return preflightSiblingGallery(env,output);
   if (!nycOwnerGalleryApprovalEligible(output)) return null;
@@ -398,20 +499,23 @@ export async function finalizeNycOwnerGalleryOnFactoryClick(env, output, {
     throw Error("Original Factory intent recovery: gallery revision changed; fresh review required");
   }
   if (!proof || !proof.pending) return proof;
+  if (proof.legacyOwned && originalIntentRecovery) throw Error("Legacy owned replacement requires a new authenticated approval, not historical intent replay");
   // A historic Failed/accepted batch must never silently consent to NEW
   // corrected slides. Require the Factory request itself to postdate the
   // explicit owner hold release recorded on the canonical output.
   if (!USER_RECORD.test(String(approvedByUserRecordId || ""))
       || !/^[A-Za-z0-9_-]{8,128}$/.test(String(requestId || ""))
       || !Number.isFinite(Date.parse(String(submittedAt || "")))
-      || (proof.studioOwned
+      || (proof.legacyOwned
+        ? Date.parse(submittedAt) < Math.max(Date.parse(output.error_messages[proof.legacyKey].at),Date.parse(output.updated_at))
+        : proof.studioOwned
         ? Date.parse(submittedAt) < Date.parse(output.error_messages[STUDIO_GALLERY].prepared_at)
         : (!Number.isFinite(Date.parse(String(output.publish_hold_released_at || "")))
           || Date.parse(submittedAt) < Date.parse(output.publish_hold_released_at)))
       || (proof.siblingRepair && Date.parse(submittedAt)<Date.parse(siblingMarker(output.error_messages).at))) {
     throw Error("Native gallery final approval requires a new authenticated Factory submitter and request AFTER the owner hold release");
   }
-  if (proof.siblingRepair || proof.studioOwned) {
+  if (proof.siblingRepair || proof.studioOwned || proof.legacyOwned) {
     // Fresh public bytes, bounded to one image at a time; no provider calls.
     for(const slide of proof.slides) await verifySiblingGalleryBytes(slide);
   }
@@ -424,7 +528,8 @@ export async function finalizeNycOwnerGalleryOnFactoryClick(env, output, {
       "Approved For Final": true,
       Shared_Asset_Approved: true,
       "Review Status": "Final Approved",
-      [proof.studioOwned ? STUDIO_APPROVAL : "SM_Factory_NYC_Final_Slide_Approval_2371"]: {
+      [proof.legacyOwned ? LEGACY_APPROVAL : proof.studioOwned ? STUDIO_APPROVAL : "SM_Factory_NYC_Final_Slide_Approval_2371"]: {
+        ...(proof.legacyOwned ? {package_sha256:output.error_messages[proof.legacyKey].package_sha256} : {}),
         ...(proof.studioOwned ? {package_sha256:output.error_messages[STUDIO_GALLERY].package_sha256} : {}),
         at: now,
         actor_record_id: approvedByUserRecordId,
