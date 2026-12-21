@@ -1,7 +1,7 @@
 import {PRIORITY_OWNERS} from './recovery-priority-admission.mjs';
 import {repairPreDue} from './recovery-prevention.mjs';
 import {readRecoveryShadowInventory} from './home-dashboard-cache.mjs';
-import {validateInventory} from '../studio-recovery-worker/shadow.mjs';
+import {validPredueObservation} from './recovery-shadow-predue.mjs';
 import {PRE_DUE_KEY} from './predue-readiness.mjs';
 import {runPreDueWeedRepair} from './predue-weed.mjs';
 import {factorySupabaseApprovalRows} from './factory-supabase-approval.mjs';
@@ -123,7 +123,11 @@ export async function runRecoveryPreDue(env,scheduledAt){
    admit:execute=>runPriorityAdmission(bucket,'past_due','agent',scheduledAt,execute,{healthy}),
    readSnapshot:async()=>{
      if(!await exactAgentScope(env))throw Error('scope_unverified');
-     return validateInventory(await readRecoveryShadowInventory(bucket,PROFILES.split(',').map(id=>({id}))),Date.now());
+     // readRecoveryShadowInventory checks the complete pinned Home membership.
+     const snapshot=await readRecoveryShadowInventory(bucket,PROFILES.split(',').map(id=>({id})));
+     if(!validPredueObservation(snapshot.predueObservation,snapshot.profiles,Date.now()))
+       return {...snapshot,predueObservation:null};
+     return snapshot;
    },
    readReadiness:async()=> (await bucket.get(PRE_DUE_KEY))?.json(),
    repair:readiness=>runPreDueWeedRepair(env,{
