@@ -18,10 +18,16 @@ test("#2618: Factory Repair prominently displays exact media correction reason a
 
 test("#2618: Delete disabled for all held creative QA outputs including previously approved", () => {
   const source = js.slice(js.indexOf("function canDelete("),js.indexOf("function canPreview("));
-  const canDelete = vm.runInNewContext(source + "\ncanDelete");
+  const helper = js.slice(js.indexOf("function isProductionRecoveryHold("),js.indexOf("function canReleaseForApproval("));
+  const canDelete = vm.runInNewContext(source + "\n" + helper + "\ncanDelete");
   assert.equal(canDelete({kind:"output",creative_qa_hold:true,do_not_publish:true,output_status:"Approved for Publishing"}),false);
   assert.equal(canDelete({kind:"output",creative_qa_hold:true,do_not_publish:true,output_status:"Ready for Review"}),false);
   assert.equal(canDelete({kind:"output",creative_qa_hold:false}),true);
+  assert.equal(canDelete({kind:"output",do_not_publish:true,meta_repair_required:true}),false);
+  const incident={kind:"output",do_not_publish:true,publish_hold_source:"pipeline",
+    publish_hold_reason:"Premature YouTube upload in this family. Require final approval before publishing."};
+  assert.equal(canDelete(incident),false);
+  assert.equal(canDelete({...incident,do_not_publish:false}),true);
 });
 
 test("#2618: creative holds cannot enter browser approval, held creative acceptance or hold-release path", () => {

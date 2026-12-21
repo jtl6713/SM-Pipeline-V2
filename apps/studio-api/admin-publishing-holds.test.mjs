@@ -270,3 +270,16 @@ test("explicit creative QA source cannot be released even with an authenticated 
   }
   assert.equal(classifyAdminPublishingHold({...row(),publish_hold_source:"pipeline"}).releasable,true);
 });
+
+test("pipeline premature YouTube family hold cannot be released through generic admin",()=>{
+  for(const reason of [
+    "Premature YouTube upload in this family. Require final approval before publishing.",
+    "Unapproved YouTube staging detected. Preserve remote receipt and require human review before release.",
+  ]){
+    const result=classifyAdminPublishingHold({...row(),do_not_publish:true,output_status:"Ready for Review",
+      review_status:null,publish_status:"Not Ready",publish_hold_source:"pipeline",publish_hold_reason:reason,
+      error_messages:{},platform_publish_response:null});
+    assert.equal(result.releasable,false);
+    assert.match(result.block_reason,/reconcile the exact premature YouTube staging/);
+  }
+});

@@ -105,3 +105,35 @@ test("#2563 recovery query is independent of Changes Requested and preserved in 
   assert.match(factory,/Studio repair required/);
   assert.match(factory,/Studio repair required · Publishing held/);
 });
+
+test("LA historical media repair remains system-owned after premature Ready for Review",()=>{
+  const source=row({output_status:"Ready for Review"});
+  assert.equal(metaReviewRecoverySourceRow(source),true);
+  assert.equal(metaReviewRecoveryShapedRecord(shaped(source)),true);
+  const summary=metaReviewRecoverySummary(shaped(source));
+  const candidate={id:REC,kind:"output",output_status:"Ready for Review",render_status:"Rendered",
+    review_package_ready:true,do_not_publish:true,auto_publish_enabled:false,meta_repair_required:true,
+    meta_repair_reason:summary.category,meta_repair_next_step:summary.next_step};
+  assert.equal(classifyFactoryLane(candidate),"manual");
+  assert.equal(factoryCardFromRow(candidate).review_package_ready,false);
+  assert.equal(factoryCardFromRow(candidate).studio_owned_exception,true);
+  assert.equal(classifyFactoryLane({...candidate,meta_repair_required:false,do_not_publish:false}),"needs_eyes");
+  assert.equal(metaReviewRecoverySourceRow({...source,do_not_publish:false}),false);
+  assert.equal(metaReviewRecoverySourceRow({...source,review_status:"Approved"}),false);
+  assert.equal(metaReviewRecoverySourceRow({...source,error_messages:{[META_REVIEW_RECOVERY_MARKER]:{...marker,reason:"provider_preflight_required"}}}),false);
+});
+test("premature YouTube family fence is visible under System Recovery, never publishing approval",()=>{
+  for(const reason of [
+    "Premature YouTube upload in this family. Require final approval before publishing.",
+    "Unapproved YouTube staging detected. Preserve remote receipt and require human review before release.",
+  ]){
+    const candidate={id:REC,kind:"output",output_status:"Ready for Review",render_status:"Rendered",
+      review_package_ready:true,do_not_publish:true,auto_publish_enabled:false,publish_hold_source:"pipeline",
+      publish_hold_reason:reason};
+    assert.equal(classifyFactoryLane(candidate),"manual");
+    const card=factoryCardFromRow(candidate);
+    assert.equal(card.studio_owned_exception,true);
+    assert.equal(card.can_approve,false);
+    assert.equal(classifyFactoryLane({...candidate,do_not_publish:false}),"needs_eyes");
+  }
+});
