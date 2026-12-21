@@ -1,4 +1,6 @@
 /** #2735 Supabase-only, exact-output Administration publishing hold controls. */
+import { pipelineYoutubeIncidentHold } from "./factory-recovery-hold.mjs";
+
 const REC = /^rec[A-Za-z0-9]{14}$/;
 const UUID = /^[0-9a-f-]{36}$/i;
 const str = value => String(value ?? "").trim();
@@ -88,6 +90,9 @@ export function classifyAdminPublishingHold(row) {
   if (str(row?.publish_hold_source)==="pipeline" &&
       reason==="Recovery fanout requires separate safety verification before publishing.") {
     return block("Production recovery: media verification is incomplete. Studio must verify the current recovered output before it can be approved. No action is required from you.");
+  }
+  if (pipelineYoutubeIncidentHold(row)) {
+    return block("Production recovery: Studio must reconcile the exact premature YouTube staging and preserve provider evidence before release. No action is required from you.");
   }
   // A creative QA hold is owned by the corrective-media workflow, not the
   // generic administrator release control. An existing approval may refer to
