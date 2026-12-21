@@ -33,3 +33,5 @@
 2026-12-21 CT — 0.10.1408-committed-stamp-4874: Resume one verified repaired stamp job under Production Agent ownership.
 
 2026-12-21 CT — 0.10.1409-story-poll-identity-4874: Bind saved Story poll no-op to exact container and scheduled generation, respect current retry and lock policy, and retain bounded delta recovery.
+
+2026-12-21 CT — 0.10.1410-held-recovery-4630: Release merged #5416 Factory exact protected incident classification and action parity; no provider action or hold mutation.
