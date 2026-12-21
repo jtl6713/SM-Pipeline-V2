@@ -5,7 +5,9 @@ from urllib.parse import quote
 from urllib.error import HTTPError
 from pathlib import Path
 SOURCE="chicagoshining-studio-api"
-SCOPE={"2612":"rec8NSGmpRxgTJxg3","2726":"recJzPmXMsh8v5CK7","2730":"recjuTZF0yTuriG6R","2779":"recMQaDvhT3aRwdrO","2800":"recbEwC9KhJAGptb6","2806":"recdt8DCLLH6VdNVu"}
+# Exact original seven and five unresolved, separately tracked families. No list.
+SCOPE={"2612":"rec8NSGmpRxgTJxg3","2726":"recJzPmXMsh8v5CK7","2730":"recjuTZF0yTuriG6R","2731":"recIV4WRgXrVMDYlt","2732":"rece9O5Xsnyxf00xr","2734":"recaqxmhGEcRY2RBw","2736":"reczGgyAGWBYU8twq","2771":"recaLiomwDRC2CUhu","2794":"recnWmPeJG9nIE5nG","2800":"recbEwC9KhJAGptb6","2806":"recdt8DCLLH6VdNVu","2810":"reclWRgrGRtczbdia"}
+EXPECTED_REQUESTS={"2612":"recmwY7jYYQ2284eC","2726":"recI6K8qaiHA7e6VU","2730":"recZpCyI1d6oVWFxQ","2731":"recquOnbdLBmq8xQm","2732":"recuhWyU87N7adsoh","2734":"rec3hyPPD130IQbqE","2736":"recKSOGHbVaWpSsb8","2771":"rec52Aulk3HJegJCU","2794":"recGRguoq1bpdSPL4"}
 batch_status=runpy.run_path("repair/scripts/recovery-priority-native-readback-4874.py")["batch_status"]
 def classify(error):
     if not isinstance(error,str) or not error:return []
@@ -19,7 +21,7 @@ def classify(error):
                 if len(lit.strip())>=14 and lit.strip().lower() in error.lower():
                     matches.append(f.name+"#"+str(n))
     return matches[:16]
-def queue_evidence(job,key):
+def queue_evidence(job,key,expected_request=None):
     result=batch_status(job,key)
     if not isinstance(job,dict) or job.get("idea_id")!=key:return result
     # The general observer omits stage names containing digits, notably I4.
@@ -27,6 +29,18 @@ def queue_evidence(job,key):
         result["stage"]=job["stage"]
     result["request_bound"]=bool(re.fullmatch(r"rec[A-Za-z0-9]{14}",str(job.get("production_request_id") or "")))
     result["revision_bound"]=bool(re.fullmatch(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",str(job.get("selected_photo_revision") or ""),re.I))
+    if expected_request is not None:
+        result["original_request_match"]=job.get("production_request_id")==expected_request
+    stamp=job.get("updated_at")
+    if isinstance(stamp,str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z",stamp):
+        result["updated_at"]=stamp
+    # Route identifiers are never emitted. Only count distinct, bounded strings
+    # from the existing plan monitor; absent/malformed evidence stays unknown.
+    for field in ("missing_output_routes","pending_output_routes"):
+        values=job.get(field)
+        if isinstance(values,list) and len(values)<=100 and all(isinstance(v,str) and 0<len(v)<=200 for v in values):
+            if len(values)==len(set(values)):
+                result[field+"_count"]=len(values)
     result["tags"]=classify(job.get("last_error"))
     return result
 
@@ -39,7 +53,21 @@ def main():
     assert queue_evidence({"idea_id":"wrong"},key)=={"state":"unverified"}
 
     assert classify("not defined PII")==["not defined"]
-    assert len(SCOPE)==6 and len(set(SCOPE.values()))==6
+    assert len(SCOPE)==12 and len(set(SCOPE.values()))==12
+    assert set(EXPECTED_REQUESTS)<=set(SCOPE)
+    original="rec00000000000001"
+    fixture={"idea_id":key,"status":"awaiting_review","stage":"production_render_qa",
+             "production_request_id":original,"output_count":3,"expected_output_count":4,
+             "missing_output_routes":["private route"],"pending_output_routes":["private second route"],
+             "updated_at":"2026-12-21T03:00:00.000Z"}
+    out=queue_evidence(fixture,key,original)
+    assert out["original_request_match"] and out["output_count"]==3 and out["expected_output_count"]==4
+    assert out["missing_output_routes_count"]==1 and out["pending_output_routes_count"]==1
+    assert out["updated_at"]==fixture["updated_at"] and "private" not in str(out) and original not in str(out)
+    fixture["missing_output_routes"]=["duplicate","duplicate"]
+    fixture["pending_output_routes"]=[{"private":"object"}]
+    out=queue_evidence(fixture,key,"rec00000000000002")
+    assert not out["original_request_match"] and "missing_output_routes_count" not in out and "pending_output_routes_count" not in out
     if "--check" in sys.argv:return
     assert os.environ["GITHUB_REF"]=="refs/heads/main" and os.environ["GITHUB_EVENT_NAME"]=="push"
     account=os.environ["CLOUDFLARE_ACCOUNT_ID"]; token=os.environ["CLOUDFLARE_API_TOKEN"]
@@ -78,7 +106,7 @@ def main():
             if str(e)!="cloudflare_read_http_404":raise
             batch[n]={"state":"missing"}
             continue
-        batch[n]=queue_evidence(job,key)
+        batch[n]=queue_evidence(job,key,EXPECTED_REQUESTS.get(n))
     pin(SOURCE,expected_source)
     print("EVIDENCE="+json.dumps(batch))
 if __name__=="__main__":main()
