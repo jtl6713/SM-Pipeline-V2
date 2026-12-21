@@ -13,6 +13,32 @@ async function read(url, headers, fetchHealth) {
   return null;
 }
 
+// A fixed-size, read-only summary of the job records already returned by /health.
+// Count distinct renderer job IDs, not platform outputs or internal child retries.
+// Retained records are not guaranteed to cover a process restart; do not assert complete history.
+const HOUR = 3600000;
+export function hourlyRenderHistory(jobs, now) {
+  if (!Array.isArray(jobs) || !Number.isSafeInteger(now)) return null;
+  const start = Math.floor(now / HOUR) * HOUR - 23 * HOUR;
+  const buckets = Array.from({length:24}, () => [0,0,0]);
+  const seen = new Set();
+  function add(value, column) {
+    const at = typeof value === "string" ? Date.parse(value) : NaN;
+    if (!Number.isFinite(at) || at < start || at > now) return;
+    buckets[Math.floor((at-start)/HOUR)][column]++;
+  }
+  for (const job of jobs) {
+    if (typeof job?.jobId !== "string" || !job.jobId || seen.has(job.jobId)) continue;
+    seen.add(job.jobId);
+    add(job.createdAt, 0);
+    // Public health status is receipt-aware for managed renders. Never infer a
+    // terminal event from a retry, a missing job or a rejected submission.
+    if (job.status === "completed") add(job.completedAt || job.updatedAt, 1);
+    else if (job.status === "failed") add(job.updatedAt, 2);
+  }
+  return {start,buckets};
+}
+
 export async function sampleActivity(env, fetchHealth) {
   const origin = String(env.PIPELINE_RUNNER_URL || "").trim().replace(/\/+$/, "");
   const secret = String(env.PIPELINE_RUNNER_SHARED_SECRET || "").trim();
@@ -26,8 +52,11 @@ export async function sampleActivity(env, fetchHealth) {
   const max = count(h?.remotionMaxConcurrent);
   const verified = c?.version === 1 && c.enabled === true && max > 0 && c.configured === max &&
     count(c.available) !== null && count(c.reserved) !== null && c.available + c.reserved <= max;
+  const at = Date.now();
+  const renderHistory = h?.ok === true ? hourlyRenderHistory(h.remotionJobs, at) : null;
   return {
-    at: Date.now(),
+    at,
+    ...(renderHistory ? {renderHistory} : {}),
     render: h?.ok === true ? {
       active: count(h.remotionActiveRenders), queued: count(h.remotionQueuedRenders), max,
       free: verified && h.admissionFence?.admissionClosed === false && c.exclusive === false ? c.available : null,
