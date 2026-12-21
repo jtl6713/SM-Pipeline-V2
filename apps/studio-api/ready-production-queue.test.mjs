@@ -1238,3 +1238,24 @@ test("#4874 overdue variant check takes one turn ahead of historical retries, th
    assert.deepEqual(pick(patch),["historical"]);
  assert.deepEqual(pick({},[{...draft,idea_id:"submitted",stage:"awaiting_i4",next_attempt_ms:nowMs}]),["submitted"]);
 });
+
+test("#4874 adopted accepted narration gets one turn despite earlier unbound attempts",async()=>{
+ const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001";
+ await readyProductionEnqueue(bucket,{ideaId,profileId});
+ const lease=await readyProductionClaim(bucket,ideaId,"old",1000,5000);
+ await readyProductionFinishClaim(bucket,lease,{status:"blocked",completed_reason:"no_longer_eligible"},2000);
+ const selectedPhotoIdentity={selection_revision:"12345678-1234-4234-8234-123456789012",production_request_id:"rec00000000000001"};
+ const {job}=await readyProductionEnqueue(bucket,{ideaId,profileId,selectedPhotoIdentity});
+ assert.equal(job.attempts,1);
+ assert.equal(job.stage,"rediscovered");
+ const old={idea_id:"older",profile_id:profileId,status:"retry_wait",next_attempt_ms:1};
+ const pick=(j,extra=[])=>readyProductionSelectJobs([old,j,...extra],{nowMs:5000,priorityIdeaIds:["older"]}).map(x=>x.idea_id);
+ assert.deepEqual(pick(job),[ideaId]);
+ assert.deepEqual(pick(job,[{...old,idea_id:"commit",stage:"awaiting_i4",production_request_id:"recBound"}]),["commit"]);
+ for(const patch of [{status:"blocked"},{last_error:"held"},{stage:"discovered"},{selected_photo_revision:null},
+  {production_request_id:null},{owner:"other",lease_expires_ms:6000},{next_attempt_ms:6000},
+  {next_attempt_ms:100,consecutive_admission_deferrals:1}])assert.deepEqual(pick({...job,...patch}),["older"]);
+ const first=await readyProductionClaim(bucket,ideaId,"accepted",5000,5000);
+ assert.equal(first.job.attempts,2);
+ assert.deepEqual(pick(first.job),["older"]);
+});
