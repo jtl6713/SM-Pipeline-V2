@@ -259,6 +259,30 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
  return status('settlement_unconfirmed');
 }
 
+// A quiet queue must not prevent the legacy owner from establishing its
+// initial fence. This cache only suppresses redundant bootstrap work. Real
+// admissions always reread R2 and verify the conditional claim.
+const initializedReadiness=new WeakSet();
+async function establishLegacyReadiness(bucket,scheduledAt,receipt,healthy,now){
+ const policy=PRIORITY_OWNERS.past_due;
+ if(policy.owner!=='legacy'||policy.epoch!==1||!bucket?.get||!bucket?.put||
+    initializedReadiness.has(bucket)||!fresh(scheduledAt,now())||minute(scheduledAt)%5!==0||
+    receipt.publication_authorized!==false||receipt.provider_writes!==0||receipt.output_writes!==0||
+    receipt.scanned!==receipt.items.length||receipt.scanned>600||
+    !fresh(Date.parse(receipt.checked_at),now())||Date.parse(receipt.checked_at)<scheduledAt||!healthy())return;
+ try{
+   const {state}=await read(bucket,'past_due');
+   if(state){initializedReadiness.add(bucket);return;}
+   if(!healthy()||!fresh(scheduledAt,now()))return;
+   const initial={schema:1,epoch:1,owner:'legacy',lastSlot:-1,inFlight:null,lastReceipt:null};
+   if(await write(bucket,'past_due',initial,null))initializedReadiness.add(bucket);
+ }catch{
+   // No overlapping repair here. Never synthesize a successful receipt,
+   // change a competing owner or suppress unrelated native maintenance.
+   console.warn('4874 predue ownership bootstrap unavailable');
+ }
+}
+
 // Only the single Facebook readiness correction overlaps this canary.
 // Keep the existing lease, one native call, one budget and one cursor. Never
 // replay a callback whose outcome or durable settlement is ambiguous.
@@ -269,7 +293,10 @@ export async function runLegacyReadiness(bucket,scheduledAt,readiness,healthy,ex
  const overlap=new Set(items.filter(item=>item?.platform==='Facebook'&&item.window==='2h'&&
    item.reasons?.length===1&&item.reasons[0]==='ready_to_schedule_unarmed'&&
    (!Number.isFinite(at)||Date.parse(item.due)<=at+3600000)).map(item=>item.id));
- if(!overlap.size)return execute(readiness);
+ if(!overlap.size){
+   await establishLegacyReadiness(bucket,scheduledAt,readiness,healthy,options.now??Date.now);
+   return execute(readiness);
+ }
  let started=false,native;
  const result=await runPriorityAdmission(bucket,'past_due','legacy',scheduledAt,async()=>{
    started=true;
