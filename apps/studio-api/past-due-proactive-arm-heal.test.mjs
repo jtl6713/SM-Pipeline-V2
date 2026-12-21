@@ -1684,3 +1684,16 @@ test("4874 Facebook reconciliation survives every stale ready flag and the full 
     error_messages:{Platform_Post_ID:"12345678_87654321",Publish_Error_Stage:"FB2R_RECONCILE"}});
   assert.equal(pastDueProactiveArmPatch(saved,NOW)?.key,"PAST_DUE_FB_PHOTO_PENDING_FINALIZE");
 });
+
+test("4874 a saved Story awaiting a poll does not generate repeated writes",()=>{
+  const original=row({platform_output_type:"Instagram Story",publish_status:"Ready to Publish",
+    error_messages:{IG_Story_Status:"Publishing",IG_Story_Container_ID:"18130803964917943"}});
+  const first=pastDueProactiveArmPatch(original,NOW);
+  assert.equal(first.key,"PAST_DUE_IG_STORY_CONTAINER_POLL_ARM");
+  const armed={...original,...first.body,studio_scheduled_at:original.scheduled_post_date};
+  assert.equal(pastDueProactiveArmPatch(armed,NOW+60000),null);
+  assert.equal(pastDueProactiveArmPatch(armed,NOW+3600000),null);
+  assert.equal(pastDueProactiveArmPatch({...armed,studio_scheduled_at:null},NOW+60000)?.key,first.key);
+  assert.equal(pastDueProactiveArmPatch({...armed,publish_status:"Ready to Publish"},NOW+60000)?.key,first.key);
+  assert.equal(armed.error_messages.IG_Story_Container_ID,original.error_messages.IG_Story_Container_ID);
+});

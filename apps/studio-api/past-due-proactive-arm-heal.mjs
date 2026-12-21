@@ -1899,6 +1899,14 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
     };
   }
   if (pastDueIgStoryContainerPollArmCandidate(row, nowMs)) {
+    // Polling is handled by the existing-container reconciler. Once this
+    // exact output is armed, rewriting the same marker churns updated_at
+    // and invalidates the delta cache without advancing the provider.
+    const priorArm = bag[PAST_DUE_PROACTIVE_ARM_RECEIPT];
+    if (priorArm?.arm === "ig_story_container_poll_arm"
+        && priorArm.airtable_record_id === row.airtable_record_id
+        && row.publish_status === "Publishing" && bag.IG_Story_Status === "Publishing"
+        && Date.parse(row.scheduled_post_date) === Date.parse(row.studio_scheduled_at)) return null;
     const priorStage = String(bag.Publish_Error_Stage || "").trim();
     // Never wipe AP1_IGS_PUBLISHED_UNVERIFIED or other receipt-hold stages.
     const nextBag = {
