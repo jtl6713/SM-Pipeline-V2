@@ -731,3 +731,22 @@ def test_waiting_held_fanout_reel_uses_own_render_without_copying_a_settled_job(
         assert not _needs_independent_fanout_reel(target, _output(id="ig", **{**source["fields"],"Remotion_Job_ID":"changed"}))
         normal = _output(id="fb", **{**target["fields"],"Do_Not_Publish":False,"Publish_Hold_Source":"","Publish_Hold_Reason":""})
         assert build_shared_render_plan([source, normal])["fb"]["role"] == "sibling"
+
+def test_recovery_fanout_tiktok_renders_independently_without_clearing_hold():
+    from copy import deepcopy
+    common = dict(Aspect_Ratio="9:16", Composition_ID="ChicagoShiningPhotoSequence",
+                  Render_Clip_List_JSON='[{"url":"https://example.com/still.jpg","durationFrames":90}]',
+                  Voiceover_URL="https://example.com/verified.mp3",
+                  Do_Not_Publish=True, Publish_Hold_Source="pipeline",
+                  Publish_Hold_Reason="Recovery fanout requires separate safety verification before publishing.",
+                  Auto_Publish_Enabled=False, Publish_Status="Not Ready")
+    rows = [_output(id="rec11111111111111", Platform="Instagram", Studio_Output_Type="Reel",
+                    Output_Status="Ready for Review", Render_Status="Rendered", **common),
+            _output(id="rec22222222222222", Platform="TikTok", Studio_Output_Type="Video Draft",
+                    Output_Status="In Production", Render_Status="Ready for Render", **common)]
+    before = deepcopy(rows)
+    plan = build_shared_render_plan(rows)
+    for row in rows:
+        assert plan[row["id"]]["role"] == "solo"
+        assert plan[row["id"]]["canonical_id"] == row["id"]
+    assert rows == before
