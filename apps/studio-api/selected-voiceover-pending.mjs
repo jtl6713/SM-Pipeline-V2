@@ -1,4 +1,5 @@
-import { exactSelectedVoIds, selectedVoCandidate } from "./selected-voiceover-intake.mjs";
+import { timedScriptFromNotes, ideaTimedScriptReady, exactVoiceoverText } from "./idea-timed-script.mjs";
+import { exactSelectedVoIds, selectedVoCandidate, selectedVoMarkerMatches, selectedVoRevisionMatches, selectedVoSceneIdsMatch } from "./selected-voiceover-intake.mjs";
 
 const ID = /^rec[A-Za-z0-9]{14}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -171,20 +172,58 @@ export function selectedVoRetryDecision(intent,{status=0,admissionReason=null,le
 // #4615: a single additional recovery epoch for explicitly identified transient
 // service faults. The same intent, actor, order and revision remain authoritative.
 // Unknown failures and creative/policy review remain blocked.
+// Only a full, ordered checkpoint may resume the same empty draft. No partial
+// prep, changed script, second request, or new script writer is permitted.
+function preparedRequest(intent) {
+  const id=intent?.preparation?.request_id;
+  if (!id || intent.preparation_failure || intent.admission_detail || intent.last_service_status!==503 ||
+      !Array.isArray(intent.selected_ids) || intent.selected_ids.length<2 || intent.selected_ids.length>10) return null;
+  try {
+    const receipts=selectedVoPreparationReceipts(intent,id);
+    return receipts.length===intent.selected_ids.length &&
+      new Set(receipts.map(a=>a.google_drive_file_id)).size===receipts.length ? id : null;
+  } catch { return null; }
+}
+
+export function verifiedPreparedDraft(intent,idea,requests) {
+  const requestId=preparedRequest(intent), ids=intent?.selected_ids;
+  const fields=idea?.fields, draft=requests?.[0]?.fields, notes=draft?.Production_Notes;
+  if (!requestId || (intent.automatic_recovery && intent.automatic_recovery.prepared_request_id!==requestId) || !Array.isArray(requests) || requests.length!==1 || requests[0]?.id!==requestId ||
+      !fields || !draft || idea.id!==intent.idea_id || fields.Candidate_Status!=="Generated" ||
+      fields.Studio_Production_Mode!=="automatic" || fields.Studio_Production_Source!=="idea" ||
+      !selectedVoCandidate(fields) || fields.Studio_Selected_VO_Receipt ||
+      !selectedVoPreparationEqual(fields["Production Requests"],[requestId]) || fields.Production_Request?.length ||
+      !selectedVoPreparationEqual(draft.Idea_Candidate,[idea.id]) ||
+      !selectedVoPreparationEqual(fields.Content_Profile,[intent.profile_id]) ||
+      !Array.isArray(draft.Content_Profile) ||
+      (draft.Content_Profile.length && !selectedVoPreparationEqual(draft.Content_Profile,[intent.profile_id])) ||
+      draft.Master_Content_Type!=="Vertical Short Video" || draft.Submitted_At ||
+      draft.Active!==true || draft.Test_Run_ID || draft.Request_Status!=="Draft" ||
+      draft.Promoted_Content_Item?.length || draft.Studio_Output_Plan_Status!=="Needs Plan" ||
+      draft.Studio_Master_Asset_Status!=="None" || draft.Studio_Master_Assets_JSON!=="[]" ||
+      !["","{}"].includes(draft.Studio_Production_Job_JSON) ||
+      draft.Script_Mode!=="Force exact" || draft.Voiceover_Mode!=="Yes" ||
+      !selectedVoMarkerMatches(notes,ids) || !selectedVoRevisionMatches(notes,intent.id))return false;
+  const timeline=timedScriptFromNotes(notes);
+  return ideaTimedScriptReady(timeline) && selectedVoSceneIdsMatch(timeline,ids,true) &&
+    exactVoiceoverText(timeline)===draft.Requested_Script;
+}
+
 export function exhaustedSelectedVoRecovery(intent, nowMs=Date.now()) {
   if(intent?.status!=="blocked" || intent.reason!=="service_recovery_exhausted" ||
       intent.selection_revision!==intent.id || !UUID.test(String(intent.id||"")) ||
-      intent.automatic_recovery || intent.attempts!==6 || intent.preparation || intent.recovery_probe ||
+      intent.automatic_recovery || intent.attempts!==6 || (intent.preparation && !preparedRequest(intent)) || intent.recovery_probe ||
       intent.operator_overlay_release || !Number.isFinite(Date.parse(intent.last_attempt_at||"")) ||
       nowMs-Date.parse(intent.last_attempt_at)<30*60000) return null;
   const failure=intent.preparation_failure;
   if(failure && !["visual_screen_unavailable","watermark_service_failed"].includes(failure.code))return null;
-  const confirmedTransient=TRANSIENT_ADMISSION.has(intent.admission_detail) ||
+  const prepared=preparedRequest(intent);
+  const confirmedTransient=prepared || TRANSIENT_ADMISSION.has(intent.admission_detail) ||
     (TRANSIENT_STATUS.has(intent.last_service_status) && ["visual_screen_unavailable","watermark_service_failed"].includes(failure?.code));
   if(!confirmedTransient)return null;
   const at=new Date(nowMs).toISOString();
-  return {...intent,status:"queued",reason:"service_retry",attempts:0,next_attempt_at:at,
-    automatic_recovery:{schema:"studio.selected-vo-recovery.1",intent_id:intent.id,rearmed_at:at,prior_attempts:intent.attempts,
+  return {...intent,status:"queued",reason:"service_retry",attempts:prepared?intent.attempts:0,next_attempt_at:at,
+    automatic_recovery:{schema:"studio.selected-vo-recovery.1",...(prepared?{prepared_request_id:prepared}:{}),intent_id:intent.id,rearmed_at:at,prior_attempts:intent.attempts,
       prior_last_attempt_at:intent.last_attempt_at,prior_admission_detail:intent.admission_detail||null,prior_service_status:intent.last_service_status||null}};
 }
 export async function recoverExhaustedSelectedVo(env,{rest,shape,authorize,verify,now=Date.now}) {
@@ -196,12 +235,14 @@ export async function recoverExhaustedSelectedVo(env,{rest,shape,authorize,verif
     if(!next)continue;
     try{
       const idea=shape(row),fields=idea.fields;
-      if(!selectedVoCandidate(fields)||fields.Studio_Selected_VO_Receipt||fields["Production Requests"]?.length||fields.Production_Request?.length)continue;
+      const prepared=next.automatic_recovery.prepared_request_id;
+      if(!selectedVoCandidate(fields)||fields.Studio_Selected_VO_Receipt||fields.Production_Request?.length||
+          (prepared?!selectedVoPreparationEqual(fields["Production Requests"],[prepared]):fields["Production Requests"]?.length))continue;
       const ids=exactSelectedVoIds(fields,prior.selected_ids),links=fields.Content_Profile;
       if(!Array.isArray(links)||links.length!==1||links[0]!==prior.profile_id)continue;
       const auth=await authorize(prior.actor_email);
       if(!auth?.authorized||!auth.permissions?.ideas_promote||!auth.permissions?.production_configure||
-          !selectedVoIntentMatches(next,auth,ids,idea.id,links[0])||!await verify(row,idea,auth,ids))continue;
+          !selectedVoIntentMatches(next,auth,ids,idea.id,links[0])||!await verify(row,idea,auth,ids,prepared?prior:null))continue;
       // The existing CAS is the only queue writer; the next minute uses the
       // existing governor and admission route. No request or render is created here.
       await writeSelectedVoIntent(env,rest,row,next);

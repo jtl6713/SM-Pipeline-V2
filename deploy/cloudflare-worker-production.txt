@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1388-photo-handoff-4874: Reconcile prepared photo destinations and compatible narrated ranges.
+2026-12-20 CT — 0.10.1389-prepared-resume-4874: Resume fully checkpointed selected photos on the original empty draft once after 503.
