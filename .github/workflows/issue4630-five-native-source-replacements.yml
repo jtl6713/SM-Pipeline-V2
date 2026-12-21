@@ -30,7 +30,7 @@ jobs:
           ast.parse(s)
           for forbidden in ('media_publish','rpc/','put_object','upload_file','requests.delete'):
               assert forbidden not in s
-          for required in ('resource_slot','mutation_unconfirmed_do_not_replay','cas_unconfirmed_do_not_replay','slide_readback','publishing_authorized','source_rights_and_donor_lineage','historical_receipt_changed'):
+          for required in ('resource_slot','mutation_unconfirmed_do_not_replay','cas_unconfirmed_do_not_replay','slide_readback','publishing_authorized','source_rights_and_donor_lineage','historical_receipt_changed','original_approval_retained','only_new_active_review_slides','old_archive_cas_unconfirmed_do_not_replay'):
               assert required in s
           PY
   restore-exact-factory-review:
@@ -100,10 +100,10 @@ jobs:
           obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
           frames=re.findall(r'(?m)^ISSUE4630_FIVE_REPLACEMENT_OUTCOME=(\{[^\r\n]+\})\s*$',log)
           if frames:
-              evidence=json.loads(frames[-1]);assert evidence['review_ready']==5 and evidence['slides']==20 and evidence['source_assets']==12 and evidence['storage_objects']==12 and evidence['video_renders']==0
+              evidence=json.loads(frames[-1]);assert evidence['review_ready']==5 and evidence['slides']==20 and evidence['superseded_slides']==8 and evidence['source_assets']==12 and evidence['storage_objects']==12 and evidence['video_renders']==0
               assert set(evidence['outputs'])=={10768,10769,10734,10760,10750}
               assert evidence['provider_writes']==evidence['schedule_actions']==evidence['approval_actions']==0
-              assert evidence['db']['calls']<=18 and evidence['db']['rows']<=128 and evidence['db']['bytes']<=512*1024
+              assert evidence['db']['calls']<=28 and evidence['db']['rows']<=128 and evidence['db']['bytes']<=512*1024
               pathlib.Path('/tmp/media-evidence.json').write_text(json.dumps(evidence))
               print('ISSUE4630_FIVE_REPLACEMENT_VERIFIED='+json.dumps(evidence,separators=(',',':')))
           else:
